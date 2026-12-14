@@ -19,8 +19,7 @@ macro_rules! step_enum {
             $($(#[$vmeta:meta])* $var:ident => ($key:literal, $label:literal)),+ $(,)?
         }
     ) => {
-        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[shrimply_property_model::model_enum]
         pub enum $name {
             $($(#[$vmeta])* $var,)+
         }

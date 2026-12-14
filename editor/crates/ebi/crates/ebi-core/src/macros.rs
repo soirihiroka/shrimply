@@ -174,7 +174,7 @@ macro_rules! define_properties {
             pub(crate) const fn is_bounded(self) -> bool {
                 match self { $( Self::$variant => $bounded, )+ }
             }
-            pub(crate) fn code_input_type(self) -> Option<crate::Type> {
+            pub fn code_input_type(self) -> Option<crate::Type> {
                 match self { $( Self::$variant => prop_meta!(@code_ty $kind, $check($($arg)*)), )+ }
             }
             pub(crate) fn check_type(self, ty: &crate::Type) -> Result<(), String> {

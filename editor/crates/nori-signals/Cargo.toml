@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 async-channel.workspace = true
-rayon = "1"
+shrimply-rpc.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"

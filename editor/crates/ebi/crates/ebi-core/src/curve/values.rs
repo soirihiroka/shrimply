@@ -92,18 +92,17 @@ pub fn parse(value: &Value) -> Result<Keyframe, String> {
     let Value::Record(fields) = value else {
         return Err("Curve keys must be Keyframe(...) values".into());
     };
+    let a = crate::args::Args::named(fields, "keyframe");
     let handle = |name: &str| -> Result<Option<Handle>, String> {
-        match &fields[name] {
-            Value::None => Ok(None),
-            Value::Some(v) => match v.as_ref() {
-                Value::Record(r) => Ok(Some(Handle {
+        a.opt_some(name)?
+            .map(|v| match v {
+                Value::Record(r) => Ok(Handle {
                     time: r["time"].number()?.value,
                     value: r["value"].clone(),
-                })),
+                }),
                 _ => Err("keyframe handle must be {time=...,value=...} offsets".into()),
-            },
-            _ => Err("keyframe handle must be optional".into()),
-        }
+            })
+            .transpose()
     };
     let time = fields["time"].number()?.value;
     if !crate::math::finite(&time) || time < 0.into() {

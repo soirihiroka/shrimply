@@ -8,14 +8,16 @@ pub fn pick_blocking() -> Result<[f64; 3], String> {
     use std::collections::HashMap;
     use zbus::zvariant::Value;
 
-    let response = futures_lite::future::block_on(async {
-        let proxy = portal::desktop("org.freedesktop.portal.Screenshot").await?;
-        portal::request(&proxy, &mut None, "PickColor", |token| {
-            ("", HashMap::from([("handle_token", Value::from(token))]))
+    let response = shrimply_rpc::client_runtime()
+        .map_err(|e| e.to_string())?
+        .block_on(async {
+            let proxy = portal::desktop("org.freedesktop.portal.Screenshot").await?;
+            portal::request(&proxy, &mut None, "PickColor", |token| {
+                ("", HashMap::from([("handle_token", Value::from(token))]))
+            })
+            .await
         })
-        .await
-    })
-    .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
     let value = response
         .ok_or("Color selection was cancelled")?
         .remove("color")

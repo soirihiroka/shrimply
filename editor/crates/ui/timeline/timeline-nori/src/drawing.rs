@@ -112,6 +112,8 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             scratch: input.scratch,
             batch: &batch,
             painter: &track_painter,
+            project,
+            layout,
             waveforms: input.waveforms,
             waveform_demand: Some(input.waveform_demand),
             timeline_x,
@@ -119,7 +121,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             waveform_chunks_per_second: input.waveform_chunks_per_second,
             view,
             animation_seconds: input.animation_seconds,
-            border_color: theme.sidebar_border,
+            theme,
         };
         let drags = input.drags;
         let dragged_group = drags.active_group(view.drag_moved);
@@ -127,9 +129,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         draw_tracks(
             &draw,
             TrackDrawInput {
-                project,
-                layout,
-                theme,
                 selected_items: input.selected_items,
                 selected_nested_items: input.selected_nested_items,
                 move_preview: &drags.move_preview,
@@ -137,8 +136,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 selected_tracks: input.selected_tracks,
                 dragged_group,
                 resize_drag: drags.resize_drag.as_ref(),
-                transition_drag: drags.transition_drag.as_ref(),
-                clip_transition_drag: drags.clip_transition_drag.as_ref(),
+                transition: &drags.transition,
                 focused_transition: input.focused_transition.as_ref(),
                 live_recording: input.live_recording,
                 visible_times: crate::math::visible_item_times(view, input.timeline_width),
@@ -146,50 +144,20 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             rows,
         );
         if let Some(gap) = input.selected_gap {
-            draw_selected_gap(
-                &track_painter,
-                layout,
-                gap,
-                timeline_x,
-                input.timeline_width,
-                view,
-            );
+            draw_selected_gap(&draw, gap);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if input.beat_grid_enabled {
-            beat_grid::draw(
-                &track_painter,
-                project,
-                layout,
-                input.beats,
-                view,
-                input.timeline_width,
-                content_height,
-            );
+            beat_grid::draw(&draw, input.beats, content_height);
         }
         if let Some(selection) = view.selection {
-            draw_selection(
-                &track_painter,
-                selection,
-                timeline_x,
-                input.timeline_width,
-                content_height,
-                view,
-            );
+            draw_selection(&draw, selection, content_height);
         }
         if let Some(preview) = input.import_preview {
-            draw_import_preview(&draw, layout, preview, input.virtual_tracks);
+            draw_import_preview(&draw, preview, input.virtual_tracks);
         }
         if !input.virtual_tracks.is_empty() {
-            draw_virtual_track_ghosts(
-                &track_painter,
-                layout,
-                timeline_x,
-                input.timeline_width,
-                content_height,
-                view,
-                theme.sidebar_shade,
-            );
+            draw_virtual_track_ghosts(&draw, content_height);
         }
         let dragged_group = drags.dragged_group.as_ref().filter(|_| view.drag_moved);
         let folded_move = drags
@@ -202,8 +170,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         if let Some(group) = dragged_group {
             draw_dragged_group(
                 &draw,
-                project,
-                layout,
                 group,
                 input.virtual_tracks,
                 &mut drags.move_preview,
@@ -211,27 +177,13 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             );
         }
         if let Some(drag) = folded_move {
-            draw_dragged_folded_items(
-                &draw,
-                project,
-                layout,
-                drag,
-                &mut drags.move_preview,
-                input.snap_moves,
-            );
+            draw_dragged_folded_items(&draw, drag, &mut drags.move_preview, input.snap_moves);
         }
         if let Some(resize) = drags.resize_drag.as_ref() {
-            draw_resize_drag(&draw, project, layout, input.virtual_tracks, resize);
+            draw_resize_drag(&draw, input.virtual_tracks, resize);
         }
         if let Some(cut) = drags.cut_preview.as_ref() {
-            draw_cut_preview(
-                &track_painter,
-                layout,
-                view,
-                cut,
-                timeline_x,
-                input.timeline_width,
-            );
+            draw_cut_preview(&draw, cut);
         }
         batch.borrow().animating
     };
@@ -316,28 +268,25 @@ pub(crate) fn draw_performance_ranges(
     }
 }
 
-fn draw_selected_gap(
-    painter: &TimelinePainter,
-    layout: &TrackLayout,
-    gap: TrackGap,
-    timeline_x: f64,
-    timeline_width: f64,
-    view: TimelineViewState,
-) {
-    let Some(row) = layout.row_for_track(gap.track.kind, gap.track.track_index) else {
+fn draw_selected_gap(draw: &TimelineDraw<'_>, gap: TrackGap) {
+    let Some(row) = draw
+        .layout
+        .row_for_track(gap.track.kind, gap.track.track_index)
+    else {
         return;
     };
-    let left = time_to_x(gap.start.as_secs_f64(), timeline_x, view).max(timeline_x);
-    let right = time_to_x(gap.end.as_secs_f64(), timeline_x, view).min(timeline_x + timeline_width);
+    let left = time_to_x(gap.start.as_secs_f64(), draw.timeline_x, draw.view).max(draw.timeline_x);
+    let right = time_to_x(gap.end.as_secs_f64(), draw.timeline_x, draw.view)
+        .min(draw.timeline_x + draw.timeline_width);
     if right <= left {
         return;
     }
     let color = crate::rows::color(gap.track.kind);
     draw_framed_rect(
-        painter,
+        draw.painter,
         rect(
             left,
-            row_screen_y(row, view),
+            row_screen_y(row, draw.view),
             right - left,
             (TRACK_HEIGHT - 1.0).max(1.0),
         ),
@@ -373,26 +322,20 @@ pub(crate) fn draw_timeline_overscroll(
     );
 }
 
-fn draw_selection(
-    painter: &TimelinePainter,
-    selection: TimelineSelection,
-    timeline_x: f64,
-    timeline_width: f64,
-    height: f64,
-    view: TimelineViewState,
-) {
-    let x1 = time_to_x(selection.start.as_secs_f64(), timeline_x, view);
-    let x2 = time_to_x(selection.end.as_secs_f64(), timeline_x, view);
-    let left = x1.min(x2).max(timeline_x);
-    let right = x1.max(x2).min(timeline_x + timeline_width);
-    let top = (selection.start_y.min(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
+fn draw_selection(draw: &TimelineDraw<'_>, selection: TimelineSelection, height: f64) {
+    let x1 = time_to_x(selection.start.as_secs_f64(), draw.timeline_x, draw.view);
+    let x2 = time_to_x(selection.end.as_secs_f64(), draw.timeline_x, draw.view);
+    let left = x1.min(x2).max(draw.timeline_x);
+    let right = x1.max(x2).min(draw.timeline_x + draw.timeline_width);
+    let top =
+        (selection.start_y.min(selection.end_y) - draw.view.scroll_y).clamp(RULER_HEIGHT, height);
     let bottom =
-        (selection.start_y.max(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
+        (selection.start_y.max(selection.end_y) - draw.view.scroll_y).clamp(RULER_HEIGHT, height);
     if right <= left || bottom <= top {
         return;
     }
     draw_framed_rect(
-        painter,
+        draw.painter,
         rect(left, top, right - left, bottom - top),
         0,
         Color::new(0.38, 0.62, 0.98, 0.18),
@@ -421,41 +364,45 @@ pub(crate) fn draw_collaborators(
     ];
     let origin = view.timeline_x();
     let right = f64::from(track_clip.max.x);
-    let layout = TrackLayout::build(project, &[]);
+    let layout = collaborators
+        .iter()
+        .any(|p| !p.selected_tracks.is_empty() || !p.selected.is_empty())
+        .then(|| TrackLayout::build(project, &[]));
     for peer in collaborators {
         let color = COLORS[(peer.id % COLORS.len() as u128) as usize];
-        let tracks = painter.with_clip_rect(track_clip);
-        for selected in &peer.selected_tracks {
-            if let Some(row) = layout.row_for_address(selected) {
-                draw_collaborator_selection(
-                    &tracks,
-                    rect(
-                        origin,
-                        row_screen_y(row, view),
-                        right - origin,
-                        TRACK_HEIGHT - 1.0,
-                    ),
-                    color,
-                    TRACK_SELECTION_ALPHA,
-                    local_tracks.contains(selected),
-                );
+        if let Some(layout) = &layout {
+            let tracks = painter.with_clip_rect(track_clip);
+            for selected in &peer.selected_tracks {
+                if let Some(row) = layout.row_for_address(selected) {
+                    draw_collaborator_selection(
+                        &tracks,
+                        rect(
+                            origin,
+                            row_screen_y(row, view),
+                            right - origin,
+                            TRACK_HEIGHT - 1.0,
+                        ),
+                        color,
+                        TRACK_SELECTION_ALPHA,
+                        local_tracks.contains(selected),
+                    );
+                }
+            }
+            for selected in &peer.selected {
+                if let Some(row) = layout.row_for_address(&selected.track())
+                    && let Some((start, end)) = project.timeline_item_times(selected)
+                {
+                    let (left, width) = item_rect(start, end, origin, view);
+                    draw_collaborator_selection(
+                        &tracks,
+                        rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0),
+                        color,
+                        CLIP_SELECTION_ALPHA,
+                        local_items.contains(selected),
+                    );
+                }
             }
         }
-        for selected in &peer.selected {
-            if let Some(row) = layout.row_for_address(&selected.track())
-                && let Some((start, end)) = project.timeline_item_times(selected)
-            {
-                let (left, width) = item_rect(start, end, origin, view);
-                draw_collaborator_selection(
-                    &tracks,
-                    rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0),
-                    color,
-                    CLIP_SELECTION_ALPHA,
-                    local_items.contains(selected),
-                );
-            }
-        }
-        drop(tracks);
         let x = time_to_x(peer.position.as_secs_f64(), origin, view);
         if x < origin || x > right {
             continue;

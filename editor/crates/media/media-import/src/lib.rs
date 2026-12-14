@@ -28,7 +28,7 @@ use panko::UVec2;
 use panko_core::Fraction;
 use shrimply_project_document::CanvasSize;
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_resource_pipeline::{JobContext, Pipeline, Processor, Subscription};
+use shrimply_resource_pipeline::{JobContext, Pipeline, ProcessHost, Processor, Subscription};
 
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, AudioItem, CaptionItem, LayerVisibility, LayeredImageItem, Project,
@@ -50,9 +50,6 @@ use shrimply_timeline_edit::{ItemKey, TrackKind, insert_sorted, next_group_id};
 static INSPECTION_CACHE: OnceLock<Mutex<HashMap<InspectionKey, MediaInfo>>> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
 static INSPECTIONS: OnceLock<Pipeline<InspectionKey, MediaInspector>> = OnceLock::new();
-#[cfg(not(target_arch = "wasm32"))]
-static INSPECTION_WORKERS: OnceLock<std::sync::mpsc::Sender<shrimply_resource_pipeline::Job>> =
-    OnceLock::new();
 
 #[cfg(not(target_arch = "wasm32"))]
 const MEDIA_INSPECTION_THREADS: usize = 2;
@@ -231,33 +228,8 @@ pub fn request_inspection(
     };
     INSPECTIONS
         .get_or_init(|| {
-            Pipeline::new(MediaInspector, |job| {
-                let queued = INSPECTION_WORKERS
-                    .get_or_init(|| {
-                        let (sender, receiver) =
-                            std::sync::mpsc::channel::<shrimply_resource_pipeline::Job>();
-                        let receiver = std::sync::Arc::new(Mutex::new(receiver));
-                        for index in 0..MEDIA_INSPECTION_THREADS {
-                            let receiver = receiver.clone();
-                            std::thread::Builder::new()
-                                .name(format!("media-inspection-{index}"))
-                                .spawn(move || {
-                                    loop {
-                                        let job = receiver
-                                            .lock()
-                                            .expect("media inspection queue lock poisoned")
-                                            .recv();
-                                        let Ok(job) = job else { break };
-                                        job();
-                                    }
-                                })
-                                .expect("could not start media inspection worker");
-                        }
-                        sender
-                    })
-                    .send(job);
-                assert!(queued.is_ok(), "media inspection workers stopped");
-            })
+            let host = ProcessHost::bounded(MEDIA_INSPECTION_THREADS);
+            Pipeline::new(MediaInspector, move |job| host.schedule(job))
         })
         .request(key)
         .1

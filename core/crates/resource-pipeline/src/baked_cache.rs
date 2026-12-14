@@ -122,12 +122,7 @@ where
                     inputs: inputs.clone(),
                     execute: self.execute,
                 },
-                move |job| {
-                    std::thread::Builder::new()
-                        .name(format!("{label}-cache"))
-                        .spawn(job)
-                        .unwrap_or_else(|error| panic!("spawn {label} cache worker: {error}"));
-                },
+                |job| crate::process::ProcessHost::Parallel.schedule(job),
             ),
             inputs,
             jobs: Mutex::new(HashMap::new()),

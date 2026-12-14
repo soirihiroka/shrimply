@@ -273,32 +273,57 @@ pub(super) fn group_collides_with_project(
     )
 }
 
-pub(super) fn collides_with_project_by(
+fn visit_project_collisions(
     project: &Project,
     placements: &[ItemPlacement],
     mut existing_track: impl FnMut(ItemPlacement) -> Option<usize>,
     mut is_ignored: impl FnMut(TrackKind, usize, usize) -> bool,
+    mut on_collision: impl FnMut(Option<DragIndicator>) -> bool,
 ) -> bool {
-    placements.iter().copied().any(|placement| {
+    for &placement in placements {
         let Some(track_index) = existing_track(placement) else {
-            return false;
+            continue;
         };
         let (range_start, range_end) = (
             placement.start.min(placement.end),
             placement.start.max(placement.end),
         );
-        dispatch_track_kind!(placement.key.kind, |T| {
-            T::tracks(project).get(track_index).is_none_or(|track| {
-                timeline_search::overlapping(track.items(), range_start, range_end).any(
-                    |(i, item)| {
-                        !is_ignored(placement.key.kind, track_index, i)
-                            && item.start() < range_end
-                            && item.end() > range_start
-                    },
-                )
+        let hit = dispatch_track_kind!(placement.key.kind, |T| {
+            let Some(track) = T::tracks(project).get(track_index) else {
+                if on_collision(None) {
+                    return true;
+                }
+                continue;
+            };
+            timeline_search::overlapping(track.items(), range_start, range_end).any(|(i, item)| {
+                if is_ignored(placement.key.kind, track_index, i) {
+                    return false;
+                }
+                let start = item.start().max(range_start);
+                let end = item.end().min(range_end);
+                start < end
+                    && on_collision(Some(DragIndicator {
+                        kind: placement.key.kind,
+                        track_index: placement.target_track_index,
+                        start,
+                        end,
+                    }))
             })
-        })
-    })
+        });
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn collides_with_project_by(
+    project: &Project,
+    placements: &[ItemPlacement],
+    existing_track: impl FnMut(ItemPlacement) -> Option<usize>,
+    is_ignored: impl FnMut(TrackKind, usize, usize) -> bool,
+) -> bool {
+    visit_project_collisions(project, placements, existing_track, is_ignored, |_| true)
 }
 
 pub(super) fn fill_placement_indicators(
@@ -317,37 +342,17 @@ pub(super) fn fill_placement_indicators(
 pub(super) fn fill_collision_indicators_by(
     project: &Project,
     placements: &[ItemPlacement],
-    mut existing_track: impl FnMut(ItemPlacement) -> Option<usize>,
-    mut is_ignored: impl FnMut(TrackKind, usize, usize) -> bool,
+    existing_track: impl FnMut(ItemPlacement) -> Option<usize>,
+    is_ignored: impl FnMut(TrackKind, usize, usize) -> bool,
     out: &mut Vec<DragIndicator>,
 ) {
     out.clear();
-    for &placement in placements {
-        let Some(track_index) = existing_track(placement) else {
-            continue;
-        };
-        dispatch_track_kind!(placement.key.kind, |T| {
-            if let Some(track) = T::tracks(project).get(track_index) {
-                for (index, item) in
-                    timeline_search::overlapping(track.items(), placement.start, placement.end)
-                {
-                    if is_ignored(placement.key.kind, track_index, index) {
-                        continue;
-                    }
-                    let start = item.start().max(placement.start);
-                    let end = item.end().min(placement.end);
-                    if start < end {
-                        out.push(DragIndicator {
-                            kind: placement.key.kind,
-                            track_index: placement.target_track_index,
-                            start,
-                            end,
-                        });
-                    }
-                }
-            }
-        });
-    }
+    visit_project_collisions(project, placements, existing_track, is_ignored, |ind| {
+        if let Some(ind) = ind {
+            out.push(ind);
+        }
+        false
+    });
 }
 
 pub fn add_collision_tracks(project: &Project, group: &mut DraggedGroup) {

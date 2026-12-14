@@ -997,7 +997,7 @@ impl App {
             Project::RestartService => {
                 let path = shrimply_project_document::project::active_project_path();
                 let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
+                shrimply_rpc::spawn_blocking(move || {
                     if let Err(error) = launcher::restart_local_service(&path) {
                         let _ = proxy.send_event(Event::ReportError(error));
                     }
@@ -1135,8 +1135,9 @@ impl App {
                     .confirm_import_remux(batch, true)?;
                 self.pop_modal();
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Command::CopyLog(path) => self.submit_clipboard(Request::Write(CopyText::Log(path))),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Command::ShowDump(path) => open_external(path)?,
             Command::Speed => {
                 let percentage = input
@@ -1425,7 +1426,7 @@ impl App {
     fn show_media_folder(&self, path: &Path) {
         let path = path.to_owned();
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             if let Err(error) = show_media_folder(&path) {
                 let _ = proxy.send_event(Event::ReportError(error));
             }

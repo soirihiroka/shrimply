@@ -47,16 +47,7 @@ impl LinearScale {
                 self.domain[0], self.domain[1]
             ));
         }
-        let progress = calc(
-            "/",
-            calc("-", value, self.domain[0])?,
-            calc("-", self.domain[1], self.domain[0])?,
-        )?;
-        calc(
-            "+",
-            self.range[0],
-            calc("*", progress, calc("-", self.range[1], self.range[0])?)?,
-        )
+        coordinates::map_linear(value, self.domain, self.range)
     }
     pub fn ticks(self, count: usize) -> Result<Vec<f64>, String> {
         if !(2..=100).contains(&count) {
@@ -70,14 +61,11 @@ impl LinearScale {
         let step = panko::math::graph::tick_step(raw, &[1., 2., 2.5, 5., 10.]).ok_or(
             "chart domain is too small or too large for automatic ticks; provide ticks explicitly",
         )?;
-        let first = (self.domain[0] / step).ceil();
-        let last = (self.domain[1] / step).floor();
-        if !first.is_finite() || !last.is_finite() || last - first > 100. {
-            return Err("automatic tick calculation overflow; provide ticks explicitly".into());
-        }
-        Ok((0..=((last - first).max(-1.) as i64))
-            .map(|i| (first + i as f64) * step)
-            .filter(|v| *v >= self.domain[0] && *v <= self.domain[1])
-            .collect())
+        coordinates::stepped_ticks(
+            self.domain,
+            step,
+            100.,
+            "automatic tick calculation overflow; provide ticks explicitly",
+        )
     }
 }

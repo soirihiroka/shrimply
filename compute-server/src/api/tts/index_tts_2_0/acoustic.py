@@ -1,5 +1,4 @@
 from collections import OrderedDict
-from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
@@ -10,7 +9,7 @@ from api.tts.index_cuda_graph import CudaGraphCache, replay_cuda_graph
 
 
 class RMSNorm(nn.Module):
-    def __init__(self, dim: int, eps: float) -> None:
+    def __init__(self, dim: int, eps: float = 1e-5) -> None:
         super().__init__()
         self.eps, self.weight = eps, nn.Parameter(torch.ones(dim))
 
@@ -19,11 +18,9 @@ class RMSNorm(nn.Module):
 
 
 class AdaptiveLayerNorm(nn.Module):
-    def __init__(self, dim: int, eps: float) -> None:
+    def __init__(self, dim: int) -> None:
         super().__init__()
-        self.project_layer = nn.Linear(dim, 2 * dim)
-        self.norm = RMSNorm(dim, eps)
-        self.d_model, self.use_triton = dim, False
+        self.project_layer, self.norm, self.d_model, self.use_triton = nn.Linear(dim, 2 * dim), RMSNorm(dim), dim, False
 
     def forward(self, values: Tensor, condition: Tensor) -> Tensor:
         weight, bias = self.project_layer(condition).split(self.d_model, dim=-1)
@@ -43,8 +40,6 @@ def _apply_rotary(values: Tensor, rotations: Tensor) -> Tensor:
 class Attention(nn.Module):
     def __init__(self, dim: int, heads: int, head_dim: int) -> None:
         super().__init__()
-        if dim != heads * head_dim:
-            raise ValueError("The transformer dimension must equal heads times head dimension")
         self.wqkv, self.wo = nn.Linear(dim, 3 * dim, bias=False), nn.Linear(dim, dim, bias=False)
         self.n_head, self.head_dim = heads, head_dim
 
@@ -65,33 +60,31 @@ class FeedForward(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, dim: int, heads: int, head_dim: int, hidden: int, eps: float, skip: bool) -> None:
+    def __init__(self, dim: int, heads: int, head_dim: int, hidden: int) -> None:
         super().__init__()
         self.attention, self.feed_forward = Attention(dim, heads, head_dim), FeedForward(dim, hidden)
-        self.ffn_norm, self.attention_norm = AdaptiveLayerNorm(dim, eps), AdaptiveLayerNorm(dim, eps)
-        self.uvit_skip_connection = skip
-        if skip:
-            self.skip_in_linear = nn.Linear(2 * dim, dim)
+        self.ffn_norm, self.attention_norm = AdaptiveLayerNorm(dim), AdaptiveLayerNorm(dim)
+        self.skip_in_linear = nn.Linear(2 * dim, dim)
 
     def forward(self, x: Tensor, cond: Tensor, rot: Tensor, mask: Tensor, skip: Tensor | None) -> Tensor:
-        if self.uvit_skip_connection and skip is not None:
+        if skip is not None:
             x = self.skip_in_linear(torch.cat((x, skip), dim=-1))
         x = x + self.attention(self.attention_norm(x, cond), rot, mask)
         return x + self.feed_forward(self.ffn_norm(x, cond))
 
 
 class Transformer(nn.Module):
-    def __init__(self, seq_len: int, layers: int, heads: int, dim: int, skip: bool = True, rope_base: int = 10_000, eps: float = 1e-5) -> None:
+    def __init__(self, seq_len: int, layers: int, heads: int, dim: int) -> None:
         super().__init__()
         raw_hidden = int(8 * dim / 3)
         hidden, head_dim = raw_hidden + (-raw_hidden % 256), dim // heads
-        self.layers = nn.ModuleList(TransformerBlock(dim, heads, head_dim, hidden, eps, skip) for _ in range(layers))
-        self.norm = AdaptiveLayerNorm(dim, eps)
-        self._seq_len, self._head_dim, self._rope_base, self._skip = seq_len, head_dim, rope_base, skip
+        self.layers = nn.ModuleList(TransformerBlock(dim, heads, head_dim, hidden) for _ in range(layers))
+        self.norm = AdaptiveLayerNorm(dim)
+        self._seq_len, self._head_dim = seq_len, head_dim
         self._rotations: Tensor | None = None
 
     def prepare(self, device: torch.device, dtype: torch.dtype) -> None:
-        phases = torch.outer(torch.arange(self._seq_len), sinusoidal_freqs(self._head_dim, self._rope_base))
+        phases = torch.outer(torch.arange(self._seq_len), sinusoidal_freqs(self._head_dim))
         c = torch.polar(torch.ones_like(phases), phases)
         self._rotations = torch.stack((c.real, c.imag), dim=-1).to(device=device, dtype=dtype)
 
@@ -100,8 +93,8 @@ class Transformer(nn.Module):
             raise RuntimeError("The acoustic transformer must be prepared before inference")
         rot, emitted, mid = self._rotations[positions], [], len(self.layers) // 2
         for i, layer in enumerate(self.layers):
-            x = layer(x, cond, rot, mask, emitted.pop() if self._skip and i > mid else None)
-            if self._skip and i < mid:
+            x = layer(x, cond, rot, mask, emitted.pop() if i > mid else None)
+            if i < mid:
                 emitted.append(x)
         return self.norm(x, cond)
 
@@ -109,10 +102,10 @@ class Transformer(nn.Module):
 class NormConv1d(nn.Module):
     def __init__(self, in_ch: int, out_ch: int, k: int, dilation: int) -> None:
         super().__init__()
-        self.conv, self.norm = WeightNormConv1d(in_ch, out_ch, k, dilation=dilation), nn.Identity()
+        self.conv = WeightNormConv1d(in_ch, out_ch, k, dilation=dilation)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.norm(self.conv(x))
+        return self.conv(x)
 
 
 class SConv1d(nn.Module):
@@ -127,15 +120,13 @@ class SConv1d(nn.Module):
 
 
 class WN(nn.Module):
-    def __init__(self, hidden: int, kernel_size: int, dilation_rate: int, layers: int, cond_ch: int, dropout: float) -> None:
+    def __init__(self, hidden: int = 512, kernel_size: int = 5, layers: int = 8) -> None:
         super().__init__()
-        if kernel_size % 2 != 1:
-            raise ValueError("WaveNet requires an odd kernel size")
         self.hidden_channels = hidden
-        self.in_layers = nn.ModuleList(SConv1d(hidden, 2 * hidden, kernel_size, dilation_rate**i) for i in range(layers))
+        self.in_layers = nn.ModuleList(SConv1d(hidden, 2 * hidden, kernel_size) for _ in range(layers))
         self.res_skip_layers = nn.ModuleList(SConv1d(hidden, 2 * hidden if i < layers - 1 else hidden, 1) for i in range(layers))
-        self.drop = nn.Dropout(dropout)
-        self.cond_layer = SConv1d(cond_ch, 2 * hidden * layers, 1)
+        self.drop = nn.Dropout(0.2)
+        self.cond_layer = SConv1d(hidden, 2 * hidden * layers, 1)
 
     def forward(self, x: Tensor, mask: Tensor, cond: Tensor) -> Tensor:
         return wavenet_residual(x, mask, self.in_layers, self.res_skip_layers, self.cond_layer(cond), self.hidden_channels, self.drop)
@@ -147,15 +138,11 @@ class TimestepEmbedder(nn.Module):
     def __init__(self, hidden: int, freq_size: int = 256) -> None:
         super().__init__()
         self.mlp = nn.Sequential(nn.Linear(freq_size, hidden), nn.SiLU(), nn.Linear(hidden, hidden))
-        self.frequency_embedding_size = freq_size
         self.register_buffer("freqs", sinusoidal_freqs(freq_size))
 
     def forward(self, timesteps: Tensor) -> Tensor:
         args = 1_000 * timesteps[:, None].float() * self.freqs[None]
-        emb = torch.cat((torch.cos(args), torch.sin(args)), dim=-1)
-        if self.frequency_embedding_size % 2:
-            emb = torch.cat((emb, torch.zeros_like(emb[:, :1])), dim=-1)
-        return self.mlp(emb.to(dtype=self.freqs.dtype))
+        return self.mlp(torch.cat((torch.cos(args), torch.sin(args)), dim=-1).to(dtype=self.freqs.dtype))
 
 
 class FinalLayer(nn.Module):
@@ -170,44 +157,24 @@ class FinalLayer(nn.Module):
         return self.linear(self.norm_final(x) * (1 + scale.unsqueeze(1)) + shift.unsqueeze(1))
 
 
-@dataclass(frozen=True, slots=True)
-class DiffusionTransformerConfig:
-    mel_channels: int = 80
-    hidden_dimension: int = 512
-    heads: int = 8
-    layers: int = 13
-    content_codebook_size: int = 1_024
-    content_dimension: int = 512
-    style_dimension: int = 192
-    sequence_length: int = 16_384
-    wavenet_hidden_dimension: int = 512
-    wavenet_kernel_size: int = 5
-    wavenet_dilation_rate: int = 1
-    wavenet_layers: int = 8
-    wavenet_dropout: float = 0.2
-
-
 class DiffusionTransformer(nn.Module):
     input_pos: Tensor
 
-    def __init__(self, cfg: DiffusionTransformerConfig = DiffusionTransformerConfig()) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        h, wn_h, mel = cfg.hidden_dimension, cfg.wavenet_hidden_dimension, cfg.mel_channels
-        self.in_channels = self.out_channels = mel
-        self.transformer = Transformer(cfg.sequence_length, cfg.layers, cfg.heads, h)
+        h, mel, seq = 512, 80, 16_384
+        self.transformer = Transformer(seq, 13, 8, h)
         self.x_embedder = WeightNormLinear(mel, h)
-        self.cond_embedder = nn.Embedding(cfg.content_codebook_size, h)
-        self.cond_projection = nn.Linear(cfg.content_dimension, h)
-        self.t_embedder = TimestepEmbedder(h)
-        self.register_buffer("input_pos", torch.arange(cfg.sequence_length))
-        self.t_embedder2 = TimestepEmbedder(wn_h)
-        self.conv1, self.conv2 = nn.Linear(h, wn_h), nn.Conv1d(wn_h, mel, 1)
-        self.wavenet = WN(wn_h, cfg.wavenet_kernel_size, cfg.wavenet_dilation_rate, cfg.wavenet_layers, wn_h, cfg.wavenet_dropout)
-        self.final_layer = FinalLayer(wn_h)
-        self.res_projection = nn.Linear(h, wn_h)
+        self.cond_embedder = nn.Embedding(1_024, h)
+        self.cond_projection = nn.Linear(h, h)
+        self.t_embedder, self.t_embedder2 = TimestepEmbedder(h), TimestepEmbedder(h)
+        self.register_buffer("input_pos", torch.arange(seq))
+        self.conv1, self.conv2 = nn.Linear(h, h), nn.Conv1d(h, mel, 1)
+        self.wavenet, self.final_layer = WN(h), FinalLayer(h)
+        self.res_projection = nn.Linear(h, h)
         self.content_mask_embedder = nn.Embedding(1, h)
         self.skip_linear = nn.Linear(h + mel, h)
-        self.cond_x_merge_linear = nn.Linear(h + 2 * mel + cfg.style_dimension, h)
+        self.cond_x_merge_linear = nn.Linear(h + 2 * mel + 192, h)
 
     def prepare(self) -> None:
         param = self.transformer.norm.project_layer.weight
@@ -225,24 +192,20 @@ class DiffusionTransformer(nn.Module):
 
 
 class ConditionalFlowMatching(nn.Module):
-    def __init__(self, config: DiffusionTransformerConfig = DiffusionTransformerConfig()) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.estimator, self.in_channels, self.use_cuda_graph = DiffusionTransformer(config), config.mel_channels, False
+        self.estimator, self.use_cuda_graph = DiffusionTransformer(), False
         self._cuda_graphs: CudaGraphCache = OrderedDict()
 
     @torch.inference_mode()
-    def generate(self, condition: Tensor, lengths: Tensor, prompt: Tensor, style: Tensor, steps: int = 25, temperature: float = 1.0, guidance: float = 0.7) -> Tensor:
-        if steps < 1:
-            raise ValueError("Diffusion steps must be positive")
-        sample = torch.randn(condition.shape[0], self.in_channels, condition.shape[1], device=condition.device, dtype=condition.dtype) * temperature
+    def generate(self, condition: Tensor, lengths: Tensor, prompt: Tensor, style: Tensor) -> Tensor:
+        sample = torch.randn(condition.shape[0], 80, condition.shape[1], device=condition.device, dtype=condition.dtype)
         if self.use_cuda_graph:
-            if steps != 25 or temperature != 1.0 or guidance != 0.7:
-                raise ValueError("IndexTTS CUDA Graph requires the production flow settings")
-            return replay_cuda_graph(self._cuda_graphs, lambda s, c, ln, p, st: self._integrate(s, c, ln, p, st, 25, 0.7), (sample, condition, lengths, prompt, style))
-        return self._integrate(sample, condition, lengths, prompt, style, steps, guidance)
+            return replay_cuda_graph(self._cuda_graphs, self._integrate, (sample, condition, lengths, prompt, style))
+        return self._integrate(sample, condition, lengths, prompt, style)
 
-    def _integrate(self, sample: Tensor, condition: Tensor, lengths: Tensor, prompt: Tensor, style: Tensor, steps: int, guidance: float) -> Tensor:
-        times = torch.linspace(0, 1, steps + 1, device=condition.device, dtype=condition.dtype)
+    def _integrate(self, sample: Tensor, condition: Tensor, lengths: Tensor, prompt: Tensor, style: Tensor) -> Tensor:
+        times = torch.linspace(0, 1, 26, device=condition.device, dtype=condition.dtype)
         plen = prompt.size(-1)
         prompt_vals = torch.zeros_like(sample)
         prompt_vals[..., :plen] = prompt[..., :plen]
@@ -250,31 +213,27 @@ class ConditionalFlowMatching(nn.Module):
         time = times[0]
         for step in range(1, len(times)):
             delta = times[step] - times[step - 1]
-            if guidance > 0:
-                pred, uncond = self.estimator(
-                    torch.cat((sample, sample), dim=0), torch.cat((prompt_vals, torch.zeros_like(prompt_vals)), dim=0),
-                    lengths, torch.stack((time, time)),
-                    torch.cat((style, torch.zeros_like(style)), dim=0), torch.cat((condition, torch.zeros_like(condition)), dim=0),
-                ).chunk(2, dim=0)
-                deriv = (1 + guidance) * pred - guidance * uncond
-            else:
-                deriv = self.estimator(sample, prompt_vals, lengths, time.unsqueeze(0), style, condition)
-            sample = sample + delta * deriv
+            pred, uncond = self.estimator(
+                torch.cat((sample, sample), dim=0), torch.cat((prompt_vals, torch.zeros_like(prompt_vals)), dim=0),
+                lengths, torch.stack((time, time)),
+                torch.cat((style, torch.zeros_like(style)), dim=0), torch.cat((condition, torch.zeros_like(condition)), dim=0),
+            ).chunk(2, dim=0)
+            sample = sample + delta * (1.7 * pred - 0.7 * uncond)
             time = time + delta
             sample[:, :, :plen] = 0
         return sample
 
 
 class InterpolateRegulator(nn.Module):
-    def __init__(self, channels: int = 512, sampling_ratios: tuple[int, ...] = (1, 1, 1, 1), in_channels: int = 1_024, codebook_size: int = 2_048) -> None:
+    def __init__(self, channels: int = 512) -> None:
         super().__init__()
         self.model = nn.Sequential(
-            *(m for _ in sampling_ratios for m in (nn.Conv1d(channels, channels, 3, 1, 1), nn.GroupNorm(1, channels), nn.Mish())),
+            *(m for _ in range(4) for m in (nn.Conv1d(channels, channels, 3, 1, 1), nn.GroupNorm(1, channels), nn.Mish())),
             nn.Conv1d(channels, channels, 1, 1),
         )
-        self.embedding = nn.Embedding(codebook_size, channels)
+        self.embedding = nn.Embedding(2_048, channels)
         self.mask_token = nn.Parameter(torch.zeros(1, channels))
-        self.content_in_proj = nn.Linear(in_channels, channels)
+        self.content_in_proj = nn.Linear(1_024, channels)
 
     def forward(self, inputs: Tensor, lengths: Tensor) -> Tensor:
         mask = sequence_mask(lengths).unsqueeze(-1)
@@ -295,11 +254,8 @@ class AcousticModel(nn.Module):
         assert isinstance(cfm := self.models["cfm"], ConditionalFlowMatching)
         cfm.estimator.prepare()
 
-    def project_gpt_latent(self, latent: Tensor) -> Tensor:
-        return self.models["gpt_layer"](latent)
-
-    def regulate_length(self, embeddings: Tensor, lengths: Tensor) -> Tensor:
-        return self.models["length_regulator"](embeddings, lengths)
+    def project_gpt_latent(self, latent: Tensor) -> Tensor: return self.models["gpt_layer"](latent)
+    def regulate_length(self, embeddings: Tensor, lengths: Tensor) -> Tensor: return self.models["length_regulator"](embeddings, lengths)
 
     def generate_mel(self, condition: Tensor, lengths: Tensor, prompt: Tensor, style: Tensor) -> Tensor:
         assert isinstance(cfm := self.models["cfm"], ConditionalFlowMatching)

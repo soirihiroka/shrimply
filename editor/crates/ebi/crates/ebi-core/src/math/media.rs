@@ -30,10 +30,7 @@ pub fn element_size(
 }
 
 pub fn intrinsic_size(source: [u32; 2]) -> Result<[Fraction; 2], String> {
-    Ok([
-        Number::parse(&format!("{}px", source[0]))?.value,
-        Number::parse(&format!("{}px", source[1]))?.value,
-    ])
+    Ok(source.map(|px| Fraction::new(u64::from(px) * 3, 4u64)))
 }
 
 pub fn svg_dimensions(tree: &usvg::Tree) -> [u32; 2] {

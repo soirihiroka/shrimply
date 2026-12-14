@@ -113,17 +113,14 @@ impl Row {
         }
     }
     pub(in crate::app) fn tags(values: &[String], field: usize, choices: &mut Vec<Choice>) -> Self {
-        let model = shrimply_components_core::presentation::tag_editor(values);
-        let title = model::text(&model, "label").into();
-        let pills = model::items(&model["tags"])
+        let pills = values
             .iter()
             .enumerate()
             .map(|(n, tag)| {
+                let label = shrimply_i18n::text_args("Remove tag %{tag}", &[("tag", tag.clone())]);
                 let index = Choice::new(
-                    model::text(tag, "remove_label"),
-                    Command::ProjectSetting(ProjectSetting::RemoveTag(
-                        model::text(tag, "value").into(),
-                    )),
+                    label,
+                    Command::ProjectSetting(ProjectSetting::RemoveTag(tag.clone())),
                 )
                 .selector(format!("remove-tag.{n}"))
                 .push_to(choices);
@@ -131,9 +128,9 @@ impl Row {
             })
             .collect();
         Row::Entry {
-            title,
+            title: shrimply_i18n::text("Tags").into_owned(),
             field,
-            add: model::text(&model, "add_label").into(),
+            add: shrimply_i18n::text("Add tag").into_owned(),
             pills,
             height: 0.,
         }

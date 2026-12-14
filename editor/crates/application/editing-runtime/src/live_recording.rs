@@ -44,20 +44,13 @@ use uuid::Uuid;
 
 use crate::{CancelOnDrop, refresh_inspector};
 
+use shrimply_video_recording::LiveSessionEvent;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-use shrimply_video_recording::{LiveSessionEvent, LiveVideoSession, local_video_devices};
+use shrimply_video_recording::{LiveVideoSession, local_video_devices};
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod video_stub {
     use super::*;
-    pub(super) enum LiveSessionEvent {
-        Ready { width: u32, height: u32 },
-        Telemetry(LiveTelemetryMap),
-        RecordingStarted,
-        Cancelled,
-        Recorded(Result<FinishedVideoRecording, String>),
-        Error(String),
-    }
     pub(super) struct LiveVideoSession;
     impl LiveVideoSession {
         pub(super) fn start_screen(_: LiveVideoConfig) -> Result<Self, String> {
@@ -84,7 +77,7 @@ mod video_stub {
     }
 }
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-use video_stub::{LiveSessionEvent, LiveVideoSession};
+use video_stub::LiveVideoSession;
 
 const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
 const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(3);
@@ -275,7 +268,9 @@ pub struct LiveRecordingCoordinator {
     recordings: HashMap<Uuid, RecordingPass>,
     seen_recordings: HashSet<Uuid>,
     denied_previews: HashMap<Uuid, VideoSessionKey>,
+    #[cfg(not(target_os = "android"))]
     last_mesh_publish: Option<Instant>,
+    #[cfg(not(target_os = "android"))]
     mesh_publish_in_flight: Arc<AtomicBool>,
     device_revision: u64,
     expression_cache: TransformExpressionCache,
@@ -302,7 +297,9 @@ impl LiveRecordingCoordinator {
             recordings: HashMap::new(),
             seen_recordings: HashSet::new(),
             denied_previews: HashMap::new(),
+            #[cfg(not(target_os = "android"))]
             last_mesh_publish: None,
+            #[cfg(not(target_os = "android"))]
             mesh_publish_in_flight: Arc::new(AtomicBool::new(false)),
             device_revision: 0,
             expression_cache: TransformExpressionCache::default(),
@@ -438,7 +435,7 @@ impl LiveRecordingCoordinator {
             self.mesh_publish_in_flight.clone(),
             Arc::clone(&mesh.local_devices),
         );
-        thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             let devices: Vec<_> = shrimply_audio_engine::recording::local_audio_devices()
                 .into_iter()
                 .chain(local_video_devices(&previous))
@@ -480,7 +477,7 @@ impl LiveRecordingCoordinator {
         } else if mesh.connected
             && let (Some(project_id), Some(client)) = (mesh.project_id, mesh.client.clone())
         {
-            thread::spawn(move || {
+            shrimply_rpc::spawn_blocking(move || {
                 if let Err(error) = client.request_remote_screen_pick(project_id, item_id) {
                     tracing::warn!(%error, "could not request remote screen picker");
                 }

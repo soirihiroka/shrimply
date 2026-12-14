@@ -7,7 +7,7 @@ pub use param::{DynamicControl, DynamicValue, NumberRange, Param};
 
 pub use panko::{Color, LayerBlendMode};
 use serde::{Deserialize, Serialize};
-pub use shrimply_project_types::VideoSampleMethod;
+pub use shrimply_project_types::{VideoSampleMethod, VisitTimelines, model_enum};
 pub use shrimply_timeline_value::{
     FRACTION_ZERO, Time, deserialize_fraction, fraction_as_f64, fraction_as_label,
     fraction_denominator, fraction_from_f64, fraction_from_integer, fraction_is_finite,
@@ -18,8 +18,7 @@ pub const DEFAULT_TEXT_FONT_FAMILY: &str = ika_fonts::Font::DEFAULT_SANS_SERIF_F
 
 pub use ika_fonts::FontFamily;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, Hash, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(hash)]
 pub enum TextFontStyle {
     #[default]
     Normal,
@@ -33,8 +32,7 @@ pub struct FontVariation {
     pub value: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(hash)]
 pub enum TextHorizontalAlign {
     Left,
     #[default]
@@ -43,16 +41,14 @@ pub enum TextHorizontalAlign {
     Fill,
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(hash)]
 pub enum TextDirection {
     #[default]
     Horizontal,
     Vertical,
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(hash)]
 pub enum VerticalAlign {
     Top,
     Middle,
@@ -60,8 +56,7 @@ pub enum VerticalAlign {
     Bottom,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum]
 pub enum TextureAddressMode {
     #[default]
     Transparent,

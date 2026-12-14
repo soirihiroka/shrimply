@@ -42,15 +42,13 @@ impl MeshSnapshot {
         &self,
         media: LiveMediaKind,
     ) -> impl Iterator<Item = (Option<&MeshHostDevices>, &LiveDeviceDescriptor)> {
-        let local = self.local_devices.iter().map(|device| (None, device));
+        let local = self.local_devices.iter().map(|d| (None, d));
         let remote = self
             .hosts
             .iter()
-            .filter(|host| host.host_id != self.local_host_id)
-            .flat_map(|host| host.devices.iter().map(move |device| (Some(host), device)));
-        local
-            .chain(remote)
-            .filter(move |(_, device)| device.media == media)
+            .filter(|h| h.host_id != self.local_host_id)
+            .flat_map(|h| h.devices.iter().map(move |d| (Some(h), d)));
+        local.chain(remote).filter(move |(_, d)| d.media == media)
     }
 
     pub fn device(
@@ -59,18 +57,14 @@ impl MeshSnapshot {
         host_id: Option<&str>,
         device_id: Option<&str>,
     ) -> Option<&LiveDeviceDescriptor> {
+        let target_host = host_id.filter(|id| *id != self.local_host_id);
         self.devices(media)
-            .filter(|(host, _)| {
-                host.map(|host| host.host_id.as_str())
-                    == host_id.filter(|id| *id != self.local_host_id)
-            })
-            .map(|(_, device)| device)
-            .find(|device| match (media, device_id) {
-                (_, Some(id)) => device.id == id,
-                (LiveMediaKind::Video, None) => {
-                    device.id != shrimply_project_types::SCREEN_DEVICE_ID
-                }
-                (LiveMediaKind::Audio, None) => device.id.is_empty(),
+            .filter(|(host, _)| host.map(|h| h.host_id.as_str()) == target_host)
+            .map(|(_, d)| d)
+            .find(|d| match (media, device_id) {
+                (_, Some(id)) => d.id == id,
+                (LiveMediaKind::Video, None) => d.id != shrimply_project_types::SCREEN_DEVICE_ID,
+                (LiveMediaKind::Audio, None) => d.id.is_empty(),
             })
     }
 }
@@ -78,30 +72,32 @@ impl MeshSnapshot {
 fn same_devices(left: &[LiveDeviceDescriptor], right: &[LiveDeviceDescriptor]) -> bool {
     left.len() == right.len()
         && left.iter().zip(right).all(|(a, b)| {
-            a.id == b.id
-                && a.name == b.name
-                && a.media == b.media
-                && a.device_type == b.device_type
+            (&a.id, &a.name, a.media, &a.device_type) == (&b.id, &b.name, b.media, &b.device_type)
                 && a.features.len() == b.features.len()
                 && a.features.iter().zip(&b.features).all(|(a, b)| {
-                    a.id == b.id
-                        && a.label == b.label
-                        && a.kind == b.kind
-                        && a.read_only == b.read_only
-                        && a.keyframeable == b.keyframeable
-                        && a.auto_feature_id == b.auto_feature_id
+                    (
+                        &a.id,
+                        &a.label,
+                        &a.kind,
+                        a.read_only,
+                        a.keyframeable,
+                        &a.auto_feature_id,
+                    ) == (
+                        &b.id,
+                        &b.label,
+                        &b.kind,
+                        b.read_only,
+                        b.keyframeable,
+                        &b.auto_feature_id,
+                    )
                 })
         })
 }
 
 fn capture_sizes(sessions: &[LiveSessionSummary]) -> impl Iterator<Item = (Uuid, &str, [u32; 2])> {
-    sessions.iter().filter_map(|session| {
-        Some((
-            session.item_id,
-            session.host_id.as_str(),
-            session.capture_size()?,
-        ))
-    })
+    sessions
+        .iter()
+        .filter_map(|s| Some((s.item_id, s.host_id.as_str(), s.capture_size()?)))
 }
 
 /// New Live items in shared projects default to recording on their creator's device.
@@ -118,10 +114,10 @@ pub fn bind_new_clip(
     let clip = match address.kind() {
         shrimply_project_document::project::ItemKind::Video => project
             .video_item_mut(address)
-            .and_then(|item| item.live_item_mut()),
+            .and_then(|i| i.live_item_mut()),
         shrimply_project_document::project::ItemKind::Audio => project
             .audio_item_mut(address)
-            .and_then(|item| item.live_item_mut()),
+            .and_then(|i| i.live_item_mut()),
         _ => None,
     };
     if let Some(clip) = clip {
@@ -200,7 +196,7 @@ pub fn take_recording_requests(can_start: bool) -> Vec<LiveRecordingRequest> {
     }
     let (starts, stops) = requests
         .into_iter()
-        .partition(|request| matches!(request, LiveRecordingRequest::Start(_)));
+        .partition(|r| matches!(r, LiveRecordingRequest::Start(_)));
     mesh.recording_requests = starts;
     stops
 }
@@ -227,17 +223,16 @@ pub fn update_sync(
         guard.device_revision = guard.device_revision.wrapping_add(1);
     }
     guard.connected = connected;
-    if connected {
-        guard.hosts = hosts;
-        guard.active_sessions = active_sessions;
-        guard.live_recordings = live_recordings;
-        guard.live_playback = live_playback;
+    (
+        guard.hosts,
+        guard.active_sessions,
+        guard.live_recordings,
+        guard.live_playback,
+    ) = if connected {
+        (hosts, active_sessions, live_recordings, live_playback)
     } else {
-        guard.hosts.clear();
-        guard.active_sessions.clear();
-        guard.live_recordings.clear();
-        guard.live_playback.clear();
-    }
+        Default::default()
+    };
 }
 
 pub fn clear() {

@@ -56,6 +56,24 @@ pub struct Span {
     pub column: usize,
 }
 
+impl Span {
+    pub const fn len(self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.end <= self.start
+    }
+
+    pub const fn contains(self, offset: usize) -> bool {
+        self.start <= offset && offset < self.end
+    }
+
+    pub const fn contains_end(self, offset: usize) -> bool {
+        self.start <= offset && offset <= self.end
+    }
+}
+
 /// Source identity shared by visual and temporal layout metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceLocation {

@@ -42,14 +42,13 @@ impl<T: Send + 'static> ImportPreparation<T> {
         notify: impl FnOnce() + Send + 'static,
     ) -> Result<Self, String> {
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("project-media-import".into())
-            .spawn(move || {
-                if sender.send(prepare()).is_ok() {
-                    notify();
-                }
-            })
+        let runtime = shrimply_rpc::client_runtime()
             .map_err(|e| format!("Could not start media import: {e}"))?;
+        runtime.spawn_blocking(move || {
+            if sender.send(prepare()).is_ok() {
+                notify();
+            }
+        });
         Ok(Self(receiver))
     }
 

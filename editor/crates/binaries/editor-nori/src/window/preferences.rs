@@ -12,6 +12,16 @@ type Settings = std::collections::HashMap<String, std::collections::HashMap<Stri
 #[cfg(target_os = "linux")]
 type PortalSettings = std::sync::Arc<std::sync::Mutex<Settings>>;
 
+#[cfg(target_os = "linux")]
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+#[cfg(target_os = "linux")]
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub struct Preferences {
     pub buttons: WindowButtons,
     #[cfg(not(target_arch = "wasm32"))]
@@ -23,8 +33,7 @@ pub struct Preferences {
     pub accent: Option<Color<u8>>,
     pub text: TextOptions,
     #[cfg(target_os = "linux")]
-    // Dropping the last sender stops the settings subscription.
-    _monitor: async_channel::Sender<()>,
+    _monitor: Option<AbortOnDrop>,
     #[cfg(target_os = "linux")]
     portal: PortalSettings,
 }
@@ -41,8 +50,27 @@ impl Preferences {
             ":close"
         };
         #[cfg(target_os = "linux")]
-        let (monitor, cancelled) = async_channel::bounded(1);
-        let preferences = Self {
+        let portal: PortalSettings = Default::default();
+        #[cfg(target_os = "linux")]
+        let monitor = shrimply_rpc::client_runtime()
+            .inspect_err(|error| tracing::warn!(%error, "tokio runtime unavailable"))
+            .ok()
+            .map(|runtime| {
+                let portal = portal.clone();
+                let proxy = proxy.clone();
+                AbortOnDrop(
+                    runtime
+                        .spawn(async move {
+                            if let Err(error) = watch_settings(portal, proxy).await {
+                                tracing::warn!(%error, "desktop settings unavailable");
+                            }
+                        })
+                        .abort_handle(),
+                )
+            });
+        #[cfg(not(target_os = "linux"))]
+        let _ = proxy;
+        Self {
             buttons: WindowButtons::from_layout(layout),
             #[cfg(not(target_arch = "wasm32"))]
             wallpaper: None,
@@ -55,31 +83,7 @@ impl Preferences {
             #[cfg(target_os = "linux")]
             _monitor: monitor,
             #[cfg(target_os = "linux")]
-            portal: Default::default(),
-        };
-        #[cfg(target_os = "linux")]
-        {
-            let portal = preferences.portal.clone();
-            let proxy = proxy.clone();
-            std::thread::spawn(move || {
-                use futures_lite::future;
-                future::block_on(future::or(
-                    async {
-                        if let Err(error) = watch_settings(portal, proxy).await {
-                            tracing::warn!(%error, "desktop settings unavailable");
-                        }
-                    },
-                    async {
-                        let _ = cancelled.recv().await;
-                    },
-                ));
-            });
-            preferences
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = proxy;
-            preferences
+            portal,
         }
     }
 
@@ -191,7 +195,7 @@ const GROUPS: [&str; 5] = [
 
 #[cfg(target_os = "linux")]
 async fn watch_settings(portal: PortalSettings, proxy: EventLoopProxy<Event>) -> zbus::Result<()> {
-    use futures_lite::StreamExt;
+    use futures_util::StreamExt;
     let settings = shrimply_local_ipc::portal::desktop("org.freedesktop.portal.Settings").await?;
     let mut changes = settings.receive_signal("SettingChanged").await?;
     let initial: Settings = settings.call("ReadAll", &(GROUPS.as_slice(),)).await?;

@@ -1,10 +1,13 @@
 use crate::{
     Component, Frame, Theme,
     canvas::{
-        Color, FontId, Rect, TextFlow, TimelinePainter, Vec2, cached_layout_font, text_layout, vec2,
+        CachedText, Color, FontId, Rect, TextFlow, TimelinePainter, Vec2, cached_layout_font,
+        text_layout, text_layout_with_style, vec2,
     },
+    math::hbar,
 };
 use ika_fonts::typography::HeadingLevel;
+use std::rc::Rc;
 
 const SUBTITLE_ALPHA: f32 = 0.62;
 
@@ -27,23 +30,11 @@ impl<'a> Label<'a> {
         }
     }
 
-    pub fn subtitle(mut self, subtitle: &'a str) -> Self {
-        self.subtitle = subtitle;
-        self
-    }
-
-    pub fn font(mut self, font: FontId) -> Self {
-        self.font = font;
-        self
-    }
+    crate::setters!(subtitle: &'a str, font: FontId);
+    crate::setters!(some color: Color);
 
     pub fn heading(self, level: HeadingLevel) -> Self {
         self.font(FontId::heading(level))
-    }
-
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
     }
 
     /// Size of the unwrapped label, including its optional subtitle.
@@ -95,17 +86,11 @@ impl<'a> Label<'a> {
             return;
         }
         let supporting = FontId::supporting();
-        let title_h = self.font.line_height();
-        let sub_h = supporting.line_height();
+        let (title_h, sub_h) = (self.font.line_height(), supporting.line_height());
         let top = bounds.center().y - (title_h + sub_h).min(bounds.height()) * 0.5;
+        painter.draw_ellipsized(hbar(bounds, top, title_h), self.text, self.font, color);
         painter.draw_ellipsized(
-            Rect::from_xywh(bounds.left(), top, bounds.width(), title_h),
-            self.text,
-            self.font,
-            color,
-        );
-        painter.draw_ellipsized(
-            Rect::from_xywh(bounds.left(), top + title_h, bounds.width(), sub_h),
+            hbar(bounds, top + title_h, sub_h),
             self.subtitle,
             supporting,
             color.alpha_multiply(SUBTITLE_ALPHA),
@@ -141,15 +126,15 @@ impl<A, T: Theme> Component<A, T> for Readout<'_> {
             return;
         }
         let style = FontId::monospace().resolve();
-        let start = |width| {
+        let start = |w| {
             if self.trailing {
-                bounds.right() - width
+                bounds.right() - w
             } else {
-                bounds.center().x - width * 0.5
+                bounds.center().x - w * 0.5
             }
         };
         let color = frame.foreground();
-        let paint = |x, glyph: &crate::canvas::CachedText| {
+        let paint = |x, glyph: &CachedText| {
             frame.painter.draw_text(
                 vec2(x, bounds.center().y - glyph.size.y * 0.5),
                 glyph,
@@ -158,30 +143,23 @@ impl<A, T: Theme> Component<A, T> for Readout<'_> {
         };
         if !self.text.is_ascii() {
             // Preserve clusters, direction and fallback shaping.
-            let run = crate::canvas::text_layout_with_style(
-                self.text,
-                &style,
-                Some(bounds.width()),
-                false,
-            );
+            let run = text_layout_with_style(self.text, &style, Some(bounds.width()), false);
             if run.size.x <= bounds.width() {
                 paint(start(run.size.x), &run);
             }
             return;
         }
-        let cell = |text| crate::canvas::text_layout_with_style(text, &style, None, false);
+        let cell = |text| text_layout_with_style(text, &style, None, false);
         let advance = cell("0").size.x;
         let count = self.text.len();
         let ellipsis = (advance * count as f32 > bounds.width()).then(|| cell("…"));
-        let tail = ellipsis.as_ref().map_or(0., |glyph| glyph.size.x);
+        let tail = ellipsis.as_ref().map_or(0., |g| g.size.x);
         if tail > bounds.width() {
             return;
         }
-        let visible = if ellipsis.is_some() {
-            ((bounds.width() - tail) / advance) as usize
-        } else {
-            count
-        };
+        let visible = ellipsis
+            .as_ref()
+            .map_or(count, |_| ((bounds.width() - tail) / advance) as usize);
         let mut x = start(visible as f32 * advance + tail);
         let text = &self.text[..visible];
         let (value, suffix) = text.split_at(text.find(' ').unwrap_or(visible));
@@ -204,8 +182,8 @@ impl<A, T: Theme> Component<A, T> for Readout<'_> {
 }
 
 pub struct WrappedLabel {
-    title: std::rc::Rc<crate::canvas::CachedText>,
-    subtitle: Option<std::rc::Rc<crate::canvas::CachedText>>,
+    title: Rc<CachedText>,
+    subtitle: Option<Rc<CachedText>>,
     color: Option<Color>,
 }
 

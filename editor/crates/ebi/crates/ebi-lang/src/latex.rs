@@ -20,7 +20,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
             "Typeset LaTeX math in a Box. Pass math as a literal markup body or a raw string.",
             params![
                 "text": Type::String, ?"font_size": Type::length(), ?"color": Type::Color,
-                ?"display": Type::Bool, ?"font": Type::string_choices(MathFont::OPTIONS.map(|(n, _)| n)),
+                ?"display": Type::Bool, ?"font": MathFont::ty(),
                 ?"font_weight": Type::number(), ..common, ..[prelude::corner_radius_parameter()],
             ],
             Type::Element,

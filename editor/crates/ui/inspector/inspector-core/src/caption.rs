@@ -1,6 +1,6 @@
 use shrimply_project_document::project::{
-    CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, Color, HorizontalAlign,
-    Time, VerticalAlign,
+    CaptionEdgeStyle as Edge, CaptionFont as Font, CaptionItem, CaptionWritingDirection as Dir,
+    Color, HorizontalAlign as HAlign, Time, VerticalAlign as VAlign,
 };
 
 use crate::{ControlKind, InspectorControl, InspectorSection};
@@ -28,7 +28,7 @@ fn selector<T: Copy + Eq>(
         key,
         choices
             .iter()
-            .map(|&(_, k, l, icon)| (k.to_string(), l.to_string(), icon.map(str::to_string))),
+            .map(|&(_, k, l, icon)| (k.into(), l.into(), icon.map(str::to_string))),
     )
     .live_commit(EDIT_COMMIT)
 }
@@ -48,211 +48,176 @@ fn number(path: &str, label: &str, value: u16, min: u16, max: u16) -> InspectorC
 }
 
 fn color(path: &str, label: &str, color: Color<u8>, tooltip: &'static str) -> InspectorControl {
-    InspectorControl::new(ControlKind::Color, path, label)
-        .components(
-            [color.r, color.g, color.b, color.a]
-                .map(|c| c.to_string())
-                .to_vec(),
-        )
+    crate::present::color_control(path, label, color)
         .tooltip(tooltip)
         .live_commit(EDIT_COMMIT)
 }
 
 pub fn text_section(caption: &CaptionItem) -> InspectorSection {
-    let mut section = InspectorSection::default();
-    section.add(
-        InspectorControl::new(ControlKind::MultilineText, "/text", "Text")
-            .value(&caption.text)
-            .live_commit(EDIT_COMMIT),
-    );
-    section.add(selector(
-        "/writing_direction",
-        "Writing",
-        caption.writing_direction,
-        &[
-            (
-                CaptionWritingDirection::Horizontal,
-                "horizontal",
-                "Horizontal",
-                None,
-            ),
-            (
-                CaptionWritingDirection::VerticalRightToLeft,
-                "vertical_right_to_left",
-                "Vertical RTL",
-                None,
-            ),
-            (
-                CaptionWritingDirection::VerticalLeftToRight,
-                "vertical_left_to_right",
-                "Vertical LTR",
-                None,
-            ),
-            (
-                CaptionWritingDirection::RotatedLeftToRight,
-                "rotated_left_to_right",
-                "Rotated LTR",
-                None,
-            ),
-            (
-                CaptionWritingDirection::RotatedRightToLeft,
-                "rotated_right_to_left",
-                "Rotated RTL",
-                None,
+    InspectorSection {
+        controls: vec![
+            InspectorControl::new(ControlKind::MultilineText, "/text", "Text")
+                .value(&caption.text)
+                .live_commit(EDIT_COMMIT),
+            selector(
+                "/writing_direction",
+                "Writing",
+                caption.writing_direction,
+                &[
+                    (Dir::Horizontal, "horizontal", "Horizontal", None),
+                    (
+                        Dir::VerticalRightToLeft,
+                        "vertical_right_to_left",
+                        "Vertical RTL",
+                        None,
+                    ),
+                    (
+                        Dir::VerticalLeftToRight,
+                        "vertical_left_to_right",
+                        "Vertical LTR",
+                        None,
+                    ),
+                    (
+                        Dir::RotatedLeftToRight,
+                        "rotated_left_to_right",
+                        "Rotated LTR",
+                        None,
+                    ),
+                    (
+                        Dir::RotatedRightToLeft,
+                        "rotated_right_to_left",
+                        "Rotated RTL",
+                        None,
+                    ),
+                ],
             ),
         ],
-    ));
-    section
+    }
 }
 
 pub fn layout_section(caption: &CaptionItem) -> InspectorSection {
-    let mut section = InspectorSection::default();
-    section.add(selector(
-        "/h_align",
-        "H align",
-        caption.h_align,
-        &[
-            (
-                HorizontalAlign::Left,
-                "left",
-                "Left",
-                Some("text-left-symbolic"),
+    let mut section = InspectorSection {
+        controls: vec![
+            selector(
+                "/h_align",
+                "H align",
+                caption.h_align,
+                &[
+                    (HAlign::Left, "left", "Left", Some("text-left-symbolic")),
+                    (
+                        HAlign::Center,
+                        "center",
+                        "Center",
+                        Some("text-center-symbolic"),
+                    ),
+                    (HAlign::Right, "right", "Right", Some("text-right-symbolic")),
+                ],
             ),
-            (
-                HorizontalAlign::Center,
-                "center",
-                "Center",
-                Some("text-center-symbolic"),
+            selector(
+                "/v_align",
+                "V align",
+                caption.v_align,
+                &[
+                    (VAlign::Top, "top", "Top", Some("valign-start-symbolic")),
+                    (
+                        VAlign::Middle,
+                        "middle",
+                        "Middle",
+                        Some("valign-center-symbolic"),
+                    ),
+                    (
+                        VAlign::Bottom,
+                        "bottom",
+                        "Bottom",
+                        Some("valign-end-symbolic"),
+                    ),
+                ],
             ),
-            (
-                HorizontalAlign::Right,
-                "right",
-                "Right",
-                Some("text-right-symbolic"),
+            number(
+                "/position_x",
+                "Position X",
+                u16::from(caption.position_x),
+                0,
+                100,
+            ),
+            number(
+                "/position_y",
+                "Position Y",
+                u16::from(caption.position_y),
+                0,
+                100,
             ),
         ],
-    ));
-    section.add(selector(
-        "/v_align",
-        "V align",
-        caption.v_align,
-        &[
-            (
-                VerticalAlign::Top,
-                "top",
-                "Top",
-                Some("valign-start-symbolic"),
-            ),
-            (
-                VerticalAlign::Middle,
-                "middle",
-                "Middle",
-                Some("valign-center-symbolic"),
-            ),
-            (
-                VerticalAlign::Bottom,
-                "bottom",
-                "Bottom",
-                Some("valign-end-symbolic"),
-            ),
-        ],
-    ));
-    section.add(number(
-        "/position_x",
-        "Position X",
-        u16::from(caption.position_x),
-        0,
-        100,
-    ));
-    section.add(number(
-        "/position_y",
-        "Position Y",
-        u16::from(caption.position_y),
-        0,
-        100,
-    ));
+    };
     section.set_sensitive(caption.layout_enabled);
     section
 }
 
 pub fn appearance_section(caption: &CaptionItem) -> InspectorSection {
-    let mut section = InspectorSection::default();
-    section.add(number(
-        "/font_scale",
-        "Font size",
-        caption.font_scale,
-        75,
-        300,
-    ));
-    section.add(selector(
-        "/font",
-        "Font",
-        caption.font,
-        &[
-            (CaptionFont::Roboto, "roboto", "Roboto", None),
-            (
-                CaptionFont::MonospaceSerif,
-                "monospace_serif",
-                "Monospace Serif",
-                None,
+    let mut section = InspectorSection {
+        controls: vec![
+            number("/font_scale", "Font size", caption.font_scale, 75, 300),
+            selector(
+                "/font",
+                "Font",
+                caption.font,
+                &[
+                    (Font::Roboto, "roboto", "Roboto", None),
+                    (
+                        Font::MonospaceSerif,
+                        "monospace_serif",
+                        "Monospace Serif",
+                        None,
+                    ),
+                    (Font::Serif, "serif", "Serif", None),
+                    (
+                        Font::MonospaceSans,
+                        "monospace_sans",
+                        "Monospace Sans",
+                        None,
+                    ),
+                    (Font::Casual, "casual", "Casual", None),
+                    (Font::Cursive, "cursive", "Cursive", None),
+                    (
+                        Font::SmallCapitals,
+                        "small_capitals",
+                        "Small Capitals",
+                        None,
+                    ),
+                ],
             ),
-            (CaptionFont::Serif, "serif", "Serif", None),
-            (
-                CaptionFont::MonospaceSans,
-                "monospace_sans",
-                "Monospace Sans",
-                None,
+            selector(
+                "/edge_style",
+                "Edge",
+                caption.edge_style,
+                &[
+                    (Edge::None, "none", "None", None),
+                    (Edge::HardShadow, "hard_shadow", "Hard shadow", None),
+                    (Edge::Bevel, "bevel", "Bevel", None),
+                    (Edge::Glow, "glow", "Glow / outline", None),
+                    (Edge::SoftShadow, "soft_shadow", "Soft shadow", None),
+                ],
             ),
-            (CaptionFont::Casual, "casual", "Casual", None),
-            (CaptionFont::Cursive, "cursive", "Cursive", None),
-            (
-                CaptionFont::SmallCapitals,
-                "small_capitals",
-                "Small Capitals",
-                None,
+            color(
+                "/text_color",
+                "Text color",
+                caption.text_color,
+                "Caption text color",
+            ),
+            color(
+                "/background_color",
+                "Background",
+                caption.background_color,
+                "Caption background color",
+            ),
+            color(
+                "/edge_color",
+                "Edge color",
+                caption.edge_color,
+                "Caption edge color",
             ),
         ],
-    ));
-    section.add(selector(
-        "/edge_style",
-        "Edge",
-        caption.edge_style,
-        &[
-            (CaptionEdgeStyle::None, "none", "None", None),
-            (
-                CaptionEdgeStyle::HardShadow,
-                "hard_shadow",
-                "Hard shadow",
-                None,
-            ),
-            (CaptionEdgeStyle::Bevel, "bevel", "Bevel", None),
-            (CaptionEdgeStyle::Glow, "glow", "Glow / outline", None),
-            (
-                CaptionEdgeStyle::SoftShadow,
-                "soft_shadow",
-                "Soft shadow",
-                None,
-            ),
-        ],
-    ));
-    section.add(color(
-        "/text_color",
-        "Text color",
-        caption.text_color,
-        "Caption text color",
-    ));
-    section.add(color(
-        "/background_color",
-        "Background",
-        caption.background_color,
-        "Caption background color",
-    ));
-    section.add(color(
-        "/edge_color",
-        "Edge color",
-        caption.edge_color,
-        "Caption edge color",
-    ));
+    };
     section.set_sensitive(caption.styling_enabled);
     section
 }

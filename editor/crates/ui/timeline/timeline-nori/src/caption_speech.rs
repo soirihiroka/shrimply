@@ -1,8 +1,8 @@
+use async_channel::{self as channel, TryRecvError};
 use hashbrown::HashSet;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
-    mpsc::{self, TryRecvError},
 };
 
 use shrimply_audio_engine::GeneratedAudio;
@@ -18,6 +18,12 @@ use crate::{
 const PREVIEW_LENGTH: usize = 80;
 const ERROR_LENGTH: usize = 300;
 const FAILURE_DETAILS: usize = 8;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn speech_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    shrimply_rpc::client_runtime()
+        .map_err(|e| format!("Could not start speech network runtime: {e}"))
+}
 
 #[derive(Clone)]
 pub struct Handle {
@@ -182,7 +188,7 @@ enum Message {
 }
 
 pub(crate) struct Job {
-    receiver: mpsc::Receiver<Message>,
+    receiver: channel::Receiver<Message>,
     handle: Handle,
     revision: u64,
 }
@@ -194,7 +200,7 @@ impl Drop for Job {
 }
 
 struct GeneratedSpeech {
-    job: CaptionSpeechJob,
+    start: Time,
     file: GeneratedAudio,
     settings: shrimply_tts::TtsSettings,
 }
@@ -280,7 +286,7 @@ impl Scene {
         if options.settings.model.as_deref() != Some(options.model.id.as_str()) {
             return Err("Text-to-speech settings do not match the selected model".into());
         }
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = channel::unbounded();
         let handle = Handle::new();
         let worker = handle.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -296,20 +302,18 @@ impl Scene {
                 &directory,
             )
             .await;
-            let _ = sender.send(Message::Done(result));
+            let _ = sender.try_send(Message::Done(result));
         };
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(generate);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| format!("Could not start speech network runtime: {e}"))?;
-            std::thread::Builder::new()
-                .name("timeline-caption-speech".into())
-                .spawn(move || runtime.block_on(generate))
-                .map_err(|error| format!("Could not start speech generation: {error}"))?;
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(generate);
+            }
+            Err(_) => {
+                speech_runtime()?.spawn(generate);
+            }
         }
         self.active_caption_speech = Some(Job {
             receiver,
@@ -340,7 +344,7 @@ impl Scene {
                 }
                 Ok(Message::Done(value)) => break Some(Ok(value)),
                 Err(TryRecvError::Empty) => break None,
-                Err(TryRecvError::Disconnected) => break Some(Err(())),
+                Err(TryRecvError::Closed) => break Some(Err(())),
             }
         };
         let update = match terminal {
@@ -378,7 +382,7 @@ impl Scene {
             .generated
             .drain(..)
             .map(|speech| {
-                let start = speech.job.start.snapped(frame_step);
+                let start = speech.start.snapped(frame_step);
                 let item = AudioItem::builder(
                     start,
                     start
@@ -475,7 +479,7 @@ async fn run_generation(
     skipped: usize,
     options: Options,
     handle: Handle,
-    sender: &mpsc::Sender<Message>,
+    sender: &channel::Sender<Message>,
     #[cfg(not(target_arch = "wasm32"))] directory: &std::path::Path,
 ) -> RunResult {
     let total = jobs.len();
@@ -500,7 +504,7 @@ async fn run_generation(
             }
         };
         let job_preview = preview(&job.text, PREVIEW_LENGTH);
-        let _ = sender.send(Message::Progress(
+        let _ = sender.try_send(Message::Progress(
             index + 1,
             total,
             "Sending request…".into(),
@@ -508,21 +512,17 @@ async fn run_generation(
         ));
         let result = async {
             let request = shrimply_tts::speech_request(&options.model, &settings)?;
-            let speech = shrimply_tts::synthesize_async(
-                &options.server_url,
-                &guard.token,
-                &request,
-                |message| {
-                    let _ = sender.send(Message::Progress(
+            let speech =
+                shrimply_tts::synthesize(&options.server_url, &guard.token, &request, |message| {
+                    let _ = sender.try_send(Message::Progress(
                         index + 1,
                         total,
                         message.to_string(),
                         job_preview.clone(),
                     ));
                     !handle.is_cancelled()
-                },
-            )
-            .await?;
+                })
+                .await?;
             #[cfg(target_arch = "wasm32")]
             let file = GeneratedAudio::from_wav(&request.filename, speech.wav)?;
             #[cfg(not(target_arch = "wasm32"))]
@@ -538,7 +538,7 @@ async fn run_generation(
             Ok((file, speed)) => {
                 shrimply_tts::apply_speed_factor(&mut settings, &options.model, speed);
                 generated.push(GeneratedSpeech {
-                    job,
+                    start: job.start,
                     file,
                     settings,
                 });
@@ -616,10 +616,15 @@ fn summary(result: &RunResult, generated: usize, collision_failures: usize) -> S
 }
 
 fn preview(text: &str, limit: usize) -> String {
-    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.chars().count() <= limit {
-        compact
-    } else {
-        format!("{}…", compact.chars().take(limit).collect::<String>())
+    let mut out = String::new();
+    for (i, word) in text.split_whitespace().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() > limit {
+            return format!("{}…", out.chars().take(limit).collect::<String>());
+        }
     }
+    out
 }

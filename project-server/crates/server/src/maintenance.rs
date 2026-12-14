@@ -31,29 +31,24 @@ pub async fn exchange(_socket: &Path, _command: &str) -> Result<String, Status> 
     Err(Status::unimplemented("Remote maintenance is unavailable"))
 }
 
-pub fn action_name(plan: &Plan) -> Result<&'static str, Status> {
-    match plan.action() {
-        Action::Restart => Ok("restart"),
-        Action::Upgrade => Ok("upgrade"),
-        Action::Unspecified => Err(Status::invalid_argument("Unknown maintenance action")),
-    }
-}
-
-pub fn validate(plan: &Plan) -> Result<(), Status> {
-    action_name(plan)?;
+pub fn validate(plan: &Plan) -> Result<&'static str, Status> {
+    let action = match plan.action() {
+        Action::Restart => "restart",
+        Action::Upgrade => "upgrade",
+        Action::Unspecified => return Err(Status::invalid_argument("Unknown maintenance action")),
+    };
     if plan.protocol == 0
-        || plan.version.is_empty()
-        || plan.version.len() > 40
+        || !(1..=40).contains(&plan.version.len())
         || !plan
             .version
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
         || plan.revision.len() != 40
-        || !plan.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !plan.revision.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(Status::invalid_argument("Invalid project server build"));
     }
-    Ok(())
+    Ok(action)
 }
 
 pub async fn available(socket: &Path) -> Result<Plan, Status> {
@@ -62,13 +57,13 @@ pub async fn available(socket: &Path) -> Result<Plan, Status> {
     let [action, protocol, version, revision] = fields.as_slice() else {
         return Err(Status::not_found("No project server build has been staged"));
     };
-    let action = match *action {
-        "restart" => Action::Restart,
-        "upgrade" => Action::Upgrade,
-        _ => Action::Unspecified,
-    };
     let plan = Plan {
-        action: action.into(),
+        action: match *action {
+            "restart" => Action::Restart,
+            "upgrade" => Action::Upgrade,
+            _ => Action::Unspecified,
+        }
+        .into(),
         protocol: protocol.parse().unwrap_or_default(),
         version: (*version).into(),
         revision: (*revision).into(),

@@ -1,4 +1,5 @@
 use panko::Vec2;
+pub use shrimply_model_macros::{VisitTimelines, model_enum};
 pub mod live_device;
 pub mod tags;
 pub use live_device::{
@@ -23,16 +24,14 @@ pub struct CanvasSize {
 pub const MIN_CANVAS_DIMENSION: u32 = 1;
 pub const MAX_CANVAS_DIMENSION: u32 = 16_384;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum]
 pub enum AudioClipTransitionCurve {
     #[default]
     EqualPower,
     Linear,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(no_default, hash, schema)]
 pub enum TransitionSide {
     Intro,
     Outro,
@@ -146,20 +145,7 @@ mod tests {
     }
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    PartialEq,
-    Ord,
-    PartialOrd,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(no_default, hash, ord, schema)]
 pub enum TrackKind {
     Video,
     Comment,

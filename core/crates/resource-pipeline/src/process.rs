@@ -243,9 +243,7 @@ impl ProcessHost {
     /// Schedule raw background work on this host according to its concurrency policy.
     pub fn schedule(&self, job: impl FnOnce() + Send + 'static) {
         match self {
-            Self::Parallel => {
-                std::thread::spawn(job);
-            }
+            Self::Parallel => spawn_background(job),
             Self::Bounded(host) => host.enqueue(Box::new(job)),
         }
     }
@@ -319,7 +317,7 @@ impl BoundedHost {
         };
         if spawn_worker {
             let host = self.clone();
-            std::thread::spawn(move || host.worker_loop());
+            spawn_background(move || host.worker_loop());
         }
     }
 
@@ -338,6 +336,13 @@ impl BoundedHost {
             next();
         }
     }
+}
+
+fn spawn_background(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(target_arch = "wasm32"))]
+    shrimply_rpc::spawn_blocking(work);
+    #[cfg(target_arch = "wasm32")]
+    std::thread::spawn(work);
 }
 
 /// Spawn a non-blocking parallel local or server processing job that can be `.await`ed.

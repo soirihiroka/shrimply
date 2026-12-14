@@ -388,16 +388,21 @@ fn start_ocr(server: &str, capture: PngCapture) -> Result<Request, String> {
     let cancellation = CancellationToken::new(&server)?;
     let worker_cancellation = cancellation.clone();
     let (send, reply) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("preview-ocr".into())
-        .spawn(move || {
-            if worker_cancellation.is_cancelled() {
-                return;
-            }
-            let _ = send
-                .send(capture().and_then(|png| ocr::recognize(&server, &worker_cancellation, png)));
-        })
-        .map_err(|error| format!("Could not start preview OCR: {error}"))?;
+    shrimply_rpc::spawn(async move {
+        if worker_cancellation.is_cancelled() {
+            return;
+        }
+        let captured = tokio::task::spawn_blocking(move || capture())
+            .await
+            .map_err(|error| format!("Preview OCR capture failed: {error}"))
+            .and_then(|result| result);
+        let result = match captured {
+            Ok(png) => ocr::recognize(&server, &worker_cancellation, png).await,
+            Err(error) => Err(error),
+        };
+        let _ = send.send(result);
+    })
+    .map_err(|error| format!("Could not start preview OCR: {error}"))?;
     Ok(Request {
         cancellation,
         reply,

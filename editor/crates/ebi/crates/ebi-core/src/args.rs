@@ -40,6 +40,14 @@ impl<'a> Args<'a> {
         }
     }
 
+    pub fn opt_some(&self, name: &str) -> Result<Option<&'a Value>, String> {
+        match self.map.get(name) {
+            None | Some(Value::None) => Ok(None),
+            Some(Value::Some(v)) => Ok(Some(v.as_ref())),
+            _ => Err(self.err(name, "requires an optional value")),
+        }
+    }
+
     pub fn req(&self, name: &str) -> Result<&'a Value, String> {
         self.map.get(name).ok_or_else(|| match self.context {
             Some(ctx) => format!("{ctx} requires '{name}'"),
@@ -248,15 +256,20 @@ impl<'a> Args<'a> {
         }
     }
 
+    pub fn opt_parsed<T>(
+        &self,
+        name: &str,
+        parse: fn(&str) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        self.opt_str(name)?.map(parse).transpose()
+    }
+
     pub fn parsed<T>(
         &self,
         name: &str,
         default: T,
         parse: fn(&str) -> Result<T, String>,
     ) -> Result<T, String> {
-        match self.opt_str(name)? {
-            Some(text) => parse(text),
-            None => Ok(default),
-        }
+        Ok(self.opt_parsed(name, parse)?.unwrap_or(default))
     }
 }

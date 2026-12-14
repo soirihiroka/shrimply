@@ -9,7 +9,7 @@ use shrimply_visual_modifiers::{
 use crate::{
     ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
     InspectorSection, InspectorTarget, NumberSpec,
-    present::{DEG_SYM, POS_3D, SectionBuilder, UNIT, action_button, enum_text, range},
+    present::{DEG_SYM, POS_3D, SectionBuilder, UNIT, action_button, enum_text, fields, range},
 };
 
 pub(super) const NORMAL_MODES: &[(&str, &str)] = &[
@@ -25,46 +25,22 @@ pub(super) fn add_transform_and_material(
     material: &PbrMaterial,
     normals_commit: &'static str,
 ) {
-    let scale = NumberSpec {
-        minimum: 0.0,
-        ..POS_3D
-    };
-    b.vec3(
-        "transform/position",
-        "Position",
-        &transform.position,
-        POS_3D,
-    )
-    .vec3("transform/anchor", "Anchor", &transform.anchor, POS_3D)
-    .vec3(
-        "transform/rotation_degrees",
-        "Rotation",
-        &transform.rotation_degrees,
-        DEG_SYM,
-    )
-    .vec3_locked("transform/scale", "Scale", &transform.scale, scale, true)
-    .color("material/base_color", "Base color", &material.base_color);
-    for (field, label, tl, spec) in [
-        ("metallic", "Metallic", &material.metallic, UNIT),
-        (
-            "roughness",
-            "Roughness",
-            &material.roughness,
-            range(f64::from(MIN_ROUGHNESS), 1.0, ""),
-        ),
-        ("subsurface", "Subsurface", &material.subsurface, UNIT),
-        ("clearcoat", "Clearcoat", &material.clearcoat, UNIT),
-        ("sheen", "Sheen", &material.sheen, UNIT),
-        ("transmission", "Transmission", &material.transmission, UNIT),
-        (
-            "ior",
-            "Index of refraction",
-            &material.ior,
-            range(f64::from(MIN_IOR), f64::from(MAX_IOR), ""),
-        ),
-    ] {
-        b.f32(&format!("material/{field}"), label, tl, spec);
-    }
+    fields!(b, transform, "transform/";
+        vec3 position => "Position", POS_3D;
+        vec3 anchor => "Anchor", POS_3D;
+        vec3 rotation_degrees => "Rotation", DEG_SYM;
+        vec3_lock scale => "Scale", NumberSpec { minimum: 0.0, ..POS_3D };
+    );
+    fields!(b, material, "material/";
+        color base_color => "Base color";
+        f32 metallic => "Metallic", UNIT;
+        f32 roughness => "Roughness", range(f64::from(MIN_ROUGHNESS), 1.0, "");
+        f32 subsurface => "Subsurface", UNIT;
+        f32 clearcoat => "Clearcoat", UNIT;
+        f32 sheen => "Sheen", UNIT;
+        f32 transmission => "Transmission", UNIT;
+        f32 ior => "Index of refraction", range(f64::from(MIN_IOR), f64::from(MAX_IOR), "");
+    );
     b.choice(
         "material/normal_mode",
         "Normals",
@@ -90,7 +66,7 @@ pub(super) fn presentation(
         .file
         .as_deref()
         .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
+        .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     b.add(
         InspectorControl::new(ControlKind::ReadOnly, b.path("file"), "Model")

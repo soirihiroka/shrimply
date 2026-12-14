@@ -24,27 +24,20 @@ def run(connection: Connection, device_name: str) -> None:
         return convert_voice_iter
 
     def handle(payload: bytes, convert_voice_iter, send) -> None:
-        request = CONVERSION_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(payload))
-        send(ProgressEvent(message="Reading audio...", model=request.model, state="converting"))
-        rate, samples = decode_audio(request.audio)
-        conversion = convert_voice_iter(
-            request.model, (rate, samples.reshape(-1)), request.pitch_offset, request.f0_method,
-            weight_root=MODEL_DIRECTORY, speed=request.speed, maintain_pitch=request.maintain_pitch,
-        )
-        for status, message, output in conversion:
+        req = CONVERSION_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(payload))
+        send(ProgressEvent(message="Reading audio...", model=req.model, state="converting"))
+        rate, samples = decode_audio(req.audio)
+        conv = convert_voice_iter(req.model, (rate, samples.reshape(-1)), req.pitch_offset, req.f0_method, weight_root=MODEL_DIRECTORY, speed=req.speed, maintain_pitch=req.maintain_pitch)
+        for status, message, output in conv:
             if status == "error":
                 send(ErrorEvent(code="conversion_failed", message=message))
                 return
             if output is None:
-                send(ProgressEvent(message=message, model=request.model, state="loading" if message.startswith("Loading ") else "converting"))
+                send(ProgressEvent(message=message, model=req.model, state="loading" if message.startswith("Loading ") else "converting"))
                 continue
-            sample_rate, out_samples = output
-            conversion.close()
-            send(ResultEvent(result=ConvertedAudio(wav=encode_wav(np.asarray(out_samples, dtype=np.float32).reshape(-1), sample_rate))))
+            conv.close()
+            send(ResultEvent(result=ConvertedAudio(wav=encode_wav(np.asarray(output[1], dtype=np.float32).reshape(-1), output[0]))))
             return
         raise RuntimeError("Pneuma conversion finished without output audio")
 
-    run_worker_loop(
-        connection, device_name, worker_logger=logger, label="Pneuma conversion",
-        init=init, handle=handle, error_code="conversion_failed", sanitize_errors=True,
-    )
+    run_worker_loop(connection, device_name, worker_logger=logger, label="Pneuma conversion", init=init, handle=handle, error_code="conversion_failed", sanitize_errors=True)

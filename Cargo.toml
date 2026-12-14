@@ -85,7 +85,6 @@ members = [
     "editor/crates/media/visual/visual-core",
     "editor/crates/media/visual/video/video-recording",
     "editor/crates/media/visual/video/video-decoder",
-    "editor/crates/media/visual/video/decoder-pool",
     "editor/crates/media/visual/visual-frame",
     "vendor/npm",
     "vendor/vision",
@@ -251,8 +250,7 @@ flate2 = "1"
 fraction = "0.17"
 imbl = "7"
 good_lp = { version = "1", default-features = false, features = ["highs"] }
-zbus = "5"
-futures-lite = "2"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 chrono = "0.4"
 half = "2"
 hashbrown = { version = "0.17", features = ["serde"] }
@@ -308,7 +306,7 @@ tempfile = "3"
 tracing = "0.1"
 strum = "0.28"
 tracing-subscriber = "0.3"
-tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["fs", "io-std", "macros", "rt-multi-thread", "sync", "time"] }
 tract-core = "0.23"
 tract-onnx = "0.23"
 tract-pulse = "0.23"

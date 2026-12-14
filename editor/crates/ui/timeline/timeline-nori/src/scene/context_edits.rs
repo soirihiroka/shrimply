@@ -114,13 +114,20 @@ impl Scene {
         Ok(())
     }
 
+    pub(super) fn take_context_items(
+        &self,
+        edited: &mut Project,
+        missing_error: &str,
+    ) -> Result<(), String> {
+        for address in &self.context.selected {
+            edited.take_item(address).ok_or(missing_error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn delete_context_items(&mut self) -> Result<(), String> {
         let mut edited = self.project.borrow().clone();
-        for address in &self.context.selected {
-            edited
-                .take_item(address)
-                .ok_or("Selected item was removed before cutting")?;
-        }
+        self.take_context_items(&mut edited, "Selected item was removed before cutting")?;
         edited.prune_folded_sequences();
         self.commit_context_edit(edited, "cut-timeline-items", Some(Vec::new()))
     }
@@ -387,77 +394,37 @@ impl Scene {
     }
 
     pub(crate) fn insert_text_at_playhead(&mut self, text: String, start: Time) -> bool {
-        let step = self.project.borrow().frame_step();
+        let mut project = self.project.borrow_mut();
+        let step = project.frame_step();
         let start = start.snapped(step);
         let end = start
             .saturating_add(self.default_visual_duration)
             .snapped(step);
-        self.insert_text_range(text, None, start, end)
-    }
-
-    pub(crate) fn insert_text_range(
-        &mut self,
-        text: String,
-        target: Option<(TrackKind, usize)>,
-        start: Time,
-        end: Time,
-    ) -> bool {
         if text.is_empty() || end <= start {
             return false;
         }
-        let mut project = self.project.borrow_mut();
-        let (kind, track_index) = target.unwrap_or_else(|| {
-            let idx = project
-                .video_tracks
-                .iter()
-                .position(|t| t.items.iter().all(|i| i.end <= start || i.start >= end))
-                .unwrap_or_else(|| {
-                    project.video_tracks.push(project::VideoTrack::default());
-                    project.video_tracks.len() - 1
-                });
-            (TrackKind::Video, idx)
-        });
-        let item_index = match kind {
-            TrackKind::Comment => {
-                let Some(track) = project.comment_tracks.get_mut(track_index) else {
-                    return false;
-                };
-                items::insert_sorted(
-                    &mut track.items,
-                    project::CommentItem::new(start, end, text),
-                )
-            }
-            TrackKind::Caption => {
-                let Some(track) = project.caption_tracks.get_mut(track_index) else {
-                    return false;
-                };
-                items::insert_sorted(
-                    &mut track.items,
-                    project::CaptionItem::new(start, end, text),
-                )
-            }
-            TrackKind::Video => {
-                let canvas_size = project.canvas_size;
-                let Some(track) = project.video_tracks.get_mut(track_index) else {
-                    return false;
-                };
-                let mut item = project::VideoItem::text_item(canvas_size, start, end);
-                let project::VideoItemContent::Text(content) = &mut item.content else {
-                    unreachable!("text item constructor returned another item type");
-                };
-                content.text =
-                    shrimply_property_model::timeline_value::TimelineValue::new_const(text);
-                content.font_families = vec![self.default_text_font_family.clone()];
-                items::insert_sorted(&mut track.items, item)
-            }
-            TrackKind::Audio => return false,
+        let track_index = project
+            .video_tracks
+            .iter()
+            .position(|t| t.items.iter().all(|i| i.end <= start || i.start >= end))
+            .unwrap_or_else(|| {
+                project.video_tracks.push(project::VideoTrack::default());
+                project.video_tracks.len() - 1
+            });
+        let mut item = project::VideoItem::text_item(project.canvas_size, start, end);
+        let project::VideoItemContent::Text(content) = &mut item.content else {
+            unreachable!("text item constructor returned another item type");
         };
+        content.text = shrimply_property_model::timeline_value::TimelineValue::new_const(text);
+        content.font_families = vec![self.default_text_font_family.clone()];
+        let item_index = items::insert_sorted(&mut project.video_tracks[track_index].items, item);
         let selected = ItemKey {
-            kind,
+            kind: TrackKind::Video,
             track_index,
             item_index,
         };
-        let change = project_change_for_kinds(Some(project.duration()), [kind], true, false);
+        let change =
+            project_change_for_kinds(Some(project.duration()), [TrackKind::Video], true, false);
         project::commit_edit(&project, "insert-external-text");
         drop(project);
         pointer::set_timeline_selection(

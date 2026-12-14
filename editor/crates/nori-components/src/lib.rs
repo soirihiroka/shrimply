@@ -77,3 +77,16 @@ fn next_revision() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
+
+macro_rules! setters {
+    ($($(#[$meta:meta])* $name:ident : $ty:ty),* $(,)?) => {
+        $($(#[$meta])* pub fn $name(mut self, value: $ty) -> Self { self.$name = value; self })*
+    };
+    (some $($(#[$meta:meta])* $name:ident : $ty:ty),* $(,)?) => {
+        $($(#[$meta])* pub fn $name(mut self, value: $ty) -> Self { self.$name = Some(value); self })*
+    };
+    (flag $($(#[$meta:meta])* $name:ident),* $(,)?) => {
+        $($(#[$meta])* pub fn $name(mut self) -> Self { self.$name = true; self })*
+    };
+}
+pub(crate) use setters;

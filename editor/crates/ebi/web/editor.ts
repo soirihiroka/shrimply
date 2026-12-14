@@ -225,9 +225,6 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }, options);
     input.addEventListener("focus", () => reveal(false), options);
     input.addEventListener("blur", conceal, options);
-    for (const type of ["pointerup", "pointercancel"] as const) {
-      window.addEventListener(type, () => queueMicrotask(conceal), options);
-    }
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     input.addEventListener("input", () => { scroller[scrollOffsets[axis]] = input.valueAsNumber; }, options);
     input.addEventListener("pointerdown", event => {
@@ -235,7 +232,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
         restoreFocus = { id: event.pointerId, input };
       }
     }, options);
-    return { track, input, reveal };
+    return { track, input, reveal, conceal };
   });
   scroller.addEventListener("pointermove", (event) => {
     if (!event.buttons && event.pointerType !== "touch") {
@@ -244,6 +241,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }, options);
   for (const type of ["pointerup", "pointercancel"] as const) {
     window.addEventListener(type, event => {
+      for (const bar of scrollbars) queueMicrotask(bar.conceal);
       if (restoreFocus?.id !== event.pointerId) return;
       if (document.activeElement === restoreFocus.input) canvas.focus({ preventScroll: true });
       restoreFocus = undefined;
@@ -576,6 +574,10 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
     canvas.style.cursor = linked || (hoverPointer && foldAt(hoverPointer)) ? "pointer" : "";
 
+    const rowSpan = (start: number, end: number, from: number, to: number): [number, number] => {
+      const left = textWidth(displayed.slice(start, Math.max(start, from)));
+      return [textInset + left - scrollLeft, textWidth(displayed.slice(start, Math.min(end, to))) - left];
+    };
     for (let i = firstRow; i < lastRow; i++) {
       const y = inset + i * rowHeight - top;
       const { start, end, hardBreak, runs } = rows[i];
@@ -583,38 +585,33 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
         const color = syntaxColor(outline ? "bracket" : "occurrence");
         for (const range of ranges) {
           if (range.start >= end || range.end <= start) continue;
-          const left = textWidth(displayed.slice(start, Math.max(start, range.start)));
-          const right = textWidth(displayed.slice(start, Math.min(end, range.end)));
-          const x = textInset + left - scrollLeft;
-          if (outline) paint.rect(x + 0.5, y + 1.5, Math.max(1, right - left - 1), rowHeight - 3, color, true);
-          else paint.rect(x, y, right - left, rowHeight, color);
+          const [x, w] = rowSpan(start, end, range.start, range.end);
+          if (outline) paint.rect(x + 0.5, y + 1.5, Math.max(1, w - 1), rowHeight - 3, color, true);
+          else paint.rect(x, y, w, rowHeight, color);
         }
       }
       if (selection && !selectedMatch &&
           selection.end > start && (selection.start < end || hardBreak && selection.start === end)) {
-        const from = textWidth(displayed.slice(start, Math.max(selection.start, start)));
-        const to = textWidth(displayed.slice(start, Math.min(selection.end, end)));
-        paint.rect(textInset + from - scrollLeft, y, Math.max(2, to - from), rowHeight, syntaxColor("selection"));
+        const [x, w] = rowSpan(start, end, selection.start, selection.end);
+        paint.rect(x, y, Math.max(2, w), rowHeight, syntaxColor("selection"));
       }
       for (const match of matches) {
         if (match.start === match.end
           ? match.start < start || match.start > end || (match.start === end && !hardBreak && i + 1 < rows.length)
           : match.start >= end || match.end <= start) continue;
-        const from = textWidth(displayed.slice(start, Math.max(match.start, start)));
-        const to = textWidth(displayed.slice(start, Math.min(match.end, end)));
-        paint.rect(textInset + from - scrollLeft, y, Math.max(2, to - from), rowHeight, syntaxColor(match.active ? "active-find" : "find"));
+        const [x, w] = rowSpan(start, end, match.start, match.end);
+        paint.rect(x, y, Math.max(2, w), rowHeight, syntaxColor(match.active ? "active-find" : "find"));
       }
       let x = textInset - scrollLeft;
       for (const [kind, text] of runs) {
-        const advance = textWidth(text);
-        paint.text(text.replaceAll("\t", "    "), x, y + rowHeight / 2, syntaxColor(kind));
-        x += advance;
+        const expanded = text.replaceAll("\t", "    ");
+        paint.text(expanded, x, y + rowHeight / 2, syntaxColor(kind));
+        x += paint.measure(expanded);
       }
       for (const [from, to, kind] of underlines) {
         if (from >= end && !(hardBreak && from === end) || to <= start) continue;
-        const left = textWidth(displayed.slice(start, Math.max(start, from)));
-        const right = textWidth(displayed.slice(start, Math.min(end, to)));
-        paint.rect(textInset + left - scrollLeft, y + rowHeight - 2, Math.max(minDiagnosticWidth, right - left), 1.5, syntaxColor(kind));
+        const [ux, w] = rowSpan(start, end, from, to);
+        paint.rect(ux, y + rowHeight - 2, Math.max(minDiagnosticWidth, w), 1.5, syntaxColor(kind));
       }
     }
 
@@ -791,8 +788,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }, options);
   }
 
-  function pointerPosition(event: PointerEvent, clampToViewport = false) {
-    const bounds = canvas.getBoundingClientRect();
+  function pointerPosition(event: PointerEvent, clampToViewport = false, bounds = canvas.getBoundingClientRect()) {
     const localX = event.clientX - bounds.x;
     const localY = event.clientY - bounds.y;
     return {
@@ -800,20 +796,20 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       x: (clampToViewport ? Math.min(bounds.width, Math.max(gutterWidth, localX)) : localX) - textInset + scroller.scrollLeft,
     };
   }
-  function foldAt(event: PointerEvent) {
+  function foldAt(event: PointerEvent, bounds = canvas.getBoundingClientRect()) {
     if (!foldControls) return;
-    const x = event.clientX - canvas.getBoundingClientRect().x;
+    const x = event.clientX - bounds.x;
     if (x < gutterWidth - foldWidth || x >= gutterWidth) return;
-    const line = rows[pointerPosition(event).row]?.gutter;
+    const line = rows[pointerPosition(event, false, bounds).row]?.gutter;
     return line?.folded == null ? undefined : line;
   }
 
-  function inGutter(event: PointerEvent) {
-    return event.clientX - canvas.getBoundingClientRect().x < gutterWidth;
+  function inGutter(event: PointerEvent, bounds = canvas.getBoundingClientRect()) {
+    return event.clientX - bounds.x < gutterWidth;
   }
 
-  function toggleFold(event: PointerEvent) {
-    const line = foldAt(event);
+  function toggleFold(event: PointerEvent, bounds = canvas.getBoundingClientRect()) {
+    const line = foldAt(event, bounds);
     if (!line || !model.toggle_fold_at_line(line.number)) return false;
     canvas.focus({ preventScroll: true });
     draw();
@@ -842,8 +838,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     remainder.fill(0);
   }
 
-  function dragBounds() {
-    const bounds = canvas.getBoundingClientRect();
+  function dragBounds(bounds = canvas.getBoundingClientRect()) {
     return [Math.min(bounds.right, bounds.left + gutterWidth), bounds.top, bounds.right, bounds.bottom] as const;
   }
 
@@ -903,10 +898,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (event.button !== 0 || !event.isPrimary) return;
     hideHover();
     event.preventDefault();
-    if (event.pointerType !== "touch" && toggleFold(event)) return;
-    const { row, x } = pointerPosition(event);
+    const bounds = canvas.getBoundingClientRect();
+    if (event.pointerType !== "touch" && toggleFold(event, bounds)) return;
+    const { row, x } = pointerPosition(event, false, bounds);
     const hit = offsetAt(row, x);
-    const glyph = inGutter(event) ? undefined : glyphAt(row, x)?.visual;
+    const glyph = inGutter(event, bounds) ? undefined : glyphAt(row, x)?.visual;
     if (model.pointer_down(pointerInput(event, hit, glyph))) {
       canvas.setPointerCapture(event.pointerId);
       revealPointer(hit);
@@ -916,9 +912,10 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const wasLinking = definitionControl;
     definitionControl = controlPressed(event);
     hoverPointer = event.pointerType === "touch" ? undefined : event;
-    const [left, top, right, bottom] = dragBounds();
+    const bounds = canvas.getBoundingClientRect();
+    const [left, top, right, bottom] = dragBounds(bounds);
     const outside = event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
-    const { row, x } = pointerPosition(event, outside && canvas.hasPointerCapture(event.pointerId));
+    const { row, x } = pointerPosition(event, outside && canvas.hasPointerCapture(event.pointerId), bounds);
     const hit = offsetAt(row, x);
     if (model.pointer_move(pointerInput(event, hit))) {
       caretHit = hit;
@@ -932,11 +929,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       draw(!outside);
       return;
     }
-    const fold = foldAt(event);
+    const fold = foldAt(event, bounds);
     canvas.style.cursor = fold ? "pointer" : "";
     canvas.title = fold ? (fold.folded ? "Unfold" : "Fold") : "";
     if (wasLinking || definitionControl) draw();
-    const glyph = event.pointerType === "touch" || inGutter(event) ? undefined : glyphAt(row, x, true);
+    const glyph = event.pointerType === "touch" || inGutter(event, bounds) ? undefined : glyphAt(row, x, true);
     if (glyph && hovered?.visual === glyph.visual) {
       keepHover();
       return;

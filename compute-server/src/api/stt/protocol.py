@@ -3,7 +3,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 from api.media import AudioUpload
-from api.protocol import ErrorEvent, ProtocolModel, QueuedEvent
+from api.protocol import ErrorEvent, ModelProgressEvent, ModelResultEvent, ProtocolModel, QueuedEvent
 
 type ModelId = Literal[
     "nvidia/parakeet-tdt-0.6b-v3",
@@ -40,16 +40,8 @@ class Transcription(BaseModel):
     segments: list[Segment]
 
 
-class ProgressEvent(BaseModel):
-    kind: Literal["progress"] = "progress"
-    message: str
-    model: ModelId
-    state: WorkerState
-
-
-class ResultEvent(BaseModel):
-    kind: Literal["result"] = "result"
-    result: Transcription
+class ProgressEvent(ModelProgressEvent[ModelId, WorkerState]): ...
+class ResultEvent(ModelResultEvent[Transcription]): ...
 
 
 type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]

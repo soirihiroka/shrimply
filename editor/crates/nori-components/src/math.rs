@@ -1,4 +1,44 @@
-use crate::canvas::{Rect, Vec2, vec2};
+use crate::canvas::{Affine2, Rect, Vec2, vec2};
+
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub(crate) fn is_empty(rect: Rect) -> bool {
+    rect.size().min_element() <= 0.
+}
+
+pub(crate) fn transform_rect(transform: Affine2, rect: Rect) -> Rect {
+    Rect::from_min_max(
+        transform.transform_point2(rect.min),
+        transform.transform_point2(rect.max),
+    )
+}
+
+pub(crate) fn canvas_size(size: Vec2) -> [u32; 2] {
+    size.ceil().max(Vec2::ONE).as_uvec2().to_array()
+}
+
+pub(crate) fn hbar(rect: Rect, y: f32, h: f32) -> Rect {
+    Rect::from_xywh(rect.left(), y, rect.width(), h)
+}
+
+pub(crate) fn square_at(center: Vec2, side: f32) -> Rect {
+    Rect::from_center_size(center, Vec2::splat(side))
+}
+
+pub(crate) fn viewport_reveal(raw: Rect, hit: &mut Rect, viewport: Option<Rect>) -> f32 {
+    let Some(vp) = viewport.filter(|vp| vp.height() > 0.) else {
+        return 0.;
+    };
+    let reveal_y = (raw.top() - vp.top()).min(0.) + (raw.bottom() - vp.bottom()).max(0.);
+    if hit.height() <= 0. {
+        let edge = raw.top().clamp(vp.top(), vp.bottom());
+        hit.min.y = edge;
+        hit.max.y = edge;
+    }
+    reveal_y
+}
 
 pub(crate) fn clipped(rect: Rect, clip: Option<Rect>) -> Rect {
     clip.map_or(rect, |clip| {
@@ -17,12 +57,13 @@ pub(crate) fn inset_xy(rect: Rect, x: f32, y: f32) -> Rect {
 // GTK's indeterminate progress button sweeps one quarter of the bar
 // across the width and back over a two-second cycle.
 pub(crate) fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
-    let (start, width) = if let Some(fraction) = fraction {
-        (0., fraction)
-    } else {
-        let phase = (activity_elapsed().as_millis() % 2000) as f32 / 1000.;
-        ((1. - (phase - 1.).abs()) * 0.75, 0.25)
-    };
+    let (start, width) = fraction.map_or_else(
+        || {
+            let phase = (activity_elapsed().as_millis() % 2000) as f32 / 1000.;
+            ((1. - (phase - 1.).abs()) * 0.75, 0.25)
+        },
+        |fraction| (0., fraction),
+    );
     Rect::from_xywh(
         bounds.left() + bounds.width() * start,
         bounds.bottom() - 2.,
@@ -37,7 +78,7 @@ pub(crate) fn activity_elapsed() -> std::time::Duration {
     START.get_or_init(Instant::now).elapsed()
 }
 
-pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: crate::canvas::Vec2) -> Rect {
+pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: Vec2) -> Rect {
     const GAP: f32 = 4.;
     let below = anchor.bottom() + GAP;
     let y = if below + size.y <= viewport.bottom() {
@@ -45,7 +86,7 @@ pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: crate::canvas::
     } else {
         anchor.top() - GAP - size.y
     };
-    let origin = crate::canvas::vec2(anchor.center().x - size.x / 2., y);
+    let origin = vec2(anchor.center().x - size.x / 2., y);
     Rect::from_min_size(origin.min(viewport.max - size).max(viewport.min), size)
 }
 
@@ -79,7 +120,7 @@ impl SwitchDrag {
 // AdwSwipeTracker uses the nearest snap point for a slow release. A fling
 // from the open stop toward the only other stop commits the dismissal.
 pub(crate) fn dismiss_sheet(fraction: f64, speed: f32) -> bool {
-    const FLING: f32 = 300.; // 0.3 logical px/ms
+    const FLING: f32 = 300.;
     if speed.abs() < FLING {
         fraction >= 0.5
     } else {

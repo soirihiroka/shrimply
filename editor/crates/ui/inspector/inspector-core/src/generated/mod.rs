@@ -26,25 +26,3 @@ pub fn set_field(item: &mut VideoItem, path: &str, value: &str) -> Option<Result
         .then(|| text::set_field(item, path, value))
         .flatten()
 }
-
-#[derive(Clone, Copy)]
-pub(crate) enum StepTimeline {
-    Shape,
-    Rounding,
-    HorizontalAlign,
-    VerticalAlign,
-    Direction,
-    FontStyle,
-}
-
-pub(crate) fn step_timeline(path: &str) -> Option<StepTimeline> {
-    match path {
-        shape::SHAPE_PATH => Some(StepTimeline::Shape),
-        shape::ROUNDING_PATH => Some(StepTimeline::Rounding),
-        text::HORIZONTAL_ALIGN_PATH => Some(StepTimeline::HorizontalAlign),
-        text::VERTICAL_ALIGN_PATH => Some(StepTimeline::VerticalAlign),
-        text::DIRECTION_PATH => Some(StepTimeline::Direction),
-        text::FONT_STYLE_PATH => Some(StepTimeline::FontStyle),
-        _ => None,
-    }
-}

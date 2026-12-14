@@ -1,16 +1,10 @@
 use shrimply_project_document::project::{AlphaMaskShape, VisualAlphaMask, VisualAlphaMaskTarget};
 
 use crate::{
-    InspectorController, InspectorRuntime, InspectorTarget, NumberConstraint, NumberMapping,
-    NumberSpec,
+    InspectorController, InspectorRuntime, InspectorTarget, NumberSpec,
     item::{ControlPreviewFocus, PreviewFocusTarget},
     present::{SectionBuilder, num},
 };
-
-const SHAPE_COMMIT: &str = "alpha-mask-shape";
-const INVERT_COMMIT: &str = "invert-alpha-mask";
-const VECTOR_COMMIT: &str = "visual-alpha-mask-vector";
-const SCALAR_COMMIT: &str = "visual-alpha-mask-scalar";
 
 pub(crate) fn attach(
     mut item: crate::InspectorItem,
@@ -34,7 +28,11 @@ pub(crate) fn attach(
 
     let def = NumberSpec::default();
     let pct = num(0.0, 100.0, 1.0, 1, "%");
-    let mut b = SectionBuilder::new(base, runtime).commits(SCALAR_COMMIT, VECTOR_COMMIT, "");
+    let mut b = SectionBuilder::new(base, runtime).commits(
+        "visual-alpha-mask-scalar",
+        "visual-alpha-mask-vector",
+        "",
+    );
     b.enum_choice(
         "shape",
         "Shape",
@@ -44,9 +42,9 @@ pub(crate) fn attach(
             (AlphaMaskShape::Ellipse, "Ellipse"),
             (AlphaMaskShape::Polygon, "Polygon"),
         ],
-        SHAPE_COMMIT,
+        "alpha-mask-shape",
     )
-    .toggle("invert", "Invert", mask.invert, INVERT_COMMIT)
+    .toggle("invert", "Invert", mask.invert, "invert-alpha-mask")
     .vec2(
         "center",
         "Center",
@@ -62,43 +60,22 @@ pub(crate) fn attach(
         ["W", "H"],
         false,
     )
-    .f32_mapped(
+    .f32_c(
         "rotation_degrees",
         "Rotation",
         &mask.rotation_degrees,
         num(def.minimum, def.maximum, 1.0, 1, "°"),
-        (NumberMapping::Linear, true),
-        false,
     );
-    for (include, field, label, tl) in [
-        (
-            mask.shape == AlphaMaskShape::Rectangle,
+    if mask.shape == AlphaMaskShape::Rectangle {
+        b.pct_f32(
             "rounding",
             "Roundness",
             &mask.rounding,
-        ),
-        (true, "feather", "Feather", &mask.feather),
-    ] {
-        if include {
-            b.add(
-                crate::present::layered_scalar(
-                    b.path(field),
-                    label,
-                    tl,
-                    runtime,
-                    pct,
-                    8,
-                    SCALAR_COMMIT,
-                )
-                .number_constraint(NumberConstraint {
-                    minimum: Some(0.0),
-                    maximum: Some(1.0),
-                    integer: false,
-                })
-                .scale_number_display(100.0),
-            );
-        }
+            pct,
+            Some((0.0, 1.0)),
+        );
     }
+    b.pct_f32("feather", "Feather", &mask.feather, pct, Some((0.0, 1.0)));
     let mut section = b.finish(owner_id);
     section.set_preview_focus(preview_focus);
     item.section.controls.extend(section.controls);
@@ -110,21 +87,20 @@ pub fn preview_focus(
     target: VisualAlphaMaskTarget,
     mask: bool,
 ) -> ControlPreviewFocus {
+    use shrimply_project_document::project as p;
     let (card_key, owner_id, facet) = match (target, mask) {
         (VisualAlphaMaskTarget::Compositing, true) => (
-            "compositing".to_string(),
+            "compositing".into(),
             item_id,
-            shrimply_project_document::project::COMPOSITING_ALPHA_MASK_PREVIEW_FACET,
+            p::COMPOSITING_ALPHA_MASK_PREVIEW_FACET,
         ),
-        (VisualAlphaMaskTarget::Compositing, false) => (
-            "compositing".to_string(),
-            item_id,
-            shrimply_project_document::project::ITEM_PREVIEW_FACET,
-        ),
+        (VisualAlphaMaskTarget::Compositing, false) => {
+            ("compositing".into(), item_id, p::ITEM_PREVIEW_FACET)
+        }
         (VisualAlphaMaskTarget::Modifier(id), true) => (
             format!("modifier:{id}"),
             id,
-            shrimply_project_document::project::MODIFIER_ALPHA_MASK_PREVIEW_FACET,
+            p::MODIFIER_ALPHA_MASK_PREVIEW_FACET,
         ),
         (VisualAlphaMaskTarget::Modifier(id), false) => (
             format!("modifier:{id}"),

@@ -20,30 +20,18 @@ pub const MAX_DRAW_ITEMS: usize = 4096;
 const SVG_PADDING: f64 = 1.;
 const SVG_STROKE_WIDTH_EM: f64 = 1.5 / 40.;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MathFont {
-    #[default]
-    Math,
-    Serif,
-    SansSerif,
-    Monospace,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum MathFont ("Tex math font", OPTIONS) {
+        #[default]
+        Math => "math",
+        Serif => "serif",
+        SansSerif => "sans-serif",
+        Monospace => "monospace",
+    }
 }
 
 impl MathFont {
-    pub const OPTIONS: [(&'static str, Self); 4] = [
-        ("math", Self::Math),
-        ("serif", Self::Serif),
-        ("sans-serif", Self::SansSerif),
-        ("monospace", Self::Monospace),
-    ];
-
-    pub fn parse(name: &str) -> Result<Self, String> {
-        Self::OPTIONS
-            .iter()
-            .find_map(|&(k, v)| (k == name).then_some(v))
-            .ok_or_else(|| format!("unknown Tex math font {name:?}"))
-    }
-
     fn command(self, bold: bool) -> Option<&'static str> {
         match (self, bold) {
             (Self::Math, false) => None,

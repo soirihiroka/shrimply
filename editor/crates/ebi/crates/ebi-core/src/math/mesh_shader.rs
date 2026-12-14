@@ -480,7 +480,7 @@ pub struct Generator {
 
 impl Generator {
     pub const COUNTS: [&str; 2] = ["vertex_count", "triangle_count"];
-    const STAGES: [Stage; 2] = [Stage::GenerateVertices, Stage::GenerateTriangles];
+    pub const STAGES: [Stage; 2] = [Stage::GenerateVertices, Stage::GenerateTriangles];
     const MAX_VERTICES: usize = u16::MAX as usize + 1;
     const MAX_TRIANGLES: usize = 2 * Self::MAX_VERTICES;
 

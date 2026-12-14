@@ -308,7 +308,7 @@ impl Surface {
         if let Some(p) = self.provider.as_mut() {
             p.provider.on_base_frame_presented(revision);
             self.context_invalidated |=
-                self.sequence == PointerSequence::Idle && revision >= p.project_revision;
+                self.sequence == PointerSequence::Idle && revision >= p.data.project_revision;
         }
         self.frame_pending |= overlay_changed;
         self.presented = Some((revision, position));
@@ -345,17 +345,14 @@ impl Surface {
         {
             self.focused = None;
         }
-        let Some(address) = selected else {
-            return Ok(None);
-        };
-        let Some(item) = project.video_item(address) else {
+        let Some((address, item)) = selected.and_then(|a| Some((a, project.video_item(a)?))) else {
             return Ok(None);
         };
         let target = self
             .focused
             .as_ref()
-            .filter(|(owner, target)| owner == address && item.owns_preview_target(*target))
-            .map_or_else(|| item.default_preview_target(), |(_, target)| *target);
+            .filter(|(owner, t)| owner == address && item.owns_preview_target(*t))
+            .map_or_else(|| item.default_preview_target(), |(_, t)| *t);
         Ok(Some((address, target)))
     }
 
@@ -381,14 +378,14 @@ impl Surface {
         let position = self.displayed_position(clock);
         let stale = self.context_invalidated
             || self.provider.as_ref().is_some_and(|p| {
-                !p.audio_analysis.same_frame(&self.audio)
-                    || selection != Some((&p.item, p.target))
-                    || p.project_revision != clock.revision
-                    || p.timeline_position != position
-                    || p.viewport != layout.viewport
-                    || project.video_item(&p.item).is_some_and(|item| {
+                !p.data.audio_analysis.same_frame(&self.audio)
+                    || selection != Some((&p.data.item, p.data.target))
+                    || p.data.project_revision != clock.revision
+                    || p.data.timeline_position != position
+                    || p.data.viewport != layout.viewport
+                    || project.video_item(&p.data.item).is_some_and(|item| {
                         item.is_live()
-                            && p.source_bounds.get(&item.id)
+                            && p.data.source_bounds.get(&item.id)
                                 != Some(&provider::item_source_bounds(project, item))
                     })
             });
@@ -465,36 +462,36 @@ impl Surface {
         snap: Option<(f32, bool)>,
         event: PointerEvent<'_>,
     ) -> PreviewResponse {
-        match event {
-            PointerEvent::Begin(_) if self.sequence != PointerSequence::Idle => {
+        match (event, self.sequence) {
+            (PointerEvent::Begin(_), s) if s != PointerSequence::Idle => {
                 return PreviewResponse::IGNORED;
             }
-            PointerEvent::Samples { .. } if self.sequence != PointerSequence::Active => {
+            (PointerEvent::Samples { .. }, s) if s != PointerSequence::Active => {
                 return PreviewResponse::IGNORED;
             }
-            PointerEvent::End(_) | PointerEvent::Cancel
-                if self.sequence == PointerSequence::Suppressed =>
-            {
+            (PointerEvent::End(_) | PointerEvent::Cancel, PointerSequence::Suppressed) => {
                 self.sequence = PointerSequence::Idle;
                 if std::mem::take(&mut self.context_invalidated) {
                     self.provider = None;
                 }
                 return PreviewResponse::IGNORED;
             }
-            PointerEvent::End(_) | PointerEvent::Cancel
-                if self.sequence != PointerSequence::Active =>
-            {
+            (PointerEvent::End(_) | PointerEvent::Cancel, s) if s != PointerSequence::Active => {
                 return PreviewResponse::IGNORED;
             }
             _ => {}
         }
+        let strip_time = |s: PointerSample| PointerSample {
+            time_millis: 0,
+            ..s
+        };
         let input = match event {
-            PointerEvent::Begin(mut input)
-            | PointerEvent::Samples { mut input, .. }
-            | PointerEvent::End(mut input) => {
-                input.sample.time_millis = 0;
-                Some(input)
-            }
+            PointerEvent::Begin(i)
+            | PointerEvent::Samples { input: i, .. }
+            | PointerEvent::End(i) => Some(PointerInput {
+                sample: strip_time(i.sample),
+                ..i
+            }),
             _ => None,
         };
         let mut response = PreviewResponse::IGNORED;
@@ -529,14 +526,7 @@ impl Surface {
             }
             PointerEvent::Samples { samples, .. } => {
                 self.pointer_moved |= self.pointer_input.zip(input).is_some_and(|(a, b)| {
-                    a.sample != b.sample
-                        || samples.iter().any(|&s| {
-                            a.sample
-                                != PointerSample {
-                                    time_millis: 0,
-                                    ..s
-                                }
-                        })
+                    a.sample != b.sample || samples.iter().any(|&s| a.sample != strip_time(s))
                 });
                 self.pointer_input = input;
             }
@@ -821,7 +811,7 @@ impl Surface {
                 false,
                 |p, ctx, e| p.on_cancel(ctx, e),
             );
-            r.edit.refresh |= std::mem::replace(&mut p.deferred_refresh, PreviewRefresh::NONE);
+            r.edit.refresh |= std::mem::replace(&mut p.data.deferred_refresh, PreviewRefresh::NONE);
             r.edit = r.edit.canceled();
             self.retiring_provider = p.provider.base_frame_exclusion().is_some().then_some(p);
             r
@@ -873,14 +863,14 @@ impl Surface {
     pub fn live_base_requested(&mut self, revision: u64) {
         self.live_base_in_flight = Some(revision);
         if let Some(p) = self.provider.as_mut() {
-            p.project_revision = revision;
+            p.data.project_revision = revision;
         }
     }
 
     pub fn project_committed(&mut self, revision: u64) {
         self.history_revision = Some(shrimply_project_document::project::history_revision());
         if let Some(p) = self.provider.as_mut() {
-            p.project_revision = revision;
+            p.data.project_revision = revision;
             p.provider.on_project_committed(revision);
             self.context_invalidated = !p.provider.keeps_frame_until_base();
         }
@@ -922,7 +912,7 @@ impl Surface {
             Corners::Round(0.0),
         );
         if let Some(retiring) = self.retiring_provider.as_mut() {
-            retiring.viewport = layout.viewport;
+            retiring.data.viewport = layout.viewport;
         }
         if let Some(p) = self
             .provider

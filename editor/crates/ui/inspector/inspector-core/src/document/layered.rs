@@ -1,6 +1,11 @@
 use panko::{Vec2, Vec3};
-use shrimply_project_document::project::PaintDrawing;
-use shrimply_property_model::{Color, timeline_value::TimelineBool};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use shrimply_project_document::project::{PaintDrawing, Time};
+use shrimply_property_model::Color;
+use shrimply_property_model::timeline_value::{
+    TimelineBase, TimelineBool, TimelineStep, TimelineValue, TimelineValueType,
+};
 
 use crate::{
     ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorExpressionOutput,
@@ -8,6 +13,27 @@ use crate::{
 };
 
 impl InspectorController {
+    fn set_kfs_enabled<T: TimelineValueType + DeserializeOwned + Serialize>(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        enabled: bool,
+        commit: InspectorCommit<'_>,
+        normalize: impl FnOnce(&mut TimelineValue<T>),
+    ) -> Result<(), String> {
+        self.edit_json_timeline::<T>(target, path, EditKind::Structural, commit, |v, rt| {
+            let time = rt
+                .keyframe_playhead
+                .ok_or("keyframe time is no longer available")?;
+            let current = v.value_at(rt.local_time.unwrap_or(Time::ZERO));
+            let changed = crate::keyframe_model::set_keyframes_enabled(v, time, current, enabled);
+            if changed {
+                normalize(v);
+            }
+            Ok(changed)
+        })
+    }
+
     pub fn control_expression_output(
         &self,
         target: &InspectorTarget,
@@ -18,54 +44,53 @@ impl InspectorController {
         if let Some(id) = control.timeline_id {
             self.ensure_timeline(target, path, id)?;
         }
+        macro_rules! eval_fmt {
+            ($ty:ty, $fmt:expr) => {{
+                let out = self.video_expression_output::<$ty>(target, path)?;
+                ($fmt(out.value), out.error)
+            }};
+        }
         let (value, error) = match control.kind {
             ControlKind::LayeredDrawing => {
-                let out = self.video_expression_output::<PaintDrawing>(target, path)?;
-                (crate::paint::drawing_summary(&out.value), out.error)
+                eval_fmt!(PaintDrawing, |v| crate::paint::drawing_summary(&v))
             }
             ControlKind::LayeredBoolean => {
-                let out = self.video_expression_output::<TimelineBool>(target, path)?;
-                (out.value.get().to_string(), out.error)
+                eval_fmt!(TimelineBool, |v: TimelineBool| v.get().to_string())
             }
             ControlKind::LayeredSelector => {
-                let out = self.step_expression_output(target, path)?;
+                let out = crate::timeline::dispatch_step!(self, target, path, T, {
+                    let outcome = self.video_expression_output::<T>(target, path)?;
+                    let value = T::variants()
+                        .iter()
+                        .find(|v| v.value == outcome.value)
+                        .expect("evaluated timeline step must be one of its declared variants")
+                        .key
+                        .to_string();
+                    Ok(InspectorExpressionOutput {
+                        value,
+                        error: outcome.error,
+                    })
+                })?;
                 (out.value, out.error)
             }
-            ControlKind::LayeredText => {
-                let out = self.video_expression_output::<String>(target, path)?;
-                (out.value, out.error)
-            }
+            ControlKind::LayeredText => eval_fmt!(String, |v| v),
             ControlKind::LayeredColor => {
-                let out = self.video_expression_output::<Color<u8>>(target, path)?;
-                (
-                    shrimply_components_core::color::color_hex(out.value, true),
-                    out.error,
-                )
+                eval_fmt!(Color<u8>, |v| shrimply_components_core::color::color_hex(
+                    v, true
+                ))
             }
-            ControlKind::LayeredVector2 => {
-                let out = self.video_expression_output::<Vec2>(target, path)?;
-                (
-                    format_vec(
-                        &[out.value.x, out.value.y],
-                        &control.prefixes,
-                        digits,
-                        control.number.unit,
-                    ),
-                    out.error,
-                )
-            }
-            ControlKind::LayeredVector3 => {
-                let out = self.video_expression_output::<Vec3>(target, path)?;
-                (
-                    format_vec(
-                        &[out.value.x, out.value.y, out.value.z],
-                        &control.prefixes,
-                        digits,
-                        control.number.unit,
-                    ),
-                    out.error,
-                )
-            }
+            ControlKind::LayeredVector2 => eval_fmt!(Vec2, |v: Vec2| format_vec(
+                &[v.x, v.y],
+                &control.prefixes,
+                digits,
+                control.number.unit
+            )),
+            ControlKind::LayeredVector3 => eval_fmt!(Vec3, |v: Vec3| format_vec(
+                &[v.x, v.y, v.z],
+                &control.prefixes,
+                digits,
+                control.number.unit
+            )),
             ControlKind::LayeredNumber => {
                 let (val, error) =
                     if control.scalar_storage == crate::ScalarStorage::UnsignedInteger {
@@ -119,12 +144,10 @@ impl InspectorController {
             ControlKind::LayeredNumber
                 if control.scalar_storage != crate::section::ScalarStorage::UnsignedInteger =>
             {
-                self.set_json_keyframes_enabled::<f32>(target, path, enabled, commit, |tl| {
+                self.set_kfs_enabled::<f32>(target, path, enabled, commit, |tl| {
                     match &mut tl.base {
-                        shrimply_property_model::timeline_value::TimelineBase::Const(v) => {
-                            *v = control.number_constraint.clamp_f32(*v);
-                        }
-                        shrimply_property_model::timeline_value::TimelineBase::Keyframes(ks) => {
+                        TimelineBase::Const(v) => *v = control.number_constraint.clamp_f32(*v),
+                        TimelineBase::Keyframes(ks) => {
                             for k in ks {
                                 k.value = control.number_constraint.clamp_f32(k.value);
                             }
@@ -133,7 +156,7 @@ impl InspectorController {
                 })
             }
             ControlKind::LayeredVector2 => {
-                self.set_json_keyframes_enabled::<Vec2>(target, path, enabled, commit, |tl| {
+                self.set_kfs_enabled::<Vec2>(target, path, enabled, commit, |tl| {
                     if let Some(field) = crate::transform::Vec2Field::from_path(path) {
                         crate::transform::normalize_vector_timeline(tl, field);
                     }
@@ -145,7 +168,7 @@ impl InspectorController {
                 path,
                 control,
                 T,
-                self.set_json_keyframes_enabled::<T>(target, path, enabled, commit, |_| {}),
+                self.set_kfs_enabled::<T>(target, path, enabled, commit, |_| {}),
                 "control does not support keyframes"
             ),
         }
@@ -166,8 +189,7 @@ impl InspectorController {
         }
         self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
-        let default_expression = if control.scalar_storage == crate::ScalarStorage::UnsignedInteger
-        {
+        let default_expr = if control.scalar_storage == crate::ScalarStorage::UnsignedInteger {
             "x"
         } else {
             control.kind.default_expression()
@@ -176,7 +198,7 @@ impl InspectorController {
             target,
             path,
             enabled,
-            default_expression,
+            default_expr,
             EditKind::Structural,
             InspectorCommit::Immediate(expression_commit(control)),
         )

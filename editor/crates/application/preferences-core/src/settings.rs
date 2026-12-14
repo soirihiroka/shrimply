@@ -86,22 +86,17 @@ fn spawn_compute(
     device: Option<String>,
     done: impl FnOnce(String, Result<ServerStatus, String>) + Send + 'static,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(move || {
-        let res = match device {
-            Some(d) => select_compute_device(&url, &d),
-            None => preferences::compute_server_status(&url),
-        };
-        done(url, res);
-    });
-    #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(async move {
+    let task = async move {
         let res = match device {
             Some(d) => select_compute_device(&url, &d).await,
             None => preferences::compute_server_status(&url).await,
         };
         done(url, res);
-    });
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = shrimply_rpc::spawn(task);
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(task);
 }
 
 fn server_version(status: &ServerStatus) -> String {

@@ -1,7 +1,7 @@
 use crate::{
-    Button, ButtonStyle, Frame, Icon, Theme,
+    Button, ButtonStyle, Frame, Icon, Role, Theme,
     button::Radius,
-    canvas::{Rect, Stroke},
+    canvas::{Rect, Stroke, ika_rect},
 };
 use ika::layout::flow::Justify;
 use nori::adaptive::{Item, aligned_row, row};
@@ -26,7 +26,7 @@ impl WindowButtons {
     pub fn from_layout(layout: &str) -> Self {
         let (leading, trailing) = layout.split_once(':').unwrap_or((layout, ""));
         let mut seen = Vec::new();
-        let mut buttons = |list: &str| {
+        let mut parse = |list: &str| {
             list.split(',')
                 .filter_map(|token| match token.trim() {
                     "close" => Some(Caption::Close),
@@ -35,30 +35,28 @@ impl WindowButtons {
                     _ => None,
                 })
                 .filter(|action| {
-                    if seen.contains(action) {
-                        return false;
-                    }
-                    seen.push(*action);
-                    true
+                    (!seen.contains(action))
+                        .then(|| seen.push(*action))
+                        .is_some()
                 })
                 .collect()
         };
         Self {
-            leading: buttons(leading),
-            trailing: buttons(trailing),
+            leading: parse(leading),
+            trailing: parse(trailing),
         }
     }
 
     pub fn for_header(&self, style: HeaderStyle) -> &WindowButtons {
-        use std::sync::LazyLock;
-        static MAC: LazyLock<WindowButtons> =
-            LazyLock::new(|| WindowButtons::from_layout("close,minimize,maximize:"));
+        static MAC: std::sync::LazyLock<WindowButtons> =
+            std::sync::LazyLock::new(|| WindowButtons::from_layout("close,minimize,maximize:"));
         match style.caption {
             CaptionStyle::TrafficLights => &MAC,
             CaptionStyle::Symbolic(_) => self,
         }
     }
 }
+
 pub struct WindowHeader<'a> {
     size: Vec2,
     buttons: Option<&'a WindowButtons>,
@@ -73,36 +71,24 @@ impl<'a> WindowHeader<'a> {
         style: HeaderStyle,
         native_inset: Option<f32>,
     ) -> Self {
-        let (width, gap, inset) = (style.button_size.x, style.gap, style.inset);
-        let bounds = Rect::from_min_size(Vec2::ZERO, Vec2::new(size.x, style.height))
-            .outset(Vec2::new(-inset, 0.0));
-        let group = |count: usize| {
-            Item::fixed(Vec2::new(
-                count as f32 * width + count.saturating_sub(1) as f32 * gap,
-                style.height,
-            ))
-        };
-        let regions = row(
-            bounds,
-            gap,
-            [
-                native_inset.map_or_else(
-                    || group(buttons.leading.len()),
-                    |width| Item::fixed(Vec2::new((width - inset).max(0.0), style.height)),
-                ),
-                Item::stretch(Vec2::new(0.0, style.height)),
-                group(if native_inset.is_some() {
-                    0
-                } else {
-                    buttons.trailing.len()
-                }),
-            ],
+        let (width, gap, inset, h) = (style.button_size.x, style.gap, style.inset, style.height);
+        let bounds = Rect::from_min_size(Vec2::ZERO, vec2(size.x, h)).outset(vec2(-inset, 0.));
+        let group =
+            |n: usize| Item::fixed(vec2(n as f32 * width + n.saturating_sub(1) as f32 * gap, h));
+        let leading = native_inset.map_or_else(
+            || group(buttons.leading.len()),
+            |w| Item::fixed(vec2((w - inset).max(0.), h)),
         );
+        let trailing = group(if native_inset.is_some() {
+            0
+        } else {
+            buttons.trailing.len()
+        });
         Self {
             size,
             buttons: native_inset.is_none().then_some(buttons),
             style,
-            regions,
+            regions: row(bounds, gap, [leading, Item::stretch(vec2(0., h)), trailing]),
         }
     }
 
@@ -117,21 +103,16 @@ impl<'a> WindowHeader<'a> {
         leading_reserved: f32,
         trailing_reserved: f32,
     ) -> Rect {
-        let [_, title, _] = self.regions;
-        let title = Rect::from_min_max(
-            Vec2::new(
-                title.left().max(content_start).min(title.right()),
-                title.top(),
-            ),
-            title.max,
-        );
+        let [_, mut title, _] = self.regions;
+        title.min.x = title.left().max(content_start).min(title.right());
+        let h = title.height();
         row(
             title,
             0.0,
             [
-                Item::fixed(Vec2::new(leading_reserved, title.height())),
-                Item::stretch(Vec2::new(0.0, title.height())),
-                Item::fixed(Vec2::new(trailing_reserved, title.height())),
+                Item::fixed(vec2(leading_reserved, h)),
+                Item::stretch(vec2(0.0, h)),
+                Item::fixed(vec2(trailing_reserved, h)),
             ],
         )[1]
     }
@@ -142,14 +123,11 @@ impl<'a> WindowHeader<'a> {
         maximized: bool,
         map: impl Fn(Caption) -> A,
     ) {
-        let Some(buttons) = self.buttons else {
-            return;
-        };
+        let Some(buttons) = self.buttons else { return };
         let [left, _, right] = self.regions;
         for (actions, region) in [(&buttons.leading, left), (&buttons.trailing, right)] {
-            let item = Item::fixed(self.style.button_size);
             let mut items = ui.scratch.vec();
-            items.resize(actions.len(), item);
+            items.resize(actions.len(), Item::fixed(self.style.button_size));
             let slots = aligned_row(region, self.style.gap, Justify::Start, &items);
             for (&action, bounds) in actions.iter().zip(slots) {
                 let (label, name) = match action {
@@ -164,12 +142,13 @@ impl<'a> WindowHeader<'a> {
                         let show = ui.pointer.position.is_some_and(|p| region.contains(p));
                         traffic_button(ui, label, id, action, bounds, show, maximized);
                     }
-                    CaptionStyle::Symbolic(radius) => {
-                        let button = Button::new(label, id)
+                    CaptionStyle::Symbolic(radius) => ui.draw(
+                        Button::new(label, id)
                             .style(ButtonStyle::SURFACE)
-                            .radius(radius);
-                        ui.draw(button.child(Icon::new(name)), bounds);
-                    }
+                            .radius(radius)
+                            .child(Icon::new(name)),
+                        bounds,
+                    ),
                 }
             }
         }
@@ -185,7 +164,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
         crate::glass_handle::paint_lens(
             self.painter.canvas(),
-            crate::canvas::ika_rect(bounds),
+            ika_rect(bounds),
             self.colors().panel.alpha_multiply(0.18),
             nori_theme::GlassHandleStyle::LIQUID.refraction,
         );
@@ -203,13 +182,12 @@ pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
     restore: bool,
 ) {
     ui.interactive_control(
-        (id, label, crate::Role::Button),
+        (id, label, Role::Button),
         bounds,
         false,
         false,
         4.0,
         |ui, state| {
-            let active = ui.controls.window_active || show;
             let (_, press, hover) = ui.control_motion(
                 id,
                 label,
@@ -217,15 +195,19 @@ pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
                 ui.theme.button_appearance().spatial_timing,
             );
             let scale = 1. + 0.20 * hover - 0.10 * press;
-            let painter = &ui.painter;
             let rgb = match action {
                 Caption::Close => 0xff5f57,
                 Caption::Minimize => 0xfebc2e,
                 Caption::Maximize => 0x28c840,
             };
             let color =
-                Color::<f32>::from(Color::from_rgb_u32(if active { rgb } else { 0x888888 }));
+                Color::<f32>::from(Color::from_rgb_u32(if ui.controls.window_active || show {
+                    rgb
+                } else {
+                    0x888888
+                }));
             let center = bounds.center();
+            let painter = &ui.painter;
             painter.circle_filled(center, bounds.height() * 0.30 * scale, color);
             if show || state.focused {
                 let p = |x, y| center + vec2(x, y) * scale;
@@ -251,9 +233,13 @@ pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
                     }
                 }
             }
-            if state.focused {
-                painter.focus_ring(bounds, bounds.height() * 0.5, ui.colors().primary);
-            }
+            painter.focus_ring_if(
+                state.focused,
+                bounds,
+                bounds.height() * 0.5,
+                0.,
+                ui.colors().primary,
+            );
         },
     );
 }

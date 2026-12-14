@@ -1,4 +1,5 @@
 mod math;
+mod preview;
 pub mod toolbar;
 
 use panko::{Mat3, Vec2};
@@ -13,7 +14,7 @@ pub use preview::{
 };
 pub use shrimply_paint_geometry::ResolvedPathOffset;
 
-mod preview;
+use PaintPointSelection as Sel;
 
 /// Return the modified stroke so a live preview can consume only the new points.
 pub(crate) fn append_points<'a>(
@@ -24,20 +25,28 @@ pub(crate) fn append_points<'a>(
     width_scale: f32,
     color_index: usize,
 ) -> Option<&'a PaintStroke> {
-    let mut samples = samples.filter_map(normalize).peekable();
+    let mut samples = samples
+        .filter(|p| p.position.is_finite())
+        .map(|mut p| {
+            p.pressure = p
+                .pressure
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0));
+            p
+        })
+        .peekable();
     samples.peek()?;
-    let stroke = if let Some(stroke_id) = active_stroke {
-        // New strokes are appended at the end of the drawing.
-        let stroke = drawing
+    let stroke = if let Some(id) = active_stroke {
+        let s = drawing
             .strokes
             .iter_mut()
             .rev()
-            .find(|stroke| stroke.id == stroke_id)
+            .find(|s| s.id == id)
             .expect("active paint stroke is missing");
-        if !append_distinct(&mut stroke.points, samples) {
+        if !append_distinct(&mut s.points, samples) {
             return None;
         }
-        stroke
+        s
     } else {
         if !width_scale.is_finite() || width_scale < 0.0 {
             return None;
@@ -64,23 +73,18 @@ pub(crate) fn erase_sweep(
     if !start.is_finite() || !end.is_finite() || !radius.is_finite() || radius < 0.0 {
         return false;
     }
-
-    let mut changed = false;
+    let (mut changed, mut polyline) = (false, Vec::new());
     let mut strokes = Vec::with_capacity(drawing.strokes.len());
     for stroke in std::mem::take(&mut drawing.strokes) {
-        let Some(fragments) = math::erase_fragments(&stroke.points, start, end, radius) else {
+        let Some(frags) = math::erase_fragments(&stroke.points, start, end, radius, &mut polyline)
+        else {
             strokes.push(stroke);
             continue;
         };
-
         changed = true;
-        for (index, points) in fragments.into_iter().enumerate() {
+        for (i, points) in frags.into_iter().enumerate() {
             strokes.push(PaintStroke {
-                id: if index == 0 {
-                    stroke.id
-                } else {
-                    Uuid::new_v4()
-                },
+                id: if i == 0 { stroke.id } else { Uuid::new_v4() },
                 correspondence_id: stroke.correspondence_id,
                 width_scale: stroke.width_scale,
                 color_index: stroke.color_index,
@@ -95,42 +99,52 @@ pub(crate) fn erase_sweep(
     changed
 }
 
+pub(crate) fn point_mut(drawing: &mut PaintDrawing, sel: Sel) -> Option<&mut Vec2> {
+    match sel {
+        Sel::Stroke {
+            stroke_id,
+            sample_index,
+        } => Some(
+            &mut drawing
+                .strokes
+                .iter_mut()
+                .find(|s| s.id == stroke_id)?
+                .points
+                .get_mut(sample_index)?
+                .position,
+        ),
+        Sel::Fill {
+            fill_id,
+            boundary_index,
+            point_index,
+        } => drawing
+            .fills
+            .iter_mut()
+            .find(|f| f.id == fill_id)?
+            .loops
+            .get_mut(boundary_index)?
+            .get_mut(point_index),
+    }
+}
+
 /// Moves multiple stroke samples and captured fill vertices as one mutation batch.
 pub(crate) fn move_samples(
     drawing: &mut PaintDrawing,
     revision: &mut u64,
-    samples: &[(Uuid, usize, Vec2)],
-    fill_points: &[(Uuid, usize, usize, Vec2)],
+    points: &[(Sel, Vec2)],
+    delta: Vec2,
 ) -> bool {
-    let mut changed = false;
-    for &(stroke_id, sample_index, position) in samples {
-        if !position.is_finite() {
-            continue;
-        }
-        if let Some(point) = drawing
-            .strokes
-            .iter_mut()
-            .find(|stroke| stroke.id == stroke_id)
-            .and_then(|stroke| stroke.points.get_mut(sample_index))
-            && point.position != position
-        {
-            point.position = position;
-            changed = true;
-        }
+    if !delta.is_finite() {
+        return false;
     }
-    for &(fill_id, boundary_index, point_index, position) in fill_points {
-        if !position.is_finite() {
-            continue;
-        }
-        if let Some(point) = drawing
-            .fills
-            .iter_mut()
-            .find(|fill| fill.id == fill_id)
-            .and_then(|fill| fill.loops.get_mut(boundary_index))
-            .and_then(|boundary| boundary.get_mut(point_index))
-            && *point != position
+    let mut changed = false;
+    for &(sel, base) in points {
+        let target = base + delta;
+        if target.is_finite()
+            && let Some(pos) = point_mut(drawing, sel)
+            && *pos != target
         {
-            *point = position;
+            *pos = target;
             changed = true;
         }
     }
@@ -144,45 +158,48 @@ pub(crate) fn move_samples(
 pub(crate) fn remove_samples(
     drawing: &mut PaintDrawing,
     revision: &mut u64,
-    samples: &[(Uuid, usize)],
-    fill_points: &[(Uuid, usize, usize)],
+    selected: &[Sel],
 ) -> bool {
-    if samples.is_empty() && fill_points.is_empty() {
+    if selected.is_empty() {
         return false;
     }
-    let mut changed = false;
-    let mut indices = Vec::new();
-    for stroke in &mut drawing.strokes {
-        indices.clear();
-        indices.extend(
-            samples
-                .iter()
-                .filter(|(stroke_id, _)| *stroke_id == stroke.id)
-                .map(|(_, index)| *index),
+    let (mut changed, mut indices) = (false, Vec::new());
+    for s in &mut drawing.strokes {
+        changed |= remove_indices(
+            &mut s.points,
+            &mut indices,
+            selected.iter().filter_map(|&sel| match sel {
+                Sel::Stroke {
+                    stroke_id,
+                    sample_index,
+                } if stroke_id == s.id => Some(sample_index),
+                _ => None,
+            }),
         );
-        changed |= remove_indices(&mut stroke.points, &mut indices);
     }
-    drawing.strokes.retain(|stroke| !stroke.points.is_empty());
-    for fill in &mut drawing.fills {
-        for (boundary_index, boundary) in fill.loops.iter_mut().enumerate() {
-            indices.clear();
-            indices.extend(
-                fill_points
-                    .iter()
-                    .filter(|(fill_id, selected_boundary, _)| {
-                        *fill_id == fill.id && *selected_boundary == boundary_index
-                    })
-                    .map(|(_, _, point_index)| *point_index),
+    drawing.strokes.retain(|s| !s.points.is_empty());
+    for f in &mut drawing.fills {
+        for (bi, b) in f.loops.iter_mut().enumerate() {
+            changed |= remove_indices(
+                b,
+                &mut indices,
+                selected.iter().filter_map(|&sel| match sel {
+                    Sel::Fill {
+                        fill_id,
+                        boundary_index,
+                        point_index,
+                    } if fill_id == f.id && boundary_index == bi => Some(point_index),
+                    _ => None,
+                }),
             );
-            changed |= remove_indices(boundary, &mut indices);
         }
-        fill.loops.retain(|boundary| boundary.len() >= 3);
+        f.loops.retain(|b| b.len() >= 3);
     }
-    drawing.fills.retain(|fill| {
-        !fill.loops.is_empty()
-            || !fill_points
+    drawing.fills.retain(|f| {
+        !f.loops.is_empty()
+            || !selected
                 .iter()
-                .any(|(fill_id, _, _)| *fill_id == fill.id)
+                .any(|sel| matches!(*sel, Sel::Fill { fill_id, .. } if fill_id == f.id))
     });
     if changed {
         bump_revision(revision);
@@ -190,20 +207,24 @@ pub(crate) fn remove_samples(
     changed
 }
 
-fn remove_indices<T>(items: &mut Vec<T>, indices: &mut Vec<usize>) -> bool {
-    if indices.is_empty() {
+fn remove_indices<T>(
+    items: &mut Vec<T>,
+    buf: &mut Vec<usize>,
+    iter: impl Iterator<Item = usize>,
+) -> bool {
+    buf.clear();
+    buf.extend(iter);
+    if buf.is_empty() {
         return false;
     }
-    indices.sort_unstable();
-    indices.dedup();
-    let before = items.len();
-    let mut cursor = 0;
-    let mut idx = 0;
+    buf.sort_unstable();
+    buf.dedup();
+    let (before, mut cur, mut i) = (items.len(), 0, 0);
     items.retain(|_| {
-        let remove = indices.get(cursor) == Some(&idx);
-        cursor += usize::from(remove);
-        idx += 1;
-        !remove
+        let rm = buf.get(cur) == Some(&i);
+        cur += usize::from(rm);
+        i += 1;
+        !rm
     });
     items.len() != before
 }
@@ -215,13 +236,10 @@ pub(crate) fn erase_objects(
     stroke_ids: &[Uuid],
     fill_ids: &[Uuid],
 ) -> bool {
-    let before_fills = drawing.fills.len();
-    drawing.fills.retain(|fill| !fill_ids.contains(&fill.id));
-    let before_strokes = drawing.strokes.len();
-    drawing
-        .strokes
-        .retain(|stroke| !stroke_ids.contains(&stroke.id));
-    let changed = drawing.fills.len() != before_fills || drawing.strokes.len() != before_strokes;
+    let before = (drawing.fills.len(), drawing.strokes.len());
+    drawing.fills.retain(|f| !fill_ids.contains(&f.id));
+    drawing.strokes.retain(|s| !stroke_ids.contains(&s.id));
+    let changed = (drawing.fills.len(), drawing.strokes.len()) != before;
     if changed {
         bump_revision(revision);
     }
@@ -229,8 +247,7 @@ pub(crate) fn erase_objects(
 }
 
 /// Captures the prepared face containing `raw_seed`, or removes a captured fill
-/// under that point. Captured loops are stored before Stroke Transform so later
-/// transforms move the fill without rebuilding it from changed strokes.
+/// under that point.
 pub(crate) fn toggle_fill(
     drawing: &mut PaintDrawing,
     revision: &mut u64,
@@ -246,67 +263,47 @@ pub(crate) fn toggle_fill(
     if !raw_seed.is_finite() {
         return false;
     }
-
     let prepared_seed = stroke_transform.transform_point2(raw_seed);
     let represented: Vec<_> = geometry
         .fills
         .iter()
-        .filter(|fill| shrimply_paint_geometry::point_in_even_odd_loops(prepared_seed, &fill.loops))
-        .map(|fill| fill.fill_id)
+        .filter(|f| shrimply_paint_geometry::point_in_even_odd_loops(prepared_seed, &f.loops))
+        .map(|f| f.fill_id)
         .collect();
-
     if represented.is_empty() {
         let Some(face) = geometry.topology.face_at(prepared_seed) else {
             return false;
         };
-        let inverse = stroke_transform.inverse();
-        if !inverse.is_finite() {
+        let inv = stroke_transform.inverse();
+        if !inv.is_finite() {
             return false;
         }
         let loops = face
             .loops()
             .iter()
-            .map(|boundary| {
-                boundary
-                    .iter()
-                    .map(|point| inverse.transform_point2(*point))
-                    .collect()
-            })
+            .map(|b| b.iter().map(|p| inv.transform_point2(*p)).collect())
             .collect();
         drawing
             .fills
             .push(PaintFill::new(raw_seed, loops, color_index));
     } else {
-        drawing.fills.retain(|fill| !represented.contains(&fill.id));
+        drawing.fills.retain(|f| !represented.contains(&f.id));
     }
     bump_revision(revision);
     true
-}
-
-fn normalize(mut point: PaintPoint) -> Option<PaintPoint> {
-    if !point.position.is_finite() {
-        return None;
-    }
-    point.pressure = point
-        .pressure
-        .filter(|pressure| pressure.is_finite())
-        .map(|pressure| pressure.clamp(0.0, 1.0));
-    Some(point)
 }
 
 fn append_distinct(
     points: &mut Vec<PaintPoint>,
     samples: impl Iterator<Item = PaintPoint>,
 ) -> bool {
-    let mut changed = false;
-    for sample in samples {
-        if points.last().is_some_and(|previous| *previous == sample) {
-            continue;
+    let before = points.len();
+    for s in samples {
+        if points.last().is_none_or(|prev| *prev != s) {
+            points.push(s);
         }
-        points.push(sample);
-        changed = true;
     }
-    changed
+    points.len() != before
 }
 
 pub(crate) fn bump_revision(revision: &mut u64) {

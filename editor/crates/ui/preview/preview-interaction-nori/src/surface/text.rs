@@ -38,7 +38,7 @@ impl Surface {
     fn text_selection_blocked(&self) -> bool {
         self.selection_state
             .upgrade()
-            .is_some_and(|state| selection_state::has_selected_items(&state))
+            .is_some_and(|s| selection_state::has_selected_items(&s))
     }
 
     pub fn sync_text_selection(&mut self) {
@@ -57,7 +57,7 @@ impl Surface {
         inside_text_preview(layout, point)
             && self
                 .recognized_text(clock)
-                .is_some_and(|selection| selection.hit(layout.viewport, point))
+                .is_some_and(|s| s.hit(layout.viewport, point))
     }
 
     pub(super) fn selecting_text(&self) -> bool {
@@ -73,14 +73,14 @@ impl Surface {
         if self.text_selection_blocked() {
             return None;
         }
-        let text_input = |input: PointerInput| {
-            input.button == PointerButton::Primary
-                && matches!(input.tool, PointerTool::Mouse | PointerTool::Touch)
+        let is_text_input = |i: PointerInput| {
+            i.button == PointerButton::Primary
+                && matches!(i.tool, PointerTool::Mouse | PointerTool::Touch)
         };
         if self.selecting_text() {
             let redraw = match event {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
-                    if text_input(input) =>
+                    if is_text_input(input) =>
                 {
                     if matches!(event, PointerEvent::End(_)) {
                         self.sequence = PointerSequence::Idle;
@@ -117,11 +117,10 @@ impl Surface {
                 })
             }
             PointerEvent::Begin(input)
-                if text_input(input)
+                if is_text_input(input)
                     && matches!(input.modifiers, Modifiers::NONE | Modifiers::SHIFT) =>
             {
-                let extend = input.modifiers == Modifiers::SHIFT;
-                let pos = input.sample.position;
+                let (extend, pos) = (input.modifiers == Modifiers::SHIFT, input.sample.position);
                 if input.tool == PointerTool::Touch
                     && selection.contains_selection(layout.viewport, pos)
                 {

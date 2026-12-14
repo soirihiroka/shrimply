@@ -154,21 +154,38 @@ pub struct ReachableElement<'a> {
 }
 
 impl ListViews {
-    fn snapshot_ids(&self, items: &List) -> Result<OrdSet<String>, String> {
-        fn visit(el: &Element, views: &OrdMap<String, u64>, ids: &mut OrdSet<String>) {
-            ids.insert(el.id.clone());
+    fn visit_owned<'a>(
+        &self,
+        items: &'a List,
+        visit: &mut impl FnMut(&'a Element) -> Result<(), String>,
+    ) -> Result<(), String> {
+        fn walk<'a>(
+            el: &'a Element,
+            views: &OrdMap<String, u64>,
+            visit: &mut impl FnMut(&'a Element) -> Result<(), String>,
+        ) -> Result<(), String> {
+            visit(el)?;
             if !views.contains_key(&el.id)
                 && let Some(children) = el.geometry.children()
             {
                 for child in children {
-                    visit(child, views, ids);
+                    walk(child, views, visit)?;
                 }
             }
+            Ok(())
         }
-        let mut ids = OrdSet::new();
         for element in elements(items)? {
-            visit(element, &self.views, &mut ids);
+            walk(element, &self.views, visit)?;
         }
+        Ok(())
+    }
+
+    fn snapshot_ids(&self, items: &List) -> Result<OrdSet<String>, String> {
+        let mut ids = OrdSet::new();
+        self.visit_owned(items, &mut |el| {
+            ids.insert(el.id.clone());
+            Ok(())
+        })?;
         Ok(ids)
     }
 
@@ -366,19 +383,15 @@ impl ListViews {
     }
 
     fn validate(&self, cell: u64, items: &List) -> Result<OrdMap<String, Element>, String> {
-        fn visit(
-            cell: u64,
-            el: &Element,
-            state: &ListViews,
-            additions: &mut OrdMap<String, Element>,
-        ) -> Result<(), String> {
-            if state.owners.get(&el.id).is_some_and(|&owner| owner != cell) {
+        let mut additions = OrdMap::new();
+        self.visit_owned(items, &mut |el| {
+            if self.owners.get(&el.id).is_some_and(|&owner| owner != cell) {
                 return Err(format!(
                     "list element '{}' is already owned by another list; construct a separate element for each view",
                     el.id
                 ));
             }
-            if state
+            if self
                 .catalog
                 .get(&el.id)
                 .is_some_and(|existing| existing != el)
@@ -394,19 +407,8 @@ impl ListViews {
             if additions.insert(el.id.clone(), el.clone()).is_some() {
                 return Err(format!("duplicate list element identity '{}'", el.id));
             }
-            if !state.views.contains_key(&el.id)
-                && let Some(children) = el.geometry.children()
-            {
-                for child in children {
-                    visit(cell, child, state, additions)?;
-                }
-            }
             Ok(())
-        }
-        let mut additions = OrdMap::new();
-        for element in elements(items)? {
-            visit(cell, element, self, &mut additions)?;
-        }
+        })?;
         if self.catalog.len().saturating_add(
             additions
                 .keys()

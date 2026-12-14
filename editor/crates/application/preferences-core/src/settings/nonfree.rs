@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fs,
-    io::{self, Cursor, Read},
+    io::{self, Cursor},
     time::Duration,
 };
 
@@ -20,7 +20,7 @@ const MAX_METADATA_BYTES: u64 = 64 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 
-type AnyResult<T> = Result<T, Box<dyn Error>>;
+type AnyResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -182,8 +182,9 @@ impl Settings {
             {
                 let codec = lookup(codec)?;
                 self.fetching = true;
-                self.task.start(move || {
+                self.task.start_async(async move {
                     fetch_offer(&base, codec)
+                        .await
                         .map(Some)
                         .map_err(|e| e.to_string())
                 });
@@ -192,8 +193,9 @@ impl Settings {
             SettingsCommand::DesktopCodecAccept if !self.task.pending() => {
                 let offer = self.offer.take().ok_or("No codec agreement is open")?;
                 self.fetching = false;
-                self.task.start(move || {
+                self.task.start_async(async move {
                     install(&base, offer)
+                        .await
                         .map(|()| None)
                         .map_err(|e| e.to_string())
                 });
@@ -213,33 +215,31 @@ impl Settings {
     }
 }
 
-fn download(url: &str, limit: u64) -> AnyResult<Vec<u8>> {
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .timeout(Duration::from_secs(180))
-        .build()?;
-    let response = client.get(url).send()?;
+async fn download(url: &str, limit: u64) -> AnyResult<Vec<u8>> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(180))
+            .build()
+            .expect("HTTPS codec download client")
+    });
+    let response = CLIENT.get(url).send().await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(text("This codec package is not available for download.")
             .into_owned()
             .into());
     }
-    let mut bytes = Vec::new();
-    response
-        .error_for_status()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err("Codec download exceeded its expected size".into());
-    }
-    Ok(bytes)
+    let response = response.error_for_status()?;
+    Ok(shrimply_compute_client::read_limited(response, limit as usize).await?)
 }
 
-fn fetch_offer(base: &str, codec: Codec) -> AnyResult<Offer> {
+async fn fetch_offer(base: &str, codec: Codec) -> AnyResult<Offer> {
     let bytes = download(
         &format!("{base}/{}.json", codec.download_name()),
         MAX_METADATA_BYTES,
-    )?;
+    )
+    .await?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     if manifest.agreement.trim().is_empty()
         || manifest.sha256.len() != 64
@@ -256,7 +256,7 @@ fn fetch_offer(base: &str, codec: Codec) -> AnyResult<Offer> {
     })
 }
 
-fn install(base: &str, offer: Offer) -> AnyResult<()> {
+async fn install(base: &str, offer: Offer) -> AnyResult<()> {
     let bytes = download(
         &format!(
             "{base}/{}-{}.zip",
@@ -264,7 +264,15 @@ fn install(base: &str, offer: Offer) -> AnyResult<()> {
             offer.checksum
         ),
         offer.size,
-    )?;
+    )
+    .await?;
+    tokio::task::spawn_blocking(move || extract_install(offer, bytes))
+        .await
+        .map_err(|e| format!("Codec installer stopped: {e}"))??;
+    Ok(())
+}
+
+fn extract_install(offer: Offer, bytes: Vec<u8>) -> AnyResult<()> {
     let checksum: String = Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

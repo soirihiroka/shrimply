@@ -607,14 +607,12 @@ impl Runtime<'_, '_> {
                     .animation
                     .reactive
                     .sampler(self.cursor)
-                    .map_err(|error| self.error("S140", error, value.span))?;
+                    .map_err(self.err("S140", value.span))?;
                 for (name, node) in names
                     .iter()
                     .filter_map(|name| locals.get(name).map(|node| (name, *node)))
                 {
-                    let sample = sampler
-                        .value(node)
-                        .map_err(|error| self.error("S140", error, value.span))?;
+                    let sample = sampler.value(node).map_err(self.err("S140", value.span))?;
                     scope.insert(name.clone(), Binding::Value(sample));
                 }
             }
@@ -762,7 +760,7 @@ impl Runtime<'_, '_> {
         let mut values = Vec::with_capacity(plane.points.len());
         for &[x, _] in plane.points.iter() {
             let value = math::chart::coordinates::sample_fraction(x)
-                .map_err(|error| self.error("S140", error, function.span))?;
+                .map_err(self.err("S140", function.span))?;
             let x = self.graph_node(Node::Constant(Value::scalar(value)), function.span)?;
             let y =
                 self.lower_function(&key, vec![(None, x), (None, parameter)], function.span, 0)?;
@@ -775,7 +773,7 @@ impl Runtime<'_, '_> {
         self.animation
             .reactive
             .bind(element.id.clone(), Property::PlotPoints, node)
-            .map_err(|error| self.error("S140", error, function.span))
+            .map_err(self.err("S140", function.span))
     }
 }
 

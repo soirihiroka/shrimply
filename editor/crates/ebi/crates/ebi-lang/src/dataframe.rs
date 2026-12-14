@@ -131,7 +131,7 @@ fn registry() -> &'static [Builtin] {
         DEFINITIONS
             .iter()
             .map(|definition| {
-                let mut builtin = Builtin::access(
+                let mut builtin = Builtin::new(
                     definition.name,
                     definition.documentation,
                     definition
@@ -151,7 +151,7 @@ fn registry() -> &'static [Builtin] {
                         })
                         .collect(),
                     Type::Unknown,
-                    execute,
+                    crate::prelude::Execution::Access(execute),
                 );
                 crate::prelude::finalize(&mut builtin);
                 builtin

@@ -2,13 +2,16 @@
 use crate::{text::Document, workspace::Workspace};
 use ebi_lang::{
     AnalyzedModule,
-    ast::{BindingKind, Expr, ExprKind, Module, StatementKind},
+    ast::{Expr, ExprKind, Module, StatementKind},
     core::{Signature, Span, Type},
-    editing::{Symbol, SymbolKind, declaration_signature, symbols, visible},
+    editing::{
+        Symbol, SymbolKind, binding_prefix, builtin_short_name, declaration_signature,
+        markup_attribute_value, non_code, select_symbol, symbol_precedence, symbols, visible,
+    },
     prelude,
 };
 use serde_json::{Value, json};
-use std::{borrow::Borrow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 mod docs;
 mod markup;
@@ -17,15 +20,6 @@ mod navigation;
 pub(crate) use ebi_lang::editing::native_signature;
 pub(crate) use navigation::definition;
 
-fn contains(span: Span, offset: usize) -> bool {
-    span.start <= offset && offset < span.end
-}
-fn contains_end(span: Span, offset: usize) -> bool {
-    span.start <= offset && offset <= span.end
-}
-fn span_len(span: Span) -> usize {
-    span.end - span.start
-}
 fn completion_list(items: Vec<Value>) -> Value {
     json!({"isIncomplete":false,"items":items})
 }
@@ -34,14 +28,6 @@ fn location_json(uri: &str, document: &Document, span: Span) -> Value {
 }
 fn markdown(value: impl AsRef<str>) -> Value {
     json!({"kind":"markdown","value":value.as_ref()})
-}
-
-pub(crate) fn binding_prefix(kind: BindingKind) -> &'static str {
-    match kind {
-        BindingKind::Let => "",
-        BindingKind::Mut => "mut ",
-        BindingKind::Sig => "sig ",
-    }
 }
 
 pub(crate) fn append_hover(hover: &mut Value, document: &Document, span: Span, detail: String) {
@@ -134,44 +120,23 @@ fn find_symbol(
     select_symbol(symbols(module, length), name, offset)
 }
 
-fn select_symbol<T: Borrow<Symbol>>(
-    symbols: impl IntoIterator<Item = T>,
-    name: &str,
-    offset: usize,
-) -> Option<T> {
-    symbols
-        .into_iter()
-        .filter(|s| s.borrow().name == name && visible(s.borrow(), offset))
-        .min_by_key(|s| symbol_precedence(s.borrow()))
-}
-
-fn symbol_precedence(symbol: &Symbol) -> (usize, usize) {
-    (span_len(symbol.scope), usize::MAX - symbol.span.start)
-}
-
-fn expressions(module: &Module, visitor: &mut impl FnMut(&Expr)) {
-    for statement in &module.statements {
-        statement.visit_all_expressions(visitor);
-    }
-}
-
 fn smallest_expr(
     module: &Module,
     offset: usize,
     mut predicate: impl FnMut(&Expr) -> bool,
 ) -> Option<Expr> {
     let mut best: Option<Expr> = None;
-    expressions(module, &mut |expr| {
-        if expr.span.end > expr.span.start
-            && contains_end(expr.span, offset)
-            && predicate(expr)
-            && best
-                .as_ref()
-                .is_none_or(|b| span_len(expr.span) < span_len(b.span))
-        {
-            best = Some(expr.clone());
-        }
-    });
+    for statement in &module.statements {
+        statement.visit_all_expressions(&mut |expr| {
+            if !expr.span.is_empty()
+                && expr.span.contains_end(offset)
+                && predicate(expr)
+                && best.as_ref().is_none_or(|b| expr.span.len() < b.span.len())
+            {
+                best = Some(expr.clone());
+            }
+        });
+    }
     best
 }
 
@@ -198,8 +163,7 @@ fn native_method(
     if let ExprKind::Member(base, name) = &callee.kind
         && let Some(receiver) = argument_type(module, length, base, offset)
     {
-        return prelude::methods_for(&receiver)
-            .find(|b| b.name.rsplit('.').next() == Some(name.as_str()));
+        return prelude::methods_for(&receiver).find(|b| builtin_short_name(b) == name);
     }
     None
 }
@@ -349,15 +313,8 @@ fn literal_completion(
         .iter()
         .rev()
         .find_map(|opening| {
-            let attr = opening
-                .attributes
-                .iter()
-                .find(|a| a.value.is_some_and(|s| contains_end(s, offset)))?;
-            let param = prelude::builtin(&opening.name)?
-                .parameters
-                .iter()
-                .find(|p| p.name == attr.name)?;
-            Some(((param.ty.clone(), false), attr.value?))
+            let (param, span) = markup_attribute_value(opening, offset)?;
+            Some(((param.ty.clone(), false), span))
         })
         .or_else(|| {
             let (analysis, module) = workspace.module(uri)?;
@@ -402,7 +359,7 @@ fn literal_completion(
                 }),
             ))
         })?;
-    contains_end(span, offset)
+    span.contains_end(offset)
         .then(|| static_value_items(document, span, &expected, color_constructor))
         .flatten()
 }
@@ -421,7 +378,7 @@ pub(crate) fn completion(
     {
         return Ok(items);
     }
-    if markup::non_code(&syntax, offset) || trigger.is_some_and(|c| c != ".") {
+    if non_code(&syntax.highlights, offset) || trigger.is_some_and(|c| c != ".") {
         return Ok(completion_list(vec![]));
     }
     let mut items = BTreeMap::new();
@@ -467,7 +424,7 @@ pub(crate) fn completion(
             let base = &prefix[ident_start(&prefix[..end])..end];
             if let Some(receiver) = ty(module, document.text.len(), base, offset) {
                 let mut members: Vec<_> = prelude::methods_for(&receiver)
-                    .map(|b| with_docs(json!({"label":b.name.rsplit('.').next().unwrap_or(b.name),"kind":2,"detail":native_signature(b,true).0}), docs::markdown(b.documentation)))
+                    .map(|b| with_docs(json!({"label":builtin_short_name(b),"kind":2,"detail":native_signature(b,true).0}), docs::markdown(b.documentation)))
                     .collect();
                 if let Type::Record(fields) = &receiver {
                     let imported = find_symbol(module, document.text.len(), base, offset)
@@ -532,7 +489,7 @@ pub(crate) fn reflected_at(
     let (_, module) = workspace.module(uri)?;
     let symbol = symbols(module, len)
         .into_iter()
-        .find(|s| contains(s.selection, offset))
+        .find(|s| s.selection.contains(offset))
         .or_else(|| match expression_at(&module.ast, offset)?.kind {
             ExprKind::Name(name) => find_symbol(module, len, &name, offset),
             _ => None,
@@ -542,7 +499,7 @@ pub(crate) fn reflected_at(
         .reflected
         .values()
         .find(|input| {
-            contains(input.span, offset)
+            input.span.contains(offset)
                 || symbol.as_ref().is_some_and(|s| {
                     s.name == input.name
                         && s.span.start <= input.span.start
@@ -579,7 +536,7 @@ pub(crate) fn animation_at(
     let (_, module) = workspace.module(uri)?;
     if let Some(s) = symbols(module, len)
         .into_iter()
-        .find(|s| contains(s.selection, offset) && s.ty == Some(Type::Animation))
+        .find(|s| s.selection.contains(offset) && s.ty == Some(Type::Animation))
     {
         return Some(AnimationLocation {
             span: s.span,
@@ -588,8 +545,8 @@ pub(crate) fn animation_at(
     }
     let expr = smallest_expr(&module.ast, offset, |e| {
         let selected = match &e.kind {
-            ExprKind::Call { callee, .. } => contains(callee.span, offset),
-            ExprKind::Name(_) => contains(e.span, offset),
+            ExprKind::Call { callee, .. } => callee.span.contains(offset),
+            ExprKind::Name(_) => e.span.contains(offset),
             _ => false,
         };
         selected
@@ -709,7 +666,7 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
     };
     let len = document.text.len();
     let declaration = symbols(module, len).into_iter().find(|s| {
-        contains(s.selection, offset)
+        s.selection.contains(offset)
             && document.text.get(s.selection.start..s.selection.end) == Some(s.name.as_str())
     });
     let (label, documentation, range) = if let Some(sym) = declaration {
@@ -761,7 +718,7 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
     } else if let Some(r) = syntax
         .type_references
         .iter()
-        .find(|r| contains(r.span, offset))
+        .find(|r| r.span.contains(offset))
         && find_symbol(module, len, &r.name, offset).is_none()
     {
         (
@@ -858,8 +815,8 @@ fn call_position(
         analysis
             .pending_calls
             .iter()
-            .filter(|p| contains_end(p.span, offset))
-            .min_by_key(|p| span_len(p.span))
+            .filter(|p| p.span.contains_end(offset))
+            .min_by_key(|p| p.span.len())
             .map(|p| CallPosition {
                 callee: p.callee.clone(),
                 span: p.span,
@@ -925,7 +882,7 @@ pub(crate) fn signature(
             }
         }
         let name = if receiver {
-            builtin.name.rsplit('.').next().unwrap_or(builtin.name)
+            builtin_short_name(builtin)
         } else {
             builtin.name
         };
@@ -1114,7 +1071,7 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
         tokens.insert((span.start, span.end), (kind, 0));
     }
     for s in symbols(module, document.text.len()) {
-        if s.selection.end > s.selection.start && span_len(s.selection) == s.name.len() {
+        if !s.selection.is_empty() && s.selection.len() == s.name.len() {
             let kind = match s.kind {
                 SymbolKind::Module => 0,
                 SymbolKind::TypeAlias | SymbolKind::TypeParameter | SymbolKind::Enum => 1,

@@ -153,7 +153,7 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
     if (width <= 0 || height <= 0) return;
     const bounds = Float32Array.of(left / scale, top / scale, width / scale, height / scale);
     const [glyphX, glyphY] = [x - left / scale, y - top / scale];
-    const key = JSON.stringify([font, value, color, alpha, scale, width, height, glyphX.toFixed(3), glyphY.toFixed(3)]);
+    const key = `${font}\0${value}\0${color}\0${alpha}\0${scale}\0${width}\0${height}\0${glyphX.toFixed(3)}\0${glyphY.toFixed(3)}`;
     if (gpu.glyph(key, bounds)) return;
     const glyph = raster();
     glyph.image.width = width;

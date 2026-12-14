@@ -1,5 +1,5 @@
 use panko_core::{Fraction, fraction_is_finite};
-use serde_json::{Value, json};
+use serde_json::json;
 use shrimply_project_document::project::{
     ClipFrameRate, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
@@ -16,18 +16,16 @@ use crate::{
 use super::VideoReset;
 
 pub(crate) fn card(item: &VideoItem) -> InspectorItem {
-    let mut section = InspectorSection::default();
-    let mut fractions = Vec::new();
-    let mut values = Vec::new();
+    let (mut section, mut fractions, mut values) =
+        (InspectorSection::default(), Vec::new(), Vec::new());
     if !(item.is_static_visual_media() || item.is_generated()) {
         let value =
             shrimply_project_document::project::playback_speed_or_default(item.playback_speed);
         section.add(speed_control(value).live_commit("video-speed"));
         fractions.push(("/playback_speed", default_playback_speed()));
     }
-    let path = "/frame_rate_limit";
-    section.add(frame_rate(path, item.frame_rate_limit()));
-    fractions.push((path, native_playback_fps()));
+    section.add(frame_rate("/frame_rate_limit", item.frame_rate_limit()));
+    fractions.push(("/frame_rate_limit", native_playback_fps()));
     if !matches!(item.content, VideoItemContent::Ebi(_)) {
         section.add(repeat_control(item.repeat_strategy).immediate_commit("video-repeat"));
         values.push(("/repeat_strategy".into(), json!(RepeatStrategy::default())));
@@ -63,7 +61,7 @@ pub(super) fn set_fraction(
     value: Fraction,
 ) -> Result<bool, String> {
     if !fraction_is_finite(value) {
-        return Err("video fraction must be finite".to_string());
+        return Err("video fraction must be finite".into());
     }
     match path {
         "/playback_speed" => {
@@ -71,18 +69,14 @@ pub(super) fn set_fraction(
             if item.playback_speed == value {
                 return Ok(false);
             }
-            if shrimply_project_document::project::playback_speed_is_negative(item.playback_speed)
-                != shrimply_project_document::project::playback_speed_is_negative(value)
-            {
+            let neg = shrimply_project_document::project::playback_speed_is_negative;
+            if neg(item.playback_speed) != neg(value) {
                 item.time_offset =
                     shrimply_project_document::project::video_source_time_at(item, item.end)
-                        .unwrap_or_else(|| {
-                            if shrimply_project_document::project::playback_speed_is_negative(value)
-                            {
-                                item.source_duration
-                            } else {
-                                Time::ZERO
-                            }
+                        .unwrap_or(if neg(value) {
+                            item.source_duration
+                        } else {
+                            Time::ZERO
                         });
             }
             item.playback_speed = value;
@@ -103,7 +97,7 @@ pub(super) fn set_fraction(
 
 fn frame_rate(path: &str, fps: Fraction) -> InspectorControl {
     let native = native_playback_fps();
-    let choices = std::iter::once((fraction_text(native), "Native".to_string())).chain(
+    let choices = std::iter::once((fraction_text(native), "Native".into())).chain(
         frame_rate_choices(fps)
             .into_iter()
             .filter(|(rate, _)| *rate != native)
@@ -137,7 +131,7 @@ pub fn motion_blur(item: &VideoItem) -> InspectorItem {
         mb.enabled,
         "motion-blur-enabled",
     ));
-    for (path, label, value, min, max, unit, commit) in [
+    for (path, label, val, min, max, unit, commit) in [
         (
             "/motion_blur/shutter_angle_degrees",
             "Angle",
@@ -168,7 +162,7 @@ pub fn motion_blur(item: &VideoItem) -> InspectorItem {
     ] {
         section.add(
             InspectorControl::new(ControlKind::Number, path, label)
-                .value(value)
+                .value(val)
                 .number(crate::present::int_range(min, max, unit))
                 .sensitive(mb.enabled)
                 .immediate_commit(commit),
@@ -186,84 +180,77 @@ pub(super) fn set_field(
     path: &str,
     text: &str,
 ) -> Option<Result<bool, String>> {
-    let result = match path {
-        "/frame_rate_limit" => {
-            return Some((|| {
-                let (numerator, denominator) = text
-                    .split_once('/')
-                    .ok_or_else(|| format!("invalid video frame rate: {text}"))?;
-                let numerator = numerator
-                    .parse::<i64>()
-                    .map_err(|_| format!("invalid video frame-rate numerator: {numerator}"))?;
-                let denominator = denominator
-                    .parse::<i64>()
-                    .map_err(|_| format!("invalid video frame-rate denominator: {denominator}"))?;
-                if denominator <= 0 {
-                    return Err("video frame-rate denominator must be positive".into());
-                }
-                set_fraction(item, path, panko_core::fraction_new(numerator, denominator))
-            })());
-        }
+    Some(match path {
+        "/frame_rate_limit" => (|| {
+            let (n, d) = text
+                .split_once('/')
+                .ok_or_else(|| format!("invalid video frame rate: {text}"))?;
+            let n = n
+                .parse::<i64>()
+                .map_err(|_| format!("invalid video frame-rate numerator: {n}"))?;
+            let d = d
+                .parse::<i64>()
+                .map_err(|_| format!("invalid video frame-rate denominator: {d}"))?;
+            if d <= 0 {
+                return Err("video frame-rate denominator must be positive".into());
+            }
+            set_fraction(item, path, panko_core::fraction_new(n, d))
+        })(),
         "/repeat_strategy" if matches!(item.content, VideoItemContent::Ebi(_)) => {
-            return Some(Err(
-                "Ebi repetition is defined in the source animation".into()
-            ));
+            Err("Ebi repetition is defined in the source animation".into())
         }
-        "/repeat_strategy" => serde_json::from_value(Value::String(text.to_string()))
-            .map_err(|error| format!("invalid video repeat strategy: {error}"))
-            .map(|value| replace(&mut item.repeat_strategy, value)),
+        "/repeat_strategy" => crate::present::parse_enum(text, "video repeat strategy")
+            .map(|v| replace(&mut item.repeat_strategy, v)),
         "/motion_blur/enabled" => text
             .parse()
-            .map_err(|_| "motion blur enabled state must be true or false".to_string())
-            .map(|value| replace(&mut item.motion_blur.enabled, value)),
+            .map_err(|_| "motion blur enabled state must be true or false".into())
+            .map(|v| replace(&mut item.motion_blur.enabled, v)),
         "/motion_blur/shutter_angle_degrees" => parse_bounded(
             text,
             MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
             MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
         )
-        .map(|value| replace(&mut item.motion_blur.shutter_angle_degrees, value)),
+        .map(|v| replace(&mut item.motion_blur.shutter_angle_degrees, v)),
         "/motion_blur/shutter_phase_degrees" => parse_bounded(
             text,
             MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
             MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
         )
-        .map(|value| replace(&mut item.motion_blur.shutter_phase_degrees, value)),
+        .map(|v| replace(&mut item.motion_blur.shutter_phase_degrees, v)),
         "/motion_blur/samples" => {
             parse_bounded(text, MIN_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SAMPLES)
-                .map(|value| replace(&mut item.motion_blur.samples, value))
+                .map(|v| replace(&mut item.motion_blur.samples, v))
         }
         _ => return None,
-    };
-    Some(result)
+    })
 }
 
-fn parse_bounded<T>(text: &str, minimum: T, maximum: T) -> Result<T, String>
-where
-    T: Copy + Ord + std::str::FromStr,
-{
-    let value = text
+fn parse_bounded<T: Copy + Ord + std::str::FromStr>(
+    text: &str,
+    min: T,
+    max: T,
+) -> Result<T, String> {
+    let v = text
         .parse::<T>()
         .map_err(|_| format!("invalid integer video playback value: {text}"))?;
-    if value < minimum || value > maximum {
-        Err(format!("video playback value is out of range: {text}"))
-    } else {
-        Ok(value)
-    }
+    (min..=max)
+        .contains(&v)
+        .then_some(v)
+        .ok_or_else(|| format!("video playback value is out of range: {text}"))
 }
 
 fn replace<T: PartialEq>(current: &mut T, value: T) -> bool {
-    if *current == value {
-        false
-    } else {
+    let changed = *current != value;
+    if changed {
         *current = value;
-        true
     }
+    changed
 }
 
 fn fraction_text(value: panko_core::Fraction) -> String {
     format!(
         "{}/{}",
         panko_core::fraction_numerator(value),
-        panko_core::fraction_denominator(value),
+        panko_core::fraction_denominator(value)
     )
 }

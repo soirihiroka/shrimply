@@ -60,12 +60,41 @@ pub struct Axis {
     base: Option<f64>,
 }
 
-fn map_linear(v: f64, [a, b]: [f64; 2], [c, d]: [f64; 2]) -> Result<f64, String> {
+pub const SPECS_2D: [(&str, [f64; 2], f64, f64); 2] =
+    [("x", [-5., 5.], 320., 1.), ("y", [-3., 3.], 180., -1.)];
+
+pub const SPECS_3D: [(&str, [f64; 2], f64, f64); 3] = [
+    ("x", [-3., 3.], 220., 1.),
+    ("y", [-3., 3.], 220., 1.),
+    ("z", [-3., 3.], 180., 1.),
+];
+
+pub(super) fn map_linear(v: f64, [a, b]: [f64; 2], [c, d]: [f64; 2]) -> Result<f64, String> {
     calc(
         "+",
         c,
-        calc("*", calc("/", calc("-", v, a)?, b - a)?, d - c)?,
+        calc(
+            "*",
+            calc("/", calc("-", v, a)?, calc("-", b, a)?)?,
+            calc("-", d, c)?,
+        )?,
     )
+}
+
+pub(super) fn stepped_ticks(
+    [lo, hi]: [f64; 2],
+    step: f64,
+    max_span: f64,
+    err: &str,
+) -> Result<Vec<f64>, String> {
+    let (first, last) = ((lo / step).ceil(), (hi / step).floor());
+    if !first.is_finite() || !last.is_finite() || last - first > max_span {
+        return Err(err.into());
+    }
+    Ok((0..=((last - first).max(-1.) as i64))
+        .map(|i| (first + i as f64) * step)
+        .filter(|t| (lo..=hi).contains(t))
+        .collect())
 }
 
 impl Axis {
@@ -118,16 +147,16 @@ impl Axis {
                 None => ticks,
             });
         };
-        let [lo, hi] = self.scale.domain;
-        let (first, last) = ((lo / step).ceil(), (hi / step).floor());
-        if !first.is_finite() || !last.is_finite() || last - first >= 1000. {
-            return Err("plot axes allow at most 1000 ticks; increase the range step".into());
-        }
-        Ok((0..(last - first + 1.).max(0.) as usize)
-            .map(|i| (first + i as f64) * step)
-            .filter(|&t| (lo..=hi).contains(&t))
-            .map(|v| self.base.map_or(v, |b| b.powf(v)))
-            .collect())
+        let ticks = stepped_ticks(
+            self.scale.domain,
+            step,
+            999.,
+            "plot axes allow at most 1000 ticks; increase the range step",
+        )?;
+        Ok(match self.base {
+            Some(b) => ticks.into_iter().map(|v| b.powf(v)).collect(),
+            None => ticks,
+        })
     }
 }
 

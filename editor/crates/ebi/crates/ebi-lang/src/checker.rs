@@ -441,14 +441,10 @@ fn check_module(
             |f| statement.visit_expressions(f),
             |expr| {
                 if let ExprKind::Reflect { value, .. } = &expr.kind {
-                    try_visit(
+                    checker.reject_state_effects(
                         |f| value.visit(f),
-                        |node| {
-                            if checker.call_state_effect(node) {
-                                return Err(checker.error("S113", "a reflected default must not mutate captured cells, change scene configuration, or register visual assertions; compute its default with pure value-building functions", node.span));
-                            }
-                            Ok(())
-                        },
+                        "S113",
+                        "a reflected default must not mutate captured cells, change scene configuration, or register visual assertions; compute its default with pure value-building functions",
                     )?;
                 }
                 Ok(())
@@ -458,14 +454,10 @@ fn check_module(
     checker.check_signal_purity(&module.statements)?;
     if mode == ModuleMode::Import {
         for statement in &module.statements {
-            try_visit(
+            checker.reject_state_effects(
                 |f| statement.visit_expressions(f),
-                |expr| {
-                    if checker.call_state_effect(expr) {
-                        return Err(checker.error("S115", "imported modules cannot mutate external state or register visual assertions during initialization; export a helper and call it from the entry script instead", expr.span));
-                    }
-                    Ok(())
-                },
+                "S115",
+                "imported modules cannot mutate external state or register visual assertions during initialization; export a helper and call it from the entry script instead",
             )?;
         }
     }
@@ -838,17 +830,11 @@ impl<'a> Checker<'a> {
                 Type::signal(inner)
             }
             TypeExpr::Intersection(values) | TypeExpr::Union(values) => {
-                let mut resolved = Vec::with_capacity(values.len());
-                let mut dependent = false;
-                for v in values {
-                    match self.resolve_type(v, variables, depth + 1, span, template)? {
-                        Some(ty) => resolved.push(ty),
-                        None => dependent = true,
-                    }
-                }
-                if dependent {
+                let Some(resolved) =
+                    self.resolve_all(values, variables, depth + 1, span, template)?
+                else {
                     return Ok(None);
-                }
+                };
                 if matches!(expr, TypeExpr::Union(_)) {
                     self.union_types(resolved, "S105", span)?
                 } else {
@@ -872,19 +858,21 @@ impl<'a> Checker<'a> {
                     .map_err(self.err("S105", span))?
             }
             TypeExpr::Function(caps, params, result) => {
-                if template {
-                    let mut dependent = false;
-                    for (_, _, ty) in params {
-                        dependent |= self
-                            .resolve_type(ty, variables, depth + 1, span, true)?
-                            .is_none();
-                    }
-                    dependent |= self
-                        .resolve_type(result, variables, depth + 1, span, true)?
-                        .is_none();
-                    if dependent {
-                        return Ok(None);
-                    }
+                if template
+                    && self
+                        .resolve_all(
+                            params
+                                .iter()
+                                .map(|(_, _, ty)| ty)
+                                .chain(std::iter::once(result.as_ref())),
+                            variables,
+                            depth + 1,
+                            span,
+                            true,
+                        )?
+                        .is_none()
+                {
+                    return Ok(None);
                 }
                 self.resolve_callable_type(*caps, params, result, variables, depth, span)?
             }
@@ -893,9 +881,7 @@ impl<'a> Checker<'a> {
                 let mut seen = BTreeSet::new();
                 let mut dependent = false;
                 for (name, ty) in fields {
-                    if !seen.insert(name) {
-                        return Err(self.error("S103", format!("duplicate field '{name}'"), span));
-                    }
+                    self.unique_field(!seen.insert(name), name, span)?;
                     match self.resolve_type(ty, variables, depth + 1, span, template)? {
                         Some(ty) => {
                             out.insert(name.clone(), ty);
@@ -954,13 +940,7 @@ impl<'a> Checker<'a> {
                     };
                     Type::List(Box::new(inner), length)
                 } else if let Some(ty) = variables.get(name) {
-                    if !args.is_empty() {
-                        return Err(self.error(
-                            "S105",
-                            format!("type '{name}' takes no arguments"),
-                            span,
-                        ));
-                    }
+                    self.ensure_no_type_args(name, args, span)?;
                     if template {
                         return Ok(None);
                     }
@@ -972,26 +952,23 @@ impl<'a> Checker<'a> {
                     {
                         return Err(self.error("S105", format!("unknown type '{name}'"), span));
                     }
-                    let mut dependent = false;
-                    for arg in args {
-                        if !matches!(arg.argument().1, TypeExpr::NumericArgument(_)) {
-                            dependent |= self
-                                .resolve_type(arg.argument().1, variables, depth + 1, span, true)?
-                                .is_none();
-                        }
-                    }
-                    if dependent {
+                    if self
+                        .resolve_all(
+                            args.iter()
+                                .map(|arg| arg.argument().1)
+                                .filter(|arg| !matches!(arg, TypeExpr::NumericArgument(_))),
+                            variables,
+                            depth + 1,
+                            span,
+                            true,
+                        )?
+                        .is_none()
+                    {
                         return Ok(None);
                     }
                     return self.resolve_type(expr, variables, depth, span, false);
                 } else if let Some(ty) = self.checked.schemas.get(name) {
-                    if !args.is_empty() {
-                        return Err(self.error(
-                            "S105",
-                            format!("type '{name}' takes no arguments"),
-                            span,
-                        ));
-                    }
+                    self.ensure_no_type_args(name, args, span)?;
                     self.copy_type(ty, span)?
                 } else if let Some(def) = prelude_type_def(name) {
                     let resolved_args = if matches!(def, prelude::TypeDefinition::Container(_)) {
@@ -1002,13 +979,7 @@ impl<'a> Checker<'a> {
                             .map(|arg| self.resolve_in(arg, variables, depth + 1, span))
                             .collect::<Result<Vec<_>, _>>()?
                     } else {
-                        if !args.is_empty() {
-                            return Err(self.error(
-                                "S105",
-                                format!("type '{name}' takes no arguments"),
-                                span,
-                            ));
-                        }
+                        self.ensure_no_type_args(name, args, span)?;
                         vec![]
                     };
                     def.instantiate(resolved_args)
@@ -1679,13 +1650,7 @@ impl<'a> Checker<'a> {
             ExprKind::Record(fields) => {
                 let mut out = BTreeMap::new();
                 for (name, value) in fields {
-                    if out.contains_key(name) {
-                        return Err(self.error(
-                            "S103",
-                            format!("duplicate field '{name}'"),
-                            value.span,
-                        ));
-                    }
+                    self.unique_field(out.contains_key(name), name, value.span)?;
                     let wanted = match expected {
                         Some(Type::Record(f)) => f.get(name).cloned(),
                         Some(Type::Union(types)) => {
@@ -2094,13 +2059,7 @@ impl<'a> Checker<'a> {
             ExprKind::Record(fields) => {
                 let mut names = BTreeSet::new();
                 for (name, value) in fields {
-                    if !names.insert(name) {
-                        return Err(self.error(
-                            "S103",
-                            format!("duplicate field '{name}'"),
-                            value.span,
-                        ));
-                    }
+                    self.unique_field(!names.insert(name), name, value.span)?;
                     self.data_expression(value)?;
                 }
                 Ok(())
@@ -2117,5 +2076,57 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
         }
+    }
+
+    fn reject_state_effects<'e>(
+        &self,
+        visit: impl FnOnce(&mut dyn FnMut(&'e Expr)),
+        code: &str,
+        message: &str,
+    ) -> Result<(), Diagnostic> {
+        try_visit(visit, |expr| {
+            if self.call_state_effect(expr) {
+                return Err(self.error(code, message, expr.span));
+            }
+            Ok(())
+        })
+    }
+
+    fn resolve_all<'e>(
+        &self,
+        exprs: impl IntoIterator<Item = &'e TypeExpr>,
+        variables: &BTreeMap<String, Type>,
+        depth: usize,
+        span: Span,
+        template: bool,
+    ) -> Result<Option<Vec<Type>>, Diagnostic> {
+        let mut resolved = Vec::new();
+        let mut dependent = false;
+        for expr in exprs {
+            match self.resolve_type(expr, variables, depth, span, template)? {
+                Some(ty) => resolved.push(ty),
+                None => dependent = true,
+            }
+        }
+        Ok((!dependent).then_some(resolved))
+    }
+
+    fn ensure_no_type_args(
+        &self,
+        name: &str,
+        args: &[TypeExpr],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if !args.is_empty() {
+            return Err(self.error("S105", format!("type '{name}' takes no arguments"), span));
+        }
+        Ok(())
+    }
+
+    fn unique_field(&self, duplicate: bool, name: &str, span: Span) -> Result<(), Diagnostic> {
+        if duplicate {
+            return Err(self.error("S103", format!("duplicate field '{name}'"), span));
+        }
+        Ok(())
     }
 }

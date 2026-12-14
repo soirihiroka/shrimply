@@ -33,8 +33,7 @@ def profile(model_id: ModelId, *, message_pack: bool = False) -> resource.Resour
     parameters, workspace = MODELS[model_id]
     return resource.ResourceProfile(
         resident_vram=parameters * gpu.inference_dtype(gpu.device).itemsize,
-        active_ram=MAXIMUM_AUDIO_BYTES * (4 if message_pack else 2),
-        active_vram=workspace,
+        active_ram=MAXIMUM_AUDIO_BYTES * (4 if message_pack else 2), active_vram=workspace,
     )
 
 
@@ -53,17 +52,17 @@ def transcribe(
                 buffer.extend(chunk)
         if len(buffer) != audio_bytes:
             raise RuntimeError("Speech-to-text upload changed before processing")
-        if message_pack:
-            uploaded = TRANSCRIPTION_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(buffer))
-            if uploaded.model != model_id:
-                raise RuntimeError("Speech-to-text upload model changed before processing")
-            send_event(ProgressEvent(message="Decoding and resampling audio...", model=model_id, state="transcribing"))
-            _, samples = decode_audio(uploaded.audio, sample_rate=SAMPLE_RATE, check_cancelled=job.check_cancelled)
-            del uploaded, buffer
-            job.check_cancelled()
-            payload = samples.astype("<f4", copy=False).tobytes()
-        else:
+        if not message_pack:
             payload = buffer
+            return
+        uploaded = TRANSCRIPTION_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(buffer))
+        if uploaded.model != model_id:
+            raise RuntimeError("Speech-to-text upload model changed before processing")
+        send_event(ProgressEvent(message="Decoding and resampling audio...", model=model_id, state="transcribing"))
+        _, samples = decode_audio(uploaded.audio, sample_rate=SAMPLE_RATE, check_cancelled=job.check_cancelled)
+        del uploaded, buffer
+        job.check_cancelled()
+        payload = samples.astype("<f4", copy=False).tobytes()
 
     resource.run_worker_job(
         job, resource.WorkerKey("stt", model_id), profile(model_id, message_pack=message_pack),
@@ -82,8 +81,7 @@ async def handle_request(request: Request) -> Response:
         nonlocal query_model
         if ctype == MESSAGE_PACK:
             return None
-        vals = req.query_params.getlist("model")
-        if len(vals) != 1:
+        if len(vals := req.query_params.getlist("model")) != 1:
             return respond_error(HTTPStatus.BAD_REQUEST, "model_required", "Exactly one speech-to-text model is required")
         try:
             query_model = MODEL_ID_VALIDATOR.validate_python(vals[0])
@@ -106,7 +104,5 @@ async def handle_request(request: Request) -> Response:
         temp_multiplier=0, missing_is_zero=False, pre_stream_check=pre_stream,
         read_header=read_header, thread_name="stt-request",
         run_job=lambda job, parsed, path, size, send: transcribe(parsed[0], path, size, job, send, message_pack=parsed[1]),
-        on_accepted=lambda client, _job, parsed, size: server_logger.info(
-            "Accepted speech-to-text request from %s model=%s with %d audio bytes", client, parsed[0], size
-        ),
+        on_accepted=lambda client, _job, parsed, size: server_logger.info("Accepted speech-to-text request from %s model=%s with %d audio bytes", client, parsed[0], size),
     )

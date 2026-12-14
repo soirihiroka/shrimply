@@ -15,7 +15,7 @@ base64.workspace = true
 futures-util.workspace = true
 http.workspace = true
 mdns-sd.workspace = true
-reqwest = { workspace = true, features = ["default", "blocking", "json"] }
+reqwest = { workspace = true, features = ["default", "json"] }
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 serde-value.workspace = true

@@ -84,11 +84,6 @@ pub fn paste_items(
             timeline_start,
             &mut selection,
             &mut remapping,
-            |item| match item {
-                ProjectItem::Comment(i) => Some(i.clone()),
-                _ => None,
-            },
-            |track_id, item_id| ItemAddress::Comment { track_id, item_id },
         );
         paste_root_kind::<CaptionTrack>(
             project,
@@ -96,11 +91,6 @@ pub fn paste_items(
             timeline_start,
             &mut selection,
             &mut remapping,
-            |item| match item {
-                ProjectItem::Caption(i) => Some(i.clone()),
-                _ => None,
-            },
-            |track_id, item_id| ItemAddress::Caption { track_id, item_id },
         );
     }
     paste_media_kind::<VisualTrack>(
@@ -190,14 +180,12 @@ fn paste_root_kind<T: TimelineTrack>(
     start: Time,
     selection: &mut Vec<ItemAddress>,
     remapping: &mut PasteRemapping,
-    extract: impl Fn(&ProjectItem) -> Option<T::Item>,
-    make_address: impl Fn(Uuid, Uuid) -> ItemAddress,
 ) {
     let items: Vec<_> = clipboard
         .items
         .iter()
         .filter_map(|copied| {
-            let mut item = extract(&copied.item)?;
+            let mut item = T::extract_project_item(&copied.item)?;
             item.set_id(Uuid::new_v4());
             item.set_group_id(remapping.group(item.group_id()));
             let item_start = start.saturating_add(copied.start_offset);
@@ -214,7 +202,7 @@ fn paste_root_kind<T: TimelineTrack>(
         items,
         true,
         |_, _, _, _| false,
-        make_address,
+        T::root_item_address,
         selection,
     );
 }
@@ -234,7 +222,7 @@ fn paste_media_kind<T: MediaTrack>(
         .items
         .iter()
         .filter_map(|copied| {
-            let mut item = T::extract(&copied.item)?;
+            let mut item = T::extract_project_item(&copied.item)?;
             let source_id = item.id();
             item.set_id(Uuid::new_v4());
             remapping.item_map.insert(source_id, item.id());

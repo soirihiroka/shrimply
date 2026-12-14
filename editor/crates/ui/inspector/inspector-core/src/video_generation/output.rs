@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use super::*;
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, ItemAddress, ItemKind, ProjectItem, Time, TrackAddress, TrackMut,
-    TrackRef, Transform, VideoItemContent,
+    AudioItem, AudioSource, ItemAddress, ItemKind, ProjectItem, RepeatStrategy, Time, TrackAddress,
+    TrackMut, TrackRef, Transform, VideoItemContent, default_playback_speed,
 };
 use shrimply_video_generation::GenerationResult;
 
@@ -65,16 +66,14 @@ impl InspectorController {
         let source_duration = Time {
             seconds: result.duration,
         };
-        let start = item.start;
-        let item_id = item.id;
+        let (start, item_id, previous_group) = (item.start, item.id, item.group_id);
         let previous_file = item.file.path().to_owned();
         let had_output = !previous_file.as_os_str().is_empty();
-        let previous_group = item.group_id;
         let next_video_start = match candidate.track(&address.track()) {
             Some(TrackRef::Video(track)) => track
                 .items
                 .iter()
-                .filter_map(|item| (item.id != item_id && item.start > start).then_some(item.start))
+                .filter_map(|i| (i.id != item_id && i.start > start).then_some(i.start))
                 .min(),
             _ => None,
         };
@@ -86,50 +85,44 @@ impl InspectorController {
             .ok_or("Video-generation audio sequence is no longer available")?;
         let paired = previous_group.and_then(|group| {
             tracks.iter().find_map(|track| {
-                track.items.iter().find_map(|item| {
+                track.items.iter().find_map(|i| {
                     (had_output
-                        && item.group_id == Some(group)
-                        && matches!(item.source, AudioSource::Media)
-                        && item.file.path() == previous_file)
-                        .then_some((track.id, item.id))
+                        && i.group_id == Some(group)
+                        && matches!(i.source, AudioSource::Media)
+                        && i.file.path() == previous_file)
+                        .then_some((track.id, i.id))
                 })
             })
         });
         let audio_changed = result.audio_streams > 0 || paired.is_some();
-        let audio_path = if audio_changed {
-            Some(
+        let audio_path = audio_changed
+            .then(|| {
                 candidate
                     .sequence_path_for_scope(ItemKind::Audio, &scope)
-                    .ok_or("Video-generation sequence has no audio presenter")?,
-            )
-        } else {
-            None
-        };
+                    .ok_or("Video-generation sequence has no audio presenter")
+            })
+            .transpose()?;
         let audio_track = paired
-            .map(|(track, _)| track)
+            .map(|(t, _)| t)
             .into_iter()
-            .chain(tracks.iter().map(|track| track.id))
-            .find(|track_id| {
-                tracks
-                    .iter()
-                    .find(|track| track.id == *track_id)
-                    .is_some_and(|track| {
-                        track.items.iter().all(|item| {
-                            paired.is_some_and(|(_, id)| item.id == id)
-                                || item.end <= start
-                                || item.start > start
-                        })
+            .chain(tracks.iter().map(|t| t.id))
+            .find(|&track_id| {
+                tracks.iter().find(|t| t.id == track_id).is_some_and(|t| {
+                    t.items.iter().all(|i| {
+                        paired.is_some_and(|(_, id)| i.id == id)
+                            || i.end <= start
+                            || i.start > start
                     })
+                })
             });
         let next_audio_start = audio_track
-            .and_then(|id| tracks.iter().find(|track| track.id == id))
-            .and_then(|track| {
-                track
-                    .items
+            .and_then(|id| tracks.iter().find(|t| t.id == id))
+            .and_then(|t| {
+                t.items
                     .iter()
-                    .filter_map(|item| {
-                        (paired.is_none_or(|(_, id)| item.id != id) && item.start > start)
-                            .then_some(item.start)
+                    .filter_map(|i| {
+                        (paired.is_none_or(|(_, id)| i.id != id) && i.start > start)
+                            .then_some(i.start)
                     })
                     .min()
             });
@@ -137,34 +130,32 @@ impl InspectorController {
             .saturating_add(source_duration)
             .snapped(candidate.frame_step());
         if let Some(next) = next_video_start {
-            end = end.min(next)
+            end = end.min(next);
         }
         if result.audio_streams > 0
             && let Some(next) = next_audio_start
         {
-            end = end.min(next)
+            end = end.min(next);
         }
         if end <= start {
             return Err("Generated video has no usable timeline duration".into());
         }
         let group =
             previous_group.unwrap_or_else(|| shrimply_timeline_edit::next_group_id(&candidate));
-        let previous_audio = if let Some((track, id)) = paired {
-            let track = TrackAddress::Audio {
+        let previous_audio = paired.and_then(|(track_id, id)| {
+            let addr = TrackAddress::Audio {
                 sequence_path: audio_path.as_ref().expect("paired audio presenter").clone(),
-                track_id: track,
+                track_id,
             };
-            match candidate.track_mut(&track) {
-                Some(TrackMut::Audio(track)) => track
+            match candidate.track_mut(&addr) {
+                Some(TrackMut::Audio(t)) => t
                     .items
                     .iter()
-                    .position(|item| item.id == id)
-                    .map(|index| track.items.remove(index)),
+                    .position(|i| i.id == id)
+                    .map(|idx| t.items.remove(idx)),
                 _ => None,
             }
-        } else {
-            None
-        };
+        });
         if result.audio_streams > 0 {
             let audio_path = audio_path.as_ref().expect("generated audio presenter");
             let mut audio = previous_audio
@@ -173,17 +164,17 @@ impl InspectorController {
             audio.end = end;
             audio.time_offset = Time::ZERO;
             audio.source_duration = source_duration;
-            audio.playback_speed = shrimply_project_document::project::default_playback_speed();
-            audio.repeat_strategy = shrimply_project_document::project::RepeatStrategy::Hold;
+            audio.playback_speed = default_playback_speed();
+            audio.repeat_strategy = RepeatStrategy::Hold;
             audio.group_id = Some(group);
             audio.source = AudioSource::Media;
             audio.track_id = 0;
             audio.file = generated.path().into();
-            let inserted = if let Some(track) = audio_track {
+            let inserted = if let Some(track_id) = audio_track {
                 candidate.insert_item(
                     &TrackAddress::Audio {
                         sequence_path: audio_path.clone(),
-                        track_id: track,
+                        track_id,
                     },
                     ProjectItem::Audio(Box::new(audio)),
                 )
@@ -201,12 +192,12 @@ impl InspectorController {
         item.end = end;
         item.time_offset = Time::ZERO;
         item.source_duration = source_duration;
-        item.playback_speed = shrimply_project_document::project::default_playback_speed();
+        item.playback_speed = default_playback_speed();
         item.playback_fps = result.frame_rate;
-        item.repeat_strategy = shrimply_project_document::project::RepeatStrategy::Hold;
+        item.repeat_strategy = RepeatStrategy::Hold;
         if !had_output {
             item.transform = transform.clone();
-            item.default_transform = Some(transform)
+            item.default_transform = Some(transform);
         }
         item.source_width = result.width;
         item.source_height = result.height;
@@ -218,18 +209,15 @@ impl InspectorController {
         generated.keep();
         let duration = candidate.duration();
         *self.project.borrow_mut() = candidate;
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            shrimply_editor_state::player_state::ProjectChange {
-                duration: Some(duration),
-                video: true,
-                audio: audio_changed,
-                audio_beats: audio_changed,
-                audio_waveforms: audio_changed,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            duration: Some(duration),
+            video: true,
+            audio: audio_changed,
+            audio_beats: audio_changed,
+            audio_waveforms: audio_changed,
+            inspector: true,
+            ..Default::default()
+        });
         Ok(())
     }
 }

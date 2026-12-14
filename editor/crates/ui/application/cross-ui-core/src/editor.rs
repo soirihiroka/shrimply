@@ -22,8 +22,6 @@ use std::sync::{
     Arc,
     mpsc::{self, Receiver, TryRecvError},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use std::thread;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorTitle {
@@ -907,7 +905,7 @@ mod native {
 
         fn start_worker(&mut self, work: impl FnOnce() -> Pending + Send + 'static) {
             let (sender, receiver) = mpsc::sync_channel(1);
-            thread::spawn(move || {
+            shrimply_rpc::spawn_blocking(move || {
                 let _ = sender.send(work());
             });
             self.state = State::Working(receiver);

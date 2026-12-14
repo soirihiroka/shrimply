@@ -105,12 +105,9 @@ impl Source {
                 SessionState::Idle => {
                     let blend = self.snapshot.path().to_path_buf();
                     let (tx, rx) = mpsc::channel();
-                    std::thread::Builder::new()
-                        .name("blender-startup".into())
-                        .spawn(move || {
-                            let _ = tx.send(shrimply_blender_core::Session::open(&binary, &blend));
-                        })
-                        .map_err(|e| format!("Could not start Blender worker: {e}"))?;
+                    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
+                        let _ = tx.send(shrimply_blender_core::Session::open(&binary, &blend));
+                    });
                     self.session = SessionState::Opening(rx);
                     return Ok(Status::Loading);
                 }

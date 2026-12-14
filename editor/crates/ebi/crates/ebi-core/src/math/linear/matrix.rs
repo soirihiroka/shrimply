@@ -4,6 +4,10 @@ use crate::{List, ListLength, Number, Type, Unit, Value};
 
 pub const MAX_DIMENSION: usize = 64;
 
+pub fn is_matrix(list: &List) -> bool {
+    matches!(list.element_type.as_ref(), Type::List(element, _) if numeric(element))
+}
+
 pub fn shape(ty: &Type) -> Option<(ListLength, ListLength)> {
     let Type::List(row, rows) = ty else {
         return None;
@@ -133,7 +137,7 @@ fn collect(rows: impl IntoIterator<Item = List>, columns: usize) -> Value {
 
 pub fn product(a: &List, b: &List) -> Result<Value, String> {
     let left = rows(a)?;
-    if shape(&Value::List(b.clone()).ty()).is_none() {
+    if !is_matrix(b) {
         if left[0].len() != b.len() {
             return Err("matrix column count must match vector length".into());
         }

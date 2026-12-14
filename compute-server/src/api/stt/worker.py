@@ -2,10 +2,10 @@ from collections.abc import Callable
 import logging
 from multiprocessing.connection import Connection
 import os
+from typing import Any
 
 from huggingface_hub import snapshot_download
 import numpy as np
-from pydantic import BaseModel, ConfigDict
 import torch
 from transformers import ParakeetForTDT, ParakeetProcessor
 from transformers.models.qwen3_asr.modeling_qwen3_asr import (
@@ -33,36 +33,6 @@ QWEN_ALIGNMENT_LANGUAGES = frozenset(("Chinese", "English", "Cantonese", "French
 type Transcriber = Callable[[bytes], Transcription]
 
 
-class Timestamp(BaseModel):
-    token: str
-    start: float
-    end: float
-
-
-class AlignedWord(BaseModel):
-    text: str
-    start_time: float
-    end_time: float
-
-
-class QwenTranscription(BaseModel):
-    language: str | None
-    transcription: str
-
-
-class WhisperSegment(BaseModel):
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-    start: torch.Tensor
-    end: torch.Tensor
-    tokens: torch.Tensor
-
-
-class WhisperGeneration(BaseModel):
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-    sequences: torch.Tensor
-    segments: list[list[WhisperSegment]]
-
-
 def audio_samples(payload: bytes) -> np.ndarray:
     samples = np.frombuffer(payload, dtype="<f4")
     if not np.isfinite(samples).all():
@@ -70,13 +40,16 @@ def audio_samples(payload: bytes) -> np.ndarray:
     return samples
 
 
-def _finalize_segments(segments: list[Segment], fallback_text: str, total_frames: int) -> list[Segment]:
+def _finalize_segments(segments: list[Segment], fallback_text: str, total_frames: int) -> Transcription:
     if not segments and (stripped := fallback_text.strip()):
         segments.append(Segment(start_frame=0, end_frame=total_frames, text=stripped))
     if segments:
-        segments[0].start_frame = 0
-        segments[-1].end_frame = total_frames
-    return segments
+        segments[0].start_frame, segments[-1].end_frame = 0, total_frames
+    return Transcription(segments=segments)
+
+
+def _field(obj: Any, key: str) -> Any:
+    return obj[key] if isinstance(obj, dict) else getattr(obj, key)
 
 
 def transcribe_parakeet(processor: ParakeetProcessor, model: ParakeetForTDT, payload: bytes) -> Transcription:
@@ -88,7 +61,6 @@ def transcribe_parakeet(processor: ParakeetProcessor, model: ParakeetForTDT, pay
         output = model.generate(**inputs, max_new_tokens=model.max_symbols_per_step * enc_frames, return_dict_in_generate=True)
     decoded, timestamps = processor.decode(output.sequences, durations=output.durations, skip_special_tokens=True)
     text = decoded[0] if isinstance(decoded, list) else decoded
-    tokens = [Timestamp.model_validate(t) for t in timestamps[0]] if timestamps else []
     segments: list[Segment] = []
     seg_text, seg_start, seg_end = "", 0, 0
 
@@ -100,17 +72,17 @@ def transcribe_parakeet(processor: ParakeetProcessor, model: ParakeetForTDT, pay
             segments.append(Segment(start_frame=start, end_frame=end, text=stripped))
         seg_text = ""
 
-    for ts in tokens:
-        if not ts.token:
+    for ts in (timestamps[0] if timestamps else ()):
+        if not (tok := str(_field(ts, "token"))):
             continue
         if not seg_text:
-            seg_start = round(ts.start * SAMPLE_RATE)
-        seg_text += ts.token
-        seg_end = round(ts.end * SAMPLE_RATE)
-        if any(sep in ts.token for sep in ".?!"):
+            seg_start = round(float(_field(ts, "start")) * SAMPLE_RATE)
+        seg_text += tok
+        seg_end = round(float(_field(ts, "end")) * SAMPLE_RATE)
+        if any(sep in tok for sep in ".?!"):
             flush()
     flush()
-    return Transcription(segments=_finalize_segments(segments, text, samples.size))
+    return _finalize_segments(segments, text, samples.size)
 
 
 def transcribe_whisper(processor: WhisperProcessor, model: WhisperForConditionalGeneration, payload: bytes) -> Transcription:
@@ -118,14 +90,14 @@ def transcribe_whisper(processor: WhisperProcessor, model: WhisperForConditional
     inputs = processor(samples, sampling_rate=SAMPLE_RATE, return_tensors="pt", truncation=False, padding="max_length", return_attention_mask=True)
     inputs.to(model.device, dtype=model.dtype)
     with torch.inference_mode():
-        generated = WhisperGeneration.model_validate(model.generate(**inputs, return_timestamps=True, return_segments=True))
+        generated: Any = model.generate(**inputs, return_timestamps=True, return_segments=True)
     segments = [
-        Segment(start_frame=round(float(s.start) * SAMPLE_RATE), end_frame=round(float(s.end) * SAMPLE_RATE), text=t)
-        for s in generated.segments[0]
-        if (t := processor.decode(s.tokens, skip_special_tokens=True).strip())
+        Segment(start_frame=round(float(_field(s, "start")) * SAMPLE_RATE), end_frame=round(float(_field(s, "end")) * SAMPLE_RATE), text=t)
+        for s in _field(generated, "segments")[0]
+        if (t := processor.decode(_field(s, "tokens"), skip_special_tokens=True).strip())
     ]
-    fallback = processor.batch_decode(generated.sequences, skip_special_tokens=True)[0] if not segments else ""
-    return Transcription(segments=_finalize_segments(segments, fallback, samples.size))
+    fallback = processor.batch_decode(_field(generated, "sequences"), skip_special_tokens=True)[0] if not segments else ""
+    return _finalize_segments(segments, fallback, samples.size)
 
 
 def transcribe_qwen(
@@ -143,36 +115,36 @@ def transcribe_qwen(
     decoded_out = processor.decode(output_ids[:, inputs["input_ids"].shape[1] :], return_format="parsed")
     if not isinstance(decoded_out, list) or not decoded_out:
         raise TypeError("Qwen returned an invalid transcription")
-    decoded = QwenTranscription.model_validate(decoded_out[0])
-    if not (text := decoded.transcription.strip()):
+    lang, text = _field(decoded_out[0], "language"), str(_field(decoded_out[0], "transcription")).strip()
+    if not text:
         return Transcription(segments=[])
-    if decoded.language not in QWEN_ALIGNMENT_LANGUAGES:
-        logger.warning("No bundled alignment tokenizer for detected language=%s", decoded.language)
-        return Transcription(segments=[Segment(start_frame=0, end_frame=samples.size, text=text)])
+    if lang not in QWEN_ALIGNMENT_LANGUAGES:
+        logger.warning("No bundled alignment tokenizer for detected language=%s", lang)
+        return _finalize_segments([], text, samples.size)
     progress("Aligning words...", "transcribing")
-    a_in, word_lists = aligner_processor.prepare_forced_aligner_inputs(samples, text, language=decoded.language)
+    a_in, word_lists = aligner_processor.prepare_forced_aligner_inputs(samples, text, language=lang)
     a_in.to(aligner.device, dtype=aligner.dtype)
     with torch.inference_mode():
         alignment = aligner(**a_in)
-    batches = aligner_processor.decode_forced_alignment(
+    words = aligner_processor.decode_forced_alignment(
         logits=alignment.logits, input_ids=a_in["input_ids"], word_lists=word_lists,
         timestamp_token_id=aligner.config.timestamp_token_id,
-    )
-    words = [AlignedWord.model_validate(w) for w in batches[0]]
+    )[0]
     if not words:
-        return Transcription(segments=[Segment(start_frame=0, end_frame=samples.size, text=text)])
-    sep = "" if decoded.language in ("Chinese", "Cantonese") else " "
+        return _finalize_segments([], text, samples.size)
+    sep = "" if lang in ("Chinese", "Cantonese") else " "
     segments: list[Segment] = []
     seg_words: list[str] = []
-    seg_start = seg_end = words[0].start_time
+    seg_start = seg_end = float(_field(words[0], "start_time"))
     for w in words:
-        if seg_words and w.end_time - seg_start > 5:
+        w_start, w_end = float(_field(w, "start_time")), float(_field(w, "end_time"))
+        if seg_words and w_end - seg_start > 5:
             segments.append(Segment(start_frame=round(seg_start * SAMPLE_RATE), end_frame=round(seg_end * SAMPLE_RATE), text=sep.join(seg_words)))
-            seg_words, seg_start = [], w.start_time
-        seg_words.append(w.text)
-        seg_end = w.end_time
+            seg_words, seg_start = [], w_start
+        seg_words.append(str(_field(w, "text")))
+        seg_end = w_end
     segments.append(Segment(start_frame=round(seg_start * SAMPLE_RATE), end_frame=round(seg_end * SAMPLE_RATE), text=sep.join(seg_words)))
-    return Transcription(segments=_finalize_segments(segments, text, samples.size))
+    return _finalize_segments(segments, text, samples.size)
 
 
 def _download(repo_id: str) -> str:
@@ -183,9 +155,15 @@ def _download(repo_id: str) -> str:
     )
 
 
-def _to_eval(model: torch.nn.Module, device: torch.device) -> None:
-    type(model).to(model, device)
-    model.eval()
+def _load_pair(proc_cls: Any, model_cls: Any, path: str, dtype: torch.dtype, device: torch.device, progress: Callable[[str, WorkerState], None], *, move: bool = True) -> tuple[Any, Any]:
+    proc = proc_cls.from_pretrained(path)
+    progress("Loading weights...", "loading")
+    model = model_cls.from_pretrained(path, dtype=dtype)
+    if move:
+        progress("Moving to device...", "loading")
+        type(model).to(model, device)
+        model.eval()
+    return proc, model
 
 
 def load_transcriber(model_id: ModelId, device: torch.device, progress: Callable[[str, WorkerState], None]) -> Transcriber:
@@ -196,31 +174,21 @@ def load_transcriber(model_id: ModelId, device: torch.device, progress: Callable
         progress("Loading processor...", "loading")
         logger.info("Loading processor from %s", path)
         if model_id == PARAKEET_MODEL_ID:
-            proc = ParakeetProcessor.from_pretrained(path)
-            progress("Loading weights...", "loading")
-            model = ParakeetForTDT.from_pretrained(path, dtype=dtype)
-            progress("Moving to device...", "loading")
-            _to_eval(model, device)
+            proc, model = _load_pair(ParakeetProcessor, ParakeetForTDT, path, dtype, device, progress)
             return lambda payload: transcribe_parakeet(proc, model, payload)
         if model_id in WHISPER_MODEL_IDS:
-            w_proc = WhisperProcessor.from_pretrained(path)
-            progress("Loading weights...", "loading")
-            w_model = WhisperForConditionalGeneration.from_pretrained(path, dtype=dtype)
-            progress("Moving to device...", "loading")
-            _to_eval(w_model, device)
-            return lambda payload: transcribe_whisper(w_proc, w_model, payload)
+            proc, model = _load_pair(WhisperProcessor, WhisperForConditionalGeneration, path, dtype, device, progress)
+            return lambda payload: transcribe_whisper(proc, model, payload)
         if model_id == QWEN_MODEL_ID:
-            q_proc = Qwen3ASRProcessor.from_pretrained(path)
-            progress("Loading weights...", "loading")
-            q_model = Qwen3ASRForConditionalGeneration.from_pretrained(path, dtype=dtype)
+            q_proc, q_model = _load_pair(Qwen3ASRProcessor, Qwen3ASRForConditionalGeneration, path, dtype, device, progress, move=False)
             progress("Checking aligner...", "loading")
             a_path = _download(QWEN_ALIGNER_ID)
             progress("Loading aligner...", "loading")
-            a_proc = Qwen3ASRProcessor.from_pretrained(a_path)
-            aligner = Qwen3ASRForTokenClassification.from_pretrained(a_path, dtype=dtype)
+            a_proc, aligner = Qwen3ASRProcessor.from_pretrained(a_path), Qwen3ASRForTokenClassification.from_pretrained(a_path, dtype=dtype)
             progress("Moving to device...", "loading")
-            _to_eval(q_model, device)
-            _to_eval(aligner, device)
+            for m in (q_model, aligner):
+                type(m).to(m, device)
+                m.eval()
             return lambda payload: transcribe_qwen(q_proc, q_model, a_proc, aligner, payload, progress)
     raise ValueError(f"Unsupported speech-to-text model: {model_id}")
 
@@ -242,8 +210,7 @@ def run(connection: Connection, model_id: ModelId, device_name: str) -> None:
         progress("Preparing audio...", "transcribing")
         logger.info("Transcribing %d audio bytes", len(payload))
         progress("Transcribing...", "transcribing")
-        result = transcribe(payload)
-        send(ResultEvent(result=result))
+        send(ResultEvent(result=transcribe(payload)))
         logger.info("Transcription completed model=%s", model_id)
 
     run_worker_loop(

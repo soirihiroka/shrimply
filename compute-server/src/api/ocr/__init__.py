@@ -47,9 +47,7 @@ class Progress(BaseModel):
 WORKER_EVENT = TypeAdapter(Annotated[Result | Progress | Error, Field(discriminator="kind")])
 
 
-def recognize(
-    path: str, job: resource.ManagedJob, send: Callable[[Result | Progress | Error | resource.QueuedEvent], None]
-) -> None:
+def recognize(path: str, job: resource.ManagedJob, send: Callable[[Result | Progress | Error | resource.QueuedEvent], None]) -> None:
     key = resource.WorkerKey("ocr", MODEL)
 
     def attempt(lease: resource.WorkerLease, worker: resource.ManagedProcessWorker, _can_retry_oom: bool) -> bool:
@@ -70,9 +68,7 @@ def recognize(
 
     resource.run_managed_job(
         job, key, PROFILE,
-        lambda: resource.ManagedProcessWorker.spawn_module(
-            key, PROFILE, "api.ocr.worker", (gpu.device,), name="ocr", label="OCR", graceful_on_ready=True
-        ),
+        lambda: resource.ManagedProcessWorker.spawn_module(key, PROFILE, "api.ocr.worker", (gpu.device,), name="ocr", label="OCR", graceful_on_ready=True),
         send, attempt,
     )
 

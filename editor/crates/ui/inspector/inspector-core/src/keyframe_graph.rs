@@ -47,7 +47,7 @@ pub struct ScalarGraph {
     pub playhead: Time,
 }
 
-pub(crate) fn graph_shell(
+fn graph_shell(
     runtime: InspectorRuntime,
     points: Vec<KeyframePoint>,
     segments: Vec<RawSegment>,
@@ -69,20 +69,18 @@ pub(crate) fn raw_graph<T>(
 where
     T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>,
 {
-    let TimelineBase::Keyframes(keyframes) = &timeline.base else {
+    let TimelineBase::Keyframes(kfs) = &timeline.base else {
         return None;
     };
     Some(graph_shell(
         runtime,
-        keyframes
-            .iter()
+        kfs.iter()
             .map(|k| KeyframePoint {
                 time: k.time,
                 value: display(&k.value),
             })
             .collect(),
-        keyframes
-            .windows(2)
+        kfs.windows(2)
             .map(|p| RawSegment {
                 owner_id: p[0].id,
                 start: p[0].time,
@@ -128,24 +126,22 @@ where
     T::Keyframe: crate::keyframe_model::CurveKeyframe<T>,
 {
     use crate::keyframe_model::CurveKeyframe;
-    let TimelineBase::Keyframes(keyframes) = &timeline.base else {
+    let TimelineBase::Keyframes(kfs) = &timeline.base else {
         return None;
     };
     Some(graph_shell(
         runtime,
-        keyframes
-            .iter()
+        kfs.iter()
             .map(|k| KeyframePoint {
                 time: k.kf_time(),
                 value: 0.0,
             })
             .collect(),
-        keyframes
-            .windows(2)
+        kfs.windows(2)
             .filter_map(|p| {
-                let seconds = p[1].kf_time().signed_sub(p[0].kf_time()).as_secs_f64();
-                (seconds > f64::EPSILON).then(|| {
-                    let speed = distance(&p[0], &p[1]) / seconds;
+                let s = p[1].kf_time().signed_sub(p[0].kf_time()).as_secs_f64();
+                (s > f64::EPSILON).then(|| {
+                    let speed = distance(&p[0], &p[1]) / s;
                     RawSegment {
                         owner_id: p[0].kf_id(),
                         start: p[0].kf_time(),
@@ -164,13 +160,12 @@ pub(crate) fn step_graph<T: TimelineStep>(
     value: &TimelineValue<T>,
     runtime: InspectorRuntime,
 ) -> Option<ScalarGraph> {
-    let TimelineBase::Keyframes(keyframes) = &value.base else {
+    let TimelineBase::Keyframes(kfs) = &value.base else {
         return None;
     };
     Some(graph_shell(
         runtime,
-        keyframes
-            .iter()
+        kfs.iter()
             .map(|k| KeyframePoint {
                 time: k.time,
                 value: T::variants()
@@ -191,7 +186,7 @@ impl InspectorController {
     ) -> Result<(serde_json::Value, InspectorRuntime), String> {
         let project = self.project.borrow();
         let value = crate::model::target_value(&project, target)
-            .ok_or_else(|| "inspector target is no longer available".to_string())?;
+            .ok_or("inspector target is no longer available")?;
         let runtime = crate::model::target_runtime(&project, &self.player_state, target);
         Ok((value, runtime))
     }

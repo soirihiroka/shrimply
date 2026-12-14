@@ -331,7 +331,7 @@ impl Frame {
         validate_schema(schema)?;
         let schema = Arc::new(schema.clone());
         let value = Value::List(rows.clone());
-        let (source_bytes, source_items) = value_cost(&value)?;
+        let (source_bytes, source_items) = crate::value_budget::measure(&value, MAX_PLAN_DEPTH)?;
         let fingerprint = digest_json(&crate::value_key::ValueKey(&value))?;
         let metadata_bytes = schema_bytes(&schema)?
             .saturating_add(std::mem::size_of::<Self>() + std::mem::size_of::<Plan>());
@@ -758,11 +758,6 @@ fn schema_bytes(schema: &BTreeMap<String, Type>) -> Result<usize, String> {
     }
     Ok(usize::MAX - remaining)
 }
-fn value_cost(value: &Value) -> Result<(usize, usize), String> {
-    let (mut bytes, mut items) = (usize::MAX, usize::MAX);
-    crate::value_budget::charge(value, &mut bytes, &mut items, MAX_PLAN_DEPTH)?;
-    Ok((usize::MAX - bytes, usize::MAX - items))
-}
 fn expression_size(values: &[&Value]) -> Result<(usize, usize), String> {
     let (depth, nodes) = values
         .iter()
@@ -822,7 +817,7 @@ fn expression_bytes(values: &[&Value]) -> Result<usize, String> {
     for value in values {
         let size = match value {
             Value::Series(series) => series.expression_bytes,
-            _ => value_cost(value)?.0,
+            _ => crate::value_budget::measure(value, MAX_PLAN_DEPTH)?.0,
         };
         bytes = bytes
             .checked_add(size)

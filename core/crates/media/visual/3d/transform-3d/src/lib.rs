@@ -62,19 +62,7 @@ impl Default for TrackingSettings {
 pub const COLMAP_TRACKING_MODEL: &str = "colmap/colmap";
 pub const VGGT_SLAM_TRACKING_MODEL: &str = "MIT-SPARK/VGGT-SLAM";
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_model_macros::model_enum(display)]
 pub enum ColmapQuality {
     Low,
     #[default]
@@ -83,19 +71,7 @@ pub enum ColmapQuality {
     Extreme,
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_model_macros::model_enum(display)]
 pub enum ColmapCameraModel {
     #[default]
     #[strum(to_string = "Simple Radial")]
@@ -108,19 +84,7 @@ pub enum ColmapCameraModel {
     Equirectangular,
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_model_macros::model_enum(display)]
 pub enum Projection {
     #[default]
     Perspective,
@@ -130,8 +94,7 @@ pub enum Projection {
     Fisheye,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_model_macros::model_enum]
 pub enum RotationOrder {
     #[default]
     Xyz,

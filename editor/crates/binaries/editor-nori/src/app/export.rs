@@ -1,11 +1,19 @@
 use super::{
     settings::{
         self, NumberTarget,
-        model::{Group, Row, items, text},
+        model::{Group, Row},
     },
     *,
 };
 use serde_json::{Value, json};
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or("")
+}
+
+fn items(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
 #[cfg(target_os = "android")]
 use shrimply_export_core::android as backend;
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]

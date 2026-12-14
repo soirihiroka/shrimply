@@ -111,28 +111,21 @@ where
     ) else {
         return Err("transparent fill analysis is already running".into());
     };
-    let worker_identity = identity.clone();
-    let spawn = thread::Builder::new()
-        .name(format!("transparent-fill-analysis-{modifier_id}"))
-        .spawn(move || {
-            let result = crate::workers::begin_rendering()
-                .and_then(|_r| analyze_inner(input, run_id, &cancelled, &mut source()?));
-            JOBS.finish(&worker_identity, run_id, |job| {
-                let status = if job.cancel.is_cancelled() {
-                    Status::Cancelled
-                } else {
-                    match result {
-                        Ok(()) => Status::Complete,
-                        Err(error) => Status::Failed(error),
-                    }
-                };
-                Some((status, ()))
-            });
+    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
+        let result = crate::workers::begin_rendering()
+            .and_then(|_r| analyze_inner(input, run_id, &cancelled, &mut source()?));
+        JOBS.finish(&identity, run_id, |job| {
+            let status = if job.cancel.is_cancelled() {
+                Status::Cancelled
+            } else {
+                match result {
+                    Ok(()) => Status::Complete,
+                    Err(error) => Status::Failed(error),
+                }
+            };
+            Some((status, ()))
         });
-    if let Err(error) = spawn {
-        JOBS.finish(&identity, run_id, |_| None);
-        return Err(format!("spawn transparent fill analysis: {error}"));
-    }
+    });
     Ok(run_id)
 }
 

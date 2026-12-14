@@ -3,6 +3,7 @@ pub mod baked_cache;
 pub mod cache;
 pub mod fingerprint;
 pub mod process;
+pub use process::ProcessHost;
 
 use std::any::Any;
 use std::collections::HashMap;

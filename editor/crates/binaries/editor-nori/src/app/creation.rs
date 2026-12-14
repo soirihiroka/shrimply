@@ -209,7 +209,7 @@ impl App {
         request: Box<Request>,
     ) {
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             let settings = request.settings.settings().expect("valid frame rate");
             let result = launcher::create_project(location, &request.name, settings, &request.tags);
             let _ = proxy.send_event(Event::ProjectCreated(result));

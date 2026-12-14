@@ -23,6 +23,36 @@ struct Capabilities {
     drawing: bool,
 }
 
+macro_rules! tfields {
+    ($b:expr; $( $cmd:tt )* ) => {{ tfields!(@step $b; $($cmd)*); }};
+    (@step $b:expr;) => {};
+    (@step $b:expr; num $p:expr => $l:expr, $s:expr $(, $c:expr)?; $($r:tt)*) => {
+        $b.num_opt($p, $l, $s, None $(.or(Some($c)))?);
+        tfields!(@step $b; $($r)*);
+    };
+    (@step $b:expr; pct $p:expr => $l:expr, $s:expr $(, $c:expr)?; $($r:tt)*) => {
+        $b.pct($p, $l, $s, None $(.or(Some($c)))?);
+        tfields!(@step $b; $($r)*);
+    };
+    (@step $b:expr; toggle $p:expr => $l:expr; $($r:tt)*) => {
+        $b.toggle($p, $l);
+        tfields!(@step $b; $($r)*);
+    };
+    (@step $b:expr; center $p:expr; $($r:tt)*) => {
+        $b.center($p);
+        tfields!(@step $b; $($r)*);
+    };
+    (@step $b:expr; choice $p:expr => $l:expr, $sel:expr, $opts:expr; $($r:tt)*) => {
+        $b.choice($p, $l, $sel, $opts);
+        tfields!(@step $b; $($r)*);
+    };
+    (@step $b:expr; bchoice $p:expr => $l:expr, $t:expr, $f:expr; $($r:tt)*) => {
+        let sel = $b.bool($p).to_string();
+        $b.choice($p, $l, &sel, &[("true", $t), ("false", $f)]);
+        tfields!(@step $b; $($r)*);
+    };
+}
+
 pub(crate) fn present(
     project: &Project,
     item: &ItemAddress,
@@ -40,9 +70,10 @@ pub(crate) fn present(
             {
                 return Some(("Transition", visual_clip_section(&json(t))));
             }
-            let t = match side {
-                TransitionSide::Intro => item.transitions.intro.as_ref(),
-                TransitionSide::Outro => item.transitions.outro.as_ref(),
+            let t = if side == TransitionSide::Intro {
+                item.transitions.intro.as_ref()
+            } else {
+                item.transitions.outro.as_ref()
             }?;
             let cap = Capabilities {
                 vector_transitions: item.supports_vector_transitions(),
@@ -58,9 +89,10 @@ pub(crate) fn present(
             {
                 return Some(("Transition", audio_clip_section(&json(t.as_ref()))));
             }
-            let t = match side {
-                TransitionSide::Intro => item.transitions.intro.as_ref(),
-                TransitionSide::Outro => item.transitions.outro.as_ref(),
+            let t = if side == TransitionSide::Intro {
+                item.transitions.intro.as_ref()
+            } else {
+                item.transitions.outro.as_ref()
             }?;
             Some((side_title, audio_section(&json(t))))
         }
@@ -86,27 +118,25 @@ impl InspectorController {
         commit_immediately: bool,
     ) -> Result<(), String> {
         let InspectorTarget::Transition { item, side } = target else {
-            return Err("inspector target is not a transition".to_string());
+            return Err("inspector target is not a transition".into());
         };
         if commit_name.is_empty() {
-            return Err("transition edit has no commit name".to_string());
+            return Err("transition edit has no commit name".into());
         }
-        let kind = if commit_immediately {
-            EditKind::Structural
+        let (kind, commit) = if commit_immediately {
+            (
+                EditKind::Structural,
+                InspectorCommit::Immediate(commit_name),
+            )
         } else {
-            EditKind::Live
-        };
-        let commit = if commit_immediately {
-            InspectorCommit::Immediate(commit_name)
-        } else {
-            InspectorCommit::Deferred
+            (EditKind::Live, InspectorCommit::Deferred)
         };
         if path != "/kind" {
             return self.set_field_with_commit(target, path, text, kind, commit);
         }
         self.edit_project_if_changed(target, kind, false, None, commit, |project| {
             let value = crate::model::target_value(project, target)
-                .ok_or_else(|| "inspector transition is no longer available".to_string())?;
+                .ok_or("inspector transition is no longer available")?;
             let current = value
                 .pointer(path)
                 .ok_or_else(|| format!("transition field is no longer available: {path}"))?;
@@ -128,7 +158,7 @@ fn set_kind(
 ) -> Result<(), String> {
     match project
         .item_mut(item)
-        .ok_or_else(|| "transition is no longer available".to_string())?
+        .ok_or("transition is no longer available")?
     {
         ItemMut::Video(item) => {
             if side == TransitionSide::Outro
@@ -137,24 +167,26 @@ fn set_kind(
                 t.set_kind(crate::present::from_json(kind)?);
             } else {
                 let kind: VisualTransitionKind = crate::present::from_json(kind)?;
-                match side {
-                    TransitionSide::Intro => item.transitions.intro.as_mut(),
-                    TransitionSide::Outro => item.transitions.outro.as_mut(),
-                }
-                .ok_or_else(|| "visual transition is no longer available".to_string())?
-                .set_kind(side, kind);
+                let slot = if side == TransitionSide::Intro {
+                    item.transitions.intro.as_mut()
+                } else {
+                    item.transitions.outro.as_mut()
+                };
+                slot.ok_or("visual transition is no longer available")?
+                    .set_kind(side, kind);
             }
         }
         ItemMut::Audio(item) => {
-            match side {
-                TransitionSide::Intro => item.transitions.intro.as_mut(),
-                TransitionSide::Outro => item.transitions.outro.as_mut(),
-            }
-            .ok_or_else(|| "audio transition is no longer available".to_string())?
-            .kind = crate::present::from_json(kind)?;
+            let slot = if side == TransitionSide::Intro {
+                item.transitions.intro.as_mut()
+            } else {
+                item.transitions.outro.as_mut()
+            };
+            slot.ok_or("audio transition is no longer available")?.kind =
+                crate::present::from_json(kind)?;
         }
         ItemMut::Comment(_) | ItemMut::Caption(_) => {
-            return Err("captions do not have inspector transitions".to_string());
+            return Err("captions do not have inspector transitions".into());
         }
     }
     Ok(())
@@ -172,21 +204,18 @@ impl<'a> JsonBuilder<'a> {
             section: InspectorSection::default(),
         }
     }
-
     fn text(&self, path: &str) -> &'a str {
         self.val
             .pointer(path)
             .and_then(Value::as_str)
             .expect("transition string")
     }
-
     fn f64(&self, path: &str) -> f64 {
         self.val
             .pointer(path)
             .and_then(Value::as_f64)
             .expect("transition number")
     }
-
     fn bool(&self, path: &str) -> bool {
         self.val
             .pointer(path)
@@ -206,10 +235,6 @@ impl<'a> JsonBuilder<'a> {
         self
     }
 
-    fn num(&mut self, path: &str, label: &str, spec: NumberSpec) -> &mut Self {
-        self.num_opt(path, label, spec, None)
-    }
-
     fn num_opt(
         &mut self,
         path: &str,
@@ -224,13 +249,6 @@ impl<'a> JsonBuilder<'a> {
             c = c.live_commit(commit);
         }
         self.section.add(c);
-        self
-    }
-
-    fn nums(&mut self, items: &[(&str, &str, NumberSpec)]) -> &mut Self {
-        for &(path, label, spec) in items {
-            self.num(path, label, spec);
-        }
         self
     }
 
@@ -259,8 +277,8 @@ impl<'a> JsonBuilder<'a> {
     }
 
     fn center(&mut self, base: &str) -> &mut Self {
-        self.num(&format!("{base}/0"), "Center X", UNIT)
-            .num(&format!("{base}/1"), "Center Y", UNIT)
+        self.num_opt(&format!("{base}/0"), "Center X", UNIT, None)
+            .num_opt(&format!("{base}/1"), "Center Y", UNIT, None)
     }
 
     fn curve(&mut self) -> &mut Self {
@@ -270,8 +288,8 @@ impl<'a> JsonBuilder<'a> {
             self.text("/interpolation"),
             Interpolation::CONTINUOUS.iter().copied().map(|v| {
                 (
-                    json(&v).as_str().expect("interpolation text").to_string(),
-                    v.label().to_string(),
+                    json(&v).as_str().expect("interpolation text").into(),
+                    v.label().into(),
                 )
             }),
         ));
@@ -289,7 +307,7 @@ impl<'a> JsonBuilder<'a> {
                     }
                     _ => panic!("unsupported transition control kind"),
                 }
-                .to_string();
+                .into();
             }
         }
         self.section
@@ -341,66 +359,28 @@ fn visual_clip_section(t: &Value) -> InspectorSection {
             );
         }
         "wipe" => {
-            b.nums(&[
-                ("/direction_degrees", "Direction", DIR_SPEC),
-                ("/softness", "Softness", soft),
-            ]);
+            tfields!(b; num "/direction_degrees" => "Direction", DIR_SPEC; num "/softness" => "Softness", soft;)
         }
         "iris" => {
-            let from_in = b.bool("/iris_from_inside").to_string();
-            b.center("/center")
-                .choice(
-                    "/iris_from_inside",
-                    "Direction",
-                    &from_in,
-                    &[("true", "From inside"), ("false", "From outside")],
-                )
-                .num("/softness", "Softness", soft);
+            tfields!(b; center "/center"; bchoice "/iris_from_inside" => "Direction", "From inside", "From outside"; num "/softness" => "Softness", soft;)
         }
-        "clock_wipe" => {
-            let cw = b.bool("/clockwise").to_string();
-            b.center("/center")
-                .num("/direction_degrees", "Starting angle", DIR_SPEC)
-                .choice(
-                    "/clockwise",
-                    "Direction",
-                    &cw,
-                    &[("true", "Clockwise"), ("false", "Counterclockwise")],
-                )
-                .num(
-                    "/softness",
-                    "Softness",
-                    range(
-                        0.0,
-                        f64::from(MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS),
-                        "",
-                    ),
-                );
-        }
+        "clock_wipe" => tfields!(b;
+            center "/center";
+            num "/direction_degrees" => "Starting angle", DIR_SPEC;
+            bchoice "/clockwise" => "Direction", "Clockwise", "Counterclockwise";
+            num "/softness" => "Softness", range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS), "");
+        ),
         "dissolve" => {
-            b.num(
-                "/dissolve_grain_size",
-                "Grain size",
-                int_range(
-                    1.0,
-                    f64::from(MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE),
-                    "px",
-                ),
-            );
+            tfields!(b; num "/dissolve_grain_size" => "Grain size", int_range(1.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE), "px");)
         }
         "slide" | "push" => {
-            b.num("/direction_degrees", "Direction", DIR_SPEC)
-                .toggle("/fade_opacity", "Fade opacity");
+            tfields!(b; num "/direction_degrees" => "Direction", DIR_SPEC; toggle "/fade_opacity" => "Fade opacity";)
         }
-        "zoom" => {
-            b.center("/center")
-                .num(
-                    "/zoom_start_scale",
-                    "Starting scale",
-                    range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE), "x"),
-                )
-                .toggle("/fade_opacity", "Fade opacity");
-        }
+        "zoom" => tfields!(b;
+            center "/center";
+            num "/zoom_start_scale" => "Starting scale", range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE), "x");
+            toggle "/fade_opacity" => "Fade opacity";
+        ),
         _ => {}
     }
     b.finish(
@@ -481,51 +461,23 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
         );
     }
     if cap.drawing && kind == "drawing" {
-        b.pct(
-            "/drawing_stroke_overlap",
-            "Stroke overlap",
-            int_range(-100.0, 100.0, "%"),
-            Some("transition-drawing-overlap"),
-        )
-        .pct(
-            "/drawing_stroke_length_weight",
-            "Length timing",
-            PCT_SPEC,
-            Some("transition-drawing-length"),
-        );
-        b.choice(
-            "/drawing_fill_mode",
-            "Fill",
-            b.text("/drawing_fill_mode"),
-            &[
-                ("fade_together", "Fade together"),
-                ("fade_sequentially", "Fade one by one"),
-                ("direct", "Direct"),
-            ],
+        tfields!(b;
+            pct "/drawing_stroke_overlap" => "Stroke overlap", int_range(-100.0, 100.0, "%"), "transition-drawing-overlap";
+            pct "/drawing_stroke_length_weight" => "Length timing", PCT_SPEC, "transition-drawing-length";
+            choice "/drawing_fill_mode" => "Fill", b.text("/drawing_fill_mode"), &[("fade_together", "Fade together"), ("fade_sequentially", "Fade one by one"), ("direct", "Direct")];
         );
     }
     if matches!(kind, "slide" | "slide_fade") {
         let def = NumberSpec::default();
-        b.num_opt(
-            "/slide_rotation_degrees",
-            "Rotation",
-            num(def.minimum, def.maximum, 1.0, 1, "°"),
-            Some("transition-slide-rotation"),
-        )
-        .num_opt(
-            "/slide_distance",
-            "Distance",
-            num(0.0, def.maximum, 1.0, 1, "px"),
-            Some("transition-slide-distance"),
+        tfields!(b;
+            num "/slide_rotation_degrees" => "Rotation", num(def.minimum, def.maximum, 1.0, 1, "°"), "transition-slide-rotation";
+            num "/slide_distance" => "Distance", num(0.0, def.maximum, 1.0, 1, "px"), "transition-slide-distance";
         );
     }
     let f05 = |min, max| num(min, max, 0.05, 2, "");
     match kind {
         "wipe" => {
-            b.nums(&[
-                ("/effect_angle_degrees", "Direction", DIR_SPEC),
-                ("/effect_detail", "Softness", range(0.0, 0.5, "")),
-            ]);
+            tfields!(b; num "/effect_angle_degrees" => "Direction", DIR_SPEC; num "/effect_detail" => "Softness", range(0.0, 0.5, "");)
         }
         "iris" => {
             let (inside, outside) = if intro { ("1", "0") } else { ("0", "1") };
@@ -534,14 +486,11 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             } else {
                 outside
             };
-            b.choice(
-                "/effect_amount",
-                "Direction",
-                sel,
-                &[(inside, "From inside"), (outside, "From outside")],
-            )
-            .center("/iris_center")
-            .num("/effect_detail", "Softness", range(0.0, 0.5, ""));
+            tfields!(b;
+                choice "/effect_amount" => "Direction", sel, &[(inside, "From inside"), (outside, "From outside")];
+                center "/iris_center";
+                num "/effect_detail" => "Softness", range(0.0, 0.5, "");
+            );
         }
         "clock_wipe" => {
             let sel = if b.f64("/effect_amount") >= 0.5 {
@@ -549,29 +498,15 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             } else {
                 "0"
             };
-            b.nums(&[
-                ("/effect_angle_degrees", "Starting angle", DIR_SPEC),
-                ("/effect_detail", "Softness", range(0.0, 0.25, "")),
-            ])
-            .choice(
-                "/effect_amount",
-                "Direction",
-                sel,
-                &[("1", "Clockwise"), ("0", "Counterclockwise")],
+            tfields!(b;
+                num "/effect_angle_degrees" => "Starting angle", DIR_SPEC;
+                num "/effect_detail" => "Softness", range(0.0, 0.25, "");
+                choice "/effect_amount" => "Direction", sel, &[("1", "Clockwise"), ("0", "Counterclockwise")];
             );
         }
-        "zoom" => {
-            b.num("/effect_amount", "Starting scale", range(0.0, 2.0, "x"));
-        }
+        "zoom" => tfields!(b; num "/effect_amount" => "Starting scale", range(0.0, 2.0, "x");),
         "spin" => {
-            b.nums(&[
-                ("/effect_amount", "Starting scale", range(0.0, 2.0, "x")),
-                (
-                    "/effect_angle_degrees",
-                    "Rotation",
-                    num(-1440.0, 1440.0, 1.0, 1, "°"),
-                ),
-            ]);
+            tfields!(b; num "/effect_amount" => "Starting scale", range(0.0, 2.0, "x"); num "/effect_angle_degrees" => "Rotation", num(-1440.0, 1440.0, 1.0, 1, "°");)
         }
         "blur" | "pixelate" => {
             let (lbl, max) = if kind == "blur" {
@@ -579,102 +514,55 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             } else {
                 ("Maximum block size", 512.0)
             };
-            b.num("/effect_amount", lbl, int_range(1.0, max, "px"))
-                .toggle("/effect_fade", "Fade opacity");
+            tfields!(b; num "/effect_amount" => lbl, int_range(1.0, max, "px"); toggle "/effect_fade" => "Fade opacity";);
         }
         "dissolve" => {
-            b.num("/effect_detail", "Grain size", int_range(1.0, 64.0, "px"));
+            tfields!(b; num "/effect_detail" => "Grain size", int_range(1.0, 64.0, "px");)
         }
         "triangular_fold" => {
-            b.nums(&[
-                ("/effect_detail", "Fold size", int_range(32.0, 512.0, "px")),
-                ("/effect_amount", "Fold depth", UNIT),
-                ("/effect_angle_degrees", "Direction", DIR_SPEC),
-            ]);
+            tfields!(b; num "/effect_detail" => "Fold size", int_range(32.0, 512.0, "px"); num "/effect_amount" => "Fold depth", UNIT; num "/effect_angle_degrees" => "Direction", DIR_SPEC;)
         }
         "origami" => {
-            b.nums(&[
-                ("/effect_detail", "Complexity", int_range(2.0, 6.0, "")),
-                ("/effect_amount", "Fold depth", UNIT),
-                ("/effect_angle_degrees", "Direction", DIR_SPEC),
-            ]);
+            tfields!(b; num "/effect_detail" => "Complexity", int_range(2.0, 6.0, ""); num "/effect_amount" => "Fold depth", UNIT; num "/effect_angle_degrees" => "Direction", DIR_SPEC;)
         }
-        "streak_wipe" => {
-            b.nums(&[
-                ("/effect_angle_degrees", "Direction", DIR_SPEC),
-                ("/effect_detail", "Line width", int_range(1.0, 256.0, "px")),
-                ("/effect_amount", "Variation", UNIT),
-                (
-                    "/effect_softness",
-                    "Edge softness",
-                    num(0.0, 128.0, 1.0, 1, "px"),
-                ),
-            ]);
-        }
-        "circles" => {
-            b.nums(&[
-                (
-                    "/effect_detail",
-                    "Circle size",
-                    int_range(4.0, 1024.0, "px"),
-                ),
-                ("/effect_amount", "Row offset", UNIT),
-            ])
-            .center("/iris_center")
-            .num("/effect_angle_degrees", "Direction", DIR_SPEC)
-            .pct(
-                "/circle_direction_strength",
-                "Direction strength",
-                PCT_SPEC,
-                None,
-            )
-            .pct("/circle_growth_feather", "Growth feather", PCT_SPEC, None);
-        }
+        "streak_wipe" => tfields!(b;
+            num "/effect_angle_degrees" => "Direction", DIR_SPEC;
+            num "/effect_detail" => "Line width", int_range(1.0, 256.0, "px");
+            num "/effect_amount" => "Variation", UNIT;
+            num "/effect_softness" => "Edge softness", num(0.0, 128.0, 1.0, 1, "px");
+        ),
+        "circles" => tfields!(b;
+            num "/effect_detail" => "Circle size", int_range(4.0, 1024.0, "px");
+            num "/effect_amount" => "Row offset", UNIT;
+            center "/iris_center";
+            num "/effect_angle_degrees" => "Direction", DIR_SPEC;
+            pct "/circle_direction_strength" => "Direction strength", PCT_SPEC;
+            pct "/circle_growth_feather" => "Growth feather", PCT_SPEC;
+        ),
         "coalesce" => {
-            b.nums(&[
-                ("/effect_amount", "Softness", f05(0.25, 2.5)),
-                ("/effect_detail", "Pools", int_range(2.0, 5.0, "")),
-            ]);
+            tfields!(b; num "/effect_amount" => "Softness", f05(0.25, 2.5); num "/effect_detail" => "Pools", int_range(2.0, 5.0, "");)
         }
         "contour_current" => {
-            b.nums(&[
-                ("/effect_amount", "Line width", f05(0.25, 4.0)),
-                ("/effect_detail", "Trail length", range(0.04, 0.7, "")),
-            ]);
+            tfields!(b; num "/effect_amount" => "Line width", f05(0.25, 4.0); num "/effect_detail" => "Trail length", range(0.04, 0.7, "");)
         }
         "soft_refraction" => {
-            b.nums(&[
-                ("/effect_amount", "Strength", f05(0.0, 3.0)),
-                ("/effect_detail", "Texture scale", f05(0.25, 3.0)),
-            ]);
+            tfields!(b; num "/effect_amount" => "Strength", f05(0.0, 3.0); num "/effect_detail" => "Texture scale", f05(0.25, 3.0);)
         }
         "morphological_resolve" => {
-            b.nums(&[
-                ("/effect_amount", "Amount", f05(0.0, 3.0)),
-                ("/effect_detail", "Softness", f05(0.0, 2.0)),
-            ]);
+            tfields!(b; num "/effect_amount" => "Amount", f05(0.0, 3.0); num "/effect_detail" => "Softness", f05(0.0, 2.0);)
         }
         "living_fill" => {
-            b.nums(&[
-                ("/effect_amount", "Band width", range(0.03, 0.6, "")),
-                ("/effect_detail", "Softness", range(0.05, 1.0, "")),
-                ("/effect_angle_degrees", "Direction", DIR_SPEC),
-            ]);
+            tfields!(b; num "/effect_amount" => "Band width", range(0.03, 0.6, ""); num "/effect_detail" => "Softness", range(0.05, 1.0, ""); num "/effect_angle_degrees" => "Direction", DIR_SPEC;)
         }
         "diffusion" | "reverse_diffusion" => {
-            b.nums(&[
-                ("/effect_amount", "Amount", f05(0.0, 3.0)),
-                ("/effect_detail", "Detail", f05(0.25, 3.0)),
-            ])
-            .toggle("/effect_fade", "Fade opacity")
-            .toggle("/effect_evolve_seed", "Evolve seed");
+            tfields!(b;
+                num "/effect_amount" => "Amount", f05(0.0, 3.0);
+                num "/effect_detail" => "Detail", f05(0.25, 3.0);
+                toggle "/effect_fade" => "Fade opacity";
+                toggle "/effect_evolve_seed" => "Evolve seed";
+            );
             if b.bool("/effect_evolve_seed") {
-                b.num_opt(
-                    "/effect_seed_frequency",
-                    "Seed frequency",
-                    int_range(1.0, 60.0, "Hz"),
-                    Some("transition-seed-frequency"),
-                );
+                tfields!(b; num "/effect_seed_frequency" => "Seed frequency", int_range(1.0, 60.0, "Hz"), "transition-seed-frequency";);
             }
         }
         _ => {}

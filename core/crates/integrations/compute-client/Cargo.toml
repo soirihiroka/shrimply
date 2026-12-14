@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 panko.workspace = true
-reqwest = { workspace = true, features = ["default", "blocking", "query"] }
+reqwest = { workspace = true, features = ["default", "query"] }
 rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_bytes.workspace = true
@@ -14,6 +14,8 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { workspace = true, features = ["stream"] }
+shrimply-rpc.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

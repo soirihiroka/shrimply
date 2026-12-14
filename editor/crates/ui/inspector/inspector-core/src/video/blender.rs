@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::Value;
 use shrimply_project_document::project::{
     Asset, BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, Time, VideoItemContent,
 };
 
 use crate::{
-    BasicInspectorAction, InspectorControl, InspectorItem, InspectorSection,
+    BasicInspectorAction, InspectorItem, InspectorSection,
     model_catalog::AsyncAssetCache,
+    present::{enum_choice, json_fields},
 };
 
 use super::ReloadKind;
@@ -34,36 +34,30 @@ fn cache() -> &'static Mutex<BlenderCache> {
     CACHE.get_or_init(Default::default)
 }
 
-struct ResolvedMetadata<'a> {
-    scene: &'a shrimply_blender_core::SceneMetadata,
-    view_layer: String,
-    camera: String,
-}
-
 fn resolve_metadata<'a>(
     blender: &BlenderItem,
     metadata: &'a shrimply_blender_core::Metadata,
-) -> Option<ResolvedMetadata<'a>> {
+) -> Option<(&'a shrimply_blender_core::SceneMetadata, String, String)> {
     let scene = metadata
         .scenes
         .iter()
         .find(|s| s.name == blender.scene)
         .or_else(|| metadata.scenes.first())?;
-    let pick = |list: &[String], current: &str, fallback: &str| {
+    let pick = |list: &[String], cur: &str, fb: &str| {
         list.iter()
-            .find(|n| n.as_str() == current)
+            .find(|n| n.as_str() == cur)
             .cloned()
-            .unwrap_or_else(|| fallback.to_owned())
+            .unwrap_or_else(|| fb.to_owned())
     };
-    Some(ResolvedMetadata {
-        view_layer: pick(
+    Some((
+        scene,
+        pick(
             &scene.view_layers,
             &blender.view_layer,
             &scene.active_view_layer,
         ),
-        camera: pick(&scene.cameras, &blender.camera, &scene.active_camera),
-        scene,
-    })
+        pick(&scene.cameras, &blender.camera, &scene.active_camera),
+    ))
 }
 
 impl crate::InspectorController {
@@ -76,22 +70,22 @@ impl crate::InspectorController {
             let VideoItemContent::Blender(blender) = &mut item.content else {
                 return Err("video item is not a Blender source".into());
             };
-            let Some(resolved) = resolve_metadata(blender, metadata) else {
+            let Some((scene, view_layer, camera)) = resolve_metadata(blender, metadata) else {
                 return Ok(false);
             };
             let duration = Time {
-                seconds: resolved.scene.duration(),
+                seconds: scene.duration(),
             };
-            if blender.scene == resolved.scene.name
-                && blender.view_layer == resolved.view_layer
-                && blender.camera == resolved.camera
+            if blender.scene == scene.name
+                && blender.view_layer == view_layer
+                && blender.camera == camera
                 && item.source_duration == duration
             {
                 return Ok(false);
             }
-            blender.scene.clone_from(&resolved.scene.name);
-            blender.view_layer = resolved.view_layer;
-            blender.camera = resolved.camera;
+            blender.scene.clone_from(&scene.name);
+            blender.view_layer = view_layer;
+            blender.camera = camera;
             item.source_duration = duration;
             Ok(true)
         })
@@ -103,13 +97,11 @@ pub(crate) fn metadata(source: &Asset, binary: Option<&Path>) -> MetadataState {
         Ok(s) => s,
         Err(error) => return MetadataState::Failed(error),
     };
-    let path = snapshot.path().to_path_buf();
-    let binary = binary.map(Path::to_path_buf);
-    let key = (path.clone(), binary.clone());
+    let (path, binary) = (snapshot.path().to_path_buf(), binary.map(Path::to_path_buf));
     match cache()
         .lock()
         .expect("Blender metadata cache poisoned")
-        .get_or_spawn(key, snapshot, move || {
+        .get_or_spawn((path.clone(), binary.clone()), snapshot, move || {
             binary
                 .as_deref()
                 .ok_or_else(|| "Choose a compatible Blender binary in Preferences".to_string())
@@ -137,10 +129,10 @@ pub(crate) fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState)
         MetadataState::Failed(error) => {
             loading_controls(&mut section, blender);
             let scene = &mut section.controls[0];
-            scene.value = "Could not load Blender".to_string();
+            scene.value = "Could not load Blender".into();
             scene.values = vec![scene.value.clone()];
             scene.labels = vec![scene.value.clone()];
-            scene.tooltip = error.to_string();
+            scene.tooltip = error.clone();
         }
     }
     const METHODS: &[(BlenderRenderMethod, &str)] = &[
@@ -149,21 +141,21 @@ pub(crate) fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState)
         (BlenderRenderMethod::SceneRenderer, "Scene Renderer"),
     ];
     section.controls.extend([
-        crate::present::enum_choice(
+        enum_choice(
             "/content/render_method",
             "Accurate Render Method",
             blender.render_method,
             METHODS,
             "blender-render-method",
         ),
-        crate::present::enum_choice(
+        enum_choice(
             "/content/preview_render_method",
             "Preview Render Method",
             blender.preview_render_method,
             METHODS,
             "blender-preview-render-method",
         ),
-        crate::present::enum_choice(
+        enum_choice(
             "/content/preview_downsample",
             "Preview Downsampling",
             blender.preview_downsample,
@@ -181,23 +173,9 @@ pub(crate) fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState)
     let default = BlenderItem::default();
     InspectorItem::new("blender", "Blender", section)
         .reset_video_fields(
-            [
-                (SCENE_PATH, Value::String(default.scene)),
-                (VIEW_LAYER_PATH, Value::String(default.view_layer)),
-                (CAMERA_PATH, Value::String(default.camera)),
-                (
-                    "/content/render_method",
-                    crate::present::json(&default.render_method),
-                ),
-                (
-                    "/content/preview_render_method",
-                    crate::present::json(&default.preview_render_method),
-                ),
-                (
-                    "/content/preview_downsample",
-                    crate::present::json(&default.preview_downsample),
-                ),
-            ],
+            json_fields!("/content", default;
+                scene, view_layer, camera, render_method, preview_render_method, preview_downsample
+            ),
             "reset-blender",
         )
         .actions([crate::item::HeaderAction {
@@ -205,7 +183,7 @@ pub(crate) fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState)
             tooltip: "Reload Blender file and scene metadata",
             sensitive: true,
             activate: BasicInspectorAction::ReloadAsset {
-                asset: asset.to_string(),
+                asset: asset.into(),
                 kind: ReloadKind::Blender,
             },
         }])
@@ -228,8 +206,7 @@ pub(super) fn set_field(
     if current == value {
         return Some(false);
     }
-    current.clear();
-    current.push_str(value);
+    *current = value.to_string();
     if path == SCENE_PATH {
         blender.view_layer.clear();
         blender.camera.clear();
@@ -263,7 +240,7 @@ fn loading_controls(section: &mut InspectorSection, blender: &BlenderItem) {
     ] {
         let value = if value.is_empty() { placeholder } else { value };
         section.add(
-            crate::selector::selector(path, label, value, [(value.to_string(), value.to_string())])
+            crate::selector::selector(path, label, value, [(value.into(), value.into())])
                 .sensitive(false)
                 .immediate_commit(commit),
         );
@@ -275,49 +252,46 @@ fn ready_controls(
     blender: &BlenderItem,
     metadata: &shrimply_blender_core::Metadata,
 ) {
-    let Some(resolved) = resolve_metadata(blender, metadata) else {
+    let Some((scene, view_layer, camera)) = resolve_metadata(blender, metadata) else {
         loading_controls(section, blender);
-        section.controls[0].tooltip = "The Blender file contains no scenes".to_string();
+        section.controls[0].tooltip = "The Blender file contains no scenes".into();
         return;
     };
-    let make = |path,
+    for (path, label, selected, options, sensitive, commit) in [
+        (
+            SCENE_PATH,
+            "Scene",
+            scene.name.clone(),
+            metadata.scenes.iter().map(|s| s.name.clone()).collect(),
+            true,
+            "blender-scene",
+        ),
+        (
+            VIEW_LAYER_PATH,
+            "View Layer",
+            view_layer,
+            scene.view_layers.clone(),
+            !scene.view_layers.is_empty(),
+            "blender-view-layer",
+        ),
+        (
+            CAMERA_PATH,
+            "Camera",
+            camera,
+            scene.cameras.clone(),
+            !scene.cameras.is_empty(),
+            "blender-camera",
+        ),
+    ] {
+        section.add(
+            crate::selector::selector(
+                path,
                 label,
-                selected: String,
-                options: Vec<String>,
-                sensitive,
-                commit|
-     -> InspectorControl {
-        crate::selector::selector(
-            path,
-            label,
-            selected,
-            options.into_iter().map(|n| (n.clone(), n)),
-        )
-        .sensitive(sensitive)
-        .immediate_commit(commit)
-    };
-    section.add(make(
-        SCENE_PATH,
-        "Scene",
-        resolved.scene.name.clone(),
-        metadata.scenes.iter().map(|s| s.name.clone()).collect(),
-        true,
-        "blender-scene",
-    ));
-    section.add(make(
-        VIEW_LAYER_PATH,
-        "View Layer",
-        resolved.view_layer,
-        resolved.scene.view_layers.clone(),
-        !resolved.scene.view_layers.is_empty(),
-        "blender-view-layer",
-    ));
-    section.add(make(
-        CAMERA_PATH,
-        "Camera",
-        resolved.camera,
-        resolved.scene.cameras.clone(),
-        !resolved.scene.cameras.is_empty(),
-        "blender-camera",
-    ));
+                selected,
+                options.into_iter().map(|n| (n.clone(), n)),
+            )
+            .sensitive(sensitive)
+            .immediate_commit(commit),
+        );
+    }
 }

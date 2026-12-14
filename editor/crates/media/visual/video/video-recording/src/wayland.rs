@@ -14,7 +14,7 @@ use std::thread;
 
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
-use futures_lite::{StreamExt, future};
+use futures_util::StreamExt;
 use panko_core::Fraction;
 use pipewire as pw;
 use pw::spa::{
@@ -177,11 +177,10 @@ async fn until_cancelled<F: Future>(
     future: F,
     cancelled: &async_channel::Receiver<()>,
 ) -> Result<F::Output, PortalError> {
-    future::or(async { Ok(future.await) }, async {
-        let _ = cancelled.recv().await;
-        Err(PortalError::Cancelled)
-    })
-    .await
+    tokio::select! {
+        output = future => Ok(output),
+        _ = cancelled.recv() => Err(PortalError::Cancelled),
+    }
 }
 
 async fn close_portal_object(connection: &Connection, path: &str, interface: &str) {
@@ -249,18 +248,19 @@ impl LiveScreenSession {
         let (event_tx, events) = mpsc::channel();
         let worker_portal = portal.clone();
         let preview = live_preview::ItemCapture::start(config.item_id);
-        thread::spawn(move || {
-            future::block_on(run_live_portal(
-                cancelled,
-                worker_portal,
-                event_tx,
-                config,
-                preview,
-                restore,
+        if let Ok(runtime) = shrimply_rpc::client_runtime() {
+            runtime.spawn(async move {
+                run_live_portal(cancelled, worker_portal, event_tx, config, preview, restore).await;
+                preview.finish();
+                closed_tx.close();
+            });
+        } else {
+            let _ = event_tx.send(LiveSessionEvent::Error(
+                "Could not start Tokio runtime for screen capture".into(),
             ));
             preview.finish();
             closed_tx.close();
-        });
+        }
         Self {
             preview,
             cancel,

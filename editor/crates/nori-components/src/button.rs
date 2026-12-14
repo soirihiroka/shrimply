@@ -1,11 +1,12 @@
 use crate::{
-    Component, Frame, Theme,
-    canvas::{FontId, Rect},
+    Component, Frame, Icon, Progress, Role, Theme,
+    canvas::{FontId, Rect, TimelinePainter, Vec2, ellipsized_layout_font, vec2},
 };
 pub use nori_theme::{ButtonColor, ButtonStyle, ButtonVariant, Radius};
+use panko::Color;
 use std::{hash::Hash, rc::Rc};
 
-const SYMBOL_SIZE: f32 = crate::Icon::SIZE;
+const SYMBOL_SIZE: f32 = Icon::SIZE;
 const SYMBOL_GAP: f32 = 6.0;
 
 pub(crate) enum Click {
@@ -19,12 +20,12 @@ pub struct Button<'a, A> {
     pub(crate) label: &'a str,
     pub(crate) action: A,
     pub(crate) style: ButtonStyle,
-    pub(crate) progress: Option<crate::Progress>,
+    pub(crate) progress: Option<Progress>,
     pub(crate) tooltip: Option<&'a str>,
     pub(crate) radius: Radius,
-    pub(crate) inset: crate::canvas::Vec2,
+    pub(crate) inset: Vec2,
     pub(crate) on_click: Option<Click>,
-    pub(crate) role: crate::Role,
+    pub(crate) role: Role,
     pub(crate) toggle: bool,
     pub(crate) selected: bool,
     pub(crate) disabled: bool,
@@ -40,9 +41,9 @@ impl<'a, A> Button<'a, A> {
             progress: None,
             tooltip: None,
             radius: Radius::Style,
-            inset: crate::canvas::Vec2::ZERO,
+            inset: Vec2::ZERO,
             on_click: None,
-            role: crate::Role::Button,
+            role: Role::Button,
             toggle: false,
             selected: false,
             disabled: false,
@@ -50,8 +51,18 @@ impl<'a, A> Button<'a, A> {
         }
     }
 
-    pub fn progress(mut self, progress: crate::Progress) -> Self {
-        if let crate::Progress::Fraction(value) = progress {
+    crate::setters!(
+        style: ButtonStyle,
+        radius: Radius,
+        /// Inset the painted button while retaining its entire input and hover area.
+        inset: Vec2,
+        role: Role,
+        disabled: bool,
+        font: FontId
+    );
+
+    pub fn progress(mut self, progress: Progress) -> Self {
+        if let Progress::Fraction(value) = progress {
             assert!((0.0..=1.0).contains(&value), "progress must be in 0..=1");
         }
         self.progress = Some(progress);
@@ -63,23 +74,11 @@ impl<'a, A> Button<'a, A> {
         self
     }
 
-    pub fn style(mut self, style: ButtonStyle) -> Self {
-        self.style = style;
-        self
-    }
-    pub fn radius(mut self, radius: Radius) -> Self {
-        self.radius = radius;
-        self
-    }
-    /// Inset the painted button while retaining its entire input and hover area.
-    pub fn inset(mut self, inset: crate::canvas::Vec2) -> Self {
-        self.inset = inset;
-        self
-    }
     pub fn on_click(mut self, handler: impl Fn() + 'static) -> Self {
         self.on_click = Some(Click::Sync(Rc::new(handler)));
         self
     }
+
     /// Start a UI-local future on pointer, keyboard or accessibility activation.
     /// The button owns one operation across repaints. While pending it exposes
     /// progress and ignores repeat activation. Removing it cancels the future.
@@ -96,33 +95,28 @@ impl<'a, A> Button<'a, A> {
         self.style.variant = variant;
         self
     }
+
     pub fn color(mut self, color: ButtonColor) -> Self {
         self.style.color = color;
         self
     }
-    pub fn role(mut self, role: crate::Role) -> Self {
-        self.role = role;
-        self
-    }
+
     pub fn selected(mut self, selected: bool) -> Self {
         self.toggle = true;
         self.selected = selected;
         self
     }
-    pub fn disclosure(mut self, expanded: bool) -> ButtonContent<'a, A, crate::Icon<'a>> {
-        self.role = crate::Role::DisclosureTriangle;
+
+    pub fn disclosure(mut self, expanded: bool) -> ButtonContent<'a, A, Icon<'a>> {
+        self.role = Role::DisclosureTriangle;
         self.selected = expanded;
-        self.leading(crate::Icon::new(if expanded {
+        self.leading(Icon::new(if expanded {
             "pan-down-symbolic"
         } else {
             "pan-end-symbolic"
         }))
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
     /// Compose an arbitrary leading or trailing visual with the text label.
     pub fn leading<C>(self, child: C) -> ButtonContent<'a, A, C> {
         ButtonContent {
@@ -131,17 +125,13 @@ impl<'a, A> Button<'a, A> {
             leading: true,
         }
     }
+
     pub fn trailing<C>(self, child: C) -> ButtonContent<'a, A, C> {
         ButtonContent {
             button: self,
             child,
             leading: false,
         }
-    }
-
-    pub fn font(mut self, font: FontId) -> Self {
-        self.font = font;
-        self
     }
 
     pub fn preferred_width(&self) -> f32 {
@@ -161,7 +151,7 @@ impl<'a, A> Button<'a, A> {
         self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        paint: impl FnOnce(&mut Frame<'_, A, T>, Rect, panko::Color),
+        paint: impl FnOnce(&mut Frame<'_, A, T>, Rect, Color),
     ) where
         A: Copy + Eq + Hash,
     {
@@ -175,7 +165,7 @@ impl<'a, A> Button<'a, A> {
         self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        content: impl FnOnce(&crate::canvas::TimelinePainter<'_>, Rect, panko::Color),
+        content: impl FnOnce(&TimelinePainter<'_>, Rect, Color),
     ) where
         A: Copy + Eq + Hash,
     {
@@ -191,7 +181,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Button<'_, A> {
         self.paint_into(frame, bounds, |frame, content, color| {
             frame
                 .painter
-                .draw_centered_ellipsized_clipped(bounds, content, label, font, color);
+                .draw_ellipsized_clipped(bounds, content, label, font, color, true);
         });
     }
 }
@@ -225,13 +215,13 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
         let (label, font, disclosure) = (
             button.label,
             button.font,
-            button.role == crate::Role::DisclosureTriangle,
+            button.role == Role::DisclosureTriangle,
         );
         button.paint_into(frame, bounds, |frame, content, color| {
             let side = SYMBOL_SIZE.min(content.size().min_element()).max(0.);
             let max_text = (content.width() - side - SYMBOL_GAP).max(0.);
             let layout = (!label.is_empty() && max_text > 0.)
-                .then(|| crate::canvas::ellipsized_layout_font(label, font, max_text));
+                .then(|| ellipsized_layout_font(label, font, max_text));
             let width = layout
                 .as_ref()
                 .map_or(0., |l| l.size.x.ceil().min(max_text));
@@ -250,7 +240,7 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
             frame.draw_child(child, symbol, color);
             if let Some(layout) = layout {
                 frame.painter.draw_text(
-                    crate::canvas::vec2(text_x, content.center().y - layout.size.y * 0.5),
+                    vec2(text_x, content.center().y - layout.size.y * 0.5),
                     &layout,
                     color,
                 );
@@ -264,6 +254,7 @@ pub struct ButtonChild<'a, A, C> {
     button: Button<'a, A>,
     child: C,
 }
+
 impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ButtonChild<'_, A, C> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let Self { button, child } = self;

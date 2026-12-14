@@ -19,7 +19,9 @@ pub fn model_enum(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item: proc_macro2::TokenStream = item.into();
 
     let mut default = true;
+    let mut copy = true;
     let mut hash = false;
+    let mut ord = false;
     let mut display = false;
     let mut schema = false;
     let mut rename = "snake_case";
@@ -27,7 +29,9 @@ pub fn model_enum(attr: TokenStream, item: TokenStream) -> TokenStream {
     for flag in flags {
         match flag.to_string().as_str() {
             "no_default" => default = false,
+            "no_copy" => copy = false,
             "hash" => hash = true,
+            "ord" => ord = true,
             "display" => display = true,
             "schema" => schema = true,
             "kebab" => rename = "kebab-case",
@@ -41,18 +45,24 @@ pub fn model_enum(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let mut derives = vec![
         quote!(Clone),
-        quote!(Copy),
         quote!(Debug),
         quote!(Eq),
         quote!(PartialEq),
         quote!(serde::Serialize),
         quote!(serde::Deserialize),
     ];
+    if copy {
+        derives.push(quote!(Copy));
+    }
     if default {
         derives.push(quote!(Default));
     }
     if hash {
         derives.push(quote!(Hash));
+    }
+    if ord {
+        derives.push(quote!(Ord));
+        derives.push(quote!(PartialOrd));
     }
     if display {
         derives.push(quote!(strum::Display));

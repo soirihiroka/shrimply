@@ -222,6 +222,10 @@ fn select_transition_focus(
 }
 
 impl Gesture {
+    pub fn is_active(&self) -> bool {
+        self.clip.is_some() || self.item.is_some()
+    }
+
     pub fn begin(
         project: &Project,
         selection: &SharedSelectionState,

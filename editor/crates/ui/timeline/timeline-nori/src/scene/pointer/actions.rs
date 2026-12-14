@@ -60,7 +60,7 @@ pub(super) fn begin_pointer_action(
         == Begin::Drag
     {
         DragMode::SliderMove
-    } else if runtime.pointer.suppress_double_click_selection
+    } else if runtime.touch.suppress_double_click_selection
         && let Some(path) = crate::folded_sequence::hit_folded_item(project, runtime.view, x, y)
     {
         runtime.pending.sequence_toggle = Some(path);
@@ -68,11 +68,7 @@ pub(super) fn begin_pointer_action(
     } else if let Some(id) = track_button_at(project, runtime.view, x, y) {
         let response = runtime
             .controls
-            .buttons
-            .entry(id)
-            .or_default()
-            .event(nori::button::Event::Pressed);
-        runtime.controls.animating |= response.animating;
+            .button_event(id, nori::button::Event::Pressed);
         runtime.controls.pressed = response.handled.then_some(id);
         DragMode::None
     } else if let Some((key, action)) = track_label_action_at(project, runtime.view, x, y) {
@@ -90,9 +86,8 @@ pub(super) fn begin_pointer_action(
         runtime.view,
         panko::DVec2::new(x, y),
     ) {
-        runtime.drags.clip_transition_drag = gesture.clip;
-        runtime.drags.transition_drag = gesture.item;
-        if runtime.drags.clip_transition_drag.is_some() || runtime.drags.transition_drag.is_some() {
+        runtime.drags.transition = gesture;
+        if runtime.drags.transition.is_active() {
             runtime.pending.pause_playback = true;
             DragMode::Transition
         } else {
@@ -195,7 +190,7 @@ pub(super) fn begin_pointer_action(
         } else {
             DragMode::None
         }
-    } else if runtime.pointer.suppress_double_click_selection {
+    } else if runtime.touch.suppress_double_click_selection {
         DragMode::None
     } else {
         let (time, cy) = snapped_selection_point(runtime, x, y);
@@ -251,21 +246,13 @@ pub(super) fn update_pointer_action(
         DragMode::ResizeItem => {
             dragging::update(runtime, project, panko::DVec2::new(x, y));
         }
-        DragMode::Transition => {
-            let mut gesture = crate::transitions::Gesture {
-                clip: runtime.drags.clip_transition_drag.take(),
-                item: runtime.drags.transition_drag.take(),
-            };
-            gesture.update(
-                project,
-                &runtime.selection,
-                runtime.view,
-                x,
-                &runtime.snap_repository,
-            );
-            runtime.drags.clip_transition_drag = gesture.clip;
-            runtime.drags.transition_drag = gesture.item;
-        }
+        DragMode::Transition => runtime.drags.transition.update(
+            project,
+            &runtime.selection,
+            runtime.view,
+            x,
+            &runtime.snap_repository,
+        ),
         DragMode::Cut => update_cut_preview(runtime, project, x, y),
         DragMode::SliderMove => {
             runtime
@@ -291,17 +278,13 @@ pub(super) fn update_pointer_action(
 pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
     let (x, y) = (f64::from(pos.x), f64::from(pos.y));
     let seeking = runtime.view.drag_mode == DragMode::Seek;
-    if let Some(id) = runtime.controls.pressed.take() {
-        let response = runtime
+    if let Some(id) = runtime.controls.pressed.take()
+        && runtime
             .controls
-            .buttons
-            .entry(id)
-            .or_default()
-            .event(nori::button::Event::Released);
-        runtime.controls.animating |= response.animating;
-        if response.clicked {
-            activate_track_button(runtime, id);
-        }
+            .button_event(id, nori::button::Event::Released)
+            .clicked
+    {
+        activate_track_button(runtime, id, pos);
     }
     if let Some(pressed_key) = runtime.controls.pressed_selection.take()
         && !runtime.view.drag_moved
@@ -348,10 +331,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
             }
         }
         DragMode::Transition => {
-            let mut gesture = crate::transitions::Gesture {
-                clip: runtime.drags.clip_transition_drag.take(),
-                item: runtime.drags.transition_drag.take(),
-            };
+            let mut gesture = std::mem::take(&mut runtime.drags.transition);
             if runtime.view.drag_moved {
                 gesture.update(
                     &runtime.project.borrow(),

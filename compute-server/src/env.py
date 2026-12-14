@@ -3,22 +3,19 @@ from pathlib import Path
 
 
 def _positive_int(name: str, default: int) -> int:
-    value = int(os.environ.get(name, default))
-    if value <= 0:
+    if (value := int(os.environ.get(name, default))) <= 0:
         raise ValueError(f"{name} must be positive")
     return value
 
 
 def _path(name: str, default: Path) -> Path:
-    configured = os.environ.get(name)
-    return Path(configured).expanduser().resolve() if configured else default
+    return Path(v).expanduser().resolve() if (v := os.environ.get(name)) else default
 
 
 SERVER_GIT_HASH = os.environ.get("SHRIMPLY_SERVER_GIT_HASH", "").strip()
 SERVER_HOST = os.environ.get("SHRIMPLY_SERVER_HOST", "0.0.0.0")
 SERVER_PORT = _positive_int("SHRIMPLY_SERVER_PORT", 8787)
-_share = os.environ.get("SHRIMPLY_SERVER_SHARE", "0")
-if _share not in {"0", "1"}:
+if (_share := os.environ.get("SHRIMPLY_SERVER_SHARE", "0")) not in {"0", "1"}:
     raise ValueError("SHRIMPLY_SERVER_SHARE must be 0 or 1")
 SERVER_SHARE = _share == "1"
 MODEL_IDLE_TTL_SECONDS = _positive_int("SHRIMPLY_MODEL_IDLE_TTL_SECONDS", 10 * 60)
@@ -32,8 +29,7 @@ minimax_h3_lora_cache_root = lambda: _path("MINIMAX_H3_LORA_CACHE", Path.cwd() /
 
 
 def minimax_h3_decode_offload() -> str:
-    value = os.environ.get("MINIMAX_H3_DECODE_OFFLOAD", "auto").lower()
-    if value not in {"auto", "gpu", "disk"}:
+    if (value := os.environ.get("MINIMAX_H3_DECODE_OFFLOAD", "auto").lower()) not in {"auto", "gpu", "disk"}:
         raise ValueError("MINIMAX_H3_DECODE_OFFLOAD must be auto, gpu, or disk")
     return value
 
@@ -47,6 +43,4 @@ def pneuma_device() -> str:
 
 
 def configure_video_generation_worker() -> None:
-    os.environ.update(
-        MALLOC_ARENA_MAX="2", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false"
-    )
+    os.environ.update(MALLOC_ARENA_MAX="2", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false")

@@ -230,7 +230,7 @@ impl App {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(super) fn launch_editor(&self, path: std::path::PathBuf) {
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             // File validation can touch a network mount. Keep it and the
             // process launch on the same worker that reaps the editor.
             let result = launcher::launch_editor(&path)

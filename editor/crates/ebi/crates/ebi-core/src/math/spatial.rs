@@ -4,8 +4,8 @@ use crate::{
     Type, Unit, Value,
     code::values::NativeCost,
     math::projection::{
-        Series, list_type, mesh_triangles, native::series_value, point_cost, points_type,
-        read_points, read_vector, triangle_list, vector_list, vector_type,
+        Series, mesh_triangles, native::series_value, point_cost, points_type, read_points,
+        read_vector, triangle_list, vector_list,
     },
 };
 use imbl::OrdMap;
@@ -164,11 +164,11 @@ fn push_quad_ring(tris: &mut Vec<[usize; 3]>, start: usize, segments: usize) {
 
 impl Op {
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
-        let (pt, paint) = (vector_type(LEN, 3), crate::Paint::ty());
+        let (pt, paint) = (Type::vec(LEN, 3), crate::Paint::ty());
         let mut params = match self {
             Self::Mesh => vec![
                 ("points", points_type(3, Unit::Length), false),
-                ("triangles", list_type(vector_type(NUM, 3)), false),
+                ("triangles", Type::list(Type::vec(NUM, 3)), false),
                 ("normals", points_type(3, Unit::Number), false),
                 ("vertex_count", NUM, false),
                 ("triangle_count", NUM, false),
@@ -176,7 +176,7 @@ impl Op {
             Self::Transform => vec![
                 ("object", Series::input_type(), true),
                 ("translation", pt, false),
-                ("rotation", vector_type(Type::angle(), 3), false),
+                ("rotation", Type::vec(Type::angle(), 3), false),
                 ("scale", NUM, false),
             ],
             Self::Cube => vec![("size", LEN, false)],
@@ -236,10 +236,7 @@ impl Op {
             use super::mesh_shader::{Generator, Stage};
             let gen_fields: OrdMap<_, _> = Generator::COUNTS
                 .into_iter()
-                .chain([
-                    Stage::GenerateVertices.parameter(),
-                    Stage::GenerateTriangles.parameter(),
-                ])
+                .chain(Generator::STAGES.map(Stage::parameter))
                 .filter_map(|k| args.get(k).map(|v| (k.to_owned(), v.clone())))
                 .collect();
             if !gen_fields.is_empty() {

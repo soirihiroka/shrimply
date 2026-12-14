@@ -1,6 +1,5 @@
 mod object;
 
-use serde::{Deserialize, Serialize};
 use shrimply_property_model::{
     Color, NumberRange as R, Param, define_modifier, define_modifier_enum,
 };
@@ -9,8 +8,7 @@ pub use object::Object3dModifier;
 pub use shrimply_shape_3d::{Shape3dKind, Shape3dModifier, Shape3dRoundingStrategy};
 pub use shrimply_text_3d::Text3dModifier;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum]
 pub enum GroundKind {
     #[default]
     Infinite,

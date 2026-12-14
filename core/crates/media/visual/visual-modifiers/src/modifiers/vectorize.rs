@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use strum::{Display, EnumIter};
 
 pub const MAX_SPECKLE_SIZE: u32 = 16;
 pub const MIN_COLOR_PRECISION: u32 = 1;
@@ -12,8 +11,7 @@ pub const MAX_SEGMENT_LENGTH: f32 = 10.0;
 pub const MAX_ITERATIONS: u32 = 32;
 pub const MAX_PATH_PRECISION: u32 = 8;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(display)]
 pub enum VectorizePreset {
     Custom,
     #[default]
@@ -23,8 +21,7 @@ pub enum VectorizePreset {
     BlackAndWhite,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(display)]
 pub enum VectorizeColorMode {
     #[default]
     Color,
@@ -32,16 +29,14 @@ pub enum VectorizeColorMode {
     BlackAndWhite,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(display)]
 pub enum VectorizeHierarchy {
     #[default]
     Stacked,
     Cutout,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(display)]
 pub enum VectorizePathMode {
     Pixel,
     Polygon,

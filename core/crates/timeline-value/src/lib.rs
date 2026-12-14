@@ -126,8 +126,7 @@ pub struct TimelineTextKeyframe {
     pub interpolation_to_next: Interpolation,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_project_types::model_enum]
 pub enum TextInterpolation {
     Jump,
     #[default]
@@ -171,8 +170,7 @@ impl TextInterpolation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_project_types::model_enum]
 pub enum TimelineBool {
     False,
     #[default]

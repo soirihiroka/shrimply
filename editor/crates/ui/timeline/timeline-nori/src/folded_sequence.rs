@@ -2,8 +2,8 @@ use std::ops::ControlFlow;
 
 use crate::Fraction;
 use crate::items::{
-    DragCollisionMode, DragPreviewStatus, ItemKey, MediaTrack, TimelineItem, TrackKind,
-    fit_audio_transitions, fit_visual_transitions, hit_item_at, overwrite_track_mut,
+    DragCollisionMode, DragPreviewStatus, MediaTrack, TimelineItem, fit_audio_transitions,
+    fit_visual_transitions, hit_item_at, overwrite_track_mut,
 };
 use crate::math::{time_to_x, track_row_at_y};
 use crate::project::{
@@ -165,8 +165,8 @@ pub fn hit_folded_item(
     y: f64,
 ) -> Option<Vec<Uuid>> {
     if let Some(key) = hit_item_at(project, view, x, y)
-        && reference(project, key).is_some()
         && let Some(addr) = crate::selection_state::item_address(project, key)
+        && crate::drop_area::folder_reference(project, &addr).is_some()
     {
         return Some(vec![addr.item_id()]);
     }
@@ -597,26 +597,6 @@ pub fn update_drag(drag: &mut FoldedDrag, target: Time, minimum_duration: Time) 
     drag.update_item_times();
 }
 
-pub fn reference(project: &Project, key: ItemKey) -> Option<SequenceReference> {
-    match key.kind {
-        TrackKind::Video => VisualTrack::folded_reference(
-            project
-                .video_tracks
-                .get(key.track_index)?
-                .items
-                .get(key.item_index)?,
-        ),
-        TrackKind::Audio => AudioTrack::folded_reference(
-            project
-                .audio_tracks
-                .get(key.track_index)?
-                .items
-                .get(key.item_index)?,
-        ),
-        TrackKind::Comment | TrackKind::Caption => None,
-    }
-}
-
 pub fn expanded(project: &Project, path: &[Uuid]) -> bool {
     project.expanded_sequence_paths.iter().any(|p| p == path)
 }
@@ -697,11 +677,65 @@ pub(crate) fn visit_expanded_projected<T: FoldedTiming>(
     );
 }
 
+struct SeqVisitor<'a, F> {
+    project: &'a Project,
+    path: Vec<Uuid>,
+    row: usize,
+    stack: Vec<Uuid>,
+    on_track: F,
+}
+
+impl<F> SeqVisitor<'_, F> {
+    fn visit<T: FoldedTiming, B>(
+        &mut self,
+        reference: SequenceReference,
+        host: &T::Item,
+        played_range: Option<(Time, Time)>,
+    ) -> ControlFlow<B>
+    where
+        F: FnMut(usize, &[Uuid], &T, &T::Item, Option<(Time, Time)>) -> ControlFlow<B>,
+    {
+        if self.stack.contains(&reference.sequence_id) {
+            return ControlFlow::Continue(());
+        }
+        let Some(sequence) = self.project.folded_sequence(reference.sequence_id) else {
+            return ControlFlow::Continue(());
+        };
+        self.stack.push(reference.sequence_id);
+        let tracks = T::folded_tracks(sequence);
+        for idx in 0..tracks.len() {
+            let track = &tracks[crate::rows::visual_index(T::KIND, tracks.len(), idx)];
+            let current_row = self.row;
+            self.row += 1;
+            (self.on_track)(current_row, &self.path, track, host, played_range)?;
+
+            for nested_host in track.items() {
+                let Some(nested_ref) = T::folded_reference(nested_host) else {
+                    continue;
+                };
+                self.path.push(nested_host.id());
+                if expanded(self.project, &self.path)
+                    && let Some(mapped) = map_item::<T>(host, nested_host)
+                {
+                    let nested_played = played_range.and_then(|(rs, re)| {
+                        let (s, e) = (mapped.start().max(rs), mapped.end().min(re));
+                        (e > s).then_some((s, e))
+                    });
+                    self.visit::<T, B>(nested_ref, &mapped, nested_played)?;
+                }
+                self.path.pop();
+            }
+        }
+        self.stack.pop();
+        ControlFlow::Continue(())
+    }
+}
+
 fn visit_expanded_raw<T: FoldedTiming, B>(
     project: &Project,
     track_index: usize,
     parent_row: usize,
-    mut on_track: impl FnMut(usize, &[Uuid], &T, &T::Item, Option<(Time, Time)>) -> ControlFlow<B>,
+    on_track: impl FnMut(usize, &[Uuid], &T, &T::Item, Option<(Time, Time)>) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     if project.expanded_sequence_paths.is_empty() {
         return ControlFlow::Continue(());
@@ -709,83 +743,23 @@ fn visit_expanded_raw<T: FoldedTiming, B>(
     let Some(track) = T::tracks(project).get(track_index) else {
         return ControlFlow::Continue(());
     };
-    let mut row = parent_row + 1;
-    let mut stack = Vec::new();
-    let mut path = Vec::new();
+    let mut visitor = SeqVisitor {
+        project,
+        path: Vec::new(),
+        row: parent_row + 1,
+        stack: Vec::new(),
+        on_track,
+    };
     for host in track.items() {
         let Some(reference) = T::folded_reference(host) else {
             continue;
         };
-        path.clear();
-        path.push(host.id());
-        if expanded(project, &path) {
-            visit_sequence::<T, B>(
-                project,
-                reference,
-                host,
-                Some((host.start(), host.end())),
-                &mut path,
-                &mut row,
-                &mut stack,
-                &mut on_track,
-            )?;
+        visitor.path.clear();
+        visitor.path.push(host.id());
+        if expanded(project, &visitor.path) {
+            visitor.visit::<T, B>(reference, host, Some((host.start(), host.end())))?;
         }
     }
-    ControlFlow::Continue(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn visit_sequence<T: FoldedTiming, B>(
-    project: &Project,
-    reference: SequenceReference,
-    host: &T::Item,
-    played_range: Option<(Time, Time)>,
-    path: &mut Vec<Uuid>,
-    row: &mut usize,
-    stack: &mut Vec<Uuid>,
-    on_track: &mut impl FnMut(usize, &[Uuid], &T, &T::Item, Option<(Time, Time)>) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    if stack.contains(&reference.sequence_id) {
-        return ControlFlow::Continue(());
-    }
-    let Some(sequence) = project.folded_sequence(reference.sequence_id) else {
-        return ControlFlow::Continue(());
-    };
-    stack.push(reference.sequence_id);
-    let tracks = T::folded_tracks(sequence);
-    for idx in 0..tracks.len() {
-        let track = &tracks[crate::rows::visual_index(T::KIND, tracks.len(), idx)];
-        let current_row = *row;
-        *row += 1;
-        on_track(current_row, path, track, host, played_range)?;
-
-        for nested_host in track.items() {
-            let Some(nested_ref) = T::folded_reference(nested_host) else {
-                continue;
-            };
-            path.push(nested_host.id());
-            if expanded(project, path)
-                && let Some(mapped) = map_item::<T>(host, nested_host)
-            {
-                let nested_played = played_range.and_then(|(rs, re)| {
-                    let (s, e) = (mapped.start().max(rs), mapped.end().min(re));
-                    (e > s).then_some((s, e))
-                });
-                visit_sequence::<T, B>(
-                    project,
-                    nested_ref,
-                    &mapped,
-                    nested_played,
-                    path,
-                    row,
-                    stack,
-                    on_track,
-                )?;
-            }
-            path.pop();
-        }
-    }
-    stack.pop();
     ControlFlow::Continue(())
 }
 

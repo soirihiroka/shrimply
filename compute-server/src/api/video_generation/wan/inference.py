@@ -10,10 +10,8 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from api import gpu
 from api.video_generation.protocol import ModelId, WorkerState
 
-WAN21_MODEL_ID = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
-WAN22_MODEL_ID = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
-WAN21_FRAMES, WAN21_FRAME_RATE = 81, 16
-WAN22_FRAMES, WAN22_FRAME_RATE = 121, 24
+WAN21_MODEL_ID, WAN22_MODEL_ID = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+WAN21_FRAMES, WAN21_FRAME_RATE, WAN22_FRAMES, WAN22_FRAME_RATE = 81, 16, 121, 24
 _SPECS = {
     WAN21_MODEL_ID: (WAN21_FRAMES, WAN21_FRAME_RATE, frozenset(((832, 480), (480, 832)))),
     WAN22_MODEL_ID: (WAN22_FRAMES, WAN22_FRAME_RATE, frozenset(((1280, 704), (704, 1280)))),
@@ -22,7 +20,6 @@ _SPECS = {
 
 class GenerationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
     model: ModelId
     workflow: str
     prompt: str
@@ -39,18 +36,12 @@ class GenerationRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_request(self) -> Self:
-        if self.model not in _SPECS:
-            raise ValueError(f"unsupported Wan model: {self.model}")
-        if self.workflow not in {"t2v", "i2v"}:
-            raise ValueError(f"unsupported Wan workflow: {self.workflow}")
-        if self.model == WAN21_MODEL_ID and self.workflow != "t2v":
-            raise ValueError("Wan 2.1 T2V 1.3B only supports text-to-video")
-        if self.workflow == "i2v" and self.image is None:
-            raise ValueError("Wan image-to-video requires a first frame")
-        if not self.prompt.strip():
-            raise ValueError("prompt cannot be empty")
-        if not 2 <= self.steps <= 100 or not 1 <= self.guidance_scale <= 10 or self.frames % 4 != 1:
-            raise ValueError("Invalid Wan sampling or frame parameters")
+        if self.model not in _SPECS or self.workflow not in {"t2v", "i2v"}:
+            raise ValueError(f"unsupported Wan model or workflow: {self.model} / {self.workflow}")
+        if (self.model == WAN21_MODEL_ID and self.workflow != "t2v") or (self.workflow == "i2v" and self.image is None):
+            raise ValueError("Invalid Wan workflow or missing first frame")
+        if not self.prompt.strip() or not 2 <= self.steps <= 100 or not 1 <= self.guidance_scale <= 10 or self.frames % 4 != 1:
+            raise ValueError("Invalid Wan prompt, sampling, or frame parameters")
         frames, fps, resolutions = _SPECS[self.model]
         if (self.frames, self.frame_rate) != (frames, fps) or (self.width, self.height) not in resolutions:
             raise ValueError("Wan frame count, rate, or resolution does not match the model")
@@ -69,11 +60,6 @@ def generate(request: GenerationRequest, progress: Callable[[str, WorkerState], 
         raise RuntimeError("Wan requires a BF16-capable CUDA device")
     if (vae := AutoencoderKLWan.from_pretrained(request.model, subfolder="vae", dtype=torch.float32)) is None:
         raise RuntimeError(f"Could not load Wan VAE {request.model}")
-
-    def on_step_end(_pipe: Any, step: int, _t: Any, values: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        progress(f"Generating Wan video… step {step + 1}/{request.steps}", "generating")
-        return values
-
     pipe_cls: Any = WanImageToVideoPipeline if request.workflow == "i2v" else WanPipeline
     if (pipe := pipe_cls.from_pretrained(request.model, vae=vae, dtype=torch.bfloat16)) is None:
         raise RuntimeError(f"Could not load Wan pipeline {request.model}")
@@ -85,8 +71,9 @@ def generate(request: GenerationRequest, progress: Callable[[str, WorkerState], 
         "prompt": request.prompt, "negative_prompt": request.negative_prompt,
         "height": request.height, "width": request.width, "num_frames": request.frames,
         "num_inference_steps": request.steps, "guidance_scale": request.guidance_scale,
-        "generator": torch.Generator(device="cpu").manual_seed(request.seed),
-        "output_type": "np", "callback_on_step_end": on_step_end, "callback_on_step_end_tensor_inputs": [],
+        "generator": torch.Generator(device="cpu").manual_seed(request.seed), "output_type": "np",
+        "callback_on_step_end": lambda _p, step, _t, vals: (progress(f"Generating Wan video… step {step + 1}/{request.steps}", "generating"), vals)[1],
+        "callback_on_step_end_tensor_inputs": [],
     }
     with ExitStack() as stack, torch.inference_mode():
         if request.workflow == "i2v":
@@ -94,10 +81,8 @@ def generate(request: GenerationRequest, progress: Callable[[str, WorkerState], 
                 raise RuntimeError("Wan image-to-video requires a first frame")
             call_kwargs["image"] = stack.enter_context(load_image(request.image))
         output = pipe(**call_kwargs)
-    if not isinstance(output, WanPipelineOutput):
-        raise TypeError("Wan pipeline returned an invalid result")
     frames = getattr(output, "frames", None)
-    if not isinstance(frames, np.ndarray) or frames.ndim != 5 or frames.shape[0] != 1:
+    if not isinstance(output, WanPipelineOutput) or not isinstance(frames, np.ndarray) or frames.ndim != 5 or frames.shape[0] != 1:
         raise TypeError("Wan pipeline returned invalid video frames")
     if frames[0].shape != (request.frames, request.height, request.width, 3):
         raise RuntimeError(f"Wan returned frames of shape {frames[0].shape}")

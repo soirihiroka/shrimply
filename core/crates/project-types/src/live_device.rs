@@ -5,20 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SCREEN_DEVICE_ID: &str = "screen";
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(no_default, hash, ord, schema)]
 pub enum LiveMediaKind {
     Video,
     Audio,
@@ -315,8 +302,7 @@ impl LiveDeviceDescriptor {
 pub type LiveTelemetryMap = BTreeMap<String, DeviceFeatureValue>;
 pub type RecordedFeatureTelemetry = BTreeMap<String, Vec<(Time, DeviceFeatureValue)>>;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[crate::model_enum(no_default, hash)]
 pub enum LiveVideoCodec {
     Hevc,
     H264,

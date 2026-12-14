@@ -73,19 +73,18 @@ where
             let results = result_sender.clone();
             let visible = visible.clone();
             let load = load.clone();
-            let worker = async move {
-                while let Ok(job) = jobs.recv().await {
-                    let wanted = visible
-                        .lock()
-                        .unwrap_or_else(|_| panic!("visible font lock died"))
-                        .get(&job.key)
-                        .is_some_and(|generation| *generation == job.generation);
-                    let specimen = if wanted {
-                        #[cfg(target_arch = "wasm32")]
-                        let result = load(job.key.clone()).await;
-                        #[cfg(not(target_arch = "wasm32"))]
-                        let result = load(&job.key);
-                        result
+            let is_wanted = move |job: &LoadJob<K>| {
+                visible
+                    .lock()
+                    .unwrap_or_else(|_| panic!("visible font lock died"))
+                    .get(&job.key)
+                    .is_some_and(|generation| *generation == job.generation)
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            shrimply_rpc::spawn_blocking(move || {
+                while let Ok(job) = jobs.recv_blocking() {
+                    let specimen = if is_wanted(&job) {
+                        load(&job.key)
                     } else {
                         Err("font left the viewport".to_string())
                     };
@@ -95,11 +94,22 @@ where
                         specimen,
                     });
                 }
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            std::thread::spawn(move || pollster::block_on(worker));
+            });
             #[cfg(target_arch = "wasm32")]
-            wasm_bindgen_futures::spawn_local(worker);
+            wasm_bindgen_futures::spawn_local(async move {
+                while let Ok(job) = jobs.recv().await {
+                    let specimen = if is_wanted(&job) {
+                        load(job.key.clone()).await
+                    } else {
+                        Err("font left the viewport".to_string())
+                    };
+                    let _ = results.try_send(LoadResult {
+                        key: job.key,
+                        generation: job.generation,
+                        specimen,
+                    });
+                }
+            });
         }
         Self {
             jobs,

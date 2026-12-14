@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use hashbrown::HashMap;
@@ -140,29 +139,25 @@ pub fn request_at(item: &VideoItem, source_position: Time) {
         return;
     };
     let options = options(item);
-    thread::Builder::new()
-        .name("video-stabilization".into())
-        .spawn(move || {
-            thread::sleep(GENERATION_DEBOUNCE);
-            let result = if cancellation.is_cancelled() {
-                Ok(false)
-            } else {
-                generate(&key, options, cancellation.flag())
-            };
-            let error = match result {
-                Err(error) if !cancellation.is_cancelled() => {
-                    tracing::error!(
-                        input = %key.base.source.path().display(),
-                        chunk = key.chunk_index,
-                        "Video stabilization failed: {error}"
-                    );
-                    Some(error)
-                }
-                _ => None,
-            };
-            JOBS.finish(&key, run_id, |_| error.map(|error| (Some(error), ())));
-        })
-        .expect("spawn video stabilization");
+    shrimply_rpc::spawn_blocking_after(GENERATION_DEBOUNCE, move || {
+        let result = if cancellation.is_cancelled() {
+            Ok(false)
+        } else {
+            generate(&key, options, cancellation.flag())
+        };
+        let error = match result {
+            Err(error) if !cancellation.is_cancelled() => {
+                tracing::error!(
+                    input = %key.base.source.path().display(),
+                    chunk = key.chunk_index,
+                    "Video stabilization failed: {error}"
+                );
+                Some(error)
+            }
+            _ => None,
+        };
+        JOBS.finish(&key, run_id, |_| error.map(|error| (Some(error), ())));
+    });
 }
 
 pub fn frame_state(item: &VideoItem, source_position: Time) -> FrameState {

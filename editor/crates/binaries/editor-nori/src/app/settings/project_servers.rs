@@ -30,7 +30,7 @@ impl<T> Default for Query<T> {
 impl<T: Send + 'static> Query<T> {
     fn spawn(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
         let (sender, receiver) = async_channel::bounded(1);
-        std::thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             let _ = sender.send_blocking(work());
         });
         Self(Some(receiver))

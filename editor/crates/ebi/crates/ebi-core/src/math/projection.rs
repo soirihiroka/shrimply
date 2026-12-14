@@ -19,12 +19,6 @@ const NUM: Type = Type::Numeric(Unit::Number);
 const LEN: Type = Type::Numeric(Unit::Length);
 const ANG: Type = Type::Numeric(Unit::Angle);
 
-pub fn vector_type(component: Type, dimensions: usize) -> Type {
-    Type::vec(component, dimensions)
-}
-pub fn list_type(item: Type) -> Type {
-    Type::list(item)
-}
 pub fn points_type(dimensions: usize, unit: Unit) -> Type {
     Type::list(Type::vec(Type::num(unit), dimensions))
 }
@@ -193,7 +187,7 @@ impl Camera {
             ("roll", ANG, false),
             ("zoom", NUM, false),
             ("focal_distance", LEN, false),
-            ("target", vector_type(LEN, 3), false),
+            ("target", Type::vec(LEN, 3), false),
             ("perspective", Type::Bool, false),
         ]
     }
@@ -402,14 +396,6 @@ define_string_enum! {
     }
 }
 
-fn opt_some<'a>(fields: &'a OrdMap<String, Value>, key: &str) -> Result<Option<&'a Value>, String> {
-    match fields.get(key) {
-        None | Some(Value::None) => Ok(None),
-        Some(Value::Some(value)) => Ok(Some(value)),
-        _ => Err(format!("invalid {key}")),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     kind: SeriesKind,
@@ -443,7 +429,7 @@ impl Series {
             ("kind", SeriesKind::ty()),
             ("points", points_type(3, Unit::Length)),
             ("columns", NUM),
-            ("triangles", list_type(vector_type(NUM, 3))),
+            ("triangles", Type::list(Type::vec(NUM, 3))),
             ("normals", points_type(3, Unit::Number)),
             ("lit", Type::Bool),
             ("opaque", Type::Bool),
@@ -454,7 +440,7 @@ impl Series {
             ("vertex_shader", Type::opt(Stage::Vertex.ty())),
             ("fragment_shader", Type::opt(Stage::Fragment.ty())),
             ("generator", Type::opt(Generator::ty())),
-            ("model", vector_type(vector_type(NUM, 3), 4)),
+            ("model", Type::vec(Type::vec(NUM, 3), 4)),
         ])
     }
 
@@ -510,7 +496,8 @@ impl Series {
         if !normals.is_empty() && (kind != SeriesKind::Mesh || normals.len() != points.len()) {
             return Err("mesh normals must match its vertices".into());
         }
-        let generator = opt_some(fields, "generator")?
+        let generator = a
+            .opt_some("generator")?
             .map(|v| {
                 if kind != SeriesKind::Mesh || !points.is_empty() || !triangles.is_empty() {
                     return Err(
@@ -535,7 +522,7 @@ impl Series {
             return Err("3D plot sizes must be positive".into());
         }
         let read_program = |key, stage| {
-            opt_some(fields, key)?
+            a.opt_some(key)?
                 .map(|v| Program::read(stage, v).map(Arc::new))
                 .transpose()
         };
@@ -1232,7 +1219,7 @@ impl Plot {
         Some(match property {
             PlotCamera => Camera::ty(),
             PlotDepth => NUM,
-            PlotSeries => list_type(Series::input_type()),
+            PlotSeries => Type::list(Series::input_type()),
             PlotPoints => points_type(2, Unit::Number),
             PlotPaint => Paint::ty(),
             PlotRadius | PlotStrokeWidth => LEN,

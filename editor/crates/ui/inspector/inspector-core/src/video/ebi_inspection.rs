@@ -3,6 +3,7 @@ use ebi_lang::{
     core::{Element, Geometry, plan},
 };
 use shrimply_asset::Asset;
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{ItemAddress, VideoItemContent, text_digest};
 use std::{
     collections::{HashMap, HashSet},
@@ -103,14 +104,11 @@ impl InspectorController {
             Source::Missing(path) => return Err(format!("Project Ebi file {path:?} is missing")),
         }
         drop(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            shrimply_editor_state::player_state::ProjectChange {
-                video: true,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            video: true,
+            inspector: true,
+            ..Default::default()
+        });
         Ok(())
     }
 }
@@ -143,6 +141,7 @@ impl Row {
             None => self.node.label.clone(),
         }
     }
+
     pub fn rebuild(
         rows: &mut Vec<Self>,
         root: &Arc<Node>,
@@ -166,21 +165,15 @@ impl Row {
                 expanded,
             });
             if expanded {
-                for (index, child) in node.children.iter().enumerate() {
-                    append(
-                        rows,
-                        child,
-                        format!("{key}/{index}"),
-                        depth + 1,
-                        state,
-                        target,
-                    );
+                for (i, child) in node.children.iter().enumerate() {
+                    append(rows, child, format!("{key}/{i}"), depth + 1, state, target);
                 }
             }
         }
         rows.clear();
         append(rows, root, "ebi-tree".into(), 0, state, target);
     }
+
     pub fn toggle(&self, state: &mut InspectorListState, target: &InspectorTarget) -> bool {
         if self.node.children.is_empty() {
             return false;
@@ -197,13 +190,10 @@ impl Node {
         let mut nested = HashSet::new();
         if !animation.list_views.is_empty() {
             animation.list_views.visit_reachable(
-                animation
-                    .layers
-                    .iter()
-                    .map(|layer| (&layer.element, layer.birth)),
+                animation.layers.iter().map(|l| (&l.element, l.birth)),
                 |entry| {
                     if let Some(children) = entry.element.geometry.children() {
-                        nested.extend(children.iter().map(|child| child.id.as_str()));
+                        nested.extend(children.iter().map(|c| c.id.as_str()));
                     }
                     if let Some(parent) = entry.parent {
                         reachable
@@ -214,15 +204,13 @@ impl Node {
                 },
             );
         }
-        // The live-list catalog also indexes static descendants. Keep them at
-        // their real parent and use its authored order when building the tree.
         for children in reachable.values_mut() {
-            children.retain(|child| !nested.contains(child.id.as_str()));
+            children.retain(|c| !nested.contains(c.id.as_str()));
         }
         let visuals = animation
             .layers
             .iter()
-            .map(|layer| Self::visual(&layer.element, &mut reachable))
+            .map(|l| Self::visual(&l.element, &mut reachable))
             .collect();
         Self::new(
             "Animation",
@@ -238,25 +226,23 @@ impl Node {
         let binding = animation
             .origin
             .as_ref()
-            .and_then(|origin| origin.binding.as_deref())
+            .and_then(|o| o.binding.as_deref())
             .map(str::to_owned);
         fn actions<'a>(
             children: impl IntoIterator<Item = &'a Arc<plan::Animation>>,
         ) -> impl Iterator<Item = Arc<Node>> {
-            children.into_iter().map(|child| Node::animation(child))
+            children.into_iter().map(|c| Node::animation(c))
         }
         let (label, detail, children) = match animation.node.as_ref() {
-            plan::Node::Hold(duration) => {
-                ("Wait", duration.map(|time| format!("{time}s")), Vec::new())
-            }
-            plan::Node::Element(element) => return Self::element(element, Vec::new()),
-            plan::Node::Container(children) => ("Sequence", None, actions(children).collect()),
+            plan::Node::Hold(duration) => ("Wait", duration.map(|t| format!("{t}s")), Vec::new()),
+            plan::Node::Element(el) => return Self::element(el, Vec::new()),
+            plan::Node::Container(cs) => ("Sequence", None, actions(cs).collect()),
             plan::Node::Effect { effect, children } => (
                 "Effect",
                 Some(format!("{} · {}s", effect.operation, effect.duration)),
                 effect
                     .elements()
-                    .map(|element| Self::element(element, Vec::new()))
+                    .map(|e| Self::element(e, Vec::new()))
                     .chain(actions(children))
                     .collect(),
             ),
@@ -265,7 +251,7 @@ impl Node {
                 None,
                 elements
                     .iter()
-                    .map(|element| Self::element(element, Vec::new()))
+                    .map(|e| Self::element(e, Vec::new()))
                     .chain(actions(children))
                     .collect(),
             ),
@@ -274,14 +260,14 @@ impl Node {
             }
             plan::Node::Repeat { animation, count } => (
                 "Repeat",
-                count.map(|count| count.to_string()),
+                count.map(|c| c.to_string()),
                 vec![Self::animation(animation)],
             ),
             plan::Node::Page => ("Page", None, Vec::new()),
         };
         let detail = match (binding, detail) {
-            (Some(binding), Some(detail)) => Some(format!("{binding} · {detail}")),
-            (binding, detail) => binding.or(detail),
+            (Some(b), Some(d)) => Some(format!("{b} · {d}")),
+            (b, d) => b.or(d),
         };
         Self::new(label, detail, children)
     }
@@ -297,7 +283,7 @@ impl Node {
             .into_iter()
             .flatten()
             .chain(live)
-            .map(|child| Self::visual(child, reachable))
+            .map(|c| Self::visual(c, reachable))
             .collect();
         Self::element(element, children)
     }
@@ -328,7 +314,7 @@ impl Node {
             format!("<{tag}>"),
             Some(detail.map_or_else(
                 || element.id.clone(),
-                |text: String| format!("{} · {text}", element.id),
+                |t: String| format!("{} · {t}", element.id),
             )),
             children,
         )

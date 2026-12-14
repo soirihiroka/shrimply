@@ -1,16 +1,16 @@
 use serde_json::Value;
-use shrimply_editor_state::player_state;
-use shrimply_project_document::project::{
-    VideoItem, VideoItemContent, VideoStabilizationMethod, VisualCompositing,
-};
+use shrimply_editor_state::player_state::ProjectChange;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::VideoStabilizationMethod;
+use shrimply_project_document::project::{VideoItem, VideoItemContent, VisualCompositing};
 use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 use shrimply_visual_modifiers::VisualKind;
 use std::borrow::Cow;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{BasicInspectorAction, ControlKind, InspectorControl, InspectorSection, NumberSpec};
 use crate::{
-    BasicInspectorAction, ControlKind, InspectorControl, InspectorControlAction,
-    InspectorController, InspectorItem, InspectorRuntime, InspectorSection, InspectorTarget,
-    NumberSpec,
+    InspectorControlAction, InspectorController, InspectorItem, InspectorRuntime, InspectorTarget,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +36,7 @@ pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
             shrimply_blender_core::invalidate_metadata(source.path());
             source
                 .mark_dirty()
-                .map_err(|error| format!("could not mark Blender source dirty: {error}"))
+                .map_err(|e| format!("could not mark Blender source dirty: {e}"))
         }
         ReloadKind::Manim => crate::manim_parameters::reload_source(&source),
     }
@@ -53,14 +53,9 @@ pub struct VideoReset {
 
 impl InspectorController {
     pub fn reset_video(&self, target: &InspectorTarget, reset: &VideoReset) -> Result<(), String> {
-        let InspectorTarget::Item(
-            address @ shrimply_project_document::project::ItemAddress::Video { .. },
-        ) = target
-        else {
-            return Err("inspector target is not a video item".to_string());
-        };
+        let address = crate::timeline::video_item_address(target)?;
         if reset.commit_name.is_empty() {
-            return Err("video reset has no commit name".to_string());
+            return Err("video reset has no commit name".into());
         }
         if reset.paint_palette {
             return self.reset_paint_palette(target);
@@ -71,17 +66,16 @@ impl InspectorController {
         {
             let page = page
                 .as_u64()
-                .and_then(|page| u32::try_from(page).ok())
-                .ok_or_else(|| "PDF reset page must be an unsigned integer".to_string())?;
+                .and_then(|p| u32::try_from(p).ok())
+                .ok_or("PDF reset page must be an unsigned integer")?;
             return self.set_pdf_page(target, page, reset.commit_name);
         }
         let mut project = self.project.borrow_mut();
         let item = project
             .video_item(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
+            .ok_or("video item is no longer available")?;
         let mut updated = Cow::Borrowed(item);
-        let mut fractions_changed = false;
-        let mut speed_changed = false;
+        let (mut fractions_changed, mut speed_changed) = (false, false);
         for &(path, value) in &reset.fractions {
             if playback::set_fraction(updated.to_mut(), path, value)? {
                 fractions_changed = true;
@@ -90,14 +84,13 @@ impl InspectorController {
         }
         let mut replacement = None;
         if !reset.values.is_empty() {
-            let mut value = serde_json::to_value(updated.as_ref())
-                .expect("video inspector item must serialize");
-            let mut values_changed = false;
+            let mut value = crate::present::json(updated.as_ref());
+            let mut changed = false;
             for (path, next) in &reset.values {
-                values_changed |=
+                changed |=
                     shrimply_editing_api::inspector::replace_field(&mut value, path, next.clone())?;
             }
-            if values_changed {
+            if changed {
                 if matches!(item.content, VideoItemContent::Paint(_)) {
                     crate::paint::bump_serialized_revision(&mut value)?;
                 }
@@ -112,26 +105,22 @@ impl InspectorController {
             }
             crate::model::replace_target(&mut project, target, value)?;
         } else if fractions_changed {
-            let updated = updated.into_owned();
             *project
                 .video_item_mut(address)
-                .expect("validated video item must remain available") = updated;
+                .expect("validated video item") = updated.into_owned();
         } else {
             return Ok(());
         }
         let duration = speed_changed.then(|| project.duration());
         shrimply_project_document::project::commit_edit(&project, reset.commit_name);
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                duration,
-                video: true,
-                inspector: true,
-                live_preview,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            duration,
+            video: true,
+            inspector: true,
+            live_preview,
+            ..Default::default()
+        });
         Ok(())
     }
 
@@ -143,22 +132,22 @@ impl InspectorController {
         commit_name: &str,
         commit_immediately: bool,
     ) -> Result<(), String> {
-        if let Some(result) = self.set_live_field(target, path, text) {
-            return result;
+        if let Some(r) = self.set_live_field(target, path, text) {
+            return r;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(result) = self.set_video_generation_field(target, path, text) {
-            return result;
+        if let Some(r) = self
+            .set_video_generation_field(target, path, text)
+            .or_else(|| self.relink_executable_source(target, path, text))
+        {
+            return r;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(result) = self.relink_executable_source(target, path, text) {
-            return result;
-        }
-        if let Some(result) = self.set_ebi_text(target, path, text, commit_name) {
-            return result;
-        }
-        if let Some(result) = self.set_manim_text_field(target, path, text, commit_name) {
-            return result;
+        if let Some(r) = self
+            .set_ebi_text(target, path, text, commit_name)
+            .or_else(|| self.set_manim_text_field(target, path, text, commit_name))
+            .or_else(|| self.set_camera_source_field(target, path, text))
+        {
+            return r;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if path == pdf::PAGE_PATH {
@@ -166,7 +155,7 @@ impl InspectorController {
                 .parse::<f64>()
                 .map_err(|_| format!("invalid PDF page: {text}"))?;
             if !displayed.is_finite() || displayed < 1.0 {
-                return Err("PDF page must be a positive integer".to_string());
+                return Err("PDF page must be a positive integer".into());
             }
             return self.set_pdf_page(
                 target,
@@ -174,15 +163,12 @@ impl InspectorController {
                 commit_name,
             );
         }
-        if let Some(result) = self.set_camera_source_field(target, path, text) {
-            return result;
-        }
         #[cfg(not(target_arch = "wasm32"))]
         if path == "/stabilization_method" {
             return self.set_video_stabilization_method(target, text);
         }
         if commit_name.is_empty() {
-            return Err("video edit has no commit name".to_string());
+            return Err("video edit has no commit name".into());
         }
         let address = crate::timeline::video_item_address(target)?;
         let mut project = self.project.borrow_mut();
@@ -193,14 +179,11 @@ impl InspectorController {
                     shrimply_project_document::project::commit_edit(&project, commit_name);
                 }
                 drop(project);
-                player_state::refresh_project(
-                    &self.player_state,
-                    player_state::ProjectChange {
-                        video: true,
-                        inspector,
-                        ..Default::default()
-                    },
-                );
+                self.refresh(ProjectChange {
+                    video: true,
+                    inspector,
+                    ..Default::default()
+                });
             };
         let direct = {
             let item = project
@@ -266,17 +249,17 @@ impl InspectorController {
         commit_name: &str,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(result) = self.set_video_generation_field(target, path, &value.to_string()) {
-            return result;
+        if let Some(r) = self.set_video_generation_field(target, path, &value.to_string()) {
+            return r;
         }
-        if let Some(result) = self
+        if let Some(r) = self
             .set_ebi_fraction(target, path, value, commit_name)
             .or_else(|| self.set_manim_fraction(target, path, value, commit_name))
         {
-            return result;
+            return r;
         }
         if commit_name.is_empty() {
-            return Err("video edit has no commit name".to_string());
+            return Err("video edit has no commit name".into());
         }
         let address = crate::timeline::video_item_address(target)?;
         let mut project = self.project.borrow_mut();
@@ -288,14 +271,11 @@ impl InspectorController {
         }
         let duration = (path == "/playback_speed").then(|| project.duration());
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                duration,
-                video: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            duration,
+            video: true,
+            ..Default::default()
+        });
         Ok(())
     }
 
@@ -358,7 +338,7 @@ impl InspectorController {
                 if shrimply_visual_core::stabilization::is_generating(item) {
                     shrimply_visual_core::stabilization::cancel(item);
                 } else {
-                    let pos = player_state::current_time(&self.player_state);
+                    let pos = shrimply_editor_state::player_state::current_time(&self.player_state);
                     let src = shrimply_project_document::project::video_source_time_at(item, pos)
                         .unwrap_or(item.time_offset);
                     shrimply_visual_core::stabilization::rebuild(item, src);
@@ -375,9 +355,7 @@ impl InspectorController {
             A::RemoveDitheringPaletteColor {
                 modifier_id,
                 color_id,
-            } => {
-                self.remove_dithering_palette_color(target, modifier_id, color_id)?;
-            }
+            } => self.remove_dithering_palette_color(target, modifier_id, color_id)?,
             A::AddPaintPaletteColor => self.add_paint_palette_color(target)?,
             A::RemovePaintPaletteColor { color_id } => {
                 self.remove_paint_palette_color(target, color_id)?
@@ -394,12 +372,10 @@ impl InspectorController {
             A::RemoveTransparentFillPoint {
                 modifier_id,
                 point_id,
-            } => {
-                self.remove_transparent_fill_point(target, modifier_id, point_id)?;
-            }
+            } => self.remove_transparent_fill_point(target, modifier_id, point_id)?,
             #[cfg(not(target_arch = "wasm32"))]
             A::ToggleTransparentFillAnalysis { modifier_id } => {
-                self.toggle_transparent_fill_analysis(target, modifier_id)?;
+                self.toggle_transparent_fill_analysis(target, modifier_id)?
             }
             A::ToggleLiveRecord { .. }
             | A::ClearLiveRecording
@@ -436,43 +412,32 @@ pub(crate) fn visual_cards(
     camera_models: Option<&Result<Vec<String>, String>>,
     default_text_font: Option<&shrimply_property_model::FontFamily>,
 ) -> Vec<InspectorItem> {
-    let mut visual_items = Vec::new();
-
-    if let Some(live_card) = crate::live::video_card(address, item, runtime) {
-        visual_items.push(live_card);
-    }
-
+    let mut items = Vec::new();
+    items.extend(crate::live::video_card(address, item, runtime));
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(item.content, VideoItemContent::Media) {
-        visual_items.push(stabilization_item(item));
+        items.push(stabilization_item(item));
     }
-
     if let Some(cards) =
         crate::generated::cards(item, project.canvas_size, runtime, default_text_font)
     {
-        visual_items.extend(cards);
+        items.extend(cards);
     }
-    if let VideoItemContent::Paint(paint) = &item.content {
-        visual_items.extend(crate::paint::cards(paint, project.canvas_size, runtime));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if matches!(item.content, VideoItemContent::Pdf(_)) {
-        visual_items.push(pdf::card(item));
-    }
-
-    if let VideoItemContent::Background(background) = &item.content {
-        visual_items.push(crate::background::card(background, runtime));
-    }
-
     match &item.content {
-        VideoItemContent::Obj(scene) => visual_items.extend(crate::scene_3d::cards(
+        VideoItemContent::Paint(paint) => {
+            items.extend(crate::paint::cards(paint, project.canvas_size, runtime))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        VideoItemContent::Pdf(_) => items.push(pdf::card(item)),
+        VideoItemContent::Background(bg) => items.push(crate::background::card(bg, runtime)),
+        VideoItemContent::Obj(scene) => items.extend(crate::scene_3d::cards(
             project,
             address,
             scene,
             runtime,
             camera_models,
         )),
-        VideoItemContent::Gaussian(scene) => visual_items.extend(crate::gaussian_3d::cards(
+        VideoItemContent::Gaussian(scene) => items.extend(crate::gaussian_3d::cards(
             project,
             address,
             scene,
@@ -481,22 +446,19 @@ pub(crate) fn visual_cards(
         )),
         _ => {}
     }
-
-    visual_items.push(compositing_item(
+    items.push(compositing_item(
         item,
         runtime,
         item.source_visual_kind() == VisualKind::Raster,
     ));
-    if let Some(transform) = crate::transform::card(project, address, item, runtime) {
-        visual_items.push(transform);
-    }
+    items.extend(crate::transform::card(project, address, item, runtime));
     if !matches!(
         item.content,
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
     ) {
-        visual_items.push(playback::motion_blur(item));
+        items.push(playback::motion_blur(item));
     }
-    visual_items
+    items
 }
 
 fn compositing_item(
@@ -504,8 +466,8 @@ fn compositing_item(
     runtime: InspectorRuntime,
     show_upsampling: bool,
 ) -> InspectorItem {
-    let mut section = InspectorSection::default();
-    section.add(
+    let mut b = crate::present::SectionBuilder::new("", runtime);
+    b.add(
         crate::present::layered_bool(
             "/visibility",
             "Visible",
@@ -516,17 +478,15 @@ fn compositing_item(
         .timeline_commits("visual-bool-keyframes", "visual-bool-expression"),
     );
     if show_upsampling {
-        section.add(
-            crate::selector::layered_step_selector(
-                "/sample_method",
-                "Upsampling",
-                &item.sample_method,
-                runtime,
-            )
-            .live_commit("video-upsampling"),
+        b.step(
+            "/sample_method",
+            "Upsampling",
+            &item.sample_method,
+            "video-upsampling",
+            false,
         );
     }
-    section.add(
+    b.add(
         crate::present::layered_scalar(
             "/compositing/opacity",
             "Opacity",
@@ -537,18 +497,15 @@ fn compositing_item(
             "visual-compositing-opacity",
         )
         .scale_number_display(100.0),
+    )
+    .step(
+        "/compositing/blend_mode",
+        "Blend mode",
+        &item.compositing.blend_mode,
+        "video-compositing-blend-mode",
+        false,
     );
-    section.add(
-        crate::selector::layered_step_selector(
-            "/compositing/blend_mode",
-            "Blend mode",
-            &item.compositing.blend_mode,
-            runtime,
-        )
-        .live_commit("video-compositing-blend-mode"),
-    );
-
-    let card = InspectorItem::new("compositing", "Compositing", section).reset_video_fields(
+    let card = InspectorItem::new("compositing", "Compositing", b.finish(None)).reset_video_fields(
         [
             (
                 "/compositing",
@@ -586,8 +543,23 @@ fn compositing_item(
 #[cfg(not(target_arch = "wasm32"))]
 fn stabilization_item(item: &VideoItem) -> InspectorItem {
     use shrimply_project_document::project as p;
+    use shrimply_visual_core::stabilization as stab;
     let unavailable = item.alpha_mask_video.is_some();
     let method = item.stabilization_method();
+    let generating = stab::is_generating(item);
+    let status = if unavailable {
+        "Unavailable while an alpha-mask stream is selected"
+    } else if !item.stabilize_video {
+        ""
+    } else if generating {
+        "Analyzing source motion…"
+    } else if stab::has_failed(item) {
+        "Analysis failed; use Rebuild to retry"
+    } else if stab::is_ready(item) {
+        "Using the reusable chunked analysis cache"
+    } else {
+        "Analysis starts as source-time chunks are viewed"
+    };
     let selected = if item.stabilize_video {
         crate::present::enum_text(method)
     } else {
@@ -602,9 +574,9 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
             &[("off", "Off"), ("l1", "L1"), ("mesh_flow", "MeshFlow")],
             "video-stabilization-method",
         )
-        .subtitle(stabilization_status(item))
+        .subtitle(status)
         .sensitive(!unavailable)
-        .busy(shrimply_visual_core::stabilization::is_generating(item)),
+        .busy(generating),
     );
     if method != VideoStabilizationMethod::Off {
         section.add(
@@ -622,16 +594,13 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
         );
     }
     let mut add_num = |path, label, sub, val: f64, spec: NumberSpec, integer: bool, commit| {
-        let mut c = InspectorControl::new(ControlKind::Number, path, label)
+        let c = InspectorControl::new(ControlKind::Number, path, label)
             .value(val.to_string())
             .subtitle(sub)
             .number(spec)
             .sensitive(!unavailable)
             .immediate_commit(commit);
-        if integer {
-            c = c.integer();
-        }
-        section.add(c);
+        section.add(if integer { c.integer() } else { c });
     };
     if method == VideoStabilizationMethod::L1 {
         let spec = crate::present::num(0.0, 1_000.0, 1.0, 1, "");
@@ -727,7 +696,6 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
         );
     }
     if method != VideoStabilizationMethod::Off {
-        let generating = shrimply_visual_core::stabilization::is_generating(item);
         section.add(
             InspectorControl::new(ControlKind::Action, "", "Stabilization cache")
                 .subtitle("Discard and reanalyze the current source-time chunk")
@@ -793,22 +761,4 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
             ..Default::default()
         }),
     )
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn stabilization_status(item: &VideoItem) -> &'static str {
-    use shrimply_visual_core::stabilization as stab;
-    if item.alpha_mask_video.is_some() {
-        "Unavailable while an alpha-mask stream is selected"
-    } else if !item.stabilize_video {
-        ""
-    } else if stab::is_generating(item) {
-        "Analyzing source motion…"
-    } else if stab::has_failed(item) {
-        "Analysis failed; use Rebuild to retry"
-    } else if stab::is_ready(item) {
-        "Using the reusable chunked analysis cache"
-    } else {
-        "Analysis starts as source-time chunks are viewed"
-    }
 }

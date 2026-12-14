@@ -17,6 +17,7 @@ members = [
     "crates/media/visual/background",
     "crates/media/visual/video/video-generation",
     "crates/media/visual/visual-modifiers",
+    "crates/model-macros",
     "crates/paint-interpolation",
     "crates/paint-model",
     "crates/panko",
@@ -87,6 +88,7 @@ shrimply-audio-modifiers = { path = "crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "crates/media/visual/background" }
 shrimply-compute-client = { path = "crates/integrations/compute-client" }
 shrimply-i18n = { path = "crates/i18n" }
+shrimply-model-macros = { path = "crates/model-macros" }
 shrimply-paint-edit-nori = { path = "../editor/crates/ui/paint/paint-edit-nori" }
 shrimply-paint-interpolation = { path = "crates/paint-interpolation" }
 shrimply-paint-model = { path = "crates/paint-model" }
@@ -108,7 +110,7 @@ shrimply-video-generation = { path = "crates/media/visual/video/video-generation
 shrimply-visual-modifiers = { path = "crates/media/visual/visual-modifiers", default-features = false }
 strum = "0.28"
 tempfile = "3"
-tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["fs", "io-std", "macros", "rt-multi-thread", "sync", "time"] }
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"

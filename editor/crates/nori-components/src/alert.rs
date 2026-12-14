@@ -2,6 +2,7 @@
 use crate::{
     Frame, Modal, Theme,
     canvas::{FontId, Paragraph, Rect, Vec2, sp, vec2},
+    math::{hbar, inset_x, square_at},
 };
 use nori_theme::{AlertStyle, Responses};
 use std::hash::Hash;
@@ -29,12 +30,11 @@ impl AlertDialog {
         let mut style = theme.alert_style(parent.height() <= 360.);
         // AdwAlertDialog uses a fixed minimum and scalable preferred/maximum widths.
         let minimum = style.width[0];
-        style.width = style.width.map(|width| sp(width).max(minimum));
+        style.width = style.width.map(|w| sp(w).max(minimum));
         style.response_height = style
             .response_height
             .max(FontId::label().line_height() + 8.);
-        let mut count = 0;
-        let mut natural = 60_f32;
+        let (mut count, mut natural) = (0, 60_f32);
         for label in responses {
             natural = natural.max(FontId::label().width(label).ceil());
             count += 1;
@@ -83,26 +83,17 @@ impl AlertDialog {
             sp(style.line_height),
             style.centered,
         );
-        let height = style.top
-            + if style.icon > 0. {
-                style.icon + 12.
-            } else {
-                0.
-            }
-            + title.extent()
-            + if message.extent() == 0. {
-                0.
-            } else {
-                style.title_gap + message.extent()
-            }
-            + style.response_inset
-            + style.response_height
-            + style.inset
-            + if stacked {
-                (count - 1) as f32 * (style.response_height + style.response_gap)
-            } else {
-                0.
-            };
+        let mut height =
+            style.top + title.extent() + style.response_inset + style.response_height + style.inset;
+        if style.icon > 0. {
+            height += style.icon + 12.;
+        }
+        if message.extent() > 0. {
+            height += style.title_gap + message.extent();
+        }
+        if stacked {
+            height += (count - 1) as f32 * (style.response_height + style.response_gap);
+        }
         Self {
             style,
             size: vec2(width, height),
@@ -135,23 +126,18 @@ impl AlertDialog {
         icon: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> (Rect, Rect) {
         let s = self.style;
-        let inner = crate::math::inset_x(panel, s.inset);
+        let inner = inset_x(panel, s.inset);
         let mut y = panel.top() + s.top;
         if s.icon > 0. {
             icon(
                 ui,
-                Rect::from_center_size(
-                    vec2(inner.center().x, y + s.icon / 2.),
-                    Vec2::splat(s.icon),
-                ),
+                square_at(vec2(inner.center().x, y + s.icon / 2.), s.icon),
             );
             y += s.icon + 12.;
         }
-        let row = |top, h| Rect::from_xywh(inner.left(), top, inner.width(), h);
-        ui.window_handle(Rect::from_xywh(
-            panel.left(),
+        ui.window_handle(hbar(
+            panel,
             panel.top(),
-            panel.width(),
             y + self.title.extent() - panel.top(),
         ));
         self.title
@@ -160,10 +146,9 @@ impl AlertDialog {
         if self.message.extent() > 0. {
             y += s.title_gap;
         }
-        let message = row(y, self.message.extent());
+        let message = hbar(inner, y, self.message.extent());
         self.message.draw(&ui.painter, message.min, s.body_color);
-        let extra = row(message.bottom() + 18., self.extra);
-        (message, extra)
+        (message, hbar(inner, message.bottom() + 18., self.extra))
     }
 
     pub fn response(&self, panel: Rect, index: usize) -> Rect {

@@ -10,11 +10,22 @@ use crate::{
     },
 };
 
-pub(super) struct AsyncTask<T>(Option<Receiver<Result<T, String>>>);
+type TaskSlot<T> = (
+    Receiver<Result<T, String>>,
+    Option<tokio::task::AbortHandle>,
+);
+
+pub(super) struct AsyncTask<T>(Option<TaskSlot<T>>);
 
 impl<T> Default for AsyncTask<T> {
     fn default() -> Self {
         Self(None)
+    }
+}
+
+impl<T> Drop for AsyncTask<T> {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -24,22 +35,42 @@ impl<T> AsyncTask<T> {
     }
 
     pub(super) fn cancel(&mut self) {
-        self.0 = None;
+        if let Some((_, Some(abort))) = self.0.take() {
+            abort.abort();
+        }
     }
 
     pub(super) fn start(&mut self, work: impl FnOnce() -> Result<T, String> + Send + 'static)
     where
         T: Send + 'static,
     {
+        self.cancel();
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             let _ = tx.send(work());
         });
-        self.0 = Some(rx);
+        self.0 = Some((rx, None));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(super) fn start_async(
+        &mut self,
+        work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    ) where
+        T: Send + 'static,
+    {
+        self.cancel();
+        let (tx, rx) = mpsc::channel();
+        let abort = shrimply_rpc::spawn(async move {
+            let _ = tx.send(work.await);
+        })
+        .ok()
+        .map(|handle| handle.abort_handle());
+        self.0 = Some((rx, abort));
     }
 
     pub(super) fn poll(&mut self) -> Option<Result<T, String>> {
-        let res = match self.0.as_ref()?.try_recv() {
+        let res = match self.0.as_ref()?.0.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => Err("Settings task stopped".into()),

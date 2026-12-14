@@ -30,6 +30,20 @@ macro_rules! ptr_eq {
 ptr_eq!(PtrRc, Rc);
 ptr_eq!(PtrArc, Arc);
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct PreviewOverlayKey {
+    pub revision: u64,
+    pub position: shrimply_project_document::project::Time,
+    pub selected: Option<shrimply_project_document::project::ItemAddress>,
+    pub guides_visible: bool,
+    pub fullscreen: bool,
+    pub caption_font_size: u32,
+    pub caption_bg: [u32; 4],
+    pub content_rect: [u32; 4],
+    pub clip_rect: [u32; 4],
+}
+
+pub(crate) type PreviewOverlayLayer = Layer<Action, PreviewOverlayKey>;
 type WaveformLayer = Layer<Action, (PtrArc<[u8]>, shrimply_inspector_core::preview::WaveformClip)>;
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
@@ -37,6 +51,8 @@ pub(crate) struct Layers {
     tools: View<Action, Theme>,
     meter: Layer<Action, u64>,
     tracks: Layer<Action, ()>,
+    timeline_overlay: Layer<Action, [u64; 10]>,
+    pub(crate) preview_overlay: PreviewOverlayLayer,
     waveform: WaveformLayer,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
@@ -57,6 +73,8 @@ impl Layers {
             header: mount.layer(),
             meter: mount.layer(),
             tracks: mount.layer(),
+            timeline_overlay: mount.layer(),
+            preview_overlay: mount.layer(),
             inspector_header: mount.layer(),
             waveform: mount.layer(),
             inspector: mount.layer(),
@@ -85,21 +103,17 @@ pub(super) struct Context<'a> {
 }
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
-    let canvas = ui.painter.canvas();
     ui.controls.animating |= editor.panels.advance(editor.view, editor.scopes_visible);
     let layout = editor.layout(ctx.size, ui.theme.header_style().height);
     if !editor.fullscreen {
         header(editor, ui, &mut ctx);
     }
     let prefs = editor.render_prefs.clone();
-    if let Err(error) = editor.preview().draw_preview(
-        &prefs.borrow(),
-        canvas,
-        ctx.gpu,
-        layout.preview,
-        ctx.scale,
-        ui.theme.colors.window_bg,
-    ) && *ctx.status != error
+    if let Err(error) =
+        editor
+            .preview()
+            .draw_preview(&prefs.borrow(), ui, ctx.gpu, layout.preview, ctx.scale)
+        && *ctx.status != error
     {
         tracing::warn!(%error,"Nori preview could not draw");
         *ctx.status = error;
@@ -124,7 +138,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
     if let Some(split) = &layout.scopes {
         if let Err(error) = editor.draw_scope(
             ctx.gpu,
-            canvas,
+            ui.painter.canvas(),
             split.trailing,
             ctx.scale,
             ui.theme.colors.dark,
@@ -175,6 +189,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         if let Some(tracks) = layout.tracks {
             ctx.nodes.push(("timeline", "canvas", tracks));
             let timeline = &mut editor.timeline;
+            let overlay_pending = timeline.overlay_pending();
             if timeline.tracks_changed() {
                 editor.layers.tracks.invalidate();
             }
@@ -187,14 +202,19 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                         timeline.draw_tracks(ui.painter.canvas(), local.size())
                     });
                 });
-            canvas.save();
-            canvas.clip_rect(ika_rect(tracks), ika::draw::Corners::Round(0.0));
-            canvas.translate(tracks.min);
-            timeline.draw_overlay(canvas, ui.theme.colors.accent_bg);
+            let overlay_key = timeline.overlay_key();
+            if overlay_pending || timeline.overlay_pending() {
+                editor.layers.timeline_overlay.invalidate();
+            }
+            editor
+                .layers
+                .timeline_overlay
+                .draw_local(ui, tracks, &overlay_key, |ui, _| {
+                    timeline.draw_overlay(ui.painter.canvas(), ui.theme.colors.accent_bg);
+                });
             if let Some(at) = timeline.next_redraw() {
                 ui.controls.redraw_at(at);
             }
-            canvas.restore();
         }
     }
     use crate::editor::Panel;

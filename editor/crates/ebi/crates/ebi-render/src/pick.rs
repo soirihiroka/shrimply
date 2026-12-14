@@ -59,12 +59,9 @@ impl Recording {
                             depth,
                             quad: node.quad.unwrap_or_else(|| {
                                 let [min, max] = node.bounds.expect("rendered element bounds");
-                                [
-                                    min.to_array(),
-                                    [max.x, min.y],
-                                    max.to_array(),
-                                    [min.x, max.y],
-                                ]
+                                crate::geometry::corners(crate::geometry::rect([
+                                    min.x, min.y, max.x, max.y,
+                                ]))
                             }),
                         });
                         flatten(nodes, index, depth + 1, out);

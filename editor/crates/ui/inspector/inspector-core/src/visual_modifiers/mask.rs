@@ -1,5 +1,5 @@
 use shrimply_project_document::project::{ItemAddress, Project};
-use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, mask::MaskModifier};
+use shrimply_visual_modifiers::mask::MaskModifier;
 
 use crate::{
     ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
@@ -16,34 +16,21 @@ pub(super) fn presentation(
     modifier_id: uuid::Uuid,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
-    let base = format!("/modifiers/{index}/effect/effect/config");
-    let mut section = InspectorSection::default();
-    let mut source =
-        InspectorControl::new(ControlKind::Action, format!("{base}/item_id"), "Source")
-            .value(source_label(project, Some(address), value.item_id))
-            .tooltip("Drag onto a visual clip in the timeline")
-            .drag_payload(modifier_id.to_string());
+    let mut b = crate::present::SectionBuilder::new(
+        format!("/modifiers/{index}/effect/effect/config"),
+        runtime,
+    );
+    let mut source = InspectorControl::new(ControlKind::Action, b.path("item_id"), "Source")
+        .value(source_label(project, Some(address), value.item_id))
+        .tooltip("Drag onto a visual clip in the timeline")
+        .drag_payload(modifier_id.to_string());
     if value.item_id.is_some() {
         source = source.action(InspectorControlAction::ClearMaskSource { modifier_id });
     }
-    section.add(source);
-    section.add(
-        crate::selector::layered_step_selector(
-            format!("{base}/mode"),
-            "Mode",
-            &value.mode,
-            runtime,
-        )
-        .live_commit(MODE_COMMIT),
-    );
-    section.add(crate::present::toggle(
-        format!("{base}/invert"),
-        "Invert",
-        value.invert,
-        "edit-mask",
-    ));
-    section.set_target(modifier_id);
-    section
+    b.add(source)
+        .step("mode", "Mode", &value.mode, MODE_COMMIT, false)
+        .toggle("invert", "Invert", value.invert, "edit-mask");
+    b.finish(Some(modifier_id))
 }
 
 pub fn source_label(
@@ -54,29 +41,20 @@ pub fn source_label(
     let Some(id) = id else {
         return shrimply_i18n::text("Drag onto a visual clip…").into_owned();
     };
-    let Some(address) = address else {
-        return shrimply_i18n::text("Missing item").into_owned();
-    };
-    let Some(tracks) = project.video_tracks_for_path(address.sequence_path()) else {
-        return shrimply_i18n::text("Missing item").into_owned();
-    };
-    tracks
-        .iter()
-        .enumerate()
-        .find_map(|(track_index, track)| {
-            track
-                .items
-                .iter()
-                .position(|item| item.id == id)
-                .map(|item_index| {
+    address
+        .and_then(|a| project.video_tracks_for_path(a.sequence_path()))
+        .and_then(|tracks| {
+            tracks.iter().enumerate().find_map(|(ti, track)| {
+                track.items.iter().position(|item| item.id == id).map(|ii| {
                     shrimply_i18n::text_args(
                         "Track %{track} · Item %{item}",
                         &[
-                            ("track", (track_index + 1).to_string()),
-                            ("item", (item_index + 1).to_string()),
+                            ("track", (ti + 1).to_string()),
+                            ("item", (ii + 1).to_string()),
                         ],
                     )
                 })
+            })
         })
         .unwrap_or_else(|| shrimply_i18n::text("Missing item").into_owned())
 }
@@ -92,20 +70,8 @@ impl InspectorController {
             modifier_id,
             "edit-mask",
             "mask modifier is no longer available",
-            |e| match e {
-                ModifierEffect::Raster(e) => match &mut **e {
-                    RasterModifierEffect::Mask(v) => Some(v),
-                    _ => None,
-                },
-                _ => None,
-            },
-            |mask| {
-                if mask.item_id.is_none() {
-                    return Ok(false);
-                }
-                mask.item_id = None;
-                Ok(true)
-            },
+            super::extract_raster!(Mask),
+            |mask| Ok(mask.item_id.take().is_some()),
         )
     }
 }

@@ -14,7 +14,7 @@ use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, 
 use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
 use uuid::Uuid;
 
-pub(crate) struct PreparedProvider {
+pub(crate) struct PreparedData {
     pub item: ItemAddress,
     pub target: PreviewTarget,
     pub project_revision: u64,
@@ -26,24 +26,57 @@ pub(crate) struct PreparedProvider {
     pub timeline_position: Time,
     pub viewport: PreviewViewport,
     pub snap_scene: Option<SnapScene>,
-    pub provider: Box<dyn PreviewProvider>,
     pub deferred_refresh: PreviewRefresh,
     pub audio_analysis: FrameAudioAnalysis,
 }
 
+impl PreparedData {
+    fn context<'a>(
+        &'a self,
+        expression_cache: &'a RefCell<TransformExpressionCache>,
+        paint_state: Option<&'a PaintPreviewState>,
+    ) -> EvalContext<'a> {
+        EvalContext {
+            evaluation: &self.evaluation,
+            timeline_position: self.timeline_position,
+            expression_cache,
+            viewport: self.viewport,
+            source_bounds: &self.source_bounds,
+            paint_state,
+            item_id: self.item.item_id(),
+            extras: EvalExtras {
+                geometry: Some(self.geometry),
+                snap_scene: self.snap_scene.as_ref(),
+                tracked_camera: self.tracked_camera.as_ref(),
+                override_bounds: None,
+            },
+        }
+    }
+}
+
+pub(crate) struct PreparedProvider {
+    pub data: PreparedData,
+    pub provider: Box<dyn PreviewProvider>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct EvalExtras<'a> {
+    geometry: Option<PreviewItemGeometry>,
+    override_bounds: Option<(Uuid, Rect)>,
+    snap_scene: Option<&'a SnapScene>,
+    tracked_camera: Option<&'a TrackedCameraPreview>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct EvalContext<'a> {
-    pub evaluation: &'a VisualEvaluation,
-    pub timeline_position: Time,
-    pub expression_cache: &'a RefCell<TransformExpressionCache>,
-    pub viewport: PreviewViewport,
-    pub geometry: Option<PreviewItemGeometry>,
-    pub source_bounds: &'a HashMap<Uuid, Rect>,
-    pub override_bounds: Option<(Uuid, Rect)>,
-    pub snap_scene: Option<&'a SnapScene>,
-    pub tracked_camera: Option<&'a TrackedCameraPreview>,
-    pub paint_state: Option<&'a PaintPreviewState>,
-    pub item_id: Uuid,
+    evaluation: &'a VisualEvaluation,
+    timeline_position: Time,
+    expression_cache: &'a RefCell<TransformExpressionCache>,
+    viewport: PreviewViewport,
+    source_bounds: &'a HashMap<Uuid, Rect>,
+    paint_state: Option<&'a PaintPreviewState>,
+    item_id: Uuid,
+    extras: EvalExtras<'a>,
 }
 
 impl PreviewContext for EvalContext<'_> {
@@ -57,10 +90,10 @@ impl PreviewContext for EvalContext<'_> {
         self.viewport
     }
     fn target_geometry(&self, _: PreviewTarget) -> Option<PreviewItemGeometry> {
-        self.geometry
+        self.extras.geometry
     }
     fn source_bounds(&self, item_id: Uuid) -> Option<Rect> {
-        if let Some((id, rect)) = self.override_bounds
+        if let Some((id, rect)) = self.extras.override_bounds
             && id == item_id
         {
             return Some(rect);
@@ -68,14 +101,16 @@ impl PreviewContext for EvalContext<'_> {
         self.source_bounds.get(&item_id).copied()
     }
     fn item_geometry(&self, item_id: Uuid) -> Option<PreviewItemGeometry> {
-        (item_id == self.item_id).then_some(self.geometry).flatten()
+        (item_id == self.item_id)
+            .then_some(self.extras.geometry)
+            .flatten()
     }
     fn snapping(&self) -> Option<&SnapScene> {
-        self.snap_scene
+        self.extras.snap_scene
     }
     fn extension(&self, _: PreviewTarget, key: PreviewExtensionKey) -> Option<&dyn Any> {
         if key == TRACKED_CAMERA_PREVIEW {
-            self.tracked_camera.map(|c| c as &dyn Any)
+            self.extras.tracked_camera.map(|c| c as &dyn Any)
         } else if key == PAINT_PREVIEW_STATE {
             self.paint_state.map(|s| s as &dyn Any)
         } else {
@@ -122,7 +157,7 @@ impl PreviewEditSink for Edits<'_> {
         let item = self.project.video_item(self.item)?;
         let mut ctx = self.context;
         if let Some(rect) = text_source_bounds(item, ctx.evaluation, ctx.expression_cache) {
-            ctx.override_bounds = Some((item.id, rect));
+            ctx.extras.override_bounds = Some((item.id, rect));
         }
         item.preview_geometry(&ctx)
     }
@@ -144,24 +179,12 @@ impl PreparedProvider {
         invalidate_sam2: bool,
         run: impl FnOnce(&mut dyn PreviewProvider, &EvalContext<'_>, &mut Edits<'_>) -> PreviewResponse,
     ) -> PreviewResponse {
-        let context = EvalContext {
-            evaluation: &self.evaluation,
-            timeline_position: self.timeline_position,
-            expression_cache,
-            viewport: self.viewport,
-            geometry: Some(self.geometry),
-            source_bounds: &self.source_bounds,
-            override_bounds: None,
-            snap_scene: self.snap_scene.as_ref(),
-            tracked_camera: self.tracked_camera.as_ref(),
-            paint_state: None,
-            item_id: self.item.item_id(),
-        };
+        let context = self.data.context(expression_cache, None);
         let mut edits = Edits {
             project,
             paint_state,
-            item: &self.item,
-            keyframe_time: self.keyframe_time,
+            item: &self.data.item,
+            keyframe_time: self.data.keyframe_time,
             context,
         };
         let response = run(&mut *self.provider, &context, &mut edits);
@@ -169,12 +192,12 @@ impl PreparedProvider {
         #[cfg(not(target_arch = "wasm32"))]
         if invalidate_sam2
             && response.edit.changed()
-            && let Some(item) = edits.project.video_item(&self.item)
+            && let Some(item) = edits.project.video_item(&self.data.item)
         {
             shrimply_visual_core::sam2::invalidate_item_analysis(
-                &self.item,
+                &self.data.item,
                 item,
-                self.target.owner_id(),
+                self.data.target.owner_id(),
             );
         }
         response
@@ -189,17 +212,13 @@ impl PreparedProvider {
         event: PointerEvent<'_>,
     ) -> PreviewResponse {
         if matches!(event, PointerEvent::Begin(_)) {
-            self.snap_scene = snap.map(|(radius_px, guides_visible)| {
+            self.data.snap_scene = snap.map(|(radius_px, guides_visible)| {
                 let _t = shrimply_process_reporting::diagnostics::timing(
                     "Selected visual / gesture snapping preparation",
                 );
                 prepare_snap_scene(
                     project,
-                    &self.item,
-                    self.timeline_position,
-                    self.viewport,
-                    &mut self.source_bounds,
-                    &self.audio_analysis,
+                    &mut self.data,
                     cache,
                     paint_state,
                     guides_visible,
@@ -215,10 +234,10 @@ impl PreparedProvider {
         }
         let terminal = matches!(event, PointerEvent::End(_) | PointerEvent::Cancel);
         if response.edit.changed() && !response.edit.commits() && !terminal {
-            self.deferred_refresh |= response.edit.refresh;
+            self.data.deferred_refresh |= response.edit.refresh;
         } else if response.edit.commits() || terminal {
-            response.edit.refresh |= self.deferred_refresh;
-            self.deferred_refresh = PreviewRefresh::NONE;
+            response.edit.refresh |=
+                std::mem::replace(&mut self.data.deferred_refresh, PreviewRefresh::NONE);
         }
         response
     }
@@ -229,19 +248,7 @@ impl PreparedProvider {
         expression_cache: &RefCell<TransformExpressionCache>,
         paint_state: &PaintPreviewState,
     ) {
-        let context = EvalContext {
-            evaluation: &self.evaluation,
-            timeline_position: self.timeline_position,
-            expression_cache,
-            viewport: self.viewport,
-            geometry: Some(self.geometry),
-            source_bounds: &self.source_bounds,
-            override_bounds: None,
-            snap_scene: self.snap_scene.as_ref(),
-            tracked_camera: self.tracked_camera.as_ref(),
-            paint_state: Some(paint_state),
-            item_id: self.item.item_id(),
-        };
+        let context = self.data.context(expression_cache, Some(paint_state));
         if self.provider.base_frame_exclusion().is_some() {
             self.provider.on_draw(canvas, &context);
         } else {
@@ -335,17 +342,17 @@ pub(crate) fn prepare_target(
         timeline_position: position,
         expression_cache,
         viewport,
-        geometry: None,
         source_bounds: &source_bounds,
-        override_bounds: None,
-        snap_scene: None,
-        tracked_camera: tracked_camera.as_ref(),
         paint_state: Some(paint_state),
         item_id: item.id,
+        extras: EvalExtras {
+            tracked_camera: tracked_camera.as_ref(),
+            ..Default::default()
+        },
     };
     let built = item.preview_geometry(&context).and_then(|geometry| {
         drop(geom_timing);
-        context.geometry = Some(geometry);
+        context.extras.geometry = Some(geometry);
         let _t = shrimply_process_reporting::diagnostics::timing(
             "Selected visual / provider construction",
         );
@@ -360,37 +367,34 @@ pub(crate) fn prepare_target(
         return Ok(None);
     }
     Ok(built.map(|(geometry, provider)| PreparedProvider {
-        item: address.clone(),
-        target,
-        project_revision,
-        evaluation,
-        keyframe_time,
-        geometry,
-        source_bounds,
-        tracked_camera,
-        timeline_position: position,
-        viewport,
-        snap_scene: None,
+        data: PreparedData {
+            item: address.clone(),
+            target,
+            project_revision,
+            evaluation,
+            keyframe_time,
+            geometry,
+            source_bounds,
+            tracked_camera,
+            timeline_position: position,
+            viewport,
+            snap_scene: None,
+            deferred_refresh: PreviewRefresh::NONE,
+            audio_analysis,
+        },
         provider,
-        deferred_refresh: PreviewRefresh::NONE,
-        audio_analysis,
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_snap_scene(
     project: &Project,
-    selected: &ItemAddress,
-    position: Time,
-    viewport: PreviewViewport,
-    source_bounds: &mut HashMap<Uuid, Rect>,
-    audio: &FrameAudioAnalysis,
+    data: &mut PreparedData,
     expression_cache: &RefCell<TransformExpressionCache>,
     paint_state: &PaintPreviewState,
     guides_visible: bool,
     radius_px: f32,
 ) -> SnapScene {
-    let mut scene = SnapScene::new(viewport, radius_px);
+    let mut scene = SnapScene::new(data.viewport, radius_px);
     if guides_visible {
         scene.add_guides(
             &project.preview_guides.vertical,
@@ -398,15 +402,15 @@ fn prepare_snap_scene(
         );
     }
     let (Some(tracks), Some(seq_pos)) = (
-        project.video_tracks_for_path(selected.sequence_path()),
-        project.visual_sequence_sample_position(selected.sequence_path(), position),
+        project.video_tracks_for_path(data.item.sequence_path()),
+        project.visual_sequence_sample_position(data.item.sequence_path(), data.timeline_position),
     ) else {
         return scene;
     };
     let mut targets = Vec::new();
     for track in tracks.iter().filter(|t| t.enabled) {
         for item in &track.items {
-            if (item.id == selected.item_id() && track.id == selected.track_id())
+            if (item.id == data.item.item_id() && track.id == data.item.track_id())
                 || seq_pos < item.start
                 || seq_pos >= item.end
             {
@@ -416,7 +420,7 @@ fn prepare_snap_scene(
                 project,
                 item,
                 item.playback_sample_time(seq_pos),
-                audio,
+                &data.audio_analysis,
             );
             if !shrimply_project_evaluation::resolve_bool(
                 &item.visibility,
@@ -425,19 +429,22 @@ fn prepare_snap_scene(
             ) {
                 continue;
             }
-            update_bounds(project, item, &eval, expression_cache, source_bounds);
+            update_bounds(
+                project,
+                item,
+                &eval,
+                expression_cache,
+                &mut data.source_bounds,
+            );
             let context = EvalContext {
                 evaluation: &eval,
-                timeline_position: position,
+                timeline_position: data.timeline_position,
                 expression_cache,
-                viewport,
-                geometry: None,
-                source_bounds,
-                override_bounds: None,
-                snap_scene: None,
-                tracked_camera: None,
+                viewport: data.viewport,
+                source_bounds: &data.source_bounds,
                 paint_state: Some(paint_state),
                 item_id: item.id,
+                extras: EvalExtras::default(),
             };
             scene.add_provider_with(item, &context, &mut targets);
         }

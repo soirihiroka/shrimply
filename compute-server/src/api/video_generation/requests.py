@@ -27,24 +27,22 @@ def validate_inputs(request: GenerationRequest) -> None:
     if (model := _MODELS_BY_ID.get(request.model)) is None:
         raise ValueError(f"Unknown video-generation model {request.model}")
     validate_request_inputs(model.inputs, request.inputs, strip_required_text=True, check_number_step=True)
-    total = sum(len(raw_audio_bytes(item.data)) for v in request.inputs.values() if isinstance(v, MediaValue) for item in v.items)
-    if total > MAXIMUM_REQUEST_MEDIA_BYTES:
+    if sum(len(raw_audio_bytes(it.data)) for v in request.inputs.values() if isinstance(v, MediaValue) for it in v.items) > MAXIMUM_REQUEST_MEDIA_BYTES:
         raise ValueError("Video-generation media exceeds the 512 MiB request limit")
 
 
 def request_digest(request: GenerationRequest) -> str:
     payload = request.model_dump(mode="python")
     for val in payload["inputs"].values():
-        if val["kind"] != "media":
-            continue
-        for item in val["items"]:
-            raw = item["data"]
-            data = raw if isinstance(raw, bytes) else raw["data"]
-            digest = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
-            if isinstance(raw, bytes) or raw["kind"] == "encoded":
-                item["data"] = digest
-            else:
-                raw["data"] = digest
+        if val["kind"] == "media":
+            for item in val["items"]:
+                raw = item["data"]
+                data = raw if isinstance(raw, bytes) else raw["data"]
+                digest = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                if isinstance(raw, bytes) or raw["kind"] == "encoded":
+                    item["data"] = digest
+                else:
+                    raw["data"] = digest
     return hashlib.sha256(msgspec.msgpack.encode(payload)).hexdigest()
 
 
@@ -78,8 +76,7 @@ def _cache_dir(request: GenerationRequest) -> Path:
 
 
 def parse_wan_request(request: GenerationRequest) -> WanRequest:
-    inp = request.inputs
-    directory = _cache_dir(request)
+    inp, directory = request.inputs, _cache_dir(request)
     w, h = (int(p) for p in get_select(inp, "resolution").split("x", 1))
     is_21 = request.model == WAN21_MODEL_ID
     workflow = "t2v" if is_21 else get_select(inp, "workflow")
@@ -87,17 +84,15 @@ def parse_wan_request(request: GenerationRequest) -> WanRequest:
     return WanRequest(
         model=request.model, workflow=workflow, prompt=get_text(inp, "prompt"),
         negative_prompt=get_text(inp, "negative_prompt"), output=directory / "output.mp4",
-        width=w, height=h, frames=frames, frame_rate=fps,
-        steps=get_int(inp, "steps"), guidance_scale=float(get_number(inp, "guidance_scale")),
-        seed=get_int(inp, "seed"),
+        width=w, height=h, frames=frames, frame_rate=fps, steps=get_int(inp, "steps"),
+        guidance_scale=float(get_number(inp, "guidance_scale")), seed=get_int(inp, "seed"),
         image=stage_media(request, directory)["first_frame"][0] if workflow == "i2v" else None,
     )
 
 
 def parse_h3_request(request: GenerationRequest) -> H3Request:
     inp = request.inputs
-    workflow = get_select(inp, "workflow")
-    sketch = request.model.endswith("Looping-Sketch-Anime")
+    workflow, sketch = get_select(inp, "workflow"), request.model.endswith("Looping-Sketch-Anime")
     if sketch and workflow == "ref2va":
         raise ValueError("The Sketch LoRA does not support ref2va")
     res = get_select(inp, "resolution")
@@ -110,15 +105,10 @@ def parse_h3_request(request: GenerationRequest) -> H3Request:
         first, last = get_input(inp, "first_frame", MediaValue).items, get_input(inp, "last_frame", MediaValue).items
         if not first and not last:
             raise ValueError("fl2va requires a first frame, a last frame, or both")
-        image = str(staged["first_frame"][0]) if first else None
-        last_image = str(staged["last_frame"][0]) if last else None
+        image, last_image = (str(staged["first_frame"][0]) if first else None), (str(staged["last_frame"][0]) if last else None)
     elif workflow == "ref2va":
-        references = tuple(
-            ReferenceSpec(v.kind, str(p))
-            for v, p in zip(get_input(inp, "references", MediaValue).items, staged["references"], strict=True)
-        )
-    quant = get_select(inp, "quantization")
-    memory = "int8" if quant == "int8" else {"normal": "auto", "low_vram": "stream"}[get_select(inp, "memory")]
+        references = tuple(ReferenceSpec(v.kind, str(p)) for v, p in zip(get_input(inp, "references", MediaValue).items, staged["references"], strict=True))
+    memory = "int8" if get_select(inp, "quantization") == "int8" else {"normal": "auto", "low_vram": "stream"}[get_select(inp, "memory")]
     result = H3Request(
         workflow=workflow, prompt=get_text(inp, "prompt"), output=directory / "output.mp4",
         duration=get_number(inp, "duration"), width=w, height=h, steps=get_int(inp, "steps"), seed=get_int(inp, "seed"),

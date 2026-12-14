@@ -35,6 +35,10 @@ impl Stroke {
     pub fn new(width: f32, color: Color) -> Self {
         Self { width, color }
     }
+
+    pub(crate) fn is_visible(self) -> bool {
+        self.width > 0.0 && !self.color.is_transparent()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -162,13 +166,7 @@ impl FontId {
     }
 
     pub(crate) fn resolve(self) -> TextStyle {
-        self.with_resolved(|base, size, weight, style| TextStyle {
-            families: base.families.clone(),
-            size,
-            weight,
-            style,
-            tracking: base.tracking,
-        })
+        self.with_resolved(make_text_style)
     }
 
     pub(crate) fn sync_style(self, target: &mut TextStyle) {
@@ -180,15 +178,19 @@ impl FontId {
                 || (!Arc::ptr_eq(target.families.native_names(), base.families.native_names())
                     && target.families != base.families)
             {
-                *target = TextStyle {
-                    families: base.families.clone(),
-                    size,
-                    weight,
-                    style,
-                    tracking: base.tracking,
-                };
+                *target = make_text_style(base, size, weight, style);
             }
         });
+    }
+}
+
+fn make_text_style(base: &TextStyle, size: f32, weight: FontWeight, style: FontStyle) -> TextStyle {
+    TextStyle {
+        families: base.families.clone(),
+        size,
+        weight,
+        style,
+        tracking: base.tracking,
     }
 }
 
@@ -324,10 +326,7 @@ pub struct TextEnvironment {
 
 impl PartialEq for TextEnvironment {
     fn eq(&self, other: &Self) -> bool {
-        self.epoch == other.epoch
-            && self.options == other.options
-            && (Arc::ptr_eq(&self.typography, &other.typography)
-                || self.typography == other.typography)
+        self.matches(other.epoch, other.options, &other.typography)
     }
 }
 
@@ -344,10 +343,19 @@ impl TextEnvironment {
         Self::new(TYPOGRAPHY.with_borrow(Arc::clone))
     }
 
-    pub(crate) fn matches_typography(&self, typography: &Arc<Typography>) -> bool {
-        self.epoch == portable::epoch()
-            && self.options == TEXT_OPTIONS.get()
+    fn matches(
+        &self,
+        epoch: ika_fonts::FontEpoch,
+        options: TextOptions,
+        typography: &Arc<Typography>,
+    ) -> bool {
+        self.epoch == epoch
+            && self.options == options
             && (Arc::ptr_eq(&self.typography, typography) || self.typography == *typography)
+    }
+
+    pub(crate) fn matches_typography(&self, typography: &Arc<Typography>) -> bool {
+        self.matches(portable::epoch(), TEXT_OPTIONS.get(), typography)
     }
 }
 
@@ -416,21 +424,12 @@ pub(crate) fn text_layout_with_style(
     width: Option<f32>,
     wrap: bool,
 ) -> Rc<CachedText> {
-    cached_layout_parts(
-        text,
-        font.size,
-        font.weight,
-        font.style,
-        font.tracking,
-        font.families.native_names(),
-        width,
-        if wrap {
-            TextFlow::Wrap
-        } else {
-            TextFlow::Ellipsize
-        },
-        || font.clone(),
-    )
+    let flow = if wrap {
+        TextFlow::Wrap
+    } else {
+        TextFlow::Ellipsize
+    };
+    cached_layout(text, font, font.size, font.weight, font.style, width, flow)
 }
 
 pub(crate) fn cached_layout_font(
@@ -440,23 +439,7 @@ pub(crate) fn cached_layout_font(
     flow: TextFlow,
 ) -> Rc<CachedText> {
     font.with_resolved(|base, size, weight, style| {
-        cached_layout_parts(
-            text,
-            size,
-            weight,
-            style,
-            base.tracking,
-            base.families.native_names(),
-            width,
-            flow,
-            || TextStyle {
-                families: base.families.clone(),
-                size,
-                weight,
-                style,
-                tracking: base.tracking,
-            },
-        )
+        cached_layout(text, base, size, weight, style, width, flow)
     })
 }
 
@@ -476,20 +459,18 @@ pub(crate) fn ellipsized_layout_font(text: &str, font: FontId, width: f32) -> Rc
     ellipsize_with(width, |w| text_layout(text, font, w))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cached_layout_parts(
+fn cached_layout(
     text: &str,
+    base: &TextStyle,
     size: f32,
     weight: FontWeight,
     style: FontStyle,
-    tracking: f32,
-    native_names: &Arc<str>,
     width: Option<f32>,
     flow: TextFlow,
-    make_style: impl FnOnce() -> TextStyle,
 ) -> Rc<CachedText> {
     let epoch = Some(portable::epoch());
     let width = width.map(f32::floor);
+    let native_names = base.families.native_names();
     TEXT.with_borrow_mut(|(cached_epoch, cache, scratch, scratch_names)| {
         if *cached_epoch != epoch {
             cache.cache_clear();
@@ -510,7 +491,7 @@ fn cached_layout_parts(
             size.to_bits(),
             weight,
             style,
-            tracking.to_bits(),
+            base.tracking.to_bits(),
             width.map(f32::to_bits),
             flow,
             names,
@@ -520,7 +501,7 @@ fn cached_layout_parts(
             *scratch_names = Some(key.7);
             return layout.clone();
         }
-        let resolved = make_style();
+        let resolved = make_text_style(base, size, weight, style);
         let layout = Rc::new(prepare_text(text, &resolved, width, flow));
         cache.cache_set(key, layout.clone());
         layout
@@ -651,7 +632,7 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn rect_filled(&self, rect: Rect, corner_radius: impl CornerRadius, fill: Color) {
-        if fill.is_transparent() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        if fill.is_transparent() || crate::math::is_empty(rect) {
             return;
         }
         self.canvas.rect(
@@ -668,11 +649,7 @@ impl<'a> TimelinePainter<'a> {
         stroke: Stroke,
         _kind: StrokeKind,
     ) {
-        if stroke.width <= 0.0
-            || stroke.color.is_transparent()
-            || rect.width() <= 0.0
-            || rect.height() <= 0.0
-        {
+        if !stroke.is_visible() || crate::math::is_empty(rect) {
             return;
         }
         self.canvas.border(
@@ -683,6 +660,16 @@ impl<'a> TimelinePainter<'a> {
         );
     }
 
+    pub(crate) fn stroke_inside(
+        &self,
+        rect: Rect,
+        radius: impl CornerRadius,
+        width: f32,
+        color: Color,
+    ) {
+        self.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+    }
+
     pub fn rect_bordered(
         &self,
         rect: Rect,
@@ -691,16 +678,24 @@ impl<'a> TimelinePainter<'a> {
         border: Color,
     ) {
         self.rect_filled(rect, corner_radius, fill);
-        self.rect_stroke(
-            rect,
-            corner_radius,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
+        self.stroke_inside(rect, corner_radius, 1.0, border);
     }
 
     pub fn focus_ring(&self, rect: Rect, radius: f32, color: Color) {
-        self.rect_stroke(rect, radius, Stroke::new(2.0, color), StrokeKind::Inside);
+        self.stroke_inside(rect, radius, 2.0, color);
+    }
+
+    pub(crate) fn focus_ring_if(
+        &self,
+        focused: bool,
+        rect: Rect,
+        radius: f32,
+        outset: f32,
+        color: Color,
+    ) {
+        if focused {
+            self.focus_ring(rect.outset(Vec2::splat(outset)), radius + outset, color);
+        }
     }
 
     pub(crate) fn offset_shadows(
@@ -794,30 +789,18 @@ impl<'a> TimelinePainter<'a> {
         })
     }
 
-    pub(crate) fn draw_ellipsized_in(
+    pub(crate) fn draw_ellipsized_clipped(
         &self,
         clip: Rect,
         bounds: Rect,
         text: &str,
         font: FontId,
         color: Color,
+        centered: bool,
     ) -> f32 {
-        self.draw_ellipsized_core(bounds, text, color, false, Some(clip), |w| {
+        self.draw_ellipsized_core(bounds, text, color, centered, Some(clip), |w| {
             text_layout(text, font, w)
         })
-    }
-
-    pub(crate) fn draw_centered_ellipsized_clipped(
-        &self,
-        clip: Rect,
-        bounds: Rect,
-        text: &str,
-        font: FontId,
-        color: Color,
-    ) {
-        self.draw_ellipsized_core(bounds, text, color, true, Some(clip), |w| {
-            text_layout(text, font, w)
-        });
     }
 
     pub fn text(
@@ -917,7 +900,7 @@ impl<'a> TimelinePainter<'a> {
 
     /// Batch independent lines without materializing a second vertex buffer.
     pub fn stroke_segments(&self, segments: impl IntoIterator<Item = [Vec2; 2]>, stroke: Stroke) {
-        if stroke.width <= 0.0 || stroke.color.is_transparent() {
+        if !stroke.is_visible() {
             return;
         }
         let mut segments = segments.into_iter().peekable();
@@ -940,12 +923,12 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn circle_stroke(&self, center: Vec2, radius: f32, stroke: Stroke) {
-        if radius <= 0.0 || stroke.width <= 0.0 || stroke.color.is_transparent() {
+        if radius <= 0.0 || !stroke.is_visible() {
             return;
         }
         let outer = radius + stroke.width * 0.5;
         self.canvas.border(
-            ika_rect(Rect::from_center_size(center, Vec2::splat(outer * 2.))),
+            ika_rect(crate::math::square_at(center, outer * 2.)),
             outer,
             stroke.width,
             stroke.color,
@@ -958,7 +941,7 @@ impl<'a> TimelinePainter<'a> {
 
     pub fn convex_polygon(&self, points: &[Vec2], fill: Color, stroke: Stroke) {
         let has_fill = !fill.is_transparent();
-        let has_stroke = stroke.width > 0.0 && !stroke.color.is_transparent();
+        let has_stroke = stroke.is_visible();
         if !has_fill && !has_stroke {
             return;
         }
@@ -987,7 +970,7 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn path_stroke(&self, path: &Path, stroke: Stroke) {
-        if stroke.width > 0.0 && !stroke.color.is_transparent() {
+        if stroke.is_visible() {
             self.canvas.stroke(
                 path,
                 stroke.color,
@@ -998,7 +981,7 @@ impl<'a> TimelinePainter<'a> {
 
     pub fn with_clip_rect(&self, rect: Rect) -> Self {
         let mut painter = self.clone();
-        if rect.width() > 0.0 && rect.height() > 0.0 {
+        if !crate::math::is_empty(rect) {
             self.canvas.save();
             self.canvas.clip_rect(ika_rect(rect), Corners::Round(0.0));
             painter.restore_clip = true;

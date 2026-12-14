@@ -22,39 +22,14 @@ use super::preview::{self, CanvasPromptSurface, PromptPoint};
 #[cfg(feature = "preview")]
 const BOX_DRAG_THRESHOLD_SQ: f32 = 16.0;
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(display)]
 pub enum Sam2PointLabel {
     #[default]
     Foreground,
     Background,
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    Hash,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(hash, display)]
 pub enum Sam2Model {
     #[default]
     Tiny,

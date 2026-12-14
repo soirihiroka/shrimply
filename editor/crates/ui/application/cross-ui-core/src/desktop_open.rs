@@ -68,17 +68,23 @@ fn reveal_file(path: &Path, activation_token: Option<&str>) -> bool {
         if let Some(token) = activation_token {
             options.insert("activation_token", Value::from(token));
         }
-        futures_lite::future::block_on(async {
-            let proxy = portal::desktop("org.freedesktop.portal.OpenURI").await?;
-            portal::request(&proxy, &mut None, "OpenDirectory", |token| {
-                options.insert("handle_token", Value::from(token));
-                ("", Fd::from(&file), options)
+        let Ok(runtime) = shrimply_rpc::client_runtime().inspect_err(|error| {
+            tracing::warn!(%error, "tokio runtime unavailable for file reveal");
+        }) else {
+            return false;
+        };
+        runtime
+            .block_on(async {
+                let proxy = portal::desktop("org.freedesktop.portal.OpenURI").await?;
+                portal::request(&proxy, &mut None, "OpenDirectory", |token| {
+                    options.insert("handle_token", Value::from(token));
+                    ("", Fd::from(&file), options)
+                })
+                .await
             })
-            .await
-        })
-        .inspect_err(
-            |error| tracing::warn!(path = %path.display(), %error, "file reveal portal failed"),
-        )
-        .is_ok()
+            .inspect_err(
+                |error| tracing::warn!(path = %path.display(), %error, "file reveal portal failed"),
+            )
+            .is_ok()
     }
 }

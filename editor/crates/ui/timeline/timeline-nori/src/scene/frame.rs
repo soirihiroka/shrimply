@@ -55,7 +55,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     }
     viewport.clamp(&mut scene.view, min_spp);
 
-    pointer::handle_timeline_input(scene, viewport, frame_step_seconds);
     for (bar, value) in [
         (&mut scene.scroll.horizontal, &mut scene.view.scroll_seconds),
         (&mut scene.scroll.vertical, &mut scene.view.scroll_y),
@@ -71,7 +70,8 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     let source_project = project_rc.borrow();
     let preview_project = scene
         .drags
-        .clip_transition_drag
+        .transition
+        .clip
         .as_ref()
         .filter(|drag| drag.center_resize && drag.target_cut != drag.cut)
         .and_then(|drag| {
@@ -120,8 +120,8 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
         buttons: &mut scene.controls.buttons,
         touch: scene.pointer.touch,
         touch_pressed: scene
-            .pointer
-            .touch_button
+            .touch
+            .button
             .filter(|tb| !tb.cancelled)
             .map(|tb| tb.button),
         active_audio_recording_key,
@@ -156,7 +156,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             track_control_draw: &mut track_control_draw,
             ruler_backdrop: scene.ruler_backdrop,
             drags: &mut scene.drags,
-            drag_pointer: scene.pointer.pos,
+            drag_pointer: scene.pointer.position,
             snap_moves: scene.snap_enabled,
             focused_transition,
             import_preview: scene.import_preview.as_ref(),
@@ -200,6 +200,41 @@ impl Scene {
             return self.view.scroll_seconds != previous;
         }
         false
+    }
+
+    pub fn overlay_key(&self) -> [u64; 10] {
+        let player = player_state::snapshot(&self.player);
+        let pos_bits = self.pointer.position.map_or(u64::MAX, |p| {
+            (u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())
+        });
+        let cursor_bits = self.touch.software_cursor.as_ref().map_or(u64::MAX, |c| {
+            (u64::from(c.position.x.to_bits()) << 32) | u64::from(c.position.y.to_bits())
+        });
+        let flags = u64::from(self.scroll.overscroll.is_some())
+            | (u64::from(self.scroll.horizontal.animating()) << 1)
+            | (u64::from(self.scroll.vertical.animating()) << 2)
+            | (u64::from(matches!(self.ruler_backdrop, RulerBackdrop::ScrollShadow)) << 3);
+        [
+            player.revision,
+            player.position.as_secs_f64().to_bits(),
+            self.view.scroll_seconds.to_bits(),
+            self.view.scroll_y.to_bits(),
+            self.view.seconds_per_pixel.to_bits(),
+            self.track_content_height.to_bits(),
+            pos_bits,
+            cursor_bits,
+            flags ^ self.view.track_controls_progress.to_bits().rotate_left(13),
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    Arc::as_ptr(&self.performance.snapshot()) as usize as u64
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    0
+                }
+            },
+        ]
     }
 
     pub fn draw_overlay(&mut self, canvas: &ika::gpu::canvas::Canvas, accent_color: Color) {
@@ -275,8 +310,8 @@ impl Scene {
         let h_frame = self
             .scroll
             .horizontal
-            .frame(Some(horizontal), self.pointer.pos);
-        let v_frame = self.scroll.vertical.frame(vertical, self.pointer.pos);
+            .frame(Some(horizontal), self.pointer.position);
+        let v_frame = self.scroll.vertical.frame(vertical, self.pointer.position);
         if let Some((edge, distance)) = overscroll {
             draw_timeline_overscroll(
                 painter,
@@ -299,7 +334,7 @@ impl Scene {
                 }
             }
         }
-        if let Some(cursor) = &self.pointer.software_cursor {
+        if let Some(cursor) = &self.touch.software_cursor {
             cursor.cursor.draw(painter.canvas(), cursor.position);
         }
     }

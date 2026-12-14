@@ -2,7 +2,6 @@ mod math;
 mod mesh;
 
 use panko::Vec3;
-use serde::{Deserialize, Serialize};
 use shrimply_property_model::{modifier_model::ModifierModel, timeline_value::timeline_struct};
 use shrimply_scene_3d::{ObjMesh, PbrMaterial, Transform3d};
 
@@ -10,8 +9,7 @@ pub const MIN_SMOOTHNESS: f32 = 1.0;
 pub const MAX_SMOOTHNESS: f32 = 12.0;
 pub const DEFAULT_SMOOTHNESS: f32 = 4.0;
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(hash)]
 pub enum Shape3dKind {
     #[default]
     Box,
@@ -44,8 +42,7 @@ impl Shape3dKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(hash)]
 pub enum Shape3dRoundingStrategy {
     #[default]
     Continuous,

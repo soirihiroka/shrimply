@@ -5,8 +5,7 @@ use crate::project::{
     AudioItem, AudioSource, AudioTrack, CaptionItem, CaptionTrack, CommentItem, CommentTrack,
     FoldedSequence, ItemAddress, ItemKind, ItemRef, Project, ProjectItem, RepeatStrategy,
     SequenceReference, Time, Transform, VideoItem, VideoItemContent, VisualTrack,
-    generated_item_natural_span, media_item_natural_end_position, media_natural_end_interval,
-    media_real_span, video_natural_end_interval,
+    generated_item_natural_span, media_real_span, video_natural_end_interval,
 };
 use crate::rows::{DragTrackRow, drag_track_row, kind_order};
 pub use crate::rows::{

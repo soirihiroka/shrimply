@@ -3,22 +3,11 @@ from typing import Annotated, Literal, Self, get_args
 from pydantic import Field, TypeAdapter, model_validator
 
 from api.protocol import (
-    ErrorEvent as ErrorEvent,
-    Media as Media,
-    MediaInput as MediaInput,
-    MediaKind as MediaKind,
-    MediaValue as MediaValue,
-    NumberInput as NumberInput,
-    NumberValue as NumberValue,
-    ProtocolModel as ProtocolModel,
-    QueuedEvent as QueuedEvent,
-    Rational as Rational,
-    SelectInput as SelectInput,
-    SelectValue as SelectValue,
-    TextInput as TextInput,
-    TextValue as TextValue,
-    ratio as ratio,
-    validate_model_inputs,
+    ErrorEvent as ErrorEvent, Media as Media, MediaInput as MediaInput, MediaKind as MediaKind,
+    MediaValue as MediaValue, ModelProgressEvent, ModelResultEvent, NumberInput as NumberInput,
+    NumberValue as NumberValue, ProtocolModel as ProtocolModel, QueuedEvent as QueuedEvent,
+    Rational as Rational, SelectInput as SelectInput, SelectValue as SelectValue,
+    TextInput as TextInput, TextValue as TextValue, ratio as ratio, validate_model_inputs,
 )
 
 type ModelId = Literal[
@@ -30,7 +19,6 @@ type ModelId = Literal[
 type WorkerState = Literal["stopped", "loading", "conditioning", "generating", "decoding", "streaming"]
 type WorkerStage = Literal["generation", "decode"]
 MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)
-
 type InputDefinition = Annotated[TextInput | SelectInput | NumberInput | MediaInput, Field(discriminator="kind")]
 type InputValue = Annotated[TextValue | SelectValue | NumberValue | MediaValue, Field(discriminator="kind")]
 
@@ -66,11 +54,7 @@ class GenerationResult(ProtocolModel):
     audio_streams: int = Field(ge=0)
 
 
-class ProgressEvent(ProtocolModel):
-    kind: Literal["progress"] = "progress"
-    message: str
-    model: ModelId
-    state: WorkerState
+class ProgressEvent(ModelProgressEvent[ModelId, WorkerState]): ...
 
 
 class OutputStartEvent(ProtocolModel):
@@ -84,9 +68,7 @@ class OutputChunkEvent(ProtocolModel):
     data: bytes = Field(min_length=1, max_length=1024 * 1024)
 
 
-class ResultEvent(ProtocolModel):
-    kind: Literal["result"] = "result"
-    result: GenerationResult
+class ResultEvent(ModelResultEvent[GenerationResult]): ...
 
 
 type PublicEvent = QueuedEvent | ProgressEvent | OutputStartEvent | OutputChunkEvent | ResultEvent | ErrorEvent

@@ -184,13 +184,12 @@ mod desktop {
             self.next_check = Some(now + OCR_SERVER_CHECK_INTERVAL);
             let url = self.url.clone();
             let (send, reply) = mpsc::channel();
-            match std::thread::Builder::new()
-                .name("preview-ocr-status".into())
-                .spawn(move || {
-                    let ok = preferences_store::compute_server_status(&url)
-                        .is_ok_and(|s| s.capabilities.iter().any(|svc| svc.starts_with("ocr:")));
-                    let _ = send.send(ok);
-                }) {
+            match shrimply_rpc::spawn(async move {
+                let ok = preferences_store::compute_server_status(&url)
+                    .await
+                    .is_ok_and(|s| s.capabilities.iter().any(|svc| svc.starts_with("ocr:")));
+                let _ = send.send(ok);
+            }) {
                 Ok(_) => self.pending = Some(reply),
                 Err(error) => tracing::warn!(%error, "Could not check preview OCR availability"),
             }

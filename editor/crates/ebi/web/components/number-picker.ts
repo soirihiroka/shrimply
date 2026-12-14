@@ -138,10 +138,27 @@ export function createNumberPicker(options: {
     }
   }
 
+  const compatibleSuffix = (suffix: string) =>
+    config.ranged || !suffix || suffix === config.suffix || !config.suffix;
+
+  function applyNumeric(next: number, commit: boolean) {
+    numericValue = next;
+    rawText = encodedValue(next);
+    syncDisplay();
+    options.onChange(rawText);
+    if (commit) options.onCommit?.(rawText);
+  }
+
+  function restoreEdit() {
+    rawText = editStartRaw;
+    numericValue = editStartNumeric;
+    syncDisplay();
+  }
+
   function applyExternalValue(text: string) {
     rawText = text;
     const parsed = parseNumericWithSuffix(text);
-    if (parsed && (config.ranged || !parsed.suffix || parsed.suffix === config.suffix || !config.suffix)) {
+    if (parsed && compatibleSuffix(parsed.suffix)) {
       if (!config.ranged && parsed.suffix) config.suffix = parsed.suffix;
       if (!config.ranged) {
         const dot = text.trim().match(/\.(\d+)/);
@@ -176,9 +193,7 @@ export function createNumberPicker(options: {
     display.hidden = false;
 
     if (!commit) {
-      rawText = editStartRaw;
-      numericValue = editStartNumeric;
-      syncDisplay();
+      restoreEdit();
       if (lastPreviewSent !== undefined) {
         const restored = numericValue !== null ? encodedValue(numericValue) : rawText;
         if (restored !== lastPreviewSent) options.onChange(restored);
@@ -188,25 +203,18 @@ export function createNumberPicker(options: {
 
     const text = entry.value.trim();
     if (!text) {
-      rawText = editStartRaw;
-      numericValue = editStartNumeric;
-      syncDisplay();
+      restoreEdit();
       return;
     }
 
     const parsed = parseNumericWithSuffix(text);
-    if (parsed && (config.ranged || !parsed.suffix || parsed.suffix === config.suffix || !config.suffix)) {
+    if (parsed && compatibleSuffix(parsed.suffix)) {
       if (!config.ranged && parsed.suffix) config.suffix = parsed.suffix;
       if (!config.ranged) {
         const dot = text.match(/\.(\d+)/);
         config.digits = dot ? Math.min(dot[1].length, 4) : 0;
       }
-      const next = acceptNumeric(parsed.value);
-      numericValue = next;
-      rawText = encodedValue(next);
-      syncDisplay();
-      options.onChange(rawText);
-      options.onCommit?.(rawText);
+      applyNumeric(acceptNumeric(parsed.value), true);
     } else if (!config.ranged) {
       numericValue = null;
       rawText = text;
@@ -214,9 +222,7 @@ export function createNumberPicker(options: {
       options.onChange(rawText);
       options.onCommit?.(rawText);
     } else {
-      rawText = editStartRaw;
-      numericValue = editStartNumeric;
-      syncDisplay();
+      restoreEdit();
     }
   }
 
@@ -235,7 +241,7 @@ export function createNumberPicker(options: {
         rawText = out;
         options.onChange(out);
       }
-    } else if (!parsed.suffix || parsed.suffix === config.suffix || !config.suffix) {
+    } else if (compatibleSuffix(parsed.suffix)) {
       const suffix = parsed.suffix || config.suffix;
       const out = decimalText(String(parsed.value)) + suffix;
       if (out !== lastPreviewSent) {
@@ -246,15 +252,10 @@ export function createNumberPicker(options: {
   }, { signal: options.signal });
 
   entry.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      finishEdit(true);
-      display.focus({ preventScroll: true });
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      finishEdit(false);
-      display.focus({ preventScroll: true });
-    }
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    event.preventDefault();
+    finishEdit(event.key === "Enter");
+    display.focus({ preventScroll: true });
   }, { signal: options.signal });
 
   entry.addEventListener("blur", () => finishEdit(true), { signal: options.signal });
@@ -274,12 +275,7 @@ export function createNumberPicker(options: {
     const rawSteps = Math.round(accumulatedX / DEFAULT_DRAG_PIXELS);
     const steps = clamp(rawSteps, -MAX_DRAG_STEPS, MAX_DRAG_STEPS);
     const next = acceptNumeric(dragStartValue + steps * config.step);
-    if (next !== numericValue) {
-      numericValue = next;
-      rawText = encodedValue(next);
-      syncDisplay();
-      options.onChange(rawText);
-    }
+    if (next !== numericValue) applyNumeric(next, false);
   }
 
   function releasePointerLock() {
@@ -426,13 +422,7 @@ export function createNumberPicker(options: {
     else return;
     event.preventDefault();
     const next = acceptNumeric(numericValue + delta);
-    if (next !== numericValue) {
-      numericValue = next;
-      rawText = encodedValue(next);
-      syncDisplay();
-      options.onChange(rawText);
-      options.onCommit?.(rawText);
-    }
+    if (next !== numericValue) applyNumeric(next, true);
   }, { signal: options.signal });
 
   options.signal.addEventListener("abort", releasePointerLock, { once: true });

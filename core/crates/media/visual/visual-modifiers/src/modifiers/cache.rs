@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 shrimply_property_model::define_modifier! {
     #[serde(default)]
     pub struct CacheModifier("Cache", ["bake", "render cache", "proxy"]) {
@@ -7,19 +5,7 @@ shrimply_property_model::define_modifier! {
     }
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(display)]
 pub enum CacheQuality {
     Compact,
     #[default]

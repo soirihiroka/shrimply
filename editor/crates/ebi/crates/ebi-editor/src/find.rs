@@ -202,15 +202,17 @@ impl Find {
             self.last_match = None;
             return;
         }
-        let word = |ch: char| ch.is_alphanumeric() || ch == '_';
         for found in pattern.find_iter(&core.source) {
             let bytes = found.range();
             if self.whole_word
                 && (core.source[..bytes.start]
                     .chars()
                     .next_back()
-                    .is_some_and(word)
-                    || core.source[bytes.end..].chars().next().is_some_and(word))
+                    .is_some_and(crate::is_ident_char)
+                    || core.source[bytes.end..]
+                        .chars()
+                        .next()
+                        .is_some_and(crate::is_ident_char))
             {
                 continue;
             }

@@ -281,10 +281,7 @@ impl Editor {
             return self.command(Command::Dismiss, false, false);
         }
         self.find_action(FindAction::Key {
-            input: KeyInput {
-                key: input.key.clone(),
-                modifiers: input.modifiers,
-            },
+            input: input.clone(),
             in_field: self.find_focus,
         }) || (!self.find_focus && self.buffer.shortcut(input) && {
             self.reveal_caret();

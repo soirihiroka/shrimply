@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use shrimply_audio_modifiers::{
     AudioModifierEffect, CacheFormat, CacheModifier as AudioCacheModifier, OpusCacheQuality,
 };
-use shrimply_editor_state::player_state::{self, ProjectChange};
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::ItemAddress;
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect,
@@ -85,26 +85,23 @@ fn cache_section(
     commit: &'static str,
 ) -> InspectorSection {
     let analysis = cache_analysis(status);
-    let baking = analysis.running;
-    let mut section = InspectorSection::default();
-    section.add(
-        InspectorControl::new(ControlKind::CacheFormat, format_path, "Format")
-            .target(id)
-            .value(value)
-            .choices(
-                options.iter().map(|&(k, _)| k.to_string()).collect(),
-                options.iter().map(|&(_, l)| l.to_string()).collect(),
-            )
-            .sensitive(!baking)
-            .immediate_commit(commit),
-    );
-    section.add(
-        InspectorControl::new(cache_kind, bake_path, "")
-            .target(id)
-            .value(&analysis.label)
-            .tooltip(analysis.tooltip.as_str()),
-    );
-    section
+    InspectorSection {
+        controls: vec![
+            InspectorControl::new(ControlKind::CacheFormat, format_path, "Format")
+                .target(id)
+                .value(value)
+                .choices(
+                    options.iter().map(|&(k, _)| k.into()).collect(),
+                    options.iter().map(|&(_, l)| l.into()).collect(),
+                )
+                .sensitive(!analysis.running)
+                .immediate_commit(commit),
+            InspectorControl::new(cache_kind, bake_path, "")
+                .target(id)
+                .value(&analysis.label)
+                .tooltip(analysis.tooltip.as_str()),
+        ],
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -141,11 +138,10 @@ pub(crate) fn visual_cache_presentation(
     address: &ItemAddress,
 ) -> InspectorSection {
     let base = format!("/modifiers/{index}/effect/effect/config");
-    let key = crate::present::enum_text(value.quality);
     cache_section(
         ControlKind::VisualCache,
         (format!("{base}/quality"), format!("{base}/bake")),
-        &key,
+        &crate::present::enum_text(value.quality),
         VISUAL_FORMATS,
         cache_status_for(address, id),
         id,
@@ -155,28 +151,29 @@ pub(crate) fn visual_cache_presentation(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn cache_status_for(address: &ItemAddress, id: Uuid) -> CacheStatus {
+    macro_rules! map_status {
+        ($mod:path, $val:expr) => {{
+            use $mod as S;
+            match $val {
+                S::Missing => CacheStatus::Missing,
+                S::Baking { completed, total } => CacheStatus::Baking { completed, total },
+                S::Ready => CacheStatus::Ready,
+                S::Failed(error) => CacheStatus::Failed(error),
+            }
+        }};
+    }
     match address {
-        ItemAddress::Audio { .. } => match shrimply_audio_engine::modifier_cache::status(id) {
-            shrimply_audio_engine::modifier_cache::Status::Missing => CacheStatus::Missing,
-            shrimply_audio_engine::modifier_cache::Status::Baking { completed, total } => {
-                CacheStatus::Baking { completed, total }
-            }
-            shrimply_audio_engine::modifier_cache::Status::Ready => CacheStatus::Ready,
-            shrimply_audio_engine::modifier_cache::Status::Failed(error) => {
-                CacheStatus::Failed(error)
-            }
-        },
+        ItemAddress::Audio { .. } => {
+            map_status!(
+                shrimply_audio_engine::modifier_cache::Status,
+                shrimply_audio_engine::modifier_cache::status(id)
+            )
+        }
         ItemAddress::Video { .. } => {
-            match shrimply_visual_core::modifier_cache::status(address, id) {
-                shrimply_visual_core::modifier_cache::Status::Missing => CacheStatus::Missing,
-                shrimply_visual_core::modifier_cache::Status::Baking { completed, total } => {
-                    CacheStatus::Baking { completed, total }
-                }
-                shrimply_visual_core::modifier_cache::Status::Ready => CacheStatus::Ready,
-                shrimply_visual_core::modifier_cache::Status::Failed(error) => {
-                    CacheStatus::Failed(error)
-                }
-            }
+            map_status!(
+                shrimply_visual_core::modifier_cache::Status,
+                shrimply_visual_core::modifier_cache::status(address, id)
+            )
         }
         _ => CacheStatus::Failed("cache requires an audio or video item".into()),
     }
@@ -242,16 +239,13 @@ impl InspectorController {
         drop(project);
         drop(active);
         if audio_done || video_done {
-            player_state::refresh_project(
-                &self.player_state,
-                ProjectChange {
-                    audio: audio_done,
-                    audio_waveforms: audio_done,
-                    video: video_done,
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
+            self.refresh(ProjectChange {
+                audio: audio_done,
+                audio_waveforms: audio_done,
+                video: video_done,
+                inspector: true,
+                ..Default::default()
+            });
         }
         changed
     }
@@ -290,8 +284,7 @@ impl InspectorController {
             }
             ItemAddress::Video { .. } => {
                 let quality: CacheQuality =
-                    serde_json::from_value(serde_json::Value::String(value.to_string()))
-                        .map_err(|_| format!("unknown visual cache quality: {value}"))?;
+                    crate::present::parse_enum(value, "visual cache quality")?;
                 let cache = project
                     .video_item_mut(address)
                     .and_then(|item| item.modifiers.iter_mut().find(|m| m.id == id))
@@ -312,13 +305,7 @@ impl InspectorController {
         if changed {
             shrimply_project_document::project::commit_edit(&project, commit);
             drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                ProjectChange {
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
+            self.refresh_inspector();
         }
         Ok(())
     }
@@ -364,16 +351,13 @@ impl InspectorController {
             }
         }
         self.observe_cache(target, id);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                audio: is_audio,
-                audio_waveforms: is_audio,
-                video: !is_audio,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            audio: is_audio,
+            audio_waveforms: is_audio,
+            video: !is_audio,
+            inspector: true,
+            ..Default::default()
+        });
         Ok(())
     }
 }

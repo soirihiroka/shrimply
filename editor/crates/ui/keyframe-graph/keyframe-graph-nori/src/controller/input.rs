@@ -10,6 +10,10 @@ pub struct FrameGraphInputResult {
     pub cancelled: bool,
 }
 
+fn comp(component: usize, action: FrameGraphAction) -> FrameGraphComponentAction {
+    FrameGraphComponentAction { component, action }
+}
+
 impl FrameGraphInputResult {
     fn handled(actions: Vec<FrameGraphComponentAction>, focus: bool) -> Self {
         Self {
@@ -32,19 +36,12 @@ impl FrameGraphInputResult {
     /// Keep native adapters from dropping gesture cancellation or history requests.
     pub fn into_actions(mut self, component: usize) -> Vec<FrameGraphComponentAction> {
         if self.cancelled {
-            self.actions.insert(
-                0,
-                FrameGraphComponentAction {
-                    component,
-                    action: FrameGraphAction::EditCancelled,
-                },
-            );
+            self.actions
+                .insert(0, comp(component, FrameGraphAction::EditCancelled));
         }
         if let Some(redo) = self.history {
-            self.actions.push(FrameGraphComponentAction {
-                component,
-                action: FrameGraphAction::HistoryRequested { redo },
-            });
+            self.actions
+                .push(comp(component, FrameGraphAction::HistoryRequested { redo }));
         }
         self.actions
     }
@@ -54,39 +51,23 @@ impl FrameGraphComponents {
     pub fn input_begin_pointer(
         &mut self,
         button: FrameGraphPointerButton,
-        position: FrameGraphPointerPosition,
+        p: FrameGraphPointerPosition,
         modifiers: FrameGraphModifiers,
     ) -> FrameGraphInputResult {
-        let actions = self.active_actions(|state| {
-            state.begin_pointer(
-                button,
-                position.x,
-                position.y,
-                position.width,
-                position.height,
-                modifiers,
-            )
-        });
+        let actions = self
+            .active_actions(|s| s.begin_pointer(button, p.x, p.y, p.width, p.height, modifiers));
         FrameGraphInputResult::handled(actions, true)
     }
 
-    pub fn input_update_pointer(
-        &mut self,
-        position: FrameGraphPointerPosition,
-    ) -> FrameGraphInputResult {
-        let mut actions = self.active_actions(|state| {
-            state.update_pointer(position.x, position.y, position.width, position.height)
-        });
+    pub fn input_update_pointer(&mut self, p: FrameGraphPointerPosition) -> FrameGraphInputResult {
+        let mut actions = self.active_actions(|s| s.update_pointer(p.x, p.y, p.width, p.height));
         if actions
             .iter()
-            .any(|action| matches!(action.action, FrameGraphAction::KeysMoved(_)))
+            .any(|a| matches!(a.action, FrameGraphAction::KeysMoved(_)))
         {
             actions.insert(
                 0,
-                FrameGraphComponentAction {
-                    component: self.active_component(),
-                    action: FrameGraphAction::EditStarted,
-                },
+                comp(self.active_component(), FrameGraphAction::EditStarted),
             );
         }
         FrameGraphInputResult::handled(actions, false)
@@ -123,7 +104,7 @@ impl FrameGraphComponents {
     }
 
     pub fn input_key(&mut self, key: FrameGraphKey) -> FrameGraphInputResult {
-        let actions = self.active_actions(|state| state.key(key));
+        let actions = self.active_actions(|s| s.key(key));
         FrameGraphInputResult::handled(actions, false)
     }
 
@@ -132,28 +113,24 @@ impl FrameGraphComponents {
         changes: &[nori::input::TouchChange],
         position: FrameGraphPointerPosition,
     ) -> FrameGraphInputResult {
-        use nori::input::TouchAction;
-        if !self.input_touch_active()
-            && changes
-                .iter()
-                .any(|change| change.phase == nori::input::TouchPhase::Begin)
-        {
+        use nori::input::{TouchAction, TouchPhase};
+        if !self.input_touch_active() && changes.iter().any(|c| c.phase == TouchPhase::Begin) {
             self.touch_playhead = Some(self.playhead());
         }
-        let at = |point: shrimply_components_nori::Vec2| FrameGraphPointerPosition {
-            x: f64::from(point.x),
-            y: f64::from(point.y),
+        let at = |p: shrimply_components_nori::Vec2| FrameGraphPointerPosition {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
             ..position
         };
         let mut result = FrameGraphInputResult::default();
         for gesture in self.touch.update(changes) {
             let update = match gesture {
-                TouchAction::Press(point) => self.input_begin_pointer(
+                TouchAction::Press(p) => self.input_begin_pointer(
                     FrameGraphPointerButton::Primary,
-                    at(point),
-                    FrameGraphModifiers::default(),
+                    at(p),
+                    Default::default(),
                 ),
-                TouchAction::Move(point) => self.input_update_pointer(at(point)),
+                TouchAction::Move(p) => self.input_update_pointer(at(p)),
                 TouchAction::Release(_) => self.input_end_pointer(),
                 TouchAction::Cancel(_) => self.input_cancel_pointer(),
                 TouchAction::Transform {
@@ -162,15 +139,11 @@ impl FrameGraphComponents {
                     scale,
                 } => {
                     let anchor = at(center);
-                    let mut update = self.input_scroll(
-                        f64::from(previous_center.x - center.x),
-                        0.0,
-                        anchor,
-                        false,
-                        FrameGraphScrollInput::Surface,
-                    );
-                    update.merge(self.input_magnify(f64::from(scale).ln(), anchor));
-                    update
+                    let dx = f64::from(previous_center.x - center.x);
+                    let mut u =
+                        self.input_scroll(dx, 0.0, anchor, false, FrameGraphScrollInput::Surface);
+                    u.merge(self.input_magnify(f64::from(scale).ln(), anchor));
+                    u
                 }
                 TouchAction::History { redo } => {
                     result.history = Some(redo);
@@ -197,20 +170,18 @@ impl FrameGraphComponents {
         &mut self,
         position: FrameGraphPointerPosition,
     ) -> FrameGraphInputResult {
-        let Some(point) = self.touch.poll_long_press() else {
+        let Some(p) = self.touch.poll_long_press() else {
             return FrameGraphInputResult::default();
         };
-        let mut result = self.input_begin_pointer(
-            FrameGraphPointerButton::Secondary,
-            FrameGraphPointerPosition {
-                x: f64::from(point.x),
-                y: f64::from(point.y),
-                ..position
-            },
-            FrameGraphModifiers::default(),
-        );
-        for action in &mut result.actions {
-            match &mut action.action {
+        let pos = FrameGraphPointerPosition {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+            ..position
+        };
+        let mut result =
+            self.input_begin_pointer(FrameGraphPointerButton::Secondary, pos, Default::default());
+        for a in &mut result.actions {
+            match &mut a.action {
                 FrameGraphAction::ContextMenuRequested { touch, .. }
                 | FrameGraphAction::InterpolationRequested { touch, .. }
                 | FrameGraphAction::TextInterpolationRequested { touch, .. } => *touch = true,
@@ -230,14 +201,12 @@ impl FrameGraphComponents {
 
     pub fn input_cancel_pointer(&mut self) -> FrameGraphInputResult {
         self.input_end_pointer();
+        let c = self.active_component();
         FrameGraphInputResult {
             actions: self
                 .touch_playhead
                 .take()
-                .map(|time| FrameGraphComponentAction {
-                    component: self.active_component(),
-                    action: FrameGraphAction::PlayheadChanged(time),
-                })
+                .map(|t| comp(c, FrameGraphAction::PlayheadChanged(t)))
                 .into_iter()
                 .collect(),
             cancelled: true,

@@ -5,6 +5,7 @@ use ika::gpu::{
     scene::{GpuRenderer, LayerEffect},
 };
 use ika::video::{BrowserSample, BrowserVideo};
+use panko::Color;
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_visual_core::{
     ebi,

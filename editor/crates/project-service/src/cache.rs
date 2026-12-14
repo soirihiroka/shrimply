@@ -38,16 +38,22 @@ impl MediaCache {
     }
 
     pub fn cached_bytes(&self) -> io::Result<u64> {
-        let _lock = self.lock()?;
-        Ok(Self::entries(&self.generation()?)?
-            .iter()
-            .map(|(_, len, _)| len)
-            .sum())
+        self.with_generation(|generation| {
+            Ok(Self::entries(generation)?
+                .iter()
+                .map(|(_, len, _)| len)
+                .sum())
+        })
     }
 
     pub fn clear(&self) -> io::Result<()> {
         let _lock = self.lock()?;
         self.rotate()
+    }
+
+    fn with_generation<T>(&self, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+        let _lock = self.lock()?;
+        f(&self.generation()?)
     }
 
     fn lock(&self) -> io::Result<File> {
@@ -81,9 +87,7 @@ impl MediaCache {
         })?;
         for entry in fs::read_dir(&self.0.root)? {
             let entry = entry?;
-            if entry.file_type()?.is_dir()
-                && entry.file_name().to_str().is_some_and(|name| name != id)
-            {
+            if entry.file_type()?.is_dir() && entry.file_name().to_str().is_some_and(|n| n != id) {
                 fs::remove_dir_all(entry.path())?;
             }
         }
@@ -125,12 +129,14 @@ impl MediaCache {
                 .read_range(reader.project, &reader.blob, start, length)
                 .map_err(io::Error::other)
         };
-        let initial = (|| -> io::Result<_> {
-            let _lock = self.lock()?;
-            let generation = self.generation()?;
+        let initial = self.with_generation(|generation| {
             let path = generation.join(format!("{}-{block}.range", reader.key));
-            Ok((generation, path.clone(), read_cached(&path, length)?))
-        })();
+            Ok((
+                generation.to_path_buf(),
+                path.clone(),
+                read_cached(&path, length)?,
+            ))
+        });
         let (generation, path) = match initial {
             Ok((_, _, Some(bytes))) => return Ok(bytes),
             Ok((generation, path, None)) => (generation, path),
@@ -162,14 +168,13 @@ impl MediaCache {
             return Ok(bytes);
         }
         let bytes = fetch_remote()?;
-        if let Err(error) = (|| -> io::Result<()> {
-            let _lock = self.lock()?;
-            if generation == self.generation()? {
+        if let Err(error) = self.with_generation(|current| {
+            if generation == current {
                 write_atomic(&path, false, |f| f.write_all(&bytes))?;
-                Self::trim(&generation)?;
+                Self::trim(current)?;
             }
             Ok(())
-        })() {
+        }) {
             eprintln!("Could not write project media cache: {error}");
         }
         Ok(bytes)
@@ -179,8 +184,8 @@ impl MediaCache {
 fn read_cached(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
     let mut bytes = Vec::with_capacity(length);
     (&file).take(length as u64 + 1).read_to_end(&mut bytes)?;

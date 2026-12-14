@@ -22,14 +22,16 @@ PCM_BLOCK_FRAMES = 4096
 NON_RASTER_FORMATS = frozenset(("EPS", "PDF", "PSD", "WMF"))
 
 
-class EncodedAudio(BaseModel):
+class _AudioModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class EncodedAudio(_AudioModel):
     kind: Literal["encoded"] = "encoded"
     data: bytes = Field(min_length=1, max_length=MAXIMUM_AUDIO_BYTES)
 
 
-class PcmAudio(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+class PcmAudio(_AudioModel):
     kind: Literal["pcm"] = "pcm"
     data: bytes = Field(min_length=FLOAT_BYTES, max_length=MAXIMUM_AUDIO_BYTES)
     sample_rate: int = Field(gt=0)
@@ -65,38 +67,32 @@ def _pcm_frames(samples: np.ndarray, sample_rate: int) -> Iterator[av.AudioFrame
     channels, length = samples.shape
     if channels not in (1, 2):
         raise ValueError(f"Expected mono or stereo PCM, got {channels} channels")
+    layout = "mono" if channels == 1 else "stereo"
     for start in range(0, length, PCM_BLOCK_FRAMES):
-        frame = av.AudioFrame.from_ndarray(
-            np.ascontiguousarray(samples[:, start : start + PCM_BLOCK_FRAMES]),
-            format="fltp", layout="mono" if channels == 1 else "stereo",
-        )
+        frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(samples[:, start : start + PCM_BLOCK_FRAMES]), format="fltp", layout=layout)
         frame.sample_rate, frame.pts, frame.time_base = sample_rate, start, Fraction(1, sample_rate)
         yield frame
 
 
-def encode_video(
-    output: Path, frames: np.ndarray, fps: int, gpu_index: int, *, audio: tuple[int, np.ndarray] | None = None
-) -> None:
+def encode_video(output: Path, frames: np.ndarray, fps: int, gpu_index: int, *, audio: tuple[int, np.ndarray] | None = None) -> None:
     if frames.ndim != 4 or frames.shape[-1] != 3 or not frames.shape[0]:
         raise ValueError(f"Expected RGB video frames, got shape {frames.shape}")
-    with atomic_path(output, ".mp4") as partial:
-        with av.open(str(partial), mode="w", format="mp4") as container:
-            video = container.add_stream("h264_nvenc", rate=fps, options={"gpu": str(gpu_index)})
-            video.height, video.width, video.pix_fmt = frames.shape[1], frames.shape[2], "yuv420p"
-            sound = None
-            if audio is not None:
-                sound = container.add_stream("aac", rate=audio[0])
-                sound.layout = "stereo"
-            container.start_encoding()
-            for pixels in frames:
-                if np.issubdtype(pixels.dtype, np.floating):
-                    pixels = np.rint(np.clip(pixels, 0, 1) * 255)
-                container.mux(video.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels, dtype=np.uint8), format="rgb24")))
-            container.mux(video.encode())
-            if audio is not None and sound is not None:
-                for pcm in _pcm_frames(audio[1], audio[0]):
-                    container.mux(sound.encode(pcm))
-                container.mux(sound.encode())
+    with atomic_path(output, ".mp4") as partial, av.open(str(partial), mode="w", format="mp4") as container:
+        video = container.add_stream("h264_nvenc", rate=fps, options={"gpu": str(gpu_index)})
+        video.height, video.width, video.pix_fmt = frames.shape[1], frames.shape[2], "yuv420p"
+        sound = container.add_stream("aac", rate=audio[0]) if audio is not None else None
+        if sound is not None:
+            sound.layout = "stereo"
+        container.start_encoding()
+        for pixels in frames:
+            if np.issubdtype(pixels.dtype, np.floating):
+                pixels = np.rint(np.clip(pixels, 0, 1) * 255)
+            container.mux(video.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels, dtype=np.uint8), format="rgb24")))
+        container.mux(video.encode())
+        if audio is not None and sound is not None:
+            for pcm in _pcm_frames(audio[1], audio[0]):
+                container.mux(sound.encode(pcm))
+            container.mux(sound.encode())
 
 
 def decode_audio(
@@ -104,20 +100,15 @@ def decode_audio(
     maximum_seconds: int | None = None, maximum_bytes: int = MAXIMUM_AUDIO_BYTES,
     check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[int, np.ndarray]:
-    if sample_rate is not None and sample_rate <= 0:
-        raise ValueError("Audio sample rate must be positive")
-    if maximum_seconds is not None and maximum_seconds <= 0:
-        raise ValueError("Audio duration limit must be positive")
+    if (sample_rate is not None and sample_rate <= 0) or (maximum_seconds is not None and maximum_seconds <= 0):
+        raise ValueError("Audio sample rate and duration limit must be positive")
     with ExitStack() as stack:
         if isinstance(source, PcmAudio):
             src_rate, src_ch = source.sample_rate, source.channels
             frames = _pcm_frames(np.frombuffer(source.data, dtype="<f4").reshape(-1, src_ch).T, src_rate)
         else:
-            if isinstance(source, EncodedAudio):
-                source = source.data
-            if isinstance(source, bytes):
-                source = BytesIO(source)
-            container = stack.enter_context(av.open(str(source) if isinstance(source, Path) else source, mode="r"))
+            raw = source.data if isinstance(source, EncodedAudio) else source
+            container = stack.enter_context(av.open(BytesIO(raw) if isinstance(raw, bytes) else (str(raw) if isinstance(raw, Path) else raw), mode="r"))
             if not container.streams.audio:
                 raise ValueError("Media contains no audio stream")
             stream = container.streams.audio[0]
@@ -191,22 +182,9 @@ def encode_wav(samples: np.ndarray, sample_rate: int) -> bytes:
 
 
 def read_exact(file: BinaryIO, length: int, label: str) -> bytes:
-    value = file.read(length)
-    if len(value) != length:
+    if len(value := file.read(length)) != length:
         raise ValueError(f"Truncated {label} archive")
     return value
-
-
-def read_archive_header(file: BinaryIO, *, magic: bytes, max_header: int, validator: TypeAdapter[_T], label: str) -> _T:
-    if read_exact(file, len(magic), label) != magic:
-        raise ValueError(f"Invalid {label} archive magic")
-    header_length = int.from_bytes(read_exact(file, 8, label), "little")
-    if not 0 < header_length <= max_header:
-        raise ValueError(f"Invalid {label} archive header length")
-    try:
-        return validator.validate_python(msgspec.msgpack.decode(read_exact(file, header_length, label)))
-    except (msgspec.DecodeError, ValidationError) as exc:
-        raise ValueError(f"Invalid {label} header: {exc}") from exc
 
 
 def scan_archive(
@@ -215,29 +193,31 @@ def scan_archive(
     on_frame: Callable[[int, int, int, BinaryIO], None] | None = None,
 ) -> _T:
     with open(path, "rb") as file:
-        req = read_archive_header(file, magic=magic, max_header=max_header, validator=validator, label=label)
+        if read_exact(file, len(magic), label) != magic:
+            raise ValueError(f"Invalid {label} archive magic")
+        if not 0 < (header_len := int.from_bytes(read_exact(file, 8, label), "little")) <= max_header:
+            raise ValueError(f"Invalid {label} archive header length")
+        try:
+            req = validator.validate_python(msgspec.msgpack.decode(read_exact(file, header_len, label)))
+        except (msgspec.DecodeError, ValidationError) as exc:
+            raise ValueError(f"Invalid {label} header: {exc}") from exc
         frame_count: int = getattr(req, "frame_count")
-        size = os.path.getsize(path)
-        seen: set[int] = set()
+        size, seen = os.path.getsize(path), set()
         for seq in range(frame_count):
             if check_cancelled is not None:
                 check_cancelled()
             if indexed:
                 rec = read_exact(file, 16, label)
-                idx = int.from_bytes(rec[:8], "little")
-                length = int.from_bytes(rec[8:], "little")
+                idx, length = int.from_bytes(rec[:8], "little"), int.from_bytes(rec[8:], "little")
                 if idx >= frame_count or idx in seen:
                     raise ValueError(f"Invalid or duplicate {label} frame index")
-                if length > max_frame or length > size - file.tell():
-                    raise ValueError(f"Invalid {label} frame length")
                 seen.add(idx)
             else:
-                idx = seq
-                length = int.from_bytes(read_exact(file, 8, label), "little")
-                if not 0 < length <= max_frame:
+                idx, length = seq, int.from_bytes(read_exact(file, 8, label), "little")
+                if length == 0:
                     raise ValueError(f"Invalid {label} frame length")
-                if length > size - file.tell():
-                    raise ValueError(f"Truncated {label} archive")
+            if length > max_frame or length > size - file.tell():
+                raise ValueError(f"Invalid or truncated {label} frame")
             offset = file.tell()
             if on_frame is not None:
                 on_frame(idx, offset, length, file)

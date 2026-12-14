@@ -5,7 +5,7 @@ use crate::math::{item_rect, time_to_x};
 use crate::metrics::*;
 use crate::project::{ItemAddress, Time, TrackAddress, TransitionSide};
 use crate::renderer::{Color, FontId, Rect, Stroke, StrokeKind, TimelinePainter, vec2};
-use crate::view::{TimelineViewState, TransitionDrag};
+use crate::view::TransitionDrag;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Icon(pub &'static str);
@@ -234,18 +234,21 @@ pub fn draw_timed_item_box(
     bounds: Rect,
     fill: Color,
     selected: bool,
-    selected_border: Color,
+    accent: Color,
 ) {
     if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
         return;
     }
     let real_span = marker_real_span(marker);
-    let base_fill = if real_span.is_some() {
-        fill.alpha_multiply(0.45)
-    } else {
-        fill
-    };
-    draw.painter.rect_filled(bounds, 0, base_fill);
+    draw.painter.rect_filled(
+        bounds,
+        0,
+        if real_span.is_some() {
+            fill.alpha_multiply(0.45)
+        } else {
+            fill
+        },
+    );
     if let Some((real_start, real_end)) = real_span {
         let (real_x, real_width) = item_rect(real_start, real_end, draw.timeline_x, draw.view);
         draw.painter.rect_filled(
@@ -263,28 +266,20 @@ pub fn draw_timed_item_box(
         draw.painter,
         bounds,
         if selected {
-            selected_border
+            accent
         } else {
-            draw.border_color
+            draw.theme.sidebar_border
         },
     );
-}
-
-pub fn draw_natural_end_marker(
-    painter: &TimelinePainter,
-    marker: NaturalEndMarker,
-    x: f64,
-    y: f64,
-    view: TimelineViewState,
-    color: Color,
-) {
     if marker.position.is_none() {
         return;
     }
-    let visible_left =
-        Time::from_seconds((view.scroll_seconds - 2.0 * view.seconds_per_pixel).floor() as i64);
-    let marker_color = color.alpha_multiply(0.9);
+    let visible_left = Time::from_seconds(
+        (draw.view.scroll_seconds - 2.0 * draw.view.seconds_per_pixel).floor() as i64,
+    );
+    let marker_color = accent.alpha_multiply(0.9);
     let marker_height = (TRACK_HEIGHT - 6.0).max(1.0);
+    let y = f64::from(bounds.min.y);
     crate::math::for_each_natural_end(
         marker.start,
         marker.end,
@@ -292,8 +287,8 @@ pub fn draw_natural_end_marker(
         marker.position,
         marker.repeat_interval,
         |position| {
-            let marker_x = time_to_x(position.as_secs_f64(), x, view);
-            painter.rect_filled(
+            let marker_x = time_to_x(position.as_secs_f64(), draw.timeline_x, draw.view);
+            draw.painter.rect_filled(
                 rect(marker_x - 1.0, y + 3.0, 2.0, marker_height),
                 0,
                 marker_color,
@@ -425,23 +420,30 @@ pub(in crate::drawing) fn flush_clip_transitions(
 }
 
 pub fn draw_selected_track_fill(
-    painter: &TimelinePainter,
+    draw: &TimelineDraw<'_>,
     selected_tracks: &[TrackAddress],
     address: &TrackAddress,
-    x: f64,
     y: f64,
-    width: f64,
-    fg: Color,
 ) {
     if !selected_tracks.contains(address) {
         return;
     }
+    let fg = draw.theme.view_fg;
     let fill = fg.alpha_multiply(TRACK_SELECTION_ROW_ALPHA);
     let edge = fg.alpha_multiply(TRACK_SELECTION_EDGE_ALPHA);
     let height = (TRACK_HEIGHT - 1.0).max(1.0);
-    painter.rect_filled(rect(x, y, width, height), 0, fill);
-    painter.rect_filled(rect(x, y, width, 1.0), 0, edge);
-    painter.rect_filled(rect(x, y + height - 1.0, width, 1.0), 0, edge);
+    draw.painter.rect_filled(
+        rect(draw.timeline_x, y, draw.timeline_width, height),
+        0,
+        fill,
+    );
+    draw.painter
+        .rect_filled(rect(draw.timeline_x, y, draw.timeline_width, 1.0), 0, edge);
+    draw.painter.rect_filled(
+        rect(draw.timeline_x, y + height - 1.0, draw.timeline_width, 1.0),
+        0,
+        edge,
+    );
 }
 
 pub(in crate::drawing) struct TinyItems<'a> {

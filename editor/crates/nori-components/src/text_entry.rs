@@ -1,6 +1,9 @@
 //! Text editing with shared Rust shaping and visual cursor movement.
-use crate::canvas::{Color, FontId, Rect, TimelinePainter, Vec2, text_layout_with_style, vec2};
-use crate::next_revision;
+use crate::{
+    canvas::{Color, FontId, Rect, TimelinePainter, Vec2, text_layout_with_style, vec2},
+    math::{clipped, hbar},
+    next_revision,
+};
 use ika_fonts::portable::{Affinity, Cursor, Selection};
 use nori::animation::Instant;
 use std::{ops::Range, time::Duration};
@@ -206,8 +209,8 @@ impl TextEntry {
         clip: Rect,
     ) -> Option<(nori_input::accesskit::Node, Rect)> {
         let (node, area) = crate::scrollbar::accessible_list(self.multiline.as_ref()?, label)?;
-        let area = crate::math::clipped(area, Some(clip));
-        (area.size().min_element() > 0.).then_some((node, area))
+        let area = clipped(area, Some(clip));
+        (!crate::math::is_empty(area)).then_some((node, area))
     }
 
     fn with_multiline_scroll(
@@ -432,7 +435,17 @@ impl TextEntry {
         let range = self.selection();
         if self.is_multiline() {
             if text.contains('\r') {
-                self.replace(range, &text.replace("\r\n", "\n").replace('\r', "\n"));
+                let mut normalized = String::with_capacity(text.len());
+                let mut chars = text.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c == '\r' {
+                        chars.next_if_eq(&'\n');
+                        normalized.push('\n');
+                    } else {
+                        normalized.push(c);
+                    }
+                }
+                self.replace(range, &normalized);
             } else {
                 self.replace(range, text);
             }
@@ -575,86 +588,83 @@ impl TextEntry {
         }
     }
 
-    fn visual_position(&self, index: usize) -> (f32, f32) {
-        self.plain_layout().map_or((0., index as f32), |layout| {
-            let rect = Cursor::from_byte_index(&layout.paragraph, index, Affinity::Downstream)
-                .geometry(&layout.paragraph, 0.);
-            (rect.y0 as f32, rect.x0 as f32)
+    fn selection_is_ltr(&self, range: &Range<usize>) -> bool {
+        self.plain_layout().is_none_or(|layout| {
+            let pos = |i| {
+                let r = Cursor::from_byte_index(&layout.paragraph, i, Affinity::Downstream)
+                    .geometry(&layout.paragraph, 0.);
+                (r.y0 as f32, r.x0 as f32)
+            };
+            pos(range.start) <= pos(range.end)
         })
     }
 
     pub fn move_cursor(&mut self, movement: Movement, extend: bool) {
-        self.blink.restart();
         let range = self.selection();
         let cursor = self.current.cursor;
         let movement = match movement {
-            Movement::Word(direction) => Movement::Word(self.word_direction(direction)),
-            movement => movement,
+            Movement::Word(dir) => Movement::Word(self.word_direction(dir)),
+            other => other,
         };
         let mut affinity = Affinity::Downstream;
         let mut vertical = None;
         let anchor_affinity = self.current.anchor_affinity;
         let next = match movement {
-            Movement::Line(direction) | Movement::LineEnd(direction) => {
+            Movement::Line(dir) | Movement::LineEnd(dir) => {
                 let layout = self.layout(self.text());
                 let at = Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
-                let selection = Selection::new(at, at);
+                let sel = Selection::new(at, at);
                 let next = if matches!(movement, Movement::Line(_)) {
                     // Parley keeps the desired x across short intermediate lines.
                     let moved = self
                         .vertical
-                        .filter(|(revision, _)| *revision == self.revision)
-                        .map_or(selection, |(_, s)| s)
-                        .move_lines(&layout.paragraph, direction as isize, false);
+                        .filter(|(rev, _)| *rev == self.revision)
+                        .map_or(sel, |(_, s)| s)
+                        .move_lines(&layout.paragraph, dir as isize, false);
                     vertical = Some(moved);
                     moved
-                } else if direction < 0 {
-                    selection.line_start(&layout.paragraph, false)
+                } else if dir < 0 {
+                    sel.line_start(&layout.paragraph, false)
                 } else {
-                    selection.line_end(&layout.paragraph, false)
+                    sel.line_end(&layout.paragraph, false)
                 }
                 .focus();
                 affinity = next.affinity();
                 next.index()
             }
-            Movement::End(direction) => {
-                if direction < 0 {
+            Movement::End(dir) => {
+                if dir < 0 {
                     0
                 } else {
                     self.text().len()
                 }
             }
-            Movement::Character(direction) if !extend && !range.is_empty() => {
-                let start_left =
-                    self.visual_position(range.start) <= self.visual_position(range.end);
-                if start_left == (direction < 0) {
+            Movement::Character(dir) if !extend && !range.is_empty() => {
+                if self.selection_is_ltr(&range) == (dir < 0) {
                     range.start
                 } else {
                     range.end
                 }
             }
-            Movement::Word(direction) if !extend && !range.is_empty() => {
-                if direction < 0 {
+            Movement::Word(dir) if !extend && !range.is_empty() => {
+                if dir < 0 {
                     range.start
                 } else {
                     range.end
                 }
             }
-            Movement::Word(direction) => self.boundary(cursor, direction, true),
-            Movement::Character(direction) if self.password => {
-                self.boundary(cursor, direction, false)
-            }
-            Movement::Character(direction) => {
+            Movement::Word(dir) => self.boundary(cursor, dir, true),
+            Movement::Character(dir) if self.password => self.boundary(cursor, dir, false),
+            Movement::Character(dir) => {
                 let layout = self.layout(self.text());
-                let cursor =
-                    Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
-                let cursor = if direction < 0 {
-                    cursor.previous_visual(&layout.paragraph)
+                let c = Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
+                let c = if dir < 0 {
+                    c.previous_visual(&layout.paragraph)
                 } else {
-                    cursor.next_visual(&layout.paragraph)
+                    c.next_visual(&layout.paragraph)
                 };
-                affinity = cursor.affinity();
-                cursor.index()
+                affinity = c.affinity();
+                c.index()
             }
         };
         self.set_selection(next, if extend { self.current.anchor } else { next });
@@ -811,27 +821,27 @@ impl TextEntry {
         if bounds.width() <= 1.0 || bounds.height() <= 0.0 {
             return;
         }
-        let (text, anchor, cursor, affinity, anchor_affinity, show_cursor) =
-            if let Some(mark) = &self.preedit {
-                let (anchor, cursor) = mark.cursor.unwrap_or((mark.marked.end, mark.marked.end));
+        let (text, anchor, cursor, affinity, anchor_affinity, show_cursor) = match &self.preedit {
+            Some(mark) => {
+                let (a, c) = mark.cursor.unwrap_or((mark.marked.end, mark.marked.end));
                 (
                     mark.display.as_str(),
-                    anchor,
-                    cursor,
+                    a,
+                    c,
                     Affinity::Downstream,
                     Affinity::Downstream,
                     mark.cursor.is_some(),
                 )
-            } else {
-                (
-                    self.current.text.as_str(),
-                    self.current.anchor,
-                    self.current.cursor,
-                    self.current.affinity,
-                    self.current.anchor_affinity,
-                    true,
-                )
-            };
+            }
+            None => (
+                self.current.text.as_str(),
+                self.current.anchor,
+                self.current.cursor,
+                self.current.affinity,
+                self.current.anchor_affinity,
+                true,
+            ),
+        };
         let empty = text.is_empty();
         if empty && !style.focused && self.multiline.is_none() {
             self.offset = 0.0;
@@ -855,15 +865,15 @@ impl TextEntry {
                 list.reveal(line.y0 as f32..line.y1 as f32);
             }
         }
-        self.offset = self
-            .offset
-            .clamp((caret - bounds.width() + 1.0).max(0.0), caret.max(0.0))
-            .min((layout.size.x - bounds.width() + 1.0).max(0.0));
-        if self.read_only || self.is_multiline() {
-            self.offset = 0.;
+        self.offset = if self.read_only || self.is_multiline() {
+            0.
         } else if style.alignment > 0. && layout.size.x + 1. <= bounds.width() {
-            self.offset = (layout.size.x + 1. - bounds.width()) * style.alignment;
-        }
+            (layout.size.x + 1. - bounds.width()) * style.alignment
+        } else {
+            self.offset
+                .clamp((caret - bounds.width() + 1.0).max(0.0), caret.max(0.0))
+                .min((layout.size.x - bounds.width() + 1.0).max(0.0))
+        };
         let origin = self.origin(bounds, layout.size.y);
         let needs_clip = self.multiline.is_some()
             || self.offset != 0.0
@@ -916,11 +926,7 @@ impl TextEntry {
                 at(mark.marked.start, Affinity::Downstream),
                 at(mark.marked.end, Affinity::Upstream),
             ) {
-                painter.rect_filled(
-                    Rect::from_xywh(r.left(), r.bottom() - 1.0, r.width(), 1.0),
-                    0.0,
-                    style.foreground,
-                );
+                painter.rect_filled(hbar(r, r.bottom() - 1.0, 1.0), 0.0, style.foreground);
             }
         }
     }

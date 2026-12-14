@@ -1,6 +1,5 @@
 use crate::js_err;
 use ebi_editor::{Command, EditorBuffer, KeyInput, Pointer, PointerMove};
-use ebi_lang::LintSeverity;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -68,7 +67,7 @@ impl CodeEditor {
                 js_sys::Array::of3(
                     &JsValue::from_f64(mark.range.start as f64),
                     &JsValue::from_f64(mark.range.end as f64),
-                    &JsValue::from_str(severity_name(mark.severity)),
+                    &JsValue::from_str(mark.severity.as_str()),
                 )
             })
             .collect()
@@ -320,12 +319,4 @@ impl CodeEditor {
 
 fn ptr(json: &str) -> Result<Pointer, JsError> {
     Pointer::from_json(json).map_err(js_err)
-}
-
-fn severity_name(severity: LintSeverity) -> &'static str {
-    match severity {
-        LintSeverity::Error => "error",
-        LintSeverity::Warning => "warning",
-        LintSeverity::Unused => "unused",
-    }
 }

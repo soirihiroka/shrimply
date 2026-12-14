@@ -37,22 +37,25 @@ struct Relay {
 }
 
 impl Relay {
+    fn clear_gop(&mut self) {
+        self.gop_frames.clear();
+        self.gop_bytes = 0;
+    }
+
     fn push_gop(&mut self, frame: LiveFrame) {
         if frame.keyframe {
-            self.gop_frames.clear();
-            self.gop_bytes = 0;
+            self.clear_gop();
         } else if self.gop_frames.is_empty() {
             return;
         }
-        let payload_bytes = live_frame_payload_bytes(&frame);
+        let bytes = live_frame_payload_bytes(&frame);
         if self.gop_frames.len() >= MAX_GOP_FRAMES
-            || self.gop_bytes.saturating_add(payload_bytes) > MAX_GOP_BYTES
+            || self.gop_bytes.saturating_add(bytes) > MAX_GOP_BYTES
         {
-            self.gop_frames.clear();
-            self.gop_bytes = 0;
+            self.clear_gop();
             return;
         }
-        self.gop_bytes += payload_bytes;
+        self.gop_bytes += bytes;
         self.gop_frames.push(frame);
     }
 }
@@ -95,25 +98,23 @@ impl LiveChannel {
         let mut summary = self.summary.lock().expect("live summary poisoned");
         let count = self.tx.receiver_count() as u32;
         summary.subscriber_count = count;
-        self.control_tx.send_if_modified(|state| {
+        self.control_tx.send_if_modified(|s| {
             let needed = count > 0;
-            let changed = state.streaming_needed != needed;
-            state.streaming_needed = needed;
-            changed
+            std::mem::replace(&mut s.streaming_needed, needed) != needed
         });
     }
 
-    fn bump_control(&self, f: impl FnOnce(&mut LiveControlState)) {
-        self.control_tx.send_modify(f);
+    fn bump_keyframe(&self) {
+        self.control_tx
+            .send_modify(|s| s.keyframe_epoch = s.keyframe_epoch.saturating_add(1));
     }
 
     pub(super) fn begin_publish(&self) -> u64 {
         let mut relay = self.relay.lock().expect("live relay poisoned");
         relay.generation += 1;
-        relay.gop_frames.clear();
-        relay.gop_bytes = 0;
+        relay.clear_gop();
         relay.has_keyframe = false;
-        self.bump_control(|s| s.keyframe_epoch = s.keyframe_epoch.saturating_add(1));
+        self.bump_keyframe();
         relay.generation
     }
 
@@ -132,19 +133,18 @@ impl LiveChannel {
             return true;
         }
         self.touch();
-        if let Ok(mut summary) = self.summary.lock() {
+        if let Ok(mut s) = self.summary.lock() {
             if codec.is_some() {
-                summary.codec = codec;
+                s.codec = codec;
             }
             if frame.width > 0 && frame.height > 0 {
-                (summary.width, summary.height) = (frame.width, frame.height);
+                (s.width, s.height) = (frame.width, frame.height);
             }
             if frame.capture_width > 0 && frame.capture_height > 0 {
-                (summary.capture_width, summary.capture_height) =
-                    (frame.capture_width, frame.capture_height);
+                (s.capture_width, s.capture_height) = (frame.capture_width, frame.capture_height);
             }
             if frame.audio {
-                summary.peak_db = Some(frame.peak_db);
+                s.peak_db = Some(frame.peak_db);
             }
         }
         relay.push_gop(frame.clone());
@@ -155,7 +155,6 @@ impl LiveChannel {
     pub(super) fn superseded(&self) -> bool {
         self.superseded.load(Ordering::Acquire)
     }
-
     pub(super) async fn closed(&self) {
         self.closed.cancelled().await;
     }
@@ -167,39 +166,35 @@ impl LiveChannel {
                 loop {
                     tokio::select! {
                         _ = channel.closed() => return None,
-                        changed = rx.changed() => {
-                            changed.ok()?;
-                            break;
-                        }
+                        changed = rx.changed() => { changed.ok()?; break; }
                         _ = tokio::time::sleep(CONTROL_POLL_TIMEOUT) => channel.touch(),
                     }
                 }
             }
             channel.touch();
-            let state = *rx.borrow_and_update();
-            Some((state, (channel, rx, false)))
+            Some((*rx.borrow_and_update(), (channel, rx, false)))
         })
     }
 
     pub(super) fn subscribe(self: Arc<Self>) -> impl futures_util::Stream<Item = LiveFrame> {
-        let relay = self.relay.lock().expect("live relay poisoned");
-        let rx = self.tx.subscribe();
-        let gop = relay.gop_frames.clone();
-        drop(relay);
-        let await_keyframe = gop.is_empty();
-        self.refresh_subscribers();
-        if await_keyframe {
-            self.bump_control(|s| s.keyframe_epoch = s.keyframe_epoch.saturating_add(1));
-        }
-        struct Subscription {
-            rx: broadcast::Receiver<LiveFrame>,
-            guard: SubscriberGuard,
-        }
         struct SubscriberGuard(Arc<LiveChannel>);
         impl Drop for SubscriberGuard {
             fn drop(&mut self) {
                 self.0.refresh_subscribers();
             }
+        }
+        struct Subscription {
+            rx: broadcast::Receiver<LiveFrame>,
+            guard: SubscriberGuard,
+        }
+        let (rx, gop) = {
+            let relay = self.relay.lock().expect("live relay poisoned");
+            (self.tx.subscribe(), relay.gop_frames.clone())
+        };
+        let await_keyframe = gop.is_empty();
+        self.refresh_subscribers();
+        if await_keyframe {
+            self.bump_keyframe();
         }
         let sub = Subscription {
             rx,
@@ -226,9 +221,7 @@ impl LiveChannel {
                         Ok(_) => (),
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             wait = true;
-                            sub.guard.0.bump_control(|s| {
-                                s.keyframe_epoch = s.keyframe_epoch.saturating_add(1)
-                            });
+                            sub.guard.0.bump_keyframe();
                         }
                         Err(broadcast::error::RecvError::Closed) => return None,
                     }
@@ -247,15 +240,33 @@ struct HubInner {
 }
 
 impl HubInner {
+    fn in_maintenance(&self) -> bool {
+        self.maintenance_until.is_some_and(|u| u > Instant::now())
+    }
+
     fn retain_channels(&mut self, mut keep: impl FnMut(&(Uuid, Uuid), &Arc<LiveChannel>) -> bool) {
-        self.channels.retain(|key, channel| {
-            let kept = keep(key, channel);
+        self.channels.retain(|k, ch| {
+            let kept = keep(k, ch);
             if !kept {
-                channel.closed.cancel();
+                ch.closed.cancel();
             }
             kept
         });
     }
+}
+
+fn project_items<K, V, T, S: Ord>(
+    map: &HashMap<(Uuid, K), V>,
+    project: Uuid,
+    extract: impl Fn(&V) -> Option<T>,
+    key: impl FnMut(&T) -> S,
+) -> Vec<T> {
+    let mut items: Vec<_> = map
+        .iter()
+        .filter_map(|((p, _), v)| (*p == project).then(|| extract(v)).flatten())
+        .collect();
+    items.sort_by_key(key);
+    items
 }
 
 #[derive(Default)]
@@ -273,7 +284,7 @@ impl LiveHub {
                 "Finish active recordings before restarting",
             ));
         }
-        if inner.maintenance_until.is_some_and(|u| u > Instant::now()) {
+        if inner.in_maintenance() {
             return Err(Status::failed_precondition(
                 "Server maintenance is already in progress",
             ));
@@ -298,16 +309,16 @@ impl LiveHub {
         inner
             .recordings
             .retain(|(id, _), r| *id != project || r.clip.source_host_id != host_id);
-        inner.retain_channels(|(proj, _), ch| {
-            *proj != project || ch.summary.lock().ok().is_none_or(|s| s.host_id != host_id)
+        inner.retain_channels(|(p, _), ch| {
+            *p != project || ch.summary.lock().ok().is_none_or(|s| s.host_id != host_id)
         });
     }
 
     pub(super) fn remove_project(&self, project: Uuid) {
         let mut inner = self.lock();
-        inner.nodes.retain(|(proj, _), _| *proj != project);
-        inner.retain_channels(|(proj, _), _| *proj != project);
-        inner.recordings.retain(|(id, _), _| *id != project);
+        inner.nodes.retain(|(p, _), _| *p != project);
+        inner.retain_channels(|(p, _), _| *p != project);
+        inner.recordings.retain(|(p, _), _| *p != project);
     }
 
     pub(super) fn snapshot(
@@ -326,37 +337,30 @@ impl LiveHub {
         inner.retain_channels(|_, ch| {
             ch.last_seen
                 .lock()
-                .map(|t| now.duration_since(*t))
-                .unwrap_or(CHANNEL_TTL)
+                .map_or(CHANNEL_TTL, |t| now.duration_since(*t))
                 <= CHANNEL_TTL
         });
-
-        let mut nodes: Vec<_> = inner
-            .nodes
-            .iter()
-            .filter(|((p, _), _)| *p == project)
-            .map(|(_, (d, _))| d.clone())
-            .collect();
-        nodes.sort_by(|a, b| a.host_id.cmp(&b.host_id));
-
-        let mut sessions: Vec<_> = inner
-            .channels
-            .iter()
-            .filter(|((p, _), _)| *p == project)
-            .filter_map(|(_, ch)| ch.summary.lock().ok().map(|s| s.clone()))
-            .collect();
-        sessions.sort_by_key(|s| s.item_id);
-
+        let nodes = project_items(
+            &inner.nodes,
+            project,
+            |(d, _)| Some(d.clone()),
+            |d| d.host_id.clone(),
+        );
+        let sessions = project_items(
+            &inner.channels,
+            project,
+            |ch| ch.summary.lock().ok().map(|s| s.clone()),
+            |s| s.item_id,
+        );
         inner.recordings.retain(|(id, _), r| {
             *id != project || nodes.iter().any(|n| n.host_id == r.clip.source_host_id)
         });
-        let mut recordings: Vec<_> = inner
-            .recordings
-            .iter()
-            .filter(|((id, _), _)| *id == project)
-            .map(|(_, r)| r.clone())
-            .collect();
-        recordings.sort_by_key(|r| r.clip.item_id);
+        let recordings = project_items(
+            &inner.recordings,
+            project,
+            |r| Some(r.clone()),
+            |r| r.clip.item_id,
+        );
         (nodes, sessions, recordings)
     }
 
@@ -367,15 +371,18 @@ impl LiveHub {
         summary: LiveSessionSummary,
     ) -> LiveControlState {
         let mut inner = self.lock();
+        let key = (project, summary.item_id);
+        if let Some(existing) = inner.channels.get(&key)
+            && existing.publisher != publisher
+        {
+            existing.superseded.store(true, Ordering::Release);
+            existing.closed.cancel();
+            inner.channels.remove(&key);
+        }
         let channel = inner
             .channels
-            .entry((project, summary.item_id))
+            .entry(key)
             .or_insert_with(|| Arc::new(LiveChannel::new(publisher, summary.clone())));
-        if channel.publisher != publisher {
-            channel.superseded.store(true, Ordering::Release);
-            channel.closed.cancel();
-            *channel = Arc::new(LiveChannel::new(publisher, summary.clone()));
-        }
         if let Ok(mut current) = channel.summary.lock() {
             let subscribers = current.subscriber_count;
             *current = summary;
@@ -387,17 +394,18 @@ impl LiveHub {
     }
 
     pub(super) fn close_channel(&self, project: Uuid, item_id: Uuid, publisher: Uuid) {
-        if let std::collections::hash_map::Entry::Occupied(entry) =
+        if let std::collections::hash_map::Entry::Occupied(e) =
             self.lock().channels.entry((project, item_id))
-            && entry.get().publisher == publisher
+            && e.get().publisher == publisher
         {
-            entry.remove().closed.cancel();
+            e.remove().closed.cancel();
         }
     }
 
     pub(super) fn request_screen_pick(&self, project: Uuid, item_id: Uuid) {
-        if let Some(channel) = self.lock().channels.get(&(project, item_id)) {
-            channel.bump_control(|s| s.pick_screen_epoch = s.pick_screen_epoch.saturating_add(1));
+        if let Some(ch) = self.lock().channels.get(&(project, item_id)) {
+            ch.control_tx
+                .send_modify(|s| s.pick_screen_epoch = s.pick_screen_epoch.saturating_add(1));
         }
     }
 
@@ -410,7 +418,7 @@ impl LiveHub {
             return Err(Status::invalid_argument("a recording range is required"));
         }
         let mut inner = self.lock();
-        if inner.maintenance_until.is_some_and(|u| u > Instant::now()) {
+        if inner.in_maintenance() {
             return Err(Status::failed_precondition(
                 "Server maintenance is in progress",
             ));
@@ -419,10 +427,9 @@ impl LiveHub {
         if let Some(prior) = inner.recordings.get(&key) {
             return Ok(prior.clone());
         }
-        let clip = &state.clip;
         let (source, _) = inner
             .nodes
-            .get(&(project, clip.source_host_id.clone()))
+            .get(&(project, state.clip.source_host_id.clone()))
             .filter(|(_, seen)| seen.elapsed() <= NODE_TTL)
             .ok_or_else(|| Status::failed_precondition("the source device is offline"))?;
         if !source.supports_recording_finalization
@@ -435,13 +442,12 @@ impl LiveHub {
         if let Some((_, prior)) = inner
             .recordings
             .iter()
-            .find(|((id, _), prior)| *id == project && prior.clip.item_id == clip.item_id)
+            .find(|((id, _), p)| *id == project && p.clip.item_id == state.clip.item_id)
         {
             if !prior.stopping
                 && prior.clip == state.clip
-                && prior.start_frame == state.start_frame
-                && prior.end_frame == state.end_frame
-                && prior.manual == state.manual
+                && (prior.start_frame, prior.end_frame, prior.manual)
+                    == (state.start_frame, state.end_frame, state.manual)
             {
                 return Ok(prior.clone());
             }
@@ -459,8 +465,8 @@ impl LiveHub {
         let key = (project, recording_id);
         if finalized {
             inner.recordings.remove(&key);
-        } else if let Some(recording) = inner.recordings.get_mut(&key) {
-            recording.stopping = true;
+        } else if let Some(rec) = inner.recordings.get_mut(&key) {
+            rec.stopping = true;
         }
     }
 

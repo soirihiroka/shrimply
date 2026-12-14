@@ -1,16 +1,19 @@
 //! A single focusable selection row. The row activates the value, which anchors the menu.
 use crate::{
-    Button, Component, Frame, Icon, Label, Role, Theme,
+    Button, ButtonStyle, Component, Frame, Icon, Label, Role, Theme,
     button::Radius,
     canvas::{FontId, Rect, vec2},
+    icon,
     layout::{FORM_GAP, FormRow, VALUE_GAP, row_content, split_trailing, value_row},
+    math::square_at,
 };
+use nori_theme::{DropdownPlacement, DropdownStyle};
 use std::hash::Hash;
 
 const MIN_PADDING: f32 = 4.;
 
-fn arrow_size(style: nori_theme::DropdownStyle) -> f32 {
-    if matches!(style.placement, nori_theme::DropdownPlacement::OverSelected) {
+fn arrow_size(style: DropdownStyle) -> f32 {
+    if matches!(style.placement, DropdownPlacement::OverSelected) {
         20.
     } else {
         Icon::SIZE
@@ -24,6 +27,7 @@ pub struct ComboRow<'a, A> {
     expanded: bool,
     value: &'a str,
 }
+
 impl<'a, A> ComboRow<'a, A> {
     pub fn new(title: &'a str, value: &'a str, action: A) -> Self {
         Self {
@@ -35,19 +39,18 @@ impl<'a, A> ComboRow<'a, A> {
             expanded: false,
         }
     }
-    pub fn subtitle(mut self, subtitle: &'a str) -> Self {
-        self.subtitle = subtitle;
-        self
-    }
-    /// Fill the remaining space after a form label with the selector.
-    pub fn expanded(mut self) -> Self {
-        self.expanded = true;
-        self
-    }
+
+    crate::setters!(subtitle: &'a str);
+    crate::setters!(flag
+        /// Fill the remaining space after a form label with the selector.
+        expanded
+    );
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.button = self.button.disabled(disabled);
         self
     }
+
     pub fn preferred_height(&self, theme: &impl Theme, width: f32) -> f32 {
         let style = theme.dropdown_style();
         if self.expanded {
@@ -67,7 +70,7 @@ impl<'a, A> ComboRow<'a, A> {
             .row_height(label.width())
     }
 
-    fn form(&self, style: nori_theme::DropdownStyle, width: f32, value_width: f32) -> FormRow {
+    fn form(&self, style: DropdownStyle, width: f32, value_width: f32) -> FormRow {
         FormRow::measure(
             width,
             self.button.label,
@@ -75,9 +78,9 @@ impl<'a, A> ComboRow<'a, A> {
         )
     }
 
-    fn slots(&self, style: nori_theme::DropdownStyle, slot: Rect) -> [Rect; 4] {
+    fn slots(&self, style: DropdownStyle, slot: Rect) -> [Rect; 4] {
         let font = FontId::body();
-        let arrow_size = arrow_size(style);
+        let arrow = arrow_size(style);
         let gap = if self.expanded || style.trigger_padding.is_some() {
             FORM_GAP
         } else {
@@ -86,7 +89,7 @@ impl<'a, A> ComboRow<'a, A> {
         let (label, trigger, padding) = if self.expanded {
             let value_width = font.semibold().width(self.value).ceil();
             let [label, trigger] = self.form(style, slot.width(), value_width).slots(slot);
-            let available = trigger.width() - arrow_size - gap - value_width;
+            let available = trigger.width() - arrow - gap - value_width;
             (label, trigger, (available * 0.5).clamp(MIN_PADDING, 10.))
         } else {
             let padding = style.trigger_padding.unwrap_or_default();
@@ -95,20 +98,21 @@ impl<'a, A> ComboRow<'a, A> {
                 self.button.label,
                 self.subtitle,
                 font.width(self.value).ceil(),
-                arrow_size + gap + 2. * padding,
+                arrow + gap + 2. * padding,
             );
             (label, trigger, padding)
         };
-        let [value, arrow] = split_trailing(trigger, padding, gap, arrow_size);
+        let [value, arrow] = split_trailing(trigger, padding, gap, arrow);
         [label, trigger, value, arrow]
     }
 }
+
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
     fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
         let style = ui.theme.dropdown_style();
         let font = FontId::body();
         let action = self.button.action;
-        let paired = matches!(style.placement, nori_theme::DropdownPlacement::OverSelected);
+        let paired = matches!(style.placement, DropdownPlacement::OverSelected);
         let [label, trigger, value, arrow] = self.slots(style, slot);
         let caption = Label::new(self.button.label)
             .subtitle(self.subtitle)
@@ -118,7 +122,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
             }
             self.button
-                .style(crate::ButtonStyle::SURFACE)
+                .style(ButtonStyle::SURFACE)
                 .radius(Radius::Fixed(9.))
         } else {
             self.button
@@ -152,18 +156,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                             color.alpha_multiply(0.08),
                         );
                         for (name, dy) in [("pan-up-symbolic", -3.), ("pan-down-symbolic", 3.)] {
-                            crate::icon(
+                            icon(
                                 painter,
                                 name,
-                                Rect::from_center_size(
-                                    arrow.center() + vec2(0., dy),
-                                    vec2(12., 12.),
-                                ),
+                                square_at(arrow.center() + vec2(0., dy), 12.),
                                 color,
                             );
                         }
                     } else {
-                        crate::icon(painter, "pan-down-symbolic", arrow, color);
+                        icon(painter, "pan-down-symbolic", arrow, color);
                     }
                 },
             )

@@ -416,13 +416,9 @@ pub fn fields(value: &Value) -> Result<&imbl::OrdMap<String, Value>, String> {
 }
 
 pub fn style(value: &Value) -> Result<Style, String> {
-    let f = fields(value)?;
-    let opt = |name: &str| match f.get(name) {
-        Some(Value::Some(v)) => Ok(Some(v.as_ref())),
-        Some(Value::None) | None => Ok(None),
-        _ => Err(format!("CodeStyle {name} requires an optional value")),
-    };
-    let opacity = opt("opacity")?
+    let a = Args::named(fields(value)?, "CodeStyle");
+    let opacity = a
+        .opt_some("opacity")?
         .map(Value::number)
         .transpose()?
         .map(|n| n.value);
@@ -430,7 +426,7 @@ pub fn style(value: &Value) -> Result<Style, String> {
         return Err("CodeStyle opacity must be in [0,1]".into());
     }
     let color = |n| {
-        opt(n)?
+        a.opt_some(n)?
             .map(|v| {
                 v.color()
                     .cloned()
@@ -438,7 +434,7 @@ pub fn style(value: &Value) -> Result<Style, String> {
             })
             .transpose()
     };
-    let flag = |n| opt(n)?.map(Value::boolean).transpose();
+    let flag = |n| a.opt_some(n)?.map(Value::boolean).transpose();
     Ok(Style {
         fill: color("fill")?,
         background: color("background")?,

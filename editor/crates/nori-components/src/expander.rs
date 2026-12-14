@@ -29,10 +29,7 @@ impl Expander {
         }
     }
 
-    pub fn dimmed(mut self, dimmed: bool) -> Self {
-        self.dimmed = dimmed;
-        self
-    }
+    crate::setters!(dimmed: bool);
 
     pub fn header_height(self) -> f32 {
         Self::HEIGHT
@@ -56,12 +53,10 @@ impl Expander {
         suffix: impl FnOnce(&mut Frame<'_, A, T>, Rect),
         body: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        let group = RowGroup::new(&ui.theme);
-        group.card(ui, bounds, true, |ui, _| {
-            let area = bounds;
-            let x = area.left() + Self::PAD;
-            let y = area.top() + (Self::HEIGHT - Self::BUTTON) * 0.5;
-            let right = area.right() - Self::PAD;
+        RowGroup::new(&ui.theme).card(ui, bounds, true, |ui, _| {
+            let x = bounds.left() + Self::PAD;
+            let y = bounds.top() + (Self::HEIGHT - Self::BUTTON) * 0.5;
+            let right = bounds.right() - Self::PAD;
             let end = if self.wrap || self.suffix == 0. {
                 right
             } else {
@@ -82,27 +77,25 @@ impl Expander {
                     Rect::from_xywh(left, y, end - left, Self::BUTTON),
                 );
             }
+            let header_h = self.header_height();
             if self.suffix > 0. {
-                let top = area.top() + self.header_height() - (Self::HEIGHT + Self::BUTTON) * 0.5;
+                let top = bounds.top() + header_h - (Self::HEIGHT + Self::BUTTON) * 0.5;
                 suffix(
                     ui,
                     Rect::from_xywh(right - self.suffix, top, self.suffix, Self::BUTTON),
                 );
             }
-            if area.height() > self.header_height() {
+            if bounds.height() > header_h {
                 let rect = Rect::from_min_size(
-                    vec2(area.left() + Self::INSET, area.top() + self.header_height()),
-                    vec2(
-                        Self::body_width(area.width()),
-                        area.height() - self.header_height(),
-                    ),
+                    vec2(bounds.left() + Self::INSET, bounds.top() + header_h),
+                    vec2(Self::body_width(bounds.width()), bounds.height() - header_h),
                 );
                 ui.with_clip(rect, |ui| ui.with_input(expanded, |ui| body(ui, rect)));
             }
             if self.dimmed {
                 // Reuse the card clip without compositing an offscreen layer per section.
                 ui.painter
-                    .rect_filled(area, 0., ui.theme.inactive_card_overlay());
+                    .rect_filled(bounds, 0., ui.theme.inactive_card_overlay());
             }
         });
     }

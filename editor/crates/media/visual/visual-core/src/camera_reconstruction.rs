@@ -205,7 +205,6 @@ pub fn analyze(
             return;
         }
     };
-    let analysis_id = compute_cancellation.job_id();
     let Some((run_id, cancellation)) = JOBS.try_start(
         camera_item_id,
         AnalysisStatus::Analyzing {
@@ -220,9 +219,7 @@ pub fn analyze(
     ) else {
         return;
     };
-    let spawn = std::thread::Builder::new()
-        .name(format!("camera-reconstruction-{analysis_id}"))
-        .spawn(move || {
+    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
             let result = run_analysis(
                 project,
                 &camera_address,
@@ -271,16 +268,6 @@ pub fn analyze(
                 Some((status, current.meta))
             });
         });
-    if let Err(error) = spawn {
-        JOBS.finish(&camera_item_id, run_id, |job| {
-            Some((
-                AnalysisStatus::Failed {
-                    error: format!("could not start camera analysis: {error}"),
-                },
-                job.meta,
-            ))
-        });
-    }
 }
 
 pub(crate) fn cancel_all() {
@@ -606,7 +593,7 @@ fn run_analysis(
     let mut reconstructed = Vec::new();
     let mut server_error = None;
     let mut result_count = None;
-    shrimply_compute_client::analyze_tracking_3d(
+    shrimply_rpc::block_on(shrimply_compute_client::analyze_tracking_3d(
         server_url,
         compute_cancellation,
         archive.path(),
@@ -642,7 +629,8 @@ fn run_analysis(
             }
             true
         },
-    )?;
+    ))
+    .map_err(|e| e.to_string())??;
     if cancellation.is_cancelled() {
         return Err(ANALYSIS_CANCELLED.into());
     }

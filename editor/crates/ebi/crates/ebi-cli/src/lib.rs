@@ -532,21 +532,18 @@ fn print_warnings(
     diagnostics: &[ebi_lang::LintDiagnostic],
     warnings: &[ebi_lang::PerformanceWarning],
 ) {
-    for d in diagnostics {
-        let severity = match d.severity {
-            ebi_lang::LintSeverity::Warning => "warning",
-            ebi_lang::LintSeverity::Error => "error",
-            ebi_lang::LintSeverity::Unused => "unused",
-        };
-        eprintln!(
-            "{}:{}:{}: {severity} {}: {}",
-            d.source, d.span.line, d.span.column, d.code, d.message
+    let items = diagnostics
+        .iter()
+        .map(|d| (&d.source, d.span, d.severity.as_str(), &d.code, &d.message))
+        .chain(
+            warnings
+                .iter()
+                .map(|w| (&w.source, w.span, "warning", &w.code, &w.message)),
         );
-    }
-    for w in warnings {
+    for (source, span, severity, code, message) in items {
         eprintln!(
-            "{}:{}:{}: warning {}: {}",
-            w.source, w.span.line, w.span.column, w.code, w.message
+            "{source}:{}:{}: {severity} {code}: {message}",
+            span.line, span.column
         );
     }
 }

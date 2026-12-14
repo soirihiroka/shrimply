@@ -170,6 +170,7 @@ pub(super) mod native {
                 }
                 std::mem::take(&mut *queue)
             };
+            let _tokio = shrimply_rpc::client_runtime().ok().map(|rt| rt.enter());
             for id in ready.drain(..) {
                 let task = self.tasks.borrow().get(&id).and_then(Weak::upgrade);
                 if let Some(task) = task {

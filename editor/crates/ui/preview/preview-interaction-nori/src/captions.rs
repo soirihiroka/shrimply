@@ -51,45 +51,31 @@ struct Style {
 }
 
 fn resolve_style(item: &CaptionItem, default_bg: Color<u8>) -> Style {
-    let (text_color, bg_color, edge_color, edge_style, font, font_scale) = if item.styling_enabled {
-        (
-            item.text_color,
-            item.background_color,
-            item.edge_color,
-            item.edge_style,
-            item.font,
-            item.font_scale,
-        )
-    } else {
-        (
-            Color::WHITE,
-            default_bg,
-            Color::from_rgb(34, 34, 34),
-            CaptionEdgeStyle::None,
-            CaptionFont::Roboto,
-            100,
-        )
+    let mut s = Style {
+        text_color: Color::WHITE,
+        bg_color: default_bg,
+        edge_color: Color::from_rgb(34, 34, 34),
+        edge_style: CaptionEdgeStyle::None,
+        font: CaptionFont::Roboto,
+        font_scale: 100,
+        h_align: HorizontalAlign::Center,
+        v_align: VerticalAlign::Bottom,
+        pos: (50, 90),
     };
-    let (h_align, v_align, pos) = if item.layout_enabled {
-        (
-            item.h_align,
-            item.v_align,
-            (item.position_x, item.position_y),
-        )
-    } else {
-        (HorizontalAlign::Center, VerticalAlign::Bottom, (50, 90))
-    };
-    Style {
-        text_color,
-        bg_color,
-        edge_color,
-        edge_style,
-        font,
-        font_scale,
-        h_align,
-        v_align,
-        pos,
+    if item.styling_enabled {
+        s.text_color = item.text_color;
+        s.bg_color = item.background_color;
+        s.edge_color = item.edge_color;
+        s.edge_style = item.edge_style;
+        s.font = item.font;
+        s.font_scale = item.font_scale;
     }
+    if item.layout_enabled {
+        s.h_align = item.h_align;
+        s.v_align = item.v_align;
+        s.pos = (item.position_x, item.position_y);
+    }
+    s
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -177,14 +163,12 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
     let width = (paragraph.calculate_content_widths().max + LAYOUT_EPSILON)
         .min(f32::from_bits(key.wrap_width))
         .max(1.0);
-    paragraph.set_alignment(
-        match key.align {
-            HorizontalAlign::Left => Alignment::Left,
-            HorizontalAlign::Center => Alignment::Center,
-            HorizontalAlign::Right => Alignment::Right,
-        },
-        AlignmentOptions::default(),
-    );
+    let align = match key.align {
+        HorizontalAlign::Left => Alignment::Left,
+        HorizontalAlign::Center => Alignment::Center,
+        HorizontalAlign::Right => Alignment::Right,
+    };
+    paragraph.set_alignment(align, AlignmentOptions::default());
     paragraph.break_all_lines(Some(width));
     let text_size = vec2(width, paragraph.height());
     let path = draw::outline(
@@ -193,23 +177,24 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
             .outline,
     );
     let baseline = portable::first_baseline(&paragraph);
-    let mut underlines = Vec::new();
-    for line in paragraph.lines() {
-        for item in line.items() {
-            if let PositionedLayoutItem::GlyphRun(run) = item
-                && let Some(u) = &run.style().underline
-            {
-                let m = run.run().font_metrics();
-                underlines.push(Rect::from_min_size(
-                    vec2(
-                        run.offset(),
-                        run.baseline() + u.offset.unwrap_or(-m.underline_offset),
-                    ),
-                    vec2(run.advance(), u.size.unwrap_or(m.underline_size).max(1.0)),
-                ));
-            }
-        }
-    }
+    let underlines = paragraph
+        .lines()
+        .flat_map(|l| l.items())
+        .filter_map(|item| {
+            let PositionedLayoutItem::GlyphRun(run) = item else {
+                return None;
+            };
+            let u = run.style().underline.as_ref()?;
+            let m = run.run().font_metrics();
+            Some(Rect::from_min_size(
+                vec2(
+                    run.offset(),
+                    run.baseline() + u.offset.unwrap_or(-m.underline_offset),
+                ),
+                vec2(run.advance(), u.size.unwrap_or(m.underline_size).max(1.0)),
+            ))
+        })
+        .collect();
     CachedShape {
         key,
         text: text.to_owned(),
@@ -383,21 +368,21 @@ fn caption_position(
     inset: f32,
     scale: f32,
 ) -> Vec2 {
-    let align_x = match style.h_align {
+    let ax = match style.h_align {
         HorizontalAlign::Left => 0.0,
         HorizontalAlign::Center => 0.5,
         HorizontalAlign::Right => 1.0,
     };
-    let x = rect.left() + rect.width() * f32::from(style.pos.0) / 100.0 - size.x * align_x;
+    let x = rect.left() + rect.width() * f32::from(style.pos.0) / 100.0 - size.x * ax;
     let y = if auto_bottom {
         rect.bottom() - (BOTTOM_PADDING + PADDING_Y) * scale - size.y - inset.max(0.0)
     } else {
-        let align_y = match style.v_align {
+        let ay = match style.v_align {
             VerticalAlign::Top => 0.0,
             VerticalAlign::Middle => 0.5,
             VerticalAlign::Bottom => 1.0,
         };
-        rect.top() + rect.height() * f32::from(style.pos.1) / 100.0 - size.y * align_y
+        rect.top() + rect.height() * f32::from(style.pos.1) / 100.0 - size.y * ay
     };
     let min = rect.min + Vec2::splat(margin);
     let max = (rect.max - Vec2::splat(margin) - vec2(0.0, inset.max(0.0)) - size).max(min);

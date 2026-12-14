@@ -56,6 +56,7 @@ impl App {
         TimelineModifiers {
             ctrl: self.primary(),
             shift: self.ui.modifiers.shift_key(),
+            ..Default::default()
         }
     }
 
@@ -942,11 +943,7 @@ impl App {
             _ => None,
         };
         if let Some(captured) = self.ui.gesture.timeline_button() {
-            if !press
-                && timeline_button.is_some_and(|button| {
-                    std::mem::discriminant(&button) == std::mem::discriminant(&captured)
-                })
-            {
+            if !press && timeline_button == Some(captured) {
                 self.ui.gesture = Gesture::None;
                 let Some(tracks) = layout.tracks else {
                     editor.timeline.event(TimelineEvent::Cancel);

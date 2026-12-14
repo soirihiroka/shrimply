@@ -48,74 +48,62 @@ pub struct InspectorMedia {
     pub selected: SourceMetadata,
 }
 
+macro_rules! info_rows {
+    ($g:expr; $($tt:tt)*) => { info_rows!(@step $g; $($tt)*); };
+    (@step $g:expr;) => {};
+    (@step $g:expr; $lbl:expr => ? $val:expr; $($rest:tt)*) => {
+        if let Some(v) = $val { $g.add($lbl, v); }
+        info_rows!(@step $g; $($rest)*);
+    };
+    (@step $g:expr; $lbl:expr => $val:expr; $($rest:tt)*) => {
+        $g.add($lbl, $val);
+        info_rows!(@step $g; $($rest)*);
+    };
+}
+
 pub fn media_info_presentation(
     info: &FileInfo,
     format_date: impl Fn(i64) -> Option<String>,
 ) -> MediaInfoPresentation {
     let mut groups = Vec::new();
     let mut file = MediaInfoGroup::new("File");
-    file.add_opt(
-        "Name",
-        info.file
-            .display_name
-            .as_deref()
-            .or(info.file.file_name.as_deref()),
-    );
-    file.add_opt("Extension", info.file.extension.as_deref());
-    file.add("Size", format_bytes(info.file.byte_size));
-    file.add_opt(
-        "Canonical Path",
-        info.file
-            .canonical_path
-            .as_deref()
-            .filter(|p| *p != info.file.path),
-    );
-    file.add_opt(
-        "Created",
-        info.file.created_unix_seconds.and_then(&format_date),
-    );
-    file.add_opt(
-        "Modified",
-        info.file.modified_unix_seconds.and_then(&format_date),
+    info_rows!(file;
+        "Name" => ? info.file.display_name.as_deref().or(info.file.file_name.as_deref());
+        "Extension" => ? info.file.extension.as_deref();
+        "Size" => format_bytes(info.file.byte_size);
+        "Canonical Path" => ? info.file.canonical_path.as_deref().filter(|p| *p != info.file.path);
+        "Created" => ? info.file.created_unix_seconds.and_then(&format_date);
+        "Modified" => ? info.file.modified_unix_seconds.and_then(&format_date);
     );
     groups.push(file);
 
-    if let Some(format) = &info.container {
+    if let Some(fmt) = &info.container {
         let mut g = MediaInfoGroup::new("Media");
-        g.add("Format", &format.description);
-        g.add("Format IDs", format.format_names.join(", "));
-        g.add_opt(
-            "Known Extensions",
-            (!format.extensions.is_empty()).then(|| format.extensions.join(", ")),
+        info_rows!(g;
+            "Format" => &fmt.description;
+            "Format IDs" => fmt.format_names.join(", ");
+            "Known Extensions" => ? (!fmt.extensions.is_empty()).then(|| fmt.extensions.join(", "));
+            "MIME Type" => ? (!fmt.mime_types.is_empty()).then(|| fmt.mime_types.join(", "));
+            "File Start Time" => ? fmt.start_time.as_ref().map(format_time);
+            "File Duration" => ? fmt.duration.as_ref().map(format_time);
+            "Bit Rate" => ? fmt.bit_rate.map(format_rate);
+            "Streams" => info.streams.len().to_string();
         );
-        g.add_opt(
-            "MIME Type",
-            (!format.mime_types.is_empty()).then(|| format.mime_types.join(", ")),
-        );
-        g.add_opt(
-            "File Start Time",
-            format.start_time.as_ref().map(format_time),
-        );
-        g.add_opt("File Duration", format.duration.as_ref().map(format_time));
-        g.add_opt("Bit Rate", format.bit_rate.map(format_rate));
-        g.add("Streams", info.streams.len().to_string());
         groups.push(g);
     }
 
     let tags = &info.common_tags;
     let mut tag_group = MediaInfoGroup::new("Tags");
-    for (label, value) in [
-        ("Title", tags.title.as_deref()),
-        ("Artist", tags.artist.as_deref()),
-        ("Album", tags.album.as_deref()),
-        ("Album Artist", tags.album_artist.as_deref()),
-        ("Genre", tags.genre.as_deref()),
-    ] {
-        tag_group.add_opt(label, value);
-    }
-    tag_group.add_opt("Year", tags.year.map(|y| y.to_string()));
-    tag_group.add_opt("Track", tags.track.map(|t| number_of(t, tags.track_total)));
-    tag_group.add_opt("Disc", tags.disc.map(|d| number_of(d, tags.disc_total)));
+    info_rows!(tag_group;
+        "Title" => ? tags.title.as_deref();
+        "Artist" => ? tags.artist.as_deref();
+        "Album" => ? tags.album.as_deref();
+        "Album Artist" => ? tags.album_artist.as_deref();
+        "Genre" => ? tags.genre.as_deref();
+        "Year" => ? tags.year.map(|y| y.to_string());
+        "Track" => ? tags.track.map(|t| number_of(t, tags.track_total));
+        "Disc" => ? tags.disc.map(|d| number_of(d, tags.disc_total));
+    );
     if !tag_group.rows.is_empty() {
         groups.push(tag_group);
     }
@@ -191,11 +179,11 @@ pub fn media_info_presentation(
         groups.push(g);
     }
 
-    if let Some(format) = &info.container
-        && !format.tags.is_empty()
+    if let Some(fmt) = &info.container
+        && !fmt.tags.is_empty()
     {
         let mut g = MediaInfoGroup::new("Container Tags");
-        g.add_tags(&format.tags);
+        g.add_tags(&fmt.tags);
         groups.push(g);
     }
     if !info.tags.is_empty() {
@@ -241,12 +229,6 @@ impl MediaInfoGroup {
         });
     }
 
-    fn add_opt(&mut self, label: impl Into<String>, value: Option<impl Into<String>>) {
-        if let Some(value) = value {
-            self.add(label, value);
-        }
-    }
-
     fn add_tags(&mut self, tags: &[shrimply_media_info::TagValue]) {
         for tag in tags {
             self.add(&tag.key, &tag.value);
@@ -265,53 +247,42 @@ impl MediaInfoGroup {
 fn stream_group(stream: &StreamInfo, source: SourceMetadata) -> MediaInfoGroup {
     let mut g = MediaInfoGroup::new(format!("Stream {} ({})", stream.index + 1, stream.kind));
     g.source = Some(source);
-    g.add("Stream Index", stream.index.to_string());
-    g.add("Stream ID", stream.id.to_string());
-    g.add("Codec", &stream.codec);
-    g.add_opt("Codec Description", stream.codec_description.as_deref());
-    g.add_opt("Profile", stream.profile.as_deref());
-    g.add_opt("Bit Rate", stream.bit_rate.map(format_rate));
-    g.add_opt("Time Base", stream.time_base.as_ref().map(format_ratio));
-    g.add_opt("Start Time", stream.start_time.as_ref().map(format_time));
-    g.add_opt("Duration", stream.duration.as_ref().map(format_time));
-    g.add_opt("Frames", stream.frame_count.map(|n| n.to_string()));
-    g.add("Disposition", &stream.disposition);
+    info_rows!(g;
+        "Stream Index" => stream.index.to_string();
+        "Stream ID" => stream.id.to_string();
+        "Codec" => &stream.codec;
+        "Codec Description" => ? stream.codec_description.as_deref();
+        "Profile" => ? stream.profile.as_deref();
+        "Bit Rate" => ? stream.bit_rate.map(format_rate);
+        "Time Base" => ? stream.time_base.as_ref().map(format_ratio);
+        "Start Time" => ? stream.start_time.as_ref().map(format_time);
+        "Duration" => ? stream.duration.as_ref().map(format_time);
+        "Frames" => ? stream.frame_count.map(|n| n.to_string());
+        "Disposition" => &stream.disposition;
+    );
     if let Some(v) = &stream.video {
-        g.add("Dimensions", format!("{} × {}", v.width, v.height));
-        g.add("Pixel Format", &v.pixel_format);
-        g.add_opt(
-            "Frame Rate",
-            v.average_frame_rate
-                .as_ref()
-                .map(|r| format!("{} FPS", format_ratio(r))),
+        info_rows!(g;
+            "Dimensions" => format!("{} × {}", v.width, v.height);
+            "Pixel Format" => &v.pixel_format;
+            "Frame Rate" => ? v.average_frame_rate.as_ref().map(|r| format!("{} FPS", format_ratio(r)));
+            "Nominal Frame Rate" => ? v.nominal_frame_rate.as_ref().map(|r| format!("{} FPS", format_ratio(r)));
+            "Pixel Aspect Ratio" => ? v.sample_aspect_ratio.as_ref().map(format_ratio);
+            "Color Range" => v.color_range.as_str();
+            "Color Space" => v.color_space.as_str();
+            "Color Primaries" => v.color_primaries.as_str();
+            "Color Transfer" => v.color_transfer.as_str();
+            "Chroma Location" => v.chroma_location.as_str();
+            "B-Frames" => if v.has_b_frames { "Yes" } else { "No" };
         );
-        g.add_opt(
-            "Nominal Frame Rate",
-            v.nominal_frame_rate
-                .as_ref()
-                .map(|r| format!("{} FPS", format_ratio(r))),
-        );
-        g.add_opt(
-            "Pixel Aspect Ratio",
-            v.sample_aspect_ratio.as_ref().map(format_ratio),
-        );
-        for (label, val) in [
-            ("Color Range", v.color_range.as_str()),
-            ("Color Space", v.color_space.as_str()),
-            ("Color Primaries", v.color_primaries.as_str()),
-            ("Color Transfer", v.color_transfer.as_str()),
-            ("Chroma Location", v.chroma_location.as_str()),
-            ("B-Frames", if v.has_b_frames { "Yes" } else { "No" }),
-        ] {
-            g.add(label, val);
-        }
     }
     if let Some(a) = &stream.audio {
-        g.add("Sample Rate", format!("{} Hz", a.sample_rate));
-        g.add("Channels", a.channels.to_string());
-        g.add("Channel Layout", &a.channel_layout);
-        g.add("Sample Format", &a.sample_format);
-        g.add("Frame Size", a.frame_size.to_string());
+        info_rows!(g;
+            "Sample Rate" => format!("{} Hz", a.sample_rate);
+            "Channels" => a.channels.to_string();
+            "Channel Layout" => &a.channel_layout;
+            "Sample Format" => &a.sample_format;
+            "Frame Size" => a.frame_size.to_string();
+        );
     }
     g.add_tags(&stream.tags);
     g
@@ -324,32 +295,30 @@ pub(crate) fn target_media(project: &Project, target: &InspectorTarget) -> Optio
     let item = project.item(address)?;
     let file = item.asset()?;
     let selected = match item {
-        ItemRef::Audio(item) if matches!(item.source, AudioSource::Media | AudioSource::Tts(_)) => {
-            SourceMetadata::Audio(item.track_id)
+        ItemRef::Audio(i) if matches!(i.source, AudioSource::Media | AudioSource::Tts(_)) => {
+            SourceMetadata::Audio(i.track_id)
         }
-        ItemRef::Video(item) if !matches!(item.content, VideoItemContent::FoldedSequence(_)) => {
+        ItemRef::Video(i) if !matches!(i.content, VideoItemContent::FoldedSequence(_)) => {
             if matches!(
-                item.content,
+                i.content,
                 VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
             ) {
-                SourceMetadata::Video(item.track_id)
+                SourceMetadata::Video(i.track_id)
             } else {
                 SourceMetadata::None
             }
         }
-        ItemRef::Comment(_) | ItemRef::Caption(_) | ItemRef::Audio(_) | ItemRef::Video(_) => {
-            return None;
-        }
+        _ => return None,
     };
     Some(InspectorMedia {
         asset: file.clone(),
-        fingerprint: file.snapshot().ok().map(|snapshot| snapshot.cache_key()),
+        fingerprint: file.snapshot().ok().map(|s| s.cache_key()),
         selected,
     })
 }
 
 fn number_of(value: u32, total: Option<u32>) -> String {
-    total.map_or_else(|| value.to_string(), |total| format!("{value} of {total}"))
+    total.map_or_else(|| value.to_string(), |t| format!("{value} of {t}"))
 }
 
 fn format_ratio(value: &ExactRatio) -> String {
@@ -365,18 +334,19 @@ fn format_time(value: &ExactTime) -> String {
 }
 
 fn format_rate(bits_per_second: i64) -> String {
-    const KILOBIT: u64 = 1_000;
-    const MEGABIT: u64 = KILOBIT * 1_000;
-    const GIGABIT: u64 = MEGABIT * 1_000;
     let bits = bits_per_second.max(0) as u64;
-    let (value, unit) = if bits >= GIGABIT {
-        (GIGABIT, "Gb/s")
-    } else if bits >= MEGABIT {
-        (MEGABIT, "Mb/s")
-    } else if bits >= KILOBIT {
-        (KILOBIT, "kb/s")
-    } else {
-        return format!("{bits} b/s");
-    };
-    format!("{}.{} {unit}", bits / value, bits % value * 10 / value)
+    for (unit_val, unit) in [
+        (1_000_000_000, "Gb/s"),
+        (1_000_000, "Mb/s"),
+        (1_000, "kb/s"),
+    ] {
+        if bits >= unit_val {
+            return format!(
+                "{}.{} {unit}",
+                bits / unit_val,
+                bits % unit_val * 10 / unit_val
+            );
+        }
+    }
+    format!("{bits} b/s")
 }

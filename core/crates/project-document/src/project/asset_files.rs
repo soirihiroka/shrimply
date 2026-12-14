@@ -3,8 +3,7 @@ use std::{borrow::Cow, collections::BTreeMap, path::Path, sync::Arc};
 use super::{Asset, Project, TextFiles, validate_text_path};
 
 /// How media entered the project. Its format and storage are independent.
-#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(no_copy)]
 pub enum AssetOrigin {
     #[default]
     Imported,

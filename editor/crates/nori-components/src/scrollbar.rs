@@ -1,7 +1,11 @@
-use crate::{Component, Frame, Theme, canvas::Rect};
+use crate::{
+    AutoScroll, Component, Frame, ScrollAxes, ScrollView, ScrollViewEffects, Theme, VirtualList,
+    canvas::{Rect, vec2},
+    math::{square_at, transform_rect},
+};
 pub use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
-
 use nori_input::accesskit::{Action, ActionData, ActionRequest, Node, Orientation, Role};
+use std::hash::Hash;
 
 /// The native accessibility range uses the same units and hit area as pointer
 /// input. GtkViewport uses a tenth of a page for steps and 90% for paging.
@@ -30,16 +34,10 @@ pub fn accessible(bar: Scrollbar, label: &str) -> Option<(Node, Rect)> {
     Some((node, nori::slider::hit_rect(bar)))
 }
 
-pub fn accessible_list(list: &crate::VirtualList, label: &str) -> Option<(Node, Rect)> {
+pub fn accessible_list(list: &VirtualList, label: &str) -> Option<(Node, Rect)> {
     let (bar, transform) = list.scrollbar_geometry()?;
     let (node, rect) = accessible(bar, label)?;
-    Some((
-        node,
-        Rect::from_min_max(
-            transform.transform_point2(rect.min),
-            transform.transform_point2(rect.max),
-        ),
-    ))
+    Some((node, transform_rect(transform, rect)))
 }
 
 pub fn destination(bar: Scrollbar, request: &ActionRequest) -> Option<f64> {
@@ -53,23 +51,19 @@ pub fn destination(bar: Scrollbar, request: &ActionRequest) -> Option<f64> {
     Some(value.clamp(0., max))
 }
 
-pub fn adjust_list(list: &mut crate::VirtualList, request: &ActionRequest) -> bool {
-    let Some(target) = list
-        .scrollbar_geometry()
+pub fn adjust_list(list: &mut VirtualList, request: &ActionRequest) -> bool {
+    list.scrollbar_geometry()
         .and_then(|(bar, _)| destination(bar, request))
-    else {
-        return false;
-    };
-    list.set_offset(target as f32)
+        .is_some_and(|target| list.set_offset(target as f32))
 }
 
-impl crate::ScrollView {
+impl ScrollView {
     /// Lay out a vertical viewport with automatic overflow, keyboard reveal
     /// and a draggable theme scrollbar. Height excludes the view's padding.
-    pub fn show<A: Copy + Eq + std::hash::Hash, T: Theme>(
+    pub fn show<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
-        list: &mut crate::VirtualList,
+        list: &mut VirtualList,
         height: f32,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, f32),
     ) {
@@ -80,15 +74,15 @@ impl crate::ScrollView {
 
     /// Retained content records with clip(), then draws this part every frame
     /// so hover and rebound do not invalidate the mounted rows.
-    pub fn overlay<A: Copy + Eq + std::hash::Hash, T: Theme>(
+    pub fn overlay<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
-        list: &mut crate::VirtualList,
+        list: &mut VirtualList,
     ) {
         ui.controls.animating |= list.advance_overscroll();
         if list.overscroll() != 0. {
             ui.draw(
-                crate::ScrollViewEffects::new(nori_theme::ScrollEffect {
+                ScrollViewEffects::new(nori_theme::ScrollEffect {
                     overscroll: list.overscroll(),
                     pull_progress: 0.,
                     refreshing: false,
@@ -100,10 +94,10 @@ impl crate::ScrollView {
     }
 
     /// Pull-to-refresh views render their own effects over the scrolling rows.
-    pub fn indicator<A: Copy + Eq + std::hash::Hash, T: Theme>(
+    pub fn indicator<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
-        list: &mut crate::VirtualList,
+        list: &mut VirtualList,
     ) {
         let Some((frame, deadline)) = list.scrollbar(
             &ui.theme,
@@ -153,9 +147,7 @@ impl ScrollViewBar {
         let style = theme
             .scrollbar_style(bar.state.expansion, bar.state.active)
             .alpha_multiply(self.opacity);
-        nori::scrollbar::draw_with_style(bar, style, |shape| {
-            canvas.rounded_rect(shape);
-        });
+        nori::scrollbar::draw_with_style(bar, style, |shape| canvas.rounded_rect(shape));
     }
 }
 
@@ -166,23 +158,21 @@ impl<A, T: Theme> Component<A, T> for ScrollViewBar {
     }
 }
 
-impl<A, T: crate::Theme> crate::Component<A, T> for &crate::AutoScroll {
-    fn draw(self, frame: &mut crate::Frame<'_, A, T>, marker: crate::canvas::Rect) {
-        use crate::{
-            ScrollAxes,
-            canvas::{Rect, Vec2, vec2},
-        };
+impl<A, T: Theme> Component<A, T> for &AutoScroll {
+    fn draw(self, frame: &mut Frame<'_, A, T>, marker: Rect) {
         let colors = frame.colors();
         let center = marker.center();
-        let radius = marker.size().min_element() / 2.;
-        frame
-            .painter
-            .rect_bordered(marker, radius, colors.dialog, colors.border);
+        frame.painter.rect_bordered(
+            marker,
+            marker.size().min_element() * 0.5,
+            colors.dialog,
+            colors.border,
+        );
         let arrow = |symbol, offset| {
             crate::icon(
                 &frame.painter,
                 symbol,
-                Rect::from_center_size(center + offset, Vec2::splat(10.)),
+                square_at(center + offset, 10.),
                 colors.on_dialog,
             )
         };

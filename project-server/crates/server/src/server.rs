@@ -169,15 +169,14 @@ pub async fn serve(
         .map_err(|e| e.to_string())?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     eprintln!("Project server listening on {address}");
-    let discovery = if !address.ip().is_loopback()
-        && std::env::var("SHRIMPLY_PROJECT_SERVER_DISCOVERY").as_deref() != Ok("0")
-    {
+    let discovery = (!address.ip().is_loopback()
+        && std::env::var("SHRIMPLY_PROJECT_SERVER_DISCOVERY").as_deref() != Ok("0"))
+    .then(|| {
         advertise(address, authority.version.name.as_deref())
             .inspect_err(|e| eprintln!("Could not advertise the project server: {e}"))
             .ok()
-    } else {
-        None
-    };
+    })
+    .flatten();
 
     let metadata = serde_json::to_vec(&authority.version).map_err(|e| e.to_string())?;
     let login =
@@ -301,6 +300,15 @@ impl ProjectRpc {
         blocking(move || work(&mut authority.lock_store())).await
     }
 
+    async fn commit_publish(
+        &self,
+        id: Uuid,
+        publication: PublishRequest<PreparedDocument>,
+    ) -> Reply<rpc::Revision> {
+        let revision = self.store(move |s| s.publish(id, publication)).await?;
+        Ok(Response::new(rpc::Revision { revision }))
+    }
+
     async fn history_tx<T: Send + 'static>(
         &self,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, Failure> + Send + 'static,
@@ -312,8 +320,7 @@ impl ProjectRpc {
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )?;
             db.busy_timeout(Duration::from_secs(5))?;
-            let read = db.transaction()?;
-            work(&read)
+            work(&db.transaction()?)
         })
         .await
     }
@@ -419,21 +426,21 @@ impl maintenance_rpc::project_maintenance_server::ProjectMaintenance for Project
     ) -> Reply<maintenance_rpc::Empty> {
         let socket = self.maintenance_socket()?;
         let plan = request.into_inner();
-        maintenance::validate(&plan)?;
-        if self.0.version.git_hash.as_deref().unwrap_or_default() != plan.running_revision {
+        let action = maintenance::validate(&plan)?;
+        let running = self.0.version.git_hash.as_deref();
+        if running.unwrap_or_default() != plan.running_revision {
             return Err(Status::failed_precondition(
                 "The running project server build changed",
             ));
         }
-        if self.0.version.git_hash.as_deref() == Some(plan.revision.as_str()) {
+        if running == Some(plan.revision.as_str()) {
             return Err(Status::failed_precondition(
                 "The staged build is already running",
             ));
         }
-        let action = maintenance::action_name(&plan)?;
         let command = format!(
             "apply\t{action}\t{}\t{}\t{}\n",
-            plan.protocol, plan.version, plan.revision,
+            plan.protocol, plan.version, plan.revision
         );
         self.0.live.begin_maintenance()?;
         let result = maintenance::exchange(socket, &command)
@@ -561,13 +568,12 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let document = req.document;
         let (previous, root) = self.store(move |s| s.publication_base(project)).await?;
         let next = self
-            .history_tx(move |read| {
+            .history_tx(move |db| {
                 let id = project.to_string();
-                let reader = history::Reader {
-                    db: read,
-                    project: &id,
-                };
-                PreparedDocument::parse(&document, Some((reader, &previous, root)))
+                PreparedDocument::parse(
+                    &document,
+                    Some((history::Reader { db, project: &id }, &previous, root)),
+                )
             })
             .await?;
         let publication = PublishRequest {
@@ -582,8 +588,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 label
             },
         };
-        let revision = self.store(move |s| s.publish(project, publication)).await?;
-        Ok(Response::new(rpc::Revision { revision }))
+        self.commit_publish(project, publication).await
     }
 
     async fn list_revisions(
@@ -652,8 +657,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             media: Vec::new(),
             label: format!("Restore revision {from}"),
         };
-        let revision = self.store(move |s| s.publish(id, publication)).await?;
-        Ok(Response::new(rpc::Revision { revision }))
+        self.commit_publish(id, publication).await
     }
 
     async fn operation_receipt(&self, request: Request<rpc::Operation>) -> Reply<rpc::Revision> {
@@ -806,8 +810,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         request: Request<rpc::LiveId>,
     ) -> Reply<Self::SubscribeLiveStream> {
         let (project, item) = self.live_id(request.into_inner()).await?;
-        let channel = self.0.live.channel(project, item)?;
-        Ok(Response::new(Box::pin(channel.subscribe().map(Ok))))
+        Ok(Response::new(Box::pin(
+            self.0.live.channel(project, item)?.subscribe().map(Ok),
+        )))
     }
 
     async fn stat_blob(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Blob> {
@@ -845,8 +850,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             .file
             .file_name
             .as_deref()
-            .and_then(|n| Path::new(n).extension())
-            .and_then(|e| e.to_str())
+            .and_then(|n| Path::new(n).extension()?.to_str())
             .map(str::to_owned);
         value_reply(&info)
     }
@@ -1056,20 +1060,16 @@ fn validate_payload_size(bytes: &[u8]) -> Result<(), Status> {
     Ok(())
 }
 
-fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {
-    Ok(encode(value).map_err(Failure::storage)?)
-}
-
 fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
     Ok(Response::new(rpc::Value {
-        msgpack: encode_value(value)?,
+        msgpack: encode(value).map_err(Failure::storage)?,
     }))
 }
 
 fn document_reply(value: ProjectVersion<Document>) -> Reply<rpc::Document> {
     Ok(Response::new(rpc::Document {
         revision: value.revision,
-        document: encode_value(value.project.as_ref())?,
+        document: encode(value.project.as_ref()).map_err(Failure::storage)?,
     }))
 }
 

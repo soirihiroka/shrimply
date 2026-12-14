@@ -121,9 +121,7 @@ impl Renderer {
     ) -> Result<(usize, Vec<draw::Command>), String> {
         let context = draw::Context::new(options)?;
         let mut drawing = draw::Drawing::new(self, options.max_work);
-        let bounds = crate::geometry::rect([
-            0.,
-            0.,
+        let bounds = crate::geometry::rect_size([
             to_f64(options.logical_width)? as f32,
             to_f64(options.logical_height)? as f32,
         ]);
@@ -160,10 +158,7 @@ impl Renderer {
                 let recording = drawing
                     .renderer
                     .record_element(element, record_key, options, &context)?;
-                drawing.work = drawing
-                    .work
-                    .checked_sub(recording.work)
-                    .ok_or("render work budget exceeded")?;
+                drawing.charge(recording.work)?;
                 drawing.commands.push(draw::Command::Replay(recording));
             } else {
                 drawing.element(&context, element, Reveal::default())?;

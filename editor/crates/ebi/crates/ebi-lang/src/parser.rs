@@ -3,6 +3,8 @@ use ebi_core::{Diagnostic, GenericParameter, Span};
 use std::ops::RangeInclusive;
 mod markup;
 
+const REFINEMENT_OPS: [&str; 5] = ["<=", ">=", "==", "<", ">"];
+
 macro_rules! keywords {
     ($($variant:ident => $text:literal),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -967,32 +969,51 @@ impl Parser<'_> {
         }
         Ok(())
     }
+    fn delimited_angles<T>(
+        &mut self,
+        trailing: bool,
+        mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<(Vec<T>, usize), Diagnostic> {
+        let mut items = Vec::new();
+        loop {
+            items.push(item(self)?);
+            if !self.eat(",") {
+                break;
+            }
+            if trailing {
+                self.skip_lines();
+                if self.rest().starts_with('>') {
+                    break;
+                }
+            }
+        }
+        let end = self.offset + 1;
+        self.expect(">")?;
+        Ok((items, end))
+    }
     fn generics(&mut self, scope: Span) -> Result<Vec<GenericParameter<TypeExpr>>, Diagnostic> {
-        let mut names = vec![];
-        if self.eat("<") {
-            let full_scope = self.span_to(scope, self.text.len());
-            loop {
-                let (name, location) = self.declared_name()?;
-                self.push_decl(
+        if !self.eat("<") {
+            return Ok(vec![]);
+        }
+        let full_scope = self.span_to(scope, self.text.len());
+        Ok(self
+            .delimited_angles(false, |p| {
+                let (name, location) = p.declared_name()?;
+                p.push_decl(
                     name.clone(),
                     location,
                     full_scope,
                     DeclarationKind::TypeParameter,
                 );
-                let constraint = self.eat(":").then(|| self.ty()).transpose()?;
-                let default = self.eat("=").then(|| self.ty()).transpose()?;
-                names.push(GenericParameter {
+                let constraint = p.eat(":").then(|| p.ty()).transpose()?;
+                let default = p.eat("=").then(|| p.ty()).transpose()?;
+                Ok(GenericParameter {
                     name,
                     constraint,
                     default,
-                });
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            self.expect(">")?;
-        }
-        Ok(names)
+                })
+            })?
+            .0)
     }
     fn arguments(
         &mut self,
@@ -1024,6 +1045,25 @@ impl Parser<'_> {
         Ok(args)
     }
 
+    fn set_pending_argument(
+        &mut self,
+        frame: Option<usize>,
+        index: Option<usize>,
+        name: Option<String>,
+    ) {
+        let span = self.span();
+        if let (Some(frame), Some(calls)) = (frame, &mut self.pending_calls) {
+            if let Some(index) = index {
+                calls[frame].argument = index;
+            }
+            calls[frame].argument_name = name;
+            calls[frame].argument_span = Some(Span {
+                end: span.start,
+                ..span
+            });
+        }
+    }
+
     fn argument_list(
         &mut self,
         frame: Option<usize>,
@@ -1032,14 +1072,7 @@ impl Parser<'_> {
         let mut index = 0;
         self.delimited_into(args, ")", false, |p| {
             let argument_span = p.span();
-            if let (Some(frame), Some(calls)) = (frame, &mut p.pending_calls) {
-                calls[frame].argument = index;
-                calls[frame].argument_name = None;
-                calls[frame].argument_span = Some(Span {
-                    end: argument_span.start,
-                    ..argument_span
-                });
-            }
+            p.set_pending_argument(frame, Some(index), None);
             let candidate = p.expr(0)?;
             if p.is(":") {
                 return Err(p.error("named arguments use '='; write name=value. ':' is reserved for type annotations and dictionary entries"));
@@ -1053,14 +1086,7 @@ impl Parser<'_> {
                     candidate.span.start + name.len(),
                     "property.argument",
                 );
-                let argument_span = p.span();
-                if let (Some(frame), Some(calls)) = (frame, &mut p.pending_calls) {
-                    calls[frame].argument_name = Some(name.clone());
-                    calls[frame].argument_span = Some(Span {
-                        end: argument_span.start,
-                        ..argument_span
-                    });
-                }
+                p.set_pending_argument(frame, None, Some(name.clone()));
                 (Some(name), p.expr(0)?)
             } else {
                 if frame.is_some()
@@ -1425,7 +1451,7 @@ impl Parser<'_> {
                 TypeExpr::Named(name, args)
             };
             while p.numeric_refinement_ahead() {
-                let operator = ["<=", ">=", "==", "<", ">"]
+                let operator = REFINEMENT_OPS
                     .into_iter()
                     .find(|operator| p.is(operator))
                     .expect("numeric comparison");
@@ -1439,22 +1465,18 @@ impl Parser<'_> {
             {
                 p.expect(operator)?;
                 let right = p.type_expression(precedence + 1)?;
-                out = match operator {
-                    "|" => match out {
-                        TypeExpr::Union(mut values) => {
-                            values.push(right);
-                            TypeExpr::Union(values)
-                        }
-                        left => TypeExpr::Union(vec![left, right]),
-                    },
-                    "&" => match out {
-                        TypeExpr::Intersection(mut values) => {
-                            values.push(right);
-                            TypeExpr::Intersection(values)
-                        }
-                        left => TypeExpr::Intersection(vec![left, right]),
-                    },
-                    _ => TypeExpr::Difference(Box::new(out), Box::new(right)),
+                out = match (operator, out) {
+                    ("|", TypeExpr::Union(mut v)) => {
+                        v.push(right);
+                        TypeExpr::Union(v)
+                    }
+                    ("|", left) => TypeExpr::Union(vec![left, right]),
+                    ("&", TypeExpr::Intersection(mut v)) => {
+                        v.push(right);
+                        TypeExpr::Intersection(v)
+                    }
+                    ("&", left) => TypeExpr::Intersection(vec![left, right]),
+                    (_, left) => TypeExpr::Difference(Box::new(left), Box::new(right)),
                 };
             }
             Ok(out)
@@ -1483,7 +1505,7 @@ impl Parser<'_> {
     }
 
     fn numeric_refinement_ahead(&self) -> bool {
-        ["<=", ">=", "==", "<", ">"].into_iter().any(|operator| {
+        REFINEMENT_OPS.into_iter().any(|operator| {
             self.rest()
                 .strip_prefix(operator)
                 .and_then(Self::after_numeric_literal)
@@ -1616,32 +1638,20 @@ impl Parser<'_> {
                 parser.ty()
             }
         };
-        let mut types = Vec::new();
-        loop {
-            let candidate = parse_argument(self)?;
-            let arg = if self.eat("=") {
+        self.delimited_angles(true, |p| {
+            let candidate = parse_argument(p)?;
+            if p.eat("=") {
                 let TypeExpr::Named(name, args) = candidate else {
-                    return Err(self.error("named type argument requires a parameter name"));
+                    return Err(p.error("named type argument requires a parameter name"));
                 };
                 if !args.is_empty() || name.contains('.') {
-                    return Err(self.error("named type argument requires a parameter name"));
+                    return Err(p.error("named type argument requires a parameter name"));
                 }
-                TypeExpr::NamedArgument(name, Box::new(parse_argument(self)?))
+                Ok(TypeExpr::NamedArgument(name, Box::new(parse_argument(p)?)))
             } else {
-                candidate
-            };
-            types.push(arg);
-            if !self.eat(",") {
-                break;
+                Ok(candidate)
             }
-            self.skip_lines();
-            if self.rest().starts_with('>') {
-                break;
-            }
-        }
-        let end = self.offset + 1;
-        self.expect(">")?;
-        Ok((types, end))
+        })
     }
 
     fn subscript(&mut self, left: Expr, span: Span) -> Result<Expr, Diagnostic> {
@@ -1862,18 +1872,15 @@ impl Parser<'_> {
             self.restore(mark);
             return Ok(capabilities);
         }
-        loop {
-            let capability = ebi_core::FnCapability::ALL.into_iter().find(|capability| self.is(capability.name()))
-                .ok_or_else(|| self.error("expected function capability mut, sig or ref; put generic type arguments in a separate <T> group"))?;
-            self.expect(capability.name())?;
+        self.delimited_angles(false, |p| {
+            let capability = ebi_core::FnCapability::ALL.into_iter().find(|c| p.is(c.name()))
+                .ok_or_else(|| p.error("expected function capability mut, sig or ref; put generic type arguments in a separate <T> group"))?;
+            p.expect(capability.name())?;
             if !capabilities.insert(capability) {
-                return Err(self.error("duplicate function capability"));
+                return Err(p.error("duplicate function capability"));
             }
-            if !self.eat(",") {
-                break;
-            }
-        }
-        self.expect(">")?;
+            Ok(())
+        })?;
         Ok(capabilities)
     }
     fn function_kind(

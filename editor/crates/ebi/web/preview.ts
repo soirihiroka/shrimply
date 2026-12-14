@@ -91,13 +91,16 @@ export function mountPreview(
   signal.addEventListener("abort", onOuterAbort, { once: true });
   const activeSignal = session.signal;
 
+  const hidePlaybar = () => {
+    playback.hidden = timeline.hidden = true;
+    playbar.setAttribute("aria-hidden", "true");
+  };
   panel.removeAttribute("data-inactive");
   panel.removeAttribute("data-controls-visible");
   playback.setAttribute("aria-label", "Pause");
   playback.title = "Pause";
   icon.setAttribute("d", pauseIcon);
-  playback.hidden = timeline.hidden = true;
-  playbar.setAttribute("aria-hidden", "true");
+  hidePlaybar();
   status.textContent = "";
 
   let requested: Evaluation | undefined;
@@ -125,18 +128,20 @@ export function mountPreview(
   let hoveringPlaybar = false;
   let scrubbing = false;
   let hideTimer = 0;
+  const clearHideTimer = () => {
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+  };
   let frameRate = defaultFrameRate;
   void refreshRate.then((rate) => { frameRate = rate; });
 
   function hideControls() {
-    clearTimeout(hideTimer);
-    hideTimer = 0;
+    clearHideTimer();
     panel.removeAttribute("data-controls-visible");
   }
 
   function showControls() {
-    clearTimeout(hideTimer);
-    hideTimer = 0;
+    clearHideTimer();
     panel.setAttribute("data-controls-visible", "");
     if (!paused && !hoveringPlaybar && !scrubbing) {
       hideTimer = window.setTimeout(hideControls, 3000);
@@ -307,8 +312,7 @@ export function mountPreview(
         }
       }
       failed = true;
-      playback.hidden = timeline.hidden = true;
-      playbar.setAttribute("aria-hidden", "true");
+      hidePlaybar();
       if (!preparing) stopLoading();
       status.textContent = describe(error);
     } finally {
@@ -358,14 +362,13 @@ export function mountPreview(
     schedule();
   }, { signal: activeSignal });
 
-  previewBox.addEventListener("pointerenter", () => {
+  const revealPreview = () => {
     hoveringPreview = true;
     showControls();
-  }, { signal: activeSignal });
-  previewBox.addEventListener("pointermove", () => {
-    hoveringPreview = true;
-    showControls();
-  }, { signal: activeSignal });
+  };
+  for (const type of ["pointerenter", "pointermove"] as const) {
+    previewBox.addEventListener(type, revealPreview, { signal: activeSignal });
+  }
   previewBox.addEventListener("pointerleave", () => {
     hoveringPreview = false;
     hoveringPlaybar = false;
@@ -373,8 +376,7 @@ export function mountPreview(
   }, { signal: activeSignal });
   playbar.addEventListener("pointerenter", () => {
     hoveringPlaybar = true;
-    clearTimeout(hideTimer);
-    hideTimer = 0;
+    clearHideTimer();
     panel.setAttribute("data-controls-visible", "");
   }, { signal: activeSignal });
   playbar.addEventListener("pointerleave", () => {
@@ -383,8 +385,7 @@ export function mountPreview(
   }, { signal: activeSignal });
   timeline.addEventListener("pointerdown", () => {
     scrubbing = true;
-    clearTimeout(hideTimer);
-    hideTimer = 0;
+    clearHideTimer();
   }, { signal: activeSignal });
   const endScrub = () => {
     if (!scrubbing) return;
@@ -392,8 +393,9 @@ export function mountPreview(
     if (hoveringPreview) showControls();
     else hideControls();
   };
-  window.addEventListener("pointerup", endScrub, { signal: activeSignal });
-  window.addEventListener("pointercancel", endScrub, { signal: activeSignal });
+  for (const type of ["pointerup", "pointercancel"] as const) {
+    window.addEventListener(type, endScrub, { signal: activeSignal });
+  }
 
   function dispose(showInactive = true): Promise<void> {
     if (disposed) return disposed;
@@ -408,8 +410,7 @@ export function mountPreview(
       panel.removeAttribute("data-loading");
       panel.removeAttribute("data-preview-ready");
       panel.setAttribute("data-inactive", "");
-      playback.hidden = timeline.hidden = true;
-      playbar.setAttribute("aria-hidden", "true");
+      hidePlaybar();
       status.textContent = "";
     }
     disposed = Promise.allSettled([drawing, player]).then(([, initialized]) => {

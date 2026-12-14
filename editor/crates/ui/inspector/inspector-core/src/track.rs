@@ -1,4 +1,4 @@
-use shrimply_editor_state::player_state::{self, ProjectChange};
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{ItemKind, Project, TrackAddress};
 use shrimply_timeline_edit::edit;
 
@@ -31,13 +31,13 @@ pub(crate) fn details(project: &Project, address: &TrackAddress) -> Vec<Inspecto
             track_id,
         } => project
             .video_tracks_for_path(sequence_path)
-            .and_then(|tracks| tracks.iter().position(|t| t.id == *track_id)),
+            .and_then(|ts| ts.iter().position(|t| t.id == *track_id)),
         TrackAddress::Audio {
             sequence_path,
             track_id,
         } => project
             .audio_tracks_for_path(sequence_path)
-            .and_then(|tracks| tracks.iter().position(|t| t.id == *track_id)),
+            .and_then(|ts| ts.iter().position(|t| t.id == *track_id)),
     };
     let Some(ordinal) = ordinal else {
         return Vec::new();
@@ -45,7 +45,7 @@ pub(crate) fn details(project: &Project, address: &TrackAddress) -> Vec<Inspecto
     vec![
         InspectorDetail {
             label: "Type",
-            value: title(address.kind()).to_string(),
+            value: title(address.kind()).into(),
         },
         InspectorDetail {
             label: "Track",
@@ -68,19 +68,16 @@ impl InspectorController {
         shrimply_project_document::project::commit_edit(&project, "toggle-track-enabled");
         let duration = project.duration();
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                duration: Some(duration),
-                audio: kind == ItemKind::Audio,
-                audio_beats: kind == ItemKind::Audio,
-                audio_waveforms: kind == ItemKind::Audio,
-                video: kind == ItemKind::Video,
-                captions: kind == ItemKind::Caption,
-                inspector: true,
-                ..ProjectChange::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            duration: Some(duration),
+            audio: kind == ItemKind::Audio,
+            audio_beats: kind == ItemKind::Audio,
+            audio_waveforms: kind == ItemKind::Audio,
+            video: kind == ItemKind::Video,
+            captions: kind == ItemKind::Caption,
+            inspector: true,
+            ..ProjectChange::default()
+        });
         Ok(())
     }
 
@@ -97,14 +94,11 @@ impl InspectorController {
         }
         shrimply_project_document::project::commit_edit(&project, "set-caption-track-language");
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                captions: true,
-                inspector: true,
-                ..ProjectChange::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            captions: true,
+            inspector: true,
+            ..ProjectChange::default()
+        });
         Ok(())
     }
 }

@@ -27,9 +27,7 @@ from api.video_generation.catalog import MODELS as VIDEO_GENERATION_MODELS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("shrimply.server")
-
-with (Path(__file__).parent.parent / "pyproject.toml").open("rb") as _f:
-    SERVER_VERSION = tomllib.load(_f)["project"]["version"]
+SERVER_VERSION = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
 def read_git_hash() -> str:
@@ -56,10 +54,7 @@ async def lifespan(_app: Server) -> AsyncGenerator[None]:
 
 
 def create_app() -> Server:
-    app = Server(
-        title="Shrimply Server", version=SERVER_VERSION,
-        docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan,
-    )
+    app = Server(title="Shrimply Server", version=SERVER_VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"],
         allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Content-Type", "Shrimply-Job-ID"],
@@ -69,26 +64,24 @@ def create_app() -> Server:
     def get_status() -> Response:
         return respond(HTTPStatus.OK, server_status(SERVER_VERSION, SERVER_GIT_HASH))
 
-    @app.get("/tts/models")
-    def get_tts_models() -> Response:
-        return respond(HTTPStatus.OK, ModelsResponse(models=TTS_MODELS))
+    def _models_route(get_models):
+        return lambda: respond(HTTPStatus.OK, ModelsResponse[object](models=list(get_models())))
 
-    @app.get("/pneuma/models")
-    def get_pneuma_models() -> Response:
-        return respond(HTTPStatus.OK, ModelsResponse(models=pneuma_models()))
-
-    @app.get("/video-generation/models")
-    def get_video_generation_models() -> Response:
-        return respond(HTTPStatus.OK, ModelsResponse(models=VIDEO_GENERATION_MODELS))
+    for path, get_models in (
+        ("/tts/models", lambda: TTS_MODELS),
+        ("/pneuma/models", pneuma_models),
+        ("/video-generation/models", lambda: VIDEO_GENERATION_MODELS),
+    ):
+        app.add_api_route(path, _models_route(get_models), methods=["GET"])
 
     @app.put("/compute/device")
     def select_compute_device(request: Request) -> Response:
         log_request(request, "compute-device selection")
-        device_values = request.query_params.getlist("device")
-        if len(device_values) != 1:
+        vals = request.query_params.getlist("device")
+        if len(vals) != 1:
             return respond_error(HTTPStatus.BAD_REQUEST, "invalid_device", "Exactly one compute device is required")
         try:
-            gpu.select_device(device_values[0])
+            gpu.select_device(vals[0])
         except ValueError as exc:
             return respond_error(HTTPStatus.BAD_REQUEST, "invalid_device", str(exc))
         except BlockingIOError as exc:

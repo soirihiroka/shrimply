@@ -5,7 +5,7 @@ use crate::items::{
     ItemEdge, item_natural_end_edges_at_address, item_natural_resize_candidates_at_address,
     item_natural_snap_targets_for_item,
 };
-use crate::project::{ItemAddress, ItemRef, Project, Time, TrackAddress};
+use crate::project::{ItemRef, Project, Time, TrackAddress};
 pub use shrimply_timeline_snap::SnapRepo;
 use shrimply_timeline_snap::{SnapQuery, SnapSources, TLSnappable};
 
@@ -88,36 +88,6 @@ pub struct Cache {
     last_query: Option<(Option<Time>, Time)>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_drag_item(
-    project: &Project,
-    address: &ItemAddress,
-    origin: Time,
-    start: Time,
-    end: Time,
-    is_move: bool,
-    is_end_edge: bool,
-    offsets: &mut Vec<Time>,
-    candidates: &mut Vec<Time>,
-) {
-    let offset = if is_end_edge { end } else { start }.signed_sub(origin);
-    offsets.push(offset);
-    if is_move {
-        offsets.push(end.signed_sub(origin));
-        offsets.extend(
-            item_natural_end_edges_at_address(project, address)
-                .into_iter()
-                .map(|t| t.signed_sub(origin)),
-        );
-    } else {
-        candidates.extend(
-            item_natural_resize_candidates_at_address(project, address)
-                .into_iter()
-                .map(|t| t.signed_sub(offset)),
-        );
-    }
-}
-
 pub fn update(
     project: &Project,
     revision: u64,
@@ -158,6 +128,18 @@ pub fn update(
             drag_changed = true;
         }
     } else {
+        let root_items = |items: &[crate::items::DraggedGroupItem]| -> Vec<_> {
+            items
+                .iter()
+                .filter_map(|i| {
+                    Some((
+                        crate::selection_state::item_address(project, i.key)?,
+                        i.start,
+                        i.end,
+                    ))
+                })
+                .collect()
+        };
         let (mode, origin, is_move, is_end, items): (u8, Time, bool, bool, Vec<_>) =
             if let Some(drag) = request.folded_drag {
                 let (mode, is_move, is_end) = match drag.kind {
@@ -173,34 +155,24 @@ pub fn update(
                     .collect();
                 (mode, origin, is_move, is_end, items)
             } else if let Some(group) = request.dragged_group {
-                let items = group
-                    .items
-                    .iter()
-                    .filter_map(|i| {
-                        Some((
-                            crate::selection_state::item_address(project, i.key)?,
-                            i.start,
-                            i.end,
-                        ))
-                    })
-                    .collect();
-                (4, group.grabbed_start, true, false, items)
+                (
+                    4,
+                    group.grabbed_start,
+                    true,
+                    false,
+                    root_items(&group.items),
+                )
             } else {
                 let drag = request.resize_drag.expect("checked has_drag");
                 let is_end = drag.edge == ItemEdge::End;
                 let origin = if is_end { drag.end } else { drag.start };
-                let items = drag
-                    .items
-                    .iter()
-                    .filter_map(|i| {
-                        Some((
-                            crate::selection_state::item_address(project, i.key)?,
-                            i.start,
-                            i.end,
-                        ))
-                    })
-                    .collect();
-                (if is_end { 6 } else { 5 }, origin, false, is_end, items)
+                (
+                    if is_end { 6 } else { 5 },
+                    origin,
+                    false,
+                    is_end,
+                    root_items(&drag.items),
+                )
             };
         let mut ids: Vec<_> = items.iter().map(|(a, _, _)| a.item_id()).collect();
         ids.sort_unstable();
@@ -213,17 +185,22 @@ pub fn update(
             cache.cached_offsets.clear();
             cache.cached_candidates.clear();
             for (address, start, end) in &items {
-                collect_drag_item(
-                    project,
-                    address,
-                    origin,
-                    *start,
-                    *end,
-                    is_move,
-                    is_end,
-                    &mut cache.cached_offsets,
-                    &mut cache.cached_candidates,
-                );
+                let offset = if is_end { *end } else { *start }.signed_sub(origin);
+                cache.cached_offsets.push(offset);
+                if is_move {
+                    cache.cached_offsets.push(end.signed_sub(origin));
+                    cache.cached_offsets.extend(
+                        item_natural_end_edges_at_address(project, address)
+                            .into_iter()
+                            .map(|t| t.signed_sub(origin)),
+                    );
+                } else {
+                    cache.cached_candidates.extend(
+                        item_natural_resize_candidates_at_address(project, address)
+                            .into_iter()
+                            .map(|t| t.signed_sub(offset)),
+                    );
+                }
             }
             cache.drag_key = Some(drag_key);
             drag_changed = true;

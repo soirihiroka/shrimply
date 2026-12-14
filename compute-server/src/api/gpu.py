@@ -1,4 +1,7 @@
 import gc
+from importlib.machinery import ModuleSpec
+import sys
+import types
 from typing import Literal
 
 import torch
@@ -27,9 +30,7 @@ def bf16_supported(selected: str | torch.device | None = None) -> bool:
 def inference_dtype(selected: str | torch.device, precision: Precision = "auto") -> torch.dtype:
     dev = torch.device(selected)
     if precision == "auto":
-        if dev.type != "cuda":
-            return torch.float32
-        return torch.bfloat16 if bf16_supported(dev) else torch.float16
+        return torch.float32 if dev.type != "cuda" else (torch.bfloat16 if bf16_supported(dev) else torch.float16)
     if precision == "bfloat16":
         if dev.type == "cuda" and not bf16_supported(dev):
             raise ValueError("The selected GPU does not support native BF16. Choose Automatic, FP16, or FP32.")
@@ -38,11 +39,9 @@ def inference_dtype(selected: str | torch.device, precision: Precision = "auto")
 
 
 def generate_token_ids(model: torch.nn.Module, *args: object, **kwargs: object) -> torch.Tensor:
-    generate = getattr(model, "generate", None)
-    if not callable(generate):
+    if not callable(generate := getattr(model, "generate", None)):
         raise TypeError(f"{type(model).__name__} does not support generation")
-    token_ids = generate(*args, **kwargs)
-    if not isinstance(token_ids, torch.Tensor):
+    if not isinstance(token_ids := generate(*args, **kwargs), torch.Tensor):
         raise TypeError(f"{type(model).__name__} returned invalid token IDs")
     return token_ids
 
@@ -61,6 +60,19 @@ def clear_cuda_cache(selected: str | torch.device | None = None, *, collect: boo
     if dev.type == "cuda" and torch.cuda.is_available():
         with torch.cuda.device(dev):
             torch.cuda.empty_cache()
+
+
+def stub_module(name: str, *, package: bool = False, replace: bool = False, **attrs: object) -> types.ModuleType:
+    mod = types.ModuleType(name)
+    mod.__spec__ = ModuleSpec(name, loader=None, is_package=package)
+    if package:
+        mod.__path__ = []
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    if replace:
+        sys.modules[name] = mod
+        return mod
+    return sys.modules.setdefault(name, mod)
 
 
 def select_device(selected: str) -> None:

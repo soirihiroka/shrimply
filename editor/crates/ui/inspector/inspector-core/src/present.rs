@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     ControlKind, InspectorControl, InspectorControlAction, InspectorRuntime, InspectorSection,
-    KeyframeCommits, LayeredState, NumberSpec, keyframe_graph,
+    KeyframeCommits, LayeredState, NumberConstraint, NumberMapping, NumberSpec, keyframe_graph,
 };
 
 pub(crate) const UNIT: NumberSpec = num(0.0, 1.0, 0.01, 2, "");
@@ -19,6 +19,7 @@ pub(crate) const PX_F32: NumberSpec = num(-1_000_000.0, 1_000_000.0, 0.01, 2, "p
 pub(crate) const DEG: NumberSpec = num(-1_000_000.0, 1_000_000.0, 1.0, 2, "deg");
 pub(crate) const DEG_SYM: NumberSpec = NumberSpec { unit: "°", ..DEG };
 pub(crate) const POS_3D: NumberSpec = num(-1_000_000.0, 1_000_000.0, 0.1, 2, "");
+pub(crate) const DEF_MAX: f64 = 1_000_000.0;
 
 pub(crate) const fn num(
     minimum: f64,
@@ -48,6 +49,21 @@ pub(crate) const fn min_px(minimum: f64) -> NumberSpec {
     NumberSpec { minimum, ..PX_INT }
 }
 
+pub(crate) fn fraction_spec(
+    min: panko_core::Fraction,
+    max: panko_core::Fraction,
+    step: panko_core::Fraction,
+) -> NumberSpec {
+    use panko_core::fraction_as_f64;
+    num(
+        fraction_as_f64(min),
+        fraction_as_f64(max),
+        fraction_as_f64(step),
+        crate::tts::decimal_places(step) as i32,
+        "",
+    )
+}
+
 pub(crate) fn json(value: &impl Serialize) -> serde_json::Value {
     serde_json::to_value(value).expect("inspector value must serialize")
 }
@@ -70,7 +86,7 @@ pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
     text: &str,
     label: &str,
 ) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string()))
+    serde_json::from_value(serde_json::Value::String(text.into()))
         .map_err(|error| format!("invalid {label} {text}: {error}"))
 }
 
@@ -80,6 +96,18 @@ pub(crate) fn eval_time(runtime: InspectorRuntime) -> Time {
 
 pub(crate) fn number_spec(r: NumberRange) -> NumberSpec {
     num(r.min, r.max, r.step, r.digits, r.unit)
+}
+
+pub(crate) fn rgba_components(c: Color<u8>) -> Vec<String> {
+    [c.r, c.g, c.b, c.a].map(|v| v.to_string()).to_vec()
+}
+
+pub(crate) fn color_control(
+    path: impl Into<String>,
+    label: impl Into<String>,
+    color: Color<u8>,
+) -> InspectorControl {
+    InspectorControl::new(ControlKind::Color, path, label).components(rgba_components(color))
 }
 
 fn attach_timeline<T: shrimply_property_model::timeline_value::TimelineValueType>(
@@ -109,14 +137,12 @@ pub(crate) fn layered_scalar(
     commit: &'static str,
 ) -> InspectorControl {
     let path = path.into();
-    let c = InspectorControl::new(ControlKind::LayeredNumber, &path, label)
+    let mut c = InspectorControl::new(ControlKind::LayeredNumber, &path, label)
         .value(tl.value_at(eval_time(rt)).to_string())
         .number(spec);
-    let c = if width > 0 {
-        c.width_characters(width)
-    } else {
-        c
-    };
+    if width > 0 {
+        c = c.width_characters(width);
+    }
     attach_timeline(
         c,
         path,
@@ -124,31 +150,6 @@ pub(crate) fn layered_scalar(
         keyframe_graph::scalar_graph(tl, rt, f64::from),
         commit,
     )
-}
-
-pub(crate) fn layered_u32(
-    path: impl Into<String>,
-    label: impl Into<String>,
-    tl: &TimelineValue<u32>,
-    rt: InspectorRuntime,
-    (min, max): (u32, u32),
-    width: i32,
-    (edit_commit, kf_commit, expr_commit): (&'static str, &'static str, &'static str),
-) -> InspectorControl {
-    let path = path.into();
-    let c = InspectorControl::new(ControlKind::LayeredNumber, &path, label)
-        .value(tl.value_at(eval_time(rt)).to_string())
-        .number(int_range(f64::from(min), f64::from(max), ""))
-        .unsigned_integer_timeline()
-        .width_characters(width);
-    attach_timeline(
-        c,
-        path,
-        tl,
-        keyframe_graph::raw_graph(tl, rt, |v| f64::from(*v)),
-        edit_commit,
-    )
-    .timeline_commits(kf_commit, expr_commit)
 }
 
 pub(crate) fn layered_vec2(
@@ -177,32 +178,6 @@ pub(crate) fn layered_vec2(
     if lock { c.lock() } else { c }
 }
 
-pub(crate) fn layered_vec3(
-    path: impl Into<String>,
-    label: impl Into<String>,
-    tl: &TimelineValue<panko::Vec3>,
-    rt: InspectorRuntime,
-    spec: NumberSpec,
-    lock: bool,
-    commit: &'static str,
-) -> InspectorControl {
-    let path = path.into();
-    let v = tl.value_at(eval_time(rt));
-    let c = InspectorControl::new(ControlKind::LayeredVector3, &path, label)
-        .components(vec![v.x.to_string(), v.y.to_string(), v.z.to_string()])
-        .number(spec)
-        .width_characters(5)
-        .prefixes(["X", "Y", "Z"]);
-    let c = attach_timeline(
-        c,
-        path,
-        tl,
-        keyframe_graph::speed_graph(tl, rt, <panko::Vec3 as TimelineVector>::distance),
-        commit,
-    );
-    if lock { c.lock() } else { c }
-}
-
 pub(crate) fn layered_color(
     path: impl Into<String>,
     label: impl Into<String>,
@@ -211,9 +186,8 @@ pub(crate) fn layered_color(
     commit: &'static str,
 ) -> InspectorControl {
     let path = path.into();
-    let v = tl.value_at(eval_time(rt));
     let c = InspectorControl::new(ControlKind::LayeredColor, &path, label)
-        .components([v.r, v.g, v.b, v.a].map(|x| x.to_string()).to_vec());
+        .components(rgba_components(tl.value_at(eval_time(rt))));
     attach_timeline(
         c,
         path,
@@ -271,7 +245,7 @@ pub(crate) fn choice(
         path,
         label,
         selected,
-        options.iter().map(|&(v, l)| (v.to_string(), l.to_string())),
+        options.iter().map(|&(v, l)| (v.into(), l.into())),
     );
     if commit.is_empty() {
         c
@@ -287,15 +261,17 @@ pub(crate) fn enum_choice<T: Copy + Serialize>(
     options: &[(T, &str)],
     commit: &'static str,
 ) -> InspectorControl {
-    crate::selector::selector(
+    let c = crate::selector::selector(
         path,
         label,
         enum_text(selected),
-        options
-            .iter()
-            .map(|(v, l)| (enum_text(*v), (*l).to_string())),
-    )
-    .immediate_commit(commit)
+        options.iter().map(|(v, l)| (enum_text(*v), (*l).into())),
+    );
+    if commit.is_empty() {
+        c
+    } else {
+        c.immediate_commit(commit)
+    }
 }
 
 pub(crate) fn toggle(
@@ -323,10 +299,42 @@ pub(crate) fn action_button(
         .value(value)
         .action(action);
     if !icon.is_empty() {
-        c.prefix_icon = icon.to_string();
+        c.prefix_icon = icon.into();
     }
     c
 }
+
+/// Build `[(concat!(prefix, "/", field), json(&obj.field)), ...]` with zero path allocation.
+macro_rules! json_fields {
+    ($prefix:literal, $obj:expr; $($field:ident),* $(,)?) => {
+        [ $((concat!($prefix, "/", stringify!($field)), $crate::present::json(&$obj.$field))),* ]
+    };
+}
+pub(crate) use json_fields;
+
+/// Declaratively populate a `SectionBuilder` from fields of a struct.
+macro_rules! fields {
+    ($b:expr, $obj:expr; $( $kind:ident $field:ident => $label:expr $(, $arg:expr)* ; )*) => {{
+        $( $crate::present::fields!(@one $b, $obj, stringify!($field), $kind, $field, $label $(, $arg)*); )*
+    }};
+    ($b:expr, $obj:expr, $pre:literal; $( $kind:ident $field:ident => $label:expr $(, $arg:expr)* ; )*) => {{
+        $( $crate::present::fields!(@one $b, $obj, concat!($pre, stringify!($field)), $kind, $field, $label $(, $arg)*); )*
+    }};
+    (@one $b:expr, $obj:expr, $p:expr, f32, $f:ident, $l:expr, $s:expr) => { $b.f32($p, $l, &$obj.$f, $s); };
+    (@one $b:expr, $obj:expr, $p:expr, f32_c, $f:ident, $l:expr, $s:expr) => { $b.f32_c($p, $l, &$obj.$f, $s); };
+    (@one $b:expr, $obj:expr, $p:expr, int, $f:ident, $l:expr, $s:expr) => { $b.int($p, $l, &$obj.$f, $s); };
+    (@one $b:expr, $obj:expr, $p:expr, int_c, $f:ident, $l:expr, $lo:expr, $hi:expr, $u:expr) => { $b.int_c($p, $l, &$obj.$f, $lo, $hi, $u); };
+    (@one $b:expr, $obj:expr, $p:expr, u32, $f:ident, $l:expr, $lo:expr, $hi:expr, $c:expr) => { $b.u32($p, $l, &$obj.$f, $lo, $hi, $c); };
+    (@one $b:expr, $obj:expr, $p:expr, vec2, $f:ident, $l:expr, $s:expr) => { $b.vec2($p, $l, &$obj.$f, $s, false); };
+    (@one $b:expr, $obj:expr, $p:expr, vec2_lock, $f:ident, $l:expr, $s:expr) => { $b.vec2($p, $l, &$obj.$f, $s, true); };
+    (@one $b:expr, $obj:expr, $p:expr, vec3, $f:ident, $l:expr, $s:expr) => { $b.vec3($p, $l, &$obj.$f, $s); };
+    (@one $b:expr, $obj:expr, $p:expr, vec3_lock, $f:ident, $l:expr, $s:expr) => { $b.vec3_locked($p, $l, &$obj.$f, $s, true); };
+    (@one $b:expr, $obj:expr, $p:expr, color, $f:ident, $l:expr) => { $b.color($p, $l, &$obj.$f); };
+    (@one $b:expr, $obj:expr, $p:expr, bool_tl, $f:ident, $l:expr) => { $b.bool_tl($p, $l, &$obj.$f); };
+    (@one $b:expr, $obj:expr, $p:expr, step, $f:ident, $l:expr, $c:expr) => { $b.step($p, $l, &$obj.$f, $c, false); };
+    (@one $b:expr, $obj:expr, $p:expr, choice, $f:ident, $l:expr, $o:expr, $c:expr) => { $b.choice($p, $l, $crate::present::enum_text($obj.$f), $o, $c); };
+}
+pub(crate) use fields;
 
 pub(crate) struct SectionBuilder {
     base: String,
@@ -387,7 +395,7 @@ impl SectionBuilder {
 
     pub(crate) fn path(&self, field: &str) -> String {
         if self.base.is_empty() || field.starts_with('/') {
-            field.to_string()
+            field.into()
         } else {
             format!("{}/{field}", self.base)
         }
@@ -404,7 +412,7 @@ impl SectionBuilder {
         label: &str,
         tl: &TimelineValue<f32>,
         spec: NumberSpec,
-        (mapping, constrained): (crate::NumberMapping, bool),
+        (mapping, constrained): (NumberMapping, bool),
         integer: bool,
     ) -> &mut Self {
         let mut c = layered_scalar(
@@ -416,7 +424,7 @@ impl SectionBuilder {
             self.scalar_width,
             self.scalar_commit,
         );
-        if mapping != crate::NumberMapping::Linear {
+        if mapping != NumberMapping::Linear {
             let stored = f64::from(tl.value_at(eval_time(self.runtime)));
             c = c
                 .value(mapping.display(stored, 1.0).to_string())
@@ -430,9 +438,9 @@ impl SectionBuilder {
         }
         if constrained {
             let def = NumberSpec::default();
-            c = c.number_constraint(crate::NumberConstraint {
+            c = c.number_constraint(NumberConstraint {
                 minimum: (spec.minimum != def.minimum).then_some(spec.minimum),
-                maximum: if mapping == crate::NumberMapping::FocalLengthMillimeters {
+                maximum: if mapping == NumberMapping::FocalLengthMillimeters {
                     Some(179.0)
                 } else {
                     (spec.maximum != def.maximum).then_some(spec.maximum)
@@ -455,9 +463,19 @@ impl SectionBuilder {
             label,
             tl,
             spec,
-            (crate::NumberMapping::Linear, false),
+            (NumberMapping::Linear, false),
             false,
         )
+    }
+
+    pub(crate) fn f32_c(
+        &mut self,
+        field: &str,
+        label: &str,
+        tl: &TimelineValue<f32>,
+        spec: NumberSpec,
+    ) -> &mut Self {
+        self.f32_mapped(field, label, tl, spec, (NumberMapping::Linear, true), false)
     }
 
     pub(crate) fn int(
@@ -467,14 +485,54 @@ impl SectionBuilder {
         tl: &TimelineValue<f32>,
         spec: NumberSpec,
     ) -> &mut Self {
+        self.f32_mapped(field, label, tl, spec, (NumberMapping::Linear, false), true)
+    }
+
+    pub(crate) fn int_c(
+        &mut self,
+        field: &str,
+        label: &str,
+        tl: &TimelineValue<f32>,
+        min: f64,
+        max: f64,
+        unit: &'static str,
+    ) -> &mut Self {
         self.f32_mapped(
             field,
             label,
             tl,
-            spec,
-            (crate::NumberMapping::Linear, false),
+            int_range(min, max, unit),
+            (NumberMapping::Linear, true),
             true,
         )
+    }
+
+    pub(crate) fn pct_f32(
+        &mut self,
+        field: &str,
+        label: &str,
+        tl: &TimelineValue<f32>,
+        spec: NumberSpec,
+        constraint: Option<(f64, f64)>,
+    ) -> &mut Self {
+        let mut c = layered_scalar(
+            self.path(field),
+            label,
+            tl,
+            self.runtime,
+            spec,
+            self.scalar_width,
+            self.scalar_commit,
+        )
+        .scale_number_display(100.0);
+        if let Some((min, max)) = constraint {
+            c = c.number_constraint(NumberConstraint {
+                minimum: Some(min),
+                maximum: Some(max),
+                integer: false,
+            });
+        }
+        self.add(c)
     }
 
     pub(crate) fn u32(
@@ -484,17 +542,24 @@ impl SectionBuilder {
         tl: &TimelineValue<u32>,
         min: u32,
         max: u32,
-        commits: (&'static str, &'static str, &'static str),
+        (ec, kc, xc): (&'static str, &'static str, &'static str),
     ) -> &mut Self {
-        self.add(layered_u32(
-            self.path(field),
-            label,
-            tl,
-            self.runtime,
-            (min, max),
-            self.scalar_width,
-            commits,
-        ))
+        let path = self.path(field);
+        let c = InspectorControl::new(ControlKind::LayeredNumber, &path, label)
+            .value(tl.value_at(eval_time(self.runtime)).to_string())
+            .number(int_range(f64::from(min), f64::from(max), ""))
+            .unsigned_integer_timeline()
+            .width_characters(self.scalar_width);
+        self.add(
+            attach_timeline(
+                c,
+                path,
+                tl,
+                keyframe_graph::raw_graph(tl, self.runtime, |v| f64::from(*v)),
+                ec,
+            )
+            .timeline_commits(kc, xc),
+        )
     }
 
     pub(crate) fn vec2(
@@ -550,15 +615,27 @@ impl SectionBuilder {
         spec: NumberSpec,
         lock: bool,
     ) -> &mut Self {
-        let mut c = layered_vec3(
-            self.path(field),
-            label,
+        let path = self.path(field);
+        let v = tl.value_at(eval_time(self.runtime));
+        let c = InspectorControl::new(ControlKind::LayeredVector3, &path, label)
+            .components(vec![v.x.to_string(), v.y.to_string(), v.z.to_string()])
+            .number(spec)
+            .width_characters(5)
+            .prefixes(["X", "Y", "Z"]);
+        let mut c = attach_timeline(
+            c,
+            path,
             tl,
-            self.runtime,
-            spec,
-            lock,
+            keyframe_graph::speed_graph(
+                tl,
+                self.runtime,
+                <panko::Vec3 as TimelineVector>::distance,
+            ),
             self.vector_commit,
         );
+        if lock {
+            c = c.lock();
+        }
         if let Some(expr) = self.vector_expr_commit {
             c = c.timeline_commits(self.vector_commit, expr);
         }
@@ -660,24 +737,20 @@ impl SectionBuilder {
                     ..
                 } => {
                     if range.unit == "%" && range.min >= 0.0 && range.max <= 1.0 {
-                        let c = layered_scalar(
-                            self.path(field),
-                            *label,
+                        self.pct_f32(
+                            field,
+                            label,
                             value,
-                            self.runtime,
                             int_range(range.min * 100.0, range.max * 100.0, "%"),
-                            self.scalar_width,
-                            self.scalar_commit,
-                        )
-                        .scale_number_display(100.0);
-                        self.add(c);
+                            None,
+                        );
                     } else {
                         self.f32_mapped(
                             field,
                             label,
                             value,
                             number_spec(*range),
-                            (crate::NumberMapping::Linear, false),
+                            (NumberMapping::Linear, false),
                             *integer,
                         );
                     }
@@ -810,11 +883,11 @@ pub(crate) fn dynamic_control(
                 ..def
             }),
         (C::Color { alpha }, V::Color(c)) => {
-            let ctrl = InspectorControl::new(ControlKind::Color, path, label).components(
-                [c.r, c.g, c.b, if *alpha { c.a } else { u8::MAX }]
-                    .map(|v| v.to_string())
-                    .to_vec(),
-            );
+            let mut c = *c;
+            if !*alpha {
+                c.a = u8::MAX;
+            }
+            let ctrl = color_control(path, label, c);
             if *alpha { ctrl } else { ctrl.without_alpha() }
         }
         (C::Selector { options }, V::Option(v)) => {
@@ -823,9 +896,7 @@ pub(crate) fn dynamic_control(
         (C::Selector { options }, V::Integer(v)) => {
             crate::selector::selector(path, label, v.to_string(), options.iter().cloned())
         }
-        (C::Boolean, V::Boolean(v)) => {
-            InspectorControl::new(ControlKind::Boolean, path, label).value(v.to_string())
-        }
+        (C::Boolean, V::Boolean(v)) => toggle(path, label, *v, ""),
         (C::Text, V::String(v)) => InspectorControl::new(ControlKind::Text, path, label).value(v),
         _ => return None,
     };
@@ -839,5 +910,5 @@ fn decimal_digits(step: f64) -> i32 {
     format!("{step:.8}")
         .trim_end_matches('0')
         .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len() as i32)
+        .map_or(0, |(_, f)| f.len() as i32)
 }

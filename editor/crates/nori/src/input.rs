@@ -1,11 +1,13 @@
 //! Toolkit-independent touch recognition. Hosts forward stable contact IDs and
 //! positions in logical pixels; gestures never depend on an operating system.
 pub mod drag;
+pub mod pointer;
 pub mod scroll;
 use crate::{
     Vec2,
     math::{touch_dragged, touch_geometry},
 };
+pub use pointer::{Modifiers, PointerButton, PointerDrag, PointerState};
 use std::time::Duration;
 use web_time::Instant;
 

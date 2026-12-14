@@ -397,15 +397,21 @@ mod desktop {
             0u32,
             BTreeMap::<String, Value<'_>>::new(),
         );
-        let start = || -> zbus::Result<u32> {
-            const BUS: &str = "org.freedesktop.portal.Flatpak";
-            let bus = zbus::blocking::connection::Builder::session()?
-                .method_timeout(WRITE_TIMEOUT)
-                .build()?;
-            zbus::blocking::Proxy::new(&bus, BUS, "/org/freedesktop/portal/Flatpak", BUS)?
-                .call("Spawn", &params)
-        };
-        start().map_err(|e| BridgeError::Transport(format!("could not start Flatpak session: {e}")))
+        let runtime = shrimply_rpc::client_runtime()
+            .map_err(|e| BridgeError::Transport(format!("could not start Tokio runtime: {e}")))?;
+        runtime
+            .block_on(async {
+                const BUS: &str = "org.freedesktop.portal.Flatpak";
+                let bus = zbus::connection::Builder::session()?
+                    .method_timeout(WRITE_TIMEOUT)
+                    .build()
+                    .await?;
+                zbus::Proxy::new(&bus, BUS, "/org/freedesktop/portal/Flatpak", BUS)
+                    .await?
+                    .call("Spawn", &params)
+                    .await
+            })
+            .map_err(|e| BridgeError::Transport(format!("could not start Flatpak session: {e}")))
     }
 
     impl Bridge {
@@ -493,7 +499,7 @@ mod desktop {
                 Ok(None)
             });
             if let Some(mut child) = child {
-                std::thread::spawn(move || {
+                shrimply_rpc::spawn_blocking(move || {
                     let _ = child.wait();
                 });
             }

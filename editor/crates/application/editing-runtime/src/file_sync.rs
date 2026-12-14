@@ -35,7 +35,7 @@ impl Worker {
         let (wake, incoming) = mpsc::sync_channel(1);
         let canceled = CancelToken::default();
         let stop = canceled.clone();
-        std::thread::spawn(move || {
+        shrimply_rpc::spawn_blocking(move || {
             let mut sync = Sync {
                 store: Store::new(media.workspace.link()),
                 media,

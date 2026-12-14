@@ -106,6 +106,30 @@ fn finish_nested(runtime: &mut Scene, position: panko::DVec2) -> bool {
     true
 }
 
+fn commit_root_drag(
+    runtime: &Scene,
+    mut project: std::cell::RefMut<'_, Project>,
+    focus_key: ItemKey,
+    label: &str,
+    expand_groups: bool,
+    apply: impl FnOnce(&mut Project) -> Option<Vec<ItemKey>>,
+) {
+    let focused_id = item_identity(&project, focus_key);
+    let Some(selection) = apply(&mut project) else {
+        return;
+    };
+    let focused = focused_id.and_then(|id| item_key_for_identity(&project, id));
+    let change = project_change_for_kinds(
+        Some(project.duration()),
+        selection.iter().map(|k| k.kind),
+        false,
+        false,
+    );
+    commit_drag(runtime, project, label, change, |p| {
+        set_selection(p, &runtime.selection, selection, focused, expand_groups);
+    });
+}
+
 fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
     let Some(mut group) = runtime.drags.dragged_group.take() else {
         return false;
@@ -140,44 +164,40 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
         },
         &group,
     ) {
-        let Some(moved) = item_drop.apply(&mut project) else {
-            return true;
-        };
-        let change =
-            project_change_for_kinds(Some(project.duration()), [group.grabbed.kind], true, false);
-        commit_drag(
+        if let Some(moved) = item_drop.apply(&mut project) {
+            let change = project_change_for_kinds(
+                Some(project.duration()),
+                [group.grabbed.kind],
+                true,
+                false,
+            );
+            commit_drag(
+                runtime,
+                project,
+                "move-timeline-item-between-tracks",
+                change,
+                |p| {
+                    selection_state::set_selected_item_addresses(
+                        &runtime.selection,
+                        p,
+                        vec![moved.clone()],
+                        Some(moved),
+                    );
+                },
+            );
+        }
+        return true;
+    }
+    if group.valid_drop {
+        commit_root_drag(
             runtime,
             project,
-            "move-timeline-item-between-tracks",
-            change,
-            |p| {
-                selection_state::set_selected_item_addresses(
-                    &runtime.selection,
-                    p,
-                    vec![moved.clone()],
-                    Some(moved),
-                );
-            },
+            group.grabbed,
+            "move-timeline-items",
+            false,
+            |p| move_dragged_group(p, &group),
         );
-        return true;
     }
-    if !group.valid_drop {
-        return true;
-    }
-    let focused_id = item_identity(&project, group.grabbed);
-    let Some(selection) = move_dragged_group(&mut project, &group) else {
-        return true;
-    };
-    let focused = focused_id.and_then(|id| item_key_for_identity(&project, id));
-    let change = project_change_for_kinds(
-        Some(project.duration()),
-        group.items.iter().map(|i| i.key.kind),
-        false,
-        false,
-    );
-    commit_drag(runtime, project, "move-timeline-items", change, |p| {
-        set_selection(p, &runtime.selection, selection, focused, false);
-    });
     true
 }
 
@@ -188,7 +208,7 @@ fn finish_resize(runtime: &mut Scene, position: panko::DVec2) -> bool {
     if !runtime.view.drag_moved {
         return true;
     }
-    let mut project = runtime.project.borrow_mut();
+    let project = runtime.project.borrow_mut();
     update_resize_drag(
         &mut resize,
         &project,
@@ -196,22 +216,15 @@ fn finish_resize(runtime: &mut Scene, position: panko::DVec2) -> bool {
         position.x,
         &runtime.snap_repository,
     );
-    if !resize.valid {
-        return true;
+    if resize.valid {
+        commit_root_drag(
+            runtime,
+            project,
+            resize.key,
+            "resize-timeline-item",
+            true,
+            |p| apply_resize_drag(p, resize),
+        );
     }
-    let focused_id = item_identity(&project, resize.key);
-    let Some(selection) = apply_resize_drag(&mut project, resize) else {
-        return true;
-    };
-    let focused = focused_id.and_then(|id| item_key_for_identity(&project, id));
-    let change = project_change_for_kinds(
-        Some(project.duration()),
-        selection.iter().map(|k| k.kind),
-        false,
-        false,
-    );
-    commit_drag(runtime, project, "resize-timeline-item", change, |p| {
-        set_selection(p, &runtime.selection, selection, focused, true);
-    });
     true
 }

@@ -1,8 +1,4 @@
-use crate::{
-    Component, Frame, Role, Theme,
-    canvas::{Rect, Stroke, StrokeKind, Vec2},
-    theme::CheckMotion,
-};
+use crate::{Component, Frame, Role, Theme, canvas::Rect, math::square_at, theme::CheckMotion};
 use std::hash::Hash;
 
 /// The model owns the selection. A checked radio cannot toggle itself off.
@@ -24,18 +20,8 @@ impl<'a, A> CheckButton<'a, A> {
             disabled: false,
         }
     }
-    pub fn radio(mut self, radio: bool) -> Self {
-        self.radio = radio;
-        self
-    }
-    pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
-        self
-    }
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
+
+    crate::setters!(radio: bool, checked: bool, disabled: bool);
 }
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
@@ -72,18 +58,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
                         hover: hover.clamp(0., 1.),
                     },
                 );
-                let control = Rect::from_center_size(bounds.center(), Vec2::splat(style.size));
-                let r = style.radius;
+                let control = square_at(bounds.center(), style.size);
                 let painter = &frame.painter;
-                painter.rect_filled(control, r, style.fill);
-                if !style.border.is_transparent() {
-                    painter.rect_stroke(
-                        control,
-                        r,
-                        Stroke::new(style.border_width, style.border),
-                        StrokeKind::Inside,
-                    );
-                }
+                painter.rect_filled(control, style.radius, style.fill);
+                painter.stroke_inside(control, style.radius, style.border_width, style.border);
                 if style.mark_size > 0. && !style.mark.is_transparent() {
                     if self.radio {
                         painter.circle_filled(control.center(), style.mark_size * 0.5, style.mark);
@@ -91,18 +69,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
                         crate::icon(
                             painter,
                             "object-select-symbolic",
-                            Rect::from_center_size(control.center(), Vec2::splat(style.mark_size)),
+                            square_at(control.center(), style.mark_size),
                             style.mark,
                         );
                     }
                 }
-                if state.focused {
-                    painter.focus_ring(
-                        control.outset(Vec2::splat(4.)),
-                        r + 4.,
-                        frame.colors().primary,
-                    );
-                }
+                painter.focus_ring_if(
+                    state.focused,
+                    control,
+                    style.radius,
+                    4.,
+                    frame.colors().primary,
+                );
             },
         );
     }

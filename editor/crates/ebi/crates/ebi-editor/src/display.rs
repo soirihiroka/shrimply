@@ -123,6 +123,11 @@ impl DisplayText {
     }
 }
 
+pub(crate) struct SourceAnalysis {
+    inlays: Vec<(usize, String, Type)>,
+    issues: Vec<ebi_lang::LintDiagnostic>,
+}
+
 impl EditorBuffer {
     pub fn display(&mut self) -> &DisplayText {
         if self.display.is_none() {
@@ -130,37 +135,55 @@ impl EditorBuffer {
             let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
             let source = &self.core.source;
             let source_utf16 = Utf16Index::new(source);
-            const ENTRY: &str = "editor.ebi";
-            let (mut engine, mut sources) =
-                (Engine::new(Default::default()), MemorySources::default());
-            sources.insert(ENTRY, source);
-            let checked = engine
-                .lint(ENTRY, &sources)
-                .or_else(|diagnostic| {
-                    let end = recovery_prefix(recovery, &diagnostic, ENTRY);
-                    if end == 0 {
-                        return Err(diagnostic);
-                    }
-                    sources.insert(ENTRY, &source[..end]);
-                    engine.lint(ENTRY, &sources)
-                })
-                .ok()
-                .and_then(|mut report| report.modules.remove(ENTRY));
+            let analysis = self.analysis.get_or_insert_with(|| {
+                const ENTRY: &str = "editor.ebi";
+                let (mut engine, mut sources) =
+                    (Engine::new(Default::default()), MemorySources::default());
+                sources.insert(ENTRY, source);
+                let checked = engine
+                    .lint(ENTRY, &sources)
+                    .or_else(|diagnostic| {
+                        let end = recovery_prefix(recovery, &diagnostic, ENTRY);
+                        if end == 0 {
+                            return Err(diagnostic);
+                        }
+                        sources.insert(ENTRY, &source[..end]);
+                        engine.lint(ENTRY, &sources)
+                    })
+                    .ok()
+                    .and_then(|mut report| report.modules.remove(ENTRY));
+                let inlays = checked
+                    .as_ref()
+                    .map(|module| {
+                        inferred_bindings(&module.ast, &module.checked)
+                            .into_iter()
+                            .map(|(span, ty)| {
+                                (
+                                    span.end,
+                                    format!(": {}", type_display::compact(&module.checked, ty)),
+                                    ty.clone(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                SourceAnalysis {
+                    inlays,
+                    issues: source_diagnostics(source, recovery),
+                }
+            });
             let mut edits: Vec<_> = self
                 .folds
                 .iter()
                 .cloned()
                 .map(|r| (r, " …".into(), None))
+                .chain(
+                    analysis
+                        .inlays
+                        .iter()
+                        .map(|(end, label, ty)| (*end..*end, label.clone(), Some(ty.clone()))),
+                )
                 .collect();
-            if let Some(module) = &checked {
-                for (span, ty) in inferred_bindings(&module.ast, &module.checked) {
-                    edits.push((
-                        span.end..span.end,
-                        format!(": {}", type_display::compact(&module.checked, ty)),
-                        Some(ty.clone()),
-                    ));
-                }
-            }
             edits.sort_by_key(|(r, _, _)| (r.start, Reverse(r.end)));
             let (mut visual, mut prev) = (String::with_capacity(source.len()), 0);
             let (mut projections, mut inlays) = (Vec::new(), Vec::new());
@@ -194,7 +217,7 @@ impl EditorBuffer {
                 })
                 .collect();
             let mut diagnostics = Vec::new();
-            for issue in source_diagnostics(source, recovery) {
+            for issue in &analysis.issues {
                 let bytes = diagnostic_range(source, issue.span.start..issue.span.end);
                 if issue.is_unnecessary() {
                     let dim = |s, e| Highlight {
@@ -216,7 +239,7 @@ impl EditorBuffer {
                         ..source_utf16.utf16_at_byte(bytes.end),
                     bytes,
                     severity: issue.severity,
-                    message: issue.message,
+                    message: issue.message.clone(),
                 });
             }
             styled.extend(inlays);

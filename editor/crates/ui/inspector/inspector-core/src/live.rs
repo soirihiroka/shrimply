@@ -63,11 +63,13 @@ fn recording_actions(
     has_file: bool,
     available: bool,
 ) -> Vec<HeaderAction<BasicInspectorAction>> {
+    use BasicInspectorAction::Live;
+    use InspectorControlAction as A;
     let active = live_state::recording(address.item_id());
     let record = |manual, icon, tooltip| {
-        let stopping = active.as_ref().is_some_and(|recording| {
-            recording.manual == manual && recording.sequence_path == address.sequence_path()
-        });
+        let stopping = active
+            .as_ref()
+            .is_some_and(|r| r.manual == manual && r.sequence_path == address.sequence_path());
         HeaderAction {
             icon: if stopping {
                 "media-playback-stop-symbolic"
@@ -76,9 +78,7 @@ fn recording_actions(
             },
             tooltip: if stopping { "Stop Recording" } else { tooltip },
             sensitive: stopping || (available && active.is_none()),
-            activate: BasicInspectorAction::Live(InspectorControlAction::ToggleLiveRecord {
-                manual,
-            }),
+            activate: Live(A::ToggleLiveRecord { manual }),
         }
     };
     let mut actions = if has_file && active.is_none() {
@@ -86,7 +86,7 @@ fn recording_actions(
             icon: "user-trash-symbolic",
             tooltip: "Delete Recording",
             sensitive: true,
-            activate: BasicInspectorAction::Live(InspectorControlAction::ClearLiveRecording),
+            activate: Live(A::ClearLiveRecording),
         }]
     } else {
         vec![
@@ -101,7 +101,7 @@ fn recording_actions(
             && !(live.source.settings.is_empty()
                 && live.source.automation.is_empty()
                 && live.source.automatic.is_empty()),
-        activate: BasicInspectorAction::Live(InspectorControlAction::ResetLiveInput),
+        activate: Live(A::ResetLiveInput),
     });
     actions
 }
@@ -150,14 +150,12 @@ fn card(
         .devices(media)
         .map(|(host, descriptor)| {
             let source = LiveDeviceRef::hosted(
-                host.map(|host| host.host_id.clone())
+                host.map(|h| h.host_id.clone())
                     .or_else(|| mesh.project_id.map(|_| mesh.local_host_id.clone())),
                 (!descriptor.id.is_empty()).then(|| descriptor.id.clone()),
             );
             let label = if mesh.project_id.is_some() {
-                let owner = host.map_or(mesh.local_host_name.as_str(), |host| {
-                    host.host_name.as_str()
-                });
+                let owner = host.map_or(mesh.local_host_name.as_str(), |h| h.host_name.as_str());
                 format!("{} ({owner})", descriptor.name)
             } else {
                 descriptor.name.clone()
@@ -167,7 +165,7 @@ fn card(
         .collect();
     let descriptor = mesh_device(&mesh, media, device);
     let has_sources = !choices.is_empty();
-    if !choices.iter().any(|(value, _)| *value == id) {
+    if !choices.iter().any(|(v, _)| *v == id) {
         let label = match (has_sources, mesh.project_id.is_some(), &device.host_id) {
             (false, _, _) => "No sources available",
             (true, true, None) => "Choose a source",
@@ -183,11 +181,11 @@ fn card(
         && let Some([width, height]) = mesh
             .active_sessions
             .iter()
-            .find(|session| {
-                session.item_id == item_id
-                    && session.host_id == device.host_id.as_deref().unwrap_or(&mesh.local_host_id)
+            .find(|s| {
+                s.item_id == item_id
+                    && s.host_id == device.host_id.as_deref().unwrap_or(&mesh.local_host_id)
             })
-            .and_then(|session| session.capture_size())
+            .and_then(|s| s.capture_size())
     {
         source = source.subtitle(format!("{width} × {height} px"));
     }
@@ -195,11 +193,12 @@ fn card(
 
     let telemetry = live_state::telemetry(item_id);
     if let Some(descriptor) = descriptor {
-        for feature in &descriptor.features {
-            if descriptor.is_linked_auto(&feature.id) {
-                continue;
-            }
-            if let Some(control) = feature_control(
+        for feature in descriptor
+            .features
+            .iter()
+            .filter(|f| !descriptor.is_linked_auto(&f.id))
+        {
+            if let Some(c) = feature_control(
                 live,
                 media,
                 feature,
@@ -207,13 +206,13 @@ fn card(
                 None,
                 runtime,
             ) {
-                section.add(control);
+                section.add(c);
             }
         }
     }
     if has_file {
         for recorded in live.recorded_controls.values() {
-            if let Some(control) = feature_control(
+            if let Some(c) = feature_control(
                 live,
                 media,
                 &recorded.feature,
@@ -221,7 +220,7 @@ fn card(
                 Some(&recorded.curve),
                 runtime,
             ) {
-                section.add(control.subtitle("Recorded"));
+                section.add(c.subtitle("Recorded"));
             }
         }
     }
@@ -257,9 +256,9 @@ fn feature_control(
     let time = runtime.keyframe_playhead.unwrap_or(Time::ZERO);
     let curve = recorded.or_else(|| live.source.manual_curve(&feature.id));
     let value = curve
-        .and_then(|curve| curve.value_at(&feature.kind, time))
+        .and_then(|c| c.value_at(&feature.kind, time))
         .or_else(|| live.source.settings.get(&feature.id).cloned())
-        .or_else(|| telemetry.and_then(|value| value.validated_for(&feature.kind)))
+        .or_else(|| telemetry.and_then(|v| v.validated_for(&feature.kind)))
         .unwrap_or_else(|| feature.default_value());
     let path = if feature.supports_automation() {
         let container = if media == LiveMediaKind::Video {
@@ -287,17 +286,21 @@ fn feature_control(
         }
         DeviceFeatureKind::Action { .. } => return None,
         DeviceFeatureKind::Bool { .. } => {
-            let kind = if feature.supports_automation() {
-                ControlKind::LayeredBoolean
-            } else {
-                ControlKind::Boolean
-            };
-            let mut control = InspectorControl::new(kind, &path, label)
-                .value(value.as_bool()?.to_string())
-                .immediate_commit("live-setting");
-            if feature.supports_automation() {
+            let auto = feature.supports_automation();
+            let mut control = InspectorControl::new(
+                if auto {
+                    ControlKind::LayeredBoolean
+                } else {
+                    ControlKind::Boolean
+                },
+                &path,
+                label,
+            )
+            .value(value.as_bool()?.to_string())
+            .immediate_commit("live-setting");
+            if auto {
                 let timeline = match curve {
-                    Some(LiveAutomation::Boolean(curve)) => Some(curve),
+                    Some(LiveAutomation::Boolean(c)) => Some(c),
                     _ => None,
                 };
                 control =
@@ -315,9 +318,7 @@ fn feature_control(
             path,
             label,
             value.as_str()?,
-            options
-                .iter()
-                .map(|option| (option.value.clone(), option.label.clone())),
+            options.iter().map(|o| (o.value.clone(), o.label.clone())),
         )
         .immediate_commit("live-setting"),
         DeviceFeatureKind::Int { .. }
@@ -331,25 +332,28 @@ fn feature_control(
             {
                 return None;
             }
-            let kind = if feature.keyframeable {
-                ControlKind::LayeredNumber
-            } else {
-                ControlKind::Number
-            };
             let number = value.as_f64()?;
-            let mut control = InspectorControl::new(kind, &path, label)
-                .value(format!("{number:.digits$}", digits = digits as usize))
-                .number(NumberSpec {
-                    minimum,
-                    maximum,
-                    drag_step,
-                    digits: digits as i32,
-                    unit: "",
-                })
-                .live_commit("live-setting");
+            let mut control = InspectorControl::new(
+                if feature.keyframeable {
+                    ControlKind::LayeredNumber
+                } else {
+                    ControlKind::Number
+                },
+                &path,
+                label,
+            )
+            .value(format!("{number:.digits$}", digits = digits as usize))
+            .number(NumberSpec {
+                minimum,
+                maximum,
+                drag_step,
+                digits: digits as i32,
+                unit: "",
+            })
+            .live_commit("live-setting");
             if feature.keyframeable {
                 let timeline = match curve {
-                    Some(LiveAutomation::Number(curve)) => Some(curve),
+                    Some(LiveAutomation::Number(c)) => Some(c),
                     _ => None,
                 };
                 control =
@@ -406,8 +410,8 @@ fn feature_descriptor(
 ) -> Result<DeviceFeatureDescriptor, String> {
     let mesh = shrimply_project_service::live::snapshot();
     mesh_device(&mesh, media, &live.source.device)
-        .and_then(|descriptor| descriptor.feature(id))
-        .filter(|feature| feature.is_adjustable())
+        .and_then(|d| d.feature(id))
+        .filter(|f| f.is_adjustable())
         .cloned()
         .ok_or_else(|| "The device control is unavailable".into())
 }
@@ -427,8 +431,12 @@ impl InspectorController {
                 return Err("live settings require an item target".into());
             };
             if path == "/live/audio_monitor" {
-                let enabled = value.parse::<bool>().map_err(|error| error.to_string())?;
-                live_state::set_mic_monitored(address.item_id(), enabled);
+                live_state::set_mic_monitored(
+                    address.item_id(),
+                    value
+                        .parse()
+                        .map_err(|e: std::str::ParseBoolError| e.to_string())?,
+                );
                 return Ok(());
             }
             let mut project = self.project.borrow_mut();
@@ -478,7 +486,7 @@ impl InspectorController {
                     }
                     DeviceFeatureKind::Action { .. } => None,
                 }
-                .and_then(|value| value.validated_for(&feature.kind))
+                .and_then(|v| v.validated_for(&feature.kind))
                 .ok_or("Invalid device control value")?;
                 if live.source.settings.get(id) == Some(&parsed) {
                     return Ok(());
@@ -547,13 +555,13 @@ impl InspectorController {
                         .or_else(|| {
                             live_state::telemetry(address.item_id())
                                 .get(id)
-                                .and_then(|value| value.validated_for(&feature.kind))
+                                .and_then(|v| v.validated_for(&feature.kind))
                         })
                         .unwrap_or_else(|| feature.default_value());
                     let curve = match current {
-                        DeviceFeatureValue::Bool(value) => LiveAutomation::Boolean(
-                            TimelineValue::new_const(TimelineBool::from(value)),
-                        ),
+                        DeviceFeatureValue::Bool(v) => {
+                            LiveAutomation::Boolean(TimelineValue::new_const(TimelineBool::from(v)))
+                        }
                         _ => LiveAutomation::Number(TimelineValue::new_const(
                             current
                                 .as_f32()
@@ -568,53 +576,40 @@ impl InspectorController {
                     .automation
                     .get_mut(id)
                     .expect("device automation");
-                let default_expression = control.kind.default_expression();
+                let default_expr = control.kind.default_expression();
                 let edited = match (timeline, edit) {
-                    (LiveAutomation::Number(curve), AutomationEdit::Number(value)) => {
-                        crate::keyframe_model::set_scalar_value(curve, time, value)
+                    (LiveAutomation::Number(c), AutomationEdit::Number(v)) => {
+                        crate::keyframe_model::set_scalar_value(c, time, v)
                     }
-                    (LiveAutomation::Boolean(curve), AutomationEdit::Boolean(value)) => {
-                        crate::keyframe_model::set_discrete_value(
-                            curve,
-                            time,
-                            value.into(),
-                            frame_step,
-                        )
+                    (LiveAutomation::Boolean(c), AutomationEdit::Boolean(v)) => {
+                        crate::keyframe_model::set_discrete_value(c, time, v.into(), frame_step)
                     }
-                    (LiveAutomation::Number(curve), mode) => {
-                        edit_curve_mode(curve, time, mode, default_expression)
+                    (LiveAutomation::Number(c), mode) => {
+                        edit_curve_mode(c, time, mode, default_expr)
                     }
-                    (LiveAutomation::Boolean(curve), mode) => {
-                        edit_curve_mode(curve, time, mode, default_expression)
+                    (LiveAutomation::Boolean(c), mode) => {
+                        edit_curve_mode(c, time, mode, default_expr)
                     }
                 };
                 was_auto || edited
             };
-            if !changed {
+            if !changed || matches!(edit, AutomationEdit::Number(_)) {
                 return Ok(());
             }
-            let dragging = matches!(edit, AutomationEdit::Number(_));
-            if !dragging {
-                commit_edit(&project, "edit-live-input");
-            }
+            commit_edit(&project, "edit-live-input");
             drop(project);
-            if !dragging {
-                self.refresh_live_input(media);
-            }
+            self.refresh_live_input(media);
             Ok(())
         })())
     }
 
     fn refresh_live_input(&self, media: LiveMediaKind) {
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                video: media == LiveMediaKind::Video,
-                audio: media == LiveMediaKind::Audio,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            video: media == LiveMediaKind::Video,
+            audio: media == LiveMediaKind::Audio,
+            inspector: true,
+            ..Default::default()
+        });
     }
 
     pub(crate) fn activate_live_action(
@@ -622,80 +617,78 @@ impl InspectorController {
         target: &InspectorTarget,
         action: InspectorControlAction,
     ) -> Option<Result<(), String>> {
-        match action {
-            InspectorControlAction::ToggleLiveRecord { manual } => {
-                let InspectorTarget::Item(address) = target else {
-                    return Some(Err("recording requires a live clip".into()));
-                };
-                live_state::push_command(LiveCommand::ToggleRecord {
-                    address: address.clone(),
-                    manual,
-                });
-                Some(Ok(()))
-            }
-            InspectorControlAction::ResetLiveInput => Some((|| {
-                let InspectorTarget::Item(address) = target else {
-                    return Err("Live settings require an item target".into());
-                };
-                if live_state::recording(address.item_id()).is_some() {
-                    return Err("Stop recording before resetting the source".into());
+        use InspectorControlAction as A;
+        if !matches!(
+            action,
+            A::ToggleLiveRecord { .. }
+                | A::ResetLiveInput
+                | A::ClearLiveRecording
+                | A::PickLiveScreen
+        ) {
+            return None;
+        }
+        Some((|| {
+            let InspectorTarget::Item(address) = target else {
+                return Err("Live settings require an item target".into());
+            };
+            match action {
+                A::ToggleLiveRecord { manual } => {
+                    live_state::push_command(LiveCommand::ToggleRecord {
+                        address: address.clone(),
+                        manual,
+                    });
                 }
-                let mut project = self.project.borrow_mut();
-                let (live, media) =
-                    live_item_mut(&mut project, address).ok_or("Live clip is unavailable")?;
-                live.source = shrimply_project_document::LiveInput::new(live.source.device.clone());
-                commit_edit(&project, "reset-live-input");
-                drop(project);
-                self.refresh_live_input(media);
-                Ok(())
-            })()),
-            InspectorControlAction::ClearLiveRecording => {
-                let InspectorTarget::Item(address) = target else {
-                    return Some(Err("clear recording requires an item".into()));
-                };
-                if live_state::recording(address.item_id()).is_some() {
-                    return Some(Err("Stop recording before deleting its media".into()));
+                A::PickLiveScreen => {
+                    live_state::push_command(LiveCommand::PickScreen(address.item_id()))
                 }
-                let mut project = self.project.borrow_mut();
-                let (video, audio) = match address {
-                    ItemAddress::Video { .. } => {
-                        let Some(item) = project.video_item_mut(address) else {
-                            return Some(Err("video item is no longer available".into()));
-                        };
-                        item.clear_live_recording();
-                        (true, false)
+                A::ResetLiveInput => {
+                    if live_state::recording(address.item_id()).is_some() {
+                        return Err("Stop recording before resetting the source".into());
                     }
-                    ItemAddress::Audio { .. } => {
-                        let Some(item) = project.audio_item_mut(address) else {
-                            return Some(Err("audio item is no longer available".into()));
-                        };
-                        item.clear_live_recording();
-                        (false, true)
+                    let mut project = self.project.borrow_mut();
+                    let (live, media) =
+                        live_item_mut(&mut project, address).ok_or("Live clip is unavailable")?;
+                    live.source =
+                        shrimply_project_document::LiveInput::new(live.source.device.clone());
+                    commit_edit(&project, "reset-live-input");
+                    drop(project);
+                    self.refresh_live_input(media);
+                }
+                A::ClearLiveRecording => {
+                    if live_state::recording(address.item_id()).is_some() {
+                        return Err("Stop recording before deleting its media".into());
                     }
-                    _ => return Some(Err("item does not support live recording".into())),
-                };
-                commit_edit(&project, "clear-live-recording");
-                drop(project);
-                player_state::refresh_project(
-                    &self.player_state,
-                    ProjectChange {
+                    let mut project = self.project.borrow_mut();
+                    let (video, audio) = match address {
+                        ItemAddress::Video { .. } => {
+                            project
+                                .video_item_mut(address)
+                                .ok_or("video item is no longer available")?
+                                .clear_live_recording();
+                            (true, false)
+                        }
+                        ItemAddress::Audio { .. } => {
+                            project
+                                .audio_item_mut(address)
+                                .ok_or("audio item is no longer available")?
+                                .clear_live_recording();
+                            (false, true)
+                        }
+                        _ => return Err("item does not support live recording".into()),
+                    };
+                    commit_edit(&project, "clear-live-recording");
+                    drop(project);
+                    self.refresh(ProjectChange {
                         video,
                         audio,
                         audio_waveforms: audio,
                         inspector: true,
                         ..Default::default()
-                    },
-                );
-                Some(Ok(()))
+                    });
+                }
+                _ => unreachable!(),
             }
-            InspectorControlAction::PickLiveScreen => {
-                let InspectorTarget::Item(address) = target else {
-                    return Some(Err("screen picker requires an item".into()));
-                };
-                live_state::push_command(LiveCommand::PickScreen(address.item_id()));
-                Some(Ok(()))
-            }
-            _ => None,
-        }
+            Ok(())
+        })())
     }
 }

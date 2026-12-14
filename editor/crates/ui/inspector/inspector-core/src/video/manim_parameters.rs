@@ -4,9 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_document::project::VideoItem;
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_document::project::{Asset, MANIM_ANTI_ALIASING_KEY};
+use shrimply_project_document::project::{Asset, MANIM_ANTI_ALIASING_KEY, VideoItem};
 use shrimply_project_document::project::{
     Color, ManimItem, ManimParameter, ManimParameterValue, VideoItemContent,
 };
@@ -56,32 +54,28 @@ pub(crate) fn cards(item: &VideoItem) -> Option<(Vec<InspectorItem>, Option<Stri
     let VideoItemContent::Manim(manim) = &item.content else {
         return None;
     };
-    let source_revision = item.file.snapshot().map_or(0, |s| s.revision());
+    let rev = item.file.snapshot().map_or(0, |s| s.revision());
     let reflected = shrimply_editor_state::manim_status::parameters(
         item.id,
-        source_revision,
+        rev,
         &manim.scene,
         &manim.parameters,
     )
     .unwrap_or_default();
-    let anti_aliasing = reflected.iter().find(|p| p.key == MANIM_ANTI_ALIASING_KEY);
+    let aa = reflected.iter().find(|p| p.key == MANIM_ANTI_ALIASING_KEY);
     let mut section = InspectorSection::default();
     let scene = scene_control(&item.file, manim);
     let auto_scene = (scene.sensitive && scene.value != manim.scene).then(|| scene.value.clone());
     section.add(scene);
-    if let Some(control) = anti_aliasing.and_then(parameter_control) {
-        section.add(control);
+    if let Some(c) = aa.and_then(parameter_control) {
+        section.add(c);
     }
-    if let Some(error) = shrimply_editor_state::manim_status::error(
-        item.id,
-        source_revision,
-        &manim.scene,
-        &manim.parameters,
-    ) {
+    if let Some(error) =
+        shrimply_editor_state::manim_status::error(item.id, rev, &manim.scene, &manim.parameters)
+    {
         section.add(InspectorControl::new(ControlKind::ReadOnly, "", "").value(error));
     }
-    let mut parameter_controls = Vec::new();
-    let mut parameter_keys = Vec::new();
+    let (mut parameter_controls, mut parameter_keys) = (Vec::new(), Vec::new());
     for p in reflected
         .iter()
         .filter(|p| p.key != MANIM_ANTI_ALIASING_KEY)
@@ -95,7 +89,7 @@ pub(crate) fn cards(item: &VideoItem) -> Option<(Vec<InspectorItem>, Option<Stri
         InspectorItem::new("manim", "Manim", section)
             .reset(BasicInspectorAction::ResetManim(ManimReset {
                 scene: ManimItem::default().scene,
-                anti_aliasing_key: anti_aliasing.map(|p| p.key.clone()),
+                anti_aliasing_key: aa.map(|p| p.key.clone()),
                 commit_name: "reset-manim-scene",
             }))
             .actions([HeaderAction {
@@ -188,9 +182,10 @@ fn scene_control(source: &Asset, manim: &ManimItem) -> InspectorControl {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reload_source(source: &Asset) -> Result<(), String> {
-    let invalidate = shrimply_manim_bridge::invalidate_ir_cache(source);
-    let dirty = source.mark_dirty();
-    match (invalidate, dirty) {
+    match (
+        shrimply_manim_bridge::invalidate_ir_cache(source),
+        source.mark_dirty(),
+    ) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(i), Ok(())) => Err(format!("could not invalidate Manim source: {i}")),
         (Ok(()), Err(d)) => Err(format!("could not mark Manim source dirty: {d}")),
@@ -214,13 +209,15 @@ impl InspectorController {
         commit_name: &str,
     ) -> Option<Result<(), String>> {
         if path == SCENE_PATH {
-            return Some(self.set_manim_scene(target, text.to_string(), commit_name));
+            return Some(self.set_manim_scene(target, text.into(), commit_name));
         }
         let key = parameter_key(path)?;
         Some((|| {
-            let parameter = self.manim_parameter(target, key)?;
-            let expect_int = matches!(parameter.default, ManimParameterValue::Integer(_));
-            let value = parameter.validate(parameter.control.parse_text(text, expect_int)?)?;
+            let param = self.manim_parameter(target, key)?;
+            let value = param.validate(param.control.parse_text(
+                text,
+                matches!(param.default, ManimParameterValue::Integer(_)),
+            )?)?;
             self.store_manim_parameter(target, key, value, commit_name)
         })())
     }
@@ -293,7 +290,7 @@ impl InspectorController {
             if manim.parameters.get(key) == Some(&value) {
                 return false;
             }
-            manim.parameters.insert(key.to_string(), value);
+            manim.parameters.insert(key.into(), value);
             true
         })
     }
@@ -354,14 +351,14 @@ impl InspectorController {
         key: &str,
     ) -> Result<ManimParameter, String> {
         let InspectorTarget::Item(address) = target else {
-            return Err("inspector target is not a video item".to_string());
+            return Err("inspector target is not a video item".into());
         };
         let project = self.project.borrow();
         let item = project
             .video_item(address)
             .ok_or("Manim item is no longer available")?;
         let VideoItemContent::Manim(manim) = &item.content else {
-            return Err("inspector target is not a Manim item".to_string());
+            return Err("inspector target is not a Manim item".into());
         };
         let rev = item.file.snapshot().map_or(0, |s| s.revision());
         shrimply_editor_state::manim_status::parameters(

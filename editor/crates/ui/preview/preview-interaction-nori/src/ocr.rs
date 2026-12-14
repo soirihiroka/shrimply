@@ -145,44 +145,41 @@ impl Selection {
             .map(|(i, line, quad, _, _)| (i, line, quad))
     }
 
-    fn word_at(&self, vp: PreviewViewport, point: Vec2, max_dist: f32) -> Option<Span> {
-        let (index, line, quad) = self.line_at(vp, point, max_dist)?;
-        let (token_index, _) = min_by_dist(line.tokens.iter().enumerate(), |(_, t)| {
-            quad_distance(slice_quad(quad, t.start, t.end), point)
-        })?;
-        let mut text = String::with_capacity(line.tokens.iter().map(|t| t.text.len()).sum());
-        let mut target_offset = 0;
-        for (i, t) in line.tokens.iter().enumerate() {
-            if i == token_index {
-                target_offset = text.len();
-            }
-            text.push_str(&t.text);
-        }
-        let (start, word) = text
-            .split_word_bound_indices()
-            .find(|&(s, w)| (s..s + w.len()).contains(&target_offset) && !w.trim().is_empty())?;
-        let word_end = start + word.len();
-        let (mut pos, mut first, mut end) = (0, 0, 0);
-        for (i, t) in line.tokens.iter().enumerate() {
-            if pos <= start {
-                first = i;
-            }
-            if pos < word_end {
-                end = i + 1;
-            }
-            pos += t.text.len();
-        }
-        Some(Span {
-            start: (index, first),
-            end: (index, end),
-        })
-    }
-
     fn span_at(&self, vp: PreviewViewport, point: Vec2, unit: Unit, max_dist: f32) -> Option<Span> {
+        let (index, line, quad) = self.line_at(vp, point, max_dist)?;
         match unit {
-            Unit::Word => self.word_at(vp, point, max_dist),
+            Unit::Word => {
+                let (tok_idx, _) = min_by_dist(line.tokens.iter().enumerate(), |(_, t)| {
+                    quad_distance(slice_quad(quad, t.start, t.end), point)
+                })?;
+                let mut text =
+                    String::with_capacity(line.tokens.iter().map(|t| t.text.len()).sum());
+                let mut target_offset = 0;
+                for (i, t) in line.tokens.iter().enumerate() {
+                    if i == tok_idx {
+                        target_offset = text.len();
+                    }
+                    text.push_str(&t.text);
+                }
+                let (start, word) = text.split_word_bound_indices().find(|&(s, w)| {
+                    (s..s + w.len()).contains(&target_offset) && !w.trim().is_empty()
+                })?;
+                let (word_end, mut pos, mut first, mut end) = (start + word.len(), 0, 0, 0);
+                for (i, t) in line.tokens.iter().enumerate() {
+                    if pos <= start {
+                        first = i;
+                    }
+                    if pos < word_end {
+                        end = i + 1;
+                    }
+                    pos += t.text.len();
+                }
+                Some(Span {
+                    start: (index, first),
+                    end: (index, end),
+                })
+            }
             Unit::Line => {
-                let (index, line, _) = self.line_at(vp, point, max_dist)?;
                 let start = self.lines[..index].partition_point(|c| c.row < line.row);
                 let end = index + self.lines[index..].partition_point(|c| c.row == line.row) - 1;
                 Some(Span {
@@ -191,7 +188,6 @@ impl Selection {
                 })
             }
             Unit::Character => {
-                let (index, line, quad) = self.line_at(vp, point, max_dist)?;
                 let positions = line
                     .tokens
                     .iter()
@@ -243,7 +239,7 @@ impl Selection {
     }
 
     pub(crate) fn contains_selection(&self, vp: PreviewViewport, point: Vec2) -> bool {
-        self.mapped_quads(move |q| screen_quad(q, vp))
+        self.screen_quads(vp)
             .any(|q| quad_distance(q, point) <= HIT_SLOP_PX)
     }
 
@@ -286,13 +282,17 @@ impl Selection {
         &self,
         map: impl Fn([[f32; 2]; 4]) -> [Vec2; 4],
     ) -> impl Iterator<Item = [Vec2; 4]> {
-        self.ranges().map(move |(line, range)| {
+        self.ranges().map(move |(line, r)| {
             slice_quad(
                 map(line.quad),
-                line.tokens[range.start].start,
-                line.tokens[range.end - 1].end,
+                line.tokens[r.start].start,
+                line.tokens[r.end - 1].end,
             )
         })
+    }
+
+    fn screen_quads(&self, vp: PreviewViewport) -> impl Iterator<Item = [Vec2; 4]> {
+        self.mapped_quads(move |q| screen_quad(q, vp))
     }
 
     pub fn draw(&self, canvas: &PreviewCanvas, vp: PreviewViewport, color: Color<u8>) {
@@ -302,11 +302,11 @@ impl Selection {
             return;
         }
         let (mut path, mut any) = (Path::builder(), false);
-        for q in self.mapped_quads(move |q| screen_quad(q, vp)) {
+        for q in self.screen_quads(vp) {
             path.begin(Point::new(q[0].x, q[0].y));
-            for p in &q[1..] {
+            q[1..].iter().for_each(|p| {
                 path.line_to(Point::new(p.x, p.y));
-            }
+            });
             path.end(true);
             any = true;
         }
@@ -373,8 +373,10 @@ fn text_rectangle(points: [Vec2; 4]) -> Option<(Vec2, Vec2, f32)> {
     }
     let down = right.perp();
     let local = points.map(|p| Vec2::new(p.dot(right), p.dot(down)));
-    let min = local.into_iter().reduce(Vec2::min)?;
-    let max = local.into_iter().reduce(Vec2::max)?;
+    let (min, max) = (
+        local.into_iter().reduce(Vec2::min)?,
+        local.into_iter().reduce(Vec2::max)?,
+    );
     let size = max - min;
     (size.min_element() > 0.0).then_some((
         right * min.x + down * min.y,

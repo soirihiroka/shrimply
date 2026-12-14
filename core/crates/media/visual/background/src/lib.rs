@@ -12,8 +12,7 @@ const DEFAULT_PERLIN_SCALE: f32 = 256.0;
 
 macro_rules! step_enum {
     (pub enum $name:ident { $( $(#[$attr:meta])* $var:ident ($key:expr, $label:expr) ),+ $(,)? } default = $def:ident) => {
-        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[shrimply_property_model::model_enum]
         pub enum $name {
             $( $(#[$attr])* $var ),+
         }

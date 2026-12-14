@@ -1,8 +1,5 @@
+#[crate::model_enum(hash)]
 #[repr(u8)]
-#[derive(
-    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize,
-)]
-#[serde(rename_all = "snake_case")]
 pub enum VideoSampleMethod {
     #[default]
     Bicubic = 2,

@@ -1,9 +1,8 @@
 use shrimply_project_document::project::{
     Background, BackgroundGenerator, BackgroundKind, VideoItem, VideoItemContent,
 };
-use shrimply_property_model::timeline_value::TimelineValue;
 
-use crate::present::{SectionBuilder, json, num};
+use crate::present::{SectionBuilder, fields, json, num};
 use crate::{InspectorItem, InspectorRuntime, NumberSpec};
 
 const GENERATOR_PATH: &str = "/content/generator";
@@ -70,303 +69,126 @@ pub fn card(background: &Background, runtime: InspectorRuntime) -> InspectorItem
     let cell = bg_spec(1.0, 4096.0, 1.0, "");
     let lw = bg_spec(0.0, 256.0, 0.5, "");
     let evo = bg_spec(-20.0, 20.0, 0.01, "");
-    let add_f32s = |b: &mut SectionBuilder,
-                    items: &[(&str, &str, &TimelineValue<f32>, NumberSpec)]| {
-        for &(field, label, tl, spec) in items {
-            b.f32(field, label, tl, spec);
-        }
-    };
     match &background.generator {
         BackgroundGenerator::SolidColor(v) => {
             b.color("color", "Color", &v.color);
         }
-        BackgroundGenerator::ColorGradient(v) => {
-            b.step("mode", "Fill", &v.mode, "", false)
-                .color("color_a", "Color A", &v.color_a)
-                .color("color_b", "Color B", &v.color_b)
-                .vec2("center", "Center", &v.center, center, false);
-            add_f32s(
-                &mut b,
-                &[
-                    ("angle_degrees", "Angle", &v.angle_degrees, ang),
-                    ("scale", "Scale", &v.scale, bg_spec(0.01, 100.0, 0.01, "")),
-                ],
-            );
-            b.step("curve", "Blend curve", &v.curve, "", false)
-                .vec2("position", "Position", &v.position, pos, false)
-                .f32(
-                    "cycle_position",
-                    "Color position",
-                    &v.cycle_position,
-                    bg_spec(-10.0, 10.0, 0.01, ""),
-                );
-        }
-        BackgroundGenerator::Grid(v) => {
-            b.color("background_color", "Background", &v.background_color)
-                .color("horizontal_color", "Horizontal", &v.horizontal_color)
-                .color("vertical_color", "Vertical", &v.vertical_color)
-                .vec2("spacing", "Spacing", &v.spacing, cell, true)
-                .vec2("line_width", "Line width", &v.line_width, lw, true)
-                .vec2("position", "Position", &v.position, pos, false)
-                .f32("rotation_degrees", "Rotation", &v.rotation_degrees, ang)
-                .step("line_style", "Line style", &v.line_style, "", false);
-            add_f32s(
-                &mut b,
-                &[
-                    (
-                        "dash_length",
-                        "Dash length",
-                        &v.dash_length,
-                        bg_spec(0.1, 4096.0, 1.0, ""),
-                    ),
-                    (
-                        "dash_gap",
-                        "Dash gap",
-                        &v.dash_gap,
-                        bg_spec(0.1, 4096.0, 1.0, ""),
-                    ),
-                    ("dash_position", "Dash position", &v.dash_position, pos),
-                    (
-                        "wobble_amount",
-                        "Wobble",
-                        &v.wobble_amount,
-                        bg_spec(0.0, 512.0, 0.5, ""),
-                    ),
-                    (
-                        "wobble_scale",
-                        "Wobble scale",
-                        &v.wobble_scale,
-                        bg_spec(0.1, 4096.0, 1.0, ""),
-                    ),
-                    (
-                        "wobble_position",
-                        "Wobble position",
-                        &v.wobble_position,
-                        evo,
-                    ),
-                ],
-            );
-            b.vec2(
-                "middle_padding",
-                "Middle padding",
-                &v.middle_padding,
-                unit,
-                true,
-            )
-            .vec2(
-                "padding_randomness",
-                "Padding randomness",
-                &v.padding_randomness,
-                unit,
-                true,
-            )
-            .u32("seed", "Seed", &v.seed, 0, u32::MAX, INT_COMMITS);
-        }
-        BackgroundGenerator::WhiteNoise(v) => {
-            b.step("distribution", "Distribution", &v.distribution, "", false)
-                .step("color_mode", "Coloring", &v.color_mode, "", false)
-                .color("color_a", "Color A", &v.color_a)
-                .color("color_b", "Color B", &v.color_b)
-                .u32(
-                    "pixel_size",
-                    "Pixel size",
-                    &v.pixel_size,
-                    1,
-                    512,
-                    INT_COMMITS,
-                );
-            add_f32s(
-                &mut b,
-                &[
-                    (
-                        "brightness",
-                        "Brightness",
-                        &v.brightness,
-                        bg_spec(-1.0, 1.0, 0.01, ""),
-                    ),
-                    (
-                        "contrast",
-                        "Contrast",
-                        &v.contrast,
-                        bg_spec(0.0, 8.0, 0.01, ""),
-                    ),
-                ],
-            );
-            b.bool_tl("animated", "Animated", &v.animated)
-                .f32(
-                    "refresh_interval",
-                    "Refresh interval",
-                    &v.refresh_interval,
-                    bg_spec(0.001, 3600.0, 0.01, "s"),
-                )
-                .u32("seed", "Seed", &v.seed, 0, u32::MAX, INT_COMMITS);
-        }
+        BackgroundGenerator::ColorGradient(v) => fields!(b, v;
+            step mode => "Fill", "";
+            color color_a => "Color A";
+            color color_b => "Color B";
+            vec2 center => "Center", center;
+            f32 angle_degrees => "Angle", ang;
+            f32 scale => "Scale", bg_spec(0.01, 100.0, 0.01, "");
+            step curve => "Blend curve", "";
+            vec2 position => "Position", pos;
+            f32 cycle_position => "Color position", bg_spec(-10.0, 10.0, 0.01, "");
+        ),
+        BackgroundGenerator::Grid(v) => fields!(b, v;
+            color background_color => "Background";
+            color horizontal_color => "Horizontal";
+            color vertical_color => "Vertical";
+            vec2_lock spacing => "Spacing", cell;
+            vec2_lock line_width => "Line width", lw;
+            vec2 position => "Position", pos;
+            f32 rotation_degrees => "Rotation", ang;
+            step line_style => "Line style", "";
+            f32 dash_length => "Dash length", bg_spec(0.1, 4096.0, 1.0, "");
+            f32 dash_gap => "Dash gap", bg_spec(0.1, 4096.0, 1.0, "");
+            f32 dash_position => "Dash position", pos;
+            f32 wobble_amount => "Wobble", bg_spec(0.0, 512.0, 0.5, "");
+            f32 wobble_scale => "Wobble scale", bg_spec(0.1, 4096.0, 1.0, "");
+            f32 wobble_position => "Wobble position", evo;
+            vec2_lock middle_padding => "Middle padding", unit;
+            vec2_lock padding_randomness => "Padding randomness", unit;
+            u32 seed => "Seed", 0, u32::MAX, INT_COMMITS;
+        ),
+        BackgroundGenerator::WhiteNoise(v) => fields!(b, v;
+            step distribution => "Distribution", "";
+            step color_mode => "Coloring", "";
+            color color_a => "Color A";
+            color color_b => "Color B";
+            u32 pixel_size => "Pixel size", 1, 512, INT_COMMITS;
+            f32 brightness => "Brightness", bg_spec(-1.0, 1.0, 0.01, "");
+            f32 contrast => "Contrast", bg_spec(0.0, 8.0, 0.01, "");
+            bool_tl animated => "Animated";
+            f32 refresh_interval => "Refresh interval", bg_spec(0.001, 3600.0, 0.01, "s");
+            u32 seed => "Seed", 0, u32::MAX, INT_COMMITS;
+        ),
         BackgroundGenerator::PerlinNoise(v) => {
             let pscale = bg_spec(1.0, 8192.0, 1.0, "");
-            b.step("mode", "Mode", &v.mode, "", false)
-                .color("color_a", "Color A", &v.color_a)
-                .color("color_b", "Color B", &v.color_b)
-                .f32("scale", "Scale", &v.scale, pscale)
-                .u32("octaves", "Octaves", &v.octaves, 1, 8, INT_COMMITS);
-            add_f32s(
-                &mut b,
-                &[
-                    (
-                        "lacunarity",
-                        "Lacunarity",
-                        &v.lacunarity,
-                        bg_spec(1.0, 8.0, 0.01, ""),
-                    ),
-                    ("persistence", "Persistence", &v.persistence, unit),
-                    (
-                        "contrast",
-                        "Contrast",
-                        &v.contrast,
-                        bg_spec(0.0, 8.0, 0.01, ""),
-                    ),
-                ],
+            fields!(b, v;
+                step mode => "Mode", "";
+                color color_a => "Color A";
+                color color_b => "Color B";
+                f32 scale => "Scale", pscale;
+                u32 octaves => "Octaves", 1, 8, INT_COMMITS;
+                f32 lacunarity => "Lacunarity", bg_spec(1.0, 8.0, 0.01, "");
+                f32 persistence => "Persistence", unit;
+                f32 contrast => "Contrast", bg_spec(0.0, 8.0, 0.01, "");
+                vec2 position => "Position", pos;
+                f32 evolution => "Evolution", evo;
+                f32 warp_amount => "Warp amount", bg_spec(0.0, 8.0, 0.01, "");
+                f32 warp_scale => "Warp scale", pscale;
+                u32 seed => "Seed", 0, u32::MAX, INT_COMMITS;
             );
-            b.vec2("position", "Position", &v.position, pos, false);
-            add_f32s(
-                &mut b,
-                &[
-                    ("evolution", "Evolution", &v.evolution, evo),
-                    (
-                        "warp_amount",
-                        "Warp amount",
-                        &v.warp_amount,
-                        bg_spec(0.0, 8.0, 0.01, ""),
-                    ),
-                    ("warp_scale", "Warp scale", &v.warp_scale, pscale),
-                ],
-            );
-            b.u32("seed", "Seed", &v.seed, 0, u32::MAX, INT_COMMITS);
         }
         BackgroundGenerator::CenteredLines(v) => {
             let def = NumberSpec::default();
-            b.color("background_color", "Background", &v.background_color)
-                .color("line_color", "Lines", &v.line_color)
-                .vec2("center", "Center", &v.center, center, false)
-                .f32(
-                    "rotation_degrees",
-                    "Rotation",
-                    &v.rotation_degrees,
-                    bg_spec(def.minimum, def.maximum, 1.0, "°"),
-                )
-                .u32(
-                    "line_count",
-                    "Line count",
-                    &v.line_count,
-                    1,
-                    4096,
-                    INT_COMMITS,
-                );
-            add_f32s(
-                &mut b,
-                &[
-                    ("line_width", "Line width", &v.line_width, lw),
-                    (
-                        "line_width_randomness",
-                        "Width randomness",
-                        &v.line_width_randomness,
-                        unit,
-                    ),
-                    ("line_length", "Line length", &v.line_length, px_pos),
-                    (
-                        "line_length_randomness",
-                        "Length randomness",
-                        &v.line_length_randomness,
-                        unit,
-                    ),
-                    ("line_offset", "Line offset", &v.line_offset, px_pos),
-                    (
-                        "line_offset_randomness",
-                        "Offset randomness",
-                        &v.line_offset_randomness,
-                        unit,
-                    ),
-                    (
-                        "angular_randomness",
-                        "Angular randomness",
-                        &v.angular_randomness,
-                        unit,
-                    ),
-                    ("fade_length", "Fade length", &v.fade_length, px_pos),
-                ],
-            );
-            b.u32("seed", "Seed", &v.seed, 0, u32::MAX, INT_COMMITS);
-        }
-        BackgroundGenerator::Rainbow(v) => {
-            b.step("fill", "Fill", &v.fill, "", false)
-                .step("bands", "Bands", &v.bands, "", false)
-                .u32(
-                    "band_count",
-                    "Band count",
-                    &v.band_count,
-                    2,
-                    256,
-                    INT_COMMITS,
-                )
-                .vec2("center", "Center", &v.center, center, false);
-            add_f32s(
-                &mut b,
-                &[
-                    ("angle_degrees", "Angle", &v.angle_degrees, ang),
-                    ("scale", "Scale", &v.scale, bg_spec(0.01, 100.0, 0.01, "")),
-                    ("saturation", "Saturation", &v.saturation, unit),
-                    (
-                        "brightness",
-                        "Brightness",
-                        &v.brightness,
-                        bg_spec(0.0, 4.0, 0.01, ""),
-                    ),
-                    ("alpha", "Alpha", &v.alpha, unit),
-                ],
-            );
-            b.vec2("position", "Position", &v.position, pos, false).f32(
-                "hue_position",
-                "Hue position",
-                &v.hue_position,
-                bg_spec(-10.0, 10.0, 0.01, ""),
+            fields!(b, v;
+                color background_color => "Background";
+                color line_color => "Lines";
+                vec2 center => "Center", center;
+                f32 rotation_degrees => "Rotation", bg_spec(def.minimum, def.maximum, 1.0, "°");
+                u32 line_count => "Line count", 1, 4096, INT_COMMITS;
+                f32 line_width => "Line width", lw;
+                f32 line_width_randomness => "Width randomness", unit;
+                f32 line_length => "Line length", px_pos;
+                f32 line_length_randomness => "Length randomness", unit;
+                f32 line_offset => "Line offset", px_pos;
+                f32 line_offset_randomness => "Offset randomness", unit;
+                f32 angular_randomness => "Angular randomness", unit;
+                f32 fade_length => "Fade length", px_pos;
+                u32 seed => "Seed", 0, u32::MAX, INT_COMMITS;
             );
         }
-        BackgroundGenerator::Checkerboard(v) => {
-            b.color("color_a", "Color A", &v.color_a)
-                .color("color_b", "Color B", &v.color_b)
-                .vec2("cell_size", "Cell size", &v.cell_size, cell, true)
-                .f32("edge_softness", "Edge softness", &v.edge_softness, lw)
-                .vec2("position", "Position", &v.position, pos, false)
-                .f32("rotation_degrees", "Rotation", &v.rotation_degrees, ang);
-        }
+        BackgroundGenerator::Rainbow(v) => fields!(b, v;
+            step fill => "Fill", "";
+            step bands => "Bands", "";
+            u32 band_count => "Band count", 2, 256, INT_COMMITS;
+            vec2 center => "Center", center;
+            f32 angle_degrees => "Angle", ang;
+            f32 scale => "Scale", bg_spec(0.01, 100.0, 0.01, "");
+            f32 saturation => "Saturation", unit;
+            f32 brightness => "Brightness", bg_spec(0.0, 4.0, 0.01, "");
+            f32 alpha => "Alpha", unit;
+            vec2 position => "Position", pos;
+            f32 hue_position => "Hue position", bg_spec(-10.0, 10.0, 0.01, "");
+        ),
+        BackgroundGenerator::Checkerboard(v) => fields!(b, v;
+            color color_a => "Color A";
+            color color_b => "Color B";
+            vec2_lock cell_size => "Cell size", cell;
+            f32 edge_softness => "Edge softness", lw;
+            vec2 position => "Position", pos;
+            f32 rotation_degrees => "Rotation", ang;
+        ),
         BackgroundGenerator::Voronoi(v) => {
             let mot = bg_spec(0.0, 2.0, 0.01, "");
-            b.step("fill", "Fill", &v.fill, "", false)
-                .step("metric", "Metric", &v.metric, "", false)
-                .color("color_a", "Color A", &v.color_a)
-                .color("color_b", "Color B", &v.color_b)
-                .color("edge_color", "Edge color", &v.edge_color);
-            add_f32s(
-                &mut b,
-                &[
-                    ("cell_size", "Cell size", &v.cell_size, cell),
-                    ("jitter", "Jitter", &v.jitter, mot),
-                    ("edge_width", "Edge width", &v.edge_width, lw),
-                ],
+            fields!(b, v;
+                step fill => "Fill", "";
+                step metric => "Metric", "";
+                color color_a => "Color A";
+                color color_b => "Color B";
+                color edge_color => "Edge color";
+                f32 cell_size => "Cell size", cell;
+                f32 jitter => "Jitter", mot;
+                f32 edge_width => "Edge width", lw;
+                vec2 position => "Position", pos;
+                f32 motion_amount => "Motion amount", mot;
+                f32 motion_position => "Motion position", evo;
+                u32 seed => "Seed", 0, u32::MAX, INT_COMMITS;
             );
-            b.vec2("position", "Position", &v.position, pos, false);
-            add_f32s(
-                &mut b,
-                &[
-                    ("motion_amount", "Motion amount", &v.motion_amount, mot),
-                    (
-                        "motion_position",
-                        "Motion position",
-                        &v.motion_position,
-                        evo,
-                    ),
-                ],
-            );
-            b.u32("seed", "Seed", &v.seed, 0, u32::MAX, INT_COMMITS);
         }
         BackgroundGenerator::TestPattern => {}
     }
@@ -385,10 +207,10 @@ pub fn kind_key(kind: BackgroundKind) -> &'static str {
 }
 
 pub(crate) fn generator(item: &VideoItem) -> Option<&BackgroundGenerator> {
-    let VideoItemContent::Background(background) = &item.content else {
-        return None;
-    };
-    Some(&background.generator)
+    match &item.content {
+        VideoItemContent::Background(bg) => Some(&bg.generator),
+        _ => None,
+    }
 }
 
 pub(crate) fn set_kind(
@@ -399,10 +221,8 @@ pub(crate) fn set_kind(
     if path != "/content/generator/kind" {
         return None;
     }
-    let VideoItemContent::Background(background) = &mut item.content else {
-        return Some(Err(
-            "background generator is no longer available".to_string()
-        ));
+    let VideoItemContent::Background(bg) = &mut item.content else {
+        return Some(Err("background generator is no longer available".into()));
     };
     Some(
         BACKGROUND_KINDS
@@ -410,12 +230,11 @@ pub(crate) fn set_kind(
             .find_map(|&(kind, candidate, _)| (candidate == key).then_some(kind))
             .ok_or_else(|| format!("unknown background kind: {key}"))
             .map(|kind| {
-                if background.generator.kind() == kind {
-                    false
-                } else {
-                    background.generator = kind.generator();
-                    true
+                let changed = bg.generator.kind() != kind;
+                if changed {
+                    bg.generator = kind.generator();
                 }
+                changed
             }),
     )
 }

@@ -31,7 +31,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
         ));
     }
     output.push(
-        Builtin::source(
+        Builtin::new(
             NAME,
             "Render source code with syntax highlighting, optional line numbers, folding, selections, and animated edits.",
             params![
@@ -42,7 +42,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
                 ?"cursors": ebi_core::text::Cursor::list_type(),
             ],
             Type::Element,
-            execute,
+            crate::prelude::Execution::Source(execute),
         )
         .with_content(crate::prelude::MarkupContent::Literal {
             parameter: "code",

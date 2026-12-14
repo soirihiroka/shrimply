@@ -1,7 +1,8 @@
 //! Non-interactive visual children. Foreground is inherited from the parent.
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, Rect, Vec2, ika_rect},
+    canvas::{Color, Rect, TimelinePainter, Vec2, corners, ika_rect},
+    math::square_at,
 };
 use ika::gpu::{scene::ImageSampling, wgpu::TextureView};
 
@@ -17,6 +18,7 @@ pub struct Icon<'a> {
 
 impl<'a> Icon<'a> {
     pub const SIZE: f32 = 16.;
+
     pub fn new(name: &'a str) -> Self {
         Self {
             name,
@@ -26,15 +28,14 @@ impl<'a> Icon<'a> {
             circle: None,
         }
     }
-    pub fn size(mut self, size: f32) -> Self {
-        self.size = size;
-        self
-    }
-    /// Center the glyph on a circular background filling its allocated slot.
-    pub fn circle(mut self, background: Color) -> Self {
-        self.circle = Some(background);
-        self
-    }
+
+    crate::setters!(size: f32);
+    crate::setters!(some
+        /// Center the glyph on a circular background filling its allocated slot.
+        circle: Color,
+        color: Color
+    );
+
     /// AppKit-style continuous tile. Metrics scale from the 20pt sidebar icon.
     pub fn tile(mut self, base: Color<u8>) -> Self {
         self.tile = Some(base);
@@ -43,28 +44,19 @@ impl<'a> Icon<'a> {
         self
     }
 
-    pub fn paint(
-        self,
-        painter: &crate::canvas::TimelinePainter<'_>,
-        bounds: Rect,
-        foreground: Color,
-    ) {
+    pub fn paint(self, painter: &TimelinePainter<'_>, bounds: Rect, foreground: Color) {
         let side = self.size.min(bounds.size().min_element());
         if side <= 0. {
             return;
         }
-        if let Some(background) = self.circle {
-            painter.circle_filled(
-                bounds.center(),
-                bounds.size().min_element() * 0.5,
-                background,
-            );
+        if let Some(bg) = self.circle {
+            painter.circle_filled(bounds.center(), bounds.size().min_element() * 0.5, bg);
         }
-        let mut rect = Rect::from_center_size(bounds.center(), Vec2::splat(side));
+        let mut rect = square_at(bounds.center(), side);
         if let Some(base) = self.tile {
             let scale = side / 20.;
             let radius = 5. * scale;
-            let corners = crate::canvas::corners(radius, side, true);
+            let shape = corners(radius, side, true);
             let canvas = painter.canvas();
             let [h, s, v, _] = base.to_hsva();
             let color =
@@ -80,7 +72,7 @@ impl<'a> Icon<'a> {
             painter.linear_gradient(
                 rect,
                 true,
-                corners,
+                shape,
                 [
                     (0., color.lerp(Color::WHITE, 0.12)),
                     (1., color.lerp(Color::BLACK, 0.16)),
@@ -88,18 +80,13 @@ impl<'a> Icon<'a> {
             );
             canvas.border(
                 ika_rect(rect),
-                corners,
+                shape,
                 0.5 * scale,
                 Color::<f32>::WHITE.alpha_multiply(0.18),
             );
             rect = rect.outset(Vec2::splat(-3. * scale));
         }
         crate::icon(painter, self.name, rect, self.color.unwrap_or(foreground));
-    }
-
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
     }
 }
 
@@ -150,8 +137,10 @@ impl<A, T, I: ImageSource> Component<A, T> for Image<'_, I> {
         let size = Vec2::from_array(self.0.dimensions().map(|n| n as f32));
         let scale = (bounds.size() / size).min_element();
         if scale > 0. {
-            let rect = Rect::from_center_size(bounds.center(), size * scale);
-            self.0.paint(frame.painter.canvas(), ika_rect(rect));
+            self.0.paint(
+                frame.painter.canvas(),
+                ika_rect(Rect::from_center_size(bounds.center(), size * scale)),
+            );
         }
     }
 }

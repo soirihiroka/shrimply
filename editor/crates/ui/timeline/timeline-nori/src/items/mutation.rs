@@ -24,13 +24,15 @@ pub trait TimelineTrack: Default {
     fn items_mut(&mut self) -> &mut Vec<Self::Item>;
     fn tracks(project: &Project) -> &[Self];
     fn tracks_mut(project: &mut Project) -> &mut Vec<Self>;
+    fn root_track_address(track_id: Uuid) -> TrackAddress;
+    fn root_item_address(track_id: Uuid, item_id: Uuid) -> ItemAddress;
+    fn extract_project_item(item: &ProjectItem) -> Option<Self::Item>;
 }
 
 /// Shared track/item metadata for scoped media tracks (`VisualTrack` and `AudioTrack`).
 pub(crate) trait MediaTrack: TimelineTrack {
     const PREFER_SOURCE_TRACK: bool;
 
-    fn extract(item: &ProjectItem) -> Option<Self::Item>;
     fn wrap_item(item: Self::Item) -> ProjectItem;
     fn to_next_duration(item: &Self::Item) -> Option<Time>;
     fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]>;
@@ -69,29 +71,42 @@ macro_rules! impl_timeline_item {
 }
 
 macro_rules! impl_timeline_track {
-    ($Track:ty, $Item:ty, $kind:expr, $field:ident) => {
+    ($Track:ty, $Item:ty, $Variant:ident, $field:ident $(, $scoped:ident)?) => {
         impl TimelineTrack for $Track {
             type Item = $Item;
-            const KIND: TrackKind = $kind;
-            fn id(&self) -> Uuid {
-                self.id
+            const KIND: TrackKind = TrackKind::$Variant;
+            fn id(&self) -> Uuid { self.id }
+            fn set_id(&mut self, id: Uuid) { self.id = id; }
+            fn items(&self) -> &[Self::Item] { &self.items }
+            fn items_mut(&mut self) -> &mut Vec<Self::Item> { &mut self.items }
+            fn tracks(project: &Project) -> &[Self] { &project.$field }
+            fn tracks_mut(project: &mut Project) -> &mut Vec<Self> { &mut project.$field }
+            fn root_track_address(track_id: Uuid) -> TrackAddress {
+                impl_timeline_track!(@track_addr $Variant, track_id $(, $scoped)?)
             }
-            fn set_id(&mut self, id: Uuid) {
-                self.id = id;
+            fn root_item_address(track_id: Uuid, item_id: Uuid) -> ItemAddress {
+                impl_timeline_track!(@item_addr $Variant, track_id, item_id $(, $scoped)?)
             }
-            fn items(&self) -> &[Self::Item] {
-                &self.items
-            }
-            fn items_mut(&mut self) -> &mut Vec<Self::Item> {
-                &mut self.items
-            }
-            fn tracks(project: &Project) -> &[Self] {
-                &project.$field
-            }
-            fn tracks_mut(project: &mut Project) -> &mut Vec<Self> {
-                &mut project.$field
+            fn extract_project_item(item: &ProjectItem) -> Option<Self::Item> {
+                impl_timeline_track!(@extract $Variant, item $(, $scoped)?)
             }
         }
+    };
+    (@track_addr $Variant:ident, $tid:ident) => { TrackAddress::$Variant { track_id: $tid } };
+    (@track_addr $Variant:ident, $tid:ident, scoped) => {
+        TrackAddress::$Variant { sequence_path: Vec::new(), track_id: $tid }
+    };
+    (@item_addr $Variant:ident, $tid:ident, $iid:ident) => {
+        ItemAddress::$Variant { track_id: $tid, item_id: $iid }
+    };
+    (@item_addr $Variant:ident, $tid:ident, $iid:ident, scoped) => {
+        ItemAddress::$Variant { sequence_path: Vec::new(), track_id: $tid, item_id: $iid }
+    };
+    (@extract $Variant:ident, $item:ident) => {
+        match $item { ProjectItem::$Variant(i) => Some(i.clone()), _ => None }
+    };
+    (@extract $Variant:ident, $item:ident, scoped) => {
+        match $item { ProjectItem::$Variant(i) => Some(i.as_ref().clone()), _ => None }
     };
 }
 
@@ -109,12 +124,6 @@ macro_rules! impl_media_track {
         impl MediaTrack for $Track {
             const PREFER_SOURCE_TRACK: bool = $prefer;
 
-            fn extract(item: &ProjectItem) -> Option<Self::Item> {
-                match item {
-                    ProjectItem::$Variant(item) => Some(item.as_ref().clone()),
-                    _ => None,
-                }
-            }
             fn wrap_item(item: Self::Item) -> ProjectItem {
                 ProjectItem::$Variant(Box::new(item))
             }
@@ -187,20 +196,10 @@ impl_timeline_item!(
     Project::regenerate_audio_property_ids
 );
 
-impl_timeline_track!(
-    CommentTrack,
-    CommentItem,
-    TrackKind::Comment,
-    comment_tracks
-);
-impl_timeline_track!(
-    CaptionTrack,
-    CaptionItem,
-    TrackKind::Caption,
-    caption_tracks
-);
-impl_timeline_track!(VisualTrack, VideoItem, TrackKind::Video, video_tracks);
-impl_timeline_track!(AudioTrack, AudioItem, TrackKind::Audio, audio_tracks);
+impl_timeline_track!(CommentTrack, CommentItem, Comment, comment_tracks);
+impl_timeline_track!(CaptionTrack, CaptionItem, Caption, caption_tracks);
+impl_timeline_track!(VisualTrack, VideoItem, Video, video_tracks, scoped);
+impl_timeline_track!(AudioTrack, AudioItem, Audio, audio_tracks, scoped);
 
 impl_media_track!(
     VisualTrack,

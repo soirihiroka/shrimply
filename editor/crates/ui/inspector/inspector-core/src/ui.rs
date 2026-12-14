@@ -83,14 +83,15 @@ pub mod control {
     }
 
     pub fn action(control: &InspectorControl) -> ActionPresentation<'_> {
+        use crate::InspectorControlAction as A;
         let file = matches!(
             control.action,
             Some(
-                crate::InspectorControlAction::AddBinFile
-                    | crate::InspectorControlAction::SelectVideoGenerationMedia { .. }
-                    | crate::InspectorControlAction::SelectObject3dModel { .. }
-                    | crate::InspectorControlAction::SelectScene3dEnvironment
-                    | crate::InspectorControlAction::SelectPaintTexture { .. }
+                A::AddBinFile
+                    | A::SelectVideoGenerationMedia { .. }
+                    | A::SelectObject3dModel { .. }
+                    | A::SelectScene3dEnvironment
+                    | A::SelectPaintTexture { .. }
             )
         );
         let label = if control.value.is_empty() {
@@ -178,9 +179,7 @@ pub mod control {
         ) -> Result<(), String> {
             if controller.target() != *target
                 || !control.visible
-                || !self
-                    .presentation(control)
-                    .is_some_and(|toggle| toggle.enabled)
+                || !self.presentation(control).is_some_and(|t| t.enabled)
             {
                 return Err("Inspector timeline control is unavailable".into());
             }
@@ -215,9 +214,9 @@ impl InspectorDocument {
         let actions = section
             .controls
             .iter()
-            .take_while(|control| {
+            .take_while(|c| {
                 matches!(
-                    control.action,
+                    c.action,
                     Some(
                         InspectorControlAction::AddBinFile
                             | InspectorControlAction::CreateEbiBinFile
@@ -285,11 +284,7 @@ impl MediaBinSelection {
     pub fn retain<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
         let paths: std::collections::HashSet<_> = paths.into_iter().collect();
         self.paths.retain(|path| paths.contains(path.as_str()));
-        if self
-            .anchor
-            .as_deref()
-            .is_some_and(|path| !paths.contains(path))
-        {
+        if self.anchor.as_deref().is_some_and(|p| !paths.contains(p)) {
             self.anchor = None;
         }
     }
@@ -304,7 +299,7 @@ impl MediaBinSelection {
     ) -> Option<String> {
         media_bin_drag_payload(
             rows.into_iter()
-                .filter_map(|(path, payload)| self.contains(path).then_some(payload)),
+                .filter_map(|(path, p)| self.contains(path).then_some(p)),
         )
     }
 
@@ -318,7 +313,7 @@ impl MediaBinSelection {
         } else {
             media_bin_drag_payload(
                 rows.into_iter()
-                    .filter_map(|(row, payload)| (row == path).then_some(payload)),
+                    .filter_map(|(row, p)| (row == path).then_some(p)),
             )
         }
     }
@@ -343,31 +338,55 @@ pub struct InspectorCategory {
 
 impl InspectorCategory {
     pub fn controls(&self) -> impl Iterator<Item = &InspectorControl> {
-        self.items.iter().flat_map(|item| {
-            let section = match item {
-                InspectorListItem::Item(item) => &item.section,
-                InspectorListItem::Flat(section) => section,
-            };
-            section.controls.iter()
+        self.items.iter().flat_map(|item| match item {
+            InspectorListItem::Item(item) => item.section.controls.iter(),
+            InspectorListItem::Flat(section) => section.controls.iter(),
         })
     }
 
-    fn effect(key: &'static str, items: Vec<InspectorListItem>) -> Self {
+    fn new(
+        key: &'static str,
+        label: &'static str,
+        icon: CategoryIcon,
+        items: Vec<InspectorListItem>,
+    ) -> Self {
         Self {
             key,
-            label: "Effect",
-            icon: CategoryIcon::Effect,
+            label,
+            icon,
             items,
         }
     }
 
+    fn flat(
+        key: &'static str,
+        label: &'static str,
+        icon: CategoryIcon,
+        section: InspectorSection,
+    ) -> Self {
+        Self::new(key, label, icon, vec![InspectorListItem::Flat(section)])
+    }
+
+    fn single(
+        key: &'static str,
+        label: &'static str,
+        icon: CategoryIcon,
+        item: InspectorItem,
+    ) -> Self {
+        Self::new(key, label, icon, vec![item.boxed()])
+    }
+
+    fn effect(key: &'static str, items: Vec<InspectorListItem>) -> Self {
+        Self::new(key, "Effect", CategoryIcon::Effect, items)
+    }
+
     fn preview(items: Vec<InspectorListItem>) -> Self {
-        Self {
-            key: crate::preview::CATEGORY,
-            label: "Inspect",
-            icon: CategoryIcon::Preview,
+        Self::new(
+            crate::preview::CATEGORY,
+            "Inspect",
+            CategoryIcon::Preview,
             items,
-        }
+        )
     }
 }
 
@@ -444,11 +463,11 @@ impl InspectorItem {
                     .activate
             }
             HeaderCommand::ButtonToggle => {
-                let toggle = self
+                let t = self
                     .button_toggle
                     .as_ref()
                     .ok_or("inspector item has no button toggle")?;
-                &toggle.activate.action(!toggle.active)
+                &t.activate.action(!t.active)
             }
             HeaderCommand::Action(i) => {
                 &self
@@ -549,50 +568,48 @@ impl InspectorController {
         let mut ebi = None;
         let (title, mut categories) = match &target {
             InspectorTarget::MediaBin => (
-                "Media Bin".to_string(),
-                vec![InspectorCategory {
-                    key: "media-bin",
-                    label: "Media Bin",
-                    icon: CategoryIcon::MediaBin,
-                    items: vec![InspectorListItem::Flat(crate::project::media_bin(
-                        &self.project.borrow(),
-                    ))],
-                }],
+                "Media Bin".into(),
+                vec![InspectorCategory::flat(
+                    "media-bin",
+                    "Media Bin",
+                    CategoryIcon::MediaBin,
+                    crate::project::media_bin(&self.project.borrow()),
+                )],
             ),
             InspectorTarget::Performance => (
-                "Performance".to_string(),
-                vec![InspectorCategory {
-                    key: "performance",
-                    label: "Performance",
-                    icon: CategoryIcon::Performance,
-                    items: vec![InspectorListItem::Flat(InspectorSection {
+                "Performance".into(),
+                vec![InspectorCategory::flat(
+                    "performance",
+                    "Performance",
+                    CategoryIcon::Performance,
+                    InspectorSection {
                         controls: vec![
                             InspectorControl::new(ControlKind::Performance, "", "Performance")
                                 .read_only(),
                         ],
-                    })],
-                }],
+                    },
+                )],
             ),
             InspectorTarget::Project => (
-                "Project".to_string(),
+                "Project".into(),
                 project_categories(&self.project.borrow(), None),
             ),
             InspectorTarget::Track(address) => (
-                crate::track::title(address.kind()).to_string(),
+                crate::track::title(address.kind()).into(),
                 track_categories(&self.project.borrow(), address, false),
             ),
             InspectorTarget::Transition { item, side } => {
-                let project = self.project.borrow();
-                let (title, section) = crate::transition::present(&project, item, *side)
-                    .expect("resolved transition inspector target must have a presentation");
+                let (title, section) =
+                    crate::transition::present(&self.project.borrow(), item, *side)
+                        .expect("resolved transition inspector target must have a presentation");
                 (
-                    title.to_string(),
-                    vec![InspectorCategory {
-                        key: "transition",
-                        label: title,
-                        icon: CategoryIcon::Transition,
-                        items: vec![InspectorItem::new("transition", title, section).boxed()],
-                    }],
+                    title.into(),
+                    vec![InspectorCategory::single(
+                        "transition",
+                        title,
+                        CategoryIcon::Transition,
+                        InspectorItem::new("transition", title, section),
+                    )],
                 )
             }
             InspectorTarget::Item(address @ ItemAddress::Comment { .. }) => {
@@ -601,20 +618,13 @@ impl InspectorController {
                     panic!("comment must be valid");
                 };
                 (
-                    "Comment".to_string(),
-                    vec![InspectorCategory {
-                        key: "comment",
-                        label: "Comment",
-                        icon: CategoryIcon::Text,
-                        items: vec![
-                            InspectorItem::new(
-                                "comment",
-                                "Comment",
-                                crate::comment::section(comment),
-                            )
-                            .boxed(),
-                        ],
-                    }],
+                    "Comment".into(),
+                    vec![InspectorCategory::single(
+                        "comment",
+                        "Comment",
+                        CategoryIcon::Text,
+                        InspectorItem::new("comment", "Comment", crate::comment::section(comment)),
+                    )],
                 )
             }
             InspectorTarget::Item(address @ ItemAddress::Caption { .. }) => {
@@ -622,7 +632,7 @@ impl InspectorController {
                 let Some(ItemRef::Caption(caption)) = project.item(address) else {
                     panic!("caption must be valid");
                 };
-                ("Caption".to_string(), caption_categories(caption))
+                ("Caption".into(), caption_categories(caption))
             }
             InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => {
                 let is_tts = matches!(
@@ -631,15 +641,15 @@ impl InspectorController {
                 );
                 let tts = is_tts.then(|| {
                     match self.tts_editor(&target, server_url, remembered_tts_model) {
-                        Ok(presentation) => presentation.into_controls(),
-                        Err(error) => vec![InspectorControl::speech_status(&error, false)],
+                        Ok(p) => p.into_controls(),
+                        Err(e) => vec![InspectorControl::speech_status(&e, false)],
                     }
                 });
                 let project = self.project.borrow();
                 let audio = project.audio_item(address).expect("audio must be valid");
                 let runtime = crate::model::target_runtime(&project, &self.player_state, &target);
                 (
-                    crate::audio_modifiers::audio_title(audio).to_string(),
+                    crate::audio_modifiers::audio_title(audio).into(),
                     audio_categories(address, audio, runtime, tts),
                 )
             }
@@ -657,19 +667,14 @@ impl InspectorController {
         if ebi.is_some() && !categories.iter().any(|tab| tab.icon == CategoryIcon::Code) {
             categories.insert(
                 1.min(categories.len()),
-                InspectorCategory {
-                    key: "code",
-                    label: "Code",
-                    icon: CategoryIcon::Code,
-                    items: Vec::new(),
-                },
+                InspectorCategory::new("code", "Code", CategoryIcon::Code, Vec::new()),
             );
         }
         for category in &mut categories {
             for item in &mut category.items {
                 let section = match item {
-                    InspectorListItem::Flat(section) => section,
-                    InspectorListItem::Item(item) => &mut item.section,
+                    InspectorListItem::Flat(s) => s,
+                    InspectorListItem::Item(i) => &mut i.section,
                 };
                 for control in &mut section.controls {
                     if control.kind == ControlKind::ProjectSettings {
@@ -713,12 +718,22 @@ impl InspectorController {
     ) {
         let camera_models = crate::camera_source::cached_tracking_models(server_url);
         #[cfg(not(target_arch = "wasm32"))]
-        let mut manim_cards = {
+        let (mut manim_cards, blender_meta) = {
             let project = self.project.borrow();
             let item = project
                 .video_item(address)
                 .expect("resolved video inspector target must remain available");
-            crate::manim_parameters::cards(item)
+            let manim = crate::manim_parameters::cards(item);
+            let blender = matches!(item.content, VideoItemContent::Blender(_)).then(|| {
+                (
+                    item.file.path().to_string_lossy().into_owned(),
+                    crate::video::blender::metadata(
+                        &item.file,
+                        shrimply_blender_core::binary().as_deref(),
+                    ),
+                )
+            });
+            (manim, blender)
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, Some(scene))) = &manim_cards {
@@ -730,21 +745,6 @@ impl InspectorController {
                 .expect("resolved video inspector target must remain available");
             manim_cards = crate::manim_parameters::cards(item);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let blender_meta = {
-            let project = self.project.borrow();
-            let item = project
-                .video_item(address)
-                .expect("resolved video inspector target must remain available");
-            matches!(item.content, VideoItemContent::Blender(_)).then(|| {
-                let meta = crate::video::blender::metadata(
-                    &item.file,
-                    shrimply_blender_core::binary().as_deref(),
-                );
-                let asset = item.file.path().to_string_lossy().into_owned();
-                (asset, meta)
-            })
-        };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, crate::video::blender::MetadataState::Ready(metadata))) = &blender_meta {
             self.sync_blender_metadata(target, metadata)
@@ -767,23 +767,19 @@ impl InspectorController {
         }
         let mut visual_cards = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
-        visual_cards.extend(self.source_image_cards(item, runtime));
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(card) = video_gen_card {
-            visual_cards.push(card);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((asset, metadata)) = &blender_meta
-            && let VideoItemContent::Blender(blender) = &item.content
         {
-            visual_cards.push(crate::video::blender::card(blender, asset, metadata));
+            visual_cards.extend(self.source_image_cards(item, runtime));
+            visual_cards.extend(video_gen_card);
+            if let Some((asset, metadata)) = &blender_meta
+                && let VideoItemContent::Blender(blender) = &item.content
+            {
+                visual_cards.push(crate::video::blender::card(blender, asset, metadata));
+            }
         }
-        let ebi = if let Some((card, inspection)) = self.ebi_presentation(item) {
+        let ebi = self.ebi_presentation(item).map(|(card, inspection)| {
             visual_cards.push(card);
-            Some(inspection)
-        } else {
-            None
-        };
+            inspection
+        });
         visual_cards.extend(crate::video::visual_cards(
             &project,
             address,
@@ -841,14 +837,13 @@ impl InspectorController {
         let project = self.project.borrow();
         #[cfg(not(target_arch = "wasm32"))]
         let metadata = {
-            let media = crate::info::target_media(&project, &target);
             let alpha_mask = match &target {
                 InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
                     project.video_item(address).and_then(|v| v.alpha_mask_video)
                 }
                 _ => None,
             };
-            media.and_then(|source| {
+            crate::info::target_media(&project, &target).and_then(|source| {
                 let state = self.document_metadata(Some(&source), format_date)?;
                 Some(metadata_section(&state, source.selected, alpha_mask))
             })
@@ -857,10 +852,9 @@ impl InspectorController {
         let _ = format_date;
         let mut categories = match &target {
             InspectorTarget::Track(address) => track_categories(&project, address, true),
-            _ => {
-                let details = crate::model::target_details(&project, &target);
-                vec![InspectorCategory::preview(vec![detail_item(&details)])]
-            }
+            _ => vec![InspectorCategory::preview(vec![detail_item(
+                &crate::model::target_details(&project, &target),
+            )])],
         };
         let info = categories.last_mut().expect("properties information page");
         info.key = "info";
@@ -868,12 +862,12 @@ impl InspectorController {
         info.icon = CategoryIcon::Info;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(section) = metadata {
-            categories.push(InspectorCategory {
-                key: "file",
-                label: "File",
-                icon: CategoryIcon::File,
-                items: vec![InspectorListItem::Flat(section)],
-            });
+            categories.push(InspectorCategory::flat(
+                "file",
+                "File",
+                CategoryIcon::File,
+                section,
+            ));
         }
         categories
     }
@@ -906,10 +900,9 @@ pub fn property_navigation(
             let rows = property_section(category)
                 .controls
                 .iter()
-                .filter(|control| control.visible)
-                .map(|control| {
-                    SettingsRow::text(shrimply_i18n::text(&control.label), &control.value)
-                        .subtitle(&control.subtitle)
+                .filter(|c| c.visible)
+                .map(|c| {
+                    SettingsRow::text(shrimply_i18n::text(&c.label), &c.value).subtitle(&c.subtitle)
                 })
                 .collect();
             SettingsPage {
@@ -950,18 +943,18 @@ fn project_categories(
     tags.values.clone_from(&project.tags);
     controls.push(tags);
     vec![
-        InspectorCategory {
-            key: crate::project::SETTINGS_PAGE.0,
-            label: crate::project::SETTINGS_PAGE.1,
-            icon: CategoryIcon::Project,
-            items: vec![InspectorListItem::Flat(InspectorSection { controls })],
-        },
-        InspectorCategory {
-            key: crate::project::INFO_PAGE.0,
-            label: crate::project::INFO_PAGE.1,
-            icon: CategoryIcon::Info,
-            items: vec![detail_item(&crate::project::details(project))],
-        },
+        InspectorCategory::flat(
+            crate::project::SETTINGS_PAGE.0,
+            crate::project::SETTINGS_PAGE.1,
+            CategoryIcon::Project,
+            InspectorSection { controls },
+        ),
+        InspectorCategory::new(
+            crate::project::INFO_PAGE.0,
+            crate::project::INFO_PAGE.1,
+            CategoryIcon::Info,
+            vec![detail_item(&crate::project::details(project))],
+        ),
     ]
 }
 
@@ -985,16 +978,16 @@ fn track_categories(
             shrimply_project_document::project::caption_languages()
                 .iter()
                 .cloned()
-                .map(|language| (language.clone(), language)),
+                .map(|lang| (lang.clone(), lang)),
         ));
     }
     vec![
-        InspectorCategory {
-            key: "track",
-            label: "Track",
-            icon: CategoryIcon::Track,
-            items: vec![InspectorListItem::Flat(InspectorSection { controls })],
-        },
+        InspectorCategory::flat(
+            "track",
+            "Track",
+            CategoryIcon::Track,
+            InspectorSection { controls },
+        ),
         InspectorCategory::preview(
             include_details
                 .then(|| detail_item(&crate::track::details(project, address)))
@@ -1006,9 +999,11 @@ fn track_categories(
 
 fn caption_categories(caption: &CaptionItem) -> Vec<InspectorCategory> {
     let d = crate::caption::default_caption();
-    let reset_fields = |pairs: Vec<(&str, Value)>| BasicInspectorAction::ResetFields {
-        values: pairs.into_iter().map(|(p, v)| (p.into(), v)).collect(),
-    };
+    fn reset(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> BasicInspectorAction {
+        BasicInspectorAction::ResetFields {
+            values: pairs.into_iter().map(|(p, v)| (p.into(), v)).collect(),
+        }
+    }
     let toggle = |path: &str, active: bool, tooltip: &'static str| HeaderToggle {
         active,
         tooltip,
@@ -1022,53 +1017,19 @@ fn caption_categories(caption: &CaptionItem) -> Vec<InspectorCategory> {
         "Text",
         crate::caption::text_section(caption),
     )
-    .reset(reset_fields(vec![(
-        "/writing_direction",
-        json!(d.writing_direction),
-    )]));
-    let layout = InspectorItem::new(
-        "caption-layout",
-        "Layout",
-        crate::caption::layout_section(caption),
-    )
-    .reset(reset_fields(vec![
-        ("/layout_enabled", Value::Bool(d.layout_enabled)),
-        ("/h_align", json!(d.h_align)),
-        ("/v_align", json!(d.v_align)),
-        ("/position_x", json!(d.position_x)),
-        ("/position_y", json!(d.position_y)),
-    ]))
-    .toggle(toggle(
-        "/layout_enabled",
-        caption.layout_enabled,
-        "Enable layout",
+    .reset(reset(
+        crate::present::json_fields!("", d; writing_direction),
     ));
-    let appearance = InspectorItem::new(
-        "caption-appearance",
-        "Appearance",
-        crate::caption::appearance_section(caption),
-    )
-    .reset(reset_fields(vec![
-        ("/styling_enabled", Value::Bool(d.styling_enabled)),
-        ("/font_scale", json!(d.font_scale)),
-        ("/font", json!(d.font)),
-        ("/edge_style", json!(d.edge_style)),
-        ("/text_color", json!(d.text_color)),
-        ("/background_color", json!(d.background_color)),
-        ("/edge_color", json!(d.edge_color)),
-    ]))
-    .toggle(toggle(
-        "/styling_enabled",
-        caption.styling_enabled,
-        "Enable styling",
-    ));
+    let layout = InspectorItem::new("caption-layout", "Layout", crate::caption::layout_section(caption))
+        .reset(reset(crate::present::json_fields!("", d; layout_enabled, h_align, v_align, position_x, position_y)))
+        .toggle(toggle("/layout_enabled", caption.layout_enabled, "Enable layout"));
+    let appearance = InspectorItem::new("caption-appearance", "Appearance", crate::caption::appearance_section(caption))
+        .reset(reset(crate::present::json_fields!(
+            "", d; styling_enabled, font_scale, font, edge_style, text_color, background_color, edge_color
+        )))
+        .toggle(toggle("/styling_enabled", caption.styling_enabled, "Enable styling"));
     vec![
-        InspectorCategory {
-            key: "text",
-            label: "Text",
-            icon: CategoryIcon::Text,
-            items: vec![text.boxed()],
-        },
+        InspectorCategory::single("text", "Text", CategoryIcon::Text, text),
         InspectorCategory::effect("visual", vec![layout.boxed(), appearance.boxed()]),
         InspectorCategory::preview(Vec::new()),
     ]
@@ -1124,11 +1085,11 @@ fn audio_categories(
                 .boxed(),
         );
     }
-    if let AudioSource::Generator(generator) = &audio.source {
-        items.push(audio_generator_item(generator, runtime).boxed());
+    items.push(if let AudioSource::Generator(generator) = &audio.source {
+        audio_generator_item(generator, runtime).boxed()
     } else {
-        items.push(audio_playback_item(audio));
-    }
+        audio_playback_item(audio)
+    });
     items.extend(audio.modifiers.iter().enumerate().map(|(index, modifier)| {
         modifier_item(
             format!("audio-modifier:{}", modifier.id),
@@ -1156,18 +1117,18 @@ fn audio_categories(
         AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_)
     ) && !audio.file.as_os_str().is_empty()
     {
-        let mut section = InspectorSection::default();
-        section.add(
-            InspectorControl::new(
-                ControlKind::BeatDetection,
-                "/beat_detection",
-                "Beat Detection",
-            )
-            .target(audio.id)
-            .subtitle("Analyze this clip for beat-grid snapping")
-            .value(audio.beat_detection.to_string()),
-        );
-        info.push(InspectorListItem::Flat(section));
+        info.push(InspectorListItem::Flat(InspectorSection {
+            controls: vec![
+                InspectorControl::new(
+                    ControlKind::BeatDetection,
+                    "/beat_detection",
+                    "Beat Detection",
+                )
+                .target(audio.id)
+                .subtitle("Analyze this clip for beat-grid snapping")
+                .value(audio.beat_detection.to_string()),
+            ],
+        }));
     }
     vec![
         InspectorCategory::effect("audio", items),
@@ -1196,43 +1157,24 @@ fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -
         "",
     );
     if !generator.waveform.is_noise() {
-        b.f32_mapped(
+        b.f32_c(
             "frequency_hz",
             "Frequency",
             &generator.frequency_hz,
             crate::present::range(1.0, 20_000.0, "Hz"),
-            (crate::NumberMapping::Linear, true),
-            false,
         );
     }
     if generator.waveform == W::SquarePulse {
-        b.add(
-            crate::present::layered_scalar(
-                "/source/pulse_width",
-                "Pulse width",
-                &generator.pulse_width,
-                runtime,
-                crate::present::int_range(1.0, 99.0, "%"),
-                0,
-                "audio-generator-value",
-            )
-            .scale_number_display(100.0)
-            .number_constraint(crate::NumberConstraint {
-                minimum: Some(0.01),
-                maximum: Some(0.99),
-                integer: false,
-            }),
+        b.pct_f32(
+            "pulse_width",
+            "Pulse width",
+            &generator.pulse_width,
+            crate::present::int_range(1.0, 99.0, "%"),
+            Some((0.01, 0.99)),
         );
     }
     if generator.waveform.is_noise() {
-        b.f32_mapped(
-            "seed",
-            "Seed",
-            &generator.seed,
-            crate::present::int_range(0.0, 16_777_215.0, ""),
-            (crate::NumberMapping::Linear, true),
-            true,
-        );
+        b.int_c("seed", "Seed", &generator.seed, 0.0, 16_777_215.0, "");
     }
     let defaults = crate::present::json(&AudioGenerator::default());
     let reset_values = defaults
@@ -1330,16 +1272,18 @@ pub(crate) fn modifier_item(
 }
 
 fn modifier_menu(choices: impl Iterator<Item = (String, String, String)>) -> InspectorListItem {
-    let choices: Vec<_> = choices.collect();
+    let (mut values, mut labels, mut terms) = (Vec::new(), Vec::new(), Vec::new());
+    for (v, l, t) in choices {
+        values.push(v);
+        labels.push(l);
+        terms.push(t);
+    }
     InspectorListItem::Flat(InspectorSection {
         controls: vec![
             InspectorControl::new(ControlKind::ModifierMenu, "", "Add modifier")
                 .tooltip("Search modifiers")
-                .choices(
-                    choices.iter().map(|c| c.0.clone()).collect(),
-                    choices.iter().map(|c| c.1.clone()).collect(),
-                )
-                .choice_search_terms(choices.into_iter().map(|c| c.2).collect()),
+                .choices(values, labels)
+                .choice_search_terms(terms),
         ],
     })
 }
@@ -1351,86 +1295,68 @@ fn metadata_section(
     alpha_mask: Option<u32>,
 ) -> InspectorSection {
     use crate::info::{SourceMetadata, metadata::MetadataState};
+    let ro = |label: &str, value: &str| {
+        InspectorControl::new(ControlKind::ReadOnly, "", label)
+            .value(value)
+            .read_only()
+    };
+    let heading =
+        |label: String| InspectorControl::new(ControlKind::InfoHeading, "", label).read_only();
     let mut section = InspectorSection::default();
     match state {
-        MetadataState::Loading => section.add(
-            InspectorControl::new(ControlKind::InfoLoading, "", "File Metadata")
-                .value("Loading…")
-                .read_only(),
-        ),
-        MetadataState::Failed(error) => {
+        MetadataState::Loading => {
             section.add(
-                InspectorControl::new(ControlKind::InfoHeading, "", "Diagnostics").read_only(),
-            );
-            section.add(
-                InspectorControl::new(ControlKind::ReadOnly, "", "Metadata")
-                    .value(error)
+                InspectorControl::new(ControlKind::InfoLoading, "", "File Metadata")
+                    .value("Loading…")
                     .read_only(),
             );
         }
+        MetadataState::Failed(error) => {
+            section.add(heading("Diagnostics".into()));
+            section.add(ro("Metadata", error));
+        }
         MetadataState::Ready(info) => {
             let stream = match selected {
-                SourceMetadata::Audio(index) => Some(("audio", "Audio", index)),
-                SourceMetadata::Video(index) => Some(("video", "Video", index)),
+                SourceMetadata::Audio(i) => Some((false, "Audio", info.audio_stream_count, i)),
+                SourceMetadata::Video(i) => Some((true, "Video", info.video_stream_count, i)),
                 SourceMetadata::None => None,
             };
-            if let Some((kind, label, selected)) = stream {
-                let count = if kind == "audio" {
-                    info.audio_stream_count
-                } else {
-                    info.video_stream_count
-                };
-                if count > 1 {
-                    let selected = selected.min(count - 1);
-                    section.add(crate::selector::selector(
-                        "/track_id",
-                        format!("{label} Stream"),
-                        selected.to_string(),
-                        (0..count).map(|index| {
-                            (index.to_string(), format!("{label} stream {}", index + 1))
-                        }),
+            if let Some((is_video, label, count, idx)) = stream
+                && count > 1
+            {
+                let idx = idx.min(count - 1);
+                section.add(crate::selector::selector(
+                    "/track_id",
+                    format!("{label} Stream"),
+                    idx.to_string(),
+                    (0..count).map(|i| (i.to_string(), format!("{label} stream {}", i + 1))),
+                ));
+                if is_video {
+                    section.add(crate::selector::optional_number_selector(
+                        "/alpha_mask_video",
+                        "Alpha Mask Stream",
+                        alpha_mask.filter(|&i| i != idx),
+                        (0..count)
+                            .filter(|&i| i != idx)
+                            .map(|i| (i.to_string(), format!("Video stream {}", i + 1))),
                     ));
-                    if kind == "video" {
-                        section.add(crate::selector::optional_number_selector(
-                            "/alpha_mask_video",
-                            "Alpha Mask Stream",
-                            alpha_mask.filter(|index| *index != selected),
-                            (0..count).filter(|index| *index != selected).map(|index| {
-                                (index.to_string(), format!("Video stream {}", index + 1))
-                            }),
-                        ));
-                    }
                 }
             }
             if let Some(artwork) = &info.artwork {
                 section.add(match artwork {
                     Ok(artwork) => {
-                        let mut control =
-                            InspectorControl::new(ControlKind::InfoArtwork, "", "Artwork")
-                                .read_only();
-                        control.artwork = Some(artwork.clone());
-                        control
+                        let mut c = InspectorControl::new(ControlKind::InfoArtwork, "", "Artwork")
+                            .read_only();
+                        c.artwork = Some(artwork.clone());
+                        c
                     }
-                    Err(error) => InspectorControl::new(ControlKind::ReadOnly, "", "Artwork")
-                        .value(error)
-                        .read_only(),
+                    Err(error) => ro("Artwork", error),
                 });
             }
             for group in &info.presentation.groups {
-                section.add(
-                    InspectorControl::new(
-                        ControlKind::InfoHeading,
-                        "",
-                        group.display_title(selected),
-                    )
-                    .read_only(),
-                );
+                section.add(heading(group.display_title(selected)));
                 for row in &group.rows {
-                    section.add(
-                        InspectorControl::new(ControlKind::ReadOnly, "", &row.label)
-                            .value(&row.value)
-                            .read_only(),
-                    );
+                    section.add(ro(&row.label, &row.value));
                 }
             }
         }
@@ -1439,21 +1365,19 @@ fn metadata_section(
 }
 
 fn detail_item(details: &[InspectorDetail]) -> InspectorListItem {
-    let mut section = InspectorSection::default();
-    for detail in details {
-        section.add(
-            InspectorControl::new(
-                if matches!(detail.label, "File Location" | "Project File") {
+    InspectorListItem::Flat(InspectorSection {
+        controls: details
+            .iter()
+            .map(|d| {
+                let kind = if matches!(d.label, "File Location" | "Project File") {
                     ControlKind::FileLocation
                 } else {
                     ControlKind::ReadOnly
-                },
-                "",
-                detail.label,
-            )
-            .value(&detail.value)
-            .read_only(),
-        );
-    }
-    InspectorListItem::Flat(section)
+                };
+                InspectorControl::new(kind, "", d.label)
+                    .value(&d.value)
+                    .read_only()
+            })
+            .collect(),
+    })
 }

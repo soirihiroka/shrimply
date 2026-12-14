@@ -85,20 +85,16 @@ pub(super) fn query(
     });
     let a = Args::new(args);
     let (name, pattern) = (a.opt_str("name")?, a.opt_str("regex")?);
-    let [level, line, column, end_line, character, length, occurrence] = [
-        "level",
-        "line",
-        "column",
-        "end_line",
-        "character",
-        "length",
-        "occurrence",
-    ]
-    .map(|k| argument(args, k))
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()?
-    .try_into()
-    .unwrap();
+    let arg = |k| argument(args, k);
+    let (level, line, column, end_line, character, length, occurrence) = (
+        arg("level")?,
+        arg("line")?,
+        arg("column")?,
+        arg("end_line")?,
+        arg("character")?,
+        arg("length")?,
+        arg("occurrence")?,
+    );
     if column.is_some() && line.is_none()
         || length.is_some() && character.is_none() && column.is_none()
         || end_line.is_some() && line.is_none()

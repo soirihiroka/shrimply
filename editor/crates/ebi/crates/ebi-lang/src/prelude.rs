@@ -125,33 +125,6 @@ impl Builtin {
     ) -> Self {
         Self::new(name, doc, params, result, Execution::Native(eval))
     }
-    pub(crate) fn access(
-        name: &'static str,
-        doc: &'static str,
-        params: Vec<Parameter>,
-        result: Type,
-        eval: Evaluator,
-    ) -> Self {
-        Self::new(name, doc, params, result, Execution::Access(eval))
-    }
-    pub(crate) fn collection(
-        name: &'static str,
-        doc: &'static str,
-        params: Vec<Parameter>,
-        result: Type,
-        eval: Evaluator,
-    ) -> Self {
-        Self::new(name, doc, params, result, Execution::Collection(eval))
-    }
-    pub(crate) fn source(
-        name: &'static str,
-        doc: &'static str,
-        params: Vec<Parameter>,
-        result: Type,
-        eval: Evaluator,
-    ) -> Self {
-        Self::new(name, doc, params, result, Execution::Source(eval))
-    }
     pub(crate) fn state_effect(mut self) -> Self {
         self.state_effect = true;
         self
@@ -292,7 +265,7 @@ pub(crate) fn element_parameters() -> Vec<Parameter> {
         ?"scale": Type::number(), ?"width": ebi_core::Layout::dimension_type(), ?"height": ebi_core::Layout::dimension_type(),
         ?"padding": Type::length(), ?"gap": Type::length(), ?"justify": ebi_core::Justify::ty(),
         ?"align": ebi_core::Align::ty(), ?"wrap": Type::Bool, ?"white_space": ebi_core::text::WhiteSpace::ty(),
-        ?"overflow_wrap": ebi_core::text::OverflowWrap::ty(), ?"flex_direction": Type::string_choices(["row", "column"]),
+        ?"overflow_wrap": ebi_core::text::OverflowWrap::ty(), ?"flex_direction": ebi_core::Direction::ty(),
         ?"flex_grow": Type::number(), ?"flex_shrink": Type::number(), ?"flex_basis": ebi_core::Layout::dimension_type(),
         ?"border_color": Type::Color, ?"border_width": Type::length(),
         ?"overflow": overflow.clone(), ?"overflow_x": overflow.clone(), ?"overflow_y": overflow,

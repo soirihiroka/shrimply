@@ -1,5 +1,4 @@
 use crate::{InspectorController, InspectorTarget};
-use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_project_document::project::{self, Asset, VideoItemContent};
 
 impl InspectorController {
@@ -51,14 +50,7 @@ impl InspectorController {
                 item.file = Asset::new(source);
                 project::commit_edit(&project, "relink-executable-source");
                 drop(project);
-                player_state::refresh_project(
-                    &controller.player_state,
-                    ProjectChange {
-                        video: true,
-                        inspector: true,
-                        ..Default::default()
-                    },
-                );
+                controller.refresh_analysis_output();
                 Ok(())
             };
             if review.files.is_empty() {

@@ -12,7 +12,8 @@ use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 mod contextual;
 pub mod type_display;
 pub use contextual::{
-    markup_attribute_span, markup_opening_at, static_values, utility_completions,
+    is_literal_markup, markup_attribute_span, markup_attribute_value, markup_opening_at,
+    markup_parameters, markup_tags, static_values, utility_completions,
 };
 
 pub fn parse_source(source: &str) -> (Recovery, Vec<Highlight>) {
@@ -144,8 +145,31 @@ fn identifier_range(source: &str, offset: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
-pub(super) fn builtin_short_name(builtin: &prelude::Builtin) -> &'static str {
+pub fn builtin_short_name(builtin: &prelude::Builtin) -> &'static str {
     builtin.name.rsplit('.').next().unwrap_or(builtin.name)
+}
+
+pub fn binding_prefix(kind: BindingKind) -> &'static str {
+    match kind {
+        BindingKind::Let => "",
+        BindingKind::Mut => "mut ",
+        BindingKind::Sig => "sig ",
+    }
+}
+
+pub fn symbol_precedence(symbol: &Symbol) -> (usize, usize) {
+    (symbol.scope.len(), usize::MAX - symbol.span.start)
+}
+
+pub fn select_symbol<T: std::borrow::Borrow<Symbol>>(
+    symbols: impl IntoIterator<Item = T>,
+    name: &str,
+    offset: usize,
+) -> Option<T> {
+    symbols
+        .into_iter()
+        .filter(|symbol| symbol.borrow().name == name && visible(symbol.borrow(), offset))
+        .min_by_key(|symbol| symbol_precedence(symbol.borrow()))
 }
 
 fn builtin_summary(builtin: &prelude::Builtin) -> &'static str {

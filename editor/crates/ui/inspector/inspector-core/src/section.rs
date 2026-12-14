@@ -1,6 +1,9 @@
 const DEFAULT_MINIMUM: f64 = -1_000_000.0;
 const DEFAULT_MAXIMUM: f64 = 1_000_000.0;
 
+use crate::LayeredState;
+use crate::keyframe_graph::ScalarGraph;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ControlKind {
     Boolean,
@@ -139,9 +142,9 @@ impl AnalysisControlPresentation {
         ready_label: &str,
         cancelled_label: &str,
     ) -> Self {
-        use shrimply_resource_pipeline::process::ProcessState;
+        use shrimply_resource_pipeline::process::ProcessState as S;
         let base = Self {
-            label: idle_label.to_string(),
+            label: idle_label.into(),
             progress: -1.0,
             tooltip: AnalysisTooltip::MessageKey(tooltip_key),
             sensitive: can_run,
@@ -151,7 +154,7 @@ impl AnalysisControlPresentation {
             suggested: true,
         };
         match state {
-            ProcessState::Running { label, progress } => Self {
+            S::Running { label, progress } => Self {
                 label,
                 progress,
                 sensitive: true,
@@ -159,35 +162,35 @@ impl AnalysisControlPresentation {
                 suggested: false,
                 ..base
             },
-            ProcessState::Cancelling => Self {
-                label: "Cancelling…".to_string(),
+            S::Cancelling => Self {
+                label: "Cancelling…".into(),
                 sensitive: false,
                 cancelling: true,
                 suggested: false,
                 ..base
             },
-            ProcessState::Ready => Self {
-                label: ready_label.to_string(),
+            S::Ready => Self {
+                label: ready_label.into(),
                 terminal: true,
                 suggested: false,
                 ..base
             },
-            ProcessState::Cancelled => Self {
-                label: cancelled_label.to_string(),
+            S::Cancelled => Self {
+                label: cancelled_label.into(),
                 terminal: true,
                 ..base
             },
-            ProcessState::Failed(error) => Self {
+            S::Failed(error) => Self {
                 label: if error == "Compute server connection failed" {
                     error.clone()
                 } else {
-                    idle_label.to_string()
+                    idle_label.into()
                 },
                 tooltip: AnalysisTooltip::RawError(error),
                 terminal: true,
                 ..base
             },
-            ProcessState::Idle => base,
+            S::Idle => base,
         }
     }
 
@@ -313,6 +316,18 @@ pub struct NumberSpec {
     pub unit: &'static str,
 }
 
+impl Default for NumberSpec {
+    fn default() -> Self {
+        Self {
+            minimum: DEFAULT_MINIMUM,
+            maximum: DEFAULT_MAXIMUM,
+            drag_step: 1.0,
+            digits: 2,
+            unit: "",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NumberConstraint {
     pub minimum: Option<f64>,
@@ -326,24 +341,12 @@ impl NumberConstraint {
             return value;
         }
         let value = if self.integer { value.round() } else { value };
-        let value = self.minimum.map_or(value, |minimum| value.max(minimum));
-        self.maximum.map_or(value, |maximum| value.min(maximum))
+        let value = self.minimum.map_or(value, |m| value.max(m));
+        self.maximum.map_or(value, |m| value.min(m))
     }
 
     pub fn clamp_f32(self, value: f32) -> f32 {
         self.clamp(f64::from(value)) as f32
-    }
-}
-
-impl Default for NumberSpec {
-    fn default() -> Self {
-        Self {
-            minimum: DEFAULT_MINIMUM,
-            maximum: DEFAULT_MAXIMUM,
-            drag_step: 1.0,
-            digits: 2,
-            unit: "",
-        }
     }
 }
 
@@ -388,9 +391,6 @@ impl NumberMapping {
         }
     }
 }
-
-use crate::LayeredState;
-use crate::keyframe_graph::ScalarGraph;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyframeCommits {
@@ -457,6 +457,18 @@ pub struct InspectorControl {
     pub preview_focus: Option<crate::item::ControlPreviewFocus>,
 }
 
+macro_rules! control_setters {
+    ($( $name:ident ($field:ident : $ty:ty => $expr:expr) ),* $(,)?) => {
+        $( pub fn $name(mut self, v: $ty) -> Self { self.$field = $expr(v); self } )*
+    };
+}
+
+macro_rules! control_flags {
+    ($( $name:ident ($field:ident = $val:expr) ),* $(,)?) => {
+        $( pub fn $name(mut self) -> Self { self.$field = $val; self } )*
+    };
+}
+
 impl InspectorControl {
     pub fn value_editable(&self) -> bool {
         self.editable && self.sensitive
@@ -511,73 +523,28 @@ impl InspectorControl {
         self
     }
 
-    pub fn value(mut self, v: impl Into<String>) -> Self {
-        self.value = v.into();
-        self
+    control_setters! {
+        value(value: impl Into<String> => Into::into),
+        subtitle(subtitle: impl Into<String> => Into::into),
+        tooltip(tooltip: impl Into<String> => Into::into),
+        drag_payload(drag_payload: impl Into<String> => Into::into),
+        action(action: InspectorControlAction => Some),
+        action_sensitive(action_sensitive: bool => std::convert::identity),
+        action_style(action_style: ActionButtonStyle => std::convert::identity),
+        busy(busy: bool => std::convert::identity),
+        components(components: Vec<String> => std::convert::identity),
+        sensitive(sensitive: bool => std::convert::identity),
+        visible(visible: bool => std::convert::identity),
+        number(number: NumberSpec => std::convert::identity),
+        number_mapping(number_mapping: NumberMapping => std::convert::identity),
+        target(target_id: uuid::Uuid => Some),
+        graph(scalar_graph: Option<ScalarGraph> => std::convert::identity),
     }
-    pub fn subtitle(mut self, v: impl Into<String>) -> Self {
-        self.subtitle = v.into();
-        self
-    }
-    pub fn tooltip(mut self, v: impl Into<String>) -> Self {
-        self.tooltip = v.into();
-        self
-    }
-    pub fn drag_payload(mut self, v: impl Into<String>) -> Self {
-        self.drag_payload = v.into();
-        self
-    }
-    pub fn action(mut self, v: InspectorControlAction) -> Self {
-        self.action = Some(v);
-        self
-    }
-    pub fn action_sensitive(mut self, v: bool) -> Self {
-        self.action_sensitive = v;
-        self
-    }
-    pub fn action_style(mut self, v: ActionButtonStyle) -> Self {
-        self.action_style = v;
-        self
-    }
-    pub fn busy(mut self, v: bool) -> Self {
-        self.busy = v;
-        self
-    }
-    pub fn components(mut self, v: Vec<String>) -> Self {
-        self.components = v;
-        self
-    }
-    pub fn read_only(mut self) -> Self {
-        self.editable = false;
-        self
-    }
-    pub fn sensitive(mut self, v: bool) -> Self {
-        self.sensitive = v;
-        self
-    }
-    pub fn visible(mut self, v: bool) -> Self {
-        self.visible = v;
-        self
-    }
-    pub fn number(mut self, v: NumberSpec) -> Self {
-        self.number = v;
-        self
-    }
-    pub fn number_mapping(mut self, v: NumberMapping) -> Self {
-        self.number_mapping = v;
-        self
-    }
-    pub fn lock(mut self) -> Self {
-        self.lock = true;
-        self
-    }
-    pub fn without_alpha(mut self) -> Self {
-        self.with_alpha = false;
-        self
-    }
-    pub fn target(mut self, id: uuid::Uuid) -> Self {
-        self.target_id = Some(id);
-        self
+
+    control_flags! {
+        read_only(editable = false),
+        lock(lock = true),
+        without_alpha(with_alpha = false),
     }
 
     pub fn accepted_range(mut self, minimum: f64, maximum: f64) -> Self {
@@ -588,10 +555,10 @@ impl InspectorControl {
 
     pub fn number_constraint(mut self, constraint: NumberConstraint) -> Self {
         assert!(
-            match (constraint.minimum, constraint.maximum) {
-                (Some(minimum), Some(maximum)) => minimum <= maximum,
-                _ => true,
-            },
+            constraint
+                .minimum
+                .zip(constraint.maximum)
+                .is_none_or(|(min, max)| min <= max),
             "stored number constraint must be ordered",
         );
         self.number_constraint = constraint;
@@ -682,9 +649,9 @@ impl InspectorControl {
             for point in &mut graph.points {
                 point.value *= multiplier;
             }
-            for segment in &mut graph.segments {
-                segment.start_value *= multiplier;
-                segment.end_value *= multiplier;
+            for seg in &mut graph.segments {
+                seg.start_value *= multiplier;
+                seg.end_value *= multiplier;
             }
         }
         self
@@ -708,11 +675,6 @@ impl InspectorControl {
         self.scalar_graph = graph;
         self
     }
-
-    pub fn graph(mut self, graph: Option<ScalarGraph>) -> Self {
-        self.scalar_graph = graph;
-        self
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -728,18 +690,18 @@ impl InspectorSection {
     pub fn set_target(&mut self, target_id: uuid::Uuid) {
         self.controls
             .iter_mut()
-            .for_each(|control| control.target_id = Some(target_id));
+            .for_each(|c| c.target_id = Some(target_id));
     }
 
     pub fn set_preview_focus(&mut self, focus: crate::item::ControlPreviewFocus) {
         self.controls
             .iter_mut()
-            .for_each(|control| control.preview_focus = Some(focus.clone()));
+            .for_each(|c| c.preview_focus = Some(focus.clone()));
     }
 
     pub fn set_sensitive(&mut self, sensitive: bool) {
-        for control in &mut self.controls {
-            control.sensitive = sensitive;
-        }
+        self.controls
+            .iter_mut()
+            .for_each(|c| c.sensitive = sensitive);
     }
 }

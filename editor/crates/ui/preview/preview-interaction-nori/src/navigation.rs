@@ -59,7 +59,14 @@ impl Navigation {
                 if busy || self.active() {
                     return Some(PreviewResponse::handled());
                 }
-                self.scroll(fit, bounds, input.sample.position, delta.y);
+                if delta.y.is_finite() {
+                    let zoom = math::preview_zoom(self.zoom, delta.y);
+                    if zoom == math::MIN_PREVIEW_ZOOM {
+                        self.reset();
+                    } else if zoom != self.zoom {
+                        self.apply_zoom(fit, bounds, zoom, input.sample.position, Vec2::ZERO);
+                    }
+                }
             }
             PointerEvent::Begin(input) if input.button == PointerButton::Middle => {
                 if busy {
@@ -131,10 +138,7 @@ impl Navigation {
         }
         let before = self.content_rect(fit, bounds);
         let zoom = math::preview_pinch_zoom(self.zoom, scale);
-        let rect =
-            math::cursor_zoom_rect(before, self.zoom, zoom, previous).translated(center - previous);
-        self.zoom = zoom;
-        self.set_center(fit, bounds, rect);
+        self.apply_zoom(fit, bounds, zoom, previous, center - previous);
         self.content_rect(fit, bounds) != before
     }
 
@@ -158,21 +162,11 @@ impl Navigation {
         self.center = math::preview_center(clamped, bounds);
     }
 
-    fn scroll(&mut self, fit: Rect, bounds: Rect, pos: Vec2, steps: f32) {
-        if self.active() || !steps.is_finite() || steps == 0.0 {
-            return;
-        }
-        let zoom = math::preview_zoom(self.zoom, steps);
-        if zoom == self.zoom {
-            return;
-        }
-        let rect = math::cursor_zoom_rect(self.content_rect(fit, bounds), self.zoom, zoom, pos);
+    fn apply_zoom(&mut self, fit: Rect, bounds: Rect, zoom: f32, anchor: Vec2, pan: Vec2) {
+        let rect = math::cursor_zoom_rect(self.content_rect(fit, bounds), self.zoom, zoom, anchor)
+            .translated(pan);
         self.zoom = zoom;
-        if zoom == math::MIN_PREVIEW_ZOOM {
-            self.reset();
-        } else {
-            self.set_center(fit, bounds, rect);
-        }
+        self.set_center(fit, bounds, rect);
     }
 
     fn pan(&mut self, fit: Rect, bounds: Rect, pos: Vec2) {

@@ -62,12 +62,12 @@ pub struct Binding {
 impl Binding {
     fn new(path: PathBuf, digest: Option<String>) -> Self {
         Self {
-            path,
             status: if digest.is_some() {
                 Status::Synced
             } else {
                 Status::Waiting
             },
+            path,
             digest,
             resolution: None,
             downloading: None,
@@ -100,15 +100,17 @@ impl Store {
     pub fn ids(&self) -> Result<Vec<Uuid>, String> {
         let entries = match fs::read_dir(&self.0) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.to_string()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(text(e)),
         };
         let mut ids = Vec::new();
         for entry in entries {
             let path = entry.map_err(text)?.path();
-            if path.extension().is_some_and(|ext| ext == "json")
-                && let Some(id) = path.file_stem().and_then(|s| s.to_str())
-                && let Ok(id) = Uuid::parse_str(id)
+            if path.extension().is_some_and(|e| e == "json")
+                && let Some(id) = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
             {
                 ids.push(id);
             }
@@ -168,14 +170,13 @@ impl Store {
                     continue;
                 }
                 let store = Self(dir);
-                for other in store.ids()? {
-                    if (store.0 != self.0 || other != id)
+                if store.ids()?.into_iter().any(|other| {
+                    (store.0 != self.0 || other != id)
                         && store
                             .read(other)
                             .is_ok_and(|b| b.is_some_and(|b| b.path == path))
-                    {
-                        return Ok(true);
-                    }
+                }) {
+                    return Ok(true);
                 }
             }
         }
@@ -210,7 +211,7 @@ fn try_lock(path: &Path) -> Result<File, String> {
         .open(path)
         .map_err(text)?;
     file.try_lock()
-        .map_err(|error| format!("File sync is busy: {error}"))?;
+        .map_err(|e| format!("File sync is busy: {e}"))?;
     Ok(file)
 }
 
@@ -230,17 +231,17 @@ impl LockedBinding {
 fn read_binding(path: &Path) -> Result<Option<Binding>, String> {
     match File::open(path) {
         Ok(file) => serde_json::from_reader(file).map(Some).map_err(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(text(e)),
     }
 }
 
 pub fn local_snapshot(path: &Path) -> Result<Option<AssetSnapshot>, String> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Asset::new(path).snapshot_current().map(Some),
+        Ok(meta) if meta.is_file() => Asset::new(path).snapshot_current().map(Some),
         Ok(_) => Err(format!("Choose a regular local file at {}", path.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(text(e)),
     }
 }
 

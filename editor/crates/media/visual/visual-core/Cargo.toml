@@ -42,6 +42,7 @@ cached.workspace = true
 tracing.workspace = true
 shrimply-path-core.workspace = true
 shrimply-compute-client = { workspace = true }
+shrimply-rpc.workspace = true
 shrimply-text-3d = { workspace = true, features = ["mesh"] }
 shrimply-shape-3d = { workspace = true }
 shrimply-render-3d-core = { workspace = true }

@@ -36,6 +36,19 @@ const TEXT_3D_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
     text_interpolation: "3d-text-change-interpolation",
 };
 
+macro_rules! extract_raster {
+    ($variant:ident) => {
+        |effect: &mut shrimply_visual_modifiers::ModifierEffect| match effect {
+            shrimply_visual_modifiers::ModifierEffect::Raster(e) => match &mut **e {
+                shrimply_visual_modifiers::RasterModifierEffect::$variant(v) => Some(v),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+}
+pub(super) use extract_raster;
+
 pub(crate) fn visual_modifier_items(
     project: &shrimply_project_document::project::Project,
     address: &ItemAddress,
@@ -74,8 +87,7 @@ pub(crate) fn visual_modifier_items(
             );
             if matches!(
                 modifier.effect,
-                ModifierEffect::Raster(ref effect)
-                    if !matches!(&**effect, RasterModifierEffect::Cache(_))
+                ModifierEffect::Raster(ref e) if !matches!(&**e, RasterModifierEffect::Cache(_))
             ) {
                 let target =
                     shrimply_project_document::project::VisualAlphaMaskTarget::Modifier(id);
@@ -124,6 +136,12 @@ pub(crate) fn visual_modifier_at_path<'a, 'b>(
 ) -> Option<(&'a VisualModifier, &'b str)> {
     let (index, field) = path.strip_prefix("/modifiers/")?.split_once('/')?;
     Some((item.modifiers.get(index.parse::<usize>().ok()?)?, field))
+}
+
+pub(super) fn split_modifier_path<'a>(path: &'a str, prefix: &str) -> Option<(usize, &'a str)> {
+    let (index, rest) = path.strip_prefix("/modifiers/")?.split_once('/')?;
+    let field = rest.strip_prefix(prefix)?;
+    Some((index.parse::<usize>().ok()?, field))
 }
 
 fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
@@ -238,8 +256,8 @@ impl InspectorController {
                 .ok_or("video item is no longer available")?;
             let state = item.modifier_output_state()?;
             let effect = ModifierEffect::catalog()
-                .find(|effect| visual_modifier_key(effect) == key)
-                .and_then(|effect| effect.adapted_for(state))
+                .find(|e| visual_modifier_key(e) == key)
+                .and_then(|e| e.adapted_for(state))
                 .ok_or_else(|| format!("visual modifier is not available: {key}"))?;
             let modifier = VisualModifier::new(configured_effect(
                 &project,
@@ -264,43 +282,36 @@ impl InspectorController {
         }
         let target = InspectorTarget::Item(address.clone());
         match op {
-            ModifierOp::SetEnabled { id, enabled } => {
-                self.edit_video_item(&target, "toggle-visual-modifier", true, |item| {
-                    let m = item
-                        .modifiers
-                        .iter()
+            ModifierOp::SetEnabled { id, enabled } => self.edit_validated_chain(
+                &target,
+                "toggle-visual-modifier",
+                "visual modifier cannot be toggled in this chain",
+                |modifiers| {
+                    let m = modifiers
+                        .iter_mut()
                         .find(|m| m.id == id)
                         .ok_or("visual modifier is no longer available")?;
                     if m.enabled == enabled {
                         return Ok(false);
                     }
-                    let mut modifiers = item.modifiers.clone();
-                    modifiers.iter_mut().find(|m| m.id == id).unwrap().enabled = enabled;
-                    if !modifier_chain_is_valid(item, &modifiers) {
-                        return Err("visual modifier cannot be toggled in this chain".into());
-                    }
-                    item.modifiers = modifiers;
+                    m.enabled = enabled;
                     Ok(true)
-                })
-            }
-            ModifierOp::Reset(id) => {
-                self.edit_video_item(&target, "reset-visual-modifier", true, |item| {
-                    let index = item
-                        .modifiers
-                        .iter()
-                        .position(|m| m.id == id)
+                },
+            ),
+            ModifierOp::Reset(id) => self.edit_validated_chain(
+                &target,
+                "reset-visual-modifier",
+                "visual modifier reset would invalidate the chain",
+                |modifiers| {
+                    let m = modifiers
+                        .iter_mut()
+                        .find(|m| m.id == id)
                         .ok_or("visual modifier is no longer available")?;
-                    let mut modifiers = item.modifiers.clone();
-                    modifiers[index].effect =
-                        default_visual_modifier_effect(&modifiers[index].effect);
-                    modifiers[index].alpha_mask = None;
-                    if !modifier_chain_is_valid(item, &modifiers) {
-                        return Err("visual modifier reset would invalidate the chain".into());
-                    }
-                    item.modifiers = modifiers;
+                    m.effect = default_visual_modifier_effect(&m.effect);
+                    m.alpha_mask = None;
                     Ok(true)
-                })
-            }
+                },
+            ),
             ModifierOp::Move { id, offset } => {
                 if !matches!(offset, -1 | 1) {
                     return Err("visual modifier move must be one position".into());
@@ -337,6 +348,26 @@ impl InspectorController {
             ModifierOp::Add(_) => unreachable!(),
         }
     }
+
+    fn edit_validated_chain(
+        &self,
+        target: &InspectorTarget,
+        commit: &'static str,
+        invalid_err: &'static str,
+        edit: impl FnOnce(&mut Vec<VisualModifier>) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        self.edit_video_item(target, commit, true, |item| {
+            let mut modifiers = item.modifiers.clone();
+            if !edit(&mut modifiers)? {
+                return Ok(false);
+            }
+            if !modifier_chain_is_valid(item, &modifiers) {
+                return Err(invalid_err.into());
+            }
+            item.modifiers = modifiers;
+            Ok(true)
+        })
+    }
 }
 
 fn configured_effect(
@@ -348,7 +379,6 @@ fn configured_effect(
 ) -> ModifierEffect {
     let canvas = project.canvas_size;
     let canvas_size = panko::Vec2::new(canvas.width.max(1) as f32, canvas.height.max(1) as f32);
-    let fallback = canvas_size * 0.5;
     let center = shrimply_project_evaluation::resolve_item_transform_with_audio(
         project,
         item,
@@ -357,21 +387,23 @@ fn configured_effect(
         &mut Default::default(),
     )
     .position;
-    let center = if center.is_finite() { center } else { fallback };
+    let center = if center.is_finite() {
+        center
+    } else {
+        canvas_size * 0.5
+    };
     match &mut effect {
-        ModifierEffect::Vector(effect) => {
-            if let VectorModifierEffect::Transform(transform) = &mut **effect {
-                **transform =
-                    shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
+        ModifierEffect::Vector(e) => {
+            if let VectorModifierEffect::Transform(t) = &mut **e {
+                **t = shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
             }
         }
-        ModifierEffect::Rasterize(rasterize) => {
-            *rasterize = shrimply_visual_modifiers::rasterize::RasterizeModifier::new(canvas_size);
+        ModifierEffect::Rasterize(r) => {
+            *r = shrimply_visual_modifiers::rasterize::RasterizeModifier::new(canvas_size);
         }
-        ModifierEffect::Raster(effect) => {
-            if let RasterModifierEffect::Transform(transform) = &mut **effect {
-                **transform =
-                    shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
+        ModifierEffect::Raster(e) => {
+            if let RasterModifierEffect::Transform(t) = &mut **e {
+                **t = shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
             }
         }
         ModifierEffect::Scene3d(_) | ModifierEffect::Vectorize(_) => {}
@@ -380,14 +412,14 @@ fn configured_effect(
 }
 
 fn visual_modifier_key(effect: &ModifierEffect) -> String {
-    let value = serde_json::to_value(effect).expect("visual modifier catalog must serialize");
+    let value = crate::present::json(effect);
     let stage = value
         .get("stage")
         .and_then(serde_json::Value::as_str)
         .expect("visual modifier stage must serialize as text");
     value
         .get("effect")
-        .and_then(|effect| effect.get("kind"))
+        .and_then(|e| e.get("kind"))
         .and_then(serde_json::Value::as_str)
         .map_or_else(|| stage.to_string(), |kind| format!("{stage}:{kind}"))
 }

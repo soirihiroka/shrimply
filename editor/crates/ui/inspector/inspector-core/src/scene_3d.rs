@@ -9,11 +9,12 @@ use shrimply_scene_3d::{
 };
 
 use crate::present::{
-    DEG_SYM, POS_3D, SectionBuilder, UNIT, action_button, enum_choice, int_range, json, num, range,
+    DEF_MAX, DEG_SYM, POS_3D, SectionBuilder, UNIT, action_button, enum_choice, fields, json, num,
+    range,
 };
 use crate::{
     InspectorControl, InspectorControlAction, InspectorController, InspectorItem, InspectorRuntime,
-    InspectorTarget, NumberMapping, NumberSpec,
+    InspectorTarget, NumberMapping,
 };
 
 const SCALAR_COMMIT: &str = "edit-scene-3d-scalar";
@@ -21,7 +22,11 @@ const VECTOR_COMMIT: &str = "edit-scene-3d-vec3";
 const VECTOR_EXPR_COMMIT: &str = "edit-scene-3d-vec3-expression";
 const COLOR_COMMIT: &str = "edit-scene-3d-color";
 
-const DEF_MAX: f64 = 1_000_000.0;
+macro_rules! ec {
+    ($b:expr, $p:expr, $l:expr, $v:expr, $c:expr, [ $($k:expr => $t:expr),* $(,)? ]) => {
+        $b.enum_choice($p, $l, $v, &[ $( ($k, $t) ),* ], $c);
+    };
+}
 
 pub(crate) struct CameraControls<'a> {
     pub source: &'a shrimply_3dgs_core::CameraSource,
@@ -49,19 +54,11 @@ pub(crate) fn populate_camera_controls(
     let source = crate::camera_source::presentation(project, address, cam.source, camera_models);
     b.section = source.section;
     if source.custom {
-        b.enum_choice(
-            "projection",
-            "Projection",
-            cam.projection,
-            &[
-                (CameraProjection::Perspective, "Perspective"),
-                (CameraProjection::Orthographic, "Orthographic"),
-                (CameraProjection::Equirectangular, "Equirectangular"),
-                (CameraProjection::Cylindrical, "Cylindrical"),
-                (CameraProjection::Fisheye, "Fisheye"),
-            ],
-            cam.projection_commit,
-        );
+        ec!(b, "projection", "Projection", cam.projection, cam.projection_commit, [
+            CameraProjection::Perspective => "Perspective", CameraProjection::Orthographic => "Orthographic",
+            CameraProjection::Equirectangular => "Equirectangular", CameraProjection::Cylindrical => "Cylindrical",
+            CameraProjection::Fisheye => "Fisheye",
+        ]);
         after_projection(b, source.custom);
     }
     b.vec3("position", "Position", cam.position, POS_3D).vec3(
@@ -70,82 +67,87 @@ pub(crate) fn populate_camera_controls(
         cam.rotation_degrees,
         DEG_SYM,
     );
-    if source.custom {
-        let nonneg = num(0.0, DEF_MAX, 0.1, 2, "");
-        let pos = num(0.001, DEF_MAX, 0.1, 2, "");
-        let lin = |b: &mut SectionBuilder, field, label, tl, spec| {
+    if !source.custom {
+        return;
+    }
+    let lin = |b: &mut SectionBuilder, f, l, tl, spec| {
+        b.f32_mapped(
+            f,
+            l,
+            tl,
+            spec,
+            (NumberMapping::Linear, cam.constrained),
+            false,
+        );
+    };
+    match cam.projection {
+        CameraProjection::Perspective => {
             b.f32_mapped(
-                field,
-                label,
-                tl,
-                spec,
-                (NumberMapping::Linear, cam.constrained),
+                "vertical_fov_degrees",
+                "Focal length",
+                cam.vertical_fov_degrees,
+                num(1.0, shrimply_3dgs_core::focal_length_mm(1.0), 0.1, 2, "mm"),
+                (NumberMapping::FocalLengthMillimeters, cam.constrained),
                 false,
             );
-        };
-        match cam.projection {
-            CameraProjection::Perspective => {
-                b.f32_mapped(
-                    "vertical_fov_degrees",
-                    "Focal length",
-                    cam.vertical_fov_degrees,
-                    num(1.0, shrimply_3dgs_core::focal_length_mm(1.0), 0.1, 2, "mm"),
-                    (NumberMapping::FocalLengthMillimeters, cam.constrained),
-                    false,
-                );
-                lin(
-                    b,
-                    "focus_distance",
-                    "Focus distance (0 = off)",
-                    cam.focus_distance,
-                    nonneg,
-                );
-                lin(
-                    b,
-                    "f_stop",
-                    "Aperture",
-                    cam.f_stop,
-                    num(f64::from(MIN_F_STOP), f64::from(MAX_F_STOP), 0.1, 2, ""),
-                );
-            }
-            CameraProjection::Orthographic => lin(
+            lin(
+                b,
+                "focus_distance",
+                "Focus distance (0 = off)",
+                cam.focus_distance,
+                num(0.0, DEF_MAX, 0.1, 2, ""),
+            );
+            lin(
+                b,
+                "f_stop",
+                "Aperture",
+                cam.f_stop,
+                num(f64::from(MIN_F_STOP), f64::from(MAX_F_STOP), 0.1, 2, ""),
+            );
+        }
+        CameraProjection::Orthographic => {
+            lin(
                 b,
                 "orthographic_height",
                 "Orthographic height",
                 cam.orthographic_height,
-                pos,
-            ),
-            CameraProjection::Cylindrical => lin(
+                num(0.001, DEF_MAX, 0.1, 2, ""),
+            );
+        }
+        CameraProjection::Cylindrical => {
+            lin(
                 b,
                 "vertical_fov_degrees",
                 "Vertical FOV",
                 cam.vertical_fov_degrees,
                 num(1.0, 179.0, 0.1, 2, "deg"),
-            ),
-            CameraProjection::Equirectangular => {}
-            CameraProjection::Fisheye => lin(
+            );
+        }
+        CameraProjection::Equirectangular => {}
+        CameraProjection::Fisheye => {
+            lin(
                 b,
                 "vertical_fov_degrees",
                 "FOV",
                 cam.vertical_fov_degrees,
                 num(1.0, 360.0, 0.1, 2, "deg"),
-            ),
+            );
         }
-        before_exposure(b);
-        lin(
-            b,
-            "exposure_ev",
-            "Exposure",
-            cam.exposure_ev,
-            num(
-                f64::from(MIN_EXPOSURE_EV),
-                f64::from(MAX_EXPOSURE_EV),
-                0.1,
-                2,
-                "",
-            ),
-        );
     }
+    before_exposure(b);
+    lin(
+        b,
+        "exposure_ev",
+        "Exposure",
+        cam.exposure_ev,
+        num(
+            f64::from(MIN_EXPOSURE_EV),
+            f64::from(MAX_EXPOSURE_EV),
+            0.1,
+            2,
+            "",
+        ),
+    );
 }
 
 pub fn cards(
@@ -169,33 +171,6 @@ fn builder(base: &str, runtime: InspectorRuntime) -> SectionBuilder {
         .scalar_width(9)
 }
 
-fn add_floats(b: &mut SectionBuilder, items: &[(&str, &str, &TimelineValue<f32>, NumberSpec)]) {
-    for &(field, label, tl, spec) in items {
-        b.f32_mapped(field, label, tl, spec, (NumberMapping::Linear, true), false);
-    }
-}
-
-type IntegerField<'a> = (
-    &'a str,
-    &'a str,
-    &'a TimelineValue<f32>,
-    (f64, f64),
-    &'static str,
-);
-
-fn add_ints(b: &mut SectionBuilder, items: &[IntegerField<'_>]) {
-    for &(field, label, tl, (min, max), unit) in items {
-        b.f32_mapped(
-            field,
-            label,
-            tl,
-            int_range(min, max, unit),
-            (NumberMapping::Linear, true),
-            true,
-        );
-    }
-}
-
 pub fn camera_card(
     project: &Project,
     address: &ItemAddress,
@@ -204,8 +179,6 @@ pub fn camera_card(
     camera_models: Option<&Result<Vec<String>, String>>,
 ) -> InspectorItem {
     let mut b = builder("/content/camera", rt);
-    let nonneg = num(0.0, DEF_MAX, 0.1, 2, "");
-    let pos = num(0.001, DEF_MAX, 0.1, 2, "");
     populate_camera_controls(
         &mut b,
         project,
@@ -225,56 +198,24 @@ pub fn camera_card(
             constrained: true,
         },
         |b, _| {
-            b.enum_choice(
-                "anti_aliasing",
-                "Anti-aliasing",
-                camera.anti_aliasing,
-                &[
-                    (AntiAliasing::None, "Off"),
-                    (AntiAliasing::RotatedGrid2x, "2× rotated grid"),
-                    (AntiAliasing::Grid4x, "4× grid"),
-                    (AntiAliasing::Stochastic8x, "8× stochastic"),
-                ],
-                "edit-scene-3d-anti-aliasing",
-            );
+            ec!(b, "anti_aliasing", "Anti-aliasing", camera.anti_aliasing, "edit-scene-3d-anti-aliasing", [
+                AntiAliasing::None => "Off", AntiAliasing::RotatedGrid2x => "2× rotated grid",
+                AntiAliasing::Grid4x => "4× grid", AntiAliasing::Stochastic8x => "8× stochastic",
+            ]);
         },
         |b| {
-            b.enum_choice(
-                "background_plane_enabled",
-                "Background plane",
-                camera.background_plane_enabled,
-                &[(false, "Off"), (true, "On")],
-                "edit-scene-3d-background-plane",
-            );
+            ec!(b, "background_plane_enabled", "Background plane", camera.background_plane_enabled, "edit-scene-3d-background-plane", [
+                false => "Off", true => "On",
+            ]);
             if camera.background_plane_enabled {
-                add_floats(
-                    b,
-                    &[
-                        (
-                            "background_distance",
-                            "Background distance",
-                            &camera.background_distance,
-                            pos,
-                        ),
-                        (
-                            "background_intensity",
-                            "Background intensity",
-                            &camera.background_intensity,
-                            nonneg,
-                        ),
-                    ],
+                fields!(b, camera;
+                    f32_c background_distance => "Background distance", num(0.001, DEF_MAX, 0.1, 2, "");
+                    f32_c background_intensity => "Background intensity", num(0.0, DEF_MAX, 0.1, 2, "");
                 );
-                b.enum_choice(
-                    "background_address_mode",
-                    "Background tiling",
-                    camera.background_address_mode,
-                    &[
-                        (BackgroundAddressMode::ExtendEdge, "Extend edge"),
-                        (BackgroundAddressMode::Repeat, "Repeat"),
-                        (BackgroundAddressMode::Mirror, "Mirror"),
-                    ],
-                    "edit-scene-3d-background-addressing",
-                );
+                ec!(b, "background_address_mode", "Background tiling", camera.background_address_mode, "edit-scene-3d-background-addressing", [
+                    BackgroundAddressMode::ExtendEdge => "Extend edge", BackgroundAddressMode::Repeat => "Repeat",
+                    BackgroundAddressMode::Mirror => "Mirror",
+                ]);
             }
         },
     );
@@ -287,38 +228,18 @@ pub fn camera_card(
 
 pub fn render_card(material: &PbrMaterial, rt: InspectorRuntime) -> InspectorItem {
     let mut b = builder("/content/material", rt);
-    b.enum_choice(
-        "shading_model",
-        "Shader",
-        material.shading_model,
-        &[
-            (ShadingModel::Pbr, "PBR"),
-            (ShadingModel::Toon, "Toon"),
-            (ShadingModel::Depth, "Depth"),
-        ],
-        "edit-scene-3d-shading-model",
-    );
+    ec!(b, "shading_model", "Shader", material.shading_model, "edit-scene-3d-shading-model", [
+        ShadingModel::Pbr => "PBR", ShadingModel::Toon => "Toon", ShadingModel::Depth => "Depth",
+    ]);
     add_outline(&mut b, material);
     match material.shading_model {
         ShadingModel::Pbr => {
-            b.enum_choice(
-                "path_tracing",
-                "Path tracing",
-                material.path_tracing,
-                &[
-                    (PathTracingMode::Off, "Off"),
-                    (PathTracingMode::Samples1, "1"),
-                    (PathTracingMode::Samples2, "2"),
-                    (PathTracingMode::Preview, "4"),
-                    (PathTracingMode::Samples8, "8"),
-                    (PathTracingMode::Quality, "16"),
-                    (PathTracingMode::Samples32, "32"),
-                    (PathTracingMode::Samples64, "64"),
-                    (PathTracingMode::Samples128, "128"),
-                ],
-                "edit-scene-3d-path-tracing",
-            )
-            .add(light_sampling(material.light_sampling_quality));
+            ec!(b, "path_tracing", "Path tracing", material.path_tracing, "edit-scene-3d-path-tracing", [
+                PathTracingMode::Off => "Off", PathTracingMode::Samples1 => "1", PathTracingMode::Samples2 => "2",
+                PathTracingMode::Preview => "4", PathTracingMode::Samples8 => "8", PathTracingMode::Quality => "16",
+                PathTracingMode::Samples32 => "32", PathTracingMode::Samples64 => "64", PathTracingMode::Samples128 => "128",
+            ]);
+            b.add(light_sampling(material.light_sampling_quality));
             let mut methods = vec![
                 (DenoisingMethod::Auto, "Auto"),
                 (DenoisingMethod::Off, "Off"),
@@ -349,18 +270,19 @@ pub fn render_card(material: &PbrMaterial, rt: InspectorRuntime) -> InspectorIte
 }
 
 fn light_sampling(value: LightSamplingQuality) -> InspectorControl {
+    use LightSamplingQuality as Q;
     enum_choice(
         "/content/material/light_sampling_quality",
         "Shadow quality",
         value,
         &[
-            (LightSamplingQuality::Rays1, "1"),
-            (LightSamplingQuality::Rays2, "2"),
-            (LightSamplingQuality::Standard, "4"),
-            (LightSamplingQuality::High, "8"),
-            (LightSamplingQuality::Ultra, "16"),
-            (LightSamplingQuality::Rays32, "32"),
-            (LightSamplingQuality::Rays64, "64"),
+            (Q::Rays1, "1"),
+            (Q::Rays2, "2"),
+            (Q::Standard, "4"),
+            (Q::High, "8"),
+            (Q::Ultra, "16"),
+            (Q::Rays32, "32"),
+            (Q::Rays64, "64"),
         ],
         "edit-scene-3d-light-sampling",
     )
@@ -372,236 +294,85 @@ fn add_toon(b: &mut SectionBuilder, material: &PbrMaterial) {
     let pat_size = num(0.25, 64.0, 0.1, 2, "px");
     let nonneg = num(0.0, DEF_MAX, 0.1, 2, "");
     b.add(light_sampling(material.light_sampling_quality));
-    add_ints(
-        b,
-        &[
-            ("toon/bands", "Light bands", &t.bands, (2.0, 16.0), ""),
-            (
-                "toon/color_levels",
-                "Palette levels",
-                &t.color_levels,
-                (2.0, 32.0),
-                "",
-            ),
-        ],
+    fields!(b, t, "toon/";
+        int_c bands => "Light bands", 2.0, 16.0, "";
+        int_c color_levels => "Palette levels", 2.0, 32.0, "";
     );
-    b.enum_choice(
-        "toon/texture_filter",
-        "Texture filter",
-        t.texture_filter,
-        &[
-            (ToonTextureFilter::Direct, "Direct"),
-            (ToonTextureFilter::Kuwahara, "Kuwahara · painterly"),
-        ],
-        "edit-scene-3d-texture-filter",
-    );
+    ec!(b, "toon/texture_filter", "Texture filter", t.texture_filter, "edit-scene-3d-texture-filter", [
+        ToonTextureFilter::Direct => "Direct", ToonTextureFilter::Kuwahara => "Kuwahara · painterly",
+    ]);
     if t.texture_filter == ToonTextureFilter::Kuwahara {
-        add_ints(
-            b,
-            &[(
-                "toon/kuwahara_radius",
-                "Kuwahara radius",
-                &t.kuwahara_radius,
-                (0.0, 4.0),
-                "px",
-            )],
-        );
-        add_floats(
-            b,
-            &[(
-                "toon/kuwahara_strength",
-                "Kuwahara strength",
-                &t.kuwahara_strength,
-                UNIT,
-            )],
-        );
+        fields!(b, t, "toon/"; int_c kuwahara_radius => "Kuwahara radius", 0.0, 4.0, "px"; f32_c kuwahara_strength => "Kuwahara strength", UNIT;);
     }
-    b.enum_choice(
-        "toon/shadow_kind",
-        "Shadow kind",
-        t.shadow_kind,
-        &[
-            (ToonShadowKind::Solid, "Solid"),
-            (ToonShadowKind::Dots, "Dots"),
-            (ToonShadowKind::Lines, "Lines"),
-            (ToonShadowKind::Crosshatch, "Crosshatch"),
-        ],
-        "edit-scene-3d-shadow-kind",
-    )
-    .color("toon/shadow_color", "Shadow color", &t.shadow_color);
-    add_floats(
-        b,
-        &[
-            (
-                "toon/shadow_strength",
-                "Shadow strength",
-                &t.shadow_strength,
-                UNIT,
-            ),
-            (
-                "toon/shadow_darkest_tone",
-                "Darkest tone",
-                &t.shadow_darkest_tone,
-                num(f64::from(MIN_TOON_SHADOW_TONE), 1.0, 0.1, 2, ""),
-            ),
-        ],
+    ec!(b, "toon/shadow_kind", "Shadow kind", t.shadow_kind, "edit-scene-3d-shadow-kind", [
+        ToonShadowKind::Solid => "Solid", ToonShadowKind::Dots => "Dots",
+        ToonShadowKind::Lines => "Lines", ToonShadowKind::Crosshatch => "Crosshatch",
+    ]);
+    fields!(b, t, "toon/";
+        color shadow_color => "Shadow color";
+        f32_c shadow_strength => "Shadow strength", UNIT;
+        f32_c shadow_darkest_tone => "Darkest tone", num(f64::from(MIN_TOON_SHADOW_TONE), 1.0, 0.1, 2, "");
     );
     match t.shadow_kind {
         ToonShadowKind::Solid => {}
-        ToonShadowKind::Dots => add_floats(
-            b,
-            &[
-                (
-                    "toon/shadow_dot_size",
-                    "Dot size",
-                    &t.shadow_dot_size,
-                    pat_size,
-                ),
-                (
-                    "toon/shadow_dot_density",
-                    "Dot density",
-                    &t.shadow_dot_density,
-                    freq,
-                ),
-                (
-                    "toon/shadow_dot_distribution_randomness",
-                    "Distribution randomness",
-                    &t.shadow_dot_distribution_randomness,
-                    UNIT,
-                ),
-                (
-                    "toon/shadow_dot_size_randomness",
-                    "Size randomness",
-                    &t.shadow_dot_size_randomness,
-                    UNIT,
-                ),
-            ],
+        ToonShadowKind::Dots => fields!(b, t, "toon/";
+            f32_c shadow_dot_size => "Dot size", pat_size;
+            f32_c shadow_dot_density => "Dot density", freq;
+            f32_c shadow_dot_distribution_randomness => "Distribution randomness", UNIT;
+            f32_c shadow_dot_size_randomness => "Size randomness", UNIT;
         ),
         ToonShadowKind::Lines | ToonShadowKind::Crosshatch => {
-            add_floats(
-                b,
-                &[
-                    (
-                        "toon/shadow_line_direction_degrees",
-                        "Line direction",
-                        &t.shadow_line_direction_degrees,
-                        num(0.0, 180.0, 0.1, 2, "deg"),
-                    ),
-                    (
-                        "toon/shadow_line_width",
-                        "Line width",
-                        &t.shadow_line_width,
-                        pat_size,
-                    ),
-                    (
-                        "toon/shadow_line_density",
-                        "Line density",
-                        &t.shadow_line_density,
-                        freq,
-                    ),
-                    (
-                        "toon/shadow_line_distribution_randomness",
-                        "Distribution randomness",
-                        &t.shadow_line_distribution_randomness,
-                        UNIT,
-                    ),
-                    (
-                        "toon/shadow_line_width_randomness",
-                        "Width randomness",
-                        &t.shadow_line_width_randomness,
-                        UNIT,
-                    ),
-                ],
+            fields!(b, t, "toon/";
+                f32_c shadow_line_direction_degrees => "Line direction", num(0.0, 180.0, 0.1, 2, "deg");
+                f32_c shadow_line_width => "Line width", pat_size;
+                f32_c shadow_line_density => "Line density", freq;
+                f32_c shadow_line_distribution_randomness => "Distribution randomness", UNIT;
+                f32_c shadow_line_width_randomness => "Width randomness", UNIT;
             );
             if t.shadow_kind == ToonShadowKind::Crosshatch {
-                add_ints(
-                    b,
-                    &[(
-                        "toon/shadow_crosshatch_max_directions",
-                        "Maximum directions",
-                        &t.shadow_crosshatch_max_directions,
-                        (1.0, 6.0),
-                        "",
-                    )],
+                b.int_c(
+                    "toon/shadow_crosshatch_max_directions",
+                    "Maximum directions",
+                    &t.shadow_crosshatch_max_directions,
+                    1.0,
+                    6.0,
+                    "",
                 );
             }
         }
     }
     if t.shadow_kind != ToonShadowKind::Solid {
-        add_floats(
-            b,
-            &[(
-                "toon/shadow_pattern_softness",
-                "Pattern softness",
-                &t.shadow_pattern_softness,
-                num(0.0, 4.0, 0.1, 2, "px"),
-            )],
+        b.f32_c(
+            "toon/shadow_pattern_softness",
+            "Pattern softness",
+            &t.shadow_pattern_softness,
+            num(0.0, 4.0, 0.1, 2, "px"),
         );
     }
-    b.color("toon/rim_color", "Rim tint", &t.rim_color);
-    add_floats(
-        b,
-        &[
-            ("toon/rim_strength", "Rim strength", &t.rim_strength, nonneg),
-            (
-                "toon/rim_power",
-                "Rim power",
-                &t.rim_power,
-                num(0.001, DEF_MAX, 0.1, 2, ""),
-            ),
-            (
-                "toon/specular_size",
-                "Specular size",
-                &t.specular_size,
-                UNIT,
-            ),
-            (
-                "toon/specular_strength",
-                "Specular strength",
-                &t.specular_strength,
-                nonneg,
-            ),
-        ],
+    fields!(b, t, "toon/";
+        color rim_color => "Rim tint";
+        f32_c rim_strength => "Rim strength", nonneg;
+        f32_c rim_power => "Rim power", num(0.001, DEF_MAX, 0.1, 2, "");
+        f32_c specular_size => "Specular size", UNIT;
+        f32_c specular_strength => "Specular strength", nonneg;
     );
 }
 
 fn add_outline(b: &mut SectionBuilder, material: &PbrMaterial) {
     let o = &material.toon.outline;
-    b.enum_choice(
-        "toon/outline/mode",
-        "Outline",
-        o.mode,
-        &[
-            (ToonOutlineMode::Off, "Off"),
-            (ToonOutlineMode::Silhouette, "Silhouette"),
-            (
-                ToonOutlineMode::SilhouetteAndCreases,
-                "Silhouette + creases",
-            ),
-        ],
-        "edit-scene-3d-outline-mode",
-    );
+    ec!(b, "toon/outline/mode", "Outline", o.mode, "edit-scene-3d-outline-mode", [
+        ToonOutlineMode::Off => "Off", ToonOutlineMode::Silhouette => "Silhouette",
+        ToonOutlineMode::SilhouetteAndCreases => "Silhouette + creases",
+    ]);
     if o.mode == ToonOutlineMode::Off {
         return;
     }
-    b.enum_choice(
-        "toon/outline/method",
-        "Outline method",
-        o.method,
-        &[
-            (ToonOutlineMethod::RayTraced, "Radial probes"),
-            (ToonOutlineMethod::Fresnel, "Fresnel contour"),
-            (ToonOutlineMethod::Hybrid, "Radial + Fresnel"),
-            (ToonOutlineMethod::Sobel, "Sobel"),
-            (ToonOutlineMethod::RobertsCross, "Roberts cross"),
-            (ToonOutlineMethod::DifferenceOfGaussians, "XDoG"),
-            (
-                ToonOutlineMethod::RegionBoundary,
-                "Feature contours · multipass",
-            ),
-        ],
-        "edit-scene-3d-outline-method",
-    );
+    ec!(b, "toon/outline/method", "Outline method", o.method, "edit-scene-3d-outline-method", [
+        ToonOutlineMethod::RayTraced => "Radial probes", ToonOutlineMethod::Fresnel => "Fresnel contour",
+        ToonOutlineMethod::Hybrid => "Radial + Fresnel", ToonOutlineMethod::Sobel => "Sobel",
+        ToonOutlineMethod::RobertsCross => "Roberts cross", ToonOutlineMethod::DifferenceOfGaussians => "XDoG",
+        ToonOutlineMethod::RegionBoundary => "Feature contours · multipass",
+    ]);
     if matches!(
         o.method,
         ToonOutlineMethod::RayTraced
@@ -621,130 +392,38 @@ fn add_outline(b: &mut SectionBuilder, material: &PbrMaterial) {
                 "Ultra · 16 probes",
             ]
         };
-        b.enum_choice(
-            "toon/outline/quality",
-            "Outline quality",
-            o.quality,
-            &[
-                (ToonOutlineQuality::Standard, labels[0]),
-                (ToonOutlineQuality::High, labels[1]),
-                (ToonOutlineQuality::Ultra, labels[2]),
-            ],
-            "edit-scene-3d-outline-quality",
-        );
+        ec!(b, "toon/outline/quality", "Outline quality", o.quality, "edit-scene-3d-outline-quality", [
+            ToonOutlineQuality::Standard => labels[0], ToonOutlineQuality::High => labels[1], ToonOutlineQuality::Ultra => labels[2],
+        ]);
     }
     b.color("toon/outline/color", "Default outline color", &o.color);
     let width = num(0.25, 16.0, 0.1, 2, "px");
     if o.method == ToonOutlineMethod::DifferenceOfGaussians {
-        add_floats(
-            b,
-            &[
-                (
-                    "toon/outline/dog_inner_radius",
-                    "Sigma",
-                    &o.dog_inner_radius,
-                    width,
-                ),
-                (
-                    "toon/outline/dog_radius_ratio",
-                    "Sigma ratio",
-                    &o.dog_radius_ratio,
-                    range(1.01, 4.0, ""),
-                ),
-                (
-                    "toon/outline/dog_threshold",
-                    "Sensitivity",
-                    &o.dog_threshold,
-                    num(0.0, 0.25, 0.001, 3, ""),
-                ),
-                (
-                    "toon/outline/dog_sharpness",
-                    "Sharpness",
-                    &o.dog_sharpness,
-                    num(1.0, 64.0, 0.1, 2, ""),
-                ),
-            ],
+        fields!(b, o, "toon/outline/";
+            f32_c dog_inner_radius => "Sigma", width;
+            f32_c dog_radius_ratio => "Sigma ratio", range(1.01, 4.0, "");
+            f32_c dog_threshold => "Sensitivity", num(0.0, 0.25, 0.001, 3, "");
+            f32_c dog_sharpness => "Sharpness", num(1.0, 64.0, 0.1, 2, "");
         );
     } else {
-        add_floats(
-            b,
-            &[("toon/outline/width", "Outline width", &o.width, width)],
-        );
+        b.f32_c("toon/outline/width", "Outline width", &o.width, width);
     }
     let var = num(0.0, 16.0, 0.1, 2, "px");
     let freq = num(0.001, 1.0, 0.001, 3, "/px");
-    add_floats(
-        b,
-        &[
-            ("toon/outline/opacity", "Outline opacity", &o.opacity, UNIT),
-            (
-                "toon/outline/aggressiveness",
-                "Aggressiveness",
-                &o.aggressiveness,
-                num(0.1, 8.0, 0.1, 2, ""),
-            ),
-            (
-                "toon/outline/offset_variation",
-                "Offset variation",
-                &o.offset_variation,
-                var,
-            ),
-            (
-                "toon/outline/offset_frequency",
-                "Offset frequency",
-                &o.offset_frequency,
-                freq,
-            ),
-            (
-                "toon/outline/width_variation",
-                "Width variation",
-                &o.width_variation,
-                var,
-            ),
-            (
-                "toon/outline/width_frequency",
-                "Width frequency",
-                &o.width_frequency,
-                freq,
-            ),
-        ],
-    );
-    add_ints(
-        b,
-        &[(
-            "toon/outline/noise_seed",
-            "Noise seed",
-            &o.noise_seed,
-            (0.0, f64::from(u32::MAX)),
-            "",
-        )],
-    );
-    add_floats(
-        b,
-        &[(
-            "toon/outline/noise_evolution",
-            "Noise evolution",
-            &o.noise_evolution,
-            POS_3D,
-        )],
+    fields!(b, o, "toon/outline/";
+        f32_c opacity => "Outline opacity", UNIT;
+        f32_c aggressiveness => "Aggressiveness", num(0.1, 8.0, 0.1, 2, "");
+        f32_c offset_variation => "Offset variation", var;
+        f32_c offset_frequency => "Offset frequency", freq;
+        f32_c width_variation => "Width variation", var;
+        f32_c width_frequency => "Width frequency", freq;
+        int_c noise_seed => "Noise seed", 0.0, f64::from(u32::MAX), "";
+        f32_c noise_evolution => "Noise evolution", POS_3D;
     );
     if o.mode == ToonOutlineMode::SilhouetteAndCreases && o.method != ToonOutlineMethod::Fresnel {
-        add_floats(
-            b,
-            &[
-                (
-                    "toon/outline/depth_threshold",
-                    "Depth threshold",
-                    &o.depth_threshold,
-                    UNIT,
-                ),
-                (
-                    "toon/outline/normal_angle_degrees",
-                    "Normal angle",
-                    &o.normal_angle_degrees,
-                    num(0.0, 180.0, 0.1, 2, "deg"),
-                ),
-            ],
+        fields!(b, o, "toon/outline/";
+            f32_c depth_threshold => "Depth threshold", UNIT;
+            f32_c normal_angle_degrees => "Normal angle", num(0.0, 180.0, 0.1, 2, "deg");
         );
     }
 }
@@ -752,17 +431,10 @@ fn add_outline(b: &mut SectionBuilder, material: &PbrMaterial) {
 pub fn environment_card(env: &Environment3d, rt: InspectorRuntime) -> InspectorItem {
     let source = env.effective_source();
     let mut b = builder("/content/environment", rt);
-    b.enum_choice(
-        "source",
-        "Source",
-        source,
-        &[
-            (EnvironmentSource::Composite, "Composite"),
-            (EnvironmentSource::Image, "HDRI"),
-            (EnvironmentSource::Black, "Solid color"),
-        ],
-        "edit-scene-3d-environment-source",
-    );
+    ec!(b, "source", "Source", source, "edit-scene-3d-environment-source", [
+        EnvironmentSource::Composite => "Composite", EnvironmentSource::Image => "HDRI",
+        EnvironmentSource::Black => "Solid color",
+    ]);
     if source == EnvironmentSource::Image {
         b.add(action_button(
             "/content/environment/file/select",
@@ -796,14 +468,11 @@ pub fn environment_card(env: &Environment3d, rt: InspectorRuntime) -> InspectorI
             DEG_SYM,
         );
     }
-    add_floats(
-        &mut b,
-        &[(
-            "intensity",
-            "Intensity",
-            &env.intensity,
-            num(0.0, DEF_MAX, 0.1, 2, ""),
-        )],
+    b.f32_c(
+        "intensity",
+        "Intensity",
+        &env.intensity,
+        num(0.0, DEF_MAX, 0.1, 2, ""),
     );
     InspectorItem::new("scene-3d-environment", "Environment", b.finish(None)).reset_video_field(
         "/content/environment",
@@ -819,7 +488,7 @@ impl InspectorController {
         target: &InspectorTarget,
         path: &std::path::Path,
     ) -> Result<(), String> {
-        shrimply_render_3d_core::load_environment(path).map_err(|error| error.to_string())?;
+        shrimply_render_3d_core::load_environment(path).map_err(|e| e.to_string())?;
         self.edit_scene_3d(target, "edit-scene-3d-environment-file", |scene| {
             if scene.environment.file.as_deref() == Some(path)
                 && scene.environment.source == Some(EnvironmentSource::Image)

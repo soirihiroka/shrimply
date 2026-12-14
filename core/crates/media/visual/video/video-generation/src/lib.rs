@@ -44,8 +44,7 @@ pub struct MediaAsset {
     pub value: Asset,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_model_macros::model_enum(no_default)]
 pub enum MediaKind {
     Image,
     Video,

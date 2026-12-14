@@ -1,10 +1,12 @@
 use crate::{
     Frame, Pointer, Theme,
-    canvas::{Color, Rect, Vec2, ika_rect},
+    canvas::{Color, Rect, Vec2, ika_rect, vec2},
+    math::{dismiss_sheet, lerp, open_exit_progress},
 };
-use nori_theme::ModalTransition;
+use nori::animation::{Instant, Transition};
+use nori_theme::{AlertStyle, ModalTransition, Timing};
 use panko::Affine2;
-use std::time::Duration;
+use std::{hash::Hash, time::Duration};
 
 /// A vertical drag can belong to either a sheet or its scroller. Decide
 /// once, before scrolling, so reaching the top mid-gesture never dismisses it.
@@ -12,7 +14,7 @@ use std::time::Duration;
 pub struct SheetSwipe {
     tracking: bool,
     claimed: bool,
-    pull: nori::animation::Transition,
+    pull: Transition,
 }
 
 impl SheetSwipe {
@@ -36,22 +38,15 @@ impl SheetSwipe {
             }
             self.claimed = true;
         }
-        self.pull = nori::animation::Transition::new(f64::from((travel.y / height).clamp(0., 1.)));
+        self.pull = Transition::new(f64::from((travel.y / height).clamp(0., 1.)));
         true
     }
 
     /// A cancelled pull springs back. On dismissal the modal owns the exit
     /// transition, starting at the fraction the user already dragged.
-    pub fn progress(
-        &mut self,
-        animating: &mut bool,
-        timing: nori_theme::Timing,
-        closing: bool,
-    ) -> f64 {
+    pub fn progress(&mut self, animating: &mut bool, timing: Timing, closing: bool) -> f64 {
         if !self.claimed && !closing {
-            *animating |= self
-                .pull
-                .advance(nori::animation::Instant::now(), 0., timing);
+            *animating |= self.pull.advance(Instant::now(), 0., timing);
         }
         self.pull.value()
     }
@@ -60,7 +55,7 @@ impl SheetSwipe {
     pub fn end(&mut self, cancelled: bool, velocity: f32) -> Option<bool> {
         self.tracking = false;
         std::mem::take(&mut self.claimed)
-            .then(|| !cancelled && crate::math::dismiss_sheet(self.pull.value(), velocity))
+            .then(|| !cancelled && dismiss_sheet(self.pull.value(), velocity))
     }
 }
 
@@ -89,8 +84,11 @@ impl Modal {
         }
     }
 
+    crate::setters!(exit_elapsed: Option<Duration>);
+    crate::setters!(some background: Color);
+
     /// Alerts stay floating even when a navigation sheet would fill the window.
-    pub fn alert(mut self, style: nori_theme::AlertStyle) -> Self {
+    pub fn alert(mut self, style: AlertStyle) -> Self {
         self.alert_radius = Some(style.radius);
         self.background = Some(style.surface);
         self
@@ -107,56 +105,46 @@ impl Modal {
         self
     }
 
-    pub fn background(mut self, color: Color) -> Self {
-        self.background = Some(color);
-        self
-    }
-
     pub fn opening_elapsed(mut self, elapsed: Duration) -> Self {
         self.elapsed = Some(elapsed);
         self
     }
 
-    pub fn exit_elapsed(mut self, elapsed: Option<Duration>) -> Self {
-        self.exit_elapsed = elapsed;
-        self
-    }
-
     /// Draw after the parent controls. Only the modal's targets receive input for this frame.
-    pub fn show<A: Copy + Eq + std::hash::Hash, T: Theme>(
+    pub fn show<A: Copy + Eq + Hash, T: Theme>(
         self,
         frame: &mut Frame<'_, A, T>,
         parent: Rect,
         pointer: Pointer,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        let style = if self.alert_radius.is_some() {
+        let is_alert = self.alert_radius.is_some();
+        let style = if is_alert {
             frame.theme.alert_motion()
         } else {
             frame.theme.modal_style()
         };
         let parent_size = parent.size();
-        let sheet = if self.alert_radius.is_some() {
-            None
-        } else {
-            (style.bottom_sheet)(parent_size, self.size, self.sheet_pull.is_some())
-        };
+        let sheet = (!is_alert)
+            .then(|| (style.bottom_sheet)(parent_size, self.size, self.sheet_pull.is_some()))
+            .flatten();
         let compact = sheet.is_some();
         let surface = if let Some(size) = sheet {
             Rect::from_min_size(
-                Vec2::new(parent.center().x - size.x * 0.5, parent.bottom() - size.y),
+                vec2(parent.center().x - size.x * 0.5, parent.bottom() - size.y),
                 size,
             )
         } else {
-            let padding = if self.alert_radius.is_some() {
-                Vec2::splat(self.margin)
-            } else {
-                (style.outer_padding)(parent_size).max(Vec2::splat(self.margin))
-            };
-            let available = (parent_size - padding * 2.0).max(Vec2::ZERO);
-            Rect::from_center_size(parent.center(), self.size.min(available))
+            let mut padding = Vec2::splat(self.margin);
+            if !is_alert {
+                padding = (style.outer_padding)(parent_size).max(padding);
+            }
+            Rect::from_center_size(
+                parent.center(),
+                self.size.min((parent_size - padding * 2.).max(Vec2::ZERO)),
+            )
         };
-        let (opened, progress, animating) = crate::math::open_exit_progress(
+        let (opened, progress, animating) = open_exit_progress(
             style.motion,
             style.exit,
             self.elapsed,
@@ -172,7 +160,7 @@ impl Modal {
             0.0,
             Color::<f32>::BLACK.alpha_multiply(style.scrim_opacity * opacity),
         );
-        let palette = frame.theme.palette();
+        let palette = frame.colors();
         let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
         let (scale, slide) = if compact {
             (1., (1. - opacity) * surface.height())
@@ -181,8 +169,8 @@ impl Modal {
                 ModalTransition::SlideFromTop => {
                     (1., (parent.top() - surface.bottom()) * (1. - progress))
                 }
-                ModalTransition::Zoom(from) => (from + (1. - from) * progress, 0.),
-                ModalTransition::ZoomIn(from) => (from + (1. - from) * opened as f32, 0.),
+                ModalTransition::Zoom(from) => (lerp(from, 1., progress), 0.),
+                ModalTransition::ZoomIn(from) => (lerp(from, 1., opened as f32), 0.),
             }
         };
         frame.show_overlay_shell(
@@ -193,18 +181,16 @@ impl Modal {
             slide,
             |frame| {
                 let shell = if compact {
-                    Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
+                    Rect::from_min_max(surface.min, surface.max + vec2(0.0, radius))
                 } else {
                     surface
                 };
-                let canvas = frame.painter.canvas();
                 if !compact && style.shadow > 0.0 {
-                    let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
                     let s = style.shadow_strength;
                     frame.painter.offset_shadows(
                         shell,
                         radius,
-                        shadow,
+                        Color::<f32>::from(Color::from_rgb_u32(0x000006)),
                         &[
                             (0., 2., style.shadow * 2., 0.03 * s),
                             (0., 2., style.shadow * (10. / 14.), 0.10 * s),
@@ -213,20 +199,23 @@ impl Modal {
                     );
                 }
                 frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
-                canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
+                frame
+                    .painter
+                    .canvas()
+                    .clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
                 draw(frame, surface);
-                frame.painter.rect_stroke(
+                frame.painter.stroke_inside(
                     shell.outset(Vec2::splat(-0.5)),
                     radius,
-                    crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
-                    crate::canvas::StrokeKind::Inside,
+                    1.0,
+                    Color::<f32>::WHITE.alpha_multiply(0.07),
                 );
             },
         );
     }
 }
 
-impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
+impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub(crate) fn show_overlay_shell(
         &mut self,
         clip: Option<Rect>,
@@ -239,7 +228,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
         let transform = Affine2::from_scale_angle_translation(
             Vec2::splat(scale),
             0.0,
-            pivot * (1.0 - scale) + Vec2::new(0.0, slide),
+            pivot * (1.0 - scale) + vec2(0.0, slide),
         );
         self.controls.modal();
         self.with_opacity_layer(clip, opacity, |frame| {

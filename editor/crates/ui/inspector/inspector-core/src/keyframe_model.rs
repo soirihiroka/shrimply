@@ -1,4 +1,8 @@
-use std::{any::Any, cell::Ref, cell::RefCell, rc::Rc};
+use std::{
+    any::Any,
+    cell::{Ref, RefCell},
+    rc::Rc,
+};
 
 use shrimply_project_document::project::{ItemAddress, Project, Time};
 use shrimply_property_model::timeline_value::{
@@ -9,7 +13,6 @@ use shrimply_property_model::timeline_value::{
 use uuid::Uuid;
 
 pub const KEYFRAME_CLIPBOARD_MARKER: &str = "shrimply keyframes";
-
 pub use shrimply_editor_state::preferences::timeline_snapping as graph_snapping;
 pub use shrimply_property_model::timeline_value::set_keyframes_enabled;
 
@@ -24,9 +27,6 @@ pub struct KeyframeClipboard {
 pub struct KeyframeClipboardCache(RefCell<Option<KeyframeClipboard>>);
 
 impl KeyframeClipboardCache {
-    pub const fn new() -> Self {
-        Self(RefCell::new(None))
-    }
     pub fn replace(&self, clipboard: Option<KeyframeClipboard>) {
         self.0.replace(clipboard);
     }
@@ -42,8 +42,8 @@ impl KeyframeClipboard {
 }
 
 pub fn project_frame_step(project: &Project, item: Option<&ItemAddress>) -> Time {
-    item.and_then(|item| project.keyframe_step(item))
-        .filter(|step| *step > Time::ZERO)
+    item.and_then(|i| project.keyframe_step(i))
+        .filter(|s| *s > Time::ZERO)
         .unwrap_or_else(|| project.frame_step())
 }
 
@@ -52,20 +52,21 @@ pub fn normalize_clipboard_times(
     item: &ItemAddress,
     clipboard: &mut KeyframeClipboard,
 ) -> bool {
-    let timeline_times: Vec<_> = clipboard
+    let step = project.frame_step();
+    let times: Vec<_> = clipboard
         .times
         .iter()
         .map(|&t| {
             project
                 .keyframe_timeline_time(item, t)
                 .unwrap_or(t)
-                .snapped(project.frame_step())
+                .snapped(step)
         })
         .collect();
-    let Some(&origin) = timeline_times.first() else {
+    let Some(&origin) = times.first() else {
         return false;
     };
-    clipboard.times = timeline_times
+    clipboard.times = times
         .into_iter()
         .map(|t| Time {
             seconds: t.seconds - origin.seconds,
@@ -87,11 +88,11 @@ pub fn clipboard_paste_times(
     let times: Vec<_> = clipboard
         .times
         .iter()
-        .filter_map(|offset| {
+        .filter_map(|o| {
             project.keyframe_time(
                 item,
                 Time {
-                    seconds: anchor.seconds + offset.seconds,
+                    seconds: anchor.seconds + o.seconds,
                 },
             )
         })
@@ -103,7 +104,7 @@ pub fn interpolation(index: usize) -> Result<Interpolation, String> {
     Interpolation::KEYFRAME
         .get(index)
         .copied()
-        .ok_or_else(|| "keyframe interpolation is invalid".to_string())
+        .ok_or_else(|| "keyframe interpolation is invalid".into())
 }
 
 pub fn copy_keyframes<T: TimelineValueType>(
@@ -115,7 +116,7 @@ pub fn copy_keyframes<T: TimelineValueType>(
     };
     let copied: Vec<T::Keyframe> = keyframes
         .iter()
-        .filter(|keyframe| selected.contains(&keyframe.time()))
+        .filter(|k| selected.contains(&k.time()))
         .cloned()
         .collect();
     (!copied.is_empty()).then(|| KeyframeClipboard {
@@ -138,17 +139,18 @@ pub fn paste_keyframes<T: TimelineValueType>(
         return None;
     };
     let mut pasted = source.clone();
-    for (keyframe, time) in pasted.iter_mut().zip(times) {
-        *keyframe.id_mut() = Uuid::new_v4();
-        *keyframe.time_mut() = *time;
+    for (kf, &time) in pasted.iter_mut().zip(times) {
+        *kf.id_mut() = Uuid::new_v4();
+        *kf.time_mut() = time;
     }
-    let paste_start = *times.iter().min()?;
-    let paste_end = *times.iter().max()?;
-    if paste_start == paste_end {
-        keyframes.retain(|keyframe| keyframe.time() != paste_start);
-    } else {
-        keyframes.retain(|keyframe| keyframe.time() < paste_start || keyframe.time() > paste_end);
-    }
+    let (start, end) = (*times.iter().min()?, *times.iter().max()?);
+    keyframes.retain(|k| {
+        if start == end {
+            k.time() != start
+        } else {
+            k.time() < start || k.time() > end
+        }
+    });
     let pasted_times = pasted.iter().map(TimelineKeyframe::time).collect();
     keyframes.extend(pasted);
     keyframes.sort_by_key(TimelineKeyframe::time);
@@ -173,7 +175,7 @@ pub fn set_discrete_value<T: TimelineValueType>(
         value,
         time,
         next,
-        |left, right| same_frame(left, right, frame_step),
+        |l, r| same_frame(l, r, frame_step),
         DiscreteEditPolicy {
             unchanged_is_noop: false,
             sort_updated_keyframe: false,
@@ -186,30 +188,10 @@ pub fn add_discrete_keyframe<T: TimelineValueType>(
     time: Time,
     frame_step: Time,
 ) -> bool {
-    if !matches!(value.base, TimelineBase::Keyframes(_)) {
-        return false;
+    matches!(value.base, TimelineBase::Keyframes(_)) && {
+        let current = value.value_at(time);
+        set_discrete_value(value, time, current, frame_step)
     }
-    let current = value.value_at(time);
-    set_discrete_value(value, time, current, frame_step)
-}
-
-pub fn edit_keyframe_selection<T: Clone>(
-    value: &mut T,
-    times: &[Time],
-    mut edit: impl FnMut(&mut T, Time) -> Result<bool, String>,
-) -> Result<bool, String> {
-    if times.is_empty() {
-        return Ok(false);
-    }
-    let mut next = value.clone();
-    let mut changed = false;
-    for &time in times {
-        changed |= edit(&mut next, time)?;
-    }
-    if changed {
-        *value = next;
-    }
-    Ok(changed)
 }
 
 pub fn delete_keyframes<T: TimelineValueType>(
@@ -221,33 +203,32 @@ pub fn delete_keyframes<T: TimelineValueType>(
     let fallback = value.value_at(evaluation_time);
     shrimply_property_model::timeline_value::remove_keyframes(
         value,
-        |keyframe| {
-            times
-                .iter()
-                .any(|time| same_frame(keyframe.time(), *time, frame_step))
-        },
+        |k| times.iter().any(|t| same_frame(k.time(), *t, frame_step)),
         fallback,
     )
 }
 
-pub fn delete_discrete_keyframe<T: TimelineValueType>(
+pub fn delete_discrete_keyframes<T: TimelineValueType>(
     value: &mut TimelineValue<T>,
-    time: Time,
+    times: &[Time],
     frame_step: Time,
     fallback: Option<T>,
 ) -> bool {
     let TimelineBase::Keyframes(keyframes) = &mut value.base else {
         return false;
     };
-    let Some(index) = keyframes
-        .iter()
-        .position(|keyframe| same_frame(keyframe.time(), time, frame_step))
-    else {
-        return false;
-    };
-    let removed = keyframes.remove(index).value().clone();
+    let mut removed = None;
+    for &time in times {
+        if let Some(i) = keyframes
+            .iter()
+            .position(|k| same_frame(k.time(), time, frame_step))
+        {
+            removed = Some(keyframes.remove(i).value().clone());
+        }
+    }
+    let Some(last) = removed else { return false };
     if keyframes.is_empty() {
-        value.base = TimelineBase::Const(fallback.unwrap_or(removed));
+        value.base = TimelineBase::Const(fallback.unwrap_or(last));
     }
     true
 }
@@ -260,35 +241,24 @@ pub fn move_discrete_keyframes<T: TimelineValueType>(
         return false;
     };
     let mut moved = Vec::with_capacity(moves.len());
-    for (index, &(old_time, _)) in moves.iter().enumerate() {
-        if moves[..index]
-            .iter()
-            .any(|(previous, _)| previous.approx_eq(old_time))
-        {
+    for (i, &(old, _)) in moves.iter().enumerate() {
+        if moves[..i].iter().any(|(p, _)| p.approx_eq(old)) {
             return false;
         }
-        let Some(keyframe) = keyframes
-            .iter()
-            .find(|keyframe| keyframe.time().approx_eq(old_time))
-            .cloned()
-        else {
+        let Some(kf) = keyframes.iter().find(|k| k.time().approx_eq(old)).cloned() else {
             return false;
         };
-        moved.push(keyframe);
+        moved.push(kf);
     }
-    keyframes.retain(|keyframe| {
-        !moves
-            .iter()
-            .any(|(old_time, _)| keyframe.time().approx_eq(*old_time))
-    });
-    let mut destinations = Vec::with_capacity(moved.len());
-    for (mut keyframe, &(_, time)) in moved.into_iter().zip(moves) {
-        keyframes.retain(|other| !other.time().approx_eq(time));
-        destinations.retain(|other: &T::Keyframe| !other.time().approx_eq(time));
-        *keyframe.time_mut() = time;
-        destinations.push(keyframe);
+    keyframes.retain(|k| !moves.iter().any(|(old, _)| k.time().approx_eq(*old)));
+    let mut dests = Vec::with_capacity(moved.len());
+    for (mut kf, &(_, time)) in moved.into_iter().zip(moves) {
+        keyframes.retain(|o| !o.time().approx_eq(time));
+        dests.retain(|o: &T::Keyframe| !o.time().approx_eq(time));
+        *kf.time_mut() = time;
+        dests.push(kf);
     }
-    keyframes.extend(destinations);
+    keyframes.extend(dests);
     keyframes.sort_by_key(TimelineKeyframe::time);
     true
 }
@@ -304,19 +274,13 @@ pub fn update_keyframes<T: TimelineValueType>(
     let TimelineBase::Keyframes(keyframes) = &mut next.base else {
         return false;
     };
-    for (old_time, _, stored) in changes {
-        let Some(keyframe) = keyframes
-            .iter_mut()
-            .find(|keyframe| keyframe.time().approx_eq(*old_time))
-        else {
+    for (old, _, stored) in changes {
+        let Some(kf) = keyframes.iter_mut().find(|k| k.time().approx_eq(*old)) else {
             return false;
         };
-        *keyframe.value_mut() = stored.clone();
+        *kf.value_mut() = stored.clone();
     }
-    let moves = changes
-        .iter()
-        .map(|(old, time, _)| (*old, *time))
-        .collect::<Vec<_>>();
+    let moves: Vec<_> = changes.iter().map(|(o, t, _)| (*o, *t)).collect();
     if !move_discrete_keyframes(&mut next, &moves) {
         return false;
     }
@@ -327,13 +291,13 @@ pub fn update_keyframes<T: TimelineValueType>(
 pub fn sort_json_keyframes(keyframes: &mut [serde_json::Value]) -> Result<(), String> {
     let mut keyed = Vec::with_capacity(keyframes.len());
     for (i, kf) in keyframes.iter().enumerate() {
-        let time: Time =
+        let t: Time =
             serde_json::from_value(kf.get("time").cloned().ok_or("keyframe time is missing")?)
                 .map_err(|e| format!("invalid keyframe time: {e}"))?;
-        keyed.push((time, i));
+        keyed.push((t, i));
     }
     keyed.sort_by_key(|&(t, _)| t);
-    let snapshot: Vec<_> = keyframes.to_vec();
+    let snapshot = keyframes.to_vec();
     for (slot, (_, i)) in keyframes.iter_mut().zip(keyed) {
         *slot = snapshot[i].clone();
     }
@@ -341,19 +305,17 @@ pub fn sort_json_keyframes(keyframes: &mut [serde_json::Value]) -> Result<(), St
 }
 
 pub fn set_scalar_value(value: &mut TimelineValue<f32>, time: Time, next: f32) -> bool {
-    if !next.is_finite() {
-        return false;
-    }
-    edit_curve_value(
-        value,
-        time,
-        next,
-        |current, next| (*current - *next).abs() <= 0.000_001,
-        CurveEditPolicy {
-            unchanged_keyframe_is_noop: true,
-            insert: CurveKeyframeInsert::InheritPreviousInterpolation,
-        },
-    )
+    next.is_finite()
+        && edit_curve_value(
+            value,
+            time,
+            next,
+            |a, b| (*a - *b).abs() <= 0.000_001,
+            CurveEditPolicy {
+                unchanged_keyframe_is_noop: true,
+                insert: CurveKeyframeInsert::InheritPreviousInterpolation,
+            },
+        )
 }
 
 pub(crate) trait CurveKeyframe<T: TimelineValueType> {
@@ -387,11 +349,9 @@ macro_rules! curve_keyframe_methods {
 impl<T: TimelineValueType> CurveKeyframe<T> for TimelineCurveKeyframe<T> {
     curve_keyframe_methods!(T);
 }
-
 impl CurveKeyframe<String> for shrimply_property_model::timeline_value::TimelineTextKeyframe {
     curve_keyframe_methods!(String);
 }
-
 impl CurveKeyframe<shrimply_project_document::project::PaintDrawing>
     for shrimply_project_document::project::PaintDrawingKeyframe
 {
@@ -407,18 +367,13 @@ where
     T: TimelineValueType,
     T::Keyframe: CurveKeyframe<T>,
 {
-    let TimelineBase::Keyframes(keyframes) = &mut value.base else {
+    let TimelineBase::Keyframes(kfs) = &mut value.base else {
         return false;
     };
-    let Some(keyframe) = keyframes
-        .iter_mut()
-        .find(|keyframe| keyframe.kf_id() == owner_id)
-    else {
+    let Some(kf) = kfs.iter_mut().find(|k| k.kf_id() == owner_id) else {
         return false;
     };
-    if keyframe.kf_interpolation() == interpolation {
-        return false;
-    }
-    *keyframe.kf_interpolation_mut() = interpolation;
-    true
+    let changed = kf.kf_interpolation() != interpolation;
+    *kf.kf_interpolation_mut() = interpolation;
+    changed
 }

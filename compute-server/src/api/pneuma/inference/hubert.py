@@ -1,8 +1,6 @@
 from functools import lru_cache
 import logging
 from pathlib import Path
-import sys
-import types
 from typing import Literal
 
 from huggingface_hub import hf_hub_download
@@ -10,6 +8,7 @@ from safetensors.torch import load_model, save_file
 import torch
 import torch.nn as nn
 
+from api import gpu
 from api.pneuma.inference.runtime import (
     LEGACY_RVC_REPO_ID, ModelVersion, get_device, hubert_output_layer,
     model_cache_dir, resolve_safetensors_asset, to_half_or_float, use_half_precision,
@@ -36,20 +35,13 @@ HUBERT_MODEL_DIR = model_cache_dir("hubert")
 HUBERT_LARGE_MODEL_ID = "facebook/hubert-large-ls960-ft"
 HUBERT_ALLOWED_UNEXPECTED_KEYS = frozenset(("encoder.layer_norm.bias", "encoder.layer_norm.weight"))
 _FAIRSEQ_MAP = {
-    "post_extract_proj": "feature_projection.projection",
-    "encoder.pos_conv.0": "encoder.pos_conv_embed.conv",
-    "self_attn.k_proj": "encoder.layers.*.attention.k_proj",
-    "self_attn.v_proj": "encoder.layers.*.attention.v_proj",
-    "self_attn.q_proj": "encoder.layers.*.attention.q_proj",
-    "self_attn.out_proj": "encoder.layers.*.attention.out_proj",
-    "self_attn_layer_norm": "encoder.layers.*.layer_norm",
-    "fc1": "encoder.layers.*.feed_forward.intermediate_dense",
-    "fc2": "encoder.layers.*.feed_forward.output_dense",
-    "final_layer_norm": "encoder.layers.*.final_layer_norm",
-    "encoder.layer_norm": "encoder.layer_norm",
-    "layer_norm": "feature_projection.layer_norm",
-    "w2v_model.layer_norm": "feature_projection.layer_norm",
-    "mask_emb": "masked_spec_embed",
+    "post_extract_proj": "feature_projection.projection", "encoder.pos_conv.0": "encoder.pos_conv_embed.conv",
+    "self_attn.k_proj": "encoder.layers.*.attention.k_proj", "self_attn.v_proj": "encoder.layers.*.attention.v_proj",
+    "self_attn.q_proj": "encoder.layers.*.attention.q_proj", "self_attn.out_proj": "encoder.layers.*.attention.out_proj",
+    "self_attn_layer_norm": "encoder.layers.*.layer_norm", "fc1": "encoder.layers.*.feed_forward.intermediate_dense",
+    "fc2": "encoder.layers.*.feed_forward.output_dense", "final_layer_norm": "encoder.layers.*.final_layer_norm",
+    "encoder.layer_norm": "encoder.layer_norm", "layer_norm": "feature_projection.layer_norm",
+    "w2v_model.layer_norm": "feature_projection.layer_norm", "mask_emb": "masked_spec_embed",
 }
 _FAIRSEQ_SUFFIX = {"weight_g": ".parametrizations.weight.original0", "weight_v": ".parametrizations.weight.original1", "weight": ".weight", "bias": ".bias"}
 
@@ -70,19 +62,16 @@ class HubertModelWrapper(nn.Module):
 
 
 def convert_fairseq_to_hf(model_path: Path, safetensors_path: Path) -> None:
-    if "fairseq" not in sys.modules:
-        for name in ("fairseq", "fairseq.data", "fairseq.data.dictionary"):
-            sys.modules[name] = types.ModuleType(name)
-        setattr(sys.modules["fairseq.data.dictionary"], "Dictionary", type("DummyDict", (), {}))
+    gpu.stub_module("fairseq", package=True)
+    gpu.stub_module("fairseq.data", package=True)
+    gpu.stub_module("fairseq.data.dictionary", Dictionary=type("DummyDict", (), {}))
     fairseq_dict = torch.load(model_path, weights_only=False)["model"]
-    hf_dict = HubertModel(HubertConfig()).state_dict()
-    mapped: dict[str, torch.Tensor] = {}
+    hf_dict, mapped = HubertModel(HubertConfig()).state_dict(), {}
     for name, value in fairseq_dict.items():
         if "conv_layers" in name:
             parts = name.split(".")
             if parts[3] in ("0", "2"):
-                sub = "conv" if parts[3] == "0" else "layer_norm"
-                mapped[f"feature_extractor.conv_layers.{parts[2]}.{sub}.{parts[4]}"] = value
+                mapped[f"feature_extractor.conv_layers.{parts[2]}.{'conv' if parts[3] == '0' else 'layer_norm'}.{parts[4]}"] = value
             continue
         for src, dst in _FAIRSEQ_MAP.items():
             if src in name:
@@ -103,35 +92,30 @@ def _finalize_hubert(hf_model: HubertModel, feature_dim: Literal[768, 1024], out
 
 @lru_cache(maxsize=1)
 def get_hubert() -> HubertModelWrapper:
-    safetensors_path = resolve_safetensors_asset(
-        safetensors_path=HUBERT_MODEL_DIR / "hubert_base.safetensors",
-        convert_legacy=convert_fairseq_to_hf, asset_name="HuBERT base",
-        download_legacy=lambda d: Path(hf_hub_download(repo_id=LEGACY_RVC_REPO_ID, filename="hubert_base.pt", local_dir=d)),
+    path = resolve_safetensors_asset(
+        safetensors_path=HUBERT_MODEL_DIR / "hubert_base.safetensors", convert_legacy=convert_fairseq_to_hf,
+        asset_name="HuBERT base", download_legacy=lambda d: Path(hf_hub_download(repo_id=LEGACY_RVC_REPO_ID, filename="hubert_base.pt", local_dir=d)),
     )
     hf_model = HubertModel(HubertConfig())
-    load_model(hf_model, safetensors_path, device=str(get_device()))
+    load_model(hf_model, path, device=str(get_device()))
     return _finalize_hubert(hf_model, 768, 12, "HuBERT")
 
 
 @lru_cache(maxsize=2)
 def get_hubert_large(output_layer: int = 12) -> HubertModelWrapper:
-    safetensors_path = HUBERT_MODEL_DIR / f"hubert_large_layer{output_layer}.safetensors"
-    if not safetensors_path.exists():
+    path = HUBERT_MODEL_DIR / f"hubert_large_layer{output_layer}.safetensors"
+    if not path.exists():
         logger.info("Downloading HuBERT large from %s to extract layers 0-%s", HUBERT_LARGE_MODEL_ID, output_layer - 1)
-        safetensors_path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         full = HubertForCTC.from_pretrained(HUBERT_LARGE_MODEL_ID).hubert
-        pruned = {
+        save_file({
             n: v.detach().cpu().contiguous() for n, v in full.state_dict().items()
             if not n.startswith("encoder.layer_norm.") and (not n.startswith("encoder.layers.") or int(n.removeprefix("encoder.layers.").split(".", 1)[0]) < output_layer)
-        }
-        save_file(pruned, safetensors_path)
-    cfg = HubertConfig(
-        conv_bias=True, do_stable_layer_norm=True, feat_extract_norm="layer", feat_proj_dropout=0.1,
-        hidden_size=1024, intermediate_size=4096, num_attention_heads=16, num_hidden_layers=output_layer,
-    )
+        }, path)
+    cfg = HubertConfig(conv_bias=True, do_stable_layer_norm=True, feat_extract_norm="layer", feat_proj_dropout=0.1, hidden_size=1024, intermediate_size=4096, num_attention_heads=16, num_hidden_layers=output_layer)
     hf_model = HubertModel(cfg)
     hf_model.encoder.add_module("layer_norm", nn.Identity())
-    missing, unexpected = load_model(hf_model, safetensors_path, strict=False)
+    missing, unexpected = load_model(hf_model, path, strict=False)
     if missing or set(unexpected) - HUBERT_ALLOWED_UNEXPECTED_KEYS:
         raise RuntimeError(f"Could not load pruned HuBERT large: missing={missing}, unexpected={unexpected}")
     return _finalize_hubert(hf_model, 1024, output_layer, "HuBERT large")

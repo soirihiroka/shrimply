@@ -77,12 +77,15 @@ impl GuideAxis {
         }
     }
 
-    fn segment(self, pos: f32, a: f32, b: f32) -> (Point, Point) {
-        if self == Self::Vertical {
+    fn push_segment(self, path: &mut ika::draw::PathBuilder, pos: f32, a: f32, b: f32) {
+        let (p0, p1) = if self == Self::Vertical {
             (Point::new(pos, a), Point::new(pos, b))
         } else {
             (Point::new(a, pos), Point::new(b, pos))
-        }
+        };
+        path.begin(p0);
+        path.line_to(p1);
+        path.end(false);
     }
 }
 
@@ -96,10 +99,10 @@ struct ActiveDrag {
 }
 
 impl ActiveDrag {
-    fn update(&self, guides: &mut PreviewGuides, viewport: PreviewViewport, pos: Vec2) {
+    fn update(&self, guides: &mut PreviewGuides, vp: PreviewViewport, pos: Vec2) {
         let i = self.axis as usize;
         self.axis.list_mut(guides)[self.index] =
-            viewport.screen_point_to_canvas(pos)[i].clamp(0.0, viewport.canvas_size[i]);
+            vp.screen_point_to_canvas(pos)[i].clamp(0.0, vp.canvas_size[i]);
     }
 
     fn cancel(self, guides: &mut PreviewGuides) {
@@ -196,9 +199,9 @@ impl Guides {
                 let pos = input.sample.position;
                 self.cursor = visible
                     .then(|| {
-                        ruler_axis(pos).map(GuideAxis::cursor).or_else(|| {
-                            hit_guide(guides, viewport, pos).map(|(a, _, _)| a.cursor())
-                        })
+                        ruler_axis(pos)
+                            .or_else(|| hit_guide(guides, viewport, pos).map(|(a, _, _)| a))
+                            .map(GuideAxis::cursor)
                     })
                     .flatten();
                 self.cursor.map(|c| {
@@ -246,6 +249,10 @@ fn ruler_axis(p: Vec2) -> Option<GuideAxis> {
     }
 }
 
+fn vp_scale(vp: PreviewViewport) -> (Vec2, Vec2) {
+    (vp.content_rect.min, vp.content_rect.size() / vp.canvas_size)
+}
+
 fn hit_guide(
     guides: &PreviewGuides,
     vp: PreviewViewport,
@@ -254,7 +261,7 @@ fn hit_guide(
     if pos.x < RULER_SIZE_PX || pos.y < RULER_SIZE_PX {
         return None;
     }
-    let (offset, scale) = (vp.content_rect.min, vp.content_rect.size() / vp.canvas_size);
+    let (offset, scale) = vp_scale(vp);
     GuideAxis::ALL
         .into_iter()
         .flat_map(|axis| {
@@ -278,7 +285,7 @@ pub(crate) fn draw(
     vp: PreviewViewport,
     surface: Rect,
 ) {
-    let (offset, scale) = (vp.content_rect.min, vp.content_rect.size() / vp.canvas_size);
+    let (offset, scale) = vp_scale(vp);
     if !guides.vertical.is_empty() || !guides.horizontal.is_empty() {
         let mut path = Path::builder();
         for axis in GuideAxis::ALL {
@@ -288,11 +295,8 @@ pub(crate) fn draw(
                 (surface.left() + RULER_SIZE_PX, surface.right())
             };
             let i = axis as usize;
-            for &guide in axis.list(guides) {
-                let (a, b) = axis.segment(offset[i] + guide * scale[i], lo, hi);
-                path.begin(a);
-                path.line_to(b);
-                path.end(false);
+            for &g in axis.list(guides) {
+                axis.push_segment(&mut path, offset[i] + g * scale[i], lo, hi);
             }
         }
         canvas.stroke(
@@ -315,9 +319,7 @@ pub(crate) fn draw(
             theme.sidebar_bg,
         );
     }
-    let mut ticks = Path::builder();
-    let mut has_ticks = false;
-    let mut label = String::new();
+    let (mut ticks, mut has_ticks, mut label) = (Path::builder(), false, String::new());
     for axis in GuideAxis::ALL {
         let i = axis as usize;
         let step = vp.canvas_size[i] / RULER_DIVISIONS as f32;
@@ -331,14 +333,12 @@ pub(crate) fn draw(
             if pos <= min_screen {
                 continue;
             }
-            let (a, b) = axis.segment(
+            axis.push_segment(
+                &mut ticks,
                 pos,
                 RULER_SIZE_PX - if major { 9.0 } else { 5.0 },
                 RULER_SIZE_PX,
             );
-            ticks.begin(a);
-            ticks.line_to(b);
-            ticks.end(false);
             has_ticks = true;
             if major {
                 label.clear();

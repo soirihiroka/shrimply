@@ -191,7 +191,9 @@ mod native {
             .env(PROJECT_DIALOG_ENV, action.id())
             .spawn()
             .map_err(|error| format!("could not launch {}: {error}", executable.display()))?;
-        std::thread::spawn(move || child.wait());
+        shrimply_rpc::spawn_blocking(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 

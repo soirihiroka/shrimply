@@ -1,9 +1,9 @@
 use crate::audio::beat::{self, BeatMap, BeatState, MarkerKind};
+use crate::draw_state::TimelineDraw;
 use crate::drawing::decoration::dashed_vertical_segments;
 use crate::items::TrackKind;
 use crate::project::{Project, Time, fraction_as_f64, playback_speed_or_default};
-use crate::renderer::{Align2, Color, FontId, Stroke, TimelinePainter, vec2};
-use crate::rows::TrackLayout;
+use crate::renderer::{Align2, Color, FontId, Stroke, vec2};
 use crate::{RULER_HEIGHT, TimelineViewState, row_screen_y, time_to_x};
 use std::borrow::Cow;
 
@@ -24,27 +24,25 @@ pub fn snap_targets(project: &Project, beats: &BeatMap, view: TimelineViewState)
         .collect()
 }
 
-pub(crate) fn draw(
-    painter: &TimelinePainter,
-    project: &Project,
-    layout: &TrackLayout,
-    beats: &BeatMap,
-    view: TimelineViewState,
-    timeline_width: f64,
-    content_height: f64,
-) {
+pub(crate) fn draw(draw: &TimelineDraw<'_>, beats: &BeatMap, content_height: f64) {
+    let view = draw.view;
     let visible_start = Time::from_seconds_f64(view.scroll_seconds.max(0.0));
     let visible_end = Time::from_seconds_f64(
-        view.scroll_seconds + timeline_width.max(0.0) * view.seconds_per_pixel,
+        view.scroll_seconds + draw.timeline_width.max(0.0) * view.seconds_per_pixel,
     );
-    let left = view.timeline_x();
-    let right = left + timeline_width;
+    let left = draw.timeline_x;
+    let right = left + draw.timeline_width;
     let bar_stroke = Stroke::new(1.5, Color::new(0.32, 0.90, 0.48, 0.72));
     let beat_stroke = Stroke::new(1.0, Color::new(0.32, 0.90, 0.48, 0.46));
     let dot_color = Color::new(0.42, 0.98, 0.56, 1.0);
     let mut bars = Vec::new();
     let mut beats_segs = Vec::new();
-    for marker in markers(project, beats, view, Some((visible_start, visible_end))) {
+    for marker in markers(
+        draw.project,
+        beats,
+        view,
+        Some((visible_start, visible_end)),
+    ) {
         let x = time_to_x(marker.time.as_secs_f64(), left, view);
         if x < left || x > right {
             continue;
@@ -55,8 +53,11 @@ pub(crate) fn draw(
                     vec2(x as f32, RULER_HEIGHT as f32),
                     vec2(x as f32, content_height as f32),
                 ]);
-                if let Some(row) = layout.row_for_track(TrackKind::Audio, marker.track_index) {
-                    painter.circle_filled(
+                if let Some(row) = draw
+                    .layout
+                    .row_for_track(TrackKind::Audio, marker.track_index)
+                {
+                    draw.painter.circle_filled(
                         vec2(x as f32, (row_screen_y(row, view) + 4.0) as f32),
                         2.5,
                         dot_color,
@@ -74,9 +75,9 @@ pub(crate) fn draw(
             }
         }
     }
-    painter.stroke_segments(bars, bar_stroke);
-    painter.stroke_segments(beats_segs, beat_stroke);
-    draw_statuses(painter, project, layout, beats, view, left, right);
+    draw.painter.stroke_segments(bars, bar_stroke);
+    draw.painter.stroke_segments(beats_segs, beat_stroke);
+    draw_statuses(draw, beats, left, right);
 }
 
 fn markers(
@@ -140,22 +141,14 @@ fn markers(
     markers
 }
 
-fn draw_statuses(
-    painter: &TimelinePainter,
-    project: &Project,
-    layout: &TrackLayout,
-    beats: &BeatMap,
-    view: TimelineViewState,
-    left: f64,
-    right: f64,
-) {
-    for (track_index, track) in project.audio_tracks.iter().enumerate() {
-        let Some(row) = layout.row_for_track(TrackKind::Audio, track_index) else {
+fn draw_statuses(draw: &TimelineDraw<'_>, beats: &BeatMap, left: f64, right: f64) {
+    for (track_index, track) in draw.project.audio_tracks.iter().enumerate() {
+        let Some(row) = draw.layout.row_for_track(TrackKind::Audio, track_index) else {
             continue;
         };
-        let y = row_screen_y(row, view) + 5.0;
+        let y = row_screen_y(row, draw.view) + 5.0;
         for item in track.items.iter().filter(|item| item.beat_detection) {
-            let x = time_to_x(item.start.as_secs_f64(), left, view) + 6.0;
+            let x = time_to_x(item.start.as_secs_f64(), left, draw.view) + 6.0;
             if x < left || x > right {
                 continue;
             }
@@ -176,7 +169,7 @@ fn draw_statuses(
             }) else {
                 continue;
             };
-            painter.text(
+            draw.painter.text(
                 vec2(x as f32, y as f32),
                 Align2::LEFT_TOP,
                 label.as_ref(),

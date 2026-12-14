@@ -310,44 +310,37 @@ impl crate::scene::Scene {
     pub fn poll_external_content(&mut self) -> bool {
         let mut changed = false;
         if let Some(download) = self.external.downloads.front() {
-            match download.receiver.try_recv() {
-                Ok(result) => {
-                    let pending = self
-                        .external
-                        .downloads
-                        .pop_front()
-                        .expect("external download exists");
-                    let enqueued = result.and_then(|(file, url)| {
-                        let path = file.path().to_path_buf();
-                        self.external.owned_files.insert(pending.batch, vec![file]);
-                        let project = self.project.borrow();
-                        let destination =
-                            crate::import_queue::destination(&project, pending.placement)?;
-                        self.external.imports.enqueue_batch(
-                            pending.batch,
-                            vec![path],
-                            &project,
-                            destination,
-                            self.default_visual_duration,
-                            project::AssetOrigin::Internet { url },
-                        )
-                    });
-                    match enqueued {
-                        Ok(_) => changed = true,
-                        Err(error) => self.fail_external_batch(pending.batch, Some(error)),
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
+            let received = match download.receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let pending = self
-                        .external
-                        .downloads
-                        .pop_front()
-                        .expect("external download exists");
-                    self.fail_external_batch(
+                    Some(Err("Image download worker stopped unexpectedly".into()))
+                }
+            };
+            if let Some(result) = received {
+                let pending = self
+                    .external
+                    .downloads
+                    .pop_front()
+                    .expect("external download exists");
+                let enqueued = result.and_then(|(file, url)| {
+                    let path = file.path().to_path_buf();
+                    self.external.owned_files.insert(pending.batch, vec![file]);
+                    let project = self.project.borrow();
+                    let destination =
+                        crate::import_queue::destination(&project, pending.placement)?;
+                    self.external.imports.enqueue_batch(
                         pending.batch,
-                        Some("Image download worker stopped unexpectedly".into()),
-                    );
+                        vec![path],
+                        &project,
+                        destination,
+                        self.default_visual_duration,
+                        project::AssetOrigin::Internet { url },
+                    )
+                });
+                match enqueued {
+                    Ok(_) => changed = true,
+                    Err(error) => self.fail_external_batch(pending.batch, Some(error)),
                 }
             }
         }

@@ -3,7 +3,10 @@
 //! the signal graph that affects its pixels must be represented in its props.
 use super::view::Subscription;
 use super::*;
-use crate::canvas::TextEnvironment;
+use crate::{
+    canvas::TextEnvironment,
+    math::{canvas_size, is_empty, transform_rect, viewport_reveal},
+};
 use ika::gpu::{
     canvas::{Canvas, TileSampling, VectorTile},
     scene::{Brush, GpuRenderer, ImageSampling},
@@ -48,30 +51,29 @@ impl<T, P> Inputs<T, P> {
 impl<T: Theme + Copy + PartialEq, P: Clone + PartialEq> Inputs<T, P> {
     pub(super) fn revision(state: &mut Option<Box<Self>>, theme: &T, props: &P) -> u64 {
         let typography = theme.typography();
-        if let Some(previous) = state {
-            if &previous.props == props
-                && &previous.theme == theme
-                && previous.text.matches_typography(&typography)
+        if let Some(prev) = state {
+            if &prev.props == props
+                && &prev.theme == theme
+                && prev.text.matches_typography(&typography)
             {
-                return previous.revision;
+                return prev.revision;
             }
-            if &previous.props != props {
-                previous.props.clone_from(props);
+            if &prev.props != props {
+                prev.props.clone_from(props);
             }
-            previous.theme = *theme;
-            previous.text = TextEnvironment::new(typography);
-            previous.revision = crate::next_revision();
-            previous.revision
-        } else {
-            let revision = crate::next_revision();
-            *state = Some(Box::new(Self {
-                theme: *theme,
-                props: props.clone(),
-                text: TextEnvironment::new(typography),
-                revision,
-            }));
-            revision
+            prev.theme = *theme;
+            prev.text = TextEnvironment::new(typography);
+            prev.revision = crate::next_revision();
+            return prev.revision;
         }
+        let revision = crate::next_revision();
+        *state = Some(Box::new(Self {
+            theme: *theme,
+            props: props.clone(),
+            text: TextEnvironment::new(typography),
+            revision,
+        }));
+        revision
     }
 }
 
@@ -153,6 +155,15 @@ struct TranslatedKey {
     viewport: Option<Rect>,
     modal: Affine2,
     targets_ptr: usize,
+}
+
+struct RecordPlan<A> {
+    layout: Layout<A>,
+    size: [u32; 2],
+    origin: Vec2,
+    scope: FrameScope<A>,
+    pointer: Option<Vec2>,
+    transform: Affine2,
 }
 
 pub(super) struct Content<A> {
@@ -241,39 +252,28 @@ impl<A: Copy + Eq + Hash> Content<A> {
         }
     }
 
-    fn needs_record<T>(
-        &self,
-        frame: &Frame<'_, A, T>,
-        layout: &Layout<A>,
-        pointer: Option<Vec2>,
-        transform: Affine2,
-    ) -> bool {
+    fn needs_record<T>(&self, frame: &Frame<'_, A, T>, plan: &RecordPlan<A>) -> bool {
         self.subscription.dirty()
             || self.deadline.is_some_and(|at| Instant::now() >= at)
             || self.animating
-            || self.layout.as_ref() != Some(layout)
-            || self.interaction.as_ref() != Some(&self.interaction_at(frame, pointer, transform))
+            || self.layout.as_ref() != Some(&plan.layout)
+            || self.interaction.as_ref()
+                != Some(&self.interaction_at(frame, plan.pointer, plan.transform))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record<T: Theme + Copy>(
         &mut self,
         frame: &mut Frame<'_, A, T>,
-        layout: Layout<A>,
-        size: [u32; 2],
-        origin: Vec2,
-        record_scope: FrameScope<A>,
-        pointer: Option<Vec2>,
-        transform: Affine2,
+        plan: RecordPlan<A>,
         render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        let canvas = Canvas::new(size);
+        let canvas = Canvas::new(plan.size);
         canvas.transform(Affine2::from_scale_angle_translation(
-            layout.scale,
+            plan.layout.scale,
             0.0,
-            -origin * layout.scale,
+            -plan.origin * plan.layout.scale,
         ));
-        canvas.clip_rect(ika_rect(layout.bounds), ika::draw::Corners::Round(0.));
+        canvas.clip_rect(ika_rect(plan.layout.bounds), ika::draw::Corners::Round(0.));
         frame.controls.layers.recorded += 1;
         let start = frame.controls.recording_targets.len();
         let recording = frame.controls.recording.replace(Recording {
@@ -283,18 +283,18 @@ impl<A: Copy + Eq + Hash> Content<A> {
         let handle = frame.controls.window_handle.take();
         let deadline = frame.controls.deadline.take();
         let animating = std::mem::take(&mut frame.controls.animating);
-        let prev_scope = std::mem::replace(&mut frame.controls.scope, record_scope);
-        let prev_pointer = std::mem::replace(&mut frame.pointer.position, pointer);
+        let prev_scope = std::mem::replace(&mut frame.controls.scope, plan.scope);
+        let prev_pointer = std::mem::replace(&mut frame.pointer.position, plan.pointer);
+        let bounds = plan.layout.bounds;
         self.subscription.track(|| {
-            let theme = frame.theme;
-            frame
-                .subframe(Painter::themed(&canvas, &theme), theme)
-                .compose(|child| render(child, layout.bounds));
+            frame.on_canvas(&canvas, |child| {
+                child.compose(|child| render(child, bounds))
+            });
         });
         frame.pointer.position = prev_pointer;
         let controls = &mut frame.controls;
         controls.scope = prev_scope;
-        self.modal_depth = controls.depth - layout.depth;
+        self.modal_depth = controls.depth - plan.layout.depth;
         self.deadline = controls.deadline.take();
         controls.deadline = deadline;
         self.animating = controls.animating;
@@ -312,13 +312,81 @@ impl<A: Copy + Eq + Hash> Content<A> {
         }
         self.translated = None;
         let destination = Rect::from_min_size(
-            origin - layout.bounds.min,
-            Vec2::from_array(size.map(|s| s as f32)) / layout.scale,
+            plan.origin - bounds.min,
+            Vec2::from_array(plan.size.map(|s| s as f32)) / plan.layout.scale,
         );
-        self.layout = Some(layout);
-        self.interaction = Some(self.interaction_at(frame, pointer, transform));
+        self.layout = Some(plan.layout);
+        self.interaction = Some(self.interaction_at(frame, plan.pointer, plan.transform));
         let previous = self.tile.as_ref().map(|(tile, _)| tile);
         self.tile = Some((canvas.into_tile_replacing(previous), destination));
+    }
+
+    fn translate_targets(&mut self, scope: FrameScope<A>, origin: Vec2) -> &Rc<[Target<A>]> {
+        let key = TranslatedKey {
+            origin,
+            clip: scope.clip,
+            viewport: scope.scroll_viewport,
+            modal: scope.modal_transform,
+            targets_ptr: Rc::as_ptr(&self.targets) as *const () as usize,
+        };
+        if !self
+            .translated
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == key)
+        {
+            let clip_rect = |r: Rect| {
+                key.clip.map_or(r, |c| {
+                    let min = r.min.max(c.min);
+                    Rect::from_min_max(min, r.max.min(c.max).max(min))
+                })
+            };
+            let mut out = Vec::with_capacity(self.targets.len());
+            for target in self.targets.iter() {
+                let raw_bounds = target.bounds.translated(origin);
+                let mut hit = clip_rect(raw_bounds);
+                let reveal_y = viewport_reveal(raw_bounds, &mut hit, key.viewport);
+                if hit.width() > 0. && (hit.height() > 0. || reveal_y != 0.) {
+                    let mut moved = target.clone();
+                    moved.bounds = transform_rect(key.modal, hit);
+                    moved.hover_bounds = transform_rect(
+                        key.modal,
+                        clip_rect(target.hover_bounds.translated(origin)),
+                    );
+                    moved.reveal_y = reveal_y;
+                    moved.dropdown = moved.dropdown.map(|(trigger, arrow)| {
+                        (
+                            transform_rect(key.modal, trigger.translated(origin)),
+                            transform_rect(key.modal, arrow.translated(origin)),
+                        )
+                    });
+                    out.push(moved);
+                }
+            }
+            self.translated = Some((key, out.into()));
+        }
+        &self.translated.as_ref().unwrap().1
+    }
+
+    fn sync_tile<T: Theme + Copy>(
+        &mut self,
+        frame: &mut Frame<'_, A, T>,
+        plan: RecordPlan<A>,
+        replay_modals: bool,
+        render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) {
+        if self.needs_record(frame, &plan) {
+            self.record(frame, plan, render);
+        } else {
+            frame.controls.layers.reused += 1;
+            if replay_modals {
+                for _ in 0..self.modal_depth {
+                    frame.controls.modal();
+                }
+            }
+        }
+        if let Some(at) = self.deadline {
+            frame.controls.redraw_at(at);
+        }
     }
 
     pub(super) fn draw_local<T: Theme + Copy>(
@@ -328,131 +396,48 @@ impl<A: Copy + Eq + Hash> Content<A> {
         revision: u64,
         render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        if bounds.size().min_element() <= 0.0 {
+        if is_empty(bounds) {
             return;
         }
         self.subscription.attach(frame.controls);
         let scale = frame.painter.canvas().pixel_scale();
         let snapped = (bounds.min * scale).round() / scale;
-        let placed = Rect::from_min_size(snapped, bounds.size());
-        let visible = frame.hit_bounds(placed);
-        let local_bounds = Rect::from_min_size(Vec2::ZERO, bounds.size());
-        let local_pointer = frame
-            .pointer
-            .position
-            .filter(|&p| visible.contains(p))
-            .map(|p| p - snapped);
-        let local_scope = FrameScope {
+        let visible = frame.hit_bounds(Rect::from_min_size(snapped, bounds.size()));
+        let scope = FrameScope {
             clip: None,
             scroll_viewport: None,
             modal_transform: Affine2::IDENTITY,
             ..frame.controls.scope
         };
-        let layout = Layout {
-            revision,
-            scope: local_scope,
-            bounds: local_bounds,
-            scale,
-            phase: Vec2::ZERO,
-            depth: frame.controls.depth,
+        let plan = RecordPlan {
+            layout: Layout {
+                revision,
+                scope,
+                bounds: Rect::from_min_size(Vec2::ZERO, bounds.size()),
+                scale,
+                phase: Vec2::ZERO,
+                depth: frame.controls.depth,
+            },
+            size: canvas_size(bounds.size() * scale),
+            origin: Vec2::ZERO,
+            scope,
+            pointer: frame
+                .pointer
+                .position
+                .filter(|&p| visible.contains(p))
+                .map(|p| p - snapped),
+            transform: Affine2::IDENTITY,
         };
-        let size = (bounds.size() * scale)
-            .ceil()
-            .max(Vec2::ONE)
-            .as_uvec2()
-            .to_array();
-        if self.needs_record(frame, &layout, local_pointer, Affine2::IDENTITY) {
-            self.record(
-                frame,
-                layout,
-                size,
-                Vec2::ZERO,
-                local_scope,
-                local_pointer,
-                Affine2::IDENTITY,
-                render,
-            );
-        } else {
-            frame.controls.layers.reused += 1;
-        }
-        if let Some(at) = self.deadline {
-            frame.controls.redraw_at(at);
-        }
+        self.sync_tile(frame, plan, false, render);
+        let parent_scope = frame.controls.scope;
         if !self.targets.is_empty()
-            && (visible.size().min_element() > 0.0
-                || frame.controls.scope.scroll_viewport.is_some())
+            && (!is_empty(visible) || parent_scope.scroll_viewport.is_some())
         {
-            let key = TranslatedKey {
-                origin: snapped,
-                clip: frame.controls.scope.clip,
-                viewport: frame.controls.scope.scroll_viewport,
-                modal: frame.controls.scope.modal_transform,
-                targets_ptr: Rc::as_ptr(&self.targets) as *const () as usize,
-            };
-            let translated = match &self.translated {
-                Some((cached, targets)) if *cached == key => targets,
-                _ => {
-                    let clip = key.clip;
-                    let viewport = key.viewport;
-                    let modal = key.modal;
-                    let surface = |r: Rect| {
-                        Rect::from_min_max(
-                            modal.transform_point2(r.min),
-                            modal.transform_point2(r.max),
-                        )
-                    };
-                    let intersect = |a: Rect, b: Rect| {
-                        let min = a.min.max(b.min);
-                        let max = a.max.min(b.max).max(min);
-                        Rect::from_min_max(min, max)
-                    };
-                    let mut out = Vec::with_capacity(self.targets.len());
-                    for target in self.targets.iter() {
-                        let raw_bounds = target.bounds.translated(snapped);
-                        let raw_hover = target.hover_bounds.translated(snapped);
-                        let mut hit = clip.map_or(raw_bounds, |c| intersect(raw_bounds, c));
-                        let hover = clip.map_or(raw_hover, |c| intersect(raw_hover, c));
-                        let mut reveal_y = 0.0;
-                        if let Some(vp) = viewport
-                            && vp.height() > 0.0
-                        {
-                            reveal_y = (raw_bounds.top() - vp.top()).min(0.0)
-                                + (raw_bounds.bottom() - vp.bottom()).max(0.0);
-                            if hit.height() <= 0.0 {
-                                let edge = raw_bounds.top().clamp(vp.top(), vp.bottom());
-                                hit.min.y = edge;
-                                hit.max.y = edge;
-                            }
-                        }
-                        if hit.width() > 0.0 && (hit.height() > 0.0 || reveal_y != 0.0) {
-                            let mut moved = target.clone();
-                            moved.bounds = surface(hit);
-                            moved.hover_bounds = surface(hover);
-                            moved.reveal_y = reveal_y;
-                            if let Some((trigger, arrow)) = moved.dropdown {
-                                moved.dropdown = Some((
-                                    surface(trigger.translated(snapped)),
-                                    surface(arrow.translated(snapped)),
-                                ));
-                            }
-                            out.push(moved);
-                        }
-                    }
-                    let rc: Rc<[Target<A>]> = out.into();
-                    self.translated = Some((key, rc));
-                    &self.translated.as_ref().unwrap().1
-                }
-            };
-            if frame.controls.recording.is_some() {
-                frame
-                    .controls
-                    .recording_targets
-                    .extend_from_slice(translated);
-            } else {
-                frame.controls.hit_targets.attach(translated);
-            }
+            frame
+                .controls
+                .emit_targets(self.translate_targets(parent_scope, snapped));
         }
-        if visible.size().min_element() > 0.0 {
+        if !is_empty(visible) {
             self.paint_last(frame, snapped, None);
         }
     }
@@ -471,64 +456,37 @@ impl<A: Copy + Eq + Hash> Content<A> {
         // Crop the backing allocation, but keep the full logical bounds in
         // the key. A scrolling child can fill the same viewport at many offsets.
         let visible = frame.hit_bounds(bounds);
-        if visible.size().min_element() <= 0.0 {
+        if is_empty(visible) {
             return;
         }
         // Keep the same subpixel phase as direct drawing, including fractional
         // window insets. Composite at an integer pixel origin, exactly 1:1.
         let device = parent.local_to_device().transform_point2(visible.min);
         let phase = device - device.floor();
-        let origin = visible.min - phase / scale;
-        let layout = Layout {
-            revision,
-            scope: frame.controls.scope,
-            bounds,
-            scale,
-            phase,
-            depth: frame.controls.depth,
-        };
-        let size = (visible.size() * scale + phase)
-            .ceil()
-            .max(Vec2::ONE)
-            .as_uvec2()
-            .to_array();
-        let pointer = frame.pointer.position;
-        let transform = frame.controls.scope.modal_transform;
-        if self.needs_record(frame, &layout, pointer, transform) {
-            let mut record_scope = frame.controls.scope;
-            if record_scope.scroll_viewport != Some(visible) {
-                record_scope.clip = Some(frame.content_bounds(bounds));
-            }
-            self.record(
-                frame,
-                layout,
-                size,
-                origin,
-                record_scope,
-                pointer,
-                transform,
-                render,
-            );
-        } else {
-            frame.controls.layers.reused += 1;
-            for _ in 0..self.modal_depth {
-                frame.controls.modal();
-            }
+        let mut record_scope = frame.controls.scope;
+        if record_scope.scroll_viewport != Some(visible) {
+            record_scope.clip = Some(frame.content_bounds(bounds));
         }
+        let plan = RecordPlan {
+            layout: Layout {
+                revision,
+                scope: frame.controls.scope,
+                bounds,
+                scale,
+                phase,
+                depth: frame.controls.depth,
+            },
+            size: canvas_size(visible.size() * scale + phase),
+            origin: visible.min - phase / scale,
+            scope: record_scope,
+            pointer: frame.pointer.position,
+            transform: frame.controls.scope.modal_transform,
+        };
+        self.sync_tile(frame, plan, true, render);
         if self.window_handle.is_some() {
             frame.controls.window_handle = self.window_handle;
         }
-        if let Some(at) = self.deadline {
-            frame.controls.redraw_at(at);
-        }
-        if frame.controls.recording.is_some() {
-            frame
-                .controls
-                .recording_targets
-                .extend_from_slice(&self.targets);
-        } else {
-            frame.controls.hit_targets.attach(&self.targets);
-        }
+        frame.controls.emit_targets(&self.targets);
         self.paint_last(frame, bounds.min, mask);
     }
 

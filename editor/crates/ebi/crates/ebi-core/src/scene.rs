@@ -362,10 +362,9 @@ impl Align {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Direction {
-    Row,
-    Column,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Direction ("flex_direction") { Row => "row", Column => "column" }
 }
 
 define_properties! {
@@ -675,21 +674,31 @@ impl Element {
         Ok(radius.resolve(w, h))
     }
 
-    fn update_text(
+    fn update_text<T>(
         &mut self,
         label: &str,
-        unchanged: bool,
-        apply: impl FnOnce(&mut Geometry, &mut Layout),
+        next: T,
+        unchanged: impl FnOnce(&Arc<str>, &crate::Font, &Fraction, &Layout, &T) -> bool,
+        apply: impl FnOnce(&mut Arc<str>, &mut crate::Font, &mut Fraction, &mut Layout, T),
     ) -> Result<(), String> {
-        if !matches!(self.geometry.as_ref(), Geometry::Text { .. }) {
+        let Geometry::Text {
+            text, font, size, ..
+        } = self.geometry.as_ref()
+        else {
             return Err(format!("{} does not have {label}", self.id));
-        }
-        if unchanged {
+        };
+        if unchanged(text, font, size, &self.layout, &next) {
             return Ok(());
         }
-        let geom = Arc::make_mut(&mut self.geometry);
-        apply(geom, &mut self.layout);
-        if let Geometry::Text { pending, .. } = geom {
+        if let Geometry::Text {
+            text,
+            font,
+            size,
+            pending,
+            ..
+        } = Arc::make_mut(&mut self.geometry)
+        {
+            apply(text, font, size, &mut self.layout, next);
             *pending = true;
         }
         Ok(())
@@ -965,26 +974,24 @@ impl Element {
                 if next.len() > math::format::MAX_OUTPUT_BYTES {
                     return Err("text content exceeds its byte budget".into());
                 }
-                let same =
-                    matches!(self.geometry.as_ref(), Geometry::Text { text, .. } if *text == next);
-                self.update_text("text content", same, |g, _| {
-                    if let Geometry::Text { text, .. } = g {
-                        *text = next;
-                    }
-                })?;
+                self.update_text(
+                    "text content",
+                    next,
+                    |t, _, _, _, next| t == next,
+                    |t, _, _, _, next| *t = next,
+                )?;
             }
             Property::Font => {
                 let Value::Font(next) = value else {
                     return Err("font requires a Font value".into());
                 };
                 next.validate()?;
-                let same =
-                    matches!(self.geometry.as_ref(), Geometry::Text { font, .. } if *font == next);
-                self.update_text("a font", same, |g, _| {
-                    if let Geometry::Text { font, .. } = g {
-                        *font = next;
-                    }
-                })?;
+                self.update_text(
+                    "a font",
+                    next,
+                    |_, f, _, _, next| f == next,
+                    |_, f, _, _, next| *f = next,
+                )?;
             }
             Property::FontSize => {
                 let next = checked_number(
@@ -997,20 +1004,21 @@ impl Element {
                 if next.is_zero() {
                     return Err("font size requires a finite positive Length".into());
                 }
-                let same =
-                    matches!(self.geometry.as_ref(), Geometry::Text { size, .. } if *size == next);
-                self.update_text("a font size", same, |g, _| {
-                    if let Geometry::Text { size, .. } = g {
-                        *size = next;
-                    }
-                })?;
+                self.update_text(
+                    "a font size",
+                    next,
+                    |_, _, s, _, next| s == next,
+                    |_, _, s, _, next| *s = next,
+                )?;
             }
             Property::FontWeight => {
                 let next = crate::text::parse_font_weight(&value)?;
-                let same = self.layout.text.font_weight() == next;
-                self.update_text("a font weight", same, |_, l| {
-                    l.text.font_weight = Some(next)
-                })?;
+                self.update_text(
+                    "a font weight",
+                    next,
+                    |_, _, _, l, next| l.text.font_weight() == *next,
+                    |_, _, _, l, next| l.text.font_weight = Some(next),
+                )?;
             }
             Property::PositionMode => {
                 self.layout.position_mode = PositionMode::parse(value.string()?)?
@@ -1289,6 +1297,18 @@ impl Animation {
         self.tracks.get(id)?.get(&property)
     }
 
+    fn check_reactive_property(&self, id: &str, property: Property) -> Result<(), String> {
+        if property == Property::Position && self.flow_controlled.contains(id) {
+            return Err(flow_position_error(id, &self.reactive));
+        }
+        if self.property_tracks(id, property).is_some() {
+            return Err(format!(
+                "retained property {id}.{property:?} also has a motion writer"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn sample_property(
         &self,
         element: &Element,
@@ -1296,15 +1316,7 @@ impl Animation {
         time: Fraction,
     ) -> Result<Value, String> {
         if let Some(node) = self.reactive.binding(&element.id, property) {
-            if property == Property::Position && self.flow_controlled.contains(&element.id) {
-                return Err(flow_position_error(&element.id, &self.reactive));
-            }
-            if self.property_tracks(&element.id, property).is_some() {
-                return Err(format!(
-                    "retained property {}.{property:?} also has a motion writer",
-                    element.id
-                ));
-            }
+            self.check_reactive_property(&element.id, property)?;
             return self.reactive.sampler(time)?.value(node);
         }
         if matches!(property, Property::Text | Property::Font)
@@ -1369,15 +1381,7 @@ impl Animation {
         if let Some(properties) = self.reactive.properties(&out.id) {
             let mut pending_plot = None;
             for (&property, &node) in properties {
-                if property == Property::Position && self.flow_controlled.contains(&out.id) {
-                    return Err(flow_position_error(&out.id, &self.reactive));
-                }
-                if self.property_tracks(&out.id, property).is_some() {
-                    return Err(format!(
-                        "retained property {}.{property:?} also has a motion writer",
-                        out.id
-                    ));
-                }
+                self.check_reactive_property(&out.id, property)?;
                 if Plot::property_type(property).is_some() {
                     let plot = out
                         .layout

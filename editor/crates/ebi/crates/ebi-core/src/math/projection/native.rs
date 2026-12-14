@@ -108,15 +108,11 @@ impl Op {
             let (i, o) = if inverse { (LEN, NUM) } else { (NUM, LEN) };
             let params = vec![
                 ("axes", coordinates::axes_type(spatial), true),
-                ("point", vector_type(i, size), true),
+                ("point", Type::vec(i, size), true),
             ];
-            return (params, vector_type(o, size));
+            return (params, Type::vec(o, size));
         }
-        let (pt3, pts3, paint) = (
-            vector_type(LEN, 3),
-            points_type(3, Unit::Length),
-            Paint::ty(),
-        );
+        let (pt3, pts3, paint) = (Type::vec(LEN, 3), points_type(3, Unit::Length), Paint::ty());
         let (path_in, out) = (Series::input_type(), Series::ty());
         match self {
             Self::Spatial(op) => op.signature(),
@@ -127,7 +123,7 @@ impl Op {
                     ("camera", Camera::ty(), false),
                     ("depth", NUM, false),
                 ],
-                vector_type(LEN, 2),
+                Type::vec(LEN, 2),
             ),
             Self::Path | Self::Scatter => (
                 vec![
@@ -245,13 +241,9 @@ impl Op {
             (Unit::Number, Unit::Length)
         };
         let specs: &[(&str, [f64; 2], f64, f64)] = if spatial {
-            &[
-                ("x", [-3., 3.], 220., 1.),
-                ("y", [-3., 3.], 220., 1.),
-                ("z", [-3., 3.], 180., 1.),
-            ]
+            &coordinates::SPECS_3D
         } else {
-            &[("x", [-5., 5.], 320., 1.), ("y", [-3., 3.], 180., -1.)]
+            &coordinates::SPECS_2D
         };
         let (mut coords, actual) = a.req("point")?.vector()?;
         if actual != input || coords.iter().any(|v| !v.is_finite()) {

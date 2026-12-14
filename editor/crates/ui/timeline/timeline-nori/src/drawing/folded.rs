@@ -29,7 +29,6 @@ pub fn draw_expanded_video_tracks(
     parent_row: usize,
     rows: (usize, usize),
 ) {
-    let project = input.project;
     draw_expanded_tracks::<VisualTrack, _>(
         draw,
         input,
@@ -40,7 +39,7 @@ pub fn draw_expanded_video_tracks(
         (),
         |_, ctx| {
             let source_for_events = matches!(ctx.item.content, VideoItemContent::Ebi(_))
-                .then(|| project.video_item(ctx.address))
+                .then(|| draw.project.video_item(ctx.address))
                 .flatten();
             let icon = if ctx.sequence_expanded {
                 folder_icon(true)
@@ -49,16 +48,15 @@ pub fn draw_expanded_video_tracks(
             };
             draw_video_clip_full(
                 draw,
-                project,
                 ctx.item,
                 source_for_events,
                 ctx.address,
                 icon,
                 ctx.y,
                 ctx.selected,
-                transition_durations(project, ctx.address).unwrap_or_default(),
+                transition_durations(draw.project, ctx.address).unwrap_or_default(),
                 input.focused_transition,
-                input.transition_drag,
+                input.transition.item.as_ref(),
             );
             draw_unplayed_item_ranges(draw, ctx.item.start, ctx.item.end, ctx.played_range, ctx.y);
         },
@@ -73,7 +71,6 @@ pub fn draw_expanded_audio_tracks(
     parent_row: usize,
     rows: (usize, usize),
 ) {
-    let project = input.project;
     draw_expanded_tracks::<AudioTrack, _>(
         draw,
         input,
@@ -98,10 +95,14 @@ pub fn draw_expanded_audio_tracks(
                 detailed,
                 icon,
             );
-            let durations = transition_durations(project, ctx.address).unwrap_or_default();
+            let durations = transition_durations(draw.project, ctx.address).unwrap_or_default();
             if durations.0.is_some()
                 || durations.1.is_some()
-                || input.transition_drag.is_some_and(|d| &d.key == ctx.address)
+                || input
+                    .transition
+                    .item
+                    .as_ref()
+                    .is_some_and(|d| &d.key == ctx.address)
             {
                 transitions.push((
                     ctx.address.clone(),
@@ -120,7 +121,7 @@ pub fn draw_expanded_audio_tracks(
                     range,
                     durations,
                     input.focused_transition,
-                    input.transition_drag,
+                    input.transition.item.as_ref(),
                     y,
                     Color::GREEN1,
                 );
@@ -145,14 +146,14 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
     mut draw_item: impl FnMut(&mut S, ExpandedItem<'_, T::Item>),
     mut finish_track: impl FnMut(&mut S, f64, &mut Vec<ClipTransitionDraw>),
 ) {
-    let project = input.project;
+    let project = draw.project;
     if project.expanded_sequence_paths.is_empty() {
         return;
     }
     let folded_drag = input.folded_drag;
     let capturing_drag = folded_drag.filter(|d| d.kind == folded_sequence::FoldedDragKind::Move);
     let mut clip_transitions = Vec::new();
-    let row_bg = input.theme.sidebar_shade.alpha_multiply(0.22);
+    let row_bg = draw.theme.sidebar_shade.alpha_multiply(0.22);
 
     visit_expanded_projected::<T>(
         project,
@@ -190,15 +191,7 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                 0,
                 row_bg,
             );
-            draw_selected_track_fill(
-                draw.painter,
-                input.selected_tracks,
-                &track_address,
-                draw.timeline_x,
-                y,
-                draw.timeline_width,
-                input.theme.view_fg,
-            );
+            draw_selected_track_fill(draw, input.selected_tracks, &track_address, y);
             let right = draw.timeline_x + draw.timeline_width;
             for projected in track.items {
                 let played_range = projected.played_range;
@@ -250,7 +243,9 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                         context.timeline_clip_transition_duration(project, address, duration)
                 {
                     let drag_duration = input
-                        .clip_transition_drag
+                        .transition
+                        .clip
+                        .as_ref()
                         .filter(|drag| &drag.outgoing == address)
                         .map(|drag| {
                             drag.target_duration.and_then(|d| {
@@ -283,7 +278,7 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                 draw.timeline_x,
                 y,
                 draw.timeline_width,
-                input.theme.sidebar_shade,
+                draw.theme.sidebar_shade,
             );
         },
     );

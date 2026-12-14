@@ -8,7 +8,7 @@ use shrimply_tts::{InputDefinition, TtsModel, TtsValue, is_visible};
 use super::{ConfigurationKind, EditorPresentation, TtsInputEdit as Edit};
 use crate::{
     ActionButtonStyle, ControlKind as Kind, InspectorControl as Control, InspectorController,
-    InspectorTarget, NumberSpec,
+    InspectorTarget,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +39,12 @@ pub enum Part {
     Remove(usize),
 }
 
-fn selector(path: &str, label: &str, value: &str, choices: Vec<(String, String)>) -> Control {
+fn selector(
+    path: &str,
+    label: &str,
+    value: &str,
+    choices: impl IntoIterator<Item = (String, String)>,
+) -> Control {
     let (values, labels) = choices.into_iter().unzip();
     Control::new(Kind::Selector, path, label)
         .value(value)
@@ -49,22 +54,22 @@ fn selector(path: &str, label: &str, value: &str, choices: Vec<(String, String)>
 impl Control {
     pub fn speech_input_edit(&self, part: &Part, change: Change<'_>) -> Result<Edit, String> {
         Ok(match (part, change) {
-            (Part::Text(_), Change::Value(value)) => Edit::Text(value.into()),
-            (Part::Value, Change::Value(value)) => match self.kind {
-                Kind::Selector => Edit::Select(value.into()),
-                Kind::Boolean => Edit::Toggle(value.parse().map_err(|_| "Invalid toggle value")?),
+            (Part::Text(_), Change::Value(v)) => Edit::Text(v.into()),
+            (Part::Value, Change::Value(v)) => match self.kind {
+                Kind::Selector => Edit::Select(v.into()),
+                Kind::Boolean => Edit::Toggle(v.parse().map_err(|_| "Invalid toggle value")?),
                 Kind::Number => Edit::Number(
-                    shrimply_components_core::number::parse_fraction(value)
+                    shrimply_components_core::number::parse_fraction(v)
                         .ok_or("Invalid speech parameter")?,
                 ),
                 _ => return Err("Unsupported speech input".into()),
             },
-            (Part::Cell { row, column, .. }, Change::Value(value)) => Edit::TableCell {
+            (Part::Cell { row, column, .. }, Change::Value(v)) => Edit::TableCell {
                 row: *row,
                 column: *column,
-                value: value.into(),
+                value: v.into(),
             },
-            (Part::Audio(_), Change::Audio(audio)) => Edit::Audio(audio),
+            (Part::Audio(_), Change::Audio(a)) => Edit::Audio(a),
             (Part::Add, Change::Activate) => Edit::AddTableRow,
             (Part::Remove(row), Change::Activate) => Edit::RemoveTableRow(*row),
             _ => return Err("Invalid speech input".into()),
@@ -178,11 +183,15 @@ impl EditorPresentation {
                             Some(TtsValue::Select { value }) => value.as_str(),
                             _ => default.as_str(),
                         };
-                        let choices = options
-                            .iter()
-                            .map(|o| (o.value.clone(), o.label.clone()))
-                            .collect();
-                        push(selector(&path, label, val, choices), Part::Value);
+                        push(
+                            selector(
+                                &path,
+                                label,
+                                val,
+                                options.iter().map(|o| (o.value.clone(), o.label.clone())),
+                            ),
+                            Part::Value,
+                        );
                     }
                     InputDefinition::Toggle { label, default, .. } => {
                         let val = match stored {
@@ -206,17 +215,10 @@ impl EditorPresentation {
                             Some(TtsValue::Number { value }) => *value,
                             _ => *default,
                         };
-                        let number = NumberSpec {
-                            minimum: fraction_as_f64(*minimum),
-                            maximum: fraction_as_f64(*maximum),
-                            drag_step: fraction_as_f64(*step),
-                            digits: super::decimal_places(*step) as i32,
-                            unit: "",
-                        };
                         push(
                             Control::new(Kind::Number, path, label)
                                 .value(fraction_as_f64(val).to_string())
-                                .number(number),
+                                .number(crate::present::fraction_spec(*minimum, *maximum, *step)),
                             Part::Value,
                         );
                     }
@@ -300,7 +302,9 @@ impl InspectorController {
         }
         let binding = control.speech.as_deref().ok_or("Missing speech control")?;
         match (binding, change) {
-            (Binding::Retry(server), Change::Activate) => self.retry_tts_models(server),
+            (Binding::Retry(server), Change::Activate) => {
+                self.tts_runtime.borrow_mut().catalog.retry_failed(server)
+            }
             (Binding::Cancel, Change::Activate) => self.cancel_tts_generation(target)?,
             (Binding::Generate(server, model), Change::Activate) => {
                 if self.tts_running(target) {
@@ -322,14 +326,7 @@ impl InspectorController {
             }
             _ => return Err("Invalid speech action".into()),
         }
-        use shrimply_editor_state::player_state;
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh_inspector();
         Ok(())
     }
 }

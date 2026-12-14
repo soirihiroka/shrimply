@@ -320,41 +320,37 @@ impl crate::InspectorController {
     ) -> Result<(), String> {
         let mut next = normalized_families(&self.control_font_families(target, control)?);
         let changed = match edit {
-            FamilyEdit::Append(family) => {
-                let fresh = !next
+            FamilyEdit::Append(family)
+                if !next
                     .iter()
-                    .any(|c| c.name().eq_ignore_ascii_case(family.name()));
-                if fresh {
-                    next.push(family);
-                }
-                fresh
+                    .any(|c| c.name().eq_ignore_ascii_case(family.name())) =>
+            {
+                next.push(family);
+                true
             }
-            FamilyEdit::Replace { index, family } => {
-                let ok = index < next.len()
-                    && !next
-                        .iter()
-                        .enumerate()
-                        .any(|(i, c)| i != index && c.name().eq_ignore_ascii_case(family.name()));
-                if ok {
-                    next[index] = family;
-                }
-                ok
+            FamilyEdit::Replace { index, family }
+                if index < next.len()
+                    && !next.iter().enumerate().any(|(i, c)| {
+                        i != index && c.name().eq_ignore_ascii_case(family.name())
+                    }) =>
+            {
+                next[index] = family;
+                true
             }
-            FamilyEdit::Remove(index) => {
-                let ok = index < next.len();
-                if ok {
-                    next.remove(index);
-                }
-                ok
+            FamilyEdit::Remove(index) if index < next.len() => {
+                next.remove(index);
+                true
             }
-            FamilyEdit::Move { index, offset } => {
-                let dest = index.checked_add_signed(offset);
-                let ok = dest.is_some_and(|d| index < next.len() && d < next.len());
-                if let Some(d) = dest.filter(|_| ok) {
-                    next.swap(index, d);
-                }
-                ok
+            FamilyEdit::Move { index, offset }
+                if index < next.len()
+                    && index
+                        .checked_add_signed(offset)
+                        .is_some_and(|d| d < next.len()) =>
+            {
+                next.swap(index, index.checked_add_signed(offset).unwrap());
+                true
             }
+            _ => false,
         };
         if changed {
             self.set_basic_control_value(

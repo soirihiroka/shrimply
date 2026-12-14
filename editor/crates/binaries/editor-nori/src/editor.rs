@@ -17,7 +17,7 @@ use ika::{
 pub mod layout;
 pub use layout::{Layout, Panel};
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
-use panko::{Affine2, Color, Vec2, vec2};
+use panko::{Affine2, Vec2, vec2};
 use shrimply_components_nori::audio_meter::AudioMeter;
 use shrimply_inspector_core::{
     InspectorController, InspectorDocument, MediaBinSelection, media_bin_matches,
@@ -642,6 +642,7 @@ impl Editor {
             player_state: &self.session.player_state,
             selection: Some(&self.session.selection_state),
             surface: &mut self.surface,
+            overlay: &mut self.layers.preview_overlay,
             #[cfg(not(target_arch = "wasm32"))]
             video: VideoSource {
                 media: Some(&self.media),
@@ -692,6 +693,7 @@ pub struct ProjectPreview<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     minimum_extent: Vec2,
     surface: &'a mut Surface,
+    overlay: &'a mut crate::view::editor::PreviewOverlayLayer,
     fullscreen: bool,
 }
 
@@ -699,15 +701,15 @@ impl ProjectPreview<'_> {
     pub fn draw_preview(
         self,
         prefs: &preferences::PreferencesSnapshot,
-        canvas: &Canvas,
+        ui: &mut crate::view::Ui<'_>,
         gpu: &mut Gpu,
         bounds: Rect,
         scale: f32,
-        background: Color,
     ) -> Result<(), String> {
         if bounds.size().min_element() <= 0.0 {
             return Ok(());
         }
+        let background = ui.theme.colors.window_bg;
         let (clock, config) =
             Editor::preview_config(self.player_state, self.fullscreen, bounds.size(), prefs);
         let project = self.project.borrow();
@@ -721,75 +723,104 @@ impl ProjectPreview<'_> {
             scale,
             prefs,
         )?;
-        canvas.save();
-        canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
-        canvas.transform(Affine2::from_translation(bounds.min));
-        surface::draw_background(
-            canvas,
-            surface::BackgroundAppearance {
-                content_rect,
-                clip_rect: layout.clip_rect,
-                background: surface::background_color(background, self.fullscreen),
-                shadow_size: prefs.preview_shadow_size_px,
-                pixel_scale: scale,
-            },
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((image, sampling)) = image {
-            canvas.save();
-            canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
-            canvas.image_view_premultiplied(ika_rect(content_rect), &image, 1.0, sampling);
-            canvas.restore();
-        }
-        #[cfg(target_arch = "wasm32")]
         {
+            let canvas = ui.painter.canvas();
             canvas.save();
-            canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
-            let state = player_state::snapshot(self.player_state);
-            let result = self.media.video.preview(
-                &mut self.media.sources.borrow_mut(),
-                &project,
-                state,
-                &mut gpu.renderer,
-                content_rect.size() * scale,
-                None,
+            canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
+            canvas.transform(Affine2::from_translation(bounds.min));
+            surface::draw_background(
+                canvas,
+                surface::BackgroundAppearance {
+                    content_rect,
+                    clip_rect: layout.clip_rect,
+                    background: surface::background_color(background, self.fullscreen),
+                    shadow_size: prefs.preview_shadow_size_px,
+                    pixel_scale: scale,
+                },
             );
-            if let Ok(view) = &result {
-                canvas.image_view_premultiplied(
-                    ika_rect(content_rect),
-                    view,
-                    1.,
-                    ImageSampling::Linear,
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((image, sampling)) = image {
+                canvas.save();
+                canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
+                canvas.image_view_premultiplied(ika_rect(content_rect), &image, 1.0, sampling);
+                canvas.restore();
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                canvas.save();
+                canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
+                let state = player_state::snapshot(self.player_state);
+                let result = self.media.video.preview(
+                    &mut self.media.sources.borrow_mut(),
+                    &project,
+                    state,
+                    &mut gpu.renderer,
+                    content_rect.size() * scale,
+                    None,
                 );
+                if let Ok(view) = &result {
+                    canvas.image_view_premultiplied(
+                        ika_rect(content_rect),
+                        view,
+                        1.,
+                        ImageSampling::Linear,
+                    );
+                }
+                canvas.restore();
+                if let Err(e) = result {
+                    self.surface.take_frame_pending();
+                    canvas.restore();
+                    return Err(e);
+                }
             }
             canvas.restore();
-            if let Err(e) = result {
-                self.surface.take_frame_pending();
-                canvas.restore();
-                return Err(e);
-            }
         }
         let selected = self
             .selection
             .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
-        let result = self.surface.draw_overlay(
-            canvas,
-            &project,
-            selected.as_ref(),
-            clock,
-            config,
-            CaptionAppearance {
-                preview_rect: Rect::from_min_size(Vec2::ZERO, bounds.size()),
-                font_size: prefs.caption_font_size,
-                background_color: prefs.caption_background_color,
-                bottom_inset: 0.0,
-            },
-            None,
-            |_| {},
-        );
-        self.surface.take_frame_pending();
-        canvas.restore();
-        result
+        let rect_bits = |r: Rect| {
+            [
+                r.min.x.to_bits(),
+                r.min.y.to_bits(),
+                r.max.x.to_bits(),
+                r.max.y.to_bits(),
+            ]
+        };
+        let overlay_key = crate::view::editor::PreviewOverlayKey {
+            revision: player_state::snapshot(self.player_state).revision,
+            position: self.surface.displayed_position(clock),
+            selected: selected.clone(),
+            guides_visible: config.guides_visible,
+            fullscreen: self.fullscreen,
+            caption_font_size: prefs.caption_font_size.to_bits(),
+            caption_bg: prefs.caption_background_color.to_srgba().map(f32::to_bits),
+            content_rect: rect_bits(content_rect),
+            clip_rect: rect_bits(layout.clip_rect),
+        };
+        if self.surface.take_frame_pending() {
+            self.overlay.invalidate();
+        }
+        let mut overlay_result = Ok(());
+        self.overlay
+            .draw_local(ui, bounds, &overlay_key, |ui, local| {
+                overlay_result = self.surface.draw_overlay(
+                    ui.painter.canvas(),
+                    &project,
+                    selected.as_ref(),
+                    clock,
+                    config,
+                    CaptionAppearance {
+                        preview_rect: local,
+                        font_size: prefs.caption_font_size,
+                        background_color: prefs.caption_background_color,
+                        bottom_inset: 0.0,
+                    },
+                    None,
+                    |_| {},
+                );
+            });
+        let _ = self.surface.take_frame_pending();
+        overlay_result
     }
 }
 

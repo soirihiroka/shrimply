@@ -110,11 +110,7 @@ impl Scene {
                         };
                         seek = Some(result.shifted_position);
                     } else {
-                        for address in &self.context.selected {
-                            edited
-                                .take_item(address)
-                                .ok_or("Selected item no longer exists")?;
-                        }
+                        self.take_context_items(&mut edited, "Selected item no longer exists")?;
                     }
                 } else {
                     let clip_count: usize = self

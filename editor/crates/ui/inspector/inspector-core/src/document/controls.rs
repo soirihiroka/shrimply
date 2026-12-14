@@ -3,6 +3,14 @@ use shrimply_project_document::project::ItemAddress;
 
 use crate::{ControlKind, InspectorControl, InspectorController, InspectorTarget};
 
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_analysis(control: &mut InspectorControl, status: crate::AnalysisControlPresentation) {
+    control.value = status.label.clone();
+    control.tooltip = status.tooltip.as_str().into();
+    control.busy = status.active();
+    control.analysis = Some(status);
+}
+
 impl InspectorController {
     pub fn ensure_control_timeline(
         &self,
@@ -26,9 +34,7 @@ impl InspectorController {
                 | ControlKind::LayeredText
                 | ControlKind::LayeredDrawing
         );
-        let modifier = path.starts_with("/modifiers/");
-        let mask = path.contains("/alpha_mask/");
-        if (modifier || (mask && layered))
+        if (path.starts_with("/modifiers/") || (path.contains("/alpha_mask/") && layered))
             && let Some(id) = control.target_id
         {
             self.ensure_modifier(target, path, id)?;
@@ -50,39 +56,25 @@ impl InspectorController {
         match control.kind {
             #[cfg(not(target_arch = "wasm32"))]
             ControlKind::Analysis => {
+                let action = control.action.ok_or("analysis control has no action")?;
                 let status = self
-                    .control_analysis_presentation(
-                        target,
-                        control.action.ok_or("analysis control has no action")?,
-                        server_url,
-                    )?
+                    .control_analysis_presentation(target, action, server_url)?
                     .ok_or("analysis action has no presentation")?;
                 if status.active() {
-                    self.observe_analysis_transition(
-                        target,
-                        control.action.expect("analysis action was resolved"),
-                        &status,
-                    );
+                    self.observe_analysis_transition(target, action, &status);
                 }
                 control.sensitive = status.sensitive;
-                control.busy = status.active();
-                control.value = status.label.clone();
-                control.tooltip = status.tooltip.as_str().into();
-                control.analysis = Some(status);
+                apply_analysis(control, status);
             }
             #[cfg(not(target_arch = "wasm32"))]
             ControlKind::AudioCache | ControlKind::VisualCache => {
                 let id = control.target_id.ok_or("cache control has no target")?;
-                let status = self.observe_cache(target, id);
-                let status = crate::audio_cache::cache_analysis(status);
+                let status = crate::audio_cache::cache_analysis(self.observe_cache(target, id));
                 if control.kind == ControlKind::VisualCache {
                     control.sensitive &=
                         self.analysis_backend.visual_cache.is_some() || status.active();
                 }
-                control.value = status.label.clone();
-                control.tooltip = status.tooltip.as_str().into();
-                control.busy = status.active();
-                control.analysis = Some(status);
+                apply_analysis(control, status);
             }
             #[cfg(not(target_arch = "wasm32"))]
             ControlKind::BeatDetection => control.busy = self.audio_beat_detection_loading(target),

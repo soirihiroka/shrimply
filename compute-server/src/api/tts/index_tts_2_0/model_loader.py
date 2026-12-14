@@ -12,7 +12,7 @@ from transformers import SeamlessM4TFeatureExtractor, Wav2Vec2BertModel
 
 from api.model_progress import StreamedModelProgress
 from .acoustic import AcousticModel
-from .gpt import ConditioningConfig, UnifiedVoice
+from .gpt import UnifiedVoice
 from .semantic_codec import EnhancedCodec, RepCodec
 from .speaker_encoder import SpeakerEncoder
 from .text import LANGUAGES, MultilingualTextTokenizer, TextTokenizer
@@ -54,10 +54,11 @@ class IndexModels:
     emotion_text_model: Path
 
 
-def _load_meta(
-    factory: Callable[[], _M], state: dict[str, Tensor], device: torch.device, dtype: torch.dtype,
-    *, default_dtype: torch.dtype | None = None,
-) -> _M:
+def _torch_load(path: Path) -> object:
+    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+
+
+def _load_meta(factory: Callable[[], _M], state: dict[str, Tensor], device: torch.device, dtype: torch.dtype, *, default_dtype: torch.dtype | None = None) -> _M:
     prev = torch.get_default_dtype()
     if default_dtype is not None:
         torch.set_default_dtype(default_dtype)
@@ -93,24 +94,16 @@ def download_model_paths(cache_directory: Path, version: IndexVersion = "2.0") -
 
 
 def _tensor_map(values: object, path: Path) -> dict[str, Tensor]:
-    if not isinstance(values, dict):
-        raise ValueError(f"Checkpoint {path} must contain a state dictionary")
-    result: dict[str, Tensor] = {}
-    for k, v in values.items():
-        if not isinstance(k, str) or not isinstance(v, Tensor):
-            raise ValueError(f"Checkpoint {path} state dictionaries must map strings to tensors")
-        result[k.removeprefix("module.")] = v
-    return result
+    if not isinstance(values, dict) or any(not isinstance(k, str) or not isinstance(v, Tensor) for k, v in values.items()):
+        raise ValueError(f"Checkpoint {path} must map strings to tensors")
+    return {k.removeprefix("module."): v for k, v in values.items()}
 
 
 def _load_state(path: Path, key: str | None = None, *, fallback: bool = False) -> dict[str, Tensor]:
-    loaded = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    if not isinstance(loaded, dict):
+    if not isinstance(loaded := _torch_load(path), dict):
         raise ValueError(f"Checkpoint {path} must contain a mapping")
     selected = loaded.get(key) if key is not None else loaded
-    if selected is None and fallback:
-        selected = loaded
-    return _tensor_map(selected, path)
+    return _tensor_map(loaded if selected is None and fallback else selected, path)
 
 
 @cache
@@ -130,22 +123,13 @@ def load_models(paths: ModelPaths, device: torch.device, dtype: torch.dtype) -> 
         semantic_codec = _load_meta(RepCodec, load_file(paths.semantic_codec, device=str(device)), device, rt_dtype)
 
     gpt = _load_meta(
-        lambda: UnifiedVoice(
-            layers=24, model_dim=1_280, heads=20, max_text_tokens=600, max_mel_tokens=1_815,
-            number_text_tokens=60_509 if is_v25 else 12_000, start_text_token=0, stop_text_token=1,
-            number_mel_codes=8_194, start_mel_token=8_192, stop_mel_token=8_193,
-            condition_module=None if is_v25 else ConditioningConfig(512, 2_048, 8, 6, "conv2d2", 2),
-            emo_condition_module=ConditioningConfig(512, 1_024, 4, 4, "conv2d2", 2),
-            num_languages=len(LANGUAGES) if is_v25 else None, cast_emo_input=is_v25,
-            version_label="IndexTTS 2.5" if is_v25 else "IndexTTS 2",
-        ),
+        lambda: UnifiedVoice(is_v25=is_v25, num_languages=len(LANGUAGES) if is_v25 else None),
         _load_state(paths.main / "gpt.pth", "model", fallback=True), device, dtype, default_dtype=dtype,
     )
     gpt.prepare_for_inference()
 
     s2mel_path = paths.main / "s2mel.pth"
-    s2mel = torch.load(s2mel_path, map_location="cpu", weights_only=True, mmap=True)
-    if not isinstance(s2mel, dict) or not isinstance(net := s2mel.get("net"), dict):
+    if not isinstance(s2mel := _torch_load(s2mel_path), dict) or not isinstance(net := s2mel.get("net"), dict):
         raise ValueError(f"Checkpoint {s2mel_path} is missing state group net")
     acoustic_state = {f"models.{name}.{k}": v for name, sub in net.items() if name in ("cfm", "length_regulator", "gpt_layer") for k, v in _tensor_map(sub, s2mel_path).items()}
     acoustic = _load_meta(AcousticModel, acoustic_state, device, rt_dtype)
@@ -156,8 +140,7 @@ def load_models(paths: ModelPaths, device: torch.device, dtype: torch.dtype) -> 
     vocoder = _load_meta(lambda: Vocoder(voc_cfg), _load_state(paths.vocoder / "bigvgan_generator.pt", "generator"), device, rt_dtype)
 
     def _protos(name: str, target_dtype: torch.dtype) -> tuple[Tensor, ...]:
-        loaded = torch.load(paths.main / name, map_location="cpu", weights_only=True, mmap=True)
-        if not isinstance(loaded, Tensor):
+        if not isinstance(loaded := _torch_load(paths.main / name), Tensor):
             raise ValueError(f"Checkpoint {name} must contain a tensor")
         parts = tuple(loaded.to(device=device, dtype=target_dtype).split(_EMOTION_PROTOTYPE_COUNTS, dim=0))
         if len(parts) != 8:

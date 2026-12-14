@@ -144,23 +144,20 @@ impl Session {
 
     fn live_playback(&self) -> Vec<LivePlaybackOwner> {
         let mut owners = BTreeMap::new();
-        for (participant, (_, presence)) in &self.participants {
+        for (&participant, (_, presence)) in &self.participants {
             for claim in &presence.playing_live {
-                let owner = owners.entry(claim.clip.item_id).or_insert((
-                    claim.started,
-                    *participant,
-                    &claim.clip,
-                ));
+                let candidate = (claim.started, participant, &claim.clip);
+                let owner = owners.entry(claim.clip.item_id).or_insert(candidate);
                 if claim.started < owner.0 {
-                    *owner = (claim.started, *participant, &claim.clip);
+                    *owner = candidate;
                 }
             }
         }
         owners
             .into_values()
-            .map(|(_, participant, claim)| LivePlaybackOwner {
+            .map(|(_, participant, clip)| LivePlaybackOwner {
                 participant,
-                clip: claim.clone(),
+                clip: clip.clone(),
             })
             .collect()
     }
@@ -179,7 +176,12 @@ impl PreparedDocument {
         payload: &[u8],
         previous: Option<(Reader<'_>, &Document, Digest)>,
     ) -> Result<Self, Failure> {
-        let document = read_document(payload)?;
+        let document: Document = decode(payload).map_err(Failure::bad_request)?;
+        if document.contains_key(LEGACY_CHECKPOINT_FIELD) {
+            return Err(Failure::BadRequest(
+                "project document contains a reserved checkpoint field".into(),
+            ));
+        }
         let typed: Project = decode(payload).map_err(Failure::bad_request)?;
         typed.validate_text_files().map_err(Failure::BadRequest)?;
         typed.validate_asset_files().map_err(Failure::BadRequest)?;
@@ -334,14 +336,10 @@ impl Store {
         let mut stmt = self.connection.prepare(
             "SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get(2)?,
-            ))
-        })?;
-        rows.map(|row| {
+        stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
+        })?
+        .map(|row| {
             let (id, name, opened_at) = row?;
             Ok(ProjectSummary {
                 id: Uuid::parse_str(&id).map_err(Failure::storage)?,
@@ -510,8 +508,7 @@ impl Store {
         filename: Option<&str>,
     ) -> Result<(), Failure> {
         let display_name = filename
-            .and_then(|n| Path::new(n).file_stem())
-            .and_then(|n| n.to_str())
+            .and_then(|n| Path::new(n).file_stem()?.to_str())
             .unwrap_or(digest);
         let tx = self.connection.unchecked_transaction()?;
         tx.execute(
@@ -593,14 +590,9 @@ impl Store {
         lease: &str,
         digest: Option<&str>,
     ) -> Result<rpc::HttpAsset, Failure> {
-        if let Some(blob) = self.http_blob(project, &url)? {
-            return Ok(rpc::HttpAsset {
-                url,
-                blob: Some(blob),
-                lease: None,
-            });
-        }
-        let blob = if let Some(digest) = digest {
+        let blob = if let Some(blob) = self.http_blob(project, &url)? {
+            Some(blob)
+        } else if let Some(digest) = digest {
             let blob = self.media(project, digest)?;
             let updated = self.connection.execute(
                 "UPDATE project_http_assets SET digest = ?4, lease = NULL, expires_at = NULL
@@ -629,17 +621,17 @@ impl Store {
         self.exists(project)?;
         let mut query = self.connection.prepare(
             "SELECT asset.url, blob.digest, blob.length, blob.original_filename, blob.display_name
-             FROM project_http_assets AS asset JOIN blobs AS blob USING (digest)
-             WHERE asset.project = ?1",
+             FROM project_http_assets AS asset JOIN blobs AS blob USING (digest) WHERE asset.project = ?1",
         )?;
-        let rows = query.query_map([project.to_string()], |row| {
-            Ok(rpc::HttpAsset {
-                url: row.get(0)?,
-                blob: Some(blob_fields(row, 1)?),
-                lease: None,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        Ok(query
+            .query_map([project.to_string()], |row| {
+                Ok(rpc::HttpAsset {
+                    url: row.get(0)?,
+                    blob: Some(blob_fields(row, 1)?),
+                    lease: None,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
     }
 
     fn http_blob(&self, project: Uuid, url: &str) -> Result<Option<rpc::Blob>, Failure> {
@@ -714,14 +706,15 @@ impl Store {
             }
             return Ok(revision);
         }
-        self.session(id)?;
-        let session = self.sessions.get(&id).expect("session was opened");
-        let current_revision = session.revision;
+        let (current_revision, session_root) = {
+            let session = self.session(id)?;
+            (session.revision, session.root)
+        };
         if request.base_revision != current_revision
             || request
                 .project
                 .reused_root
-                .is_some_and(|root| root != session.root)
+                .is_some_and(|root| root != session_root)
         {
             return Err(Failure::Conflict(current_revision));
         }
@@ -746,7 +739,7 @@ impl Store {
         let previous_revision = i64::try_from(current_revision)
             .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
         let tx = self.connection.transaction()?;
-        let revision = if root == session.root {
+        let revision = if root == session_root {
             previous_revision
         } else {
             previous_revision
@@ -864,16 +857,6 @@ fn typed_document(document: &Document) -> Result<Project, Failure> {
     Project::deserialize(fields).map_err(Failure::bad_request)
 }
 
-fn read_document(payload: &[u8]) -> Result<Document, Failure> {
-    let project: Document = decode(payload).map_err(Failure::bad_request)?;
-    if project.contains_key(LEGACY_CHECKPOINT_FIELD) {
-        return Err(Failure::BadRequest(
-            "project document contains a reserved checkpoint field".into(),
-        ));
-    }
-    Ok(project)
-}
-
 pub(super) fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
     if bytes.starts_with(LEGACY_HEADER) {
         return Ok(BTreeMap::from([(
@@ -886,7 +869,7 @@ pub(super) fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
             serde_json::from_slice(bytes).map_err(Failure::storage)?;
         return legacy
             .into_iter()
-            .map(|(k, v)| legacy_value(v).map(|v| (k, v)))
+            .map(|(k, v)| Ok((k, legacy_value(v)?)))
             .collect();
     }
     decode(bytes).map_err(Failure::storage)

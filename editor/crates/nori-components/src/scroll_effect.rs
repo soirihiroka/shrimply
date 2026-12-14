@@ -2,6 +2,7 @@ use crate::{
     Component, Frame, Theme,
     canvas::{Rect, Stroke, TimelinePainter, ika_rect, vec2},
     icon,
+    math::{activity_elapsed, hbar, is_empty, square_at},
 };
 use nori_theme::{RefreshGlyph, RefreshIndicator, ScrollEffect, ScrollEffectPainter};
 use panko::{Color, Vec2};
@@ -26,7 +27,7 @@ pub fn draw_overshoot(
     color: Color,
 ) {
     let distance = distance.min(OVERSHOOT_MAX_DISTANCE).trunc() as f32;
-    if viewport.width() <= 0. || viewport.height() <= 0. || distance < 1. {
+    if is_empty(viewport) || distance < 1. {
         return;
     }
     let size = viewport.size();
@@ -69,11 +70,13 @@ impl ScrollViewEffects {
 impl<A, T: Theme> Component<A, T> for ScrollViewEffects {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         frame.controls.animating |= self.0.refreshing;
-        let mut painter = IkaEffects {
-            bounds,
-            painter: &frame.painter,
-        };
-        frame.theme.draw_scroll_effect(&mut painter, self.0);
+        frame.theme.draw_scroll_effect(
+            &mut IkaEffects {
+                bounds,
+                painter: &frame.painter,
+            },
+            self.0,
+        );
     }
 }
 
@@ -120,30 +123,26 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         } else {
             diameter * 0.5
         };
-        let elapsed = crate::math::activity_elapsed();
+        let elapsed = activity_elapsed();
         if matches!(glyph, RefreshGlyph::RadialBars) {
             const BARS: u32 = 8;
-            const BAR_STEP_MS: u128 = 100;
-            let phase = ((elapsed.as_millis() / BAR_STEP_MS) % u128::from(BARS)) as u32;
+            let phase = ((elapsed.as_millis() / 100) % u128::from(BARS)) as u32;
             for index in 0..BARS {
                 let angle = std::f32::consts::TAU * index as f32 / BARS as f32;
-                let direction = vec2(angle.sin(), -angle.cos());
+                let dir = vec2(angle.sin(), -angle.cos());
                 let opacity = if refreshing {
                     1.0 - ((phase + BARS - index) % BARS) as f32 / BARS as f32
                 } else {
                     (progress * BARS as f32 - index as f32).clamp(0.0, 1.0)
                 };
                 self.painter.line_segment(
-                    [
-                        center + direction * (size / 4.0),
-                        center + direction * (size / 2.0),
-                    ],
+                    [center + dir * (size / 4.0), center + dir * (size / 2.0)],
                     Stroke::new(size / 10.0, foreground.alpha_multiply(opacity)),
                 );
             }
             return;
         }
-        let glyph = Rect::from_center_size(center, Vec2::splat(size));
+        let glyph = square_at(center, size);
         if refreshing {
             crate::spinner::draw(self.painter.canvas(), glyph, foreground, elapsed);
         } else {
@@ -158,15 +157,13 @@ impl<A, T: Theme> Component<A, T> for Undershoot {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let shade = self.0.alpha_multiply(0.75);
         frame.painter.linear_gradient(
-            Rect::from_min_size(bounds.min, vec2(bounds.width(), 4.)),
+            hbar(bounds, bounds.top(), 4.),
             true,
             ika::draw::Corners::Round(0.),
             [(0., shade), (1., shade.with_alpha(0.))],
         );
-        frame.painter.rect_filled(
-            Rect::from_min_size(bounds.min, vec2(bounds.width(), 1.)),
-            0.,
-            shade,
-        );
+        frame
+            .painter
+            .rect_filled(hbar(bounds, bounds.top(), 1.), 0., shade);
     }
 }

@@ -1,8 +1,10 @@
-use crate::items::{fit_audio_transitions, fit_visual_transitions, shifted_media_source_offset};
+use crate::items::{
+    TimelineItem, fit_audio_transitions, fit_visual_transitions, shifted_media_source_offset,
+};
 use crate::project::{
-    AudioClipTransition, AudioClipTransitionCurve, AudioTransition, ItemAddress, ItemKind, ItemMut,
-    ItemRef, Project, SequenceScopeId, Time, TrackAddress, TrackMut, TransitionSide,
-    VideoItemContent, VisualClipTransition, VisualTransition,
+    AudioClipTransition, AudioClipTransitionCurve, AudioTransition, ItemAddress, ItemMut, ItemRef,
+    Project, SequenceScopeId, Time, TrackAddress, TrackMut, TransitionSide, VideoItemContent,
+    VisualClipTransition, VisualTransition,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -44,39 +46,40 @@ impl SequenceTimeline {
     }
 
     pub fn tracks(&self, project: &Project) -> Vec<TrackAddress> {
+        use crate::items::{MediaTrack, TimelineTrack};
+        use crate::project::{AudioTrack, CaptionTrack, CommentTrack, VisualTrack};
         let mut addresses = Vec::new();
         if self.scope.is_root() {
             addresses.extend(
                 project
                     .comment_tracks
                     .iter()
-                    .map(|t| TrackAddress::Comment { track_id: t.id }),
+                    .map(|t| CommentTrack::root_track_address(t.id)),
             );
             addresses.extend(
                 project
                     .caption_tracks
                     .iter()
-                    .map(|t| TrackAddress::Caption { track_id: t.id }),
+                    .map(|t| CaptionTrack::root_track_address(t.id)),
             );
         }
-        if let (Some(path), Some(tracks)) = (
-            project.sequence_path_for_scope(ItemKind::Video, &self.scope),
-            project.video_tracks_for_scope(&self.scope),
+        fn extend_media<T: MediaTrack>(
+            project: &Project,
+            scope: &SequenceScopeId,
+            out: &mut Vec<TrackAddress>,
         ) {
-            addresses.extend(tracks.iter().map(|t| TrackAddress::Video {
-                sequence_path: path.clone(),
-                track_id: t.id,
-            }));
+            if let Some(path) = project.sequence_path_for_scope(T::KIND, scope)
+                && let Some(tracks) = T::tracks_for_path(project, &path)
+            {
+                out.extend(
+                    tracks
+                        .iter()
+                        .map(|t| T::make_track_address(path.clone(), t.id())),
+                );
+            }
         }
-        if let (Some(path), Some(tracks)) = (
-            project.sequence_path_for_scope(ItemKind::Audio, &self.scope),
-            project.audio_tracks_for_scope(&self.scope),
-        ) {
-            addresses.extend(tracks.iter().map(|t| TrackAddress::Audio {
-                sequence_path: path.clone(),
-                track_id: t.id,
-            }));
-        }
+        extend_media::<VisualTrack>(project, &self.scope, &mut addresses);
+        extend_media::<AudioTrack>(project, &self.scope, &mut addresses);
         addresses
     }
 
@@ -220,6 +223,25 @@ impl SequenceTimeline {
         }
     }
 
+    fn adjacent_pair_track<'a>(
+        &self,
+        project: &'a mut Project,
+        outgoing: &ItemAddress,
+        incoming: &ItemAddress,
+    ) -> Option<(TrackMut<'a>, uuid::Uuid, uuid::Uuid)> {
+        (self.contains_item(project, outgoing)
+            && self.contains_item(project, incoming)
+            && outgoing.track() == incoming.track())
+        .then(|| {
+            let track = outgoing.track();
+            Some((
+                project.track_mut(&track)?,
+                outgoing.item_id(),
+                incoming.item_id(),
+            ))
+        })?
+    }
+
     pub fn apply_clip_transition(
         &self,
         project: &mut Project,
@@ -227,56 +249,44 @@ impl SequenceTimeline {
         incoming: &ItemAddress,
         duration: Option<Time>,
     ) -> bool {
-        if !self.contains_item(project, outgoing)
-            || !self.contains_item(project, incoming)
-            || outgoing.track() != incoming.track()
-        {
+        let Some((track, out_id, in_id)) = self.adjacent_pair_track(project, outgoing, incoming)
+        else {
             return false;
-        }
-        let (track, out_id, in_id) = (outgoing.track(), outgoing.item_id(), incoming.item_id());
-        macro_rules! set_to_next {
-            ($items:expr, $apply:expr) => {{
-                let Some(idx) = $items.iter().position(|i| i.id == out_id) else {
+        };
+        match track {
+            TrackMut::Video(t) => {
+                let Some((out, _)) = adjacent_pair_mut(&mut t.items, out_id, in_id) else {
                     return false;
                 };
-                if $items
-                    .get(idx + 1)
-                    .is_none_or(|inc| inc.id != in_id || $items[idx].end != inc.start)
-                {
-                    return false;
-                }
-                $apply(&mut $items[idx].transitions.to_next);
-                true
-            }};
-        }
-        match project.track_mut(&track) {
-            Some(TrackMut::Video(t)) => {
-                set_to_next!(t.items, |slot: &mut Option<VisualClipTransition>| {
-                    match duration {
-                        None => *slot = None,
-                        Some(d) => match slot.as_mut() {
-                            Some(tr) => {
-                                tr.target_item_id = in_id;
-                                tr.duration = d;
-                            }
-                            None => *slot = Some(VisualClipTransition::new(in_id, d)),
-                        },
+                match (duration, out.transitions.to_next.as_mut()) {
+                    (None, _) => out.transitions.to_next = None,
+                    (Some(d), Some(tr)) => {
+                        tr.target_item_id = in_id;
+                        tr.duration = d;
                     }
-                })
+                    (Some(d), None) => {
+                        out.transitions.to_next = Some(VisualClipTransition::new(in_id, d));
+                    }
+                }
+                true
             }
-            Some(TrackMut::Audio(t)) => {
-                set_to_next!(t.items, |slot: &mut Option<Box<AudioClipTransition>>| {
-                    *slot = duration.map(|d| {
-                        let curve = slot
-                            .as_ref()
-                            .map_or(AudioClipTransitionCurve::EqualPower, |v| v.curve);
-                        Box::new(AudioClipTransition {
-                            target_item_id: in_id,
-                            duration: d,
-                            curve,
-                        })
-                    });
-                })
+            TrackMut::Audio(t) => {
+                let Some((out, _)) = adjacent_pair_mut(&mut t.items, out_id, in_id) else {
+                    return false;
+                };
+                let curve = out
+                    .transitions
+                    .to_next
+                    .as_ref()
+                    .map_or(AudioClipTransitionCurve::EqualPower, |v| v.curve);
+                out.transitions.to_next = duration.map(|d| {
+                    Box::new(AudioClipTransition {
+                        target_item_id: in_id,
+                        duration: d,
+                        curve,
+                    })
+                });
+                true
             }
             _ => false,
         }
@@ -289,30 +299,21 @@ impl SequenceTimeline {
         incoming: &ItemAddress,
         cut: Time,
     ) -> bool {
-        if !self.contains_item(project, outgoing)
-            || !self.contains_item(project, incoming)
-            || outgoing.track() != incoming.track()
-        {
+        let Some((track, out_id, in_id)) = self.adjacent_pair_track(project, outgoing, incoming)
+        else {
             return false;
-        }
-        let (track, out_id, in_id) = (outgoing.track(), outgoing.item_id(), incoming.item_id());
+        };
         macro_rules! roll_cut {
             ($items:expr, $fit:expr, $on_roll:expr) => {{
-                let Some(idx) = $items.iter().position(|i| i.id == out_id) else {
+                let Some((out_item, in_item)) = adjacent_pair_mut(&mut $items, out_id, in_id)
+                else {
                     return false;
                 };
-                let (left, right) = $items.split_at_mut(idx + 1);
-                let out_item = &mut left[idx];
-                let Some(in_item) = right.first_mut() else {
-                    return false;
-                };
-                if in_item.id != in_id
-                    || out_item.end != in_item.start
-                    || out_item
-                        .transitions
-                        .to_next
-                        .as_ref()
-                        .is_none_or(|t| t.target_item_id != in_id)
+                if out_item
+                    .transitions
+                    .to_next
+                    .as_ref()
+                    .is_none_or(|t| t.target_item_id != in_id)
                     || cut <= out_item.start
                     || cut >= in_item.end
                 {
@@ -332,8 +333,8 @@ impl SequenceTimeline {
                 true
             }};
         }
-        match project.track_mut(&track) {
-            Some(TrackMut::Video(t)) => roll_cut!(
+        match track {
+            TrackMut::Video(t) => roll_cut!(
                 t.items,
                 fit_visual_transitions,
                 |inc: &mut crate::project::VideoItem| {
@@ -343,7 +344,7 @@ impl SequenceTimeline {
                     };
                 }
             ),
-            Some(TrackMut::Audio(t)) => roll_cut!(t.items, fit_audio_transitions, |_| {}),
+            TrackMut::Audio(t) => roll_cut!(t.items, fit_audio_transitions, |_| {}),
             _ => false,
         }
     }
@@ -389,6 +390,17 @@ impl SequenceTimeline {
             crate::items::sequence_range(project, address.kind(), &parent_path, tl_start, tl_end)?;
         project.move_item_to_new_top_track(address, &parent_path, start, end)
     }
+}
+
+fn adjacent_pair_mut<T: TimelineItem>(
+    items: &mut [T],
+    out_id: uuid::Uuid,
+    in_id: uuid::Uuid,
+) -> Option<(&mut T, &mut T)> {
+    let idx = items.iter().position(|i| i.id() == out_id)?;
+    let (left, right) = items.split_at_mut(idx + 1);
+    let (out, inc) = (&mut left[idx], right.first_mut()?);
+    (inc.id() == in_id && out.end() == inc.start()).then_some((out, inc))
 }
 
 fn timeline_span(project: &Project, track: &TrackAddress, a: Time, b: Time) -> Option<Time> {

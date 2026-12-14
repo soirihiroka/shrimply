@@ -233,24 +233,15 @@ pub fn hit_resize_handle_at(
             {
                 continue;
             }
-            let replace = match hit {
-                None => true,
-                Some((_, prev_edge, prev_x, prev_dist)) => {
-                    dist < prev_dist
-                        || ((dist - prev_dist).abs() <= f64::EPSILON
-                            && (edge_x - prev_x).abs() <= f64::EPSILON
-                            && matches!(
-                                (prev_edge, edge),
-                                (ItemEdge::End, ItemEdge::Start) if x > edge_x
-                            )
-                            || (dist - prev_dist).abs() <= f64::EPSILON
-                                && (edge_x - prev_x).abs() <= f64::EPSILON
-                                && matches!(
-                                    (prev_edge, edge),
-                                    (ItemEdge::Start, ItemEdge::End) if x < edge_x
-                                ))
-                }
-            };
+            let replace = hit.is_none_or(|(_, prev_edge, prev_x, prev_dist)| {
+                dist < prev_dist
+                    || ((dist - prev_dist).abs() <= f64::EPSILON
+                        && (edge_x - prev_x).abs() <= f64::EPSILON
+                        && ((prev_edge == ItemEdge::End && edge == ItemEdge::Start && x > edge_x)
+                            || (prev_edge == ItemEdge::Start
+                                && edge == ItemEdge::End
+                                && x < edge_x)))
+            });
             if replace {
                 hit = Some((
                     ItemKey {

@@ -2,7 +2,7 @@ use super::Editor;
 use crate::{DisplayText, FindControl, LintSeverity, context::ByteHighlights};
 use ebi_core::code::Highlight;
 use ika::{
-    draw::{self, Corners, StrokeOptions},
+    draw::{self, Corners},
     gpu::canvas::Canvas,
 };
 use ika_fonts::{
@@ -39,13 +39,13 @@ fn layout_rect(b: BoundingBox) -> Rect {
     )
 }
 fn fill(canvas: &Canvas, bounds: Rect, color: Color) {
-    canvas.rect(box_rect(bounds), Corners::Round(0.), color);
+    canvas.rect(box_rect(bounds), Corners::SQUARE, color);
 }
 fn fill_outline(canvas: &Canvas, bounds: Rect, radius: f32, color: Color) {
     canvas.stroke(
         &draw::rounded_rect(box_rect(bounds.expand(-0.5)), radius),
         color,
-        StrokeOptions::default().with_line_width(1.),
+        draw::stroke_options(1.),
     );
 }
 fn caret_box(layout: &Layout<Color>, byte: usize, width: f32) -> Rect {
@@ -307,10 +307,7 @@ impl Editor {
             .and_then(|p| self.display_glyph_byte_at(p.x, p.y))
             .and_then(|byte| self.buffer.definition_source_range(byte));
         canvas.save();
-        canvas.clip_rect(
-            draw::rect([0., 0., viewport[0], viewport[1]]),
-            Corners::Round(0.),
-        );
+        canvas.clip_rect(draw::rect_size(viewport), Corners::SQUARE);
         if let Some(caret) = caret {
             fill(
                 canvas,
@@ -326,7 +323,7 @@ impl Editor {
                 viewport[0],
                 viewport[1],
             ]),
-            Corners::Round(0.),
+            Corners::SQUARE,
         );
         canvas.save();
         canvas.translate(origin);
@@ -554,16 +551,10 @@ impl Editor {
                 } else {
                     [[-3., -1.5], [0., 1.5], [3., -1.5]]
                 };
-                let [a, b, c] = offsets.map(|o| (center + Vec2::from_array(o)).to_array().into());
-                let mut path = draw::Path::builder();
-                path.begin(a);
-                path.line_to(b);
-                path.line_to(c);
-                path.end(false);
                 canvas.stroke(
-                    &path.build(),
+                    &draw::polyline(&offsets.map(|o| center + Vec2::from_array(o)), false),
                     theme.view_fg.alpha_multiply(0.6),
-                    StrokeOptions::default().with_line_width(1.25),
+                    draw::stroke_options(1.25),
                 );
             }
         }

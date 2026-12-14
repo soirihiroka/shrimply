@@ -7,6 +7,7 @@ use crate::theme::Theme;
 use crate::view::TimelineViewState;
 use panko_core::{Fraction, Time};
 
+#[derive(Clone, Copy)]
 enum TickMode {
     Frames {
         start: u64,
@@ -98,45 +99,72 @@ impl Ruler {
         self.timeline_x + (time.as_secs_f64() - self.scroll_secs) * self.inv_spp
     }
 
+    fn ticks(&self) -> impl Iterator<Item = (Time, Option<u64>)> + '_ {
+        let mut mode = self.mode;
+        std::iter::from_fn(move || match &mut mode {
+            TickMode::Frames { start, end, .. } => {
+                if *start > *end {
+                    return None;
+                }
+                let frame = *start;
+                *start += 1;
+                let time = panko_core::time_from_frame(frame, self.frame_rate)
+                    .expect("visible project frame must have an exact time");
+                Some((time, Some(frame)))
+            }
+            TickMode::Steps { first, step, end } => {
+                while *first <= *end {
+                    let cur = *first;
+                    *first = first.saturating_add(*step);
+                    if cur >= Time::ZERO {
+                        return Some((cur, None));
+                    }
+                }
+                None
+            }
+        })
+    }
+
     pub fn draw_grid(&self, painter: &TimelinePainter) {
         let top = (RULER_HEIGHT - 5.0) as f32;
         let bottom = (self.content_height - 5.0).max(RULER_HEIGHT - 5.0) as f32;
-        let stroke = Stroke::new(1.0, self.grid_color);
-        match self.mode {
-            TickMode::Frames { start, end, .. } => {
-                painter.stroke_segments(
-                    (start..=end).map(|frame| {
-                        let time = panko_core::time_from_frame(frame, self.frame_rate)
-                            .expect("visible project frame must have an exact time");
-                        let x = (self.tick_x(time) + 0.5) as f32;
-                        [vec2(x, top), vec2(x, bottom)]
-                    }),
-                    stroke,
-                );
-            }
-            TickMode::Steps { first, step, end } => {
-                let mut tick = first;
-                painter.stroke_segments(
-                    std::iter::from_fn(move || {
-                        while tick <= end {
-                            let cur = tick;
-                            tick = tick.saturating_add(step);
-                            if cur >= Time::ZERO {
-                                let x = (self.tick_x(cur) + 0.5) as f32;
-                                return Some([vec2(x, top), vec2(x, bottom)]);
-                            }
-                        }
-                        None
-                    }),
-                    stroke,
-                );
-            }
-        }
+        painter.stroke_segments(
+            self.ticks().map(|(time, _)| {
+                let x = (self.tick_x(time) + 0.5) as f32;
+                [vec2(x, top), vec2(x, bottom)]
+            }),
+            Stroke::new(1.0, self.grid_color),
+        );
     }
 
     pub fn draw_labels(&self, painter: &TimelinePainter) {
         let mut buf = [0u8; 32];
-        let draw = |time: Time, label: &str| {
+        let label_every = match self.mode {
+            TickMode::Frames { label_every, .. } => label_every,
+            TickMode::Steps { .. } => 1,
+        };
+        for (time, frame) in self.ticks() {
+            let label = match frame {
+                Some(f) if (!self.hide_zero_label || f > 0) && f % label_every == 0 => {
+                    fmt_stack(&mut buf, format_args!("{f}"))
+                }
+                Some(_) => continue,
+                None if !self.hide_zero_label || time > Time::ZERO => {
+                    let seconds = time.as_secs_f64();
+                    if seconds < 60.0 {
+                        fmt_stack(&mut buf, format_args!("{seconds:.1}s"))
+                    } else {
+                        let total = panko_core::fraction_round_nonnegative_u64(time.seconds);
+                        let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+                        if h > 0 {
+                            fmt_stack(&mut buf, format_args!("{h}:{m:02}:{s:02}"))
+                        } else {
+                            fmt_stack(&mut buf, format_args!("{m}:{s:02}"))
+                        }
+                    }
+                }
+                None => continue,
+            };
             painter.text(
                 vec2((self.tick_x(time) + 3.0) as f32, 7.0),
                 Align2::LEFT_TOP,
@@ -144,42 +172,6 @@ impl Ruler {
                 FontId::proportional(12.0),
                 self.label_color,
             );
-        };
-        match self.mode {
-            TickMode::Frames {
-                start,
-                end,
-                label_every,
-            } => {
-                for frame in start..=end {
-                    if (!self.hide_zero_label || frame > 0) && frame % label_every == 0 {
-                        let time = panko_core::time_from_frame(frame, self.frame_rate)
-                            .expect("visible project frame must have an exact time");
-                        draw(time, fmt_stack(&mut buf, format_args!("{frame}")));
-                    }
-                }
-            }
-            TickMode::Steps { first, step, end } => {
-                let mut tick = first;
-                while tick <= end {
-                    if tick >= Time::ZERO && (!self.hide_zero_label || tick > Time::ZERO) {
-                        let seconds = tick.as_secs_f64();
-                        let label = if seconds < 60.0 {
-                            fmt_stack(&mut buf, format_args!("{seconds:.1}s"))
-                        } else {
-                            let total = panko_core::fraction_round_nonnegative_u64(tick.seconds);
-                            let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
-                            if h > 0 {
-                                fmt_stack(&mut buf, format_args!("{h}:{m:02}:{s:02}"))
-                            } else {
-                                fmt_stack(&mut buf, format_args!("{m}:{s:02}"))
-                            }
-                        };
-                        draw(tick, label);
-                    }
-                    tick = tick.saturating_add(step);
-                }
-            }
         }
     }
 }

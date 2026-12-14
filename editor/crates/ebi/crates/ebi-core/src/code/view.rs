@@ -659,10 +659,6 @@ pub const INPUTS: &[(&str, Property)] = &[
     ("scope_indicators", Property::CodeScopeIndicators),
 ];
 
-pub fn input_type(property: Property) -> Option<Type> {
-    property.code_input_type()
-}
-
 pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String> {
     let Geometry::Code {
         document, options, ..

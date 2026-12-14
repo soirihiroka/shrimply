@@ -156,7 +156,7 @@ pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
                 .iter()
                 .find(|(input, _)| *input == name)
             {
-                return Ok(ebi_core::code::view::input_type(*property).expect("typed native input"));
+                return Ok(property.code_input_type().expect("typed native input"));
             }
             match name {
                 "position" | "scroll" => {

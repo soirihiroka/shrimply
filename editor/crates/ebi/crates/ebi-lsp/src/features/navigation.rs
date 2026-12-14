@@ -16,7 +16,7 @@ pub(crate) fn definition(
     let reference = syntax
         .type_references
         .iter()
-        .find(|r| contains(r.span, offset));
+        .find(|r| r.span.contains(offset));
     let named = |name: &str| {
         let targets: Vec<_> = definition_symbols(
             module,
@@ -91,7 +91,7 @@ pub(crate) fn definition(
             .iter()
             .any(|h| h.start <= offset && offset < h.end && h.kind.as_ref() == "string")
         && let Some(alias) = module.ast.statements.iter().find_map(|s| match &s.kind {
-            StatementKind::Import { alias, .. } if contains(s.span, offset) => Some(alias),
+            StatementKind::Import { alias, .. } if s.span.contains(offset) => Some(alias),
             _ => None,
         })
     {

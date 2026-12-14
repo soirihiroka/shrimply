@@ -28,7 +28,7 @@ pub(crate) fn annotation(module: &AnalyzedModule, ty: &Type) -> Option<String> {
                 .map(|p| {
                     Some(format!(
                         "{}{}: {}",
-                        crate::features::binding_prefix(p.kind),
+                        ebi_lang::editing::binding_prefix(p.kind),
                         p.name,
                         inner(&p.ty)?
                     ))

@@ -55,8 +55,7 @@ pub(crate) struct ActiveDrags {
     pub folded_drag: Option<folded_sequence::FoldedDrag>,
     pub move_preview: drawing::MovePreview,
     pub resize_drag: Option<ResizeDrag>,
-    pub transition_drag: Option<TransitionDrag>,
-    pub clip_transition_drag: Option<ClipTransitionDrag>,
+    pub transition: crate::transitions::Gesture,
     pub cut_preview: Option<TimelineCut>,
 }
 
@@ -81,50 +80,38 @@ pub(super) struct TrackControlsState {
     pub animating: bool,
 }
 
+impl TrackControlsState {
+    pub(super) fn button_event(
+        &mut self,
+        id: TrackButtonId,
+        event: nori::button::Event,
+    ) -> nori::button::Response {
+        let response = self.buttons.entry(id).or_default().event(event);
+        self.animating |= response.animating;
+        response
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ScrollState {
-    pub pending: Vec<TimelineScrollEvent>,
     pub overscroll: Option<TimelineOverscroll>,
     pub horizontal: nori::slider::Lifecycle,
     pub vertical: nori::slider::Lifecycle,
 }
 
-#[derive(Default)]
-pub(super) struct PointerInput {
-    pub modifiers: TimelineModifiers,
-    pub pos: Option<Vec2>,
-    pub touch_input: nori::input::TouchInput,
-    pub touch_button: Option<TouchButtonState>,
-    pub touch_selection: Option<selection_state::SelectionSnapshot>,
-    pub touch_playhead: Option<Time>,
-    pub touch_playing: Option<bool>,
-    pub software_cursor: Option<TimelineSoftwareCursor>,
-    pub press_origin: Option<Vec2>,
-    pub release_pos: Option<Vec2>,
-    pub touch: bool,
-    pub suppress_double_click_selection: bool,
-    pub primary_pressed: bool,
-    pub primary_down: bool,
-    pub primary_released: bool,
-    pub middle_pressed: bool,
-    pub middle_down: bool,
-    pub middle_released: bool,
+pub(super) struct TouchSnapshot {
+    pub selection: selection_state::SelectionSnapshot,
+    pub playhead: Time,
+    pub playing: bool,
 }
 
-impl PointerInput {
-    pub(super) fn finish_frame(&mut self) {
-        self.primary_pressed = false;
-        self.primary_released = false;
-        self.release_pos = None;
-        self.middle_pressed = false;
-        self.middle_released = false;
-    }
-
-    pub(super) fn clear_touch_snapshot(&mut self) {
-        self.touch_selection = None;
-        self.touch_playhead = None;
-        self.touch_playing = None;
-    }
+#[derive(Default)]
+pub(super) struct TouchState {
+    pub input: nori::input::TouchInput,
+    pub button: Option<TouchButtonState>,
+    pub snapshot: Option<TouchSnapshot>,
+    pub software_cursor: Option<TimelineSoftwareCursor>,
+    pub suppress_double_click_selection: bool,
 }
 
 #[derive(Default)]
@@ -220,7 +207,8 @@ pub struct Scene {
     pub drag_collision_mode: DragCollisionMode,
     started_at: Instant,
     scroll: ScrollState,
-    pointer: PointerInput,
+    pointer: nori::input::PointerState,
+    touch: TouchState,
     view: TimelineViewState,
     show_tools: bool,
     show_track_controls: bool,
@@ -290,11 +278,7 @@ struct MediaRefresh {
     beats: Cell<bool>,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct TimelineModifiers {
-    pub ctrl: bool,
-    pub shift: bool,
-}
+pub use nori::input::Modifiers as TimelineModifiers;
 
 pub struct TrackAddMenuRequest {
     pub key: TrackKey,
@@ -479,6 +463,7 @@ impl Scene {
             started_at: Instant::now(),
             scroll: Default::default(),
             pointer: Default::default(),
+            touch: Default::default(),
             view,
             pending: Default::default(),
             recording_available: (

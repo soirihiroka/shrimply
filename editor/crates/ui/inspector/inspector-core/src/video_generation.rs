@@ -1,6 +1,7 @@
 //! One model, input and generation owner used by every native inspector.
 mod controls;
 mod output;
+
 use crate::{
     InspectorController, InspectorTarget,
     model_catalog::{GenerationJob, GenerationTask, ModelCatalog},
@@ -17,43 +18,43 @@ use std::{
 
 pub const MODEL_PATH: &str = "/@video-generation/model";
 const INPUT_PREFIX: &str = "/@video-generation/input/";
+
 #[derive(Default)]
 pub(crate) struct Runtime {
     catalog: ModelCatalog<VideoGenerationModel>,
     server: String,
     jobs: HashMap<InspectorTarget, GenerationJob<Generated, JobMeta>>,
 }
+
 struct JobMeta {
     settings: VideoGenerationSettings,
     inputs: Vec<shrimply_project_document::project::AssetSnapshot>,
 }
+
 fn signature(value: impl std::fmt::Debug) -> u64 {
     let mut hash = DefaultHasher::new();
     format!("{value:?}").hash(&mut hash);
     hash.finish()
 }
-fn models(server: &str) -> Result<Vec<VideoGenerationModel>, String> {
-    let advertised = shrimply_compute_client::server_status(server)?
-        .capabilities
+
+async fn models(server: String) -> Result<Vec<VideoGenerationModel>, String> {
+    let advertised = crate::model_catalog::server_capabilities(
+        &server,
+        "video-generation:",
+        "Server does not advertise video generation",
+    )
+    .await?;
+    let models: Vec<_> = shrimply_video_generation::models(&server)
+        .await?
         .into_iter()
-        .filter_map(|capability| {
-            capability
-                .strip_prefix("video-generation:")
-                .map(str::to_owned)
-        })
-        .collect::<Vec<_>>();
-    if advertised.is_empty() {
-        return Err("Server does not advertise video generation".into());
-    }
-    let models = shrimply_video_generation::models(server)?
-        .into_iter()
-        .filter(|model| advertised.contains(&model.id) && model.output.video)
-        .collect::<Vec<_>>();
+        .filter(|m| advertised.contains(&m.id) && m.output.video)
+        .collect();
     if models.is_empty() {
         return Err("Server has no available video-generation models".into());
     }
     Ok(models)
 }
+
 impl InspectorController {
     fn video_generation_settings(
         &self,
@@ -74,6 +75,7 @@ impl InspectorController {
             !item.file.as_os_str().is_empty(),
         ))
     }
+
     fn video_generation_model(
         &self,
         target: &InspectorTarget,
@@ -92,16 +94,17 @@ impl InspectorController {
         let model = settings
             .model
             .as_ref()
-            .and_then(|id| models.iter().find(|model| &model.id == id))
+            .and_then(|id| models.iter().find(|m| &m.id == id))
             .or_else(|| models.first())
             .ok_or("Select a video-generation model")?
             .clone();
-        if expected.is_some_and(|expected| expected != signature(&model)) {
+        if expected.is_some_and(|e| e != signature(&model)) {
             return Err("Video-generation model changed; refresh the inspector".into());
         }
         shrimply_video_generation::sync_settings(&mut settings, &model);
         Ok((model, settings))
     }
+
     fn set_video_generation_settings(
         &self,
         target: &InspectorTarget,
@@ -138,6 +141,7 @@ impl InspectorController {
             },
         )
     }
+
     pub(crate) fn set_video_generation_field(
         &self,
         target: &InspectorTarget,
@@ -156,11 +160,11 @@ impl InspectorController {
                     .catalog
                     .request(&server, None, models)
                     .ok_or("Video-generation models are still loading")??;
-                let model = models
+                let selected = models
                     .iter()
-                    .find(|model| model.id == value)
+                    .find(|m| m.id == value)
                     .ok_or("Video-generation model is unavailable")?;
-                shrimply_video_generation::sync_settings(&mut settings, model);
+                shrimply_video_generation::sync_settings(&mut settings, selected);
                 drop(runtime);
                 return self.set_video_generation_settings(target, settings, false);
             }
@@ -193,7 +197,7 @@ impl InspectorController {
                     }
                 }
                 InputDefinition::Select { options, .. } => {
-                    if !options.iter().any(|option| option.value == value) {
+                    if !options.iter().any(|o| o.value == value) {
                         return Err("Video-generation choice is unavailable".into());
                     }
                     VideoGenerationValue::Select {
@@ -206,15 +210,15 @@ impl InspectorController {
                     step,
                     ..
                 } => {
-                    let value: panko_core::Fraction = value
+                    let v: panko_core::Fraction = value
                         .parse()
                         .map_err(|_| "Invalid video-generation number")?;
-                    if !panko_core::fraction_is_finite(value) {
+                    if !panko_core::fraction_is_finite(v) {
                         return Err("Video-generation number must be finite".into());
                     }
                     VideoGenerationValue::Number {
                         value: panko_core::fraction_snapped(
-                            panko_core::fraction_as_f64(value.clamp(*minimum, *maximum)),
+                            panko_core::fraction_as_f64(v.clamp(*minimum, *maximum)),
                             *minimum,
                             *step,
                         ),
@@ -232,6 +236,7 @@ impl InspectorController {
             )
         })())
     }
+
     pub(crate) fn video_generation_action(
         &self,
         target: &InspectorTarget,
@@ -260,10 +265,9 @@ impl InspectorController {
                 let inputs = model
                     .inputs
                     .iter()
-                    .filter(|input| shrimply_video_generation::is_visible(input, &settings.inputs))
-                    .filter_map(|input| settings.inputs.get(input.key()))
-                    .filter_map(|value| match value {
-                        VideoGenerationValue::Media { items } => Some(items),
+                    .filter(|i| shrimply_video_generation::is_visible(i, &settings.inputs))
+                    .filter_map(|i| match settings.inputs.get(i.key()) {
+                        Some(VideoGenerationValue::Media { items }) => Some(items),
                         _ => None,
                     })
                     .flatten()
@@ -274,10 +278,8 @@ impl InspectorController {
                     .join(format!("{}.mp4", uuid::Uuid::new_v4()));
                 let server = runtime.server.clone();
                 let task_settings = settings.clone();
-                let task = GenerationTask::spawn(
-                    &runtime.server,
-                    "video-generation",
-                    move |token, progress| {
+                let task =
+                    GenerationTask::spawn(&runtime.server, move |token, progress| async move {
                         let req =
                             shrimply_video_generation::generation_request(&model, &task_settings)?;
                         let metadata = shrimply_video_generation::generate(
@@ -286,10 +288,10 @@ impl InspectorController {
                             &req,
                             &destination,
                             |m| progress(m),
-                        )?;
+                        )
+                        .await?;
                         Ok(Generated::new(destination, metadata))
-                    },
-                )?;
+                    })?;
                 runtime.jobs.insert(
                     target.clone(),
                     GenerationJob::new(task, JobMeta { settings, inputs }),
@@ -303,13 +305,15 @@ impl InspectorController {
                 input,
                 index,
                 items,
-            } => self.edit_generation_media(target, model, input, Some(items), |values, _| {
-                if index >= values.len() {
-                    return Err("Video-generation media changed".into());
-                }
-                values.remove(index);
-                Ok(())
-            })?,
+            } => {
+                self.edit_generation_media(target, model, input, Some(items), |values, _| {
+                    if index >= values.len() {
+                        return Err("Video-generation media changed".into());
+                    }
+                    values.remove(index);
+                    Ok(())
+                })?;
+            }
             A::MoveVideoGenerationMedia {
                 model,
                 input,
@@ -317,25 +321,32 @@ impl InspectorController {
                 offset,
                 items,
             } => {
-                self.edit_generation_media(target, model, input, Some(items), |values, ordered| {
-                    if !ordered {
-                        return Err("This media input is unordered".into());
-                    }
-                    let next = index
-                        .checked_add_signed(offset)
-                        .filter(|next| *next < values.len())
-                        .ok_or("Video-generation media position is unavailable")?;
-                    if index >= values.len() {
-                        return Err("Video-generation media changed".into());
-                    }
-                    values.swap(index, next);
-                    Ok(())
-                })?
+                self.edit_generation_media(
+                    target,
+                    model,
+                    input,
+                    Some(items),
+                    |values, ordered| {
+                        if !ordered {
+                            return Err("This media input is unordered".into());
+                        }
+                        let next = index
+                            .checked_add_signed(offset)
+                            .filter(|&n| n < values.len())
+                            .ok_or("Video-generation media position is unavailable")?;
+                        if index >= values.len() {
+                            return Err("Video-generation media changed".into());
+                        }
+                        values.swap(index, next);
+                        Ok(())
+                    },
+                )?;
             }
             _ => return Err("Not a video-generation action".into()),
         }
         Ok(())
     }
+
     fn edit_generation_media(
         &self,
         target: &InspectorTarget,
@@ -348,7 +359,7 @@ impl InspectorController {
         let definition = model
             .inputs
             .get(input)
-            .filter(|input| shrimply_video_generation::is_visible(input, &settings.inputs))
+            .filter(|i| shrimply_video_generation::is_visible(i, &settings.inputs))
             .ok_or("Video-generation media input is unavailable")?;
         let InputDefinition::Media {
             accepted,
@@ -363,15 +374,16 @@ impl InspectorController {
         else {
             return Err("Video-generation media settings are invalid".into());
         };
-        if expected_items.is_some_and(|expected| expected != signature(&items)) {
+        if expected_items.is_some_and(|e| e != signature(&items)) {
             return Err("Video-generation media changed; refresh the inspector".into());
         }
         edit(items, *ordered)?;
-        if items.len() > *maximum_items || items.iter().any(|item| !accepted.contains(&item.kind)) {
+        if items.len() > *maximum_items || items.iter().any(|i| !accepted.contains(&i.kind)) {
             return Err("Video-generation media is not accepted by this input".into());
         }
         self.set_video_generation_settings(target, settings, false)
     }
+
     pub fn add_video_generation_media(
         &self,
         target: &InspectorTarget,
@@ -389,6 +401,7 @@ impl InspectorController {
             Ok(())
         })
     }
+
     pub(crate) fn poll_video_generation(&self) -> bool {
         let mut runtime = self.video_generation_runtime.borrow_mut();
         let mut changed = runtime.catalog.poll();

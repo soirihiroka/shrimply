@@ -739,14 +739,14 @@ pub(crate) fn normalize_server_url(value: &str) -> Result<String, &'static str> 
     Ok(value.to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub(crate) fn validate_blender_binary(path: &Path) -> Result<PathBuf, String> {
     let path = shrimply_blender_core::canonical_binary(path)?;
     shrimply_blender_core::probe(&path)?;
     Ok(path)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub(crate) fn apply_blender_binary(store: &SharedPreferences, path: Option<PathBuf>) {
     set_blender_binary(store, path.as_deref());
     shrimply_blender_core::set_binary(snapshot(store).blender_binary);

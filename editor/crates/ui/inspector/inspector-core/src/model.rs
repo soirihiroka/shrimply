@@ -1,16 +1,17 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value};
-use shrimply_editor_state::player_state::{self, SharedPlayerState};
+use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
 use shrimply_preview_provider_nori::PreviewTarget;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::VideoStabilizationMethod;
 use shrimply_project_document::project::{
     AudioSource, Interpolation, ItemAddress, ItemMut, ItemRef, Project, TagEdit, Time,
-    TransitionSide, VideoItemContent, VideoStabilizationMethod, edit_tags,
+    TransitionSide, VideoItemContent, edit_tags,
 };
 use shrimply_timeline_edit::selection_state::SharedSelectionState;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use crate::audio_modifiers::audio_title;
-use crate::target::InspectorTarget;
+use crate::{audio_modifiers::audio_title, target::InspectorTarget};
 
 mod audio;
 pub(crate) use audio::ModifierOp;
@@ -106,14 +107,12 @@ impl InspectorAnalysisBackend {
     }
 
     pub fn visual_cache(mut self, bake: VisualCacheBake) -> Self {
-        self.visual_cache = Some(bake);
-        self.visual_cache_images = false;
+        (self.visual_cache, self.visual_cache_images) = (Some(bake), false);
         self
     }
 
     pub fn visual_cache_images(mut self, bake: VisualCacheBake) -> Self {
-        self.visual_cache = Some(bake);
-        self.visual_cache_images = true;
+        (self.visual_cache, self.visual_cache_images) = (Some(bake), true);
         self
     }
 }
@@ -184,7 +183,7 @@ impl InspectorController {
         player_state: SharedPlayerState,
         selection_state: SharedSelectionState,
     ) -> Self {
-        let media_metadata = Rc::new(RefCell::new(crate::info::metadata::Metadata::default()));
+        let media_metadata: Rc<RefCell<crate::info::metadata::Metadata>> = Rc::default();
         let metadata = Rc::downgrade(&media_metadata);
         let alive = metadata.clone();
         player_state::connect_while_alive_named(
@@ -192,10 +191,10 @@ impl InspectorController {
             "inspect reconnected remote media",
             move || alive.strong_count() != 0,
             move |event| {
-                if matches!(event, player_state::PlayerEvent::Project(change) if change.remote_media_reconnected)
-                    && let Some(metadata) = metadata.upgrade()
+                if matches!(event, player_state::PlayerEvent::Project(c) if c.remote_media_reconnected)
+                    && let Some(m) = metadata.upgrade()
                 {
-                    metadata.borrow_mut().remote_reconnected();
+                    m.borrow_mut().remote_reconnected();
                 }
             },
         );
@@ -208,8 +207,8 @@ impl InspectorController {
             #[cfg(not(target_arch = "wasm32"))]
             project_fonts: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
-            keyframe_clipboard: Rc::new(crate::keyframe_model::KeyframeClipboardCache::new()),
-            expression_cache: Rc::new(RefCell::new(Default::default())),
+            keyframe_clipboard: Rc::default(),
+            expression_cache: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             audio_sampler: Rc::new(RefCell::new(
                 shrimply_audio_engine::streaming::FrameAudioSampler::preview(
@@ -218,32 +217,43 @@ impl InspectorController {
             )),
             #[cfg(target_arch = "wasm32")]
             audio_sampler: None,
-            analysis_transitions: Rc::new(RefCell::new(HashMap::new())),
+            analysis_transitions: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            transparent_fill_statuses: Rc::new(RefCell::new(HashMap::new())),
+            transparent_fill_statuses: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            cache_transitions: Rc::new(RefCell::new(Default::default())),
+            cache_transitions: Rc::default(),
             analysis_backend: InspectorAnalysisBackend::default(),
-            beat_detection_loading: Rc::new(std::cell::Cell::new(false)),
-            camera_analysis_transitions: Rc::new(RefCell::new(Default::default())),
+            beat_detection_loading: Rc::default(),
+            camera_analysis_transitions: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            sam2_analysis_transitions: Rc::new(RefCell::new(Default::default())),
+            sam2_analysis_transitions: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            camera_models: Rc::new(RefCell::new(Default::default())),
-            voice_models: Rc::new(RefCell::new(Default::default())),
-            tts_runtime: Rc::new(RefCell::new(Default::default())),
+            camera_models: Rc::default(),
+            voice_models: Rc::default(),
+            tts_runtime: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            video_generation_runtime: Rc::new(RefCell::new(Default::default())),
+            video_generation_runtime: Rc::default(),
             media_metadata,
             #[cfg(not(target_arch = "wasm32"))]
-            visual_sources: Rc::new(RefCell::new(Default::default())),
+            visual_sources: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             bin_imports: Rc::default(),
-            project_settings: Rc::new(RefCell::new(None)),
-            ebi_reflection: Rc::new(RefCell::new(Default::default())),
+            project_settings: Rc::default(),
+            ebi_reflection: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            last_process_revision: Rc::new(std::cell::Cell::new(0)),
+            last_process_revision: Rc::default(),
         }
+    }
+
+    pub(crate) fn refresh(&self, change: ProjectChange) {
+        player_state::refresh_project(&self.player_state, change);
+    }
+
+    pub(crate) fn refresh_inspector(&self) {
+        self.refresh(ProjectChange {
+            inspector: true,
+            ..Default::default()
+        });
     }
 
     /// Pin the current copy while an asynchronous paste checks the system marker.
@@ -278,11 +288,11 @@ impl InspectorController {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_project_fonts(self) -> Self {
-        let preferences = shrimply_editor_state::preferences::snapshot(self.preferences());
+        let prefs = shrimply_editor_state::preferences::snapshot(self.preferences());
         self.project_fonts
             .replace(crate::font_cache::activate_project_google_fonts(
                 &self.project.borrow(),
-                &preferences.default_text_font_family,
+                &prefs.default_text_font_family,
             ));
         self
     }
@@ -339,24 +349,18 @@ impl InspectorController {
     }
 
     pub fn refresh_video(&self) {
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                ..player_state::ProjectChange::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            video: true,
+            ..Default::default()
+        });
     }
 
     pub fn refresh_analysis_output(&self) {
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            video: true,
+            inspector: true,
+            ..Default::default()
+        });
     }
 
     pub fn resolve_preview_focus(
@@ -406,8 +410,8 @@ impl InspectorController {
         self.project
             .borrow()
             .video_item(current_item)
-            .is_some_and(|video| {
-                crate::item::valid_preview_focus(focused_item, focused_target, current_item, video)
+            .is_some_and(|v| {
+                crate::item::valid_preview_focus(focused_item, focused_target, current_item, v)
             })
     }
 
@@ -421,7 +425,7 @@ impl InspectorController {
             && let InspectorTarget::Track(address) = target
         {
             let enabled = text
-                .parse::<bool>()
+                .parse()
                 .map_err(|_| format!("invalid track enabled state: {text}"))?;
             return self.set_track_enabled(address, enabled);
         }
@@ -433,12 +437,12 @@ impl InspectorController {
             #[cfg(not(target_arch = "wasm32"))]
             return self.set_video_stabilization_method(target, text);
         }
-        if let Some(result) = self.set_live_field(target, path, text) {
-            return result;
+        if let Some(r) = self.set_live_field(target, path, text) {
+            return r;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(result) = self.relink_executable_source(target, path, text) {
-            return result;
+        if let Some(r) = self.relink_executable_source(target, path, text) {
+            return r;
         }
         if path == "/name" && matches!(target, InspectorTarget::Project) {
             return self.project.borrow_mut().rename(text);
@@ -469,19 +473,18 @@ impl InspectorController {
         } else {
             EditKind::Live
         };
-        self.set_field_with_kind(target, path, text, kind)
+        self.set_field_with_commit(target, path, text, kind, default_commit(kind))
     }
 
     pub fn edit_project_tag(&self, edit: TagEdit<'_>) {
         let mut project = self.project.borrow_mut();
         let tags = edit_tags(&project.tags, edit);
-        if project.tags == tags {
-            return;
+        if project.tags != tags {
+            project.tags = tags;
+            shrimply_project_document::project::commit_edit(&project, "project-tags");
+            drop(project);
+            self.refresh(ProjectChange::default());
         }
-        project.tags = tags;
-        shrimply_project_document::project::commit_edit(&project, "project-tags");
-        drop(project);
-        player_state::refresh_project(&self.player_state, player_state::ProjectChange::default());
     }
 
     pub fn set_value(
@@ -505,15 +508,16 @@ impl InspectorController {
         target: &InspectorTarget,
         replacements: &[(String, Value)],
     ) -> Result<(), String> {
-        self.edit_value_if_changed_with_refresh(
+        self.edit_value_if_changed_with_refresh_and_commit(
             target,
             EditKind::Structural,
-            replacements.iter().any(|(path, _)| duration_path(path)),
+            replacements.iter().any(|(p, _)| duration_path(p)),
             crate::refresh::audio_paths_change(
                 target,
-                replacements.iter().map(|(path, _)| path.as_str()),
+                replacements.iter().map(|(p, _)| p.as_str()),
                 EditKind::Structural,
             ),
+            default_commit(EditKind::Structural),
             |root| {
                 let mut changed = false;
                 for (path, replacement) in replacements {
@@ -559,7 +563,7 @@ impl InspectorController {
             self.set_value(
                 target,
                 path,
-                value.map_or(Value::Null, |v| Value::String(v.to_string())),
+                value.map_or(Value::Null, |v| Value::String(v.into())),
             )
         }
     }
@@ -583,18 +587,15 @@ impl InspectorController {
                 if stream == Some(item.track_id) {
                     return Err("alpha-mask stream must differ from the video stream".into());
                 }
-                if item.alpha_mask_video == stream {
-                    return Ok(false);
-                }
+                let changed = item.alpha_mask_video != stream;
                 item.alpha_mask_video = stream;
-                Ok(true)
+                Ok(changed)
             });
         }
         let value = value
             .map(|v| {
                 v.parse::<u64>()
-                    .map(Number::from)
-                    .map(Value::Number)
+                    .map(|n| Value::Number(Number::from(n)))
                     .map_err(|_| format!("invalid numeric inspector value: {v}"))
             })
             .transpose()?
@@ -608,9 +609,7 @@ impl InspectorController {
         target: &InspectorTarget,
         text: &str,
     ) -> Result<(), String> {
-        let method: VideoStabilizationMethod =
-            serde_json::from_value(Value::String(text.to_string()))
-                .map_err(|error| format!("invalid inspector value: {error}"))?;
+        let method: VideoStabilizationMethod = crate::present::parse_enum(text, "inspector value")?;
         self.edit_video_item(target, "video-stabilization-method", true, |item| {
             if item.stabilization_method() == method {
                 return Ok(false);
@@ -637,17 +636,18 @@ impl InspectorController {
             target,
             EditKind::Structural,
             false,
-            Some(player_state::ProjectChange {
+            Some(ProjectChange {
                 video: true,
                 inspector,
                 ..Default::default()
             }),
             InspectorCommit::Immediate(commit),
             |project| {
-                let item = project
-                    .video_item_mut(address)
-                    .ok_or("video item is no longer available")?;
-                edit(item)
+                edit(
+                    project
+                        .video_item_mut(address)
+                        .ok_or("video item is no longer available")?,
+                )
             },
         )
     }
@@ -658,16 +658,10 @@ impl InspectorController {
 
     pub fn finish_live_inspector_edit(&self, target: &InspectorTarget) -> Result<(), String> {
         if !target_exists(&self.project.borrow(), target) {
-            return Err("inspector target is no longer available".to_string());
+            return Err("inspector target is no longer available".into());
         }
-        shrimply_project_document::project::finish_coalesced_edit();
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.finish_live_edit();
+        self.refresh_inspector();
         Ok(())
     }
 
@@ -677,7 +671,7 @@ impl InspectorController {
         kind: EditKind,
         path: &str,
         replacement: Value,
-        refresh: Option<player_state::ProjectChange>,
+        refresh: Option<ProjectChange>,
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
         self.edit_value_if_changed_with_refresh_and_commit(
@@ -688,16 +682,6 @@ impl InspectorController {
             commit,
             |value| shrimply_editing_api::inspector::replace_field(value, path, replacement),
         )
-    }
-
-    pub(crate) fn set_field_with_kind(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        text: &str,
-        kind: EditKind,
-    ) -> Result<(), String> {
-        self.set_field_with_commit(target, path, text, kind, default_commit(kind))
     }
 
     pub(crate) fn set_field_with_commit(
@@ -722,11 +706,11 @@ impl InspectorController {
                     return Err(format!("inspector field is read-only: {path}"));
                 }
                 let replacement = parsed_value(current, text)?;
-                if *current == replacement {
-                    return Ok(false);
+                let changed = *current != replacement;
+                if changed {
+                    *current = replacement;
                 }
-                *current = replacement;
-                Ok(true)
+                Ok(changed)
             },
         )
     }
@@ -737,18 +721,15 @@ impl InspectorController {
         commit_name: &str,
     ) -> Result<(), String> {
         if commit_name.is_empty() {
-            return Err("inspector edit has no commit name".to_string());
+            return Err("inspector edit has no commit name".into());
         }
         let project = self.project.borrow();
         if !target_exists(&project, target) {
-            return Err("inspector target is no longer available".to_string());
+            return Err("inspector target is no longer available".into());
         }
         shrimply_project_document::project::commit_edit(&project, commit_name);
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            crate::refresh::target_change(target, None, true),
-        );
+        self.refresh(crate::refresh::target_change(target, None, true));
         Ok(())
     }
 
@@ -777,20 +758,20 @@ impl InspectorController {
                         .map(Value::Number)
                         .map_err(|_| format!("invalid numeric inspector value: {text}"))?;
                     let slot = match current {
-                        Value::Array(values) => values.get_mut(*component).ok_or_else(|| {
-                            "inspector component is no longer available".to_string()
-                        })?,
-                        Value::Object(values) => {
-                            let keys = vector_keys(values).ok_or_else(|| {
-                                "inspector value is not a vector or color".to_string()
-                            })?;
-                            values
-                                .get_mut(*keys.get(*component).ok_or_else(|| {
-                                    "inspector component is no longer available".to_string()
-                                })?)
-                                .expect("inspector component key must exist")
+                        Value::Array(vs) => vs
+                            .get_mut(*component)
+                            .ok_or("inspector component is no longer available")?,
+                        Value::Object(vs) => {
+                            let keys = vector_keys(vs)
+                                .ok_or("inspector value is not a vector or color")?;
+                            vs.get_mut(
+                                *keys
+                                    .get(*component)
+                                    .ok_or("inspector component is no longer available")?,
+                            )
+                            .expect("inspector component key must exist")
                         }
-                        _ => return Err("inspector value is not a vector or color".to_string()),
+                        _ => return Err("inspector value is not a vector or color".into()),
                     };
                     if *slot != next {
                         *slot = next;
@@ -809,13 +790,14 @@ impl InspectorController {
         value: panko_core::Fraction,
     ) -> Result<(), String> {
         if !panko_core::fraction_is_finite(value) {
-            return Err("inspector fraction must be finite".to_string());
+            return Err("inspector fraction must be finite".into());
         }
-        self.edit_value_if_changed_with_refresh(
+        self.edit_value_if_changed_with_refresh_and_commit(
             target,
             EditKind::Live,
             duration_path(path),
             crate::refresh::audio_path_change(target, path, EditKind::Live),
+            default_commit(EditKind::Live),
             |root| {
                 let current = root
                     .pointer_mut(path)
@@ -839,37 +821,24 @@ impl InspectorController {
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
         self.edit_value_if_changed_with_refresh_and_commit(
-            target,
-            kind,
-            false,
-            crate::refresh::audio_path_change(target, path, kind),
-            commit,
+            target, kind, false, crate::refresh::audio_path_change(target, path, kind), commit,
             |root| {
-                let timeline = root
-                    .pointer_mut(path)
-                    .and_then(Value::as_object_mut)
-                    .ok_or_else(|| {
-                        format!("inspector timeline value is no longer available: {path}")
-                    })?;
+                let timeline = root.pointer_mut(path).and_then(Value::as_object_mut)
+                    .ok_or_else(|| format!("inspector timeline value is no longer available: {path}"))?;
                 match timeline.get_mut("expression") {
-                    Some(Value::Object(expression)) => {
-                        if expression.get("enabled").and_then(Value::as_bool) == Some(enabled) {
+                    Some(Value::Object(expr)) => {
+                        if expr.get("enabled").and_then(Value::as_bool) == Some(enabled) {
                             return Ok(false);
                         }
-                        expression.insert("enabled".to_string(), Value::Bool(enabled));
+                        expr.insert("enabled".into(), Value::Bool(enabled));
                     }
                     Some(Value::Null) | None if enabled => {
-                        timeline.insert(
-                            "expression".to_string(),
-                            serde_json::json!({
-                                "id": uuid::Uuid::new_v4(),
-                                "enabled": true,
-                                "source": default_expression,
-                            }),
-                        );
+                        timeline.insert("expression".into(), serde_json::json!({
+                            "id": uuid::Uuid::new_v4(), "enabled": true, "source": default_expression,
+                        }));
                     }
                     Some(Value::Null) | None => return Ok(false),
-                    Some(_) => return Err("inspector timeline expression is invalid".to_string()),
+                    Some(_) => return Err("inspector timeline expression is invalid".into()),
                 }
                 Ok(true)
             },
@@ -893,15 +862,15 @@ impl InspectorController {
                 .flatten(),
             commit,
             |root| {
-                let expression = root
+                let expr = root
                     .pointer_mut(path)
-                    .and_then(|timeline| timeline.get_mut("expression"))
+                    .and_then(|t| t.get_mut("expression"))
                     .and_then(Value::as_object_mut)
-                    .ok_or_else(|| "inspector timeline expression is not enabled".to_string())?;
-                if expression.get("source").and_then(Value::as_str) == Some(source) {
+                    .ok_or("inspector timeline expression is not enabled")?;
+                if expr.get("source").and_then(Value::as_str) == Some(source) {
                     return Ok(false);
                 }
-                expression.insert("source".to_string(), Value::String(source.to_string()));
+                expr.insert("source".into(), Value::String(source.into()));
                 Ok(true)
             },
         )
@@ -915,60 +884,30 @@ impl InspectorController {
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
         let kind = EditKind::Live;
-        let local_time = {
-            let project = self.project.borrow();
-            let value = target_value(&project, target)
-                .ok_or_else(|| "inspector target is no longer available".to_string())?;
-            let keyframed = value
-                .pointer(path)
-                .and_then(|timeline| timeline.get("base"))
-                .and_then(|base| base.get("keyframes"))
-                .is_some();
-            if keyframed {
-                let InspectorTarget::Item(address) = target else {
-                    return Err("keyframes require an item inspector target".to_string());
-                };
-                let position = crate::model::player_snapshot(&self.player_state).position;
-                Some((
-                    project
-                        .keyframe_time(address, position)
-                        .ok_or_else(|| "the current item time is not available".to_string())?,
-                    target_runtime(&project, &self.player_state, target).frame_step,
-                ))
-            } else {
-                None
-            }
-        };
         let refresh = matches!(path, "/content/shape")
-            .then(|| crate::refresh::target_change(target, None, true));
-        self.edit_value_if_changed_with_refresh_and_commit(
-            target,
-            kind,
-            false,
-            refresh.or_else(|| crate::refresh::audio_path_change(target, path, kind)),
-            commit,
-            |root| {
-                let base = root
-                    .pointer_mut(path)
-                    .and_then(|timeline| timeline.get_mut("base"))
-                    .and_then(Value::as_object_mut)
-                    .ok_or_else(|| {
-                        format!("inspector timeline value is no longer available: {path}")
-                    })?;
-                let Some((local_time, frame_step)) = local_time else {
-                    let current = base
-                        .get_mut("const")
-                        .ok_or("inspector timeline constant is invalid")?;
-                    if *current == replacement {
-                        return Ok(false);
-                    }
-                    *current = replacement;
-                    return Ok(true);
+            .then(|| crate::refresh::target_change(target, None, true))
+            .or_else(|| crate::refresh::audio_path_change(target, path, kind));
+        self.edit_project_if_changed(target, kind, false, refresh, commit, |project| {
+            let mut root =
+                target_value(project, target).ok_or("inspector target is no longer available")?;
+            let base = root
+                .pointer_mut(path)
+                .and_then(|t| t.get_mut("base"))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    format!("inspector timeline value is no longer available: {path}")
+                })?;
+            let changed = if let Some(keyframes) =
+                base.get_mut("keyframes").and_then(Value::as_array_mut)
+            {
+                let InspectorTarget::Item(address) = target else {
+                    return Err("keyframes require an item inspector target".into());
                 };
-                let keyframes = base
-                    .get_mut("keyframes")
-                    .and_then(Value::as_array_mut)
-                    .ok_or("inspector timeline keyframes are invalid")?;
+                let position = player_snapshot(&self.player_state).position;
+                let local_time = project
+                    .keyframe_time(address, position)
+                    .ok_or("the current item time is not available")?;
+                let frame_step = crate::keyframe_model::project_frame_step(project, Some(address));
                 let mut found = None;
                 for (i, kf) in keyframes.iter().enumerate() {
                     let t: Time = serde_json::from_value(
@@ -990,18 +929,32 @@ impl InspectorController {
                     kf.insert("value".into(), replacement);
                     kf.insert("time".into(), crate::present::json(&local_time));
                     crate::keyframe_model::sort_json_keyframes(keyframes)?;
-                    return Ok(changed);
+                    changed
+                } else {
+                    keyframes.push(serde_json::json!({
+                        "id": uuid::Uuid::new_v4(), "time": local_time,
+                        "value": replacement, "interpolation_to_next": Interpolation::default(),
+                    }));
+                    crate::keyframe_model::sort_json_keyframes(keyframes)?;
+                    true
                 }
-                keyframes.push(serde_json::json!({
-                    "id": uuid::Uuid::new_v4(),
-                    "time": local_time,
-                    "value": replacement,
-                    "interpolation_to_next": Interpolation::default(),
-                }));
-                crate::keyframe_model::sort_json_keyframes(keyframes)?;
-                Ok(true)
-            },
-        )
+            } else {
+                let current = base
+                    .get_mut("const")
+                    .ok_or("inspector timeline constant is invalid")?;
+                let changed = *current != replacement;
+                if changed {
+                    *current = replacement;
+                }
+                changed
+            };
+            if !changed {
+                return Ok(false);
+            }
+            bump_paint_revision(project, target, &mut root)?;
+            replace_target(project, target, root)?;
+            Ok(true)
+        })
     }
 
     pub fn apply_project_settings(
@@ -1010,9 +963,8 @@ impl InspectorController {
         frame_rate: panko_core::Fraction,
     ) -> Result<(), String> {
         let mut project = self.project.borrow_mut();
-        let frame_rate_changed = project.fps != frame_rate;
-        let resolution_changed = project.canvas_size != canvas_size;
-        if !frame_rate_changed && !resolution_changed {
+        let fps_changed = project.fps != frame_rate;
+        if !fps_changed && project.canvas_size == canvas_size {
             return Ok(());
         }
         let mut candidate = project.clone();
@@ -1020,35 +972,14 @@ impl InspectorController {
         shrimply_project_document::project::commit_edit_checked(&candidate, "project-settings")?;
         *project = candidate;
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                frame_rate: frame_rate_changed.then_some(frame_rate),
-                video: true,
-                captions: true,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            frame_rate: fps_changed.then_some(frame_rate),
+            video: true,
+            captions: true,
+            inspector: true,
+            ..Default::default()
+        });
         Ok(())
-    }
-
-    pub(crate) fn edit_value_if_changed_with_refresh(
-        &self,
-        target: &InspectorTarget,
-        kind: EditKind,
-        affects_duration: bool,
-        refresh: Option<player_state::ProjectChange>,
-        edit: impl FnOnce(&mut Value) -> Result<bool, String>,
-    ) -> Result<(), String> {
-        self.edit_value_if_changed_with_refresh_and_commit(
-            target,
-            kind,
-            affects_duration,
-            refresh,
-            default_commit(kind),
-            edit,
-        )
     }
 
     pub(crate) fn edit_value_if_changed_with_refresh_and_commit(
@@ -1056,36 +987,30 @@ impl InspectorController {
         target: &InspectorTarget,
         kind: EditKind,
         affects_duration: bool,
-        refresh: Option<player_state::ProjectChange>,
+        refresh: Option<ProjectChange>,
         commit: InspectorCommit<'_>,
         edit: impl FnOnce(&mut Value) -> Result<bool, String>,
     ) -> Result<(), String> {
-        self.edit_project_if_changed(target,kind,affects_duration,refresh,commit,|project| {
-        let mut value = target_value(project, target)
-            .ok_or_else(|| "inspector target is no longer available".to_string())?;
-        let original = (kind == EditKind::Asset).then(|| value.clone());
-        if !edit(&mut value)? {
-            return Ok(false);
-        }
-        if matches!(
-            target,
-            InspectorTarget::Item(address)
-                if project.video_item(address).is_some_and(|item| matches!(item.content, VideoItemContent::Paint(_)))
-        ) {
-            crate::paint::bump_serialized_revision(&mut value)?;
-        }
-        replace_target(project, target, value)?;
-        if let Some(original)=original
-            && let Err(error) = project.watch_assets()
-        {
-            replace_target(project, target, original)
-                .expect("the previous inspector value must remain valid");
-            project
-                .watch_assets()
-                .expect("restoring the previous inspector assets must succeed");
-            return Err(format!("could not refresh edited project assets: {error}"));
-        }
-        Ok(true)
+        self.edit_project_if_changed(target, kind, affects_duration, refresh, commit, |project| {
+            let mut value =
+                target_value(project, target).ok_or("inspector target is no longer available")?;
+            let original = (kind == EditKind::Asset).then(|| value.clone());
+            if !edit(&mut value)? {
+                return Ok(false);
+            }
+            bump_paint_revision(project, target, &mut value)?;
+            replace_target(project, target, value)?;
+            if let Some(original) = original
+                && let Err(error) = project.watch_assets()
+            {
+                replace_target(project, target, original)
+                    .expect("the previous inspector value must remain valid");
+                project
+                    .watch_assets()
+                    .expect("restoring the previous inspector assets must succeed");
+                return Err(format!("could not refresh edited project assets: {error}"));
+            }
+            Ok(true)
         })
     }
 
@@ -1094,7 +1019,7 @@ impl InspectorController {
         target: &InspectorTarget,
         kind: EditKind,
         affects_duration: bool,
-        refresh: Option<player_state::ProjectChange>,
+        refresh: Option<ProjectChange>,
         commit: InspectorCommit<'_>,
         edit: impl FnOnce(&mut Project) -> Result<bool, String>,
     ) -> Result<(), String> {
@@ -1102,7 +1027,7 @@ impl InspectorController {
             commit,
             InspectorCommit::Coalesced("") | InspectorCommit::Immediate("")
         ) {
-            return Err("inspector edit has no commit name".to_string());
+            return Err("inspector edit has no commit name".into());
         }
         let mut project = self.project.borrow_mut();
         if !edit(&mut project)? {
@@ -1120,7 +1045,7 @@ impl InspectorController {
             change.frame_rate = Some(project.fps);
         }
         drop(project);
-        player_state::refresh_project(&self.player_state, change);
+        self.refresh(change);
         Ok(())
     }
 }
@@ -1132,6 +1057,21 @@ pub(crate) enum EditKind {
     Asset,
 }
 
+fn bump_paint_revision(
+    project: &Project,
+    target: &InspectorTarget,
+    value: &mut Value,
+) -> Result<(), String> {
+    if let InspectorTarget::Item(a) = target
+        && project
+            .video_item(a)
+            .is_some_and(|i| matches!(i.content, VideoItemContent::Paint(_)))
+    {
+        crate::paint::bump_serialized_revision(value)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn default_commit(kind: EditKind) -> InspectorCommit<'static> {
     match kind {
         EditKind::Live => InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT),
@@ -1141,56 +1081,59 @@ pub(crate) fn default_commit(kind: EditKind) -> InspectorCommit<'static> {
 
 pub(crate) fn target_details(project: &Project, target: &InspectorTarget) -> Vec<InspectorDetail> {
     match target {
-        InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
-            Vec::new()
-        }
         InspectorTarget::Track(address) => crate::track::details(project, address),
         InspectorTarget::Item(address) => {
             let Some(item) = project.item(address) else {
                 return Vec::new();
             };
             let (kind, start, end, natural_duration, source_offset, dimensions, file) = match item {
-                ItemRef::Comment(item) => ("Comment", item.start, item.end, None, None, None, None),
-                ItemRef::Caption(item) => ("Caption", item.start, item.end, None, None, None, None),
-                ItemRef::Video(item) => {
-                    let natural_duration = if item.is_static_visual_media() || item.is_generated() {
+                ItemRef::Comment(i) => ("Comment", i.start, i.end, None, None, None, None),
+                ItemRef::Caption(i) => ("Caption", i.start, i.end, None, None, None, None),
+                ItemRef::Video(i) => {
+                    let nat = if i.is_static_visual_media() || i.is_generated() {
                         None
                     } else {
-                        shrimply_project_document::source_events::for_item(
-                            item,
-                            project.canvas_size,
-                        )
-                        .map_or(Some(item.source_duration), |events| events.natural_duration)
+                        shrimply_project_document::source_events::for_item(i, project.canvas_size)
+                            .map_or(Some(i.source_duration), |e| e.natural_duration)
                     };
                     (
-                        video_title(item),
-                        item.start,
-                        item.end,
-                        natural_duration,
-                        Some(item.source_time_offset()),
-                        (item.source_width > 0 && item.source_height > 0)
-                            .then_some((item.source_width, item.source_height)),
-                        (!matches!(&item.content, VideoItemContent::FoldedSequence(_)))
-                            .then_some(item.file.path()),
+                        video_title(i),
+                        i.start,
+                        i.end,
+                        nat,
+                        Some(i.source_time_offset()),
+                        (i.source_width > 0 && i.source_height > 0)
+                            .then_some((i.source_width, i.source_height)),
+                        (!matches!(&i.content, VideoItemContent::FoldedSequence(_)))
+                            .then_some(i.file.path()),
                     )
                 }
-                ItemRef::Audio(item) => (
-                    audio_title(item),
-                    item.start,
-                    item.end,
-                    (!matches!(&item.source, AudioSource::Generator(_)))
-                        .then_some(item.source_duration),
-                    Some(item.time_offset),
+                ItemRef::Audio(i) => (
+                    audio_title(i),
+                    i.start,
+                    i.end,
+                    (!matches!(&i.source, AudioSource::Generator(_))).then_some(i.source_duration),
+                    Some(i.time_offset),
                     None,
-                    item.uses_file_asset().then_some(item.file.path()),
+                    i.uses_file_asset().then_some(i.file.path()),
                 ),
             };
             let fmt = shrimply_project_document::time_format::playback_time;
-            let mut details = Vec::new();
+            let mut details = vec![
+                InspectorDetail {
+                    label: "Type",
+                    value: kind.into(),
+                },
+                InspectorDetail {
+                    label: "Item ID",
+                    value: address.item_id().to_string(),
+                },
+                InspectorDetail {
+                    label: "Track ID",
+                    value: address.track_id().to_string(),
+                },
+            ];
             let mut push = |label, value| details.push(InspectorDetail { label, value });
-            push("Type", kind.to_string());
-            push("Item ID", address.item_id().to_string());
-            push("Track ID", address.track_id().to_string());
             if !address.sequence_path().is_empty() {
                 push(
                     "Sequence Path",
@@ -1202,28 +1145,28 @@ pub(crate) fn target_details(project: &Project, target: &InspectorTarget) -> Vec
                         .join(" / "),
                 );
             }
-            if let Some((timeline_start, timeline_end)) = project.projected_item_times(address) {
-                push("Timeline Start", fmt(timeline_start));
-                push("Timeline End", fmt(timeline_end));
+            if let Some((ts, te)) = project.projected_item_times(address) {
+                push("Timeline Start", fmt(ts));
+                push("Timeline End", fmt(te));
             }
             push("Local Start", fmt(start));
             push("Local End", fmt(end));
-            if let Some(natural_duration) = natural_duration {
-                push("Natural Duration", fmt(natural_duration));
+            if let Some(d) = natural_duration {
+                push("Natural Duration", fmt(d));
             }
             push("Timeline Duration", fmt(end.saturating_sub(start)));
-            if let Some(source_offset) = source_offset {
-                push("Source Offset", fmt(source_offset));
+            if let Some(o) = source_offset {
+                push("Source Offset", fmt(o));
             }
-            if let Some((width, height)) = dimensions {
-                push("Dimensions", format!("{width} × {height}"));
+            if let Some((w, h)) = dimensions {
+                push("Dimensions", format!("{w} × {h}"));
             }
-            if let Some(file) = file.filter(|file| !file.as_os_str().is_empty()) {
-                push("File Location", file.to_string_lossy().into_owned());
+            if let Some(f) = file.filter(|f| !f.as_os_str().is_empty()) {
+                push("File Location", f.to_string_lossy().into_owned());
             }
             details
         }
-        InspectorTarget::Transition { .. } => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -1232,41 +1175,30 @@ pub(crate) fn target_runtime(
     player: &SharedPlayerState,
     target: &InspectorTarget,
 ) -> InspectorRuntime {
-    let snapshot = crate::model::player_snapshot(player);
+    let snapshot = player_snapshot(player);
     let address = match target {
-        InspectorTarget::Item(address) | InspectorTarget::Transition { item: address, .. } => {
-            Some(address)
-        }
-        InspectorTarget::Project
-        | InspectorTarget::MediaBin
-        | InspectorTarget::Performance
-        | InspectorTarget::Track(_) => None,
+        InspectorTarget::Item(a) | InspectorTarget::Transition { item: a, .. } => Some(a),
+        _ => None,
     };
     let local_time = address.and_then(|address| {
-        let sequence_time =
-            project.timeline_time_to_sequence(&address.track(), snapshot.position)?;
+        let seq = project.timeline_time_to_sequence(&address.track(), snapshot.position)?;
         match project.item(address)? {
             ItemRef::Video(item) => {
-                shrimply_project_document::project::generated_item_time(item, sequence_time)
+                shrimply_project_document::project::generated_item_time(item, seq)
             }
-            ItemRef::Audio(item) => Some(sequence_time.saturating_sub(item.start)),
-            ItemRef::Comment(item) => Some(sequence_time.saturating_sub(item.start)),
-            ItemRef::Caption(item) => Some(sequence_time.saturating_sub(item.start)),
+            ItemRef::Audio(item) => Some(seq.saturating_sub(item.start)),
+            ItemRef::Comment(item) => Some(seq.saturating_sub(item.start)),
+            ItemRef::Caption(item) => Some(seq.saturating_sub(item.start)),
         }
     });
-    let keyframe_range =
-        address.and_then(|address| crate::target::keyframe_range(project, address));
-    let duration = keyframe_range.map(|(start, end)| end.saturating_sub(start));
-    let frame_step = crate::keyframe_model::project_frame_step(project, address);
-    let keyframe_playhead =
-        address.and_then(|address| project.keyframe_time(address, snapshot.position));
+    let keyframe_range = address.and_then(|a| crate::target::keyframe_range(project, a));
     InspectorRuntime {
         position: snapshot.position,
         local_time,
-        duration,
+        duration: keyframe_range.map(|(s, e)| e.saturating_sub(s)),
         keyframe_range,
-        frame_step,
-        keyframe_playhead,
+        frame_step: crate::keyframe_model::project_frame_step(project, address),
+        keyframe_playhead: address.and_then(|a| project.keyframe_time(a, snapshot.position)),
         frame_rate: snapshot.frame_rate,
     }
 }
@@ -1297,13 +1229,9 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
     }
 }
 
-/// Transaction guards need identity only. In particular, don't serialize the
-/// whole video clip for every pointer sample.
+/// Identity check without serializing the target.
 pub(crate) fn target_exists(project: &Project, target: &InspectorTarget) -> bool {
-    match target {
-        InspectorTarget::Item(address) => project.item(address).is_some(),
-        _ => target_value(project, target).is_some(),
-    }
+    target.available(project)
 }
 
 pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Option<Value> {
@@ -1325,23 +1253,23 @@ pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Optio
                 {
                     return Some(crate::present::json(t));
                 }
-                match side {
-                    TransitionSide::Intro => Some(crate::present::json(intro?)),
-                    TransitionSide::Outro => Some(crate::present::json(outro?)),
-                }
+                Some(crate::present::json(match side {
+                    TransitionSide::Intro => intro?,
+                    TransitionSide::Outro => outro?,
+                }))
             }
             match project.item(item)? {
-                ItemRef::Video(item) => entry(
+                ItemRef::Video(i) => entry(
                     *side,
-                    item.transitions.intro.as_ref(),
-                    item.transitions.outro.as_ref(),
-                    item.transitions.to_next.as_ref(),
+                    i.transitions.intro.as_ref(),
+                    i.transitions.outro.as_ref(),
+                    i.transitions.to_next.as_ref(),
                 ),
-                ItemRef::Audio(item) => entry(
+                ItemRef::Audio(i) => entry(
                     *side,
-                    item.transitions.intro.as_ref(),
-                    item.transitions.outro.as_ref(),
-                    item.transitions.to_next.as_deref(),
+                    i.transitions.intro.as_ref(),
+                    i.transitions.outro.as_ref(),
+                    i.transitions.to_next.as_deref(),
                 ),
                 ItemRef::Comment(_) | ItemRef::Caption(_) => None,
             }
@@ -1361,6 +1289,7 @@ pub(crate) fn replace_target(
         }
         InspectorTarget::Project => ProjectTarget.replace(project, value)?,
         InspectorTarget::Item(address) => address.replace(project, value)?,
+        InspectorTarget::Track(address) => address.replace(project, value)?,
         InspectorTarget::Transition { item, side } => {
             fn set<T: DeserializeOwned, C: DeserializeOwned>(
                 side: TransitionSide,
@@ -1383,18 +1312,18 @@ pub(crate) fn replace_target(
                 .item_mut(item)
                 .ok_or("inspector transition is no longer available")?
             {
-                ItemMut::Video(item) => set(
+                ItemMut::Video(i) => set(
                     *side,
-                    &mut item.transitions.intro,
-                    &mut item.transitions.outro,
-                    &mut item.transitions.to_next,
+                    &mut i.transitions.intro,
+                    &mut i.transitions.outro,
+                    &mut i.transitions.to_next,
                     value,
                 )?,
-                ItemMut::Audio(item) => set(
+                ItemMut::Audio(i) => set(
                     *side,
-                    &mut item.transitions.intro,
-                    &mut item.transitions.outro,
-                    &mut item.transitions.to_next,
+                    &mut i.transitions.intro,
+                    &mut i.transitions.outro,
+                    &mut i.transitions.to_next,
                     value,
                 )?,
                 ItemMut::Comment(_) => {
@@ -1405,7 +1334,6 @@ pub(crate) fn replace_target(
                 }
             }
         }
-        InspectorTarget::Track(address) => address.replace(project, value)?,
     }
     Ok(())
 }
@@ -1435,34 +1363,35 @@ pub(crate) fn parsed_value(current: &Value, text: &str) -> Result<Value, String>
         Value::Bool(_) => text
             .parse()
             .map(Value::Bool)
-            .map_err(|_| "boolean inspector values must be true or false".to_string()),
+            .map_err(|_| "boolean inspector values must be true or false".into()),
         Value::Number(_) => text
             .parse::<Number>()
             .map(Value::Number)
             .map_err(|_| format!("invalid numeric inspector value: {text}")),
-        Value::String(_) => Ok(Value::String(text.to_string())),
+        Value::String(_) => Ok(Value::String(text.into())),
         Value::Null => Ok(if text.is_empty() {
             Value::Null
         } else {
-            Value::String(text.to_string())
+            Value::String(text.into())
         }),
         Value::Array(_) | Value::Object(_) => {
-            Err("compound inspector values must be edited as JSON".to_string())
+            Err("compound inspector values must be edited as JSON".into())
         }
     }
 }
 
+fn path_tail(path: &str) -> Option<&str> {
+    path.rsplit('/').next()
+}
+
 fn editable_path(path: &str) -> bool {
-    !path
-        .rsplit('/')
-        .next()
-        .is_some_and(|name| matches!(name, "id" | "format_version" | "target_item_id"))
+    !path_tail(path).is_some_and(|n| matches!(n, "id" | "format_version" | "target_item_id"))
 }
 
 fn structural_path(path: &str) -> bool {
-    path.rsplit('/').next().is_some_and(|name| {
+    path_tail(path).is_some_and(|n| {
         matches!(
-            name,
+            n,
             "kind"
                 | "shape"
                 | "model"
@@ -1483,15 +1412,13 @@ fn structural_path(path: &str) -> bool {
 }
 
 fn asset_path(path: &str) -> bool {
-    path.rsplit('/')
-        .next()
-        .is_some_and(|name| matches!(name, "file" | "image_path" | "environment_file"))
+    path_tail(path).is_some_and(|n| matches!(n, "file" | "image_path" | "environment_file"))
 }
 
 pub(crate) fn duration_path(path: &str) -> bool {
-    path.rsplit('/').next().is_some_and(|name| {
+    path_tail(path).is_some_and(|n| {
         matches!(
-            name,
+            n,
             "start" | "end" | "duration" | "playback_speed" | "fps" | "canvas_size"
         )
     })

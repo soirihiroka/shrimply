@@ -1,6 +1,6 @@
 use super::*;
 use ebi_core::math::projection::{
-    self, Series, points_type, read_points, read_vector, vector_list, vector_type,
+    self, Series, points_type, read_points, read_vector, vector_list,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub(super) fn methods() -> impl Iterator<Item = Builtin> {
 
 impl Op3D {
     fn callback(self) -> Option<(usize, Type)> {
-        let point = vector_type(Type::number(), 3);
+        let point = Type::vec(Type::number(), 3);
         match self {
             Self::SurfaceHeight => Some((2, Type::number())),
             Self::ParamSurface => Some((2, point)),
@@ -128,7 +128,7 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op3D)) -> Builtin {
         Op3D::Streamline | Op3D::Streamlines => {
             let single = op == Op3D::Streamline;
             if single {
-                ps.extend(params!["seed": vector_type(num.clone(), 3)]);
+                ps.extend(params!["seed": Type::vec(num.clone(), 3)]);
             } else {
                 ps.extend(params!["seeds": points_type(3, Unit::Number)]);
             }
@@ -137,11 +137,7 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op3D)) -> Builtin {
                 ?"fill": Paint::ty(), ?"stroke_width": len,
             ]);
             let series = Series::ty();
-            let result = if single {
-                series
-            } else {
-                projection::list_type(series)
-            };
+            let result = if single { series } else { Type::list(series) };
             let mut builtin = visual(name, doc, ps, result, true);
             // Integration advances to new coordinates at each step. Cache the plot
             // as a whole without hashing every intermediate expression value.
@@ -166,6 +162,15 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op3D)) -> Builtin {
     visual(name, doc, ps, Series::ty(), op.callback().is_some())
 }
 
+fn make_series(
+    kind: &str,
+    points: &[[f64; 3]],
+    cols: usize,
+    args: &ArgMap,
+) -> Result<Value, String> {
+    projection::native::series_value(kind, vector_list(points, Unit::Length)?, cols, args)
+}
+
 pub(super) fn sample(
     name: &str,
     args: &ArgMap,
@@ -182,7 +187,7 @@ pub(super) fn sample(
                 .into_iter()
                 .map(|t| axes.point(read_vector(&call(function, &[t])?, Unit::Number)?))
                 .collect::<Result<Vec<_>, _>>()?;
-            projection::native::series_value("path", vector_list(&points, Unit::Length)?, 0, args)
+            make_series("path", &points, 0, args)
         }
         Op3D::Field => {
             let count = a.usize_in("samples", 1, 18, 4)?;
@@ -218,7 +223,7 @@ pub(super) fn sample(
                     }
                 }
             }
-            projection::native::series_value("arrows", vector_list(&pairs, Unit::Length)?, 0, args)
+            make_series("arrows", &pairs, 0, args)
         }
         op @ (Op3D::Streamline | Op3D::Streamlines) => {
             let single = op == Op3D::Streamline;
@@ -243,9 +248,9 @@ pub(super) fn sample(
                 .into_iter()
                 .map(|point| axes.point(point))
                 .collect::<Result<Vec<_>, _>>()?;
-                lines.push(projection::native::series_value(
+                lines.push(make_series(
                     "streamline",
-                    vector_list(&math::spatial::smooth_path(&points)?, Unit::Length)?,
+                    &math::spatial::smooth_path(&points)?,
                     0,
                     args,
                 )?);
@@ -306,12 +311,7 @@ fn surface(
             .entry("alternate_fill".into())
             .or_insert(Value::Color(Color::parse("blue4")?));
     }
-    projection::native::series_value(
-        "surface",
-        vector_list(&points, Unit::Length)?,
-        us.len(),
-        &style,
-    )
+    make_series("surface", &points, us.len(), &style)
 }
 
 pub(super) fn evaluate(
@@ -326,12 +326,7 @@ pub(super) fn evaluate(
     if name == "Wireframe" {
         let edges = Series::read(a.req("surface")?)?.wireframe()?;
         context.charge_work(edges.len())?;
-        return projection::native::series_value(
-            "vectors",
-            vector_list(&edges, Unit::Length)?,
-            0,
-            args,
-        );
+        return make_series("vectors", &edges, 0, args);
     }
     let axes = Axes::read_3d(args)?;
     match op3d(name) {
@@ -352,7 +347,7 @@ pub(super) fn evaluate(
             } else {
                 "path"
             };
-            projection::native::series_value(kind, vector_list(&points, Unit::Length)?, 0, args)
+            make_series(kind, &points, 0, args)
         }
         Some(Op3D::Frame) => {
             let origin = axes.0.map(Axis::baseline);
@@ -381,12 +376,7 @@ pub(super) fn evaluate(
             style
                 .entry("fill".into())
                 .or_insert(Value::Color(Color::parse("light3")?));
-            projection::native::series_value(
-                "vectors",
-                vector_list(&points, Unit::Length)?,
-                0,
-                &style,
-            )
+            make_series("vectors", &points, 0, &style)
         }
         _ => unreachable!("registered plot"),
     }

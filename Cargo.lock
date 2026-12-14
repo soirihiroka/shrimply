@@ -5113,7 +5113,7 @@ name = "nori-signals"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "rayon",
+ "shrimply-rpc",
  "wasm-bindgen-futures",
 ]
 
@@ -7308,12 +7308,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -8005,7 +8007,9 @@ dependencies = [
  "reqwest",
  "serde",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -8180,9 +8184,9 @@ dependencies = [
  "nori-ui",
  "panko",
  "panko-geometry",
- "pollster",
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
+ "shrimply-rpc",
  "wasm-bindgen-futures",
  "web-time",
 ]
@@ -8197,6 +8201,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "shrimply-rpc",
  "tokio",
  "tracing",
  "uuid",
@@ -8211,7 +8216,6 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "chrono",
- "futures-lite",
  "panko",
  "panko-core",
  "roxmltree 0.21.2",
@@ -8237,6 +8241,7 @@ dependencies = [
  "shrimply-property-transfer",
  "shrimply-resolve-parser",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "shrimply-timeline-edit",
  "shrimply-trust-core",
  "tempfile",
@@ -8250,14 +8255,6 @@ version = "0.1.0"
 dependencies = [
  "nori-theme",
  "panko",
-]
-
-[[package]]
-name = "shrimply-decoder-pool"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.17.2",
- "panko-core",
 ]
 
 [[package]]
@@ -8377,7 +8374,7 @@ dependencies = [
  "ebi-core",
  "ebi-editor",
  "ffmpeg-next",
- "futures-lite",
+ "futures-util",
  "getrandom 0.4.3",
  "ika",
  "ika-video-render",
@@ -8422,12 +8419,14 @@ dependencies = [
  "shrimply-project-types",
  "shrimply-property-transfer",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "shrimply-timeline-edit",
  "shrimply-timeline-nori",
  "shrimply-trust-core",
  "shrimply-tts",
  "shrimply-visual-core",
  "shrimply-visual-modifiers",
+ "tokio",
  "tracing",
  "url",
  "uuid",
@@ -8564,6 +8563,7 @@ dependencies = [
  "shrimply-property-transfer",
  "shrimply-render-3d-core",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "shrimply-scene-3d",
  "shrimply-shape-3d",
  "shrimply-text-3d",
@@ -8575,6 +8575,7 @@ dependencies = [
  "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tempfile",
+ "tokio",
  "tracing",
  "uuid",
  "wasm-bindgen",
@@ -8803,6 +8804,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-model-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "shrimply-npm"
 version = "0.1.0"
 dependencies = [
@@ -8873,6 +8883,7 @@ dependencies = [
  "panko-geometry",
  "serde",
  "shrimply-asset",
+ "shrimply-model-macros",
  "shrimply-paint-interpolation",
  "shrimply-timeline-value",
  "uuid",
@@ -8984,8 +8995,10 @@ dependencies = [
  "shrimply-path-core",
  "shrimply-project-document",
  "shrimply-recent-projects",
+ "shrimply-rpc",
  "shrimply-trust-core",
  "tempfile",
+ "tokio",
  "tracing",
  "uuid",
  "wasm-bindgen-futures",
@@ -9082,6 +9095,7 @@ dependencies = [
  "shrimply-project-evaluation",
  "shrimply-property-model",
  "shrimply-render-core",
+ "shrimply-rpc",
  "shrimply-scene-3d",
  "shrimply-timeline-edit",
  "shrimply-video-decoder",
@@ -9089,6 +9103,7 @@ dependencies = [
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "shrimply-visual-modifiers",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -9257,6 +9272,7 @@ dependencies = [
  "panko-geometry",
  "schemars",
  "serde",
+ "shrimply-model-macros",
 ]
 
 [[package]]
@@ -9354,6 +9370,7 @@ name = "shrimply-resource-pipeline"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "shrimply-rpc",
 ]
 
 [[package]]
@@ -9503,6 +9520,7 @@ dependencies = [
  "shrimply-property-model",
  "shrimply-property-transfer",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "shrimply-timeline-edit",
  "shrimply-timeline-snap",
  "shrimply-transcription",
@@ -9559,6 +9577,7 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
+ "shrimply-model-macros",
  "strum 0.28.0",
  "uuid",
 ]
@@ -9585,7 +9604,6 @@ dependencies = [
  "serde_bytes",
  "shrimply-asset",
  "shrimply-compute-client",
- "tokio",
  "tracing",
 ]
 
@@ -9614,7 +9632,9 @@ dependencies = [
  "serde_bytes",
  "shrimply-asset",
  "shrimply-compute-client",
+ "shrimply-model-macros",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -9627,7 +9647,7 @@ dependencies = [
  "dispatch2",
  "ffmpeg-next",
  "flate2",
- "futures-lite",
+ "futures-util",
  "libc",
  "objc2 0.6.5",
  "objc2-av-foundation",
@@ -9647,6 +9667,8 @@ dependencies = [
  "shrimply-media-info",
  "shrimply-path-core",
  "shrimply-project-types",
+ "shrimply-rpc",
+ "tokio",
  "tracing",
  "uuid",
  "windows 0.101.0",
@@ -9696,6 +9718,7 @@ dependencies = [
  "shrimply-render-3d-core",
  "shrimply-render-core",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "shrimply-scene-3d",
  "shrimply-shape-3d",
  "shrimply-text-3d",
@@ -10369,8 +10392,10 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -11537,6 +11562,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "wayland-backend"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12603,6 +12641,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

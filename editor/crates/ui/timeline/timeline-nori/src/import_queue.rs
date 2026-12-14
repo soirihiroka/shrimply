@@ -335,12 +335,9 @@ mod desktop {
     struct PendingBatch {
         batch: BatchId,
         origin: AssetOrigin,
-        target: Target,
-        start: Time,
-        collision: DragCollisionMode,
+        destination: Destination,
         default_duration: Time,
         phase: Phase,
-        sync_sources: bool,
     }
 
     enum Phase {
@@ -643,9 +640,8 @@ mod desktop {
             self.push_for(
                 batch,
                 AssetOrigin::Imported,
-                destination,
+                destination.staged_sources(),
                 default_duration,
-                false,
                 Phase::ProjectFile {
                     project_path,
                     paths,
@@ -678,19 +674,18 @@ mod desktop {
             batch: BatchId,
             paths: Vec<PathBuf>,
             project: &Project,
-            destination: Destination,
+            mut destination: Destination,
             default_duration: Time,
             origin: AssetOrigin,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
-            let sync =
+            destination.sync_sources =
                 destination.sync_sources && origin == AssetOrigin::Imported && shared_project();
             Ok(self.push_for(
                 batch,
                 origin,
                 destination,
                 default_duration,
-                sync,
                 Phase::new(paths, project.canvas_size, default_duration),
             ))
         }
@@ -720,12 +715,15 @@ mod desktop {
                 return Err("no import files were selected".into());
             }
             for path in &paths {
-                let file_kind = import::file_kind(path).ok_or("unsupported file type")?;
-                if kind == TrackKind::Caption && file_kind != import::FileKind::Vtt {
-                    return Err("only VTT files can be imported to caption tracks".into());
-                }
-                if kind != TrackKind::Caption && file_kind == import::FileKind::Vtt {
-                    return Err("VTT files can only be imported to caption tracks".into());
+                let is_vtt = import::file_kind(path).ok_or("unsupported file type")?
+                    == import::FileKind::Vtt;
+                if (kind == TrackKind::Caption) != is_vtt {
+                    return Err(if is_vtt {
+                        "VTT files can only be imported to caption tracks"
+                    } else {
+                        "only VTT files can be imported to caption tracks"
+                    }
+                    .into());
                 }
             }
             let batch = self.reserve_batch();
@@ -733,14 +731,13 @@ mod desktop {
                 target: Target::Tracks(tracks),
                 start,
                 collision: DragCollisionMode::NewTrack,
-                sync_sources: true,
+                sync_sources: shared_project(),
             };
             Ok(self.push_for(
                 batch,
                 AssetOrigin::Imported,
                 dest,
                 default_duration,
-                shared_project(),
                 Phase::new(paths, project.canvas_size, default_duration),
             ))
         }
@@ -751,19 +748,15 @@ mod desktop {
             origin: AssetOrigin,
             destination: Destination,
             default_duration: Time,
-            sync_sources: bool,
             phase: Phase,
         ) -> ImportStart {
             let needs_remux = matches!(phase, Phase::Pending { .. });
             self.pending.push_back(PendingBatch {
                 batch,
                 origin,
-                target: destination.target,
-                start: destination.start,
-                collision: destination.collision,
+                destination,
                 default_duration,
                 phase,
-                sync_sources,
             });
             ImportStart { batch, needs_remux }
         }
@@ -792,6 +785,7 @@ mod desktop {
             }
             let paths = sources.clone();
             let sync_directory = pending
+                .destination
                 .sync_sources
                 .then(|| project::project_directory().join("media/sync-imports"));
             let cancellation = CancelToken::default();
@@ -832,11 +826,8 @@ mod desktop {
             let PendingBatch {
                 batch,
                 origin,
-                target,
-                start,
-                collision,
+                destination,
                 phase,
-                sync_sources,
                 ..
             } = self.pending.pop_front().expect("completed import exists");
             let label = if matches!(phase, Phase::ProjectFile { .. }) {
@@ -847,7 +838,7 @@ mod desktop {
             let (paths, prepared) = phase.into_inspected(status);
             let mut ebi_imports = Vec::new();
             let result = prepared.and_then(|mut prepared| {
-                if sync_sources {
+                if destination.sync_sources {
                     for file in &mut prepared.files {
                         let backing = file.info.source.path();
                         let (source, original) = match prepared
@@ -866,12 +857,7 @@ mod desktop {
                 }
                 let (candidate, imported) = apply_inspected_files(
                     project,
-                    Destination {
-                        target,
-                        start,
-                        collision,
-                        sync_sources,
-                    },
+                    destination,
                     &origin,
                     prepared.files,
                     &mut ebi_imports,

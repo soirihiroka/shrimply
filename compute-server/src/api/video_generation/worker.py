@@ -4,12 +4,10 @@ from multiprocessing.connection import Connection
 from api import log_failure, public_error_message
 from api.model_progress import stream_model_progress
 from api.resource import send_worker_event as send
-from api.video_generation.minimax_h3.inference import (
-    GenerationRequest as H3Request, align_num_frames, decode_checkpoint, generate,
-)
+from api.video_generation.minimax_h3.inference import GenerationRequest as H3Request, align_num_frames, decode_checkpoint, generate
 from api.video_generation.protocol import (
     ErrorEvent, GenerationResult, ModelId, ProgressEvent,
-    WorkerCheckpointEvent, WorkerResultEvent, WorkerStage, WorkerState, ratio,
+    WorkerCheckpointEvent, WorkerResultEvent, WorkerStage, ratio,
 )
 from api.video_generation.wan.inference import GenerationRequest as WanRequest, generate as generate_wan
 
@@ -49,10 +47,7 @@ def run(connection: Connection, request: H3Request | WanRequest, model_id: Model
                 frames, fps, audio_streams = align_num_frames(request.duration), 24, 1
         send(connection, WorkerResultEvent(
             output=str(request.output),
-            result=GenerationResult(
-                duration=ratio(frames, fps), frame_rate=ratio(fps),
-                width=request.width, height=request.height, video_streams=1, audio_streams=audio_streams,
-            ),
+            result=GenerationResult(duration=ratio(frames, fps), frame_rate=ratio(fps), width=request.width, height=request.height, video_streams=1, audio_streams=audio_streams),
         ))
     except Exception as exc:
         log_failure(logger, "Video-generation worker failed", exc)

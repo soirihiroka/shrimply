@@ -312,8 +312,7 @@ pub struct SvgColorOverride {
     pub replacement: Color<u8>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[shrimply_property_model::model_enum(no_default)]
 pub enum SvgPaintKind {
     Fill,
     Stroke,

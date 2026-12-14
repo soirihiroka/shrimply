@@ -1,9 +1,10 @@
 use crate::{
-    Component, Controls, Frame, Theme,
+    Component, Controls, Frame, GlassHandle, Role, Theme,
     canvas::{Rect, Vec2, ika_rect, vec2},
+    math::is_empty,
 };
 use nori::split::Axis;
-use nori_theme::ThumbDetail;
+use nori_theme::{ButtonState, ScaleStyle, ThumbDetail};
 use std::hash::Hash;
 
 /// A normalized range, increasing rightward or downward. The host owns capture and the value's unit.
@@ -26,15 +27,7 @@ impl<'a, A> Scale<'a, A> {
         }
     }
 
-    pub fn axis(mut self, axis: Axis) -> Self {
-        self.axis = axis;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
+    crate::setters!(axis: Axis, disabled: bool);
 }
 
 /// Place a vertical popover beside the trigger, keeping the track on screen.
@@ -122,7 +115,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     pub fn drag_slider(&mut self, position: Vec2, shift: bool, page: f32) -> Option<f32> {
         let action = self.captured()?;
         if self.slider.is_none() {
-            let target = self.targets().iter().rev().find(|t| t.action == action)?;
+            let target = self.find_target(action)?;
             self.slider = Some(target.slider?.begin(position, shift, page));
         }
         Some(self.slider.as_mut()?.update(position, shift))
@@ -146,11 +139,13 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
     ) {
         self.render(frame, bounds, |scale, frame, bounds, state| {
             paint(frame, bounds, scale.fraction);
-            if state.focused {
-                frame
-                    .painter
-                    .focus_ring(bounds, 0., frame.theme.scale_style(0., 0.).focus);
-            }
+            frame.painter.focus_ring_if(
+                state.focused,
+                bounds,
+                0.,
+                0.,
+                frame.theme.scale_style(0., 0.).focus,
+            );
             None
         });
     }
@@ -159,14 +154,9 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         mut self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        paint: impl FnOnce(
-            &Self,
-            &mut Frame<'_, A, T>,
-            Rect,
-            nori_theme::ButtonState,
-        ) -> Option<(Rect, nori_theme::ScaleStyle)>,
+        paint: impl FnOnce(&Self, &mut Frame<'_, A, T>, Rect, ButtonState) -> Option<(Rect, ScaleStyle)>,
     ) {
-        if bounds.size().min_element() <= 0. {
+        if is_empty(bounds) {
             return;
         }
         if !self.disabled
@@ -178,7 +168,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         self.fraction = self.fraction.clamp(0., 1.);
         let handle = frame
             .interactive_control(
-                (self.action, self.label, crate::Role::Slider),
+                (self.action, self.label, Role::Slider),
                 bounds,
                 false,
                 self.disabled,
@@ -223,8 +213,8 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         &self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        state: nori_theme::ButtonState,
-    ) -> Option<(Rect, nori_theme::ScaleStyle)> {
+        state: ButtonState,
+    ) -> Option<(Rect, ScaleStyle)> {
         let (_, press, hover) = frame.control_motion(
             self.action,
             self.label,
@@ -234,8 +224,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let style = frame
             .theme
             .scale_style(hover.clamp(0., 1.), press.clamp(0., 1.));
-        let axis = self.axis;
-        let vertical = axis == Axis::Vertical;
+        let vertical = self.axis == Axis::Vertical;
         let orient = |along, across| {
             if vertical {
                 vec2(across, along)
@@ -243,7 +232,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
                 vec2(along, across)
             }
         };
-        let length = axis.coordinate(bounds.size());
+        let length = self.axis.coordinate(bounds.size());
         let inset = style.inset.min(length * 0.5);
         let at = |distance| bounds.center() + orient(distance - length * 0.5, 0.);
         let value = (length - 2. * inset) * self.fraction;
@@ -262,7 +251,6 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             style.thickness
         };
         let painter = &frame.painter;
-        let canvas = painter.canvas();
         let bar = |from: f32, to: f32, ink| {
             if to > from {
                 painter.rect_filled(
@@ -288,16 +276,18 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let thumb = Rect::from_center_size(center, size);
         let radius = size.min_element() * 0.5;
         if let ThumbDetail::Glass(glass) = style.detail {
-            crate::GlassHandle::new(glass, style.thumb, press, state.pressed)
-                .paint(canvas, thumb, 1.);
+            GlassHandle::new(glass, style.thumb, press, state.pressed).paint(
+                painter.canvas(),
+                thumb,
+                1.,
+            );
         } else {
+            let canvas = painter.canvas();
             canvas.offset_shadow(ika_rect(thumb), radius, vec2(0., 2.), 0., 4., style.shadow);
             canvas.outer_shadow(ika_rect(thumb), radius, 1., 0., style.outline);
             painter.rect_filled(thumb, radius, style.thumb);
         }
-        if state.focused {
-            painter.focus_ring(thumb.outset(Vec2::splat(2.)), radius + 2., style.focus);
-        }
+        painter.focus_ring_if(state.focused, thumb, radius, 2., style.focus);
         Some((thumb, style))
     }
 }

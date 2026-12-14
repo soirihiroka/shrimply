@@ -1,6 +1,6 @@
 use serde_json::Value;
 use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect};
-use shrimply_editor_state::player_state::{self, ProjectChange};
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::ItemAddress;
 use shrimply_property_model::modifier_model::ModifierModel;
 
@@ -15,9 +15,7 @@ impl InspectorController {
             self.project
                 .borrow()
                 .audio_item(address)
-                .is_some_and(|item| {
-                    item.beat_detection && shrimply_audio_engine::beat::is_loading(item.id)
-                })
+                .is_some_and(|i| i.beat_detection && shrimply_audio_engine::beat::is_loading(i.id))
         })
     }
 
@@ -28,28 +26,21 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
     ) -> Result<(), String> {
         let project = self.project.borrow();
-        let idx = || {
-            path.strip_prefix("/modifiers/")
-                .and_then(|rest| rest.split_once('/'))
-                .and_then(|(i, _)| i.parse::<usize>().ok())
-        };
-        let ok = match target {
-            InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
-                project.video_item(address).is_some_and(|i| {
-                    idx()
-                        .and_then(|n| i.modifiers.get(n))
-                        .is_some_and(|m| m.id == modifier_id)
-                })
-            }
-            InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => {
-                project.audio_item(address).is_some_and(|i| {
-                    idx()
-                        .and_then(|n| i.modifiers.get(n))
-                        .is_some_and(|m| m.id == modifier_id)
-                })
-            }
+        let idx = path
+            .strip_prefix("/modifiers/")
+            .and_then(|r| r.split_once('/'))
+            .and_then(|(i, _)| i.parse::<usize>().ok());
+        let ok = idx.is_some_and(|n| match target {
+            InspectorTarget::Item(a @ ItemAddress::Video { .. }) => project
+                .video_item(a)
+                .and_then(|i| i.modifiers.get(n))
+                .is_some_and(|m| m.id == modifier_id),
+            InspectorTarget::Item(a @ ItemAddress::Audio { .. }) => project
+                .audio_item(a)
+                .and_then(|i| i.modifiers.get(n))
+                .is_some_and(|m| m.id == modifier_id),
             _ => false,
-        };
+        });
         ok.then_some(())
             .ok_or_else(|| "modifier is no longer available".into())
     }
@@ -61,8 +52,8 @@ impl InspectorController {
         timeline_id: uuid::Uuid,
     ) -> Result<(), String> {
         let project = self.project.borrow();
-        if let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target
-            && let Some(item) = project.video_item(address)
+        if let InspectorTarget::Item(a @ ItemAddress::Video { .. }) = target
+            && let Some(item) = project.video_item(a)
             && let Some(id) = crate::transform::timeline_id(&item.transform, path)
         {
             return (id == timeline_id)
@@ -73,7 +64,7 @@ impl InspectorController {
             target_value(&project, target).ok_or("inspector target is no longer available")?;
         let current = value
             .pointer(path)
-            .and_then(|timeline| timeline.get("id"))
+            .and_then(|t| t.get("id"))
             .and_then(Value::as_str)
             .and_then(|id| uuid::Uuid::parse_str(id).ok());
         (current == Some(timeline_id))
@@ -141,44 +132,41 @@ impl InspectorController {
                 changed
             }
             ModifierOp::Move { id, offset } => {
-                let index = item
+                let i = item
                     .modifiers
                     .iter()
                     .position(|m| m.id == id)
                     .ok_or("audio modifier is no longer available")?;
-                let dest = index
+                let dest = i
                     .checked_add_signed(offset)
                     .filter(|&d| d < item.modifiers.len())
                     .ok_or("audio modifier cannot be moved outside the chain")?;
-                item.modifiers.swap(index, dest);
+                item.modifiers.swap(i, dest);
                 true
             }
             ModifierOp::Remove(id) => {
-                let index = item
+                let i = item
                     .modifiers
                     .iter()
                     .position(|m| m.id == id)
                     .ok_or("audio modifier is no longer available")?;
                 #[cfg(not(target_arch = "wasm32"))]
-                if matches!(item.modifiers[index].effect, AudioModifierEffect::Cache(_)) {
+                if matches!(item.modifiers[i].effect, AudioModifierEffect::Cache(_)) {
                     shrimply_audio_engine::modifier_cache::invalidate(id)?;
                 }
-                item.modifiers.remove(index);
+                item.modifiers.remove(i);
                 true
             }
         };
         if changed {
             shrimply_project_document::project::commit_edit(&project, commit);
             drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                ProjectChange {
-                    audio: true,
-                    audio_waveforms: true,
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
+            self.refresh(ProjectChange {
+                audio: true,
+                audio_waveforms: true,
+                inspector: true,
+                ..Default::default()
+            });
         }
         Ok(())
     }
@@ -190,18 +178,18 @@ impl InspectorController {
     ) -> Result<String, String> {
         let project = self.project.borrow();
         let name = match target {
-            InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => {
+            InspectorTarget::Item(a @ ItemAddress::Audio { .. }) => {
                 let m = project
-                    .audio_item(address)
-                    .and_then(|item| item.modifiers.iter().find(|m| m.id == id))
+                    .audio_item(a)
+                    .and_then(|i| i.modifiers.iter().find(|m| m.id == id))
                     .ok_or("audio modifier is no longer available")?;
                 self.property_clipboard.borrow_mut().copy_audio_modifier(m);
                 m.effect.display_name().to_string()
             }
-            InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
+            InspectorTarget::Item(a @ ItemAddress::Video { .. }) => {
                 let m = project
-                    .video_item(address)
-                    .and_then(|item| item.modifiers.iter().find(|m| m.id == id))
+                    .video_item(a)
+                    .and_then(|i| i.modifiers.iter().find(|m| m.id == id))
                     .ok_or("visual modifier is no longer available")?;
                 self.property_clipboard.borrow_mut().copy_visual_modifier(m);
                 m.effect.display_name().to_string()
@@ -209,32 +197,24 @@ impl InspectorController {
             _ => return Err("modifier copy requires an audio or video item".into()),
         };
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh_inspector();
         Ok(name)
     }
 
     pub(crate) fn can_paste_modifiers(&self, target: &InspectorTarget) -> bool {
-        let InspectorTarget::Item(
-            address @ (ItemAddress::Audio { .. } | ItemAddress::Video { .. }),
-        ) = target
+        let InspectorTarget::Item(a @ (ItemAddress::Audio { .. } | ItemAddress::Video { .. })) =
+            target
         else {
             return false;
         };
         self.property_clipboard
             .borrow()
-            .can_append_modifiers(&self.project.borrow(), std::slice::from_ref(address))
+            .can_append_modifiers(&self.project.borrow(), std::slice::from_ref(a))
     }
 
     pub(crate) fn paste_modifiers(&self, target: &InspectorTarget) -> Result<usize, String> {
-        let InspectorTarget::Item(
-            address @ (ItemAddress::Audio { .. } | ItemAddress::Video { .. }),
-        ) = target
+        let InspectorTarget::Item(a @ (ItemAddress::Audio { .. } | ItemAddress::Video { .. })) =
+            target
         else {
             return Err("modifier paste requires an audio or video item".into());
         };
@@ -242,22 +222,19 @@ impl InspectorController {
         let result = self
             .property_clipboard
             .borrow()
-            .append_modifiers(&mut project, std::slice::from_ref(address));
+            .append_modifiers(&mut project, std::slice::from_ref(a));
         if !result.changed {
             return Ok(0);
         }
         shrimply_project_document::project::commit_edit(&project, "paste-item-modifiers");
         drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                audio: result.audio,
-                audio_waveforms: result.audio_waveforms,
-                video: result.video,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            audio: result.audio,
+            audio_waveforms: result.audio_waveforms,
+            video: result.video,
+            inspector: true,
+            ..Default::default()
+        });
         Ok(result.modifiers_added)
     }
 }

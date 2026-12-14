@@ -457,10 +457,7 @@ impl<const N: usize> Axes<N> {
 
 impl Axes<2> {
     fn read_2d(args: &ArgMap) -> Result<Self, String> {
-        Self::read(
-            args,
-            [("x", [-5., 5.], 320., 1.), ("y", [-3., 3.], 180., -1.)],
-        )
+        Self::read(args, coordinates::SPECS_2D)
     }
     fn x(self) -> Axis {
         self.0[0]
@@ -472,14 +469,7 @@ impl Axes<2> {
 
 impl Axes<3> {
     fn read_3d(args: &ArgMap) -> Result<Self, String> {
-        Self::read(
-            args,
-            [
-                ("x", [-3., 3.], 220., 1.),
-                ("y", [-3., 3.], 220., 1.),
-                ("z", [-3., 3.], 180., 1.),
-            ],
-        )
+        Self::read(args, coordinates::SPECS_3D)
     }
 }
 

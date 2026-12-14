@@ -50,6 +50,7 @@ shrimply-resource-pipeline.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika-video-render.workspace = true
 shrimply-preview-render-vulkan.workspace = true
+shrimply-rpc.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
 shrimply-cli.workspace = true
@@ -59,7 +60,8 @@ winit = { workspace = true, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
-futures-lite.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
 shrimply-local-ipc = { workspace = true, features = ["portal"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

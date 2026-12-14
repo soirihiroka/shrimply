@@ -5,10 +5,14 @@ mod layered;
 
 use serde_json::Value;
 use shrimply_editor_state::player_state::{self, PlayerEvent, PositionChange};
-use shrimply_project_document::project::ItemAddress;
+use shrimply_project_document::project::{ItemAddress, Time};
+use shrimply_property_model::timeline_value::{
+    CurveEditPolicy, CurveKeyframeInsert, TimelineBool, edit_curve_value,
+};
 use shrimply_timeline_edit::selection_state;
 use std::rc::Rc;
 
+use crate::model::{EditKind, INSPECTOR_EDIT_COMMIT, ModifierOp, default_commit};
 use crate::{ControlKind, InspectorCommit, InspectorControl, InspectorTarget};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,30 +115,28 @@ impl crate::InspectorController {
                 self.normalize_pdf_page(&self.target())
                     .expect("PDF page normalization must succeed");
             }
-            let mut changed = fonts_ready | pdf;
-            changed |= self.poll_ebi_parameters();
-            changed |= crate::video::blender::poll_metadata();
-            changed |= crate::manim_parameters::poll_scenes();
-            changed |= self.poll_metadata();
-            changed |= self.visual_sources.borrow_mut().poll();
-            changed |= self.voice_models.borrow_mut().poll();
-            changed |= self.camera_models.borrow_mut().poll();
+            let mut changed = fonts_ready
+                | pdf
+                | self.poll_ebi_parameters()
+                | crate::video::blender::poll_metadata()
+                | crate::manim_parameters::poll_scenes()
+                | self.poll_metadata()
+                | self.visual_sources.borrow_mut().poll()
+                | self.voice_models.borrow_mut().poll()
+                | self.camera_models.borrow_mut().poll();
             let rev = shrimply_resource_pipeline::process::revision();
             if self.last_process_revision.replace(rev) != rev {
-                changed |= self.poll_camera_analysis();
-                changed |= self.poll_sam2_analysis();
-                changed |= self.poll_transparent_fill_analysis();
-                changed |= self.poll_caches();
+                changed |= self.poll_camera_analysis()
+                    | self.poll_sam2_analysis()
+                    | self.poll_transparent_fill_analysis()
+                    | self.poll_caches();
             }
-            changed |= self.poll_tts();
-            changed |= self.poll_video_generation();
+            changed |= self.poll_tts() | self.poll_video_generation();
             let loading = self.audio_beat_detection_loading(&self.target());
             self.beat_detection_loading.replace(loading) != loading || changed
         }
         #[cfg(target_arch = "wasm32")]
-        {
-            self.poll_tts()
-        }
+        self.poll_tts()
     }
 
     pub fn poll_metadata(&self) -> bool {
@@ -151,11 +153,7 @@ impl crate::InspectorController {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn populate_voice_model_control(
-        &self,
-        server_url: &str,
-        control: &mut crate::InspectorControl,
-    ) {
+    pub fn populate_voice_model_control(&self, server_url: &str, control: &mut InspectorControl) {
         self.voice_models.borrow_mut().populate(server_url, control);
     }
 
@@ -175,7 +173,7 @@ impl crate::InspectorController {
         if value == "__paste__" {
             return self.paste_modifiers(target).map(|_| ());
         }
-        self.edit_modifier(target, crate::model::ModifierOp::Add(value))
+        self.edit_modifier(target, ModifierOp::Add(value))
     }
 
     pub fn apply_basic_action(
@@ -183,59 +181,47 @@ impl crate::InspectorController {
         target: &InspectorTarget,
         action: &BasicInspectorAction,
     ) -> Result<Option<String>, String> {
-        use crate::model::ModifierOp;
+        use BasicInspectorAction::*;
         match action {
-            BasicInspectorAction::CopyModifier { id } => {
+            CopyModifier { id } => {
                 let name = self.copy_modifier(target, *id)?;
                 return Ok(Some(shrimply_i18n::text_args(
                     "%{name} copied",
                     &[("name", name)],
                 )));
             }
-            BasicInspectorAction::SetModifierEnabled { id, enabled } => self.edit_modifier(
+            SetModifierEnabled { id, enabled } => self.edit_modifier(
                 target,
                 ModifierOp::SetEnabled {
                     id: *id,
                     enabled: *enabled,
                 },
             ),
-            BasicInspectorAction::ResetModifier { id } => {
-                self.edit_modifier(target, ModifierOp::Reset(*id))
-            }
-            BasicInspectorAction::MoveModifier { id, offset } => self.edit_modifier(
+            ResetModifier { id } => self.edit_modifier(target, ModifierOp::Reset(*id)),
+            MoveModifier { id, offset } => self.edit_modifier(
                 target,
                 ModifierOp::Move {
                     id: *id,
                     offset: *offset,
                 },
             ),
-            BasicInspectorAction::RemoveModifier { id } => {
-                self.edit_modifier(target, ModifierOp::Remove(*id))
-            }
-            BasicInspectorAction::SetAlphaMask {
+            RemoveModifier { id } => self.edit_modifier(target, ModifierOp::Remove(*id)),
+            SetAlphaMask {
                 target: mask,
                 enabled,
             } => self.set_alpha_mask_enabled(target, *mask, *enabled),
             #[cfg(target_arch = "wasm32")]
-            BasicInspectorAction::ReloadAsset { .. } => {
-                Err("Reload requires access to the original source".into())
-            }
+            ReloadAsset { .. } => Err("Reload requires access to the original source".into()),
             #[cfg(not(target_arch = "wasm32"))]
-            BasicInspectorAction::ReloadAsset { asset, kind } => {
-                crate::video::reload_asset(asset, *kind)
-            }
-            BasicInspectorAction::Live(action) => self
+            ReloadAsset { asset, kind } => crate::video::reload_asset(asset, *kind),
+            Live(action) => self
                 .activate_live_action(target, *action)
                 .expect("live card actions must be handled"),
-            BasicInspectorAction::ResetFields { values } => self.set_values(target, values),
-            BasicInspectorAction::ResetVideo(reset) => self.reset_video(target, reset),
-            BasicInspectorAction::ResetManim(reset) => self.reset_manim(target, reset),
-            BasicInspectorAction::ResetManimParameters(reset) => {
-                self.reset_manim_parameters(target, reset)
-            }
-            BasicInspectorAction::SetBoolean { path, value } => {
-                self.set_value(target, path, Value::Bool(*value))
-            }
+            ResetFields { values } => self.set_values(target, values),
+            ResetVideo(reset) => self.reset_video(target, reset),
+            ResetManim(reset) => self.reset_manim(target, reset),
+            ResetManimParameters(reset) => self.reset_manim_parameters(target, reset),
+            SetBoolean { path, value } => self.set_value(target, path, Value::Bool(*value)),
         }
         .map(|()| None)
     }
@@ -250,15 +236,16 @@ impl crate::InspectorController {
             return self.apply_speech_control(target, control, crate::tts::Change::Value(value));
         }
         if crate::live::automation_id(&control.path).is_some() {
-            use crate::live::AutomationEdit;
             let edit = if control.kind == ControlKind::LayeredBoolean {
-                AutomationEdit::Boolean(value.parse().map_err(|_| "Invalid device value")?)
+                crate::live::AutomationEdit::Boolean(
+                    value.parse().map_err(|_| "Invalid device value")?,
+                )
             } else {
-                let value = value.parse::<f32>().map_err(|_| "Invalid device value")?;
-                if !value.is_finite() {
+                let n = value.parse::<f32>().map_err(|_| "Invalid device value")?;
+                if !n.is_finite() {
                     return Err("Device value must be finite".into());
                 }
-                AutomationEdit::Number(value)
+                crate::live::AutomationEdit::Number(n)
             };
             return self
                 .edit_live_automation(target, control, edit)
@@ -281,17 +268,22 @@ impl crate::InspectorController {
         }
         match control.action {
             Some(crate::InspectorControlAction::SetSam2Model { modifier_id }) => {
-                let model = serde_json::from_value(Value::String(value.to_string()))
-                    .map_err(|error| format!("invalid SAM2 model: {error}"))?;
-                return self.set_sam2_model(target, modifier_id, model);
+                return self.set_sam2_model(
+                    target,
+                    modifier_id,
+                    crate::present::parse_enum(value, "SAM2 model")?,
+                );
             }
             Some(crate::InspectorControlAction::SetSam2PointLabel {
                 modifier_id,
                 point_id,
             }) => {
-                let label = serde_json::from_value(Value::String(value.to_string()))
-                    .map_err(|error| format!("invalid SAM2 point type: {error}"))?;
-                return self.set_sam2_point_label(target, modifier_id, point_id, label);
+                return self.set_sam2_point_label(
+                    target,
+                    modifier_id,
+                    point_id,
+                    crate::present::parse_enum(value, "SAM2 point type")?,
+                );
             }
             _ => {}
         }
@@ -309,59 +301,91 @@ impl crate::InspectorController {
                 &control.path,
                 (!value.is_empty()).then_some(value),
             ),
-            ControlKind::LayeredNumber => value
-                .parse::<f64>()
-                .map_err(|_| format!("invalid numeric inspector value: {value}"))
-                .and_then(|value| {
-                    let value = control.store_number(value);
+            ControlKind::LayeredNumber => {
+                let stored = control.store_number(
+                    value
+                        .parse::<f64>()
+                        .map_err(|_| format!("invalid numeric inspector value: {value}"))?,
+                );
+                let json =
                     if control.scalar_storage == crate::section::ScalarStorage::UnsignedInteger {
-                        if !value.is_finite()
-                            || value.fract() != 0.0
-                            || !(0.0..=f64::from(u32::MAX)).contains(&value)
+                        if !stored.is_finite()
+                            || stored.fract() != 0.0
+                            || !(0.0..=f64::from(u32::MAX)).contains(&stored)
                         {
-                            return Err("invalid unsigned integer timeline value".to_string());
+                            return Err("invalid unsigned integer timeline value".into());
                         }
-                        Ok(Value::from(value as u32))
+                        Value::from(stored as u32)
                     } else {
-                        finite_number(value)
-                    }
-                })
-                .and_then(|value| {
-                    self.set_timeline_base_with_commit(
-                        target,
-                        &control.path,
-                        value,
-                        control_commit(control),
-                    )
-                }),
-            ControlKind::LayeredText => self.set_text_value(
+                        serde_json::Number::from_f64(stored)
+                            .map(Value::Number)
+                            .ok_or("timeline value must be finite")?
+                    };
+                self.set_timeline_base_with_commit(
+                    target,
+                    &control.path,
+                    json,
+                    control_commit(control),
+                )
+            }
+            ControlKind::LayeredText => self.edit_json_timeline::<String>(
                 target,
                 &control.path,
-                value.to_string(),
+                EditKind::Live,
                 control_commit(control),
+                |v, rt| {
+                    let time = rt
+                        .keyframe_playhead
+                        .ok_or("text keyframe time is no longer available")?;
+                    Ok(crate::timeline::edit_text_value(
+                        v,
+                        time,
+                        value.into(),
+                        rt.frame_step,
+                    ))
+                },
             ),
-            ControlKind::LayeredBoolean => value
-                .parse::<bool>()
-                .map_err(|_| format!("invalid boolean inspector value: {value}"))
-                .and_then(|value| self.set_bool_value(target, &control.path, value)),
+            ControlKind::LayeredBoolean => {
+                let next: bool = value
+                    .parse()
+                    .map_err(|_| format!("invalid boolean inspector value: {value}"))?;
+                self.edit_json_timeline::<TimelineBool>(
+                    target,
+                    &control.path,
+                    EditKind::Live,
+                    InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT),
+                    |v, rt| {
+                        let time = rt
+                            .keyframe_playhead
+                            .ok_or("boolean keyframe time is no longer available")?;
+                        Ok(crate::keyframe_model::set_discrete_value(
+                            v,
+                            time,
+                            next.into(),
+                            rt.frame_step,
+                        ))
+                    },
+                )
+            }
             ControlKind::LayeredSelector => self.set_timeline_base_with_commit(
                 target,
                 &control.path,
-                Value::String(value.to_string()),
+                Value::String(value.into()),
                 control_commit(control),
             ),
-            ControlKind::Number => value
-                .parse::<f64>()
-                .map(|value| {
-                    let stored = control.store_number(value);
-                    if control.integer {
-                        (stored.round() as i64).to_string()
-                    } else {
-                        stored.to_string()
-                    }
-                })
-                .map_err(|_| format!("invalid numeric inspector value: {value}"))
-                .and_then(|value| self.set_basic_regular_value(target, control, &value)),
+            ControlKind::Number => {
+                let stored = control.store_number(
+                    value
+                        .parse::<f64>()
+                        .map_err(|_| format!("invalid numeric inspector value: {value}"))?,
+                );
+                let text = if control.integer {
+                    (stored.round() as i64).to_string()
+                } else {
+                    stored.to_string()
+                };
+                self.set_basic_regular_value(target, control, &text)
+            }
             _ => self.set_basic_regular_value(target, control, value),
         }
     }
@@ -379,7 +403,7 @@ impl crate::InspectorController {
             ControlKind::Color | ControlKind::LayeredColor => 4,
             _ => return Err("inspector control does not have numeric components".into()),
         };
-        if values.len() != expected || values.iter().any(|value| !value.is_finite()) {
+        if values.len() != expected || values.iter().any(|v| !v.is_finite()) {
             return Err(format!(
                 "inspector control requires {expected} finite components"
             ));
@@ -395,7 +419,32 @@ impl crate::InspectorController {
                 values[3] as u8,
             );
             if control.kind == ControlKind::LayeredColor {
-                return self.set_color_value(target, &control.path, color, control_commit(control));
+                return self.edit_json_timeline::<shrimply_property_model::Color<u8>>(
+                    target,
+                    &control.path,
+                    EditKind::Live,
+                    control_commit(control),
+                    |v, rt| {
+                        let time = rt
+                            .keyframe_playhead
+                            .ok_or("color keyframe time is no longer available")?;
+                        Ok(edit_curve_value(
+                            v,
+                            time,
+                            color,
+                            PartialEq::eq,
+                            CurveEditPolicy {
+                                unchanged_keyframe_is_noop: true,
+                                insert: if v.value_at(rt.local_time.unwrap_or(Time::ZERO)) == color
+                                {
+                                    CurveKeyframeInsert::Skip
+                                } else {
+                                    CurveKeyframeInsert::Default
+                                },
+                            },
+                        ))
+                    },
+                );
             }
             if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
                 && !control.commit_name.is_empty()
@@ -416,6 +465,7 @@ impl crate::InspectorController {
                 }
             }
         }
+        let m = control.store_multiplier;
         if let Some(crate::InspectorControlAction::SetSam2PointPosition {
             modifier_id,
             point_id,
@@ -425,63 +475,65 @@ impl crate::InspectorController {
                 target,
                 modifier_id,
                 point_id,
-                values[0] * control.store_multiplier,
-                values[1] * control.store_multiplier,
+                values[0] * m,
+                values[1] * m,
             );
         }
-        if control.kind == ControlKind::LayeredVector2 {
-            return self.set_vector2_value(
-                target,
-                &control.path,
-                values[0] * control.store_multiplier,
-                values[1] * control.store_multiplier,
-                control_commit(control),
-            );
+        match control.kind {
+            ControlKind::LayeredVector2 => {
+                return self.set_vector2_value(
+                    target,
+                    &control.path,
+                    values[0] * m,
+                    values[1] * m,
+                    control_commit(control),
+                );
+            }
+            ControlKind::LayeredVector3 => {
+                return self.set_vector3_value(
+                    target,
+                    &control.path,
+                    values[0] * m,
+                    values[1] * m,
+                    values[2] * m,
+                    control_commit(control),
+                );
+            }
+            _ => {}
         }
-        if control.kind == ControlKind::LayeredVector3 {
-            return self.set_vector3_value(
-                target,
-                &control.path,
-                values[0] * control.store_multiplier,
-                values[1] * control.store_multiplier,
-                values[2] * control.store_multiplier,
-                control_commit(control),
-            );
-        }
-        let values: Vec<_> = values
+        let encoded: Vec<_> = values
             .iter()
             .enumerate()
             .map(|(i, &v)| {
-                let text = if control.kind == ControlKind::Color {
-                    (v as u8).to_string()
-                } else {
-                    (v * control.store_multiplier).to_string()
-                };
-                (i, text)
+                (
+                    i,
+                    if control.kind == ControlKind::Color {
+                        (v as u8).to_string()
+                    } else {
+                        (v * m).to_string()
+                    },
+                )
             })
             .collect();
-        let is_transition = matches!(target, InspectorTarget::Transition { .. });
-        let (kind, commit) = if !control.commit_name.is_empty() {
-            if control.commit_immediately {
-                (
-                    crate::model::EditKind::Structural,
-                    InspectorCommit::Immediate(&control.commit_name),
-                )
-            } else if is_transition {
-                (crate::model::EditKind::Live, InspectorCommit::Deferred)
-            } else {
-                (
-                    crate::model::EditKind::Live,
-                    InspectorCommit::Coalesced(&control.commit_name),
-                )
-            }
+        let (kind, commit) = if control.commit_name.is_empty() {
+            (
+                EditKind::Live,
+                InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT),
+            )
+        } else if control.commit_immediately {
+            (
+                EditKind::Structural,
+                InspectorCommit::Immediate(&control.commit_name),
+            )
+        } else if matches!(target, InspectorTarget::Transition { .. }) {
+            (EditKind::Live, InspectorCommit::Deferred)
         } else {
             (
-                crate::model::EditKind::Live,
-                InspectorCommit::Coalesced(crate::model::INSPECTOR_EDIT_COMMIT),
+                EditKind::Live,
+                InspectorCommit::Coalesced(&control.commit_name),
             )
         };
-        self.set_components_with_commit(target, &control.path, &values, kind, commit)
+        self.set_components_with_commit(target, &control.path, &encoded, kind, commit)
     }
 
     pub fn set_basic_control_fraction(
@@ -506,11 +558,12 @@ impl crate::InspectorController {
         control: &InspectorControl,
     ) -> Result<(), String> {
         if control.speech.is_some() {
-            if matches!(control.kind, ControlKind::Text | ControlKind::MultilineText) {
-                return self.finish_live_inspector_edit(target);
-            }
-            self.finish_live_edit();
-            return Ok(());
+            return if matches!(control.kind, ControlKind::Text | ControlKind::MultilineText) {
+                self.finish_live_inspector_edit(target)
+            } else {
+                self.finish_live_edit();
+                Ok(())
+            };
         }
         let deferred_caption_text =
             matches!(target, InspectorTarget::Item(ItemAddress::Caption { .. }))
@@ -558,50 +611,41 @@ impl crate::InspectorController {
         control: &InspectorControl,
         value: &str,
     ) -> Result<(), String> {
-        if matches!(target, InspectorTarget::Transition { .. }) && !control.commit_name.is_empty() {
-            self.set_transition_field(
+        let named = !control.commit_name.is_empty();
+        match target {
+            InspectorTarget::Transition { .. } if named => self.set_transition_field(
                 target,
                 &control.path,
                 value,
                 &control.commit_name,
                 control.commit_immediately,
-            )
-        } else if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
-            && !control.commit_name.is_empty()
-        {
-            self.set_video_field(
+            ),
+            InspectorTarget::Item(ItemAddress::Video { .. }) if named => self.set_video_field(
                 target,
                 &control.path,
                 value,
                 &control.commit_name,
                 control.commit_immediately,
-            )
-        } else if matches!(target, InspectorTarget::Item(ItemAddress::Caption { .. }))
-            && !control.commit_name.is_empty()
-        {
-            let commit = if control.kind == ControlKind::MultilineText {
-                InspectorCommit::Deferred
-            } else {
-                InspectorCommit::Coalesced(&control.commit_name)
-            };
-            self.set_field_with_commit(
-                target,
-                &control.path,
-                value,
-                crate::model::EditKind::Live,
-                commit,
-            )
-        } else if matches!(target, InspectorTarget::Item(ItemAddress::Audio { .. }))
-            && control.path.starts_with("/modifiers/")
-        {
-            let kind = if control.kind == ControlKind::Number {
-                crate::model::EditKind::Live
-            } else {
-                crate::model::EditKind::Structural
-            };
-            self.set_field_with_kind(target, &control.path, value, kind)
-        } else {
-            self.set_field(target, &control.path, value)
+            ),
+            InspectorTarget::Item(ItemAddress::Caption { .. }) if named => {
+                let commit = if control.kind == ControlKind::MultilineText {
+                    InspectorCommit::Deferred
+                } else {
+                    InspectorCommit::Coalesced(&control.commit_name)
+                };
+                self.set_field_with_commit(target, &control.path, value, EditKind::Live, commit)
+            }
+            InspectorTarget::Item(ItemAddress::Audio { .. })
+                if control.path.starts_with("/modifiers/") =>
+            {
+                let kind = if control.kind == ControlKind::Number {
+                    EditKind::Live
+                } else {
+                    EditKind::Structural
+                };
+                self.set_field_with_commit(target, &control.path, value, kind, default_commit(kind))
+            }
+            _ => self.set_field(target, &control.path, value),
         }
     }
 }
@@ -618,10 +662,4 @@ fn control_commit(control: &InspectorControl) -> InspectorCommit<'_> {
     } else {
         InspectorCommit::Coalesced(&control.commit_name)
     }
-}
-
-fn finite_number(value: f64) -> Result<Value, String> {
-    serde_json::Number::from_f64(value)
-        .map(Value::Number)
-        .ok_or_else(|| "timeline value must be finite".to_string())
 }

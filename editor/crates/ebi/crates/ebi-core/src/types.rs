@@ -198,15 +198,12 @@ impl FnCapabilities {
 }
 impl std::fmt::Display for FnCapabilities {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut separator = "";
-        for capability in FnCapability::ALL
-            .into_iter()
-            .filter(|capability| self.contains(*capability))
-        {
-            write!(f, "{separator}{}", capability.name())?;
-            separator = ", ";
-        }
-        Ok(())
+        fmt_joined(
+            f,
+            FnCapability::ALL.into_iter().filter(|c| self.contains(*c)),
+            ", ",
+            |f, c| f.write_str(c.name()),
+        )
     }
 }
 

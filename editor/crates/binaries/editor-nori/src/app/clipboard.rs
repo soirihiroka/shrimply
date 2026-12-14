@@ -7,7 +7,7 @@ pub(super) enum CopyText {
     Selection(String),
     Performance,
     Version,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     Log(PathBuf),
 }
 
@@ -18,7 +18,7 @@ impl CopyText {
             Self::Marker => Ok(timeline::TIMELINE_CLIPBOARD_MARKER.into()),
             Self::Performance => Ok(shrimply_components_core::performance::report_json()),
             Self::Version => Ok(launcher::about_version().into()),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Self::Log(path) => std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display())),
         }

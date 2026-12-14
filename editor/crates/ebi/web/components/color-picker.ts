@@ -20,48 +20,31 @@ const PALETTE: readonly (readonly [string, string])[] = [
   ["Dark Gray 1", "#77767b"], ["Dark Gray 2", "#5e5c64"], ["Dark Gray 3", "#3d3846"], ["Dark Gray 4", "#241f31"], ["Black", "#000000"],
 ];
 
-const CHECK_ICON =
-  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 4.3 6.5 11 2.8 7.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const CLOSE_ICON =
-  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-const PICKER_ICON =
-  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m11.8 2.2 2 2-1.7 1.7.7.7-1 1-.7-.7-4.8 4.8L3.5 13l-1-.5.5-2.8L7.8 4.9l-.7-.7 1-1 .7.7z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>';
+const svgIcon = (path: string) => `<svg viewBox="0 0 16 16" aria-hidden="true">${path}</svg>`;
+const CHECK_ICON = svgIcon('<path d="M13.2 4.3 6.5 11 2.8 7.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>');
+const CLOSE_ICON = svgIcon('<path d="M4 4l8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>');
+const PICKER_ICON = svgIcon('<path d="m11.8 2.2 2 2-1.7 1.7.7.7-1 1-.7-.7-4.8 4.8L3.5 13l-1-.5.5-2.8L7.8 4.9l-.7-.7 1-1 .7.7z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>');
 
 function byteHex(value: number) {
   return clamp(Math.round(value), 0, 255).toString(16).padStart(2, "0");
 }
 
-export function formatHex(color: Rgba, withAlpha: boolean): string {
+export function formatHex(color: Rgba, withAlpha: boolean, alwaysAlpha = false): string {
   const base = `#${byteHex(color.r)}${byteHex(color.g)}${byteHex(color.b)}`;
-  return withAlpha && color.a < 255 ? `${base}${byteHex(color.a)}` : base;
+  return withAlpha && (alwaysAlpha || color.a < 255) ? `${base}${byteHex(color.a)}` : base;
 }
 
 function formatHexDisplay(color: Rgba, withAlpha: boolean): string {
-  const base = `#${byteHex(color.r)}${byteHex(color.g)}${byteHex(color.b)}`;
-  return (withAlpha ? `${base}${byteHex(color.a)}` : base).toUpperCase();
+  return formatHex(color, withAlpha, true).toUpperCase();
 }
 
 export function parseHexColor(text: string, withAlpha = true): Rgba | null {
   const raw = text.trim().replace(/^#/, "");
-  if (!/^[\da-f]+$/i.test(raw)) return null;
-  let r: number;
-  let g: number;
-  let b: number;
-  let a = 255;
-  if (raw.length === 3 || raw.length === 4) {
-    r = parseInt(raw[0] + raw[0], 16);
-    g = parseInt(raw[1] + raw[1], 16);
-    b = parseInt(raw[2] + raw[2], 16);
-    if (raw.length === 4) a = parseInt(raw[3] + raw[3], 16);
-  } else if (raw.length === 6 || raw.length === 8) {
-    r = parseInt(raw.slice(0, 2), 16);
-    g = parseInt(raw.slice(2, 4), 16);
-    b = parseInt(raw.slice(4, 6), 16);
-    if (raw.length === 8) a = parseInt(raw.slice(6, 8), 16);
-  } else {
-    return null;
-  }
-  return { r, g, b, a: withAlpha ? a : 255 };
+  if (!/^[\da-f]+$/i.test(raw) || ![3, 4, 6, 8].includes(raw.length)) return null;
+  const short = raw.length <= 4;
+  const ch = (i: number) => parseInt(short ? raw[i] + raw[i] : raw.slice(i * 2, i * 2 + 2), 16);
+  const hasAlpha = raw.length === 4 || raw.length === 8;
+  return { r: ch(0), g: ch(1), b: ch(2), a: withAlpha && hasAlpha ? ch(3) : 255 };
 }
 
 function rgbaEqual(left: Rgba, right: Rgba) {
@@ -464,31 +447,34 @@ export function createColorPicker(options: {
 
     // Keyboard nudging matching components-core/src/math.rs color_selection_key
     const byteStep = 1 / 255;
-    plane.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowLeft") setDraft({ ...draft, v: draft.v - byteStep });
-      else if (event.key === "ArrowRight") setDraft({ ...draft, v: draft.v + byteStep });
-      else if (event.key === "ArrowUp") setDraft({ ...draft, s: draft.s + byteStep });
-      else if (event.key === "ArrowDown") setDraft({ ...draft, s: draft.s - byteStep });
-      else return;
-      event.preventDefault();
-    }, { signal: dialogAbort.signal });
-    hueBar.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowUp" || event.key === "ArrowLeft") setDraft({ ...draft, h: draft.h - 1 });
-      else if (event.key === "ArrowDown" || event.key === "ArrowRight") setDraft({ ...draft, h: draft.h + 1 });
-      else return;
-      event.preventDefault();
-    }, { signal: dialogAbort.signal });
-    alphaBar.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowLeft" || event.key === "ArrowDown") setDraft({ ...draft, a: draft.a - byteStep });
-      else if (event.key === "ArrowRight" || event.key === "ArrowUp") setDraft({ ...draft, a: draft.a + byteStep });
-      else return;
-      event.preventDefault();
-    }, { signal: dialogAbort.signal });
+    const dialogOpts = { signal: dialogAbort.signal };
+    const bindArrows = (target: HTMLElement, delta: Record<string, Partial<Hsva>>) => {
+      target.addEventListener("keydown", (event) => {
+        const patch = delta[event.key];
+        if (!patch) return;
+        event.preventDefault();
+        setDraft({
+          h: draft.h + (patch.h ?? 0),
+          s: draft.s + (patch.s ?? 0),
+          v: draft.v + (patch.v ?? 0),
+          a: draft.a + (patch.a ?? 0),
+        });
+      }, dialogOpts);
+    };
+    bindArrows(plane, {
+      ArrowLeft: { v: -byteStep }, ArrowRight: { v: byteStep },
+      ArrowUp: { s: byteStep }, ArrowDown: { s: -byteStep },
+    });
+    bindArrows(hueBar, { ArrowUp: { h: -1 }, ArrowLeft: { h: -1 }, ArrowDown: { h: 1 }, ArrowRight: { h: 1 } });
+    bindArrows(alphaBar, {
+      ArrowLeft: { a: -byteStep }, ArrowDown: { a: -byteStep },
+      ArrowRight: { a: byteStep }, ArrowUp: { a: byteStep },
+    });
 
     // Close on backdrop click
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) dialog.close();
-    }, { signal: dialogAbort.signal });
+    }, dialogOpts);
 
     dialog.addEventListener("close", () => {
       dialogAbort.abort();

@@ -26,60 +26,54 @@ pub fn draw(draw: Draw<'_>) {
     if draw.frame_step <= Time::ZERO {
         return;
     }
-    let frame_width = draw.frame_step.as_secs_f64() / seconds_per_pixel(draw.width, draw.domain);
-    let minimum_stride = (FRAME_CELL_MIN_WIDTH / frame_width).ceil().max(1.0) as u64;
-    let stride = minimum_stride.next_power_of_two() as i64;
-
-    let first_visible_frame = fraction_floor_i64(draw.domain.0.seconds / draw.frame_step.seconds)
-        .expect("visible keyframe domain exceeds the exact frame range");
-    let first_frame = first_visible_frame.div_euclid(stride) * stride;
-    let last_frame = fraction_floor_i64(draw.domain.1.seconds / draw.frame_step.seconds)
-        .expect("visible keyframe domain exceeds the exact frame range")
-        + 1;
-    let minimum_label_stride = (FRAME_LABEL_MIN_WIDTH / frame_width).ceil().max(5.0) as i64;
-    let label_stride = (minimum_label_stride + 4).div_euclid(5) * 5;
-    let top = draw.ruler_height;
-    let height = (draw.content_height - top).max(0.0);
+    let fw = frame_width(draw.width, draw.domain, draw.frame_step);
+    let stride = ((FRAME_CELL_MIN_WIDTH / fw).ceil().max(1.0) as u64).next_power_of_two() as i64;
+    let frame_of = |t: Time| {
+        fraction_floor_i64(t.seconds / draw.frame_step.seconds)
+            .expect("visible keyframe domain exceeds the exact frame range")
+    };
+    let first_frame = frame_of(draw.domain.0).div_euclid(stride) * stride;
+    let last_frame = frame_of(draw.domain.1) + 1;
+    let label_stride =
+        (((FRAME_LABEL_MIN_WIDTH / fw).ceil().max(5.0) as i64) + 4).div_euclid(5) * 5;
+    let (top, height) = (
+        draw.ruler_height,
+        (draw.content_height - draw.ruler_height).max(0.0),
+    );
     let border = Stroke::new(1.0, draw.border_color);
+    let shade = draw.shade_color.alpha_multiply(FRAME_SHADE_ALPHA);
+    let label_color = draw.foreground_color.alpha_multiply(FRAME_LABEL_ALPHA);
+    let at = |f| Time {
+        seconds: draw.frame_step.seconds * fraction_from_integer(f),
+    };
     let mut frame = first_frame;
     while frame <= last_frame {
-        let start = Time {
-            seconds: draw.frame_step.seconds * fraction_from_integer(frame),
-        };
-        let end = Time {
-            seconds: draw.frame_step.seconds * fraction_from_integer(frame + stride),
-        };
-        let left = time_x(start, draw.width, draw.domain).max(GRAPH_PAD);
-        let right = time_x(end, draw.width, draw.domain).min(draw.width - GRAPH_PAD);
-        if right <= left {
-            frame += stride;
-            continue;
-        }
-        let bounds = Rect::from_min_size(
-            vec2(left as f32, top as f32),
-            vec2((right - left) as f32, height as f32),
-        );
-        if frame.rem_euclid(label_stride) == 0 {
-            draw.painter.rect_filled(
-                bounds,
-                0,
-                draw.shade_color.alpha_multiply(FRAME_SHADE_ALPHA),
+        let left = time_x(at(frame), draw.width, draw.domain).max(GRAPH_PAD);
+        let right = time_x(at(frame + stride), draw.width, draw.domain).min(draw.width - GRAPH_PAD);
+        if right > left {
+            let bounds = Rect::from_min_size(
+                vec2(left as f32, top as f32),
+                vec2((right - left) as f32, height as f32),
             );
-        }
-        draw.painter
-            .rect_stroke(bounds, 0, border, StrokeKind::Inside);
-        if frame == 0 || frame.rem_euclid(label_stride) == 0 {
-            let label = if frame == 0 {
-                "1".to_string()
-            } else {
-                frame.to_string()
-            };
-            draw.painter.system_text(
-                vec2((left + 2.0) as f32, (draw.ruler_height - 5.0) as f32),
-                label,
-                FontId::proportional(9.0),
-                draw.foreground_color.alpha_multiply(FRAME_LABEL_ALPHA),
-            );
+            let major = frame.rem_euclid(label_stride) == 0;
+            if major {
+                draw.painter.rect_filled(bounds, 0, shade);
+            }
+            draw.painter
+                .rect_stroke(bounds, 0, border, StrokeKind::Inside);
+            if frame == 0 || major {
+                let label = if frame == 0 {
+                    "1".to_string()
+                } else {
+                    frame.to_string()
+                };
+                draw.painter.system_text(
+                    vec2((left + 2.0) as f32, (top - 5.0) as f32),
+                    label,
+                    FontId::proportional(9.0),
+                    label_color,
+                );
+            }
         }
         frame += stride;
     }

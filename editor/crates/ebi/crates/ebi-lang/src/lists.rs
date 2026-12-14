@@ -97,7 +97,7 @@ pub(crate) fn edit_names() -> impl Iterator<Item = &'static str> {
 pub(crate) fn register(builtins: &mut Vec<Builtin>) {
     for &(operation, documentation, arguments) in EDITS {
         builtins.push(
-            Builtin::collection(
+            Builtin::new(
                 operation,
                 documentation,
                 arguments
@@ -115,7 +115,7 @@ pub(crate) fn register(builtins: &mut Vec<Builtin>) {
                     })
                     .collect(),
                 Type::Unknown,
-                execute,
+                crate::prelude::Execution::Collection(execute),
             )
             .with_check(check),
         );

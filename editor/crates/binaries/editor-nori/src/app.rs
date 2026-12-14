@@ -242,10 +242,11 @@ enum Command {
     ),
     ImportWarnings,
     Speed,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     CopyLog(PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
     ConfirmRemux(shrimply_timeline_nori::import_queue::BatchId),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     ShowDump(PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
     MediaFileSync(
@@ -716,6 +717,7 @@ pub(crate) struct WindowState {
     access_tree: access::Tree<accessibility::Key>,
     pub(crate) window: Option<WindowHost>,
     pub controls: Controls<Action>,
+    pub(crate) chrome: Option<nori_ui::Layer<Action, (bool, [u8; 3])>>,
     pub pointer: Pointer,
     text_cursor: bool,
     pub nodes: Vec<(&'static str, &'static str, Rect)>,
@@ -858,7 +860,7 @@ pub fn run(
             && (cfg!(target_os = "android") || launcher::is_editor_child() || inspect);
         shrimply_process_reporting::diagnostics::init();
         shrimply_i18n::init_system_locale();
-        std::thread::spawn(ika::fonts::portable::preload_system_fonts);
+        shrimply_rpc::spawn_blocking(ika::fonts::portable::preload_system_fonts);
         if editing {
             shrimply_process_reporting::crash::install();
             ffmpeg_next::init().map_err(|error| format!("Initialize FFmpeg: {error}"))?;

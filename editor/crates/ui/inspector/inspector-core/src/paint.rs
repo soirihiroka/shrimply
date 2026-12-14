@@ -2,7 +2,7 @@ use std::path::Path;
 
 use shrimply_project_document::project::{
     CanvasSize, PaintDrawing, PaintItem, PaintPaletteEntry, PaintStrokeOptions, PaintTaper,
-    PaintTextureOptions, PaintTransform, Time, VideoItemContent,
+    PaintTextureOptions, PaintTransform, VideoItemContent,
 };
 use shrimply_property_model::{
     Color,
@@ -10,7 +10,8 @@ use shrimply_property_model::{
 };
 
 use crate::present::{
-    PX_INT, UNIT, action_button, json, layered_bool, layered_color, layered_scalar, num,
+    PX_INT, SectionBuilder, UNIT, action_button, eval_time, fields, json, layered_bool,
+    layered_color, layered_scalar, num,
 };
 use crate::{
     BasicInspectorAction, ControlKind, InspectorControl, InspectorControlAction,
@@ -23,7 +24,6 @@ pub const DRAWING_KEYFRAME_COMMIT: &str = "paint-drawing-keyframes";
 const PALETTE_PATH: &str = "/content/palette";
 const STROKE_PATH: &str = "/content/stroke";
 const STROKE_TRANSFORM_PATH: &str = "/content/stroke_transform";
-
 const PX_1: NumberSpec = num(0.0, 1_000_000.0, 1.0, 1, "px");
 
 pub fn cards(
@@ -56,14 +56,13 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> InspectorItem {
         })
         .action_sensitive(paint.palette.len() > 1)
         .tooltip("Remove color");
-        color_ctrl.prefix_icon = "user-trash-symbolic".to_string();
+        color_ctrl.prefix_icon = "user-trash-symbolic".into();
         section.add(color_ctrl);
 
         let base = format!("{PALETTE_PATH}/{index}/texture");
-        let filename = entry
-            .texture
-            .as_ref()
-            .and_then(|t| t.image_path.file_name())
+        let tex_path = entry.texture.as_ref().map(|t| &t.image_path);
+        let filename = tex_path
+            .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("None");
         let choose = if entry.texture.is_some() {
@@ -71,29 +70,23 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> InspectorItem {
         } else {
             "Select"
         };
-        let select = action_button(
-            format!("{base}/select"),
-            "Texture",
-            if entry.texture.is_some() {
-                filename
-            } else {
-                choose
-            },
-            "folder-open-symbolic",
-            InspectorControlAction::SelectPaintTexture {
-                color_id: entry.color.id,
-            },
-        )
-        .components(vec![filename.to_string(), choose.to_string()])
-        .tooltip(
-            entry
-                .texture
-                .as_ref()
-                .and_then(|t| t.image_path.to_str())
-                .unwrap_or_default(),
+        section.add(
+            action_button(
+                format!("{base}/select"),
+                "Texture",
+                if entry.texture.is_some() {
+                    filename
+                } else {
+                    choose
+                },
+                "folder-open-symbolic",
+                InspectorControlAction::SelectPaintTexture {
+                    color_id: entry.color.id,
+                },
+            )
+            .components(vec![filename.into(), choose.into()])
+            .tooltip(tex_path.and_then(|p| p.to_str()).unwrap_or_default()),
         );
-        section.add(select);
-
         if let Some(tex) = &entry.texture {
             section.add(layered_scalar(
                 format!("{base}/repeat_scale"),
@@ -144,11 +137,11 @@ pub(crate) fn drawing_summary(drawing: &PaintDrawing) -> String {
 
 fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> InspectorItem {
     let v = &paint.stroke;
+    let time = eval_time(rt);
     let mut section = InspectorSection::default();
-    let drawing = paint.drawing.value_at(rt.local_time.unwrap_or(Time::ZERO));
     section.add(
         InspectorControl::new(ControlKind::LayeredDrawing, DRAWING_PATH, "Drawing")
-            .value(drawing_summary(&drawing))
+            .value(drawing_summary(&paint.drawing.value_at(time)))
             .layered(DRAWING_PATH, LayeredState::from(&paint.drawing))
             .timeline(
                 paint.drawing.id,
@@ -240,7 +233,7 @@ fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> InspectorItem {
             )
             .live_commit(taper_c),
         );
-        if end.taper.value_at(rt.local_time.unwrap_or(Time::ZERO)) == PaintTaper::Distance {
+        if end.taper.value_at(time) == PaintTaper::Distance {
             section.add(layered_scalar(
                 format!("{base}/taper_distance"),
                 format!("{label} taper distance"),
@@ -264,25 +257,15 @@ fn stroke_transform_card(
     canvas_size: CanvasSize,
     rt: InspectorRuntime,
 ) -> InspectorItem {
-    let v = &paint.stroke_transform;
-    let mut b = crate::present::SectionBuilder::new(STROKE_TRANSFORM_PATH, rt)
+    let mut b = SectionBuilder::new(STROKE_TRANSFORM_PATH, rt)
         .commits("paint-stroke-transform", "paint-stroke-transform", "")
         .scalar_width(9);
-    b.vec2("position", "Position", &v.position, PX_INT, false)
-        .vec2("anchor", "Anchor", &v.anchor, PX_INT, false)
-        .vec2(
-            "scale",
-            "Scale",
-            &v.scale,
-            num(0.0, 1_000_000.0, 0.01, 2, "x"),
-            true,
-        )
-        .f32(
-            "rotation_degrees",
-            "Rotation",
-            &v.rotation_degrees,
-            num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
-        );
+    fields!(b, paint.stroke_transform;
+        vec2 position => "Position", PX_INT;
+        vec2 anchor => "Anchor", PX_INT;
+        vec2_lock scale => "Scale", num(0.0, 1_000_000.0, 0.01, 2, "x");
+        f32 rotation_degrees => "Rotation", num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°");
+    );
     InspectorItem::new("paint-stroke-transform", "Stroke Transform", b.finish(None))
         .reset_video_field(
             STROKE_TRANSFORM_PATH,
@@ -303,14 +286,7 @@ impl InspectorController {
         self.update_paint(target, "reset-paint-palette", |paint| {
             paint.palette = PaintItem::default().palette;
             let last = paint.palette.len() - 1;
-            visit_drawings_mut(&mut paint.drawing, |d| {
-                for s in &mut d.strokes {
-                    s.color_index = s.color_index.min(last);
-                }
-                for f in &mut d.fills {
-                    f.color_index = f.color_index.min(last);
-                }
-            });
+            remap_drawing_colors(&mut paint.drawing, |ci| *ci = (*ci).min(last));
             true
         })
     }
@@ -341,20 +317,12 @@ impl InspectorController {
             };
             paint.palette.remove(index);
             let repl = index.min(paint.palette.len() - 1);
-            let remap = |ci: &mut usize| {
+            remap_drawing_colors(&mut paint.drawing, |ci| {
                 *ci = match (*ci).cmp(&index) {
                     std::cmp::Ordering::Less => *ci,
                     std::cmp::Ordering::Equal => repl,
                     std::cmp::Ordering::Greater => *ci - 1,
                 };
-            };
-            visit_drawings_mut(&mut paint.drawing, |d| {
-                for s in &mut d.strokes {
-                    remap(&mut s.color_index);
-                }
-                for f in &mut d.fills {
-                    remap(&mut f.color_index);
-                }
             });
             true
         })
@@ -430,12 +398,14 @@ impl InspectorController {
 }
 
 pub(crate) fn regenerate_drawing_edit_ids(drawing: &mut PaintDrawing) {
-    for s in &mut drawing.strokes {
-        s.id = uuid::Uuid::new_v4();
-    }
-    for f in &mut drawing.fills {
-        f.id = uuid::Uuid::new_v4();
-    }
+    drawing
+        .strokes
+        .iter_mut()
+        .for_each(|s| s.id = uuid::Uuid::new_v4());
+    drawing
+        .fills
+        .iter_mut()
+        .for_each(|f| f.id = uuid::Uuid::new_v4());
 }
 
 pub(crate) fn bump_serialized_revision(value: &mut serde_json::Value) -> Result<(), String> {
@@ -447,16 +417,16 @@ pub(crate) fn bump_serialized_revision(value: &mut serde_json::Value) -> Result<
     Ok(())
 }
 
-fn visit_drawings_mut(
+fn remap_drawing_colors(
     value: &mut TimelineValue<PaintDrawing>,
-    mut visit: impl FnMut(&mut PaintDrawing),
+    mut remap: impl FnMut(&mut usize),
 ) {
+    let mut apply = |d: &mut PaintDrawing| {
+        d.strokes.iter_mut().for_each(|s| remap(&mut s.color_index));
+        d.fills.iter_mut().for_each(|f| remap(&mut f.color_index));
+    };
     match &mut value.base {
-        TimelineBase::Const(d) => visit(d),
-        TimelineBase::Keyframes(ks) => {
-            for k in ks {
-                visit(&mut k.value);
-            }
-        }
+        TimelineBase::Const(d) => apply(d),
+        TimelineBase::Keyframes(ks) => ks.iter_mut().for_each(|k| apply(&mut k.value)),
     }
 }

@@ -29,10 +29,7 @@ impl<A, K, T> Default for RecycledList<A, K, T> {
 }
 
 impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> RecycledList<A, K, T> {
-    pub fn overscan(mut self, rows: usize) -> Self {
-        self.overscan = rows;
-        self
-    }
+    crate::setters!(overscan: usize);
 
     pub fn clear(&mut self) {
         self.pool.clear();

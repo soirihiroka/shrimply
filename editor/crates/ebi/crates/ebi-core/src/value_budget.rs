@@ -541,24 +541,24 @@ impl Cursor<'_> {
                         + size_of_val(doc.diagnostics.as_ref()),
                     "Code document exceeds generated value byte budget",
                 )?;
-                for s in doc.scopes.iter() {
-                    self.sub(
-                        s.id.len() + s.label.len(),
-                        "Code syntax tree exceeds generated value byte budget",
-                    )?;
-                }
-                for h in doc.highlights.iter() {
-                    self.sub(
-                        h.kind.len(),
-                        "Code highlighting exceeds generated value byte budget",
-                    )?;
-                }
-                for d in doc.diagnostics.iter() {
-                    self.sub(
-                        d.message.len(),
-                        "Code diagnostics exceed generated value byte budget",
-                    )?;
-                }
+                self.sub(
+                    doc.scopes.iter().fold(0usize, |acc, s| {
+                        acc.saturating_add(s.id.len().saturating_add(s.label.len()))
+                    }),
+                    "Code syntax tree exceeds generated value byte budget",
+                )?;
+                self.sub(
+                    doc.highlights
+                        .iter()
+                        .fold(0usize, |acc, h| acc.saturating_add(h.kind.len())),
+                    "Code highlighting exceeds generated value byte budget",
+                )?;
+                self.sub(
+                    doc.diagnostics
+                        .iter()
+                        .fold(0usize, |acc, d| acc.saturating_add(d.message.len())),
+                    "Code diagnostics exceed generated value byte budget",
+                )?;
                 if let crate::code::Content::Patch(patch) = &doc.content {
                     for file in &patch.files {
                         self.sub(
@@ -690,18 +690,21 @@ pub fn retained_bytes<'a, 'b>(
 ) -> Result<usize, String> {
     let mut remaining = max_bytes.checked_sub(extra).ok_or(overflow_error)?;
     let (mut items, mut budget) = (usize::MAX, Budget::default());
+    let mut cursor = Cursor {
+        bytes: &mut remaining,
+        items: &mut items,
+        budget: &mut budget,
+    };
     for element in elements {
-        charge_with_budget(
-            &Value::Element(Arc::new(element.clone())),
-            &mut remaining,
-            &mut items,
-            max_depth,
-            &mut budget,
-        )
-        .map_err(|_| overflow_error.to_owned())?;
+        cursor
+            .check_depth(max_depth, "generated value nesting limit exceeded")
+            .and_then(|()| cursor.take(size_of::<Value>()))
+            .and_then(|()| cursor.element(element, max_depth - 1))
+            .map_err(|_| overflow_error.to_owned())?;
     }
     for value in values {
-        charge_with_budget(value, &mut remaining, &mut items, max_depth, &mut budget)
+        cursor
+            .visit(value, max_depth)
             .map_err(|_| overflow_error.to_owned())?;
     }
     Ok(max_bytes - remaining)

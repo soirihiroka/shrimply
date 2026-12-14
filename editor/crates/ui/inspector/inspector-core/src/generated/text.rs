@@ -3,7 +3,7 @@ use shrimply_project_document::project::{
 };
 use shrimply_property_model::{FontFamily, FontVariation};
 
-use crate::present::{SectionBuilder, json, layered_scalar, layered_text, min_px, num};
+use crate::present::{SectionBuilder, fields, json_fields, layered_text, min_px, num};
 use crate::{
     ControlKind, InspectorControl, InspectorItem, InspectorRuntime, KeyframeCommits, NumberSpec,
 };
@@ -12,10 +12,6 @@ pub const FONT_EDIT_COMMIT: &str = "edit-text-font";
 pub const SCALAR_EDIT_COMMIT: &str = "edit-text-scalar";
 pub const TEXT_PATH: &str = "/content/text";
 pub const FONT_FAMILIES_PATH: &str = "/content/font_families";
-pub const HORIZONTAL_ALIGN_PATH: &str = "/content/h_align";
-pub const VERTICAL_ALIGN_PATH: &str = "/content/v_align";
-pub const DIRECTION_PATH: &str = "/content/direction";
-pub const FONT_STYLE_PATH: &str = "/content/font_style";
 
 const TEXT_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
     toggle: "text-keyframes",
@@ -28,38 +24,30 @@ const TEXT_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
 };
 
 pub fn cards(
-    text: &TextItem,
+    t: &TextItem,
     canvas_size: CanvasSize,
     rt: InspectorRuntime,
     default_font: Option<&FontFamily>,
 ) -> [InspectorItem; 2] {
-    let VideoItemContent::Text(mut default) =
+    let VideoItemContent::Text(mut d) =
         VideoItem::text_item(canvas_size, Time::ZERO, Time::ZERO).content
     else {
         unreachable!("text item constructor must create text content")
     };
     if let Some(font) = default_font {
-        default.font_families = vec![font.clone()];
+        d.font_families = vec![font.clone()];
     }
-    [
-        content_card(text, &default, rt),
-        appearance_card(text, &default, rt),
-    ]
-}
-
-fn builder(rt: InspectorRuntime) -> SectionBuilder {
-    SectionBuilder::new("/content", rt)
-        .commits(
-            SCALAR_EDIT_COMMIT,
-            "edit-text-background-padding",
-            "edit-text-color",
-        )
-        .scalar_width(9)
-}
-
-fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> InspectorItem {
-    let mut b = builder(rt);
-    b.add(layered_text(
+    let builder = || {
+        SectionBuilder::new("/content", rt)
+            .commits(
+                SCALAR_EDIT_COMMIT,
+                "edit-text-background-padding",
+                "edit-text-color",
+            )
+            .scalar_width(9)
+    };
+    let mut cb = builder();
+    cb.add(layered_text(
         TEXT_PATH,
         "Text",
         &t.text,
@@ -74,154 +62,85 @@ fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> InspectorIt
                 serde_json::to_string(&t.font_families).expect("text font families must serialize"),
             )
             .immediate_commit(FONT_EDIT_COMMIT),
+    );
+    fields!(cb, t;
+        step h_align => "Align", "edit-text-horizontal-align";
+        step v_align => "Vertical", "edit-text-vertical-align";
+        step direction => "Direction", "edit-text-direction";
+    );
+
+    let mut ab = builder();
+    let px0 = min_px(0.0);
+    fields!(ab, t;
+        f32 font_size => "Font size", min_px(1.0);
+        f32 font_weight => "Font weight", num(1.0, 1000.0, 10.0, 0, "");
+        f32 tracking => "Tracking", num(-1_000_000.0, 1_000_000.0, 0.1, 1, "px");
+    );
+    ab.pct_f32(
+        "line_height",
+        "Line height",
+        &t.line_height,
+        num(1.0, 1_000_000.0, 1.0, 0, "%"),
+        None,
     )
     .step(
-        "h_align",
-        "Align",
-        &t.h_align,
-        "edit-text-horizontal-align",
-        false,
-    )
-    .step(
-        "v_align",
-        "Vertical",
-        &t.v_align,
-        "edit-text-vertical-align",
-        false,
-    )
-    .step(
-        "direction",
-        "Direction",
-        &t.direction,
-        "edit-text-direction",
+        "font_style",
+        "Style",
+        &t.font_style,
+        "edit-text-font-style",
         false,
     );
-    InspectorItem::new("text", "Text", b.finish(None)).reset_video_fields(
-        [
-            (FONT_FAMILIES_PATH, json(&d.font_families)),
-            (HORIZONTAL_ALIGN_PATH, json(&d.h_align)),
-            (VERTICAL_ALIGN_PATH, json(&d.v_align)),
-            (DIRECTION_PATH, json(&d.direction)),
-        ],
-        "reset-text-content",
-    )
-}
-
-fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> InspectorItem {
-    let mut b = builder(rt);
-    let px0 = min_px(0.0);
-    b.f32("font_size", "Font size", &t.font_size, min_px(1.0))
-        .f32(
-            "font_weight",
-            "Font weight",
-            &t.font_weight,
-            num(1.0, 1000.0, 10.0, 0, ""),
-        )
-        .f32(
-            "tracking",
-            "Tracking",
-            &t.tracking,
-            num(-1_000_000.0, 1_000_000.0, 0.1, 1, "px"),
-        )
-        .add(
-            layered_scalar(
-                "/content/line_height",
-                "Line height",
-                &t.line_height,
-                rt,
-                num(1.0, 1_000_000.0, 1.0, 0, "%"),
-                9,
-                SCALAR_EDIT_COMMIT,
-            )
-            .scale_number_display(100.0),
-        )
-        .step(
-            "font_style",
-            "Style",
-            &t.font_style,
-            "edit-text-font-style",
-            false,
-        );
     add_font_variation_controls(
-        &mut b,
+        &mut ab,
         &t.font_families,
         &t.font_variations,
         "edit-text-font-variation",
         true,
     );
-    b.color("color", "Color", &t.color)
-        .color("background_color", "Background fill", &t.background_color)
-        .f32(
-            "background_roundness",
-            "Background roundness",
-            &t.background_roundness,
-            px0,
-        )
-        .vec2(
-            "background_padding",
-            "Background padding",
-            &t.background_padding,
-            px0,
-            false,
-        )
-        .color("outline_color", "Outline", &t.outline_color)
-        .f32("outline_width", "Outline width", &t.outline_width, px0)
-        .color("shadow_color", "Shadow color", &t.shadow_color)
-        .f32(
-            "shadow_distance",
-            "Shadow distance",
-            &t.shadow_distance,
-            px0,
-        )
-        .f32(
-            "shadow_direction_degrees",
-            "Shadow direction",
-            &t.shadow_direction_degrees,
-            num(-1_000_000.0, 1_000_000.0, 1.0, 0, "deg"),
-        )
-        .f32("shadow_width", "Shadow width", &t.shadow_width, px0)
-        .f32("shadow_blur", "Shadow blur", &t.shadow_blur, px0);
-    InspectorItem::new("text-appearance", "Appearance", b.finish(None))
-        .reset_video_fields(
-            [
-                ("/content/font_size", json(&d.font_size)),
-                ("/content/font_weight", json(&d.font_weight)),
-                ("/content/tracking", json(&d.tracking)),
-                ("/content/line_height", json(&d.line_height)),
-                (FONT_STYLE_PATH, json(&d.font_style)),
-                ("/content/font_variations", json(&d.font_variations)),
-                ("/content/color", json(&d.color)),
-                ("/content/background_color", json(&d.background_color)),
-                (
-                    "/content/background_roundness",
-                    json(&d.background_roundness),
+    fields!(ab, t;
+        color color => "Color";
+        color background_color => "Background fill";
+        f32 background_roundness => "Background roundness", px0;
+        vec2 background_padding => "Background padding", px0;
+        color outline_color => "Outline";
+        f32 outline_width => "Outline width", px0;
+        color shadow_color => "Shadow color";
+        f32 shadow_distance => "Shadow distance", px0;
+        f32 shadow_direction_degrees => "Shadow direction", num(-1_000_000.0, 1_000_000.0, 1.0, 0, "deg");
+        f32 shadow_width => "Shadow width", px0;
+        f32 shadow_blur => "Shadow blur", px0;
+    );
+
+    [
+        InspectorItem::new("text", "Text", cb.finish(None)).reset_video_fields(
+            json_fields!("/content", d; font_families, h_align, v_align, direction),
+            "reset-text-content",
+        ),
+        InspectorItem::new("text-appearance", "Appearance", ab.finish(None))
+            .reset_video_fields(
+                json_fields!("/content", d;
+                    font_size, font_weight, tracking, line_height, font_style, font_variations,
+                    color, background_color, background_roundness, background_padding,
+                    outline_color, outline_width, shadow_color, shadow_distance,
+                    shadow_direction_degrees, shadow_width, shadow_blur
                 ),
-                ("/content/background_padding", json(&d.background_padding)),
-                ("/content/outline_color", json(&d.outline_color)),
-                ("/content/outline_width", json(&d.outline_width)),
-                ("/content/shadow_color", json(&d.shadow_color)),
-                ("/content/shadow_distance", json(&d.shadow_distance)),
-                (
-                    "/content/shadow_direction_degrees",
-                    json(&d.shadow_direction_degrees),
-                ),
-                ("/content/shadow_width", json(&d.shadow_width)),
-                ("/content/shadow_blur", json(&d.shadow_blur)),
-            ],
-            "reset-text-appearance",
-        )
-        .preview_facet(TEXT_APPEARANCE_PREVIEW_FACET)
+                "reset-text-appearance",
+            )
+            .preview_facet(TEXT_APPEARANCE_PREVIEW_FACET),
+    ]
 }
 
 pub(crate) fn font_axes_for(families: &[FontFamily]) -> Vec<crate::font_cache::FontAxis> {
-    let Some(family) = families.first() else {
-        return Vec::new();
-    };
-    crate::font_cache::capabilities(family)
-        .axes
-        .into_iter()
-        .filter(|axis| !matches!(axis.tag.as_str(), "wght" | "ital"))
-        .collect()
+    families
+        .first()
+        .map(|f| {
+            crate::font_cache::capabilities(f)
+                .axes
+                .into_iter()
+                .filter(|a| !matches!(a.tag.as_str(), "wght" | "ital"))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn add_font_variation_controls(
@@ -278,17 +197,19 @@ pub(crate) fn set_font_families(
     value: &str,
 ) -> Result<bool, String> {
     let mut next: Vec<FontFamily> =
-        serde_json::from_str(value).map_err(|error| format!("invalid font families: {error}"))?;
-    next.retain(|f| !f.name().trim().is_empty());
-    for f in &mut next {
-        match f {
-            FontFamily::Local { name } | FontFamily::GoogleFonts { name } => {
-                *name = name.trim().to_string()
-            }
-        }
-    }
+        serde_json::from_str(value).map_err(|e| format!("invalid font families: {e}"))?;
     let mut names = hashbrown::HashSet::new();
-    next.retain(|f| names.insert(f.name().to_lowercase()));
+    next.retain_mut(|f| {
+        let (FontFamily::Local { name } | FontFamily::GoogleFonts { name }) = f;
+        let trimmed = name.trim();
+        if trimmed.is_empty() || !names.insert(trimmed.to_lowercase()) {
+            return false;
+        }
+        if trimmed.len() != name.len() {
+            *name = trimmed.to_string();
+        }
+        true
+    });
     if *families == next {
         return Ok(false);
     }
@@ -322,7 +243,7 @@ pub(crate) fn set_font_variation(
         v.value = next;
     } else {
         variations.push(FontVariation {
-            axis: axis.to_string(),
+            axis: axis.into(),
             value: next,
         });
     }

@@ -18,6 +18,16 @@ pub enum LintSeverity {
     Unused,
 }
 
+impl LintSeverity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Unused => "unused",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct LintDiagnostic {
     pub severity: LintSeverity,

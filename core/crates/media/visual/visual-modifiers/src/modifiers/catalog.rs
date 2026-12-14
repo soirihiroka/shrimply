@@ -544,11 +544,9 @@ pub mod erode_dilate {
 }
 
 pub mod gaussian_blur {
-    use serde::{Deserialize, Serialize};
     use shrimply_property_model::{NumberRange as R, Param};
 
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    #[shrimply_property_model::model_enum]
     pub enum GaussianBlurChannels {
         #[default]
         Rgba,

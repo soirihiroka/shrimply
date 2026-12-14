@@ -225,9 +225,7 @@ pub fn binary_work(op: &str, a: &Value, b: &Value) -> usize {
         return 0;
     }
     match (a, b) {
-        (Value::List(a), Value::List(b))
-            if op == "*" && linear::matrix::shape(&Value::List(a.clone()).ty()).is_some() =>
-        {
+        (Value::List(a), Value::List(b)) if op == "*" && linear::matrix::is_matrix(a) => {
             let cols = a
                 .values
                 .front()
@@ -297,7 +295,7 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
             .map_err(|_| "joined path is not valid UTF-8".into()),
         (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}").into())),
         (Value::List(a), Value::List(b)) => {
-            if op == "*" && linear::matrix::shape(&Value::List(a.clone()).ty()).is_some() {
+            if op == "*" && linear::matrix::is_matrix(&a) {
                 return linear::matrix::product(&a, &b);
             }
             let Type::List(inner, _) = ty else {

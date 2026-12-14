@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 import math
 
 import torch
@@ -11,40 +10,17 @@ from transformers.modeling_outputs import CausalLMOutputWithCrossAttentions
 
 from api.gpu import generate_token_ids
 from api.nn import sequence_mask, sinusoidal_freqs
+from api.tts.requests import IndexSampling
 
 type GenerationArgument = Tensor | Cache | bool | int | None
-
-
-@dataclass(frozen=True)
-class ConditioningConfig:
-    output_size: int
-    linear_units: int
-    attention_heads: int
-    num_blocks: int
-    input_layer: str
-    perceiver_multiplier: int
-
-
-@dataclass(frozen=True)
-class GenerationOptions:
-    do_sample: bool
-    top_p: float
-    top_k: int
-    temperature: float
-    length_penalty: float
-    num_beams: int
-    repetition_penalty: float
-    maximum_tokens: int
-    typical_sampling: bool = False
-    typical_mass: float = 0.9
 
 
 class RelPositionalEncoding(nn.Module):
     pe: Tensor
 
-    def __init__(self, dim: int, dropout: float, max_len: int = 5_000) -> None:
+    def __init__(self, dim: int, max_len: int = 5_000) -> None:
         super().__init__()
-        self.xscale, self.dropout, self.max_len = math.sqrt(dim), nn.Dropout(dropout), max_len
+        self.xscale, self.max_len = math.sqrt(dim), max_len
         pe = torch.zeros(max_len, dim)
         angles = torch.arange(max_len).unsqueeze(1) * sinusoidal_freqs(dim)
         pe[:, 0::2], pe[:, 1::2] = torch.sin(angles), torch.cos(angles)
@@ -53,15 +29,15 @@ class RelPositionalEncoding(nn.Module):
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
         if x.shape[1] >= self.max_len:
             raise ValueError("Conformer input exceeds its positional encoding")
-        return self.dropout(x * self.xscale), self.dropout(self.pe[:, : x.shape[1]].to(x.device))
+        return x * self.xscale, self.pe[:, : x.shape[1]].to(x.device)
 
 
 class Conv2dSubsampling2(nn.Module):
-    def __init__(self, in_dim: int, out_dim: int, dropout: float) -> None:
+    def __init__(self, in_dim: int, out_dim: int) -> None:
         super().__init__()
         self.conv = nn.Sequential(nn.Conv2d(1, out_dim, 3, 2), nn.ReLU())
         self.out = nn.Sequential(nn.Linear(out_dim * ((in_dim - 1) // 2), out_dim))
-        self.pos_enc = RelPositionalEncoding(out_dim, dropout)
+        self.pos_enc = RelPositionalEncoding(out_dim)
 
     def forward(self, x: Tensor, mask: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         y = self.conv(x.unsqueeze(1))
@@ -71,14 +47,11 @@ class Conv2dSubsampling2(nn.Module):
 
 
 class RelPositionMultiHeadedAttention(nn.Module):
-    def __init__(self, heads: int, features: int, dropout: float) -> None:
+    def __init__(self, heads: int, features: int) -> None:
         super().__init__()
-        if features % heads:
-            raise ValueError("Conformer features must be divisible by attention heads")
         self.h, self.d_k = heads, features // heads
         self.linear_q, self.linear_k, self.linear_v, self.linear_out = (nn.Linear(features, features) for _ in range(4))
         self.linear_pos = nn.Linear(features, features, bias=False)
-        self.dropout = nn.Dropout(dropout)
         self.pos_bias_u, self.pos_bias_v = nn.Parameter(torch.empty(heads, self.d_k)), nn.Parameter(torch.empty(heads, self.d_k))
 
     def _proj(self, x: Tensor, layer: nn.Linear) -> Tensor:
@@ -92,17 +65,17 @@ class RelPositionMultiHeadedAttention(nn.Module):
             + torch.matmul((pq + self.pos_bias_v).transpose(1, 2), pp.transpose(-2, -1))
         ) / math.sqrt(self.d_k)
         invalid = ~mask.unsqueeze(1)[:, :, :, : scores.shape[-1]]
-        out = torch.matmul(self.dropout(torch.softmax(scores.masked_fill(invalid, -torch.inf), dim=-1).masked_fill(invalid, 0.0)), pv)
+        out = torch.matmul(torch.softmax(scores.masked_fill(invalid, -torch.inf), dim=-1).masked_fill(invalid, 0.0), pv)
         return self.linear_out(out.transpose(1, 2).contiguous().view(out.shape[0], -1, self.h * self.d_k))
 
 
 class PositionwiseFeedForward(nn.Module):
-    def __init__(self, features: int, hidden: int, dropout: float) -> None:
+    def __init__(self, features: int, hidden: int) -> None:
         super().__init__()
-        self.w_1, self.activation, self.dropout, self.w_2 = nn.Linear(features, hidden), nn.SiLU(), nn.Dropout(dropout), nn.Linear(hidden, features)
+        self.w_1, self.w_2 = nn.Linear(features, hidden), nn.Linear(hidden, features)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.w_2(self.dropout(self.activation(self.w_1(x))))
+        return self.w_2(F.silu(self.w_1(x)))
 
 
 class ConvolutionModule(nn.Module):
@@ -110,37 +83,34 @@ class ConvolutionModule(nn.Module):
         super().__init__()
         self.pointwise_conv1 = nn.Conv1d(channels, 2 * channels, 1)
         self.depthwise_conv = nn.Conv1d(channels, channels, kernel_size, padding=(kernel_size - 1) // 2, groups=channels)
-        self.norm, self.pointwise_conv2, self.activation = nn.LayerNorm(channels), nn.Conv1d(channels, channels, 1), nn.SiLU()
+        self.norm, self.pointwise_conv2 = nn.LayerNorm(channels), nn.Conv1d(channels, channels, 1)
 
     def forward(self, x: Tensor, mask: Tensor) -> Tensor:
         y = self.depthwise_conv(F.glu(self.pointwise_conv1(x.transpose(1, 2).masked_fill(~mask, 0.0)), dim=1)).transpose(1, 2)
-        return self.pointwise_conv2(self.activation(self.norm(y)).transpose(1, 2)).masked_fill(~mask, 0.0).transpose(1, 2)
+        return self.pointwise_conv2(F.silu(self.norm(y)).transpose(1, 2)).masked_fill(~mask, 0.0).transpose(1, 2)
 
 
 class ConformerEncoderLayer(nn.Module):
-    def __init__(self, size: int, heads: int, linear_units: int, dropout: float) -> None:
+    def __init__(self, size: int, heads: int, linear_units: int) -> None:
         super().__init__()
-        self.self_attn = RelPositionMultiHeadedAttention(heads, size, dropout)
-        self.feed_forward = PositionwiseFeedForward(size, linear_units, dropout)
+        self.self_attn = RelPositionMultiHeadedAttention(heads, size)
+        self.feed_forward = PositionwiseFeedForward(size, linear_units)
         self.conv_module = ConvolutionModule(size)
         self.norm_ff, self.norm_mha, self.norm_conv, self.norm_final = (nn.LayerNorm(size, eps=1e-5) for _ in range(4))
-        self.dropout, self.concat_linear = nn.Dropout(dropout), nn.Identity()
 
     def forward(self, x: Tensor, mask: Tensor, pos: Tensor) -> Tensor:
         norm = self.norm_mha(x)
-        x = x + self.dropout(self.self_attn(norm, norm, norm, mask, pos))
-        x = x + self.dropout(self.conv_module(self.norm_conv(x), mask))
-        return self.norm_final(x + self.dropout(self.feed_forward(self.norm_ff(x))))
+        x = x + self.self_attn(norm, norm, norm, mask, pos)
+        x = x + self.conv_module(self.norm_conv(x), mask)
+        return self.norm_final(x + self.feed_forward(self.norm_ff(x)))
 
 
 class ConformerEncoder(nn.Module):
-    def __init__(self, in_size: int, cfg: ConditioningConfig) -> None:
+    def __init__(self, in_size: int, out_size: int, linear_units: int, heads: int, num_blocks: int) -> None:
         super().__init__()
-        if cfg.input_layer != "conv2d2":
-            raise ValueError("IndexTTS 2 requires the conv2d2 Conformer input")
-        self.embed = Conv2dSubsampling2(in_size, cfg.output_size, 0.0)
-        self.after_norm = nn.LayerNorm(cfg.output_size, eps=1e-5)
-        self.encoders = nn.ModuleList(ConformerEncoderLayer(cfg.output_size, cfg.attention_heads, cfg.linear_units, 0.0) for _ in range(cfg.num_blocks))
+        self.embed = Conv2dSubsampling2(in_size, out_size)
+        self.after_norm = nn.LayerNorm(out_size, eps=1e-5)
+        self.encoders = nn.ModuleList(ConformerEncoderLayer(out_size, heads, linear_units) for _ in range(num_blocks))
 
     def forward(self, inputs: Tensor, lengths: Tensor) -> tuple[Tensor, Tensor]:
         x, pos, mask = self.embed(inputs, sequence_mask(lengths, inputs.shape[1]).unsqueeze(1))
@@ -184,11 +154,11 @@ class PerceiverAttention(nn.Module):
 
 
 class PerceiverResampler(nn.Module):
-    def __init__(self, dim: int, ctx_dim: int, heads: int, mult: int, latent_count: int, depth: int = 2) -> None:
+    def __init__(self, dim: int, ctx_dim: int, heads: int, latent_count: int, depth: int = 2) -> None:
         super().__init__()
         self.proj_context: nn.Module = nn.Linear(ctx_dim, dim) if ctx_dim != dim else nn.Identity()
         self.latents = nn.Parameter(torch.empty(latent_count, dim))
-        inner = dim * mult * 2 // 3
+        inner = dim * 4 // 3
         self.layers = nn.ModuleList(
             nn.ModuleList([PerceiverAttention(dim, heads), nn.Sequential(nn.Linear(dim, inner * 2), GEGLU(), nn.Linear(inner, dim))])
             for _ in range(depth)
@@ -211,9 +181,6 @@ class LearnedPositionEmbeddings(nn.Module):
     def forward(self, inputs: Tensor) -> Tensor:
         return self.emb(torch.arange(inputs.shape[1], device=inputs.device))
 
-    def get_fixed_embedding(self, index: int, device: torch.device) -> Tensor:
-        return self.emb(torch.tensor([index], device=device)).unsqueeze(0)
-
 
 class NullPositionEmbeddings(nn.Module):
     zero: Tensor
@@ -228,20 +195,14 @@ class NullPositionEmbeddings(nn.Module):
 
 
 class GPT2InferenceModel(GPT2PreTrainedModel, GenerationMixin):
-    def __init__(
-        self, config: GPT2Config, gpt: GPT2Model, pos_emb: LearnedPositionEmbeddings,
-        embeddings: nn.Module, norm: nn.Module, linear: nn.Module,
-    ) -> None:
+    def __init__(self, config: GPT2Config, gpt: GPT2Model, pos_emb: LearnedPositionEmbeddings, embeddings: nn.Module, norm: nn.Module, linear: nn.Module) -> None:
         super().__init__(config)
         self.transformer, self.text_pos_embedding, self.embeddings, self.final_norm = gpt, pos_emb, embeddings, norm
         self.lm_head = nn.Sequential(norm, linear)
         self.cached_mel_emb: Tensor | None = None
 
-    def get_output_embeddings(self) -> nn.Module:
-        return self.lm_head
-
-    def set_output_embeddings(self, new_embeddings: nn.Module) -> None:
-        self.lm_head = new_embeddings
+    def get_output_embeddings(self) -> nn.Module: return self.lm_head
+    def set_output_embeddings(self, new_embeddings: nn.Module) -> None: self.lm_head = new_embeddings
 
     def prepare_inputs_for_generation(
         self, input_ids: Tensor, next_sequence_length: int | None = None, past_key_values: Cache | None = None,
@@ -285,7 +246,7 @@ class GPT2InferenceModel(GPT2PreTrainedModel, GenerationMixin):
         else:
             if past_key_values is None or (audio_pos := past_key_values.get_seq_length() - prefix_len) < 0:
                 raise ValueError("Cached GPT generation requires a populated prefix cache")
-            embeddings = self.embeddings(input_ids) + self.text_pos_embedding.get_fixed_embedding(audio_pos, input_ids.device)
+            embeddings = self.embeddings(input_ids) + self.text_pos_embedding.emb(torch.tensor([audio_pos], device=input_ids.device)).unsqueeze(0)
         out = self.transformer(
             inputs_embeds=embeddings, past_key_values=past_key_values, attention_mask=attention_mask,
             token_type_ids=token_type_ids, position_ids=position_ids,
@@ -304,41 +265,34 @@ class GPT2InferenceModel(GPT2PreTrainedModel, GenerationMixin):
 
 
 class UnifiedVoice(nn.Module):
-    def __init__(
-        self, *, layers: int, model_dim: int, heads: int, max_text_tokens: int, max_mel_tokens: int,
-        number_text_tokens: int, start_text_token: int, stop_text_token: int,
-        number_mel_codes: int, start_mel_token: int, stop_mel_token: int,
-        emo_condition_module: ConditioningConfig, condition_module: ConditioningConfig | None = None,
-        num_languages: int | None = None, cast_emo_input: bool = False, version_label: str = "IndexTTS 2",
-    ) -> None:
+    start_text_token, stop_text_token = 0, 1
+    number_mel_codes, start_mel_token, stop_mel_token = 8_194, 8_192, 8_193
+    layers, heads, model_dim, max_text_tokens, max_mel_tokens = 24, 20, 1_280, 600, 1_815
+
+    def __init__(self, *, is_v25: bool = False, num_languages: int | None = None) -> None:
         super().__init__()
-        self.start_text_token, self.stop_text_token = start_text_token, stop_text_token
-        self.number_mel_codes, self.start_mel_token, self.stop_mel_token = number_mel_codes, start_mel_token, stop_mel_token
-        self.layers, self.heads, self.model_dim = layers, heads, model_dim
-        self.max_mel_tokens, self.max_text_tokens = max_mel_tokens, max_text_tokens
-        self.cast_emo_input, self.version_label = cast_emo_input, version_label
-        self.emo_cond_mask_pad = nn.ConstantPad1d((1, 0), True)
-        if condition_module is not None:
-            self.cond_mask_pad = nn.ConstantPad1d((32, 0), True)
-            self.conditioning_encoder = ConformerEncoder(1_024, condition_module)
-            self.perceiver_encoder = PerceiverResampler(model_dim, condition_module.output_size, condition_module.attention_heads, condition_module.perceiver_multiplier, 32)
-            self.speed_emb = nn.Embedding(2, model_dim)
+        self.cast_emo_input, self.version_label = is_v25, "IndexTTS 2.5" if is_v25 else "IndexTTS 2"
+        if is_v25:
+            self.spk_emb_proj = nn.Linear(192, self.model_dim)
+            assert num_languages is not None
+            self.lang_embedding = nn.Embedding(num_languages + 1, self.model_dim)
         else:
-            self.spk_emb_proj = nn.Linear(192, model_dim)
-        self.emo_conditioning_encoder = ConformerEncoder(1_024, emo_condition_module)
-        self.emo_perceiver_encoder = PerceiverResampler(1_024, emo_condition_module.output_size, emo_condition_module.attention_heads, emo_condition_module.perceiver_multiplier, 1)
-        self.text_embedding = nn.Embedding(number_text_tokens + 1, model_dim)
-        if num_languages is not None:
-            self.lang_embedding = nn.Embedding(num_languages + 1, model_dim)
-        self.emo_layer, self.emovec_layer = nn.Linear(model_dim, model_dim), nn.Linear(1_024, model_dim)
-        self.mel_embedding = nn.Embedding(number_mel_codes, model_dim)
-        self.gpt = GPT2Model(GPT2Config(vocab_size=256, n_positions=max_mel_tokens + max_text_tokens + 5, n_embd=model_dim, n_layer=layers, n_head=heads, use_cache=False, bos_token_id=None, eos_token_id=None))
-        setattr(self.gpt, "wpe", NullPositionEmbeddings(model_dim))
+            self.conditioning_encoder = ConformerEncoder(1_024, 512, 2_048, 8, 6)
+            self.perceiver_encoder = PerceiverResampler(self.model_dim, 512, 8, 32)
+            self.speed_emb = nn.Embedding(2, self.model_dim)
+        self.emo_conditioning_encoder = ConformerEncoder(1_024, 512, 1_024, 4, 4)
+        self.emo_perceiver_encoder = PerceiverResampler(1_024, 512, 4, 1)
+        num_text = 60_509 if is_v25 else 12_000
+        self.text_embedding = nn.Embedding(num_text + 1, self.model_dim)
+        self.emo_layer, self.emovec_layer = nn.Linear(self.model_dim, self.model_dim), nn.Linear(1_024, self.model_dim)
+        self.mel_embedding = nn.Embedding(self.number_mel_codes, self.model_dim)
+        self.gpt = GPT2Model(GPT2Config(vocab_size=256, n_positions=self.max_mel_tokens + self.max_text_tokens + 5, n_embd=self.model_dim, n_layer=self.layers, n_head=self.heads, use_cache=False, bos_token_id=None, eos_token_id=None))
+        setattr(self.gpt, "wpe", NullPositionEmbeddings(self.model_dim))
         del self.gpt.wte
-        self.mel_pos_embedding = LearnedPositionEmbeddings(max_mel_tokens + 3, model_dim)
-        self.text_pos_embedding = LearnedPositionEmbeddings(max_text_tokens + 2, model_dim)
-        self.final_norm = nn.LayerNorm(model_dim)
-        self.text_head, self.mel_head = nn.Linear(model_dim, number_text_tokens + 1), nn.Linear(model_dim, number_mel_codes)
+        self.mel_pos_embedding = LearnedPositionEmbeddings(self.max_mel_tokens + 3, self.model_dim)
+        self.text_pos_embedding = LearnedPositionEmbeddings(self.max_text_tokens + 2, self.model_dim)
+        self.final_norm = nn.LayerNorm(self.model_dim)
+        self.text_head, self.mel_head = nn.Linear(self.model_dim, num_text + 1), nn.Linear(self.model_dim, self.number_mel_codes)
         self.inference_model: GPT2InferenceModel | None = None
 
     def prepare_for_inference(self) -> None:
@@ -357,14 +311,12 @@ class UnifiedVoice(nn.Module):
 
     def get_conditioning(self, inputs: Tensor, lengths: Tensor) -> Tensor:
         encoded, mask = self.conditioning_encoder(inputs.transpose(1, 2), lengths)
-        return self.perceiver_encoder(encoded, self.cond_mask_pad(mask.squeeze(1)))
+        return self.perceiver_encoder(encoded, F.pad(mask.squeeze(1), (32, 0), value=True))
 
     def emotion_vector(self, conditioning: Tensor, lengths: Tensor) -> Tensor:
-        inp = conditioning.transpose(1, 2)
-        if self.cast_emo_input:
-            inp = inp.to(self.emovec_layer.weight.dtype)
-        encoded, mask = self.emo_conditioning_encoder(inp.transpose(1, 2), lengths)
-        return self.emo_layer(self.emovec_layer(self.emo_perceiver_encoder(encoded, self.emo_cond_mask_pad(mask.squeeze(1))).squeeze(1)))
+        inp = conditioning.to(self.emovec_layer.weight.dtype) if self.cast_emo_input else conditioning
+        encoded, mask = self.emo_conditioning_encoder(inp, lengths)
+        return self.emo_layer(self.emovec_layer(self.emo_perceiver_encoder(encoded, F.pad(mask.squeeze(1), (1, 0), value=True)).squeeze(1)))
 
     def merge_emotion_vectors(self, spk_cond: Tensor, emo_cond: Tensor, spk_len: Tensor, emo_len: Tensor, strength: float = 1.0) -> Tensor:
         speaker = self.emotion_vector(spk_cond, spk_len)
@@ -388,7 +340,7 @@ class UnifiedVoice(nn.Module):
         hidden = self.final_norm(self.gpt(inputs_embeds=torch.cat((conditions, text_emb, mel_emb), dim=1), return_dict=True).last_hidden_state[:, conditions.shape[1] :])
         return hidden[:, -mel_emb.shape[1] :][:, :-2]
 
-    def _generate_codes(self, conditions: Tensor, text_inputs: Tensor, options: GenerationOptions, languages: Tensor | None = None) -> Tensor:
+    def _generate_codes(self, conditions: Tensor, text_inputs: Tensor, sampling: IndexSampling, languages: Tensor | None = None) -> Tensor:
         if self.inference_model is None:
             raise RuntimeError(f"{self.version_label} GPT was not prepared for inference")
         batch, padded_len = text_inputs.shape
@@ -415,25 +367,25 @@ class UnifiedVoice(nn.Module):
         input_ids = torch.ones((batch, prefix_batch.shape[1] + 1), dtype=torch.long, device=text_inputs.device)
         input_ids[:, -1] = self.start_mel_token
         self.inference_model.cached_mel_emb = prefix_batch
-        processors = LogitsProcessorList([TypicalLogitsWarper(mass=options.typical_mass, min_tokens_to_keep=2 if options.num_beams > 1 else 1)] if options.typical_sampling else [])
+        processors = LogitsProcessorList([TypicalLogitsWarper(mass=sampling.typical_mass, min_tokens_to_keep=2 if sampling.num_beams > 1 else 1)] if sampling.typical_sampling else [])
         output = generate_token_ids(
             self.inference_model, input_ids, bos_token_id=self.start_mel_token,
             pad_token_id=self.stop_mel_token, eos_token_id=self.stop_mel_token, attention_mask=attention_mask,
-            max_length=input_ids.shape[1] + options.maximum_tokens, logits_processor=processors,
-            do_sample=options.do_sample, top_p=options.top_p, top_k=options.top_k, temperature=options.temperature,
-            length_penalty=options.length_penalty, num_beams=options.num_beams, repetition_penalty=options.repetition_penalty,
+            max_length=input_ids.shape[1] + sampling.max_mel_tokens, logits_processor=processors,
+            do_sample=sampling.do_sample, top_p=sampling.top_p, top_k=sampling.top_k, temperature=sampling.temperature,
+            length_penalty=sampling.length_penalty, num_beams=sampling.num_beams, repetition_penalty=sampling.repetition_penalty,
         )
         return output[:, input_ids.shape[1] :]
 
-    def inference_speech(self, spk_cond: Tensor, text_inputs: Tensor, emo_cond: Tensor, spk_len: Tensor, emo_len: Tensor, emo_vec: Tensor | None, options: GenerationOptions) -> tuple[Tensor, Tensor]:
+    def inference_speech(self, spk_cond: Tensor, text_inputs: Tensor, emo_cond: Tensor, spk_len: Tensor, emo_len: Tensor, emo_vec: Tensor | None, sampling: IndexSampling) -> tuple[Tensor, Tensor]:
         spk_latent = self.get_conditioning(spk_cond.transpose(1, 2), spk_len)
         emo = self.emotion_vector(emo_cond, emo_len) if emo_vec is None else emo_vec
-        return self._generate_codes(self._speed_conditions(spk_latent, emo, text_inputs.shape[0], text_inputs.device), text_inputs, options), spk_latent
+        return self._generate_codes(self._speed_conditions(spk_latent, emo, text_inputs.shape[0], text_inputs.device), text_inputs, sampling), spk_latent
 
-    def inference_speech_2_5(self, spk_style: Tensor, text_inputs: Tensor, language: Tensor, emo_cond: Tensor, emo_len: Tensor, emo_vec: Tensor | None, options: GenerationOptions) -> Tensor:
+    def inference_speech_2_5(self, spk_style: Tensor, text_inputs: Tensor, language: Tensor, emo_cond: Tensor, emo_len: Tensor, emo_vec: Tensor | None, sampling: IndexSampling) -> Tensor:
         speaker = self.spk_emb_proj(spk_style.to(self.spk_emb_proj.weight.dtype))
         if speaker.ndim == 2:
             speaker = speaker.unsqueeze(1)
         emo = self.emotion_vector(emo_cond, emo_len) if emo_vec is None else emo_vec
         conditions = torch.cat((speaker + emo.unsqueeze(1), speaker.new_zeros((speaker.shape[0], 2, speaker.shape[2]))), dim=1)
-        return self._generate_codes(conditions, text_inputs, options, language)
+        return self._generate_codes(conditions, text_inputs, sampling, language)

@@ -2,11 +2,13 @@
 use crate::{
     Button, ButtonStyle, Component, EditableLabel, Frame, Icon, Label, Theme,
     button::Radius,
-    canvas::{FontId, Rect, vec2},
-    layout::{Item, row},
+    canvas::{FontId, Rect, sp, vec2},
+    layout::{Item, row, row_content},
+    math::hbar,
     text_entry::TextEntry,
 };
 use nori_theme::StepperStyle;
+use std::hash::Hash;
 
 pub struct SpinRow<'a, A> {
     pub title: &'a str,
@@ -27,7 +29,7 @@ impl<A> SpinRow<'_, A> {
     }
 
     fn slots(style: StepperStyle, bounds: Rect) -> [Rect; 3] {
-        let content = crate::layout::row_content(bounds);
+        let content = row_content(bounds);
         let (size, spacing) = match style {
             StepperStyle::Horizontal { diameter, spacing } => {
                 (vec2(2. * diameter + spacing, diameter), spacing)
@@ -40,7 +42,7 @@ impl<A> SpinRow<'_, A> {
             [
                 Item::stretch(vec2(0., content.height())),
                 Item::fixed(vec2(
-                    crate::canvas::sp(76.).min(content.width() * 0.32),
+                    sp(76.).min(content.width() * 0.32),
                     34_f32.max(FontId::body().line_height()),
                 )),
                 Item::fixed(size),
@@ -49,7 +51,7 @@ impl<A> SpinRow<'_, A> {
     }
 }
 
-impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
+impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
     fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
         let style = ui.theme.stepper_style();
         let [label, value, stepper] = Self::slots(style, bounds);
@@ -87,7 +89,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
             ),
             StepperStyle::Vertical { arrow, .. } => {
                 let half = stepper.height() * 0.5;
-                let top = Rect::from_xywh(stepper.left(), stepper.top(), stepper.width(), half);
+                let top = hbar(stepper, stepper.top(), half);
                 if visible {
                     // One continuous housing. Increase is above decrease, while
                     // the two halves retain independent repeat and focus targets.

@@ -2,7 +2,8 @@ use crate::{
     Button, Component, Frame, Icon, Label, Theme,
     button::Radius,
     canvas::{Rect, vec2},
-    layout::{Direction, Item, Stack},
+    layout::{Item, row},
+    math::{clipped, inset_x, is_empty},
 };
 use std::hash::Hash;
 
@@ -27,11 +28,9 @@ impl<'a, A> ListItem<'a, A> {
         }
     }
 }
+
 impl<'a, A, L, R> ListItem<'a, A, L, R> {
-    pub fn subtitle(mut self, subtitle: &'a str) -> Self {
-        self.subtitle = subtitle;
-        self
-    }
+    crate::setters!(subtitle: &'a str);
 
     pub fn leading<C>(self, child: C) -> ListItem<'a, A, C, R> {
         ListItem {
@@ -42,6 +41,7 @@ impl<'a, A, L, R> ListItem<'a, A, L, R> {
             viewport: self.viewport,
         }
     }
+
     pub fn trailing<C>(self, child: C) -> ListItem<'a, A, L, C> {
         ListItem {
             trailing: Some(child),
@@ -68,28 +68,18 @@ impl<A: Copy + Eq + Hash, T: Theme, L: Component<A, T>, R: Component<A, T>> Comp
 {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         const INSET: f32 = 12.0;
-        const ICON_SIZE: f32 = 16.0;
-        const TRAILING_SIZE: f32 = 34.0;
-        let clip = |rect| crate::math::clipped(rect, self.viewport);
-        let visible = clip(bounds);
-        if visible.size().min_element() <= 0.0 {
+        let visible = clipped(bounds, self.viewport);
+        if is_empty(visible) {
             return;
         }
-        let palette = frame.theme.palette();
-        let inner = crate::math::inset_x(bounds, INSET);
-        let leading = if self.leading.is_some() {
-            ICON_SIZE
-        } else {
-            0.0
-        };
-        let trailing = if self.trailing.is_some() {
-            TRAILING_SIZE
-        } else {
-            0.0
-        };
+        let palette = frame.colors();
+        let inner = inset_x(bounds, INSET);
+        let leading = if self.leading.is_some() { 16.0 } else { 0.0 };
+        let trailing = if self.trailing.is_some() { 34.0 } else { 0.0 };
         let label = Label::new(self.button.label).subtitle(self.subtitle);
-        let [symbol, text, accessory] = Stack::new(Direction::Row).resolve(
+        let [symbol, text, accessory] = row(
             inner,
+            0.0,
             [
                 Item::fixed(vec2(
                     leading + if leading > 0.0 { INSET } else { 0.0 },
@@ -107,17 +97,17 @@ impl<A: Copy + Eq + Hash, T: Theme, L: Component<A, T>, R: Component<A, T>> Comp
                 bounds,
             );
             if let Some(child) = self.leading {
-                let bounds = Rect::from_min_size(
+                let rect = Rect::from_min_size(
                     symbol.min,
                     vec2(leading.min(symbol.width()), symbol.height()),
                 );
-                ui.draw_child(child, bounds, palette.on_list_surface);
+                ui.draw_child(child, rect, palette.on_list_surface);
             }
             label.paint(&ui.painter, text, palette.on_list_surface);
         });
         if let Some(button) = self.trailing {
-            let target = clip(accessory);
-            if target.size().min_element() > 0.0 {
+            let target = clipped(accessory, self.viewport);
+            if !is_empty(target) {
                 frame.draw(button, target);
             }
         }

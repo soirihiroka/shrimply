@@ -1183,7 +1183,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
- "futures-sink",
 ]
 
 [[package]]
@@ -1197,6 +1196,17 @@ name = "futures-io"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+
+[[package]]
+name = "futures-macro"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "futures-sink"
@@ -1218,6 +1228,7 @@ checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
  "futures-io",
+ "futures-macro",
  "futures-sink",
  "futures-task",
  "memchr",
@@ -4351,7 +4362,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "encoding_rs",
- "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -4375,12 +4385,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -4900,7 +4912,9 @@ dependencies = [
  "reqwest",
  "serde",
  "shrimply-resource-pipeline",
+ "shrimply-rpc",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -4954,6 +4968,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "shrimply-rpc",
  "tokio",
  "tracing",
  "uuid",
@@ -4990,6 +5005,15 @@ dependencies = [
  "schemars",
  "serde",
  "shrimply-asset",
+]
+
+[[package]]
+name = "shrimply-model-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5178,6 +5202,7 @@ dependencies = [
  "panko-geometry",
  "schemars",
  "serde",
+ "shrimply-model-macros",
 ]
 
 [[package]]
@@ -5207,6 +5232,7 @@ name = "shrimply-resource-pipeline"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "shrimply-rpc",
 ]
 
 [[package]]
@@ -5317,6 +5343,7 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
+ "shrimply-model-macros",
  "strum 0.28.0",
  "uuid",
 ]
@@ -5343,7 +5370,6 @@ dependencies = [
  "serde_bytes",
  "shrimply-asset",
  "shrimply-compute-client",
- "tokio",
  "tracing",
 ]
 
@@ -5365,7 +5391,9 @@ dependencies = [
  "serde_bytes",
  "shrimply-asset",
  "shrimply-compute-client",
+ "shrimply-model-macros",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -6364,6 +6392,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

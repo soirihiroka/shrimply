@@ -302,12 +302,28 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         &self.hit_targets
     }
 
+    pub(crate) fn find_target(&self, action: A) -> Option<&Target<A>> {
+        self.hit_targets.iter().rev().find(|t| t.action == action)
+    }
+
+    pub(crate) fn emit_target(&mut self, target: Target<A>) {
+        if self.recording.is_some() {
+            self.recording_targets.push(target);
+        } else {
+            self.hit_targets.push(target);
+        }
+    }
+
+    pub(crate) fn emit_targets(&mut self, targets: &Rc<[Target<A>]>) {
+        if self.recording.is_some() {
+            self.recording_targets.extend_from_slice(targets);
+        } else {
+            self.hit_targets.attach(targets);
+        }
+    }
+
     pub fn dropdown_anchor(&self, action: A) -> Option<(Rect, Rect)> {
-        self.hit_targets
-            .iter()
-            .rev()
-            .find(|t| t.action == action)?
-            .dropdown
+        self.find_target(action)?.dropdown
     }
 
     pub fn focused(&self) -> Option<A> {
@@ -418,76 +434,68 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         let previous_capture = self.captured();
         self.tooltip = tooltip::Tooltip::Idle;
         let mut result = self.input.dispatch(event, &self.hit_targets);
-        if let ControlEvent::Release(point) = event
-            && let Some(value) = self.switch.as_mut().and_then(|drag| drag.update(point.x))
-            && let Some(action) = previous_capture
-        {
-            let changed = self.hit_targets.iter().any(|target| {
-                target.action == action && !target.disabled && target.selected != (value >= 0.5)
-            });
-            result = if changed {
-                Dispatch::Activate(action)
-            } else {
-                Dispatch::Handled
-            };
-        }
         if matches!(event, ControlEvent::GroupNext { .. }) && matches!(result, Dispatch::Ignored) {
             return result;
         }
         match event {
-            ControlEvent::Press(_) => self.keyboard_focus = false,
-            ControlEvent::FocusNext { .. } | ControlEvent::GroupNext { .. } => {
-                self.keyboard_focus = true
+            ControlEvent::Release(point) => {
+                if let Some(value) = self.switch.as_mut().and_then(|d| d.update(point.x))
+                    && let Some(action) = previous_capture
+                {
+                    let changed = self
+                        .hit_targets
+                        .iter()
+                        .any(|t| t.action == action && !t.disabled && t.selected != (value >= 0.5));
+                    result = if changed {
+                        Dispatch::Activate(action)
+                    } else {
+                        Dispatch::Handled
+                    };
+                }
+                self.release_capture(previous_capture, self.depth);
             }
-            _ => {}
-        }
-        if matches!(
-            event,
-            ControlEvent::Press(_) | ControlEvent::Release(_) | ControlEvent::Cancel
-        ) {
-            self.release_capture(previous_capture, self.depth);
-            if let ControlEvent::Press(point) = event {
+            ControlEvent::Press(point) => {
+                self.keyboard_focus = false;
+                self.release_capture(previous_capture, self.depth);
                 self.switch = self
                     .switch_at(point)
                     .map(|bounds| crate::math::SwitchDrag::new(point.x, bounds));
-            }
-        }
-        if let ControlEvent::Press(position) = event
-            && let Some(button) = self
-                .captured()
-                .and_then(|action| self.button_mut(self.depth, action))
-        {
-            button.ripple(Some(position));
-        }
-        if let Dispatch::Activate(action) = result {
-            let activated = self
-                .hit_targets
-                .iter()
-                .rev()
-                .find(|t| t.action == action)
-                .map(|target| {
-                    (
-                        target.role == crate::Role::RadioButton && target.selected,
-                        target.bounds.center(),
-                        target.on_activate.clone(),
-                    )
-                });
-            if let Some((is_selected_radio, center, handler)) = activated {
-                if is_selected_radio {
-                    return Dispatch::Handled;
-                }
-                if matches!(
-                    event,
-                    ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
-                ) && let Some(button) = self.button_mut(self.depth, action)
+                if let Some(button) = self
+                    .captured()
+                    .and_then(|action| self.button_mut(self.depth, action))
                 {
-                    button.ripple(Some(center));
-                    button.ripple(None);
+                    button.ripple(Some(point));
                 }
-                if let Some(handler) = handler {
-                    handler();
-                    return Dispatch::Handled;
-                }
+            }
+            ControlEvent::Cancel => self.release_capture(previous_capture, self.depth),
+            ControlEvent::FocusNext { .. } | ControlEvent::GroupNext { .. } => {
+                self.keyboard_focus = true;
+            }
+            _ => {}
+        }
+        if let Dispatch::Activate(action) = result
+            && let Some((is_selected_radio, center, handler)) = self.find_target(action).map(|t| {
+                (
+                    t.role == crate::Role::RadioButton && t.selected,
+                    t.bounds.center(),
+                    t.on_activate.clone(),
+                )
+            })
+        {
+            if is_selected_radio {
+                return Dispatch::Handled;
+            }
+            if matches!(
+                event,
+                ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
+            ) && let Some(button) = self.button_mut(self.depth, action)
+            {
+                button.ripple(Some(center));
+                button.ripple(None);
+            }
+            if let Some(handler) = handler {
+                handler();
+                return Dispatch::Handled;
             }
         }
         result
@@ -549,6 +557,18 @@ impl<'a, A, T: Theme> Frame<'a, A, T> {
         }
     }
 
+    pub(crate) fn on_canvas<'b, R>(
+        &'b mut self,
+        canvas: &'b ika::gpu::canvas::Canvas,
+        draw: impl FnOnce(&mut Frame<'_, A, T>) -> R,
+    ) -> R
+    where
+        T: Copy,
+    {
+        let theme = self.theme;
+        draw(&mut self.subframe(Painter::themed(canvas, &theme), theme))
+    }
+
     pub fn colors(&self) -> Palette {
         self.theme.palette()
     }
@@ -571,9 +591,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         build: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> crate::canvas::PreparedText {
         crate::canvas::PreparedText::collect(|| {
-            let canvas = ika::gpu::canvas::Canvas::new(
-                (size * scale).ceil().max(Vec2::ONE).as_uvec2().to_array(),
-            );
+            let canvas = ika::gpu::canvas::Canvas::new(crate::math::canvas_size(size * scale));
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
             let mut controls = Controls {
                 scope: FrameScope {
@@ -619,7 +637,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     pub fn draw<C: Component<A, T>>(&mut self, component: C, bounds: Rect) {
         if let Some(ink) = component.paint_bounds(bounds)
-            && self.hit_bounds(ink).size().min_element() <= 0.
+            && crate::math::is_empty(self.hit_bounds(ink))
         {
             return;
         }
@@ -644,10 +662,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub(crate) fn is_visible_padded(&self, bounds: Rect, pad: f32) -> bool {
-        self.hit_bounds(bounds.outset(Vec2::splat(pad)))
-            .size()
-            .min_element()
-            > 0.0
+        !crate::math::is_empty(self.hit_bounds(bounds.outset(Vec2::splat(pad))))
     }
 
     pub fn with_disabled_layer(&mut self, disabled: bool, draw: impl FnOnce(&mut Self)) {
@@ -663,7 +678,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         cull_pad: f32,
         paint: impl FnOnce(&mut Self, ButtonState) -> R,
     ) -> Option<R> {
-        if bounds.size().min_element() <= 0.0 {
+        if crate::math::is_empty(bounds) {
             return None;
         }
         let state = self.control_state(action, bounds, selected, disabled);
@@ -744,11 +759,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn surface_bounds(&self, bounds: Rect) -> Rect {
-        let transform = self.controls.scope.modal_transform;
-        Rect::from_min_max(
-            transform.transform_point2(bounds.min),
-            transform.transform_point2(bounds.max),
-        )
+        crate::math::transform_rect(self.controls.scope.modal_transform, bounds)
     }
 
     pub fn surface_transform(&self) -> Affine2 {
@@ -870,22 +881,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
         let hover_bounds = self.surface_bounds(self.hit_bounds(bounds));
         let mut hit = self.activation_bounds(action, bounds);
-        let mut reveal_y = 0.;
-        if let Some(viewport) = self.controls.scope.scroll_viewport
-            && viewport.height() > 0.
-        {
-            let bounds = self.content_bounds(bounds);
-            if bounds.height() <= 0. {
+        let viewport = self
+            .controls
+            .scope
+            .scroll_viewport
+            .filter(|v| v.height() > 0.);
+        let reveal_y = if viewport.is_some() {
+            let content = self.content_bounds(bounds);
+            if content.height() <= 0. {
                 return;
             }
-            reveal_y = (bounds.top() - viewport.top()).min(0.)
-                + (bounds.bottom() - viewport.bottom()).max(0.);
-            if hit.height() <= 0. {
-                let edge = bounds.top().clamp(viewport.top(), viewport.bottom());
-                hit.min.y = edge;
-                hit.max.y = edge;
-            }
-        }
+            crate::math::viewport_reveal(content, &mut hit, viewport)
+        } else {
+            0.
+        };
         if hit.width() > 0.0 && (hit.height() > 0.0 || reveal_y != 0.) {
             let label = self
                 .controls
@@ -894,7 +903,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 .and_then(|entry| entry.label.as_ref())
                 .filter(|cached| cached.as_ref() == label)
                 .map_or_else(|| Rc::from(label), Rc::clone);
-            let target = Target {
+            self.controls.emit_target(Target {
                 menu: None,
                 progress: None,
                 tooltip: None,
@@ -913,12 +922,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 slider: None,
                 group: None,
                 value: None,
-            };
-            if self.controls.recording.is_some() {
-                self.controls.recording_targets.push(target);
-            } else {
-                self.controls.hit_targets.push(target);
-            }
+            });
         }
     }
 
@@ -926,23 +930,22 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// transition under the stable identity of the display component.
     pub(crate) fn edit_transition(&mut self, action: A, field: Option<A>) -> f32 {
         let key = (self.controls.depth, action);
-        let edit = match field {
-            Some(field) => self
-                .controls
-                .entries
-                .entry(key)
-                .or_default()
-                .edit
-                .get_or_insert((field, Transition::default())),
-            None => match self
-                .controls
+        let Some(edit) = (if let Some(field) = field {
+            Some(
+                self.controls
+                    .entries
+                    .entry(key)
+                    .or_default()
+                    .edit
+                    .get_or_insert((field, Transition::default())),
+            )
+        } else {
+            self.controls
                 .entries
                 .get_mut(&key)
                 .and_then(|e| e.edit.as_mut())
-            {
-                Some(edit) => edit,
-                None => return 0.,
-            },
+        }) else {
+            return 0.;
         };
         edit.0 = field.unwrap_or(action);
         let running = edit.1.advance(
@@ -1250,7 +1253,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 }
 
 pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
-    if !color.is_transparent() && bounds.width() > 0.0 && bounds.height() > 0.0 {
+    if !color.is_transparent() && !crate::math::is_empty(bounds) {
         ika::icons::draw(painter.canvas(), name, ika_rect(bounds), color)
             .unwrap_or_else(|error| panic!("Render icon {name}: {error}"));
     }
@@ -1303,26 +1306,28 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn fill(&mut self, color: Color) {
-        if self.opacity <= 0.0 || color.is_transparent() {
-            return;
+        if self.opacity > 0. && !color.is_transparent() {
+            self.canvas.rect(
+                self.draw().background.bounds,
+                self.corners(),
+                color.alpha_multiply(self.opacity),
+            );
         }
-        self.canvas.rect(
-            self.draw().background.bounds,
-            self.corners(),
-            color.alpha_multiply(self.opacity),
-        );
     }
 
     fn lens(&mut self, tint: Color, refraction: f32) {
-        if self.opacity <= 0.0 {
-            return;
+        if self.opacity > 0. {
+            crate::glass_handle::paint_lens(
+                self.canvas,
+                self.draw().background.bounds,
+                tint,
+                refraction,
+            );
         }
-        let shape = self.draw().background;
-        crate::glass_handle::paint_lens(self.canvas, shape.bounds, tint, refraction);
     }
 
     fn state_layer(&mut self) {
-        if self.opacity <= 0.0 {
+        if self.opacity <= 0. {
             return;
         }
         let mut draw = self.draw();
@@ -1334,15 +1339,15 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn outline(&mut self, color: Color, width: f32) {
-        if width <= 0.0 || self.opacity <= 0.0 || color.is_transparent() {
-            return;
+        if width > 0. && self.opacity > 0. && !color.is_transparent() {
+            let shape = self.draw().background;
+            let half = width * 0.5;
+            self.canvas.border(
+                shape.bounds.inflate(half, half),
+                self.corners().with_radius(shape.radius + half),
+                width,
+                color.alpha_multiply(self.opacity),
+            );
         }
-        let shape = self.draw().background;
-        self.canvas.border(
-            shape.bounds.inflate(width * 0.5, width * 0.5),
-            self.corners().with_radius(shape.radius + width * 0.5),
-            width,
-            color.alpha_multiply(self.opacity),
-        );
     }
 }

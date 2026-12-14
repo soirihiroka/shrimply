@@ -1,19 +1,22 @@
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::transparent_fill::analysis::{self as transparent_fill_analysis, Status};
-use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect,
-    transparent_fill::{MAXIMUM_GAP, TransparentFillModifier},
-};
-
-use crate::{
-    AnalysisControlPresentation, ControlKind, InspectorControl, InspectorControlAction,
-    InspectorController, InspectorRuntime, InspectorSection, InspectorTarget, NumberSpec,
-    model::AnalysisTransitionKey,
-};
+use shrimply_visual_modifiers::transparent_fill::{MAXIMUM_GAP, TransparentFillModifier};
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::model::CachedTransparentFillStatus;
+use crate::{
+    AnalysisControlPresentation,
+    model::{AnalysisTransitionKey, CachedTransparentFillStatus},
+};
+use crate::{
+    ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
+    InspectorSection, InspectorTarget,
+    present::{SectionBuilder, UNIT, UNIT_X, action_button, int_range},
+};
+
 pub const EDIT_COMMIT: &str = "edit-transparent-fill";
+#[cfg(not(target_arch = "wasm32"))]
 pub const ANALYZE_TOOLTIP: &str = "Precompute exact one-bit transparency masks for every frame";
 
 pub(super) fn presentation(
@@ -23,51 +26,27 @@ pub(super) fn presentation(
     #[cfg(not(target_arch = "wasm32"))] status: Status,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
-    let base = format!("/modifiers/{index}/effect/effect/config");
-    let mut section = InspectorSection::default();
-    section.add(crate::present::layered_scalar(
-        format!("{base}/tolerance"),
-        "Tolerance",
-        &value.tolerance,
-        runtime,
-        crate::present::UNIT,
-        8,
-        "visual-modifier-value",
-    ));
-    section.add(
-        InspectorControl::new(
-            ControlKind::Number,
-            format!("{base}/maximum_gap"),
-            "Maximum gap",
-        )
-        .value(value.maximum_gap.to_string())
-        .number(NumberSpec {
-            minimum: 0.0,
-            maximum: f64::from(MAXIMUM_GAP),
-            drag_step: 1.0,
-            digits: 0,
-            unit: "",
-        })
-        .integer()
-        .tooltip("0 disables gap closing; positive values set the maximum gap in pixels")
-        .live_commit(EDIT_COMMIT),
+    let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
+    b.f32("tolerance", "Tolerance", &value.tolerance, UNIT);
+    b.add(
+        InspectorControl::new(ControlKind::Number, b.path("maximum_gap"), "Maximum gap")
+            .value(value.maximum_gap.to_string())
+            .number(int_range(0.0, f64::from(MAXIMUM_GAP), ""))
+            .integer()
+            .tooltip("0 disables gap closing; positive values set the maximum gap in pixels")
+            .live_commit(EDIT_COMMIT),
     );
-    for (point_index, point) in value.points.iter().enumerate() {
-        section.add(crate::present::layered_vec2(
-            format!("{base}/points/{point_index}/position"),
-            shrimply_i18n::text_args(
-                "Point %{number}",
-                &[("number", (point_index + 1).to_string())],
-            ),
+    for (pi, point) in value.points.iter().enumerate() {
+        b.vec2(
+            &format!("points/{pi}/position"),
+            &shrimply_i18n::text_args("Point %{number}", &[("number", (pi + 1).to_string())]),
             &point.position,
-            runtime,
-            crate::present::UNIT_X,
-            (["X", "Y"], false),
-            "visual-modifier-vector",
-        ));
-        section.add(
-            crate::present::action_button(
-                format!("{base}/points/{point_index}/remove"),
+            UNIT_X,
+            false,
+        );
+        b.add(
+            action_button(
+                b.path(&format!("points/{pi}/remove")),
                 "",
                 "Remove point",
                 "user-trash-symbolic",
@@ -80,13 +59,12 @@ pub(super) fn presentation(
         );
     }
     #[cfg(not(target_arch = "wasm32"))]
-    section.add(super::modifier_analysis_control(
-        format!("{base}/analyze"),
+    b.add(super::modifier_analysis_control(
+        b.path("analyze"),
         analysis_status(status, !value.points.is_empty()),
         InspectorControlAction::ToggleTransparentFillAnalysis { modifier_id },
     ));
-    section.set_target(modifier_id);
-    section
+    b.finish(Some(modifier_id))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,12 +93,7 @@ impl InspectorController {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_transparent_fill_analysis(&self) -> bool {
         self.retain_analysis_transitions();
-        let active = self
-            .analysis_transitions
-            .borrow()
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let active: Vec<_> = self.analysis_transitions.borrow().keys().cloned().collect();
         let mut finished = false;
         for key in active {
             let status = self
@@ -128,11 +101,8 @@ impl InspectorController {
                     &InspectorTarget::Item(key.item.clone()),
                     key.modifier_id,
                 )
-                .map(|prepared| transparent_fill_analysis::status_prepared(&prepared));
-            if !matches!(
-                status,
-                Ok(transparent_fill_analysis::Status::Running { .. })
-            ) {
+                .map(|p| transparent_fill_analysis::status_prepared(&p));
+            if !matches!(status, Ok(Status::Running { .. })) {
                 self.analysis_transitions.borrow_mut().remove(&key);
                 finished = true;
             }
@@ -148,15 +118,13 @@ impl InspectorController {
         let project = self.project.borrow();
         self.analysis_transitions
             .borrow_mut()
-            .retain(|key, generation| {
-                transparent_fill_modifier_at(&project, &key.item, key.modifier_id)
+            .retain(|k, generation| {
+                transparent_fill_modifier_at(&project, &k.item, k.modifier_id)
                     .is_some_and(|fill| fill.analysis_generation == *generation)
             });
-        self.transparent_fill_statuses
-            .borrow_mut()
-            .retain(|key, _| {
-                transparent_fill_modifier_at(&project, &key.item, key.modifier_id).is_some()
-            });
+        self.transparent_fill_statuses.borrow_mut().retain(|k, _| {
+            transparent_fill_modifier_at(&project, &k.item, k.modifier_id).is_some()
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -171,11 +139,12 @@ impl InspectorController {
                 return false;
             };
             let mut active = self.camera_analysis_transitions.borrow_mut();
-            if presentation.active() {
+            return if presentation.active() {
                 active.insert(item.clone());
-                return false;
-            }
-            return active.remove(item);
+                false
+            } else {
+                active.remove(item)
+            };
         }
         let InspectorControlAction::ToggleTransparentFillAnalysis { modifier_id } = action else {
             return false;
@@ -183,17 +152,17 @@ impl InspectorController {
         let Ok(item) = crate::timeline::video_item_address(target).cloned() else {
             return false;
         };
-        let generation = {
-            let project = self.project.borrow();
-            let Some(fill) = transparent_fill_modifier_at(&project, &item, modifier_id) else {
-                self.analysis_transitions
-                    .borrow_mut()
-                    .remove(&AnalysisTransitionKey { item, modifier_id });
-                return false;
-            };
-            fill.analysis_generation
+        let key = AnalysisTransitionKey {
+            item: item.clone(),
+            modifier_id,
         };
-        let key = AnalysisTransitionKey { item, modifier_id };
+        let Some(generation) =
+            transparent_fill_modifier_at(&self.project.borrow(), &item, modifier_id)
+                .map(|f| f.analysis_generation)
+        else {
+            self.analysis_transitions.borrow_mut().remove(&key);
+            return false;
+        };
         let mut transitions = self.analysis_transitions.borrow_mut();
         if presentation.active() {
             transitions.insert(key, generation);
@@ -234,14 +203,14 @@ impl InspectorController {
             modifier_id,
             EDIT_COMMIT,
             "Transparent Fill modifier is no longer available",
-            extract_fill,
+            super::extract_raster!(TransparentFill),
             |fill| {
-                let index = fill
+                let i = fill
                     .points
                     .iter()
-                    .position(|point| point.id == point_id)
-                    .ok_or_else(|| "Transparent Fill point is no longer available".to_string())?;
-                fill.points.remove(index);
+                    .position(|p| p.id == point_id)
+                    .ok_or("Transparent Fill point is no longer available")?;
+                fill.points.remove(i);
                 Ok(true)
             },
         )
@@ -254,28 +223,28 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
     ) -> Result<(), String> {
         let address = crate::timeline::video_item_address(target)?.clone();
-        let active_run = {
-            let prepared = self.transparent_fill_prepared_status(target, modifier_id)?;
-            transparent_fill_analysis::active_run_prepared(&prepared)
-        };
+        let active_run = transparent_fill_analysis::active_run_prepared(
+            &self.transparent_fill_prepared_status(target, modifier_id)?,
+        );
         if let Some(run_id) = active_run
             && transparent_fill_analysis::cancel(run_id)
         {
             return Ok(());
         }
-        let analyze = self.analysis_backend.transparent_fill.ok_or_else(|| {
-            "Transparent Fill analysis is unavailable on this renderer".to_string()
-        })?;
+        let analyze = self
+            .analysis_backend
+            .transparent_fill
+            .ok_or("Transparent Fill analysis is unavailable on this renderer")?;
         let mut project = self.project.borrow_mut();
         let fill = Self::modifier_mut(
             &mut project,
             target,
             modifier_id,
             "Transparent Fill modifier is no longer available",
-            extract_fill,
+            super::extract_raster!(TransparentFill),
         )?;
         if fill.points.is_empty() {
-            return Err("Transparent Fill analysis requires at least one point".to_string());
+            return Err("Transparent Fill analysis requires at least one point".into());
         }
         fill.analysis_generation = fill.analysis_generation.wrapping_add(1).max(1);
         let generation = fill.analysis_generation;
@@ -314,7 +283,7 @@ impl InspectorController {
             .transparent_fill_statuses
             .borrow()
             .get(&key)
-            .filter(|cached| cached.revision == revision)
+            .filter(|c| c.revision == revision)
         {
             return Ok(cached.prepared.clone());
         }
@@ -331,16 +300,7 @@ impl InspectorController {
     }
 }
 
-fn extract_fill(effect: &mut ModifierEffect) -> Option<&mut TransparentFillModifier> {
-    match effect {
-        ModifierEffect::Raster(e) => match &mut **e {
-            RasterModifierEffect::TransparentFill(v) => Some(v),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 fn transparent_fill_modifier_at<'a>(
     project: &'a shrimply_project_document::project::Project,
     address: &shrimply_project_document::project::ItemAddress,
@@ -350,9 +310,9 @@ fn transparent_fill_modifier_at<'a>(
         .video_item(address)?
         .modifiers
         .iter()
-        .find(|modifier| modifier.id == modifier_id)
-        .and_then(|modifier| match &modifier.effect {
-            ModifierEffect::Raster(effect) => match &**effect {
+        .find(|m| m.id == modifier_id)
+        .and_then(|m| match &m.effect {
+            ModifierEffect::Raster(e) => match &**e {
                 RasterModifierEffect::TransparentFill(fill) => Some(fill),
                 _ => None,
             },

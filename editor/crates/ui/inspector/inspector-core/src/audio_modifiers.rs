@@ -80,20 +80,21 @@ pub(crate) fn audio_modifier_catalog() -> Vec<ModifierChoice> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn voice_change_model_catalog(server_url: &str) -> Result<Vec<String>, String> {
-    shrimply_audio_engine::pneuma::set_server_url(server_url);
-    let mut cache = VOICE_MODELS
-        .get_or_init(Mutex::default)
-        .lock()
-        .expect("voice model cache must not be poisoned");
-    if let Some((_, models)) = cache.iter().find(|(url, _)| url == server_url) {
-        return Ok(models.clone());
+pub(crate) async fn voice_change_model_catalog(server_url: String) -> Result<Vec<String>, String> {
+    shrimply_audio_engine::pneuma::set_server_url(&server_url);
+    if let Some(models) = cached_voice_change_model_catalog(&server_url) {
+        return Ok(models);
     }
-    let models = shrimply_compute_client::pneuma::models(server_url)?
+    let models = shrimply_compute_client::pneuma::models(&server_url)
+        .await?
         .into_iter()
         .map(|model| model.name)
         .collect::<Vec<_>>();
-    cache.push((server_url.to_string(), models.clone()));
+    VOICE_MODELS
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("voice model cache must not be poisoned")
+        .push((server_url, models.clone()));
     Ok(models)
 }
 

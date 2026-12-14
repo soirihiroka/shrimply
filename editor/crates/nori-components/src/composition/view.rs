@@ -192,12 +192,12 @@ impl Mount {
         };
         let mount = self.clone();
         let mut order: HashMap<K, usize> = HashMap::new();
+        let mut previous: HashMap<K, usize> = HashMap::new();
+        let mut old: Vec<Option<View<A, T, P>>> = Vec::new();
         group.reconcile = Some(Box::new(move |children| {
-            let mut old = std::mem::take(children)
-                .into_iter()
-                .map(Some)
-                .collect::<Vec<_>>();
-            let mut previous = std::mem::take(&mut order);
+            old.clear();
+            old.extend(children.drain(..).map(Some));
+            std::mem::swap(&mut previous, &mut order);
             for key in keys() {
                 let child = match previous.remove(&key) {
                     Some(i) => old[i].take().unwrap(),
@@ -209,6 +209,8 @@ impl Mount {
                 );
                 children.push(child);
             }
+            old.clear();
+            previous.clear();
         }));
         view
     }

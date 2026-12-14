@@ -1,11 +1,7 @@
 use ebi_core::{math::to_f64, *};
-use ika::draw::{Corners, box_path};
-pub(crate) use ika::draw::{Mesh, Rect, rect, rounded_rect};
-use lyon_path::{
-    Path, PathEvent, Winding,
-    iterator::PathIterator,
-    math::{Point, point},
-};
+use ika::draw::{Corners, Path, Point, box_path};
+pub(crate) use ika::draw::{Mesh, Rect, rect, rect_size, rounded_rect};
+use lyon_path::{PathEvent, iterator::PathIterator, math::point};
 use std::{
     any::Any,
     rc::{Rc, Weak as PathWeak},
@@ -88,11 +84,12 @@ pub(crate) fn prepared_path(
         path
     } else {
         let path = match element.geometry.as_ref() {
-            Geometry::Circle { radius } => {
-                let mut path = Path::builder();
-                path.add_circle(point(0., 0.), to_f64(*radius)? as f32, Winding::Positive);
-                path.build()
-            }
+            Geometry::Circle { radius } => ika::draw::circular_arc(
+                point(0., 0.),
+                to_f64(*radius)? as f32,
+                0.,
+                std::f32::consts::TAU,
+            ),
             Geometry::Path {
                 start,
                 segments,
@@ -153,12 +150,12 @@ pub(crate) fn box_corners(element: &Element) -> Result<Corners, String> {
     })
 }
 
-pub(crate) fn corners(bounds: Rect) -> [Point; 4] {
+pub(crate) fn corners(bounds: Rect) -> [[f32; 2]; 4] {
     [
-        bounds.min,
-        point(bounds.max.x, bounds.min.y),
-        bounds.max,
-        point(bounds.min.x, bounds.max.y),
+        [bounds.min.x, bounds.min.y],
+        [bounds.max.x, bounds.min.y],
+        [bounds.max.x, bounds.max.y],
+        [bounds.min.x, bounds.max.y],
     ]
 }
 

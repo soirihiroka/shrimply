@@ -18,7 +18,6 @@ from api.tts.requests import (
 )
 from .audio_features import decode_audio, mel_spectrogram, speaker_features
 from .emotion_text import load_emotion_text_analyzer
-from .gpt import GenerationOptions
 from .model_loader import IndexModels
 from .semantic_codec import EnhancedCodec
 from .text import GlossaryTerm, MultilingualTextTokenizer
@@ -92,10 +91,7 @@ def synthesize(
         segments = [models.tokenizer.token_ids(seg) for seg in models.tokenizer.split_segments(tokens, request.max_text_tokens_per_segment)]
     if not segments:
         raise ValueError("Text produced no IndexTTS tokens")
-    duration_frames = (
-        allocate_duration_frames(request.timing.seconds, request.intersegment_silence, [len(s) for s in segments])
-        if isinstance(request.timing, DurationTiming) else None
-    )
+    duration_frames = allocate_duration_frames(request.timing.seconds, request.intersegment_silence, [len(s) for s in segments]) if isinstance(request.timing, DurationTiming) else None
     max_frames = _MAX_ACOUSTIC_SEQUENCE - reference.prompt_condition.size(1)
     if duration_frames is not None and max(duration_frames) > max_frames:
         raise ValueError("Duration exceeds the acoustic model sequence limit")
@@ -112,14 +108,12 @@ def synthesize(
             if target == natural_frames:
                 wav = natural_wav
             else:
-                silence = low_energy_token_mask(natural_wav, token_count=embeddings.size(1))
-                durs = allocate_silence_aware_durations(natural_frames, target, silence)
+                durs = allocate_silence_aware_durations(natural_frames, target, low_energy_token_mask(natural_wav, token_count=embeddings.size(1)))
                 wav = _render(models, warp_embeddings(embeddings, durs, target), target, reference, timings)
         else:
             if not isinstance(request.timing, SpeedTiming):
                 raise RuntimeError("IndexTTS timing mode was not validated")
-            target = frames_for_speed(natural_frames, request.timing.factor)
-            if target > max_frames:
+            if (target := frames_for_speed(natural_frames, request.timing.factor)) > max_frames:
                 raise ValueError("Speed factor exceeds the acoustic model sequence limit")
             wav = _render(models, embeddings, target, reference, timings)
             natural_samples += natural_frames * _HOP_LENGTH
@@ -198,14 +192,10 @@ def _semantic_embeddings(
 ) -> tuple[Tensor, int]:
     text = torch.tensor(token_ids, dtype=torch.long, device=models.device)[None]
     emo_len = torch.tensor([emotion.conditioning.shape[1]], device=models.device)
-    options = GenerationOptions(
-        sampling.do_sample, sampling.top_p, sampling.top_k, sampling.temperature, sampling.length_penalty,
-        sampling.num_beams, sampling.repetition_penalty, sampling.max_mel_tokens, sampling.typical_sampling, sampling.typical_mass,
-    )
     if isinstance(models.semantic_codec, EnhancedCodec):
         assert language is not None
         with measure_stage(timings, "gpt_generation", models.device):
-            codes = models.gpt.inference_speech_2_5(reference.style, text, language, emotion.conditioning, emo_len, emotion.vector, options)
+            codes = models.gpt.inference_speech_2_5(reference.style, text, language, emotion.conditioning, emo_len, emotion.vector, sampling)
         code_len = _trim_code_length(codes, models.gpt.stop_mel_token)
         if semantic_tokens is not None:
             semantic_tokens.append(codes[0, :code_len].tolist())
@@ -215,7 +205,7 @@ def _semantic_embeddings(
     else:
         spk_len = torch.tensor([reference.conditioning.shape[1]], device=models.device)
         with measure_stage(timings, "gpt_generation", models.device):
-            codes, spk_latent = models.gpt.inference_speech(reference.conditioning, text, emotion.conditioning, spk_len, emo_len, emotion.vector, options)
+            codes, spk_latent = models.gpt.inference_speech(reference.conditioning, text, emotion.conditioning, spk_len, emo_len, emotion.vector, sampling)
         code_len = _trim_code_length(codes, models.gpt.stop_mel_token)
         codes = codes[:, :code_len]
         if semantic_tokens is not None:

@@ -1,4 +1,4 @@
-use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
+use shrimply_project_document::project::{ItemAddress, Project, VideoItem};
 use shrimply_property_model::modifier_model::ModifierModel;
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect, VectorModifierEffect, crop::CropModifier,
@@ -11,7 +11,10 @@ use super::{
 };
 use crate::{
     InspectorRuntime, InspectorSection, NumberSpec,
-    present::{DEG, DEG_SYM, PX_F32, PX_INT, SectionBuilder, UNIT, UNIT_X, int_range, range},
+    present::{
+        DEF_MAX, DEG, DEG_SYM, PX_F32, PX_INT, SectionBuilder, UNIT, UNIT_X, eval_time, fields,
+        int_range, range,
+    },
 };
 
 fn transform_section(
@@ -23,13 +26,18 @@ fn transform_section(
         format!("/modifiers/{index}/effect/effect/config/transform"),
         runtime,
     );
-    let scale = NumberSpec {
-        unit: "x",
-        ..PX_F32
-    };
     b.vec2("position", "Position", value.position(), PX_INT, false)
         .vec2("anchor", "Anchor", value.anchor(), PX_INT, false)
-        .vec2("scale", "Scale", value.scale(), scale, true)
+        .vec2(
+            "scale",
+            "Scale",
+            value.scale(),
+            NumberSpec {
+                unit: "x",
+                ..PX_F32
+            },
+            true,
+        )
         .vec2("shear", "Shear", value.shear(), PX_INT, false)
         .f32(
             "rotation_degrees",
@@ -50,9 +58,6 @@ pub(super) fn effect_body(
     runtime: InspectorRuntime,
 ) -> Option<InspectorSection> {
     let cfg = || SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
-    let max_f = NumberSpec::default().maximum;
-
-    // Modifiers that declare their UI controls directly via `ModifierModel::params()`.
     let params = effect.params();
     if !params.is_empty() {
         let mut b = cfg();
@@ -65,26 +70,12 @@ pub(super) fn effect_body(
             VectorModifierEffect::Transform(v) => transform_section(v, index, runtime),
             VectorModifierEffect::Repeat(v) => {
                 let mut b = cfg();
-                b.int(
-                    "copies_x",
-                    "Copies X",
-                    &v.copies_x,
-                    int_range(1.0, max_f, ""),
-                )
-                .int(
-                    "copies_y",
-                    "Copies Y",
-                    &v.copies_y,
-                    int_range(1.0, max_f, ""),
-                )
-                .vec2("step", "Step", &v.step, PX_INT, false)
-                .f32("row_offset", "Row offset", &v.row_offset, PX_F32)
-                .step(
-                    "row_offset_axis",
-                    "Offset axis",
-                    &v.row_offset_axis,
-                    "edit-vector-repeat-offset-axis",
-                    false,
+                fields!(b, v;
+                    int copies_x => "Copies X", int_range(1.0, DEF_MAX, "");
+                    int copies_y => "Copies Y", int_range(1.0, DEF_MAX, "");
+                    vec2 step => "Step", PX_INT;
+                    f32 row_offset => "Row offset", PX_F32;
+                    step row_offset_axis => "Offset axis", "edit-vector-repeat-offset-axis";
                 );
                 b.finish(Some(modifier_id))
             }
@@ -111,10 +102,12 @@ pub(super) fn effect_body(
             }
             RasterModifierEffect::ChromaticAberration(v) => {
                 let mut b = cfg();
-                b.f32("red_offset_x", "Red X", &v.red_offset_x, PX_F32)
-                    .f32("red_offset_y", "Red Y", &v.red_offset_y, PX_F32)
-                    .f32("blue_offset_x", "Blue X", &v.blue_offset_x, PX_F32)
-                    .f32("blue_offset_y", "Blue Y", &v.blue_offset_y, PX_F32);
+                fields!(b, v;
+                    f32 red_offset_x => "Red X", PX_F32;
+                    f32 red_offset_y => "Red Y", PX_F32;
+                    f32 blue_offset_x => "Blue X", PX_F32;
+                    f32 blue_offset_y => "Blue Y", PX_F32;
+                );
                 b.finish(None)
             }
             RasterModifierEffect::ColorGrading(v) => {
@@ -122,23 +115,19 @@ pub(super) fn effect_body(
             }
             RasterModifierEffect::CornerPin(v) => {
                 let mut b = cfg();
-                b.vec2("top_left", "Top left", &v.top_left, UNIT_X, false)
-                    .vec2("top_right", "Top right", &v.top_right, UNIT_X, false)
-                    .vec2(
-                        "bottom_right",
-                        "Bottom right",
-                        &v.bottom_right,
-                        UNIT_X,
-                        false,
-                    )
-                    .vec2("bottom_left", "Bottom left", &v.bottom_left, UNIT_X, false)
-                    .f32("perspective", "Perspective", &v.perspective, UNIT);
+                fields!(b, v;
+                    vec2 top_left => "Top left", UNIT_X;
+                    vec2 top_right => "Top right", UNIT_X;
+                    vec2 bottom_right => "Bottom right", UNIT_X;
+                    vec2 bottom_left => "Bottom left", UNIT_X;
+                    f32 perspective => "Perspective", UNIT;
+                );
                 b.finish(Some(modifier_id))
             }
             RasterModifierEffect::Crop(v) => {
                 let (mode, edges, max, unit) = match v {
                     CropModifier::Percentage(edges) => ("percentage", edges, 100.0, "%"),
-                    CropModifier::Pixels(edges) => ("pixels", edges, max_f, "px"),
+                    CropModifier::Pixels(edges) => ("pixels", edges, DEF_MAX, "px"),
                 };
                 let mut b = cfg();
                 b.choice(
@@ -149,10 +138,12 @@ pub(super) fn effect_body(
                     "edit-crop-mode",
                 );
                 let spec = range(0.0, max, unit);
-                b.f32("values/top", "Top", &edges.top, spec)
-                    .f32("values/right", "Right", &edges.right, spec)
-                    .f32("values/bottom", "Bottom", &edges.bottom, spec)
-                    .f32("values/left", "Left", &edges.left, spec);
+                fields!(b, edges, "values/";
+                    f32 top => "Top", spec;
+                    f32 right => "Right", spec;
+                    f32 bottom => "Bottom", spec;
+                    f32 left => "Left", spec;
+                );
                 b.finish(Some(modifier_id))
             }
             RasterModifierEffect::Dithering(v) => {
@@ -160,58 +151,35 @@ pub(super) fn effect_body(
             }
             RasterModifierEffect::ErodeDilate(v) => {
                 let mut b = cfg();
-                b.step(
-                    "operation",
-                    "Operation",
-                    &v.operation,
-                    "edit-erode-dilate-operation",
-                    false,
-                )
-                .int("radius", "Radius", &v.radius, int_range(0.0, 128.0, "px"));
+                fields!(b, v;
+                    step operation => "Operation", "edit-erode-dilate-operation";
+                    int radius => "Radius", int_range(0.0, 128.0, "px");
+                );
                 b.finish(None)
             }
             RasterModifierEffect::Halftone(v) => {
-                let mode = v.mode.value_at(runtime.local_time.unwrap_or(Time::ZERO));
+                let mode = v.mode.value_at(eval_time(runtime));
                 let mut b = cfg();
-                b.f32("size", "Size", &v.size, range(1.0, 100.0, "px"))
-                    .f32(
-                        "angle_degrees",
-                        if mode == HalftoneMode::Monochrome {
-                            "Angle"
-                        } else {
-                            "Base angle"
-                        },
-                        &v.angle_degrees,
-                        DEG,
-                    )
-                    .f32("contrast", "Contrast", &v.contrast, range(0.0, 10.0, ""))
-                    .step("mode", "Mode", &v.mode, "edit-halftone-mode", false);
+                fields!(b, v;
+                    f32 size => "Size", range(1.0, 100.0, "px");
+                    f32 angle_degrees => if mode == HalftoneMode::Monochrome { "Angle" } else { "Base angle" }, DEG;
+                    f32 contrast => "Contrast", range(0.0, 10.0, "");
+                    step mode => "Mode", "edit-halftone-mode";
+                );
                 if mode != HalftoneMode::Monochrome {
-                    b.f32(
-                        "rgb_distance",
-                        "Channel offset",
-                        &v.rgb_distance,
-                        range(0.0, 100.0, "px"),
-                    )
-                    .f32(
-                        "channel_angle_offset",
-                        "Channel angle offset",
-                        &v.channel_angle_offset,
-                        DEG,
+                    fields!(b, v;
+                        f32 rgb_distance => "Channel offset", range(0.0, 100.0, "px");
+                        f32 channel_angle_offset => "Channel angle offset", DEG;
                     );
                 }
                 b.finish(Some(modifier_id))
             }
             RasterModifierEffect::Kuwahara(v) => {
                 let mut b = cfg();
-                b.step(
-                    "version",
-                    "Version",
-                    &v.version,
-                    "edit-kuwahara-version",
-                    false,
-                )
-                .f32("radius", "Radius", &v.radius, range(0.0, 32.0, "px"));
+                fields!(b, v;
+                    step version => "Version", "edit-kuwahara-version";
+                    f32 radius => "Radius", range(0.0, 32.0, "px");
+                );
                 b.finish(Some(modifier_id))
             }
             RasterModifierEffect::Mask(v) => {
@@ -240,17 +208,19 @@ pub(super) fn effect_body(
             ),
             RasterModifierEffect::TextureBounds(v) => {
                 let mut b = cfg();
-                b.f32("edges/top", "Top", &v.edges.top, PX_F32)
-                    .f32("edges/right", "Right", &v.edges.right, PX_F32)
-                    .f32("edges/bottom", "Bottom", &v.edges.bottom, PX_F32)
-                    .f32("edges/left", "Left", &v.edges.left, PX_F32)
-                    .step(
-                        "address_mode",
-                        "Addressing",
-                        &v.address_mode,
-                        "edit-texture-addressing",
-                        true,
-                    );
+                fields!(b, v.edges, "edges/";
+                    f32 top => "Top", PX_F32;
+                    f32 right => "Right", PX_F32;
+                    f32 bottom => "Bottom", PX_F32;
+                    f32 left => "Left", PX_F32;
+                );
+                b.step(
+                    "address_mode",
+                    "Addressing",
+                    &v.address_mode,
+                    "edit-texture-addressing",
+                    true,
+                );
                 b.finish(Some(modifier_id))
             }
             _ => unreachable!("handled by ModifierModel::params"),

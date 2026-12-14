@@ -1,12 +1,7 @@
 use super::*;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use shrimply_compute_client::AudioUpload;
-use std::fs;
-use std::io::{Read, Write};
-use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
-const MESSAGE_PACK: &str = "application/msgpack";
-const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
 const MAXIMUM_MEDIA_BYTES: usize = 256 * 1024 * 1024;
 const MAXIMUM_REQUEST_MEDIA_BYTES: usize = 512 * 1024 * 1024;
 const MAXIMUM_EVENT_BYTES: usize = 2 * 1024 * 1024;
@@ -192,16 +187,6 @@ struct ModelsResponse {
 }
 
 #[derive(Deserialize)]
-struct ErrorEnvelope {
-    error: ServerError,
-}
-
-#[derive(Deserialize)]
-struct ServerError {
-    message: String,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum GenerationEvent {
     Queued {
@@ -226,63 +211,14 @@ enum GenerationEvent {
     },
 }
 
-fn response_content_type(response: &reqwest::blocking::Response) -> &str {
-    response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-}
-
-fn check_response(
-    response: reqwest::blocking::Response,
-    expected_content_type: &str,
-) -> Result<reqwest::blocking::Response, String> {
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.bytes().map_err(|error| error.to_string())?;
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
-    }
-    let content_type = response_content_type(&response);
-    if !content_type.starts_with(expected_content_type) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {expected_content_type}"
-        ));
-    }
-    Ok(response)
-}
-
-pub fn models(server_url: &str) -> Result<Vec<VideoGenerationModel>, String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
-    let endpoint = format!(
-        "{}/video-generation/models",
-        server_url.trim_end_matches('/')
-    );
-    tracing::info!(%endpoint, "Requesting video-generation models");
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|error| error.to_string())?
-        .get(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK)
-        .send()
-        .map_err(|error| error.to_string())?;
-    tracing::info!(%endpoint, status = %response.status(), "Received video-generation models response");
-    let body = check_response(response, MESSAGE_PACK)?
-        .bytes()
-        .map_err(|error| error.to_string())?;
-    rmp_serde::from_slice::<ModelsResponse>(&body)
+pub async fn models(server_url: &str) -> Result<Vec<VideoGenerationModel>, String> {
+    tracing::info!(server_url, "Requesting video-generation models");
+    shrimply_compute_client::get_msgpack::<ModelsResponse>(server_url, "/video-generation/models")
+        .await
         .map(|response| response.models)
-        .map_err(|error| format!("Invalid server response: {error}"))
 }
 
-pub fn generate(
+pub async fn generate(
     server_url: &str,
     cancellation: &shrimply_compute_client::CancellationToken,
     request: &GenerationRequest,
@@ -290,61 +226,33 @@ pub fn generate(
     mut on_progress: impl FnMut(&str) -> bool,
 ) -> Result<GenerationResult, String> {
     let expected_audio_streams = u32::from(request.output.audio);
-    let body = rmp_serde::to_vec_named(request)
-        .map_err(|error| format!("Could not encode video-generation request: {error}"))?;
-    let endpoint = format!("{}/video-generations", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, body_bytes = body.len(), destination = %destination.display(), "Sending video-generation request");
-    let request = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|error| error.to_string())?
-        .post(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK_STREAM)
-        .header(CONTENT_TYPE, MESSAGE_PACK)
-        .body(body);
-    let (request, _job) = cancellation.manage(request)?;
-    let response = request.send().map_err(|error| {
-        tracing::error!(%endpoint, %error, "Video-generation compute connection failed");
-        format!("Compute server connection failed: {error}")
-    })?;
-    tracing::info!(%endpoint, status = %response.status(), content_type = %response_content_type(&response), "Received video-generation response headers");
-    let mut response = check_response(response, MESSAGE_PACK_STREAM)?;
+    tracing::info!(server_url, destination = %destination.display(), "Sending video-generation request");
+    let (mut stream, _job) = shrimply_compute_client::stream_msgpack(
+        server_url,
+        "/video-generations",
+        request,
+        cancellation,
+        MAXIMUM_EVENT_BYTES,
+    )
+    .await?;
     let directory = destination.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(directory)
+    tokio::fs::create_dir_all(directory)
+        .await
         .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let mut output: Option<tempfile::NamedTempFile> = None;
+    let mut output: Option<(tokio::fs::File, tempfile::TempPath)> = None;
     let mut expected_bytes = None;
     let mut received_bytes = 0_u64;
     loop {
-        tracing::debug!(%endpoint, "Waiting for video-generation event header");
-        let mut header = [0; 8];
-        response
-            .read_exact(&mut header)
-            .map_err(|error| format!("Compute server connection failed: {error}"))?;
-        let length = usize::try_from(u64::from_le_bytes(header))
-            .map_err(|_| "Server event is too large".to_string())?;
-        tracing::debug!(%endpoint, event_bytes = length, "Reading video-generation event payload");
-        if length > MAXIMUM_EVENT_BYTES {
-            return Err("Server event is too large".to_string());
-        }
-        let mut payload = vec![0; length];
-        response
-            .read_exact(&mut payload)
-            .map_err(|error| format!("Compute server connection failed: {error}"))?;
-        match rmp_serde::from_slice::<GenerationEvent>(&payload)
-            .map_err(|error| format!("Invalid server event: {error}"))?
-        {
+        match stream.next::<GenerationEvent>(cancellation).await? {
             GenerationEvent::Queued { position } => {
-                let message = shrimply_compute_client::queued_status(position);
-                if !on_progress(&message) {
+                if !on_progress(&shrimply_compute_client::queued_status(position)) {
                     cancellation.cancel();
                     return Err("Video generation cancelled".to_string());
                 }
             }
             GenerationEvent::Progress { message } => {
-                tracing::info!(%endpoint, %message, "Video-generation progress");
+                tracing::info!(server_url, %message, "Video-generation progress");
                 if !on_progress(&message) {
-                    tracing::info!(%endpoint, "Cancelling video-generation response");
                     cancellation.cancel();
                     return Err("Video generation cancelled".to_string());
                 }
@@ -353,29 +261,27 @@ pub fn generate(
                 content_type,
                 bytes,
             } => {
-                tracing::info!(%endpoint, %content_type, bytes, "Video-generation output started");
                 if content_type != "video/mp4" || bytes == 0 || output.is_some() {
                     return Err("Server returned invalid output metadata".to_string());
                 }
                 expected_bytes = Some(bytes);
-                output = Some(
-                    tempfile::Builder::new()
-                        .prefix(".shrimply-video-generation-")
-                        .suffix(".mp4")
-                        .tempfile_in(directory)
-                        .map_err(|error| format!("Could not create output file: {error}"))?,
-                );
+                let temp = tempfile::Builder::new()
+                    .prefix(".shrimply-video-generation-")
+                    .suffix(".mp4")
+                    .tempfile_in(directory)
+                    .map_err(|error| format!("Could not create output file: {error}"))?;
+                let (std_file, temp_path) = temp.into_parts();
+                output = Some((tokio::fs::File::from_std(std_file), temp_path));
             }
             GenerationEvent::OutputChunk { data } => {
                 if cancellation.is_cancelled() {
                     return Err("Video generation cancelled".to_string());
                 }
-                tracing::debug!(%endpoint, chunk_bytes = data.len(), "Received video-generation output chunk");
-                let Some(output) = output.as_mut() else {
+                let Some((file, _)) = output.as_mut() else {
                     return Err("Server sent output data before metadata".to_string());
                 };
-                output
-                    .write_all(&data)
+                file.write_all(&data)
+                    .await
                     .map_err(|error| format!("Could not save generated video: {error}"))?;
                 received_bytes = received_bytes.saturating_add(data.len() as u64);
                 if expected_bytes.is_some_and(|expected| received_bytes > expected) {
@@ -400,20 +306,23 @@ pub fn generate(
                 {
                     return Err("Server returned invalid audio-video metadata".to_string());
                 }
-                let mut output = output.ok_or_else(|| "Server returned no output".to_string())?;
-                output
-                    .flush()
+                let (mut file, temp_path) =
+                    output.ok_or_else(|| "Server returned no output".to_string())?;
+                file.flush()
+                    .await
                     .map_err(|error| format!("Could not flush generated video: {error}"))?;
-                output.persist(destination).map_err(|error| {
+                drop(file);
+                temp_path.persist(destination).map_err(|error| {
                     format!("Could not finalize generated video: {}", error.error)
                 })?;
-                tracing::info!(%endpoint, received_bytes, "Video-generation request completed");
+                tracing::info!(
+                    server_url,
+                    received_bytes,
+                    "Video-generation request completed"
+                );
                 return Ok(result);
             }
-            GenerationEvent::Error { message } => {
-                tracing::error!(%endpoint, %message, "Video-generation server returned an error");
-                return Err(message);
-            }
+            GenerationEvent::Error { message } => return Err(message),
         }
     }
 }

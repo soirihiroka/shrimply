@@ -1,6 +1,5 @@
 use super::{Accent, Choice, Command, Dialog, NumberTarget, Page};
 use panko::Color;
-use serde_json::Value;
 use shrimply_editor_state::preferences::{
     PreferencePage,
     remote::{
@@ -280,14 +279,6 @@ pub enum RowControl {
         choice: usize,
         checked: bool,
     },
-}
-
-pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value[key].as_str().unwrap_or_default()
-}
-
-pub fn items(value: &Value) -> &[Value] {
-    value.as_array().map_or(&[], Vec::as_slice)
 }
 
 pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) -> Dialog {

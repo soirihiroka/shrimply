@@ -118,27 +118,27 @@ fn main() -> Result<(), String> {
     let state = args.next().unwrap_or_else(|| "idle".into());
     let (width, height) = if let Some(size) = args.next() {
         let (w, h) = size.split_once('x').ok_or("Expected WIDTHxHEIGHT")?;
-        let dimension = |s: &str| {
+        let dim = |s: &str| {
             s.parse::<u32>()
                 .ok()
                 .filter(|x| (1..=4096).contains(x))
                 .ok_or("Invalid dimension")
         };
-        (dimension(w)?, dimension(h)?)
+        (dim(w)?, dim(h)?)
     } else {
         (width, height)
     };
     let path = args
         .next()
         .unwrap_or_else(|| format!("target/nori-{name}.png"));
-    if let Sample::Slider(value) = &mut sample {
-        if let Some(input) = args.next() {
-            *value = input
-                .parse::<f32>()
-                .ok()
-                .filter(|v| (0.0..=1.0).contains(v))
-                .ok_or("Expected slider value in [0, 1]")?;
-        }
+    if let Sample::Slider(value) = &mut sample
+        && let Some(input) = args.next()
+    {
+        *value = input
+            .parse::<f32>()
+            .ok()
+            .filter(|v| (0.0..=1.0).contains(v))
+            .ok_or("Expected slider value in [0, 1]")?;
     }
     let theme = ResolvedTheme::new(style, dark);
     let runtime = Runtime::new(|| {});

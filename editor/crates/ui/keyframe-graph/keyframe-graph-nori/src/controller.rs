@@ -9,24 +9,21 @@ use nori::{
     scrollbar::{Axis, Scrollbar},
     slider,
 };
-use panko::Color;
+use panko::{Color, DVec2};
 use panko_core::Time;
 use panko_interpolation::Interpolation;
 use shrimply_components_nori::{
     Edge,
     canvas::{Rect, TimelinePainter, vec2},
 };
+use shrimply_discrete_keyframe_graph_nori as discrete;
 use uuid::Uuid;
 
 use crate::{
-    CURSOR_LANE_HEIGHT, GRAPH_PAD, GraphDomain, GraphScratch, KeyframeGraph, KeyframeGraphDraw,
-    KeyframePoint, RawSegment, draw_keyframes, fill_curve_progresses, graph_plot_width,
-    graph_value_at,
-    math::{
-        for_each_graph_point, for_each_keyframe_position, graph_range, key_neighbors, value_at_y,
-        value_y,
-    },
-    raw_range, segment_speed_at, segment_time, sort_dedup_times, speed_range, time_x,
+    CURSOR_LANE_HEIGHT, GRAPH_PAD, GraphDomain, GraphScratch, KeyframeGraph, KeyframePoint,
+    RawSegment, draw_state, fill_curve_progresses, graph_plot_width, graph_value_at,
+    math::{Plot, contains_time, for_each_graph_point, key_neighbors, time_at_x},
+    segment_time, sort_dedup_times,
 };
 
 const GRAPH_SLIDER_HEIGHT: f64 = 20.0;
@@ -38,11 +35,7 @@ const MINIMUM_SECONDS_PER_PIXEL: f64 = 0.000_001;
 const WHEEL_UNITS_PER_STEP: f64 = 120.0;
 const SCROLLBAR_PAGE_FRACTION_PER_STEP: f64 = 0.25;
 
-#[derive(Clone, Copy, Default)]
-pub struct FrameGraphModifiers {
-    pub control: bool,
-    pub shift: bool,
-}
+pub use nori::input::{Modifiers as FrameGraphModifiers, PointerButton as FrameGraphPointerButton};
 
 #[derive(Clone, Copy)]
 pub struct FrameGraphPointerPosition {
@@ -50,13 +43,6 @@ pub struct FrameGraphPointerPosition {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum FrameGraphPointerButton {
-    Primary,
-    Middle,
-    Secondary,
 }
 
 #[derive(Clone, Copy)]
@@ -84,37 +70,51 @@ pub struct FrameGraphContextAction {
     pub key: FrameGraphKey,
 }
 
+const fn ctx_action(
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    key: FrameGraphKey,
+) -> FrameGraphContextAction {
+    FrameGraphContextAction {
+        id,
+        label,
+        icon,
+        key,
+    }
+}
+
 pub const FRAME_GRAPH_CONTEXT_ACTIONS: [FrameGraphContextAction; 5] = [
-    FrameGraphContextAction {
-        id: "copy",
-        label: "Copy keyframes",
-        icon: "edit-copy-symbolic",
-        key: FrameGraphKey::Copy,
-    },
-    FrameGraphContextAction {
-        id: "paste",
-        label: "Paste keyframes",
-        icon: "edit-paste-symbolic",
-        key: FrameGraphKey::Paste,
-    },
-    FrameGraphContextAction {
-        id: "delete",
-        label: "Delete keyframes",
-        icon: "user-trash-symbolic",
-        key: FrameGraphKey::Delete,
-    },
-    FrameGraphContextAction {
-        id: "zoom-in",
-        label: "Zoom In",
-        icon: "zoom-in-symbolic",
-        key: FrameGraphKey::ZoomIn,
-    },
-    FrameGraphContextAction {
-        id: "zoom-out",
-        label: "Zoom Out",
-        icon: "zoom-out-symbolic",
-        key: FrameGraphKey::ZoomOut,
-    },
+    ctx_action(
+        "copy",
+        "Copy keyframes",
+        "edit-copy-symbolic",
+        FrameGraphKey::Copy,
+    ),
+    ctx_action(
+        "paste",
+        "Paste keyframes",
+        "edit-paste-symbolic",
+        FrameGraphKey::Paste,
+    ),
+    ctx_action(
+        "delete",
+        "Delete keyframes",
+        "user-trash-symbolic",
+        FrameGraphKey::Delete,
+    ),
+    ctx_action(
+        "zoom-in",
+        "Zoom In",
+        "zoom-in-symbolic",
+        FrameGraphKey::ZoomIn,
+    ),
+    ctx_action(
+        "zoom-out",
+        "Zoom Out",
+        "zoom-out-symbolic",
+        FrameGraphKey::ZoomOut,
+    ),
 ];
 
 #[derive(Clone)]
@@ -210,21 +210,20 @@ struct GraphViewState {
     initialized: bool,
 }
 
-impl Default for GraphViewState {
-    fn default() -> Self {
-        Self {
-            scroll_seconds: 0.0,
-            seconds_per_pixel: 1.0 / 60.0,
-            minimum_seconds_per_pixel: None,
-            initialized: false,
-        }
-    }
-}
-
 impl GraphViewState {
     fn minimum_scale(&self, duration: f64) -> f64 {
         self.minimum_seconds_per_pixel
             .unwrap_or_else(|| (duration / MINIMUM_VISIBLE_PIXELS).max(MINIMUM_SECONDS_PER_PIXEL))
+    }
+
+    fn limits(&self, range: GraphDomain, width: f64) -> (f64, f64, f64) {
+        let visible = graph_plot_width(width) * self.seconds_per_pixel;
+        let min = range.0.as_secs_f64();
+        (min, (range.1.as_secs_f64() - visible).max(min), visible)
+    }
+
+    fn can_scroll(&self, range: GraphDomain, width: f64) -> bool {
+        graph_plot_width(width) * self.seconds_per_pixel < graph_duration_seconds(range)
     }
 
     fn initialize(&mut self, range: GraphDomain, width: f64) {
@@ -239,20 +238,17 @@ impl GraphViewState {
     }
 
     fn clamp(&mut self, range: GraphDomain, width: f64) {
-        let duration = graph_duration_seconds(range);
-        let plot_width = graph_plot_width(width);
-        let minimum = self.minimum_scale(duration);
-        let maximum = (duration / plot_width).max(minimum);
-        self.seconds_per_pixel = self.seconds_per_pixel.clamp(minimum, maximum);
-        let visible = (plot_width * self.seconds_per_pixel).clamp(0.0, duration);
-        if visible >= duration || width <= 0.0 {
+        let (duration, plot_w) = (graph_duration_seconds(range), graph_plot_width(width));
+        let min_spp = self.minimum_scale(duration);
+        let max_spp = (duration / plot_w).max(min_spp);
+        self.seconds_per_pixel = self.seconds_per_pixel.clamp(min_spp, max_spp);
+        if (plot_w * self.seconds_per_pixel).clamp(0.0, duration) >= duration || width <= 0.0 {
             self.scroll_seconds = range.0.as_secs_f64();
-            self.seconds_per_pixel = maximum;
+            self.seconds_per_pixel = max_spp;
             return;
         }
-        let min_scroll = range.0.as_secs_f64();
-        let max_scroll = (range.1.as_secs_f64() - visible).max(min_scroll);
-        self.scroll_seconds = self.scroll_seconds.clamp(min_scroll, max_scroll);
+        let (min, max, _) = self.limits(range, width);
+        self.scroll_seconds = self.scroll_seconds.clamp(min, max);
     }
 
     fn domain(&self, range: GraphDomain, width: f64) -> GraphDomain {
@@ -286,19 +282,12 @@ impl GraphSelectionBox {
 }
 
 #[derive(Clone, Copy)]
-enum DragTarget {
+enum ActiveDrag {
     Point(Time),
     Cursor,
-    SelectBox,
-    Scrollbar,
-    Pan,
-}
-
-#[derive(Clone, Copy)]
-struct ActiveDrag {
-    target: DragTarget,
-    start_x: f64,
-    start_scroll_seconds: f64,
+    SelectBox(Option<GraphSelectionBox>),
+    Scrollbar { start_x: f64 },
+    Pan { start_x: f64, start_scroll: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -314,15 +303,14 @@ enum PendingMove {
 }
 
 pub struct FrameGraphState {
-    graph: KeyframeGraph,
+    pub(super) graph: KeyframeGraph,
     item_range: GraphDomain,
     frame_step: Time,
-    playhead: Time,
-    selected_keys: Vec<Time>,
-    focused_key: Option<Time>,
+    pub(super) playhead: Time,
+    pub(super) selected_keys: Vec<Time>,
+    pub(super) focused_key: Option<Time>,
     view: GraphViewState,
     pointer: Option<(f64, f64)>,
-    selection_box: Option<GraphSelectionBox>,
     active_drag: Option<ActiveDrag>,
     overscroll: Option<GraphOverscroll>,
     scrollbar: slider::Lifecycle,
@@ -331,10 +319,10 @@ pub struct FrameGraphState {
     text_interpolation: bool,
     snap_enabled: bool,
     snap_radius_px: f64,
-    accent_color: Color,
+    pub(super) accent_color: Color,
     viewport_width: f64,
     pending_move: Option<PendingMove>,
-    scratch: GraphScratch,
+    pub(super) scratch: GraphScratch,
 }
 
 pub struct FrameGraphComponents {
@@ -408,11 +396,12 @@ impl FrameGraphState {
             selected_keys: Vec::new(),
             focused_key: None,
             view: GraphViewState {
+                scroll_seconds: 0.0,
+                seconds_per_pixel: 1.0 / 60.0,
                 minimum_seconds_per_pixel,
-                ..GraphViewState::default()
+                initialized: false,
             },
             pointer: None,
-            selection_box: None,
             active_drag: None,
             overscroll: None,
             scrollbar: slider::Lifecycle::default(),
@@ -430,12 +419,12 @@ impl FrameGraphState {
 
     pub fn draw(&mut self, painter: &TimelinePainter, width: f64, height: f64) {
         self.viewport_width = width.max(1.0);
-        self.apply_scroll_callback(width, |scrollbar, set| scrollbar.apply_scroll(set));
+        self.apply_scroll_callback(width, |sb, set| sb.apply_scroll(set));
         let content_height = graph_content_height(height);
-        let domain = self.domain(width);
-        let base_scrollbar = self.scrollbar(width, height);
+        let plot = self.plot(width, content_height);
+        let base_sb = self.scrollbar(width, height);
         let pointer = self.pointer.map(|(x, y)| vec2(x as f32, y as f32));
-        let frame = self.scrollbar.frame(base_scrollbar, pointer);
+        let frame = self.scrollbar.frame(base_sb, pointer);
         let scrollbar = frame
             .scrollbar
             .filter(|_| frame.opacity > 0.0)
@@ -444,35 +433,29 @@ impl FrameGraphState {
                 bar.outline_color = bar.outline_color.alpha_multiply(frame.opacity);
                 bar
             });
-        let overscroll = self.overscroll.and_then(|overscroll| {
-            let distance = shrimply_components_nori::overshoot_distance(
-                overscroll.distance,
-                overscroll.started_at.elapsed(),
-            );
-            (distance > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE)
-                .then_some((overscroll.edge, distance))
+        let overscroll = self.overscroll.and_then(|o| {
+            let d =
+                shrimply_components_nori::overshoot_distance(o.distance, o.started_at.elapsed());
+            (d > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE).then_some((o.edge, d))
         });
         if overscroll.is_none() {
             self.overscroll = None;
         }
-        draw_keyframes(KeyframeGraphDraw {
-            painter,
-            width,
-            height,
-            content_height,
-            graph: &self.graph,
-            domain,
-            frame_step: self.frame_step,
-            scrollbar,
-            overscroll,
-            playhead: self.playhead,
-            selected_keys: &self.selected_keys,
-            focused_key: self.focused_key,
-            accent_color: self.accent_color,
-            scratch: &mut self.scratch,
-        });
-        if let Some(selection_box) = self.selection_box {
-            draw_selection_box(painter, selection_box, content_height);
+        draw_state(self, painter, plot, height, scrollbar, overscroll);
+        if let Some(ActiveDrag::SelectBox(Some(sb))) = self.active_drag {
+            let (l, r, t, b) = sb.bounds();
+            let (t, b) = (
+                t.clamp(CURSOR_LANE_HEIGHT, content_height),
+                b.clamp(CURSOR_LANE_HEIGHT, content_height),
+            );
+            if r > l && b > t {
+                painter.rect_bordered(
+                    Rect::from_xywh(l as f32, t as f32, (r - l) as f32, (b - t) as f32),
+                    0,
+                    Color::<f32>::from_rgb8_alpha(0x61, 0xa7, 0xff, 0.18),
+                    Color::<f32>::from_rgb8_alpha(0x8c, 0xc3, 0xff, 0.78),
+                );
+            }
         }
     }
 
@@ -488,7 +471,7 @@ impl FrameGraphState {
 
     pub fn preferred_height(&self) -> i32 {
         if matches!(self.graph, KeyframeGraph::Step { .. }) {
-            shrimply_discrete_keyframe_graph_nori::CONTENT_HEIGHT + GRAPH_SLIDER_HEIGHT as i32
+            discrete::CONTENT_HEIGHT + GRAPH_SLIDER_HEIGHT as i32
         } else {
             FRAME_GRAPH_HEIGHT
         }
@@ -541,15 +524,15 @@ impl FrameGraphState {
     }
 
     pub fn reconcile_moves(&mut self, moves: &[(Time, Time, Time)]) {
-        let canonical = |source: Time| {
+        let canonical = |src: Time| {
             moves
                 .iter()
-                .find_map(|(_, raw_time, time)| raw_time.approx_eq(source).then_some(*time))
-                .unwrap_or(source)
+                .find_map(|(_, raw, time)| raw.approx_eq(src).then_some(*time))
+                .unwrap_or(src)
         };
         if let Some(PendingMove::Optimistic(mut graph)) = self.pending_move.take() {
-            if matches!(graph, KeyframeGraph::Step { .. }) {
-                Self::move_step_points(&mut graph, moves);
+            if let KeyframeGraph::Step { points } = &mut graph {
+                move_step_points(points, moves);
                 self.graph = graph;
             } else {
                 remap_graph_times(&mut self.graph, canonical);
@@ -558,60 +541,22 @@ impl FrameGraphState {
         self.remap_drag_times(canonical);
     }
 
-    fn move_step_points(graph: &mut KeyframeGraph, moves: &[(Time, Time, Time)]) {
-        let KeyframeGraph::Step { points } = graph else {
-            panic!("only step graphs can reconcile canonical step keyframe times");
-        };
-        let mut moved = Vec::with_capacity(moves.len());
-        for (index, &(old_time, _, _)) in moves.iter().enumerate() {
-            assert!(
-                !moves[..index]
-                    .iter()
-                    .any(|(previous, _, _)| previous.approx_eq(old_time)),
-                "reconciled step keyframe move is duplicated"
-            );
-            moved.push(
-                points
-                    .iter()
-                    .find(|point| point.time.approx_eq(old_time))
-                    .copied()
-                    .expect("reconciled step keyframe is missing"),
-            );
-        }
-        points.retain(|point| !moves.iter().any(|(old, _, _)| point.time.approx_eq(*old)));
-        let mut destinations: Vec<KeyframePoint> = Vec::with_capacity(moved.len());
-        for (mut point, &(_, _, time)) in moved.into_iter().zip(moves) {
-            points.retain(|other| !other.time.approx_eq(time));
-            destinations.retain(|other| !other.time.approx_eq(time));
-            point.time = time;
-            destinations.push(point);
-        }
-        points.extend(destinations);
-        points.sort_by_key(|point| point.time);
-    }
-
     pub fn rollback_moves(&mut self, moves: &[(Time, Time)]) {
         if let Some(PendingMove::Optimistic(graph)) = self.pending_move.take() {
             self.graph = graph;
         }
-        self.remap_drag_times(|source| {
+        self.remap_drag_times(|src| {
             moves
                 .iter()
-                .find_map(|(time, raw_time)| raw_time.approx_eq(source).then_some(*time))
-                .unwrap_or(source)
+                .find_map(|(time, raw)| raw.approx_eq(src).then_some(*time))
+                .unwrap_or(src)
         });
     }
 
     fn remap_drag_times(&mut self, remap: impl Fn(Time) -> Time) {
-        for selected in &mut self.selected_keys {
-            *selected = remap(*selected);
-        }
+        self.selected_keys.iter_mut().for_each(|k| *k = remap(*k));
         self.focused_key = self.focused_key.map(&remap);
-        if let Some(ActiveDrag {
-            target: DragTarget::Point(active),
-            ..
-        }) = &mut self.active_drag
-        {
+        if let Some(ActiveDrag::Point(active)) = &mut self.active_drag {
             *active = remap(*active);
         }
         sort_dedup_times(&mut self.selected_keys);
@@ -636,34 +581,24 @@ impl FrameGraphState {
         modifiers: FrameGraphModifiers,
     ) -> Vec<FrameGraphAction> {
         self.pointer_moved(x, y);
-        let start_scroll_seconds = self.view.scroll_seconds;
         if button == FrameGraphPointerButton::Middle {
             self.scrollbar.cancel_scroll();
-            self.active_drag = Some(ActiveDrag {
-                target: DragTarget::Pan,
+            self.active_drag = Some(ActiveDrag::Pan {
                 start_x: x,
-                start_scroll_seconds,
+                start_scroll: self.view.scroll_seconds,
             });
             return Vec::new();
         }
         let content_height = graph_content_height(height);
-        let domain = self.domain(width);
+        let plot = self.plot(width, content_height);
+        let cursor = DVec2::new(x, y);
         if button == FrameGraphPointerButton::Secondary {
-            if let Some(time) = hit_graph_point(
-                &self.graph,
-                domain,
-                width,
-                content_height,
-                self.frame_step,
-                x,
-                y,
-                &mut self.scratch.progresses,
-            ) {
-                if !key_is_selected(&self.selected_keys, time) {
+            if let Some(time) = hit_graph_point(plot, &self.graph, cursor) {
+                if !contains_time(&self.selected_keys, time) {
                     self.set_selection(vec![time], Some(time));
                 }
             } else if let Some((owner_id, interpolation)) =
-                self.hit_segment(width, content_height, x, y)
+                hit_segment(plot, &self.graph, cursor, &mut self.scratch.progresses)
             {
                 return vec![FrameGraphAction::InterpolationRequested {
                     owner_id,
@@ -675,7 +610,7 @@ impl FrameGraphState {
             } else if self.text_interpolation
                 && y > CURSOR_LANE_HEIGHT
                 && y < content_height
-                && let Some(owner_id) = self.segment_owner_at_x(width, x)
+                && let Some(owner_id) = segment_owner_at_x(plot, &self.graph, x)
             {
                 return vec![FrameGraphAction::TextInterpolationRequested {
                     owner_id,
@@ -687,77 +622,54 @@ impl FrameGraphState {
             return vec![FrameGraphAction::ContextMenuRequested { x, y, touch: false }];
         }
 
-        if let Some(scrollbar) = self.scrollbar(width, height) {
-            let mut scroll_seconds = self.view.scroll_seconds;
+        if let Some(sb) = self.scrollbar(width, height) {
+            let (mut scroll_seconds, base) =
+                (self.view.scroll_seconds, self.item_range.0.as_secs_f64());
             if self
                 .scrollbar
-                .begin(scrollbar, vec2(x as f32, y as f32), |value| {
-                    scroll_seconds = self.item_range.0.as_secs_f64() + value;
-                })
+                .begin(sb, vec2(x as f32, y as f32), |v| scroll_seconds = base + v)
                 == slider::Begin::Drag
             {
                 self.view.scroll_seconds = scroll_seconds;
-                self.active_drag = Some(ActiveDrag {
-                    target: DragTarget::Scrollbar,
-                    start_x: x,
-                    start_scroll_seconds,
-                });
+                self.active_drag = Some(ActiveDrag::Scrollbar { start_x: x });
                 return Vec::new();
             }
         }
 
-        let target = if y <= CURSOR_LANE_HEIGHT {
-            Some(DragTarget::Cursor)
-        } else {
-            hit_graph_point(
-                &self.graph,
-                domain,
-                width,
-                content_height,
-                self.frame_step,
-                x,
-                y,
-                &mut self.scratch.progresses,
-            )
-            .map(DragTarget::Point)
-        };
-        let mut actions = Vec::new();
-        match target {
-            Some(DragTarget::Cursor) => actions.extend(self.seek_pointer(x, width)),
-            Some(DragTarget::Point(time)) => {
-                if modifiers.control || modifiers.shift {
-                    if !key_is_selected(&self.selected_keys, time) {
-                        self.selected_keys.push(time);
-                        self.selected_keys.sort();
-                    }
-                    self.focused_key = Some(time);
-                } else if !key_is_selected(&self.selected_keys, time) {
-                    self.set_selection(vec![time], Some(time));
-                } else {
-                    self.focused_key = Some(time);
-                }
-            }
-            None if y > CURSOR_LANE_HEIGHT && y < content_height => {
-                if !modifiers.control {
-                    self.selected_keys.clear();
-                    self.focused_key = None;
-                }
-                self.selection_box = Some(GraphSelectionBox {
-                    start_x: x,
-                    start_y: y,
-                    end_x: x,
-                    end_y: y,
-                    add_to_selection: modifiers.control,
-                });
-            }
-            _ => {}
+        if y <= CURSOR_LANE_HEIGHT {
+            self.active_drag = Some(ActiveDrag::Cursor);
+            return self.seek_pointer(x, width);
         }
-        self.active_drag = Some(ActiveDrag {
-            target: target.unwrap_or(DragTarget::SelectBox),
-            start_x: x,
-            start_scroll_seconds,
+        if let Some(time) = hit_graph_point(plot, &self.graph, cursor) {
+            if modifiers.ctrl || modifiers.shift {
+                if !contains_time(&self.selected_keys, time) {
+                    self.selected_keys.push(time);
+                    self.selected_keys.sort();
+                }
+                self.focused_key = Some(time);
+            } else if !contains_time(&self.selected_keys, time) {
+                self.set_selection(vec![time], Some(time));
+            } else {
+                self.focused_key = Some(time);
+            }
+            self.active_drag = Some(ActiveDrag::Point(time));
+            return Vec::new();
+        }
+        let sb = (y < content_height).then(|| {
+            if !modifiers.ctrl {
+                self.selected_keys.clear();
+                self.focused_key = None;
+            }
+            GraphSelectionBox {
+                start_x: x,
+                start_y: y,
+                end_x: x,
+                end_y: y,
+                add_to_selection: modifiers.ctrl,
+            }
         });
-        actions
+        self.active_drag = Some(ActiveDrag::SelectBox(sb));
+        Vec::new()
     }
 
     pub fn update_pointer(
@@ -771,111 +683,96 @@ impl FrameGraphState {
         let Some(drag) = self.active_drag else {
             return Vec::new();
         };
-        match drag.target {
-            DragTarget::Scrollbar => {
+        match drag {
+            ActiveDrag::Scrollbar { start_x } => {
                 if self.scrollbar(width, height).is_some() {
-                    self.apply_scroll_callback(width, |sb, set| sb.drag_by(x - drag.start_x, set));
+                    self.apply_scroll_callback(width, |sb, set| sb.drag_by(x - start_x, set));
                 }
                 Vec::new()
             }
-            DragTarget::Pan => {
-                let target =
-                    drag.start_scroll_seconds - self.view.seconds_per_pixel * (x - drag.start_x);
-                self.set_scroll(width, target);
+            ActiveDrag::Pan {
+                start_x,
+                start_scroll,
+            } => {
+                self.set_scroll(
+                    width,
+                    start_scroll - self.view.seconds_per_pixel * (x - start_x),
+                );
                 Vec::new()
             }
-            DragTarget::Cursor => self.drag_cursor(x, width),
-            DragTarget::SelectBox => {
-                let Some(mut selection_box) = self.selection_box else {
-                    return Vec::new();
+            ActiveDrag::Cursor => self.drag_cursor(x, width),
+            ActiveDrag::SelectBox(Some(mut sb)) => {
+                (sb.end_x, sb.end_y) = (x, y);
+                let plot = self.plot(width, graph_content_height(height));
+                let (l, r, t, b) = sb.bounds();
+                let mut selected = if sb.add_to_selection {
+                    self.selected_keys.clone()
+                } else {
+                    Vec::new()
                 };
-                selection_box.end_x = x;
-                selection_box.end_y = y;
-                let domain = self.domain(width);
-                let selected = select_keys_in_box(
-                    &self.graph,
-                    domain,
-                    width,
-                    graph_content_height(height),
-                    self.frame_step,
-                    selection_box,
-                    &self.selected_keys,
-                    &mut self.scratch.progresses,
-                );
+                plot.for_each_keyframe(&self.graph, |time, pos| {
+                    if (l..=r).contains(&pos.x) && (t..=b).contains(&pos.y) {
+                        selected.push(time);
+                    }
+                });
+                sort_dedup_times(&mut selected);
                 let focused = selected.last().copied();
                 self.set_selection(selected, focused);
-                self.selection_box = Some(selection_box);
+                self.active_drag = Some(ActiveDrag::SelectBox(Some(sb)));
                 Vec::new()
             }
-            DragTarget::Point(focus_time) => {
-                let domain = self.domain(width);
-                let range = graph_range(&self.graph, &mut self.scratch.progresses);
-                let point_x = if matches!(self.graph, KeyframeGraph::Step { .. }) {
-                    x - shrimply_discrete_keyframe_graph_nori::frame_width(
-                        width,
-                        domain,
-                        self.frame_step,
-                    ) * 0.5
+            ActiveDrag::SelectBox(None) => Vec::new(),
+            ActiveDrag::Point(focus_time) => {
+                let plot = self.plot(width, graph_content_height(height));
+                let is_step = matches!(self.graph, KeyframeGraph::Step { .. });
+                let px = if is_step {
+                    x - discrete::frame_width(width, plot.domain, self.frame_step) * 0.5
                 } else {
                     x
                 };
-                let requested_time = snap_keyframe_time(
-                    time_at_x(point_x, width, domain),
-                    self.item_range,
-                    self.snap_enabled,
-                    self.snap_radius_px,
-                    graph_duration_seconds(domain) / graph_plot_width(width),
-                    self.playhead,
-                )
-                .clamp(self.item_range.0, self.item_range.1);
-                let raw_val = value_at_y(y, graph_content_height(height), range);
-                let requested_value = if matches!(self.graph, KeyframeGraph::Step { .. }) {
+                let spp = graph_duration_seconds(plot.domain) / graph_plot_width(width);
+                let raw_time =
+                    time_at_x(px, width, plot.domain).clamp(self.item_range.0, self.item_range.1);
+                let req_time = if self.snap_enabled
+                    && (self.item_range.0..=self.item_range.1).contains(&self.playhead)
+                    && (self.playhead.as_secs_f64() - raw_time.as_secs_f64()).abs()
+                        <= spp * self.snap_radius_px
+                {
+                    self.playhead
+                } else {
+                    raw_time
+                };
+                let raw_val = plot.value_at_y(y);
+                let req_val = if is_step {
                     raw_val.clamp(0.0, 1.0)
                 } else {
                     raw_val
                 };
-                let before = self.graph.clone();
-                let (updates, selected, focused) = move_selected_graph_points(
-                    &mut self.graph,
+                let Some((moves, selected, focused)) = plan_point_moves(
+                    &self.graph,
                     &self.selected_keys,
                     focus_time,
-                    requested_time,
-                    requested_value,
+                    req_time,
+                    req_val,
                     self.item_range,
-                );
-                if updates.is_empty() {
+                ) else {
                     return Vec::new();
+                };
+                self.pending_move = Some(PendingMove::Optimistic(self.graph.clone()));
+                for m in &moves {
+                    update_graph_point(&mut self.graph, m.old_time, m.time, m.value);
                 }
-                self.pending_move = Some(PendingMove::Optimistic(before));
                 self.selected_keys = selected;
                 self.focused_key = Some(focused);
-                if let Some(active) = self.active_drag.as_mut() {
-                    active.target = DragTarget::Point(focused);
-                }
-                vec![FrameGraphAction::KeysMoved(
-                    updates
-                        .into_iter()
-                        .map(|(old_time, time, value)| FrameGraphKeyMove {
-                            old_time,
-                            time,
-                            value,
-                        })
-                        .collect(),
-                )]
+                self.active_drag = Some(ActiveDrag::Point(focused));
+                vec![FrameGraphAction::KeysMoved(moves)]
             }
         }
     }
 
     pub fn end_pointer(&mut self) -> Vec<FrameGraphAction> {
-        let edited = matches!(
-            self.active_drag,
-            Some(ActiveDrag {
-                target: DragTarget::Point(_),
-                ..
-            })
-        );
+        let edited = matches!(self.active_drag, Some(ActiveDrag::Point(_)));
         self.scrollbar.end_drag();
-        self.selection_box = None;
         self.active_drag = None;
         self.pending_move = None;
         self.retain_valid_selection();
@@ -894,12 +791,12 @@ impl FrameGraphState {
         input: FrameGraphScrollInput,
     ) -> bool {
         let FrameGraphPointerPosition {
-            x: pointer_x,
-            y: pointer_y,
+            x: px,
+            y: py,
             width,
             height,
         } = pointer;
-        self.pointer_moved(pointer_x, pointer_y);
+        self.pointer_moved(px, py);
         let delta = if dx.abs() > f64::EPSILON { dx } else { dy };
         if delta.abs() <= f64::EPSILON {
             return false;
@@ -910,35 +807,32 @@ impl FrameGraphState {
             self.overscroll = None;
             return false;
         }
-        if !control && let Some(scrollbar) = self.scrollbar(width, height) {
-            let pages = match input {
-                FrameGraphScrollInput::Wheel => delta * SCROLLBAR_PAGE_FRACTION_PER_STEP,
-                FrameGraphScrollInput::Surface => {
-                    delta / WHEEL_UNITS_PER_STEP * SCROLLBAR_PAGE_FRACTION_PER_STEP
-                }
-            };
-            let handled = self.apply_scroll_callback(width, |sb, set| {
-                sb.scroll_pages_at(
-                    scrollbar,
-                    Some(vec2(pointer_x as f32, pointer_y as f32)),
-                    pages,
-                    set,
-                )
-                .handled
-            });
-            if handled {
-                return true;
-            }
+        let (pages, units) = match input {
+            FrameGraphScrollInput::Wheel => (
+                delta * SCROLLBAR_PAGE_FRACTION_PER_STEP,
+                delta * WHEEL_UNITS_PER_STEP,
+            ),
+            FrameGraphScrollInput::Surface => (
+                delta / WHEEL_UNITS_PER_STEP * SCROLLBAR_PAGE_FRACTION_PER_STEP,
+                delta,
+            ),
+        };
+        if !control
+            && let Some(sb) = self.scrollbar(width, height)
+            && self.apply_scroll_callback(width, |bar, set| {
+                bar.scroll_pages_at(sb, Some(vec2(px as f32, py as f32)), pages, set)
+                    .handled
+            })
+        {
+            return true;
         }
         if control {
-            self.zoom_by(if delta < 0.0 { 0.8 } else { 1.25 }, pointer_x, width);
+            self.zoom_by(if delta < 0.0 { 0.8 } else { 1.25 }, px, width);
         } else {
-            let units = match input {
-                FrameGraphScrollInput::Wheel => delta * WHEEL_UNITS_PER_STEP,
-                FrameGraphScrollInput::Surface => delta,
-            };
-            let target = self.view.scroll_seconds + self.view.seconds_per_pixel * units;
-            self.set_scroll(width, target);
+            self.set_scroll(
+                width,
+                self.view.scroll_seconds + self.view.seconds_per_pixel * units,
+            );
         }
         true
     }
@@ -953,11 +847,11 @@ impl FrameGraphState {
         self.scrollbar.cancel_scroll();
         let domain = self.domain(width);
         let pointer_time = time_at_x(pointer_x, width, domain);
-        let pointer_plot_x = (pointer_x - GRAPH_PAD).clamp(0.0, graph_plot_width(width));
+        let plot_x = (pointer_x - GRAPH_PAD).clamp(0.0, graph_plot_width(width));
         self.view.seconds_per_pixel *= factor;
         self.view.clamp(self.item_range, width);
         self.view.scroll_seconds =
-            pointer_time.as_secs_f64() - pointer_plot_x * self.view.seconds_per_pixel;
+            pointer_time.as_secs_f64() - plot_x * self.view.seconds_per_pixel;
         self.view.clamp(self.item_range, width);
         self.overscroll = None;
     }
@@ -970,12 +864,16 @@ impl FrameGraphState {
             FrameGraphKey::NextFrame => self.seek(self.playhead.saturating_add(self.frame_step)),
             FrameGraphKey::Start => self.seek(self.item_range.0),
             FrameGraphKey::End => self.seek(self.item_range.1),
-            FrameGraphKey::ZoomIn => {
-                self.zoom_by(0.8, self.viewport_width * 0.5, self.viewport_width);
-                Vec::new()
-            }
-            FrameGraphKey::ZoomOut => {
-                self.zoom_by(1.25, self.viewport_width * 0.5, self.viewport_width);
+            FrameGraphKey::ZoomIn | FrameGraphKey::ZoomOut => {
+                self.zoom_by(
+                    if matches!(key, FrameGraphKey::ZoomIn) {
+                        0.8
+                    } else {
+                        1.25
+                    },
+                    self.viewport_width * 0.5,
+                    self.viewport_width,
+                );
                 Vec::new()
             }
             FrameGraphKey::PreviousKey => self.previous_key(),
@@ -1004,20 +902,19 @@ impl FrameGraphState {
     pub fn previous_key(&mut self) -> Vec<FrameGraphAction> {
         key_neighbors(&self.graph, self.playhead)
             .0
-            .map_or_else(Vec::new, |time| self.seek(time))
+            .map_or_else(Vec::new, |t| self.seek(t))
     }
 
     pub fn next_key(&mut self) -> Vec<FrameGraphAction> {
         key_neighbors(&self.graph, self.playhead)
             .2
-            .map_or_else(Vec::new, |time| self.seek(time))
+            .map_or_else(Vec::new, |t| self.seek(t))
     }
 
     pub fn toggle_key(&mut self) -> Vec<FrameGraphAction> {
         if let Some(time) = key_neighbors(&self.graph, self.playhead).1 {
             delete_graph_key(&mut self.graph, time);
-            self.selected_keys
-                .retain(|selected| !selected.approx_eq(time));
+            self.selected_keys.retain(|s| !s.approx_eq(time));
             self.focused_key = None;
             return vec![FrameGraphAction::KeysDeleted(vec![time])];
         }
@@ -1050,19 +947,11 @@ impl FrameGraphState {
     }
 
     pub fn set_interpolation(&mut self, owner_id: Uuid, interpolation: Interpolation) {
-        match &mut self.graph {
-            KeyframeGraph::RawValue { segments, .. } => {
-                if let Some(s) = segments.iter_mut().find(|s| s.owner_id == owner_id) {
-                    s.interpolation = interpolation;
-                }
+        self.graph.for_each_segment_mut(|id, _, _, interp| {
+            if id == owner_id {
+                *interp = interpolation;
             }
-            KeyframeGraph::Speed { segments, .. } => {
-                if let Some(s) = segments.iter_mut().find(|s| s.owner_id == owner_id) {
-                    s.interpolation = interpolation;
-                }
-            }
-            KeyframeGraph::Step { .. } => {}
-        }
+        });
     }
 
     pub fn is_animating(&self) -> bool {
@@ -1071,7 +960,7 @@ impl FrameGraphState {
 
     fn set_selection(&mut self, mut selected: Vec<Time>, focused: Option<Time>) {
         sort_dedup_times(&mut selected);
-        self.focused_key = focused.filter(|t| key_is_selected(&selected, *t));
+        self.focused_key = focused.filter(|t| contains_time(&selected, *t));
         self.selected_keys = selected;
     }
 
@@ -1079,6 +968,18 @@ impl FrameGraphState {
         self.view.initialize(self.item_range, width);
         self.view.clamp(self.item_range, width);
         self.view.domain(self.item_range, width)
+    }
+
+    fn plot(&mut self, width: f64, height: f64) -> Plot {
+        let domain = self.domain(width);
+        Plot::new(
+            &self.graph,
+            domain,
+            width,
+            height,
+            self.frame_step,
+            &mut self.scratch.progresses,
+        )
     }
 
     fn seek_pointer(&mut self, x: f64, width: f64) -> Vec<FrameGraphAction> {
@@ -1089,66 +990,60 @@ impl FrameGraphState {
     }
 
     fn drag_cursor(&mut self, x: f64, width: f64) -> Vec<FrameGraphAction> {
-        let left = GRAPH_PAD;
-        let right = (width - GRAPH_PAD).max(left);
-        let target = if x < left {
-            self.view.scroll_seconds - self.view.seconds_per_pixel * (left - x)
+        let (left, right) = (GRAPH_PAD, (width - GRAPH_PAD).max(GRAPH_PAD));
+        let delta = if x < left {
+            x - left
         } else if x > right {
-            self.view.scroll_seconds + self.view.seconds_per_pixel * (x - right)
+            x - right
         } else {
-            self.view.scroll_seconds
+            0.0
         };
-        self.set_scroll(width, target);
+        self.set_scroll(
+            width,
+            self.view.scroll_seconds + self.view.seconds_per_pixel * delta,
+        );
         self.seek_pointer(x.clamp(left, right), width)
     }
 
     fn set_scroll(&mut self, width: f64, target: f64) {
         self.view.initialize(self.item_range, width);
-        if !self.can_scroll(width) {
+        if !self.view.can_scroll(self.item_range, width) {
             self.view.clamp(self.item_range, width);
             self.overscroll = None;
             return;
         }
-        let visible = graph_plot_width(width) * self.view.seconds_per_pixel;
-        let minimum = self.item_range.0.as_secs_f64();
-        let maximum = (self.item_range.1.as_secs_f64() - visible).max(minimum);
-        let edge = if target < minimum {
-            Some((Edge::Left, minimum - target))
-        } else if target > maximum {
-            Some((Edge::Right, target - maximum))
+        let (min, max, _) = self.view.limits(self.item_range, width);
+        let edge = if target < min {
+            Some((Edge::Left, min - target))
+        } else if target > max {
+            Some((Edge::Right, target - max))
         } else {
             None
         };
-        self.view.scroll_seconds = target.clamp(minimum, maximum);
-        self.overscroll = edge.map(|(edge, distance)| GraphOverscroll {
+        self.view.scroll_seconds = target.clamp(min, max);
+        self.overscroll = edge.map(|(edge, dist)| GraphOverscroll {
             edge,
             started_at: Instant::now(),
-            distance: (distance / self.view.seconds_per_pixel)
+            distance: (dist / self.view.seconds_per_pixel)
                 .clamp(1.0, shrimply_components_nori::OVERSHOOT_MAX_DISTANCE),
         });
     }
 
-    fn can_scroll(&self, width: f64) -> bool {
-        graph_plot_width(width) * self.view.seconds_per_pixel
-            < graph_duration_seconds(self.item_range)
-    }
-
     fn scroll_should_propagate(&self, width: f64, delta: f64) -> bool {
-        if !self.can_scroll(width) {
+        if !self.view.can_scroll(self.item_range, width) {
             return true;
         }
-        let visible = graph_plot_width(width) * self.view.seconds_per_pixel;
-        let maximum = self.item_range.1.as_secs_f64() - visible;
-        let tolerance = self.view.seconds_per_pixel * 0.5;
-        (delta < 0.0 && self.view.scroll_seconds <= self.item_range.0.as_secs_f64() + tolerance)
-            || (delta > 0.0 && self.view.scroll_seconds >= maximum - tolerance)
+        let (min, max, _) = self.view.limits(self.item_range, width);
+        let tol = self.view.seconds_per_pixel * 0.5;
+        (delta < 0.0 && self.view.scroll_seconds <= min + tol)
+            || (delta > 0.0 && self.view.scroll_seconds >= max - tol)
     }
 
     fn scrollbar(&self, width: f64, height: f64) -> Option<Scrollbar> {
-        if !self.can_scroll(width) {
+        if !self.view.can_scroll(self.item_range, width) {
             return None;
         }
-        let visible = graph_plot_width(width) * self.view.seconds_per_pixel;
+        let (min, _, visible) = self.view.limits(self.item_range, width);
         let duration = graph_duration_seconds(self.item_range);
         Some(Scrollbar {
             axis: Axis::Horizontal,
@@ -1161,7 +1056,7 @@ impl FrameGraphState {
             ),
             content_length: duration.max(visible),
             viewport_length: visible,
-            value: (self.view.scroll_seconds - self.item_range.0.as_secs_f64()).max(0.0),
+            value: (self.view.scroll_seconds - min).max(0.0),
             color: Color::LIGHT1,
             outline_color: Color::<f32>::from_rgb8_alpha(0x00, 0x00, 0x0c, 0.95),
             state: slider::idle_state(),
@@ -1175,7 +1070,7 @@ impl FrameGraphState {
     ) -> bool {
         let base = self.item_range.0.as_secs_f64();
         let mut scroll_seconds = self.view.scroll_seconds;
-        let mut set = |value: f64| scroll_seconds = base + value;
+        let mut set = |v: f64| scroll_seconds = base + v;
         if run(&mut self.scrollbar, &mut set) {
             self.view.scroll_seconds = scroll_seconds;
             self.view.clamp(self.item_range, width);
@@ -1187,20 +1082,20 @@ impl FrameGraphState {
 
     fn copy_selected(&mut self) {
         let mut copied = Vec::new();
-        for_each_graph_point(&self.graph, |point| {
-            if key_is_selected(&self.selected_keys, point.time) {
-                copied.push(point);
+        for_each_graph_point(&self.graph, |p| {
+            if contains_time(&self.selected_keys, p.time) {
+                copied.push(p);
             }
         });
-        copied.sort_by_key(|point| point.time);
-        copied.dedup_by(|left, right| left.time.approx_eq(right.time));
-        let Some(origin) = copied.first().map(|point| point.time) else {
+        copied.sort_by_key(|p| p.time);
+        copied.dedup_by(|a, b| a.time.approx_eq(b.time));
+        let Some(origin) = copied.first().map(|p| p.time) else {
             self.clipboard.clear();
             return;
         };
-        for point in &mut copied {
-            point.time = Time {
-                seconds: point.time.seconds - origin.seconds,
+        for p in &mut copied {
+            p.time = Time {
+                seconds: p.time.seconds - origin.seconds,
             };
         }
         self.clipboard = copied;
@@ -1222,112 +1117,24 @@ impl FrameGraphState {
             insert_graph_key(&mut self.graph, point);
             added.push(point);
         }
-        self.selected_keys = added.iter().map(|point| point.time).collect();
-        self.focused_key = self.selected_keys.first().copied();
+        let times: Vec<_> = added.iter().map(|p| p.time).collect();
+        let first = times.first().copied();
+        self.set_selection(times, first);
         vec![FrameGraphAction::KeysPasted(added)]
     }
 
     fn retain_valid_selection(&mut self) {
         let times = self.graph.key_times();
-        self.selected_keys
-            .retain(|selected| key_is_selected(&times, *selected));
+        self.selected_keys.retain(|s| contains_time(&times, *s));
         self.focused_key = self
             .focused_key
-            .filter(|focused| key_is_selected(&self.selected_keys, *focused));
-    }
-
-    fn hit_segment(
-        &mut self,
-        width: f64,
-        height: f64,
-        x: f64,
-        y: f64,
-    ) -> Option<(Uuid, Interpolation)> {
-        let domain = self.domain(width);
-        let cursor = panko::DVec2::new(x, y);
-        let mut closest: Option<(f64, Uuid, Interpolation)> = None;
-        let progresses = &mut self.scratch.progresses;
-        let range = match &self.graph {
-            KeyframeGraph::Step { .. } => return None,
-            KeyframeGraph::RawValue {
-                points, segments, ..
-            } => raw_range(points, segments, progresses),
-            KeyframeGraph::Speed { segments, .. } => speed_range(segments, progresses),
-        };
-        let mut check_segment =
-            |owner_id,
-             interpolation,
-             start: Time,
-             end: Time,
-             sample_value: &mut dyn FnMut(f64) -> Option<f64>| {
-                fill_curve_progresses(interpolation, progresses);
-                let mut previous = None;
-                for &progress in progresses.iter() {
-                    let Some(value) = sample_value(progress) else {
-                        previous = None;
-                        continue;
-                    };
-                    let pt = panko::DVec2::new(
-                        time_x(segment_time(start, end, progress), width, domain),
-                        value_y(value, height, range),
-                    );
-                    if let Some(prev) = previous {
-                        let distance = panko_geometry::distance_to_dsegment(cursor, prev, pt);
-                        if closest.is_none_or(|(best, _, _)| distance < best) {
-                            closest = Some((distance, owner_id, interpolation));
-                        }
-                    }
-                    previous = Some(pt);
-                }
-            };
-        match &self.graph {
-            KeyframeGraph::Step { .. } => unreachable!(),
-            KeyframeGraph::RawValue { segments, .. } => {
-                for s in segments {
-                    let mut f = |p| {
-                        Some(
-                            s.start_value
-                                + (s.end_value - s.start_value) * s.interpolation.value(p),
-                        )
-                    };
-                    check_segment(s.owner_id, s.interpolation, s.start, s.end, &mut f);
-                }
-            }
-            KeyframeGraph::Speed { segments, .. } => {
-                for s in segments {
-                    let mut f = |p| segment_speed_at(s, p);
-                    check_segment(s.owner_id, s.interpolation, s.start, s.end, &mut f);
-                }
-            }
-        }
-        closest
-            .filter(|(distance, _, _)| *distance <= HIT_RADIUS)
-            .map(|(_, owner_id, interpolation)| (owner_id, interpolation))
-    }
-
-    fn segment_owner_at_x(&mut self, width: f64, x: f64) -> Option<Uuid> {
-        let domain = self.domain(width);
-        let contains = |start: Time, end: Time| {
-            let (s, e) = (time_x(start, width, domain), time_x(end, width, domain));
-            x > s.min(e) && x < s.max(e)
-        };
-        match &self.graph {
-            KeyframeGraph::Step { .. } => None,
-            KeyframeGraph::RawValue { segments, .. } => segments
-                .iter()
-                .find(|s| contains(s.start, s.end))
-                .map(|s| s.owner_id),
-            KeyframeGraph::Speed { segments, .. } => segments
-                .iter()
-                .find(|s| contains(s.start, s.end))
-                .map(|s| s.owner_id),
-        }
+            .filter(|f| contains_time(&self.selected_keys, *f));
     }
 }
 
 fn step_min_scale(graph: &KeyframeGraph, frame_step: Time) -> Option<f64> {
     matches!(graph, KeyframeGraph::Step { .. })
-        .then(|| frame_step.as_secs_f64() / shrimply_discrete_keyframe_graph_nori::MAX_FRAME_WIDTH)
+        .then(|| frame_step.as_secs_f64() / discrete::MAX_FRAME_WIDTH)
 }
 
 fn graph_content_height(height: f64) -> f64 {
@@ -1338,199 +1145,189 @@ fn graph_duration_seconds((start, end): GraphDomain) -> f64 {
     (end.as_secs_f64() - start.as_secs_f64()).max(0.001)
 }
 
-fn time_at_x(x: f64, width: f64, domain: GraphDomain) -> Time {
-    let progress = ((x - GRAPH_PAD) / graph_plot_width(width)).clamp(0.0, 1.0);
-    segment_time(domain.0, domain.1, progress)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn hit_graph_point(
-    graph: &KeyframeGraph,
-    domain: GraphDomain,
-    width: f64,
-    height: f64,
-    frame_step: Time,
-    x: f64,
-    y: f64,
-    progresses: &mut Vec<f64>,
-) -> Option<Time> {
-    let cursor = panko::DVec2::new(x, y);
+fn hit_graph_point(plot: Plot, graph: &KeyframeGraph, cursor: DVec2) -> Option<Time> {
     let mut best: Option<(f64, Time)> = None;
-    for_each_keyframe_position(
-        graph,
-        domain,
-        width,
-        height,
-        frame_step,
-        progresses,
-        |time, pos| {
-            let distance = pos.distance(cursor);
-            if distance <= HIT_RADIUS && best.is_none_or(|(d, _)| distance < d) {
-                best = Some((distance, time));
-            }
-        },
-    );
-    best.map(|(_, time)| time)
+    plot.for_each_keyframe(graph, |time, pos| {
+        let d = pos.distance(cursor);
+        if d <= HIT_RADIUS && best.is_none_or(|(b, _)| d < b) {
+            best = Some((d, time));
+        }
+    });
+    best.map(|(_, t)| t)
 }
 
-fn key_is_selected(selected_keys: &[Time], time: Time) -> bool {
-    selected_keys.iter().any(|item| item.approx_eq(time))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn select_keys_in_box(
+fn hit_segment(
+    plot: Plot,
     graph: &KeyframeGraph,
-    domain: GraphDomain,
-    width: f64,
-    height: f64,
-    frame_step: Time,
-    selection_box: GraphSelectionBox,
-    previous_selection: &[Time],
+    cursor: DVec2,
     progresses: &mut Vec<f64>,
-) -> Vec<Time> {
-    let (left, right, top, bottom) = selection_box.bounds();
-    let mut selected = if selection_box.add_to_selection {
-        previous_selection.to_vec()
-    } else {
-        Vec::new()
-    };
-    for_each_keyframe_position(
-        graph,
-        domain,
-        width,
-        height,
-        frame_step,
-        progresses,
-        |time, pos| {
-            if (left..=right).contains(&pos.x)
-                && (top..=bottom).contains(&pos.y)
-                && !key_is_selected(&selected, time)
-            {
-                selected.push(time);
+) -> Option<(Uuid, Interpolation)> {
+    let mut closest: Option<(f64, Uuid, Interpolation)> = None;
+    graph.for_each_segment(|owner_id, interp, start, end, sample| {
+        fill_curve_progresses(interp, progresses);
+        let mut prev = None;
+        for &p in progresses.iter() {
+            let Some(v) = sample(p) else {
+                prev = None;
+                continue;
+            };
+            let pt = DVec2::new(plot.x(segment_time(start, end, p)), plot.y(v));
+            if let Some(a) = prev {
+                let d = panko_geometry::distance_to_dsegment(cursor, a, pt);
+                if closest.is_none_or(|(b, _, _)| d < b) {
+                    closest = Some((d, owner_id, interp));
+                }
             }
-        },
-    );
-    sort_dedup_times(&mut selected);
-    selected
+            prev = Some(pt);
+        }
+    });
+    closest
+        .filter(|(d, _, _)| *d <= HIT_RADIUS)
+        .map(|(_, id, i)| (id, i))
 }
 
-fn move_selected_graph_points(
-    graph: &mut KeyframeGraph,
+fn segment_owner_at_x(plot: Plot, graph: &KeyframeGraph, x: f64) -> Option<Uuid> {
+    let mut found = None;
+    graph.for_each_segment(|owner_id, _, start, end, _| {
+        if found.is_none() {
+            let (s, e) = (plot.x(start), plot.x(end));
+            if x > s.min(e) && x < s.max(e) {
+                found = Some(owner_id);
+            }
+        }
+    });
+    found
+}
+
+fn move_step_points(points: &mut Vec<KeyframePoint>, moves: &[(Time, Time, Time)]) {
+    let mut moved = Vec::with_capacity(moves.len());
+    for (index, &(old_time, _, _)) in moves.iter().enumerate() {
+        assert!(
+            !moves[..index]
+                .iter()
+                .any(|(prev, _, _)| prev.approx_eq(old_time)),
+            "reconciled step keyframe move is duplicated"
+        );
+        moved.push(
+            points
+                .iter()
+                .find(|p| p.time.approx_eq(old_time))
+                .copied()
+                .expect("reconciled step keyframe is missing"),
+        );
+    }
+    points.retain(|p| !moves.iter().any(|(old, _, _)| p.time.approx_eq(*old)));
+    let mut dest: Vec<KeyframePoint> = Vec::with_capacity(moved.len());
+    for (mut point, &(_, _, time)) in moved.into_iter().zip(moves) {
+        points.retain(|o| !o.time.approx_eq(time));
+        dest.retain(|o| !o.time.approx_eq(time));
+        point.time = time;
+        dest.push(point);
+    }
+    points.extend(dest);
+    points.sort_by_key(|p| p.time);
+}
+
+fn plan_point_moves(
+    graph: &KeyframeGraph,
     selected_times: &[Time],
     focus_time: Time,
     requested_time: Time,
     requested_value: f64,
     item_range: GraphDomain,
-) -> (Vec<(Time, Time, f64)>, Vec<Time>, Time) {
+) -> Option<(Vec<FrameGraphKeyMove>, Vec<Time>, Time)> {
     let mut points = Vec::new();
     for_each_graph_point(graph, |p| points.push(p));
-    let Some(focus_point) = points.iter().find(|point| point.time.approx_eq(focus_time)) else {
-        return (Vec::new(), selected_times.to_vec(), focus_time);
-    };
-    let selected_times = if key_is_selected(selected_times, focus_time) {
-        selected_times.to_vec()
+    let focus_point = points.iter().find(|p| p.time.approx_eq(focus_time))?;
+    let active: &[Time] = if contains_time(selected_times, focus_time) {
+        selected_times
     } else {
-        vec![focus_time]
+        std::slice::from_ref(&focus_time)
     };
-    let requested_delta = requested_time.as_secs_f64() - focus_time.as_secs_f64();
-    let minimum = selected_times.iter().min().copied().unwrap_or(focus_time);
-    let maximum = selected_times.iter().max().copied().unwrap_or(focus_time);
-    let delta = requested_delta.clamp(
-        item_range.0.as_secs_f64() - minimum.as_secs_f64(),
-        item_range.1.as_secs_f64() - maximum.as_secs_f64(),
+    let min_t = active.iter().min().copied().unwrap_or(focus_time);
+    let max_t = active.iter().max().copied().unwrap_or(focus_time);
+    let delta = (requested_time.as_secs_f64() - focus_time.as_secs_f64()).clamp(
+        item_range.0.as_secs_f64() - min_t.as_secs_f64(),
+        item_range.1.as_secs_f64() - max_t.as_secs_f64(),
     );
-    let delta_value = if matches!(graph, KeyframeGraph::RawValue { .. }) {
+    let delta_val = if matches!(graph, KeyframeGraph::RawValue { .. }) {
         requested_value - focus_point.value
     } else {
         0.0
     };
-    let mut updates: Vec<_> = selected_times
+    let mut moves: Vec<_> = active
         .iter()
-        .filter_map(|&old_time| {
-            let point = points.iter().find(|p| p.time.approx_eq(old_time))?;
-            Some((
-                point.time,
-                Time::from_seconds_f64(point.time.as_secs_f64() + delta),
-                point.value + delta_value,
-            ))
+        .filter_map(|&old| {
+            let p = points.iter().find(|p| p.time.approx_eq(old))?;
+            Some(FrameGraphKeyMove {
+                old_time: p.time,
+                time: Time::from_seconds_f64(p.time.as_secs_f64() + delta),
+                value: p.value + delta_val,
+            })
         })
         .collect();
+    if moves.is_empty() {
+        return None;
+    }
     if delta > 0.0 {
-        updates.sort_by_key(|(old_time, _, _)| std::cmp::Reverse(*old_time));
+        moves.sort_by_key(|m| std::cmp::Reverse(m.old_time));
     } else {
-        updates.sort_by_key(|(old_time, _, _)| *old_time);
+        moves.sort_by_key(|m| m.old_time);
     }
-    for &(old_time, time, value) in &updates {
-        update_graph_point(graph, old_time, time, value);
-    }
-    let mut selected: Vec<_> = updates.iter().map(|(_, time, _)| *time).collect();
+    let mut selected: Vec<_> = moves.iter().map(|m| m.time).collect();
     sort_dedup_times(&mut selected);
-    let focused = Time::from_seconds_f64(focus_time.as_secs_f64() + delta);
-    (updates, selected, focused)
+    Some((
+        moves,
+        selected,
+        Time::from_seconds_f64(focus_time.as_secs_f64() + delta),
+    ))
 }
 
 fn remap_graph_times(graph: &mut KeyframeGraph, remap: impl Fn(Time) -> Time) {
     match graph {
-        KeyframeGraph::Step { points } => points.iter_mut().for_each(|p| p.time = remap(p.time)),
-        KeyframeGraph::RawValue {
-            points, segments, ..
-        } => {
+        KeyframeGraph::Step { points } | KeyframeGraph::RawValue { points, .. } => {
             points.iter_mut().for_each(|p| p.time = remap(p.time));
-            for s in segments {
-                s.start = remap(s.start);
-                s.end = remap(s.end);
-            }
         }
-        KeyframeGraph::Speed { segments, keys, .. } => {
-            keys.iter_mut().for_each(|k| *k = remap(*k));
-            for s in segments {
-                s.start = remap(s.start);
-                s.end = remap(s.end);
-            }
-        }
+        KeyframeGraph::Speed { keys, .. } => keys.iter_mut().for_each(|k| *k = remap(*k)),
     }
+    graph.for_each_segment_mut(|_, start, end, _| {
+        *start = remap(*start);
+        *end = remap(*end);
+    });
 }
 
 fn update_graph_point(graph: &mut KeyframeGraph, old_time: Time, time: Time, value: f64) {
     match graph {
         KeyframeGraph::Step { points } => {
-            if let Some(index) = points.iter().position(|p| p.time.approx_eq(old_time)) {
-                let mut point = points.remove(index);
-                points.retain(|other| !other.time.approx_eq(time));
-                point.time = time;
-                point.value = value;
-                points.push(point);
+            if let Some(i) = points.iter().position(|p| p.time.approx_eq(old_time)) {
+                let mut p = points.remove(i);
+                points.retain(|o| !o.time.approx_eq(time));
+                (p.time, p.value) = (time, value);
+                points.push(p);
             }
             points.sort_by_key(|p| p.time);
         }
         KeyframeGraph::RawValue {
             points, segments, ..
         } => {
-            for p in &mut *points {
-                if p.time.approx_eq(old_time) {
-                    p.time = time;
-                    p.value = value;
-                }
+            for p in points.iter_mut().filter(|p| p.time.approx_eq(old_time)) {
+                (p.time, p.value) = (time, value);
             }
             for s in &mut *segments {
                 if s.start.approx_eq(old_time) {
-                    s.start = time;
-                    s.start_value = value;
+                    (s.start, s.start_value) = (time, value);
                 }
                 if s.end.approx_eq(old_time) {
-                    s.end = time;
-                    s.end_value = value;
+                    (s.end, s.end_value) = (time, value);
                 }
             }
             points.sort_by_key(|p| p.time);
             segments.sort_by_key(|s| s.start);
         }
         KeyframeGraph::Speed { segments, keys, .. } => {
-            for k in &mut *keys {
-                if k.approx_eq(old_time) {
-                    *k = time;
-                }
-            }
+            keys.iter_mut()
+                .filter(|k| k.approx_eq(old_time))
+                .for_each(|k| *k = time);
             for s in &mut *segments {
                 if s.start.approx_eq(old_time) {
                     s.start = time;
@@ -1546,26 +1343,25 @@ fn update_graph_point(graph: &mut KeyframeGraph, old_time: Time, time: Time, val
 }
 
 fn insert_graph_key(graph: &mut KeyframeGraph, point: KeyframePoint) {
+    let upsert = |points: &mut Vec<KeyframePoint>| {
+        points.retain(|e| !e.time.approx_eq(point.time));
+        points.push(point);
+        points.sort_by_key(|p| p.time);
+    };
     match graph {
-        KeyframeGraph::Step { points } => upsert_point(points, point),
+        KeyframeGraph::Step { points } => upsert(points),
         KeyframeGraph::RawValue {
             points, segments, ..
         } => {
-            upsert_point(points, point);
+            upsert(points);
             *segments = raw_segments_preserving(points, segments);
         }
         KeyframeGraph::Speed { keys, .. } => {
-            keys.retain(|time| !time.approx_eq(point.time));
+            keys.retain(|t| !t.approx_eq(point.time));
             keys.push(point.time);
             keys.sort();
         }
     }
-}
-
-fn upsert_point(points: &mut Vec<KeyframePoint>, point: KeyframePoint) {
-    points.retain(|existing| !existing.time.approx_eq(point.time));
-    points.push(point);
-    points.sort_by_key(|p| p.time);
 }
 
 fn delete_graph_key(graph: &mut KeyframeGraph, time: Time) {
@@ -1584,15 +1380,14 @@ fn delete_graph_key(graph: &mut KeyframeGraph, time: Time) {
     }
 }
 
-fn raw_segments_preserving(points: &[KeyframePoint], previous: &[RawSegment]) -> Vec<RawSegment> {
+fn raw_segments_preserving(points: &[KeyframePoint], prev: &[RawSegment]) -> Vec<RawSegment> {
     points
         .windows(2)
         .map(|pair| {
-            let owner = previous.iter().find(|s| s.start.approx_eq(pair[0].time));
+            let owner = prev.iter().find(|s| s.start.approx_eq(pair[0].time));
             let interpolation = owner
                 .or_else(|| {
-                    previous
-                        .iter()
+                    prev.iter()
                         .find(|s| s.start < pair[0].time && s.end > pair[0].time)
                 })
                 .map_or_else(Interpolation::default, |s| s.interpolation);
@@ -1606,48 +1401,4 @@ fn raw_segments_preserving(points: &[KeyframePoint], previous: &[RawSegment]) ->
             }
         })
         .collect()
-}
-
-fn snap_keyframe_time(
-    time: Time,
-    item_range: GraphDomain,
-    enabled: bool,
-    radius_px: f64,
-    seconds_per_pixel: f64,
-    cursor: Time,
-) -> Time {
-    let time = time.clamp(item_range.0, item_range.1);
-    if enabled
-        && cursor >= item_range.0
-        && cursor <= item_range.1
-        && (cursor.as_secs_f64() - time.as_secs_f64()).abs() <= seconds_per_pixel * radius_px
-    {
-        cursor
-    } else {
-        time
-    }
-}
-
-fn draw_selection_box(
-    painter: &TimelinePainter,
-    selection_box: GraphSelectionBox,
-    content_height: f64,
-) {
-    let (left, right, top, bottom) = selection_box.bounds();
-    let top = top.clamp(CURSOR_LANE_HEIGHT, content_height);
-    let bottom = bottom.clamp(CURSOR_LANE_HEIGHT, content_height);
-    if right <= left || bottom <= top {
-        return;
-    }
-    painter.rect_bordered(
-        Rect::from_xywh(
-            left as f32,
-            top as f32,
-            (right - left) as f32,
-            (bottom - top) as f32,
-        ),
-        0,
-        Color::<f32>::from_rgb8_alpha(0x61, 0xa7, 0xff, 0.18),
-        Color::<f32>::from_rgb8_alpha(0x8c, 0xc3, 0xff, 0.78),
-    );
 }

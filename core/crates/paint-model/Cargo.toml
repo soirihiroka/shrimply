@@ -7,6 +7,7 @@ edition = "2024"
 expressions = ["shrimply-paint-interpolation/expressions"]
 
 [dependencies]
+shrimply-model-macros.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 shrimply-paint-interpolation = { workspace = true }

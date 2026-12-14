@@ -8,11 +8,66 @@ use crate::{
     parser::{MarkupOpening, Recovery},
     prelude, utilities,
 };
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range, sync::OnceLock};
 
-fn is_literal_markup(name: &str) -> bool {
+pub fn is_literal_markup(name: &str) -> bool {
     prelude::builtin(name)
         .is_some_and(|builtin| matches!(builtin.content, prelude::MarkupContent::Literal { .. }))
+}
+
+pub fn markup_tags() -> &'static BTreeMap<&'static str, &'static prelude::Builtin> {
+    static TAGS: OnceLock<BTreeMap<&'static str, &'static prelude::Builtin>> = OnceLock::new();
+    TAGS.get_or_init(|| {
+        prelude::all_builtins()
+            .filter(|entry| {
+                matches!(entry.result, Type::Element | Type::Animation)
+                    && entry.name.starts_with(char::is_uppercase)
+                    && !entry.name.contains('.')
+            })
+            .map(|entry| (entry.name, entry))
+            .collect()
+    })
+}
+
+pub fn markup_attribute_value(
+    opening: &MarkupOpening,
+    offset: usize,
+) -> Option<(&'static prelude::Parameter, Span)> {
+    let attribute = opening
+        .attributes
+        .iter()
+        .find(|attr| attr.value.is_some_and(|span| span.contains_end(offset)))?;
+    let parameter = prelude::builtin(&opening.name)?
+        .parameters
+        .iter()
+        .find(|param| param.name == attribute.name)?;
+    Some((parameter, attribute.value?))
+}
+
+pub fn markup_parameters(
+    opening: &MarkupOpening,
+    span: Span,
+    prefix: &str,
+) -> Vec<&'static prelude::Parameter> {
+    let Some(builtin) = prelude::builtin(&opening.name) else {
+        return Vec::new();
+    };
+    builtin
+        .parameters
+        .iter()
+        .filter(|parameter| {
+            parameter.name.starts_with(prefix)
+                && opening
+                    .attributes
+                    .iter()
+                    .filter(|attribute| attribute.span != span)
+                    .all(|attribute| {
+                        attribute.name != parameter.name
+                            && (!attribute.utility
+                                || !utilities::conflicts(&attribute.name, parameter.name))
+                    })
+        })
+        .collect()
 }
 
 pub fn markup_opening_at(openings: &[MarkupOpening], offset: usize) -> Option<&MarkupOpening> {
@@ -21,10 +76,12 @@ pub fn markup_opening_at(openings: &[MarkupOpening], offset: usize) -> Option<&M
         .checked_sub(1)?;
     loop {
         let opening = &openings[index];
-        if contains(opening.element_span, offset)
-            && (contains(opening.name_span, offset)
-                || contains(opening.span, offset)
-                || opening.closing.is_some_and(|span| contains(span, offset))
+        if opening.element_span.contains_end(offset)
+            && (opening.name_span.contains_end(offset)
+                || opening.span.contains_end(offset)
+                || opening
+                    .closing
+                    .is_some_and(|span| span.contains_end(offset))
                 || is_literal_markup(&opening.name))
         {
             return Some(opening);
@@ -34,11 +91,12 @@ pub fn markup_opening_at(openings: &[MarkupOpening], offset: usize) -> Option<&M
 }
 
 pub fn markup_attribute_span(opening: &MarkupOpening, offset: usize) -> Option<Span> {
-    if !contains(opening.span, offset)
-        || opening
-            .attributes
-            .iter()
-            .any(|attribute| attribute.value.is_some_and(|span| contains(span, offset)))
+    if !opening.span.contains_end(offset)
+        || opening.attributes.iter().any(|attribute| {
+            attribute
+                .value
+                .is_some_and(|span| span.contains_end(offset))
+        })
     {
         return None;
     }
@@ -46,7 +104,7 @@ pub fn markup_attribute_span(opening: &MarkupOpening, offset: usize) -> Option<S
         opening
             .attributes
             .iter()
-            .find(|attribute| contains(attribute.span, offset))
+            .find(|attribute| attribute.span.contains_end(offset))
             .map_or(
                 Span {
                     start: offset,
@@ -93,10 +151,6 @@ pub fn static_values(ty: &Type, color_constructor: bool) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
-}
-
-fn contains(span: Span, offset: usize) -> bool {
-    span.start <= offset && offset <= span.end
 }
 
 fn candidates(
@@ -223,7 +277,7 @@ fn member_receiver<'a>(source: &str, recovery: &'a Recovery, start: usize) -> Op
         }
     };
     for statement in &recovery.module.statements {
-        if contains(statement.span, start) {
+        if statement.span.contains_end(start) {
             statement.visit_all_expressions(&mut visit);
         }
     }
@@ -279,7 +333,7 @@ pub(super) fn call_argument_at<'a>(
                 for (index, (name, argument)) in args.iter().enumerate() {
                     let name = name.as_deref();
                     let value = argument.span;
-                    if (label.is_none() && contains(value, cursor))
+                    if (label.is_none() && value.contains_end(cursor))
                         || matches_label(start, value, name)
                     {
                         call = Some(CallArgument {
@@ -371,24 +425,17 @@ pub(super) fn completion(
 ) -> Option<ContextualCompletion> {
     use ContextualCompletion::{ArgumentNames, Exclusive};
     if let Some(opening) = markup_opening_at(&recovery.markup, cursor) {
-        if contains(opening.name_span, cursor) {
+        if opening.name_span.contains_end(cursor) {
             let span = opening.name_span;
-            let names = prelude::all_builtins()
-                .filter(|entry| {
-                    matches!(entry.result, Type::Element | Type::Animation)
-                        && entry.name.starts_with(char::is_uppercase)
-                        && !entry.name.contains('.')
-                })
-                .map(|entry| entry.name.to_owned());
             return Some(Exclusive(candidates(
                 source,
                 span.start..span.end,
                 &source[span.start..cursor],
                 CompletionKind::Element,
-                names,
+                markup_tags().keys().map(|name| (*name).to_owned()),
             )));
         }
-        if let Some(span) = opening.closing.filter(|span| contains(*span, cursor)) {
+        if let Some(span) = opening.closing.filter(|span| span.contains_end(cursor)) {
             let name = if source[span.end..].starts_with('>') {
                 opening.name.clone()
             } else {
@@ -402,23 +449,12 @@ pub(super) fn completion(
                 [name],
             )));
         }
-        if let Some(attribute) = opening
-            .attributes
-            .iter()
-            .find(|attribute| attribute.value.is_some_and(|span| contains(span, cursor)))
-        {
-            if let Some(parameter) = prelude::builtin(&opening.name)?
-                .parameters
-                .iter()
-                .find(|parameter| parameter.name == attribute.name)
-            {
-                let span = attribute.value?;
-                let values = static_values(&parameter.ty, false);
-                if !values.is_empty() && source[span.start..].starts_with(['"', '\'']) {
-                    return Some(Exclusive(quoted_choices(
-                        source, cursor, span, values, automatic,
-                    )));
-                }
+        if let Some((parameter, span)) = markup_attribute_value(opening, cursor) {
+            let values = static_values(&parameter.ty, false);
+            if !values.is_empty() && source[span.start..].starts_with(['"', '\'']) {
+                return Some(Exclusive(quoted_choices(
+                    source, cursor, span, values, automatic,
+                )));
             }
         } else if let Some(span) = markup_attribute_span(opening, cursor) {
             let prefix = &source[span.start..cursor];
@@ -428,20 +464,8 @@ pub(super) fn completion(
             let utilities = utility_completions(opening, span, prefix)
                 .into_iter()
                 .map(|item| item.token);
-            let parameters = prelude::builtin(&opening.name)
+            let parameters = markup_parameters(opening, span, prefix)
                 .into_iter()
-                .flat_map(|builtin| &builtin.parameters)
-                .filter(|parameter| {
-                    opening
-                        .attributes
-                        .iter()
-                        .filter(|attribute| attribute.span != span)
-                        .all(|attribute| {
-                            attribute.name != parameter.name
-                                && (!attribute.utility
-                                    || !utilities::conflicts(&attribute.name, parameter.name))
-                        })
-                })
                 .map(|parameter| parameter.name.to_owned());
             return Some(Exclusive(candidates(
                 source,

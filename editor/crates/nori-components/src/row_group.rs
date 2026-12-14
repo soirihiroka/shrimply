@@ -1,6 +1,6 @@
 //! Grouped preferences. The group owns both the layout and the clip used
 //! for backgrounds, hover states and child controls.
-use crate::{Frame, Theme, canvas::Rect};
+use crate::{Frame, Theme, canvas::Rect, math::hbar};
 use panko::Color;
 use std::hash::Hash;
 
@@ -83,7 +83,7 @@ impl RowGroup {
                 if top >= content.bottom() {
                     break;
                 }
-                let slot = Rect::from_xywh(card.left(), top, card.width(), range.end - range.start);
+                let slot = hbar(card, top, range.end - range.start);
                 if slot.bottom() + self.style.gap <= content.top() {
                     continue;
                 }
@@ -105,11 +105,7 @@ impl RowGroup {
                             draw(ui, entry, slot);
                             if row_visible && i + 1 < count {
                                 let y = slot.bottom() + (self.style.gap - 1.) * 0.5;
-                                ui.painter.rect_filled(
-                                    Rect::from_xywh(slot.left(), y, slot.width(), 1.),
-                                    0.,
-                                    separator,
-                                );
+                                ui.painter.rect_filled(hbar(slot, y, 1.), 0., separator);
                             }
                         } else {
                             if row_visible {
@@ -141,11 +137,10 @@ impl RowGroup {
         let visible = ui.hit_bounds(card).height() > 0.;
         if self.style.card_shadow && visible {
             // libadwaita %card in widgets/_misc.scss. Paint beneath the opaque fill.
-            let ink = Color::<f32>::from(Color::from_rgb_u32(0x000006));
             ui.painter.offset_shadows(
                 card,
                 self.style.outer,
-                ink,
+                Color::<f32>::from(Color::from_rgb_u32(0x000006)),
                 &[(2., 2., 6., 0.03), (1., 1., 3., 0.07), (0., 1., 0., 0.03)],
             );
         }

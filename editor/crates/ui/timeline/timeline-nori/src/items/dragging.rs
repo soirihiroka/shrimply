@@ -131,81 +131,71 @@ fn resolve_dragged_group(
 ) {
     group.overwrite_indicators.clear();
     group.blocked_indicators.clear();
-    let clear_status = |new_tracks: &[(TrackKind, usize)]| {
-        if new_tracks.is_empty() {
-            DragPreviewStatus::Clear
-        } else {
-            DragPreviewStatus::NewTrack
-        }
+    let clear_status = if group.new_tracks.is_empty() {
+        DragPreviewStatus::Clear
+    } else {
+        DragPreviewStatus::NewTrack
     };
-    match group.collision_mode {
-        DragCollisionMode::Overwrite => {
-            let Some(placements) = dragged_group_placements(project, group) else {
-                group.valid_drop = false;
-                group.preview_status = DragPreviewStatus::Blocked;
-                return;
-            };
-            if placements_collide(&placements) {
-                group.valid_drop = false;
-                fill_placement_indicators(&placements, &mut group.blocked_indicators);
-                group.preview_status = DragPreviewStatus::Blocked;
-                return;
-            }
-            let (new_tracks, items) = (&group.new_tracks, &group.items);
-            fill_collision_indicators_by(
-                project,
-                &placements,
-                |p| existing_track_for(new_tracks, p),
-                |k, t, i| drag_items_contain(items, k, t, i),
-                &mut group.overwrite_indicators,
-            );
+    if group.collision_mode == DragCollisionMode::Block {
+        if can_place_dragged_group(project, group) {
             group.valid_drop = true;
-            group.preview_status = if !group.overwrite_indicators.is_empty() {
-                DragPreviewStatus::Overwrite
-            } else {
-                clear_status(&group.new_tracks)
-            };
+            group.preview_status = clear_status;
+            return;
         }
-        DragCollisionMode::Block => {
-            if can_place_dragged_group(project, group) {
-                group.valid_drop = true;
-                group.preview_status = clear_status(&group.new_tracks);
-                return;
-            }
-            if let Some(placements) = dragged_group_placements(project, group) {
-                fill_placement_indicators(&placements, &mut group.blocked_indicators);
-            }
-            if let Some((start, offsets, new_tracks, valid)) = previous {
-                (
-                    group.target_start,
-                    group.track_offsets,
-                    group.new_tracks,
-                    group.valid_drop,
-                ) = (start, offsets, new_tracks, valid);
-            }
-            group.preview_status = DragPreviewStatus::Blocked;
+        if let Some(placements) = dragged_group_placements(project, group) {
+            fill_placement_indicators(&placements, &mut group.blocked_indicators);
         }
-        DragCollisionMode::NewTrack => {
-            if !can_place_dragged_group(project, group) {
-                add_collision_tracks(project, group);
-            }
-            let Some(placements) = dragged_group_placements(project, group) else {
-                group.valid_drop = false;
-                group.preview_status = DragPreviewStatus::Blocked;
-                return;
-            };
-            if placements_collide(&placements)
-                || group_collides_with_project(project, group, &placements)
-            {
-                group.valid_drop = false;
-                fill_placement_indicators(&placements, &mut group.blocked_indicators);
-                group.preview_status = DragPreviewStatus::Blocked;
-                return;
-            }
-            group.valid_drop = true;
-            group.preview_status = clear_status(&group.new_tracks);
+        if let Some((start, offsets, new_tracks, valid)) = previous {
+            (
+                group.target_start,
+                group.track_offsets,
+                group.new_tracks,
+                group.valid_drop,
+            ) = (start, offsets, new_tracks, valid);
         }
+        group.preview_status = DragPreviewStatus::Blocked;
+        return;
     }
+    if group.collision_mode == DragCollisionMode::NewTrack
+        && !can_place_dragged_group(project, group)
+    {
+        add_collision_tracks(project, group);
+    }
+    let clear_status = if group.new_tracks.is_empty() {
+        DragPreviewStatus::Clear
+    } else {
+        DragPreviewStatus::NewTrack
+    };
+    let Some(placements) = dragged_group_placements(project, group) else {
+        group.valid_drop = false;
+        group.preview_status = DragPreviewStatus::Blocked;
+        return;
+    };
+    let blocked = placements_collide(&placements)
+        || (group.collision_mode == DragCollisionMode::NewTrack
+            && group_collides_with_project(project, group, &placements));
+    if blocked {
+        group.valid_drop = false;
+        fill_placement_indicators(&placements, &mut group.blocked_indicators);
+        group.preview_status = DragPreviewStatus::Blocked;
+        return;
+    }
+    if group.collision_mode == DragCollisionMode::Overwrite {
+        let (new_tracks, items) = (&group.new_tracks, &group.items);
+        fill_collision_indicators_by(
+            project,
+            &placements,
+            |p| existing_track_for(new_tracks, p),
+            |k, t, i| drag_items_contain(items, k, t, i),
+            &mut group.overwrite_indicators,
+        );
+    }
+    group.valid_drop = true;
+    group.preview_status = if !group.overwrite_indicators.is_empty() {
+        DragPreviewStatus::Overwrite
+    } else {
+        clear_status
+    };
 }
 
 pub fn item_natural_end_edges_at_address(project: &Project, address: &ItemAddress) -> Vec<Time> {
@@ -233,23 +223,20 @@ fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
                 video_natural_end_interval(item),
             )
         }
-        ItemRef::Audio(item) => (
-            item.start,
-            item.end,
-            media_item_natural_end_position(
+        ItemRef::Audio(item) => {
+            let marker = crate::draw_state::NaturalEndMarker::for_audio(
+                item,
                 item.start,
+                item.end,
                 item.time_offset,
-                item.source_duration,
-                item.playback_speed,
-                item.repeat_strategy,
+            );
+            (
+                item.start,
+                item.end,
+                marker.position.filter(|m| *m > item.start),
+                marker.repeat_interval,
             )
-            .filter(|m| *m > item.start),
-            media_natural_end_interval(
-                item.source_duration,
-                item.playback_speed,
-                item.repeat_strategy,
-            ),
-        ),
+        }
         ItemRef::Comment(_) | ItemRef::Caption(_) => return Vec::new(),
     };
     let mut local = Vec::new();

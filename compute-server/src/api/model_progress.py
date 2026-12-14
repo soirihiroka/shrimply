@@ -1,7 +1,7 @@
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 import importlib
-from typing import cast
+from typing import Any, cast
 
 from tqdm.auto import tqdm
 
@@ -21,27 +21,18 @@ class StreamedModelProgress(tqdm):
             desc = "Preparing model cache" if "reconstruct" in desc.lower() else "Downloading model"
         elif not desc:
             desc = "Loading model"
-        message = f"{desc} · {percent}%"
-        if message != _last_progress:
+        if (message := f"{desc} · {percent}%") != _last_progress:
             _last_progress = message
             _report_progress(message)
 
 
-def _transformers_progress(
-    _factory: Callable[..., object], args: tuple[object, ...], kwargs: dict[str, object]
-) -> StreamedModelProgress:
-    return cast(Callable[..., StreamedModelProgress], StreamedModelProgress)(*args, **kwargs)
-
-
 @contextmanager
-def stream_model_progress(
-    report: Callable[[str], None], *, include_diffusers: bool = False
-) -> Generator[None]:
+def stream_model_progress(report: Callable[[str], None], *, include_diffusers: bool = False) -> Generator[None]:
     global _last_progress, _report_progress
     prev_report, prev_progress = _report_progress, _last_progress
     _report_progress, _last_progress = report, None
     tf_log = importlib.import_module("transformers.utils.logging")
-    prev_tf = tf_log.set_tqdm_hook(_transformers_progress)
+    prev_tf = tf_log.set_tqdm_hook(lambda _f, a, kw: cast(Any, StreamedModelProgress)(*a, **kw))
     snap = importlib.import_module("huggingface_hub._snapshot_download")
     prev_snap = getattr(snap, "hf_tqdm")
     setattr(snap, "hf_tqdm", StreamedModelProgress)

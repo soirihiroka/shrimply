@@ -32,13 +32,17 @@ pub enum Vec2Field {
 impl Vec2Field {
     const ALL: [Self; 4] = [Self::Position, Self::Anchor, Self::Scale, Self::Shear];
 
-    pub const fn path(self) -> &'static str {
+    const fn meta(self) -> (&'static str, &'static str) {
         match self {
-            Self::Position => "/transform/position",
-            Self::Anchor => "/transform/anchor",
-            Self::Scale => "/transform/scale",
-            Self::Shear => "/transform/shear",
+            Self::Position => ("/transform/position", "Position"),
+            Self::Anchor => ("/transform/anchor", "Anchor"),
+            Self::Scale => ("/transform/scale", "Scale"),
+            Self::Shear => ("/transform/shear", "Shear"),
         }
+    }
+
+    pub const fn path(self) -> &'static str {
+        self.meta().0
     }
 
     pub fn from_path(path: &str) -> Option<Self> {
@@ -46,12 +50,7 @@ impl Vec2Field {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Position => "Position",
-            Self::Anchor => "Anchor",
-            Self::Scale => "Scale",
-            Self::Shear => "Shear",
-        }
+        self.meta().1
     }
 
     fn number(self) -> NumberSpec {

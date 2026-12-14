@@ -58,3 +58,36 @@ pub fn client_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
         .as_ref()
         .map_err(|error| io::Error::new(error.kind(), error.to_string()))
 }
+
+pub fn block_on<F: std::future::Future>(future: F) -> io::Result<F::Output> {
+    Ok(client_runtime()?.block_on(future))
+}
+
+pub fn spawn<F>(future: F) -> io::Result<tokio::task::JoinHandle<()>>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    Ok(client_runtime()?.spawn(future))
+}
+
+pub fn spawn_blocking(work: impl FnOnce() + Send + 'static) {
+    if let Ok(runtime) = client_runtime() {
+        runtime.spawn_blocking(work);
+    } else {
+        std::thread::spawn(work);
+    }
+}
+
+pub fn spawn_blocking_after(delay: std::time::Duration, work: impl FnOnce() + Send + 'static) {
+    if let Ok(runtime) = client_runtime() {
+        runtime.spawn(async move {
+            tokio::time::sleep(delay).await;
+            spawn_blocking(work);
+        });
+    } else {
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            work();
+        });
+    }
+}

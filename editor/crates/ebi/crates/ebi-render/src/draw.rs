@@ -1,6 +1,6 @@
 use crate::{
     Recording, Renderer,
-    geometry::{self, Mesh, Rect, corners, rect},
+    geometry::{self, Mesh, Rect, corners, rect, rect_size},
 };
 use ebi_core::{
     math::to_f64,
@@ -8,7 +8,7 @@ use ebi_core::{
     *,
 };
 use ebi_data::media::Prepared;
-use ika::draw::{self, Corners, StrokeOptions};
+use ika::draw::{self, Corners, FillRule, Path, StrokeOptions};
 use panko::{Affine2, Vec2 as Point};
 use std::sync::Arc;
 
@@ -18,14 +18,9 @@ use ika::gpu::{
     scene::{self as render, Clip, Region},
 };
 
-pub(crate) fn brush_for_paint(
-    paint: &Paint,
-    bounds: Rect,
-    to_paint: Affine2,
-) -> Result<Brush, String> {
-    let mut axis = [0.; 3];
-    let stops = match paint {
-        Paint::Solid(color) => vec![paint_stop(0.into(), color)?],
+fn brush_for_paint(paint: &Paint, bounds: Rect) -> Result<Brush, String> {
+    match paint {
+        Paint::Solid(color) => Ok(Brush::solid(panko::Color::from(color.srgba()?))),
         Paint::LinearGradient { angle, stops } => {
             let [start, end] = math::paint::gradient_endpoints(
                 [
@@ -37,19 +32,24 @@ pub(crate) fn brush_for_paint(
                 *angle,
             )?
             .map(|p| Point::new(p[0] as f32, p[1] as f32));
-            axis = Brush::linear_axis(start, end, to_paint);
-            stops
+            let stops = stops
                 .iter()
-                .map(|s| paint_stop(s.offset, &s.color))
-                .collect::<Result<_, _>>()?
+                .map(|s| {
+                    let [r, g, b, a] = s.color.srgba()?;
+                    Ok([r, g, b, a, to_f64(s.offset)? as f32])
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Brush::linear(
+                stops,
+                Brush::linear_axis(start, end, Affine2::IDENTITY),
+                render::Spread::Pad,
+            ))
         }
-    };
-    Ok(Brush::linear(stops, axis, render::Spread::Pad))
+    }
 }
 
-fn paint_stop(offset: Fraction, color: &Color) -> Result<[f32; 5], String> {
-    let [r, g, b, a] = color.srgba()?;
-    Ok([r, g, b, a, to_f64(offset)? as f32])
+fn brush_transparent(brush: &Brush) -> bool {
+    brush.stops.iter().all(|stop| stop[3] <= 0.)
 }
 
 fn stroke_opts(width: f32, style: StrokeStyle) -> StrokeOptions {
@@ -68,17 +68,15 @@ fn stroke_opts(width: f32, style: StrokeStyle) -> StrokeOptions {
         .with_line_join(join)
 }
 
-fn bounds_of(mut points: impl Iterator<Item = Point>) -> Rect {
-    let first = points.next().expect("nonempty points");
-    let (min, max) = points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
-    rect([min.x, min.y, max.x, max.y])
+fn bounds_of(points: impl IntoIterator<Item = Point>) -> Rect {
+    Rect::from_points(points.into_iter().map(|p| draw::Point::new(p.x, p.y)))
 }
 
 fn transformed_rect(transform: Affine2, bounds: Rect) -> Rect {
     bounds_of(
         corners(bounds)
             .into_iter()
-            .map(|p| transform.transform_point2(Point::from_array(p.to_array()))),
+            .map(|p| transform.transform_point2(Point::from_array(p))),
     )
 }
 
@@ -525,7 +523,7 @@ impl Command {
             })),
             Self::Layer { region, .. } => region_rect(*region),
             Self::Canvas { list, .. } => region_rect(list.bounds().expect("visible canvas")),
-            Self::Replay(rec) => rect([0., 0., rec.width as f32, rec.height as f32]),
+            Self::Replay(rec) => rect_size([rec.width as f32, rec.height as f32]),
         }
     }
 
@@ -608,12 +606,12 @@ impl Context {
             normal: None,
             clips: Arc::default(),
             ancestors: Vec::new(),
-            viewport: rect([0., 0., options.width as f32, options.height as f32]),
+            viewport: rect_size([options.width as f32, options.height as f32]),
         })
     }
 
     pub(crate) fn clipped(&self, bounds: Rect) -> Self {
-        self.clipped_box(bounds, Corners::Round(0.))
+        self.clipped_box(bounds, Corners::SQUARE)
     }
 
     fn clipped_box(&self, bounds: Rect, corners: Corners) -> Self {
@@ -678,7 +676,7 @@ impl Context {
             ancestors: self.ancestors.clone(),
             quad: corners(bounds).map(|p| {
                 self.transform
-                    .transform_point2(Point::from_array(p.to_array()))
+                    .transform_point2(Point::from_array(p))
                     .to_array()
             }),
         })
@@ -715,7 +713,7 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    fn charge(&mut self, work: usize) -> Result<(), String> {
+    pub(crate) fn charge(&mut self, work: usize) -> Result<(), String> {
         self.work = self
             .work
             .checked_sub(work)
@@ -757,8 +755,8 @@ impl<'a> Drawing<'a> {
         opacity: f32,
         build: impl FnOnce(&mut Self, &mut Primitive) -> Result<bool, String>,
     ) -> Result<(), String> {
-        let brush = brush_for_paint(&element.fill, bounds, Affine2::IDENTITY)?;
-        if !brush.stops.iter().any(|stop| stop[3] > 0.) {
+        let brush = brush_for_paint(&element.fill, bounds)?;
+        if brush_transparent(&brush) {
             return Ok(());
         }
         let mut draw = self.primitive(
@@ -778,20 +776,20 @@ impl<'a> Drawing<'a> {
         &mut self,
         context: &Context,
         bounds: Rect,
-        path: &lyon_path::Path,
+        path: &Path,
         opacity: f32,
         hit: Option<Arc<crate::Hit>>,
         kind: PathKind<'_>,
     ) -> Result<(), String> {
         let (brush, stroke, marker_radius, payload) = match kind {
             PathKind::Fill(paint, marker) => (
-                brush_for_paint(paint, bounds, Affine2::IDENTITY)?,
+                brush_for_paint(paint, bounds)?,
                 None,
                 marker,
                 Payload::Plain,
             ),
             PathKind::Stroke(paint, opts) => (
-                brush_for_paint(paint, bounds, Affine2::IDENTITY)?,
+                brush_for_paint(paint, bounds)?,
                 Some(opts),
                 None,
                 Payload::Plain,
@@ -805,7 +803,7 @@ impl<'a> Drawing<'a> {
         };
         let mut draw = self.primitive(context, bounds, brush, opacity, hit);
         draw.payload = payload;
-        if draw.geometry.opacity <= 0. || draw.geometry.brush.stops.iter().all(|s| s[3] <= 0.) {
+        if draw.geometry.opacity <= 0. || brush_transparent(&draw.geometry.brush) {
             return Ok(());
         }
         draw.stroke_hit = stroke.is_some();
@@ -814,11 +812,8 @@ impl<'a> Drawing<'a> {
             && marker_radius.is_none()
             && matches!(draw.payload, Payload::Plain)
         {
-            let fill = ika::gpu::canvas::PreparedFill::new(
-                path,
-                draw::FillRule::NonZero,
-                context.scale(),
-            )?;
+            let fill =
+                ika::gpu::canvas::PreparedFill::new(path, FillRule::NonZero, context.scale())?;
             if fill.work() != 0 {
                 self.charge(fill.work())?;
                 draw.geometry.outline = Some(Box::new(fill));
@@ -827,23 +822,22 @@ impl<'a> Drawing<'a> {
             return Ok(());
         }
         let tolerance = context.tolerance();
-        let mesh = if let Some(cached) = self.renderer.marker_mesh.as_ref().filter(|c| {
-            marker_radius == Some(c.radius) && c.tolerance.to_bits() == tolerance.to_bits()
-        }) {
-            self.work = self
-                .work
-                .checked_sub(cached.work)
-                .ok_or("path rendering exceeds render work budget")?;
-            cached.mesh.clone()
+        let cached = self
+            .renderer
+            .marker_mesh
+            .as_ref()
+            .filter(|c| {
+                marker_radius == Some(c.radius) && c.tolerance.to_bits() == tolerance.to_bits()
+            })
+            .map(|c| (c.work, c.mesh.clone()));
+        let mesh = if let Some((work, mesh)) = cached {
+            self.charge(work)
+                .map_err(|_| "path rendering exceeds render work budget")?;
+            mesh
         } else {
             let before = self.work;
-            let mesh = draw::tessellate_path(
-                path,
-                stroke,
-                lyon_path::FillRule::NonZero,
-                tolerance,
-                &mut self.work,
-            )?;
+            let mesh =
+                draw::tessellate_path(path, stroke, FillRule::NonZero, tolerance, &mut self.work)?;
             if let Some(radius) = marker_radius
                 && draw::mesh_bytes(&mesh) <= 64 * 1024
             {
@@ -1012,8 +1006,8 @@ impl<'a> Drawing<'a> {
                     "a programmable mesh requires a solid fill or a fragment function".into(),
                 );
             }
-            let bounds = rect([0., 0., 1., 1.]);
-            let brush = brush_for_paint(&mesh.fill, bounds, Affine2::IDENTITY)?;
+            let bounds = rect_size([1., 1.]);
+            let brush = brush_for_paint(&mesh.fill, bounds)?;
             let mut geometry = self.primitive(&context, bounds, brush, 1., None).geometry;
             geometry.normal = mesh.lit.then_some([0.; 3]);
             self.commands.push(Command::Mesh(
@@ -1033,10 +1027,10 @@ impl<'a> Drawing<'a> {
         opacity: f32,
     ) -> Result<bool, String> {
         let point_bounds = |points: &[ebi_core::Vec2]| {
-            Rect::from_points(
+            bounds_of(
                 points
                     .iter()
-                    .map(|p| lyon_path::math::point(p.values[0] as f32, p.values[1] as f32)),
+                    .map(|p| Point::new(p.values[0] as f32, p.values[1] as f32)),
             )
         };
         if let Some(depths) = &element.layout.spatial_path
@@ -1128,7 +1122,7 @@ impl<'a> Drawing<'a> {
             && let [a, b] = points.as_slice()
         {
             let [a, b] = [a, b].map(|p| Point::from_array(p.values.map(|v| v as f32)));
-            let bounds = Rect::from_points([a, b].map(|p| lyon_path::math::point(p.x, p.y)));
+            let bounds = bounds_of([a, b]);
             let width = to_f64(*width)? as f32;
             if let Some(mesh) = ika::draw::segment_stroke(a, b, width) {
                 if opacity > 0. && context.visible(bounds.inflate(width * 0.5, width * 0.5)) {
@@ -1257,23 +1251,13 @@ impl<'a> Drawing<'a> {
                 }
             }
         }
-        if let Some(surface) = foreground {
-            self.paint_path(
-                context,
-                bounds,
-                path,
-                opacity,
-                Some(hit.clone()),
-                PathKind::Surface(surface),
-            )?;
-        }
-        if let Some(surface) = element
+        let ripple = element
             .layout
             .ripple
             .as_deref()
             .and_then(|r| Surface::ripple(r).transpose())
-            .transpose()?
-        {
+            .transpose()?;
+        for surface in [foreground, ripple].into_iter().flatten() {
             self.paint_path(
                 context,
                 bounds,
@@ -1454,14 +1438,7 @@ impl<'a> Drawing<'a> {
                 opacity *= a;
                 Some(Brush::solid(panko::Color::from_rgb(r, g, b)))
             }
-            Some(fill) => {
-                let [w, h] = svg.size();
-                Some(brush_for_paint(
-                    fill,
-                    rect([0., 0., w, h]),
-                    Affine2::IDENTITY,
-                )?)
-            }
+            Some(fill) => Some(brush_for_paint(fill, rect_size(svg.size()))?),
             None => None,
         };
         if opacity <= 0. {
@@ -1534,7 +1511,7 @@ impl<'a> Drawing<'a> {
             Some(hit),
         );
         draw.geometry.mesh = Arc::new(Mesh {
-            vertices: corners(quad).map(|p| p.to_array()).to_vec(),
+            vertices: corners(quad).to_vec(),
             indices: vec![0, 1, 2, 2, 3, 0],
         });
         draw.geometry.depth = None;
@@ -1621,11 +1598,12 @@ impl<'a> Drawing<'a> {
                             / 2.
                             + 1.;
                         let bounds = rect([
-                            bounds.min.values[0] as f32 - border,
-                            bounds.min.values[1] as f32 - border,
-                            bounds.max.values[0] as f32 + border,
-                            bounds.max.values[1] as f32 + border,
-                        ]);
+                            bounds.min.values[0] as f32,
+                            bounds.min.values[1] as f32,
+                            bounds.max.values[0] as f32,
+                            bounds.max.values[1] as f32,
+                        ])
+                        .inflate(border, border);
                         if local.visible(bounds) {
                             drawing.shape(&local, element, reveal, text_opacity)?;
                         }

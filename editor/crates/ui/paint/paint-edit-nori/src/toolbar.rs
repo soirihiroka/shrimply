@@ -20,28 +20,29 @@ pub enum Action {
 
 impl Action {
     pub fn icon(self) -> Option<&'static str> {
-        match self {
-            Self::Pen => Some("document-edit-symbolic"),
-            Self::Fill => Some("bucket-fill-symbolic"),
-            Self::Eraser => Some("eraser-symbolic"),
-            Self::Adjust => Some("function-exponential-symbolic"),
-            Self::StrokeTransform => Some("move-tool-symbolic"),
-            _ => None,
-        }
+        Some(match self {
+            Self::Pen => "document-edit-symbolic",
+            Self::Fill => "bucket-fill-symbolic",
+            Self::Eraser => "eraser-symbolic",
+            Self::Adjust => "function-exponential-symbolic",
+            Self::StrokeTransform => "move-tool-symbolic",
+            _ => return None,
+        })
     }
 
     pub fn id(self) -> String {
         match self {
-            Self::Pen => "pen".into(),
-            Self::Fill => "fill".into(),
-            Self::StrokeTransform => "stroke_transform".into(),
-            Self::Eraser => "eraser".into(),
-            Self::Adjust => "adjust".into(),
-            Self::Size => "size".into(),
-            Self::Palette(id) => format!("palette:{id}"),
-            Self::Previous => "previous".into(),
-            Self::Next => "next".into(),
+            Self::Palette(id) => return format!("palette:{id}"),
+            Self::Pen => "pen",
+            Self::Fill => "fill",
+            Self::StrokeTransform => "stroke_transform",
+            Self::Eraser => "eraser",
+            Self::Adjust => "adjust",
+            Self::Size => "size",
+            Self::Previous => "previous",
+            Self::Next => "next",
         }
+        .into()
     }
 }
 
@@ -54,6 +55,20 @@ pub struct Button {
     pub color: Option<[f32; 4]>,
     pub active: bool,
     pub separator: bool,
+}
+
+impl Button {
+    fn base(action: Action, label: String, active: bool, separator: bool) -> Self {
+        Self {
+            action,
+            label,
+            icon: None,
+            text: None,
+            color: None,
+            active,
+            separator,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,8 +88,6 @@ pub struct Presentation {
     pub size: Size,
 }
 
-// Point selection can contain every sample in a drawing. Only project the
-// fields that affect the rail, so pointer motion never copies the selection.
 #[derive(PartialEq)]
 struct Tools {
     mode: PaintPreviewMode,
@@ -105,18 +118,19 @@ impl Cache {
             onion_previous: state.onion_previous,
             onion_next: state.onion_next,
         };
-        if let Some((previous, model)) = &self.0
-            && *previous == tools
+        let colors = paint.palette.iter().map(|e| {
+            (
+                Action::Palette(e.color.id),
+                e.color.value_at(time).to_srgba(),
+            )
+        });
+        if let Some((prev, model)) = &self.0
+            && *prev == tools
             && model
                 .buttons
                 .iter()
-                .filter_map(|button| button.color.map(|color| (button.action, color)))
-                .eq(paint.palette.iter().map(|entry| {
-                    (
-                        Action::Palette(entry.color.id),
-                        entry.color.value_at(time).to_srgba(),
-                    )
-                }))
+                .filter_map(|b| b.color.map(|c| (b.action, c)))
+                .eq(colors)
         {
             return model.clone();
         }
@@ -127,116 +141,84 @@ impl Cache {
 }
 
 impl Presentation {
-    fn new(state: &Tools, paint: &PaintItem, time: Time) -> Self {
-        let button = |action, label, active, separator| Button {
-            action,
-            label,
-            icon: None,
-            text: None,
-            color: None,
-            active,
-            separator,
-        };
+    fn new(s: &Tools, paint: &PaintItem, time: Time) -> Self {
+        use Action as A;
+        use PaintPreviewMode as M;
+        let t = |key| shrimply_i18n::text(key).into_owned();
+        let fill = s.mode == M::Fill;
+        let pen = s.mode == M::Pen && !s.eraser && !s.adjusting;
         let mut buttons: Vec<_> = [
+            (A::Pen, "Pen (B)", pen),
+            (A::Fill, "Fill (F)", fill),
+            (A::Eraser, "Eraser (E)", s.eraser),
             (
-                Action::Pen,
-                "Pen (B)",
-                state.mode == PaintPreviewMode::Pen && !state.eraser && !state.adjusting,
-            ),
-            (
-                Action::Fill,
-                "Fill (F)",
-                state.mode == PaintPreviewMode::Fill,
-            ),
-            (Action::Eraser, "Eraser (E)", state.eraser),
-            (
-                Action::Adjust,
+                A::Adjust,
                 "Adjust points (hold Ctrl for temporary adjustment)",
-                state.adjusting,
+                s.adjusting,
             ),
             (
-                Action::StrokeTransform,
+                A::StrokeTransform,
                 "Stroke Transform (T)",
-                state.mode == PaintPreviewMode::StrokeTransform,
+                s.mode == M::StrokeTransform,
             ),
         ]
         .into_iter()
-        .map(|(action, label, active)| Button {
-            icon: action.icon(),
-            ..button(
-                action,
-                shrimply_i18n::text(label).into_owned(),
-                active,
-                action == Action::Pen,
-            )
+        .map(|(a, l, on)| Button {
+            icon: a.icon(),
+            ..Button::base(a, t(l), on, a == A::Pen)
         })
         .collect();
-        let fill = state.mode == PaintPreviewMode::Fill;
+        let label = t(if fill {
+            "Fill gap tolerance"
+        } else if s.eraser {
+            "Eraser width scale"
+        } else {
+            "Pen width scale"
+        });
         let size = Size {
-            label: shrimply_i18n::text(if fill {
-                "Fill gap tolerance"
-            } else if state.eraser {
-                "Eraser width scale"
-            } else {
-                "Pen width scale"
-            })
-            .into_owned(),
-            value: state.size,
+            label,
+            value: s.size,
             minimum: if fill { 1.0 } else { 0.1 },
             maximum: 99.0,
             step: if fill { 1.0 } else { 0.1 },
             page: if fill { 10.0 } else { 1.0 },
             digits: u32::from(!fill),
         };
+        let size_text = if fill {
+            format!("{:.0}", size.value)
+        } else if size.value < 1.0 {
+            format!(".{}x", (size.value * 10.0).round() as u8)
+        } else {
+            format!("{:.0}x", size.value)
+        };
         buttons.push(Button {
-            text: Some(if fill {
-                format!("{:.0}", size.value)
-            } else if size.value < 1.0 {
-                format!(".{}x", (size.value * 10.0).round() as u8)
-            } else {
-                format!("{:.0}x", size.value)
-            }),
-            ..button(Action::Size, size.label.clone(), false, false)
+            text: Some(size_text),
+            ..Button::base(A::Size, size.label.clone(), false, false)
         });
-        let selected_palette = state
-            .palette_index
-            .min(paint.palette.len().saturating_sub(1));
-        for (index, entry) in paint.palette.iter().enumerate() {
+        let sel = s.palette_index.min(paint.palette.len().saturating_sub(1));
+        for (i, e) in paint.palette.iter().enumerate() {
+            let lbl = shrimply_i18n::text_args(
+                "Paint texture %{number}",
+                &[("number", (i + 1).to_string())],
+            );
+            let rgba = e.color.value_at(time).to_srgba();
             buttons.push(Button {
-                color: Some(entry.color.value_at(time).to_srgba()),
-                ..button(
-                    Action::Palette(entry.color.id),
-                    shrimply_i18n::text_args(
-                        "Paint texture %{number}",
-                        &[("number", (index + 1).to_string())],
-                    ),
-                    index == selected_palette,
-                    index == 0,
-                )
+                color: Some(rgba),
+                ..Button::base(A::Palette(e.color.id), lbl, i == sel, i == 0)
             });
         }
-        for (action, label, text, active) in [
+        for (a, l, txt, on) in [
             (
-                Action::Previous,
+                A::Previous,
                 "Previous drawing onion skin",
                 "−1",
-                state.onion_previous,
+                s.onion_previous,
             ),
-            (
-                Action::Next,
-                "Next drawing onion skin",
-                "+1",
-                state.onion_next,
-            ),
+            (A::Next, "Next drawing onion skin", "+1", s.onion_next),
         ] {
             buttons.push(Button {
-                text: Some(text.into()),
-                ..button(
-                    action,
-                    shrimply_i18n::text(label).into_owned(),
-                    active,
-                    action == Action::Previous,
-                )
+                text: Some(txt.into()),
+                ..Button::base(a, t(l), on, a == A::Previous)
             });
         }
         Self { buttons, size }
@@ -260,18 +242,18 @@ pub fn apply(
             state.adjusting = adjusting;
         }
         Action::Size => {
-            let value = value
-                .filter(|value| value.is_finite())
+            let v = value
+                .filter(|v| v.is_finite())
                 .ok_or("Paint size requires a finite number")?;
-            state.set_tool_size(value);
+            state.set_tool_size(v);
         }
         Action::Palette(id) => {
-            let index = paint
+            let i = paint
                 .palette
                 .iter()
-                .position(|entry| entry.color.id == id)
+                .position(|e| e.color.id == id)
                 .ok_or("Paint palette changed; select a color again")?;
-            state.select_palette(index, paint.palette.len());
+            state.select_palette(i, paint.palette.len());
         }
         Action::Previous => state.set_onion_skin(true, !state.onion_previous),
         Action::Next => state.set_onion_skin(false, !state.onion_next),

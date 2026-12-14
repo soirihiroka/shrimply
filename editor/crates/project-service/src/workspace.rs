@@ -27,9 +27,10 @@ use crate::{
 
 impl ProjectLink {
     pub fn new(server: &str, project_id: Uuid) -> Result<Self, String> {
-        let server =
-            shrimply_preferences_core::normalize_project_server_url(server).map_err(text)?;
-        Ok(Self { server, project_id })
+        Ok(Self {
+            server: shrimply_preferences_core::normalize_project_server_url(server)?,
+            project_id,
+        })
     }
 
     pub fn session_path(&self) -> PathBuf {
@@ -136,9 +137,7 @@ impl SharedWorkspace {
         cache: &MediaCache,
     ) -> Result<(), String> {
         self.bind_document_media(project, client, cache)?;
-        let workspace = self.clone();
-        let client = client.clone();
-        let cache = cache.clone();
+        let (workspace, client, cache) = (self.clone(), client.clone(), cache.clone());
         project.project_http_assets =
             Some(ProjectHttpAssets::new(self.link.argument(), move |url| {
                 if let Some(asset) = workspace
@@ -234,16 +233,7 @@ impl SharedWorkspace {
             .into_iter()
             .map(|entry| {
                 let blob = entry.blob.ok_or("HTTP asset is missing its blob")?;
-                let asset = http_asset(
-                    client,
-                    self.link.project_id,
-                    &entry.url,
-                    MediaBlob {
-                        digest: blob.digest,
-                        length: blob.length,
-                    },
-                    cache,
-                )?;
+                let asset = http_asset(client, self.link.project_id, &entry.url, blob, cache)?;
                 Ok((entry.url, asset))
             })
             .collect()
@@ -319,7 +309,7 @@ impl SharedWorkspace {
             let existing: BTreeSet<_> = before
                 .asset_files
                 .keys()
-                .map(|path| before.asset_id(path))
+                .map(|p| before.asset_id(p))
                 .collect();
             for (path, asset) in after.asset_files.iter() {
                 let id = after.asset_id(path);
@@ -355,13 +345,9 @@ impl SharedWorkspace {
         let mut durations = BTreeMap::new();
         for (source, blob) in uploads {
             check_canceled(canceled)?;
+            let name = source.file_name().map(|n| n.to_string_lossy().into_owned());
             client
-                .upload_blob(
-                    id,
-                    &staging.path().join(&blob.digest),
-                    &blob,
-                    source.file_name().map(|n| n.to_string_lossy().into_owned()),
-                )
+                .upload_blob(id, &staging.path().join(&blob.digest), &blob, name)
                 .map_err(text)?;
             let metadata = client.blob_metadata(id, &blob.digest).map_err(text)?;
             let info: shrimply_media_info::FileInfo =
@@ -397,7 +383,7 @@ impl SharedWorkspace {
             check_canceled(canceled)?;
             let candidate = changes
                 .apply(&head.project)
-                .map_err(|error| format!("revision conflict: {error}"))?;
+                .map_err(|e| format!("revision conflict: {e}"))?;
             let request = PublishRequest {
                 operation_id: operation,
                 operation_digest: operation_digest.clone(),
@@ -455,10 +441,11 @@ fn bind_asset(
     asset.bind_metadata(move || meta_client.blob_metadata(project, &digest).map_err(text));
     let (client, cache) = (client.clone(), cache.clone());
     asset.bind_reader(blob.length, move || {
-        let reader = client
-            .open_media(project, blob.clone(), cache.clone())
-            .map_err(io::Error::other)?;
-        Ok(Box::new(reader))
+        Ok(Box::new(
+            client
+                .open_media(project, blob.clone(), cache.clone())
+                .map_err(io::Error::other)?,
+        ))
     });
 }
 
@@ -483,16 +470,7 @@ fn capture_http_asset(
         }
         thread::sleep(Duration::from_millis(500));
     };
-    http_asset(
-        client,
-        project,
-        &url,
-        MediaBlob {
-            digest: blob.digest,
-            length: blob.length,
-        },
-        cache,
-    )
+    http_asset(client, project, &url, blob, cache)
 }
 
 fn fetch_http_asset(
@@ -504,11 +482,8 @@ fn fetch_http_asset(
     let result = thread::scope(|scope| {
         let (stop, renew) = mpsc::channel::<()>();
         scope.spawn(move || {
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                renew.recv_timeout(Duration::from_secs(20))
-            {
-                if matches!(client.resolve_http_asset(project, url, lease), Ok(r) if r.lease.is_none())
-                {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = renew.recv_timeout(Duration::from_secs(20)) {
+                if matches!(client.resolve_http_asset(project, url, lease), Ok(r) if r.lease.is_none()) {
                     break;
                 }
             }
@@ -544,10 +519,14 @@ fn http_asset(
     client: &ProjectClient,
     project: Uuid,
     url: &str,
-    blob: MediaBlob,
+    blob: Blob,
     cache: &MediaCache,
 ) -> Result<Asset, String> {
     let url = reqwest::Url::parse(url).map_err(text)?;
+    let blob = MediaBlob {
+        digest: blob.digest,
+        length: blob.length,
+    };
     let mut asset = Asset::new(blob.reference_path(Path::new(url.path())));
     bind_asset(&mut asset, client, project, blob, cache);
     Ok(asset)
@@ -574,9 +553,11 @@ fn prepare_uploads(
             _ => {}
         }
     }
-    let mut rewrites = MediaRewrites::new();
-    let mut sources = BTreeMap::<PathBuf, MediaBlob>::new();
-    let mut result = Ok(());
+    let (mut rewrites, mut sources, mut result) = (
+        MediaRewrites::new(),
+        BTreeMap::<PathBuf, MediaBlob>::new(),
+        Ok(()),
+    );
     project.visit_assets_mut(|asset| {
         if result.is_err()
             || asset.path().as_os_str().is_empty()
@@ -605,7 +586,7 @@ fn prepare_uploads(
     Ok((
         sources
             .into_iter()
-            .filter(|(_, blob)| seen.insert(blob.digest.clone()))
+            .filter(|(_, b)| seen.insert(b.digest.clone()))
             .collect(),
         rewrites,
     ))

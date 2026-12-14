@@ -1,29 +1,26 @@
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use serde::{Deserialize, Serialize, ser::SerializeStruct};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeStruct};
 use std::io::Write;
-use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
-use std::{fs::File, io::Read, path::Path};
+use std::path::Path;
+use std::time::Duration;
 
 mod managed;
 pub mod ocr;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod pneuma;
 
 pub use managed::{CancellationToken, ManagedJobGuard, queued_status};
 
 pub const MAXIMUM_COMPUTE_EVENT_BYTES: usize = 256 * 1024 * 1024;
 
-const MESSAGE_PACK: &str = "application/msgpack";
-#[cfg(not(target_arch = "wasm32"))]
-const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
+pub const MESSAGE_PACK: &str = "application/msgpack";
+pub const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
 const PROTOCOL_MAJOR: u32 = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPUTE_STREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const COMPUTE_STREAM_ALLOWED_MISSED_KEEPALIVES: u32 = 2;
 pub const COMPUTE_STREAM_READ_TIMEOUT: Duration =
     COMPUTE_STREAM_KEEPALIVE_INTERVAL.saturating_mul(COMPUTE_STREAM_ALLOWED_MISSED_KEEPALIVES + 1);
-#[cfg(not(target_arch = "wasm32"))]
 const STREAM_HEADER_BYTES: usize = 8;
 #[cfg(not(target_arch = "wasm32"))]
 const SAM2_CONTENT: &str = "application/x-shrimply-sam2-analysis";
@@ -118,7 +115,6 @@ pub enum AudioUpload {
     },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize)]
 struct TranscriptionRequest<'a> {
     model: &'a str,
@@ -135,7 +131,6 @@ struct ServerError {
     message: String,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum TranscriptionEvent {
@@ -292,6 +287,301 @@ pub enum Tracking3dEvent {
     },
 }
 
+pub fn http_client() -> reqwest::Client {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .connect_timeout(REQUEST_TIMEOUT)
+                .read_timeout(COMPUTE_STREAM_READ_TIMEOUT)
+                .build()
+                .expect("HTTP client")
+        });
+        CLIENT.clone()
+    }
+    #[cfg(target_arch = "wasm32")]
+    reqwest::Client::new()
+}
+
+pub async fn read_limited(
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err("HTTP response exceeded size limit".into());
+    }
+    let mut bytes = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("could not read HTTP response: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("HTTP response exceeded size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let data = response
+            .bytes()
+            .await
+            .map_err(|e| format!("could not read HTTP response: {e}"))?;
+        if data.len() > max_bytes {
+            return Err("HTTP response exceeded size limit".into());
+        }
+        bytes.extend_from_slice(&data);
+    }
+    Ok(bytes)
+}
+
+pub fn endpoint(server_url: &str, path: &str) -> Result<String, String> {
+    let server_url = server_url.trim().trim_end_matches('/');
+    if server_url.is_empty() {
+        return Err("Server URL is empty".to_string());
+    }
+    Ok(format!("{server_url}{path}"))
+}
+
+pub fn content_type(headers: &HeaderMap) -> &str {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+}
+
+pub fn server_error(status: reqwest::StatusCode, body: &[u8]) -> String {
+    let message = rmp_serde::from_slice::<ErrorEnvelope>(body)
+        .map(|error| error.error.message)
+        .unwrap_or_else(|_| status.to_string());
+    format!("Server returned {status}: {message}")
+}
+
+pub async fn get_msgpack<T: DeserializeOwned>(server_url: &str, path: &str) -> Result<T, String> {
+    let url = endpoint(server_url, path)?;
+    request_msgpack(
+        http_client()
+            .get(&url)
+            .timeout(REQUEST_TIMEOUT)
+            .header(ACCEPT, MESSAGE_PACK),
+    )
+    .await
+}
+
+pub async fn stream(
+    server_url: &str,
+    path: &str,
+    content_type: &str,
+    body: impl Into<reqwest::Body>,
+    timeout: Option<Duration>,
+    cancellation: &CancellationToken,
+    max_event_bytes: usize,
+) -> Result<(EventStream, ManagedJobGuard), String> {
+    let url = endpoint(server_url, path)?;
+    let req = http_client()
+        .post(&url)
+        .header(ACCEPT, MESSAGE_PACK_STREAM)
+        .header(CONTENT_TYPE, content_type)
+        .body(body);
+    let req = match timeout {
+        Some(t) => req.timeout(t),
+        None => req,
+    };
+    EventStream::open(req, cancellation, max_event_bytes).await
+}
+
+pub async fn stream_msgpack<B: Serialize>(
+    server_url: &str,
+    path: &str,
+    body: &B,
+    cancellation: &CancellationToken,
+    max_event_bytes: usize,
+) -> Result<(EventStream, ManagedJobGuard), String> {
+    let payload = rmp_serde::to_vec_named(body)
+        .map_err(|error| format!("Could not encode compute request: {error}"))?;
+    stream(
+        server_url,
+        path,
+        MESSAGE_PACK,
+        payload,
+        None,
+        cancellation,
+        max_event_bytes,
+    )
+    .await
+}
+
+pub async fn request_msgpack<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T, String> {
+    let response = request
+        .send()
+        .await
+        .map_err(|error| error.without_url().to_string())?;
+    let status = response.status();
+    let ct = content_type(response.headers()).to_string();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| error.without_url().to_string())?;
+    if !status.is_success() {
+        return Err(server_error(status, &body));
+    }
+    if !ct.starts_with(MESSAGE_PACK) {
+        return Err(format!("Server returned {ct:?}, expected {MESSAGE_PACK}"));
+    }
+    rmp_serde::from_slice(&body).map_err(|error| format!("Invalid server response: {error}"))
+}
+
+pub struct EventStream {
+    #[cfg(not(target_arch = "wasm32"))]
+    response: reqwest::Response,
+    buffered: Vec<u8>,
+    max_event_bytes: usize,
+}
+
+impl EventStream {
+    pub async fn open(
+        request: reqwest::RequestBuilder,
+        cancellation: &CancellationToken,
+        max_event_bytes: usize,
+    ) -> Result<(Self, ManagedJobGuard), String> {
+        let (request, guard) = cancellation.manage(request)?;
+        let response = cancellation
+            .until_cancelled(async {
+                request
+                    .send()
+                    .await
+                    .map_err(|error| format!("Compute server connection failed: {error}"))
+            })
+            .await?;
+        let status = response.status();
+        let ct = content_type(response.headers()).to_string();
+        if !status.is_success() {
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| error.without_url().to_string())?;
+            return Err(server_error(status, &body));
+        }
+        if !ct.starts_with(MESSAGE_PACK_STREAM) {
+            return Err(format!(
+                "Server returned {ct:?}, expected {MESSAGE_PACK_STREAM}"
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let stream = Self {
+            response,
+            buffered: Vec::new(),
+            max_event_bytes,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let stream = Self {
+            buffered: cancellation
+                .until_cancelled(async {
+                    response
+                        .bytes()
+                        .await
+                        .map(|b| b.to_vec())
+                        .map_err(|error| error.without_url().to_string())
+                })
+                .await?,
+            max_event_bytes,
+        };
+        Ok((stream, guard))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn fill(
+        &mut self,
+        needed: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<(), String> {
+        while self.buffered.len() < needed {
+            let chunk = cancellation
+                .until_cancelled(async {
+                    self.response
+                        .chunk()
+                        .await
+                        .map_err(|error| format!("Compute server connection failed: {error}"))?
+                        .ok_or_else(|| {
+                            "Compute server connection failed: response ended early".to_string()
+                        })
+                })
+                .await?;
+            self.buffered.extend_from_slice(&chunk);
+        }
+        Ok(())
+    }
+
+    pub async fn next<E: DeserializeOwned>(
+        &mut self,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+        cancellation: &CancellationToken,
+    ) -> Result<E, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.fill(STREAM_HEADER_BYTES, cancellation).await?;
+        if self.buffered.len() < STREAM_HEADER_BYTES {
+            return Err("Compute server connection failed: response ended early".into());
+        }
+        let length = usize::try_from(u64::from_le_bytes(
+            self.buffered[..STREAM_HEADER_BYTES]
+                .try_into()
+                .expect("event header is complete"),
+        ))
+        .ok()
+        .filter(|&len| len <= self.max_event_bytes)
+        .ok_or("Compute server event is too large")?;
+        let total = STREAM_HEADER_BYTES
+            .checked_add(length)
+            .ok_or("Compute server event is too large")?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.fill(total, cancellation).await?;
+        if self.buffered.len() < total {
+            return Err("Compute server connection failed: response ended early".into());
+        }
+        let event = rmp_serde::from_slice(&self.buffered[STREAM_HEADER_BYTES..total])
+            .map_err(|error| format!("Invalid server event: {error}"))?;
+        self.buffered.drain(..total);
+        Ok(event)
+    }
+}
+
+pub async fn server_status(server_url: &str) -> Result<ServerStatus, String> {
+    let url = endpoint(server_url, "/")?;
+    tracing::info!(endpoint = %url, "Requesting server status");
+    let status: ServerStatus = get_msgpack(server_url, "/").await?;
+    validate_protocol(status)
+}
+
+pub async fn set_compute_device(server_url: &str, device: &str) -> Result<ServerStatus, String> {
+    let url = endpoint(server_url, "/compute/device")?;
+    tracing::info!(endpoint = %url, %device, "Selecting compute device");
+    let status: ServerStatus = request_msgpack(
+        http_client()
+            .put(&url)
+            .timeout(REQUEST_TIMEOUT)
+            .query(&[("device", device)])
+            .header(ACCEPT, MESSAGE_PACK),
+    )
+    .await?;
+    validate_protocol(status)
+}
+
+fn validate_protocol(status: ServerStatus) -> Result<ServerStatus, String> {
+    if status.protocol.major != PROTOCOL_MAJOR {
+        return Err(format!(
+            "Unsupported protocol {}.{}",
+            status.protocol.major, status.protocol.minor
+        ));
+    }
+    Ok(status)
+}
+
 pub fn write_tracking_3d_archive_header(
     output: &mut impl Write,
     request: &Tracking3dAnalysisRequest,
@@ -317,96 +607,6 @@ pub fn write_tracking_3d_archive_frame(
         .map_err(|error| format!("Could not write 3D tracking frame: {error}"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn analyze_tracking_3d(
-    server_url: &str,
-    cancellation: &CancellationToken,
-    archive: &Path,
-    mut on_event: impl FnMut(Tracking3dEvent) -> bool,
-) -> Result<(), String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
-    let file = File::open(archive).map_err(|error| format!("Open 3D tracking archive: {error}"))?;
-    let length = file
-        .metadata()
-        .map_err(|error| format!("Inspect 3D tracking archive: {error}"))?
-        .len();
-    let endpoint = format!("{}/3dtracking/analyses", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, job_id = %cancellation.job_id(), archive = %archive.display(), body_bytes = length, "Sending 3D tracking request");
-    let request = reqwest::blocking::Client::builder()
-        .connect_timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?
-        .post(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK_STREAM)
-        .header(CONTENT_TYPE, TRACKING_3D_CONTENT)
-        .body(reqwest::blocking::Body::sized(file, length));
-    let (request, _job) = cancellation.manage(request)?;
-    let mut response = request
-        .send()
-        .map_err(|error| format!("Compute server connection failed: {error}"))?;
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    tracing::info!(%endpoint, job_id = %cancellation.job_id(), %status, %content_type, "Received 3D tracking response headers");
-    if !status.is_success() {
-        let body = response.bytes().map_err(|error| error.to_string())?;
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
-    }
-    if !content_type.starts_with(MESSAGE_PACK_STREAM) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK_STREAM}"
-        ));
-    }
-    loop {
-        tracing::debug!(%endpoint, job_id = %cancellation.job_id(), "Waiting for 3D tracking event header");
-        let mut header = [0; STREAM_HEADER_BYTES];
-        response
-            .read_exact(&mut header)
-            .map_err(|error| format!("Compute server connection failed: {error}"))?;
-        let length = usize::try_from(u64::from_le_bytes(header))
-            .map_err(|_| "3D tracking server event is too large".to_string())?;
-        if length > MAXIMUM_COMPUTE_EVENT_BYTES {
-            return Err("3D tracking server event is too large".to_string());
-        }
-        let mut payload = vec![0; length];
-        tracing::debug!(%endpoint, job_id = %cancellation.job_id(), event_bytes = payload.len(), "Reading 3D tracking event payload");
-        response
-            .read_exact(&mut payload)
-            .map_err(|error| format!("Compute server connection failed: {error}"))?;
-        let event = rmp_serde::from_slice::<Tracking3dEvent>(&payload)
-            .map_err(|error| format!("Invalid 3D tracking server event: {error}"))?;
-        let done = matches!(
-            &event,
-            Tracking3dEvent::Result { .. } | Tracking3dEvent::Error { .. }
-        );
-        let event_kind = match &event {
-            Tracking3dEvent::Queued { .. } => "queued",
-            Tracking3dEvent::Progress { .. } => "progress",
-            Tracking3dEvent::Camera(_) => "camera",
-            Tracking3dEvent::Result { .. } => "result",
-            Tracking3dEvent::Error { .. } => "error",
-        };
-        tracing::debug!(%endpoint, job_id = %cancellation.job_id(), event_kind, "Received 3D tracking event");
-        if !on_event(event) || done {
-            if !done {
-                cancellation.cancel();
-            }
-            tracing::info!(%endpoint, job_id = %cancellation.job_id(), event_kind, "3D tracking response finished");
-            return Ok(());
-        }
-    }
-}
-
 pub fn write_sam2_archive_header(
     output: &mut impl Write,
     request: &Sam2AnalysisRequest,
@@ -428,378 +628,115 @@ pub fn write_sam2_archive_frame(output: &mut impl Write, jpeg: &[u8]) -> Result<
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn analyze_sam2(
+async fn open_archive_stream(
+    server_url: &str,
+    path: &str,
+    content_type_header: &str,
+    archive: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(EventStream, ManagedJobGuard), String> {
+    let url = endpoint(server_url, path)?;
+    let file = tokio::fs::File::open(archive)
+        .await
+        .map_err(|error| format!("Open archive {}: {error}", archive.display()))?;
+    let length = file
+        .metadata()
+        .await
+        .map_err(|error| format!("Inspect archive {}: {error}", archive.display()))?
+        .len();
+    tracing::info!(endpoint = %url, job_id = %cancellation.job_id(), archive = %archive.display(), body_bytes = length, "Sending compute archive request");
+    let request = http_client()
+        .post(&url)
+        .header(ACCEPT, MESSAGE_PACK_STREAM)
+        .header(CONTENT_TYPE, content_type_header)
+        .header(reqwest::header::CONTENT_LENGTH, length)
+        .body(reqwest::Body::from(file));
+    EventStream::open(request, cancellation, MAXIMUM_COMPUTE_EVENT_BYTES).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn analyze_tracking_3d(
     server_url: &str,
     cancellation: &CancellationToken,
     archive: &Path,
-    mut on_event: impl FnMut(Sam2Event) -> bool,
+    mut on_event: impl FnMut(Tracking3dEvent) -> bool,
 ) -> Result<(), String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
-    let file = File::open(archive).map_err(|error| format!("Open SAM2 proxy archive: {error}"))?;
-    let length = file
-        .metadata()
-        .map_err(|error| format!("Inspect SAM2 proxy archive: {error}"))?
-        .len();
-    let endpoint = format!("{}/sam2/analyses", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, archive = %archive.display(), body_bytes = length, "Sending SAM2 request");
-    let request = reqwest::blocking::Client::builder()
-        .connect_timeout(REQUEST_TIMEOUT)
-        .timeout(COMPUTE_STREAM_READ_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?
-        .post(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK_STREAM)
-        .header(CONTENT_TYPE, SAM2_CONTENT)
-        .body(reqwest::blocking::Body::sized(file, length));
-    let (request, _job) = cancellation.manage(request)?;
-    let mut response = request
-        .send()
-        .map_err(|error| format!("Compute server connection failed: {error}"))?;
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    tracing::info!(%endpoint, %status, %content_type, "Received SAM2 response headers");
-    if !status.is_success() {
-        let body = response.bytes().map_err(|error| error.to_string())?;
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
-    }
-    if !content_type.starts_with(MESSAGE_PACK_STREAM) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK_STREAM}"
-        ));
-    }
+    let (mut stream, _job) = open_archive_stream(
+        server_url,
+        "/3dtracking/analyses",
+        TRACKING_3D_CONTENT,
+        archive,
+        cancellation,
+    )
+    .await?;
     loop {
-        tracing::debug!(%endpoint, "Waiting for SAM2 event header");
-        let payload = read_compute_event(&mut response, cancellation, MAXIMUM_COMPUTE_EVENT_BYTES)?;
-        let event = rmp_serde::from_slice::<Sam2Event>(&payload)
-            .map_err(|error| format!("Invalid SAM2 server event: {error}"))?;
-        let done = matches!(&event, Sam2Event::Result { .. });
-        let event_kind = match &event {
-            Sam2Event::Queued { .. } => "queued",
-            Sam2Event::Progress { .. } => "progress",
-            Sam2Event::Mask { .. } => "mask",
-            Sam2Event::Result { .. } => "result",
-            Sam2Event::Error { .. } => "error",
-        };
-        tracing::debug!(%endpoint, event_kind, "Received SAM2 event");
+        let event = stream.next::<Tracking3dEvent>(cancellation).await?;
+        let done = matches!(
+            &event,
+            Tracking3dEvent::Result { .. } | Tracking3dEvent::Error { .. }
+        );
         if !on_event(event) || done {
             if !done {
                 cancellation.cancel();
             }
-            tracing::info!(%endpoint, event_kind, "SAM2 response finished");
             return Ok(());
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_compute_event(
-    response: &mut reqwest::blocking::Response,
-    cancellation: &CancellationToken,
-    limit: usize,
-) -> Result<Vec<u8>, String> {
-    let mut header = [0; STREAM_HEADER_BYTES];
-    read_compute_stream(response, &mut header, cancellation)?;
-    let length = usize::try_from(u64::from_le_bytes(header))
-        .ok()
-        .filter(|&length| length <= limit)
-        .ok_or("Compute server event is too large")?;
-    let mut payload = vec![0; length];
-    read_compute_stream(response, &mut payload, cancellation)?;
-    Ok(payload)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn read_compute_stream(
-    response: &mut reqwest::blocking::Response,
-    mut output: &mut [u8],
-    cancellation: &CancellationToken,
-) -> Result<(), String> {
-    while !output.is_empty() {
-        if cancellation.is_cancelled() {
-            return Err("Compute job cancelled".to_string());
-        }
-        match response.read(output) {
-            Ok(0) => {
-                return Err("Compute server connection failed: response ended early".to_string());
-            }
-            Ok(read) => output = &mut output[read..],
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) if cancellation.is_cancelled() => {
-                return Err("Compute job cancelled".to_string());
-            }
-            Err(error) => return Err(format!("Compute server connection failed: {error}")),
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn server_status(server_url: &str) -> Result<ServerStatus, String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
-    let endpoint = format!("{}/", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, "Requesting server status");
-    let response = reqwest::blocking::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?
-        .get(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK)
-        .send()
-        .map_err(|error| error.to_string())?;
-    tracing::info!(%endpoint, status = %response.status(), "Received server status response");
-
-    decode_server_status(response)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn set_compute_device(server_url: &str, device: &str) -> Result<ServerStatus, String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
-    let endpoint = format!("{}/compute/device", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, %device, "Selecting compute device");
-    let response = reqwest::blocking::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?
-        .put(&endpoint)
-        .query(&[("device", device)])
-        .header(ACCEPT, MESSAGE_PACK)
-        .send()
-        .map_err(|error| error.to_string())?;
-    tracing::info!(%endpoint, %device, status = %response.status(), "Received compute-device response");
-
-    decode_server_status(response)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decode_server_status(response: reqwest::blocking::Response) -> Result<ServerStatus, String> {
-    let status_code = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !content_type.starts_with(MESSAGE_PACK) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK}"
-        ));
-    }
-    let body = response.bytes().map_err(|error| error.to_string())?;
-    status_from_bytes(status_code, &body)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub async fn server_status(server_url: &str) -> Result<ServerStatus, String> {
-    server_request(server_url, None).await
-}
-
-#[cfg(target_arch = "wasm32")]
-pub async fn set_compute_device(server_url: &str, device: &str) -> Result<ServerStatus, String> {
-    server_request(server_url, Some(device)).await
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn server_request(server_url: &str, device: Option<&str>) -> Result<ServerStatus, String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".into());
-    }
-    let base = server_url.trim_end_matches('/');
-    let client = reqwest::Client::new();
-    let response = match device {
-        Some(device) => client
-            .put(format!("{base}/compute/device"))
-            .query(&[("device", device)]),
-        None => client.get(format!("{base}/")),
-    }
-    .header(ACCEPT, MESSAGE_PACK)
-    .timeout(REQUEST_TIMEOUT)
-    .send()
-    .await
-    .map_err(|e| e.without_url().to_string())?;
-    let status = response.status();
-    let content = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|s| s.to_str().ok())
-        .unwrap_or_default();
-    if !content.starts_with(MESSAGE_PACK) {
-        return Err(format!(
-            "Server returned {content:?}, expected {MESSAGE_PACK}"
-        ));
-    }
-    let body = response.bytes().await.map_err(|e| e.to_string())?;
-    status_from_bytes(status, &body)
-}
-
-fn status_from_bytes(
-    status_code: reqwest::StatusCode,
-    body: &[u8],
-) -> Result<ServerStatus, String> {
-    if !status_code.is_success() {
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status_code.to_string());
-        return Err(format!("Server returned {status_code}: {message}"));
-    }
-    let status: ServerStatus =
-        rmp_serde::from_slice(body).map_err(|error| format!("Invalid server response: {error}"))?;
-    if status.protocol.major != PROTOCOL_MAJOR {
-        return Err(format!(
-            "Unsupported protocol {}.{}",
-            status.protocol.major, status.protocol.minor
-        ));
-    }
-    Ok(status)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn transcribe(
+pub async fn analyze_sam2(
     server_url: &str,
     cancellation: &CancellationToken,
-    model: &str,
-    audio: &AudioUpload,
-    on_progress: impl FnMut(&str),
-) -> Result<Transcription, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("Could not start transcription network runtime: {error}"))?
-        .block_on(transcribe_async(
-            server_url,
-            cancellation,
-            model,
-            audio,
-            on_progress,
-        ))
+    archive: &Path,
+    mut on_event: impl FnMut(Sam2Event) -> bool,
+) -> Result<(), String> {
+    let (mut stream, _job) = open_archive_stream(
+        server_url,
+        "/sam2/analyses",
+        SAM2_CONTENT,
+        archive,
+        cancellation,
+    )
+    .await?;
+    loop {
+        let event = stream.next::<Sam2Event>(cancellation).await?;
+        let done = matches!(&event, Sam2Event::Result { .. });
+        if !on_event(event) || done {
+            if !done {
+                cancellation.cancel();
+            }
+            return Ok(());
+        }
+    }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-async fn transcribe_async(
+pub async fn transcribe(
     server_url: &str,
     cancellation: &CancellationToken,
     model: &str,
     audio: &AudioUpload,
     mut on_progress: impl FnMut(&str),
 ) -> Result<Transcription, String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
-    let endpoint = format!("{}/transcriptions", server_url.trim_end_matches('/'));
-    let payload = rmp_serde::to_vec_named(&TranscriptionRequest { model, audio })
-        .map_err(|error| format!("Could not encode transcription request: {error}"))?;
-    tracing::info!(%endpoint, %model, body_bytes = payload.len(), "Sending transcription request");
-    let request = reqwest::Client::builder()
-        .connect_timeout(REQUEST_TIMEOUT)
-        .read_timeout(COMPUTE_STREAM_READ_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?
-        .post(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK_STREAM)
-        .header(CONTENT_TYPE, MESSAGE_PACK)
-        .body(payload);
-    let (request, _job) = cancellation.manage_async(request)?;
-    let mut response = request
-        .send()
-        .await
-        .map_err(|error| format!("Compute server connection failed: {error}"))?;
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    tracing::info!(%endpoint, %model, %status, %content_type, "Received transcription response headers");
-    if !status.is_success() {
-        let body = response.bytes().await.map_err(|error| error.to_string())?;
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
-    }
-    if !content_type.starts_with(MESSAGE_PACK_STREAM) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK_STREAM}"
-        ));
-    }
-    let mut buffered = Vec::new();
+    let (mut stream, _job) = stream_msgpack(
+        server_url,
+        "/transcriptions",
+        &TranscriptionRequest { model, audio },
+        cancellation,
+        MAXIMUM_COMPUTE_EVENT_BYTES,
+    )
+    .await?;
     loop {
-        while buffered.len() < STREAM_HEADER_BYTES {
-            if cancellation.is_cancelled() {
-                return Err("Transcription cancelled".to_string());
-            }
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|error| format!("Compute server connection failed: {error}"))?
-                .ok_or("Compute server connection failed: response ended early")?;
-            buffered.extend_from_slice(&chunk);
-        }
-        let length = usize::try_from(u64::from_le_bytes(
-            buffered[..STREAM_HEADER_BYTES]
-                .try_into()
-                .expect("transcription event header is complete"),
-        ))
-        .map_err(|_| "Transcription server event is too large".to_string())?;
-        if length > MAXIMUM_COMPUTE_EVENT_BYTES {
-            return Err("Transcription server event is too large".to_string());
-        }
-        let event_bytes = STREAM_HEADER_BYTES
-            .checked_add(length)
-            .ok_or("Transcription server event is too large")?;
-        while buffered.len() < event_bytes {
-            if cancellation.is_cancelled() {
-                return Err("Transcription cancelled".to_string());
-            }
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|error| format!("Compute server connection failed: {error}"))?
-                .ok_or("Compute server connection failed: response ended early")?;
-            buffered.extend_from_slice(&chunk);
-        }
-        let payload = buffered[STREAM_HEADER_BYTES..event_bytes].to_vec();
-        buffered.drain(..event_bytes);
-        tracing::debug!(%endpoint, %model, event_bytes = payload.len(), "Reading transcription event payload");
-        match rmp_serde::from_slice::<TranscriptionEvent>(&payload)
-            .map_err(|error| format!("Invalid server event: {error}"))?
-        {
-            TranscriptionEvent::Queued { position } => {
-                on_progress(&queued_status(position));
-            }
-            TranscriptionEvent::Progress { message } => {
-                tracing::info!(%endpoint, %model, %message, "Transcription progress");
-                on_progress(&message);
-            }
+        match stream.next::<TranscriptionEvent>(cancellation).await? {
+            TranscriptionEvent::Queued { position } => on_progress(&queued_status(position)),
+            TranscriptionEvent::Progress { message } => on_progress(&message),
             TranscriptionEvent::Result { result } => {
                 if cancellation.is_cancelled() {
                     return Err("Transcription cancelled".to_string());
                 }
-                tracing::info!(%endpoint, %model, segments = result.segments.len(), "Transcription request completed");
                 return Ok(result);
             }
-            TranscriptionEvent::Error { message } => {
-                tracing::error!(%endpoint, %model, %message, "Transcription server returned an error");
-                return Err(message);
-            }
+            TranscriptionEvent::Error { message } => return Err(message),
         }
     }
 }

@@ -3,7 +3,7 @@ use shrimply_shape_3d::{MAX_SMOOTHNESS, MIN_SMOOTHNESS, Shape3dKind, Shape3dModi
 use super::object_3d::add_transform_and_material;
 use crate::{
     InspectorRuntime, InspectorSection, NumberSpec,
-    present::{POS_3D, SectionBuilder, enum_text, int_range, num, range},
+    present::{DEF_MAX, POS_3D, SectionBuilder, enum_text, fields, int_range, num, range},
 };
 
 pub(super) fn presentation(
@@ -14,12 +14,7 @@ pub(super) fn presentation(
 ) -> InspectorSection {
     let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
     let pct = range(0.0, 1.0, "%");
-    let nonneg = NumberSpec {
-        minimum: 0.0,
-        drag_step: 0.01,
-        digits: 2,
-        ..NumberSpec::default()
-    };
+    let nonneg = range(0.0, DEF_MAX, "");
     b.choice(
         "shape",
         "Shape",
@@ -55,34 +50,14 @@ pub(super) fn presentation(
     );
 
     match value.shape {
-        Shape3dKind::Star => {
-            b.int(
-                "star_points",
-                "Points",
-                &value.star_points,
-                int_range(3.0, 64.0, ""),
-            )
-            .f32(
-                "star_inner_radius_percent",
-                "Inner radius",
-                &value.star_inner_radius_percent,
-                pct,
-            );
-        }
-        Shape3dKind::Arrow => {
-            b.f32(
-                "arrow_shaft_width_percent",
-                "Shaft width",
-                &value.arrow_shaft_width_percent,
-                pct,
-            )
-            .f32(
-                "arrow_head_length_percent",
-                "Head length",
-                &value.arrow_head_length_percent,
-                pct,
-            );
-        }
+        Shape3dKind::Star => fields!(b, value;
+            int star_points => "Points", int_range(3.0, 64.0, "");
+            f32 star_inner_radius_percent => "Inner radius", pct;
+        ),
+        Shape3dKind::Arrow => fields!(b, value;
+            f32 arrow_shaft_width_percent => "Shaft width", pct;
+            f32 arrow_head_length_percent => "Head length", pct;
+        ),
         Shape3dKind::Cross => {
             b.f32(
                 "cross_arm_thickness_percent",
@@ -91,20 +66,10 @@ pub(super) fn presentation(
                 pct,
             );
         }
-        Shape3dKind::Disk => {
-            b.f32(
-                "disk_completion_degrees",
-                "Completion",
-                &value.disk_completion_degrees,
-                num(0.0, 360.0, 0.01, 2, "deg"),
-            )
-            .f32(
-                "disk_inner_radius_percent",
-                "Inner radius",
-                &value.disk_inner_radius_percent,
-                pct,
-            );
-        }
+        Shape3dKind::Disk => fields!(b, value;
+            f32 disk_completion_degrees => "Completion", num(0.0, 360.0, 0.01, 2, "deg");
+            f32 disk_inner_radius_percent => "Inner radius", pct;
+        ),
         Shape3dKind::Torus => {
             b.f32(
                 "torus_inner_radius_percent",

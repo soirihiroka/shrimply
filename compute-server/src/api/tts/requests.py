@@ -19,6 +19,7 @@ type VoiceCloneModelId = Literal["Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Qwen/Qwen3-TT
 type UnitFloat = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 type EmotionFloat = Annotated[float, Field(ge=0.0, le=0.8, allow_inf_nan=False)]
 type PosFloat = Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
+type PosFraction = Annotated[Fraction, Field(gt=0)]
 
 QWEN_LANGUAGE_VALIDATOR = TypeAdapter(QwenLanguage)
 QWEN_SPEAKER_VALIDATOR = TypeAdapter(QwenSpeaker)
@@ -29,11 +30,14 @@ _EMOTION_NAMES = ("happy", "angry", "sad", "afraid", "disgusted", "melancholic",
 _MODELS_BY_ID: dict[str, ModelInfo] = {m.id: m for m in MODELS}
 
 
-class QwenCustomVoiceRequest(ProtocolModel):
-    mode: Literal["qwen_custom_voice"] = "qwen_custom_voice"
-    model: CustomVoiceModelId
+class _QwenRequest(ProtocolModel):
     text: str = Field(min_length=1, max_length=4096)
     language: QwenLanguage
+
+
+class QwenCustomVoiceRequest(_QwenRequest):
+    mode: Literal["qwen_custom_voice"] = "qwen_custom_voice"
+    model: CustomVoiceModelId
     speaker: QwenSpeaker
     instruction: str | None = Field(default=None, max_length=1024)
 
@@ -44,11 +48,9 @@ class QwenCustomVoiceRequest(ProtocolModel):
         return self
 
 
-class QwenVoiceCloneRequest(ProtocolModel):
+class QwenVoiceCloneRequest(_QwenRequest):
     mode: Literal["qwen_voice_clone"] = "qwen_voice_clone"
     model: VoiceCloneModelId
-    text: str = Field(min_length=1, max_length=4096)
-    language: QwenLanguage
     reference_audio: Audio
     reference_text: str | None = Field(default=None, max_length=4096)
     audio_only: bool
@@ -60,11 +62,9 @@ class QwenVoiceCloneRequest(ProtocolModel):
         return self
 
 
-class QwenVoiceDesignRequest(ProtocolModel):
+class QwenVoiceDesignRequest(_QwenRequest):
     mode: Literal["qwen_voice_design"] = "qwen_voice_design"
     model: Literal["Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"]
-    text: str = Field(min_length=1, max_length=4096)
-    language: QwenLanguage
     instruction: str = Field(min_length=1, max_length=1024)
 
 
@@ -111,24 +111,12 @@ type IndexEmotion = Annotated[SpeakerEmotion | AudioEmotion | FactorEmotion | Te
 
 class SpeedTiming(ProtocolModel):
     mode: Literal["speed_factor"] = "speed_factor"
-    factor: Fraction
-
-    @model_validator(mode="after")
-    def validate_factor(self) -> Self:
-        if self.factor <= 0:
-            raise ValueError("Speed factor must be positive")
-        return self
+    factor: PosFraction
 
 
 class DurationTiming(ProtocolModel):
     mode: Literal["duration"] = "duration"
-    seconds: Fraction
-
-    @model_validator(mode="after")
-    def validate_seconds(self) -> Self:
-        if self.seconds <= 0:
-            raise ValueError("Duration must be positive")
-        return self
+    seconds: PosFraction
 
 
 type IndexTiming = Annotated[SpeedTiming | DurationTiming, Field(discriminator="mode")]
@@ -189,8 +177,7 @@ def request_precision(request: SynthesisRequest) -> Precision:
 
 
 def request_text(request: SynthesisRequest) -> str:
-    val = request.inputs.get("text")
-    return val.value if isinstance(val, TextValue) else ""
+    return val.value if isinstance(val := request.inputs.get("text"), TextValue) else ""
 
 
 def _parse_index_emotion(inp) -> IndexEmotion:
@@ -205,10 +192,7 @@ def _parse_index_emotion(inp) -> IndexEmotion:
         return TextEmotion(text=get_text(inp, "emotion_text") or None, strength=strength, randomize=randomize)
     if mode != "factors":
         raise ValueError(f"Unknown IndexTTS 2 emotion mode {mode}")
-    return FactorEmotion(
-        factors=EmotionFactors(**{n: float(get_number(inp, f"emotion_{n}")) for n in _EMOTION_NAMES}),
-        strength=strength, randomize=randomize,
-    )
+    return FactorEmotion(factors=EmotionFactors(**{n: float(get_number(inp, f"emotion_{n}")) for n in _EMOTION_NAMES}), strength=strength, randomize=randomize)
 
 
 def parse_request(request: SynthesisRequest) -> ModelRequest:
@@ -217,8 +201,7 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
         raise ValueError(f"Unknown text-to-speech model {request.model}")
     validate_request_inputs(model.inputs, inp)
     if request.model in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
-        mid = INDEX_MODEL_VALIDATOR.validate_python(request.model)
-        tmode = get_select(inp, "timing_mode")
+        mid, tmode = INDEX_MODEL_VALIDATOR.validate_python(request.model), get_select(inp, "timing_mode")
         if tmode == "speed_factor":
             timing: IndexTiming = SpeedTiming(factor=get_number(inp, "speed_factor"))
         elif tmode == "duration":
@@ -227,18 +210,15 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
             raise ValueError(f"Unknown IndexTTS 2 timing mode {tmode}")
         do_sample = get_toggle(inp, "do_sample")
         typical = get_toggle(inp, "typical_sampling") if do_sample else False
+        f = lambda k: float(get_number(inp, k))
         return IndexTts2Request(
             model=mid, text=get_text(inp, "text"),
             language=INDEX_LANGUAGE_VALIDATOR.validate_python(get_select(inp, "language")) if mid == "IndexTeam/IndexTTS-2.5" else None,
-            voice=get_input(inp, "reference_audio", AudioValue).value,
-            emotion=_parse_index_emotion(inp), timing=timing,
+            voice=get_input(inp, "reference_audio", AudioValue).value, emotion=_parse_index_emotion(inp), timing=timing,
             sampling=IndexSampling(
-                do_sample=do_sample, typical_sampling=typical,
-                typical_mass=float(get_number(inp, "typical_mass")) if typical else 0.9,
-                top_p=float(get_number(inp, "top_p")), top_k=get_int(inp, "top_k"),
-                temperature=float(get_number(inp, "temperature")), length_penalty=float(get_number(inp, "length_penalty")),
-                num_beams=get_int(inp, "num_beams"), repetition_penalty=float(get_number(inp, "repetition_penalty")),
-                max_mel_tokens=get_int(inp, "max_mel_tokens"),
+                do_sample=do_sample, typical_sampling=typical, typical_mass=f("typical_mass") if typical else 0.9,
+                top_p=f("top_p"), top_k=get_int(inp, "top_k"), temperature=f("temperature"), length_penalty=f("length_penalty"),
+                num_beams=get_int(inp, "num_beams"), repetition_penalty=f("repetition_penalty"), max_mel_tokens=get_int(inp, "max_mel_tokens"),
             ),
             max_text_tokens_per_segment=get_int(inp, "max_text_tokens_per_segment"),
             intersegment_silence=get_number(inp, "intersegment_silence"),
@@ -254,10 +234,7 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
             )
         case "Qwen/Qwen3-TTS-12Hz-0.6B-Base" | "Qwen/Qwen3-TTS-12Hz-1.7B-Base":
             ref = get_text(inp, "reference_text").strip() or None
-            return QwenVoiceCloneRequest(
-                model=request.model, text=text_val, language=language,
-                reference_audio=get_input(inp, "reference_audio", AudioValue).value, reference_text=ref, audio_only=ref is None,
-            )
+            return QwenVoiceCloneRequest(model=request.model, text=text_val, language=language, reference_audio=get_input(inp, "reference_audio", AudioValue).value, reference_text=ref, audio_only=ref is None)
         case "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign":
             return QwenVoiceDesignRequest(model=request.model, text=text_val, language=language, instruction=get_text(inp, "instruction"))
         case _:

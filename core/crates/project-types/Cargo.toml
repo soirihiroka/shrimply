@@ -9,3 +9,4 @@ schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 panko-core = { workspace = true }
 panko-geometry = { workspace = true }
+shrimply-model-macros.workspace = true

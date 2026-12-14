@@ -1,15 +1,10 @@
 use shrimply_property_model::{Color, timeline_value::TimelineValue};
-use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect,
-    dithering::{DitheringColorMode, DitheringModifier},
-};
-
-use shrimply_project_document::project::Time;
+use shrimply_visual_modifiers::dithering::{DitheringColorMode, DitheringModifier};
 
 use crate::{
     InspectorControlAction, InspectorController, InspectorRuntime, InspectorSection,
     InspectorTarget,
-    present::{SectionBuilder, UNIT, int_range},
+    present::{SectionBuilder, UNIT, action_button, eval_time, fields, int_range, layered_color},
 };
 
 pub(super) fn presentation(
@@ -19,44 +14,30 @@ pub(super) fn presentation(
     runtime: InspectorRuntime,
 ) -> InspectorSection {
     let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
-    b.step(
-        "pattern",
-        "Pattern",
-        &value.pattern,
-        "edit-dithering-pattern",
-        false,
-    )
-    .step(
-        "color_mode",
-        "Color mode",
-        &value.color_mode,
-        "edit-dithering-color-mode",
-        false,
-    )
-    .int("levels", "Levels", &value.levels, int_range(2.0, 256.0, ""))
-    .f32("amount", "Amount", &value.amount, UNIT);
-    if value
-        .color_mode
-        .value_at(runtime.local_time.unwrap_or(Time::ZERO))
-        == DitheringColorMode::Palette
-    {
-        for (palette_index, color) in value.palette.iter().enumerate() {
-            let mut control = crate::present::layered_color(
-                b.path(&format!("palette/{palette_index}")),
+    fields!(b, value;
+        step pattern => "Pattern", "edit-dithering-pattern";
+        step color_mode => "Color mode", "edit-dithering-color-mode";
+        int levels => "Levels", int_range(2.0, 256.0, "");
+        f32 amount => "Amount", UNIT;
+    );
+    if value.color_mode.value_at(eval_time(runtime)) == DitheringColorMode::Palette {
+        for (i, color) in value.palette.iter().enumerate() {
+            let mut c = layered_color(
+                b.path(&format!("palette/{i}")),
                 "Color",
                 color,
                 runtime,
                 "visual-modifier-color",
-            );
-            control.prefix_icon = "user-trash-symbolic".to_string();
-            control.tooltip = "Remove color".to_string();
-            control.action = Some(InspectorControlAction::RemoveDitheringPaletteColor {
+            )
+            .tooltip("Remove color")
+            .action(InspectorControlAction::RemoveDitheringPaletteColor {
                 modifier_id,
                 color_id: color.id,
             });
-            b.add(control);
+            c.prefix_icon = "user-trash-symbolic".into();
+            b.add(c);
         }
-        b.add(crate::present::action_button(
+        b.add(action_button(
             b.path("palette/add"),
             "",
             "Add color",
@@ -65,16 +46,6 @@ pub(super) fn presentation(
         ));
     }
     b.finish(Some(modifier_id))
-}
-
-fn extract_dithering(effect: &mut ModifierEffect) -> Option<&mut DitheringModifier> {
-    match effect {
-        ModifierEffect::Raster(e) => match &mut **e {
-            RasterModifierEffect::Dithering(v) => Some(v),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 impl InspectorController {
@@ -88,7 +59,7 @@ impl InspectorController {
             modifier_id,
             "add-dithering-palette-color",
             "dithering modifier is no longer available",
-            extract_dithering,
+            super::extract_raster!(Dithering),
             |m| {
                 m.palette.push(TimelineValue::new_const(Color::<u8>::WHITE));
                 Ok(true)
@@ -107,14 +78,14 @@ impl InspectorController {
             modifier_id,
             "remove-dithering-palette-color",
             "dithering modifier is no longer available",
-            extract_dithering,
+            super::extract_raster!(Dithering),
             |m| {
-                let index = m
+                let i = m
                     .palette
                     .iter()
-                    .position(|color| color.id == color_id)
-                    .ok_or_else(|| "dithering palette color is no longer available".to_string())?;
-                m.palette.remove(index);
+                    .position(|c| c.id == color_id)
+                    .ok_or("dithering palette color is no longer available")?;
+                m.palette.remove(i);
                 Ok(true)
             },
         )

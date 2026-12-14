@@ -61,21 +61,19 @@ impl Checker<'_> {
         }
         let schema = match row {
             Type::Record(schema) => schema,
-            Type::BoundedVariable(_, bound) => match bound.as_ref() {
-                TypeBound::Type(ty) if let Type::Record(schema) = ty.as_ref() => schema,
-                TypeBound::Type(_) => return Err(self.error(
+            Type::BoundedVariable(_, bound)
+                if let TypeBound::Type(ty) = bound.as_ref()
+                    && let Type::Record(schema) = ty.as_ref() =>
+            {
+                schema
+            }
+            Type::BoundedVariable(_, bound) if !matches!(bound.as_ref(), TypeBound::Type(_)) => {
+                return Err(self.error(
                     "S122",
-                    "DataFrame column access requires a known record schema or a record constraint",
+                    "DataFrame column access requires a record constraint",
                     span,
-                )),
-                _ => {
-                    return Err(self.error(
-                        "S122",
-                        "DataFrame column access requires a record constraint",
-                        span,
-                    ));
-                }
-            },
+                ));
+            }
             _ => {
                 return Err(self.error(
                     "S122",

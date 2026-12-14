@@ -1,7 +1,6 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::thread;
 
 use hashbrown::HashMap;
 use shrimply_project_document::project::{ItemAddress, Project, Time};
@@ -524,7 +523,7 @@ fn analyze_clip<S: ProxyFrameSource>(
     let mut received = vec![false; job.frames.len()];
     let mut received_count = 0_u64;
     let mut pending_masks = Vec::with_capacity(MASK_FLUSH_BATCH);
-    shrimply_compute_client::analyze_sam2(
+    shrimply_rpc::block_on(shrimply_compute_client::analyze_sam2(
         &job.server_url,
         &cancellation,
         archive.path(),
@@ -586,7 +585,8 @@ fn analyze_clip<S: ProxyFrameSource>(
                 }
             }
         },
-    )?;
+    ))
+    .map_err(|e| e.to_string())??;
     if let Some(error) = server_error {
         return Err(error);
     }
@@ -609,52 +609,49 @@ where
     S: ProxyFrameSource + 'static,
     E: FnOnce(String) + Send + 'static,
 {
-    thread::Builder::new()
-        .name(format!("sam2-analysis-{}", job.target.modifier_id))
-        .spawn(move || {
-            let _claim = claim;
-            if !is_current(&job.target, job.run_id) {
-                return;
-            }
-            let mask_cache = Sam2MaskCache::shared();
-            let complete = Status::Complete {
-                prompt_signature: job.prompt_signature,
-            };
-            if mask_cache.analysis_complete(&job.cache_key, job.frames.len()) {
-                update(&job.target, job.run_id, complete);
-                return;
-            }
-            match analyze_clip(&project, &job, source, &mask_cache) {
-                Ok(true) => {
-                    mask_cache.complete_analysis(&job.cache_key);
-                    if !update(&job.target, job.run_id, complete) {
-                        mask_cache.clear_key(&job.cache_key);
-                    }
-                }
-                Ok(false) => mask_cache.clear_key(&job.cache_key),
-                Err(error) => {
+    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
+        let _claim = claim;
+        if !is_current(&job.target, job.run_id) {
+            return;
+        }
+        let mask_cache = Sam2MaskCache::shared();
+        let complete = Status::Complete {
+            prompt_signature: job.prompt_signature,
+        };
+        if mask_cache.analysis_complete(&job.cache_key, job.frames.len()) {
+            update(&job.target, job.run_id, complete);
+            return;
+        }
+        match analyze_clip(&project, &job, source, &mask_cache) {
+            Ok(true) => {
+                mask_cache.complete_analysis(&job.cache_key);
+                if !update(&job.target, job.run_id, complete) {
                     mask_cache.clear_key(&job.cache_key);
-                    if error.starts_with("Compute server connection failed") {
-                        tracing::error!(%error, "SAM2 compute connection failed");
-                    }
-                    let display = display_compute_error(error.clone());
-                    if update(&job.target, job.run_id, Status::Failed(display)) {
-                        on_error(error);
-                    }
                 }
             }
-            JOBS.transition_active(&job.target, |active| {
-                if active.run_id != job.run_id {
-                    return None;
+            Ok(false) => mask_cache.clear_key(&job.cache_key),
+            Err(error) => {
+                mask_cache.clear_key(&job.cache_key);
+                if error.starts_with("Compute server connection failed") {
+                    tracing::error!(%error, "SAM2 compute connection failed");
                 }
-                active.meta.cancellation = None;
-                let transition = if matches!(&active.status, Status::Cancelling) {
-                    Transition::Finish(Status::Cancelled)
-                } else {
-                    Transition::Unchanged
-                };
-                Some((transition, ()))
-            });
-        })
-        .expect("spawn SAM2 analysis worker");
+                let display = display_compute_error(error.clone());
+                if update(&job.target, job.run_id, Status::Failed(display)) {
+                    on_error(error);
+                }
+            }
+        }
+        JOBS.transition_active(&job.target, |active| {
+            if active.run_id != job.run_id {
+                return None;
+            }
+            active.meta.cancellation = None;
+            let transition = if matches!(&active.status, Status::Cancelling) {
+                Transition::Finish(Status::Cancelled)
+            } else {
+                Transition::Unchanged
+            };
+            Some((transition, ()))
+        });
+    });
 }

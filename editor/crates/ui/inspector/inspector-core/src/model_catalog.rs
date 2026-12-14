@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
     time::Duration,
 };
 
@@ -16,12 +16,39 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 type Models<T> = Result<Vec<T>, String>;
 type Response<T> = (String, Models<T>);
 
+pub(crate) fn advertised_capabilities(
+    status: shrimply_compute_client::ServerStatus,
+    prefix: &str,
+    missing_error: &str,
+) -> Result<Vec<String>, String> {
+    let models: Vec<_> = status
+        .capabilities
+        .into_iter()
+        .filter_map(|c| c.strip_prefix(prefix).map(str::to_owned))
+        .collect();
+    (!models.is_empty())
+        .then_some(models)
+        .ok_or_else(|| missing_error.to_string())
+}
+
+pub(crate) async fn server_capabilities(
+    server_url: &str,
+    prefix: &str,
+    missing_error: &str,
+) -> Result<Vec<String>, String> {
+    advertised_capabilities(
+        shrimply_compute_client::server_status(server_url).await?,
+        prefix,
+        missing_error,
+    )
+}
+
 /// URL-scoped asynchronous catalogs survive inspector document rebuilds.
 pub struct ModelCatalog<T = String> {
     states: HashMap<String, Option<Models<T>>>,
     failed_at: HashMap<String, Instant>,
-    sender: mpsc::Sender<Response<T>>,
-    receiver: mpsc::Receiver<Response<T>>,
+    sender: Sender<Response<T>>,
+    receiver: Receiver<Response<T>>,
 }
 
 impl<T> Default for ModelCatalog<T> {
@@ -58,12 +85,52 @@ impl<T: Clone + Send + 'static> ModelCatalog<T> {
         changed
     }
 
-    pub fn request(
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn request<F>(
         &mut self,
         server_url: &str,
         cached: Option<Models<T>>,
-        #[cfg(not(target_arch = "wasm32"))] load: fn(&str) -> Models<T>,
-        #[cfg(target_arch = "wasm32")] load: impl AsyncFn(&str) -> Models<T> + 'static,
+        load: impl FnOnce(String) -> F,
+    ) -> Option<Models<T>>
+    where
+        F: std::future::Future<Output = Models<T>> + Send + 'static,
+    {
+        self.request_with(server_url, cached, move |url, sender| {
+            let fut = load(url.clone());
+            let tx = sender.clone();
+            if let Err(error) = shrimply_rpc::spawn(async move {
+                let result = fut.await;
+                let _ = tx.send((url, result));
+            }) {
+                let _ = sender.send((server_url.to_string(), Err(error.to_string())));
+            }
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn request<F>(
+        &mut self,
+        server_url: &str,
+        cached: Option<Models<T>>,
+        load: impl FnOnce(String) -> F,
+    ) -> Option<Models<T>>
+    where
+        F: std::future::Future<Output = Models<T>> + 'static,
+    {
+        self.request_with(server_url, cached, move |url, sender| {
+            let fut = load(url.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = fut.await;
+                let _ = sender.send((url, result));
+            });
+        })
+    }
+
+    fn request_with(
+        &mut self,
+        server_url: &str,
+        cached: Option<Models<T>>,
+        spawn: impl FnOnce(String, Sender<Response<T>>),
     ) -> Option<Models<T>> {
         if self
             .failed_at
@@ -78,18 +145,7 @@ impl<T: Clone + Send + 'static> ModelCatalog<T> {
                 if cached.is_some() {
                     return cached;
                 }
-                let url = server_url.to_string();
-                let sender = self.sender.clone();
-                #[cfg(not(target_arch = "wasm32"))]
-                std::thread::spawn(move || {
-                    let result = load(&url);
-                    let _ = sender.send((url, result));
-                });
-                #[cfg(target_arch = "wasm32")]
-                wasm_bindgen_futures::spawn_local(async move {
-                    let result = load(&url).await;
-                    let _ = sender.send((url, result));
-                });
+                spawn(server_url.to_string(), self.sender.clone());
                 None
             })
             .clone()
@@ -102,65 +158,73 @@ pub(crate) enum GenerationEvent<T> {
 }
 
 /// Shared cancellable background worker for TTS and video generation.
+pub(crate) type ProgressCallback = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub(crate) struct GenerationTask<T> {
     cancellation: CancellationToken,
     receiver: Option<Receiver<GenerationEvent<T>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+fn progress_reporter<T: Send + 'static>(
+    sender: Sender<GenerationEvent<T>>,
+    token: CancellationToken,
+) -> ProgressCallback {
+    let sender = std::sync::Mutex::new(sender);
+    Box::new(move |message| {
+        sender.lock().is_ok_and(|tx| {
+            tx.send(GenerationEvent::Progress(message.to_owned()))
+                .is_ok()
+        }) && !token.is_cancelled()
+    })
 }
 
 impl<T: Send + 'static> GenerationTask<T> {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn spawn(
+    pub(crate) fn spawn<F>(
         server: &str,
-        name: &str,
-        work: impl FnOnce(CancellationToken, Box<dyn Fn(&str) -> bool>) -> Result<T, String>
-        + Send
-        + 'static,
-    ) -> Result<Self, String> {
+        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
+    ) -> Result<Self, String>
+    where
+        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    {
         let cancellation = CancellationToken::new(server)?;
-        let worker_token = cancellation.clone();
+        let (worker_token, progress_token) = (cancellation.clone(), cancellation.clone());
         let (sender, receiver) = mpsc::channel();
-        let progress_sender = sender.clone();
-        let progress_token = cancellation.clone();
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let progress: Box<dyn Fn(&str) -> bool> = Box::new(move |message| {
-                    progress_sender
-                        .send(GenerationEvent::Progress(message.to_owned()))
-                        .is_ok()
-                        && !progress_token.is_cancelled()
-                });
-                let result = work(worker_token, progress);
-                let _ = sender.send(GenerationEvent::Done(result));
-            })
-            .map_err(|e| format!("Could not start {name}: {e}"))?;
+        let fut = work(
+            worker_token,
+            progress_reporter(sender.clone(), progress_token),
+        );
+        let handle = shrimply_rpc::spawn(async move {
+            let result = fut.await;
+            let _ = sender.send(GenerationEvent::Done(result));
+        })
+        .map_err(|e| format!("Could not start generation task: {e}"))?;
         Ok(Self {
             cancellation,
             receiver: Some(receiver),
+            abort: Some(handle.abort_handle()),
         })
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn spawn_local<F>(
+    pub(crate) fn spawn<F>(
         server: &str,
-        work: impl FnOnce(CancellationToken, Box<dyn Fn(&str) -> bool>) -> F + 'static,
+        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
     ) -> Result<Self, String>
     where
         F: std::future::Future<Output = Result<T, String>> + 'static,
     {
         let cancellation = CancellationToken::new(server)?;
-        let worker_token = cancellation.clone();
+        let (worker_token, progress_token) = (cancellation.clone(), cancellation.clone());
         let (sender, receiver) = mpsc::channel();
-        let progress_sender = sender.clone();
-        let progress_token = cancellation.clone();
+        let fut = work(
+            worker_token,
+            progress_reporter(sender.clone(), progress_token),
+        );
         wasm_bindgen_futures::spawn_local(async move {
-            let progress: Box<dyn Fn(&str) -> bool> = Box::new(move |message| {
-                progress_sender
-                    .send(GenerationEvent::Progress(message.to_owned()))
-                    .is_ok()
-                    && !progress_token.is_cancelled()
-            });
-            let result = work(worker_token, progress).await;
+            let result = fut.await;
             let _ = sender.send(GenerationEvent::Done(result));
         });
         Ok(Self {
@@ -182,11 +246,11 @@ impl<T: Send + 'static> GenerationTask<T> {
             Ok(event @ GenerationEvent::Progress(_)) => Some(event),
             Ok(GenerationEvent::Done(result)) => {
                 self.receiver = None;
-                let result = result.and_then(|value| {
+                let result = result.and_then(|v| {
                     if self.is_cancelled() {
-                        Err("Cancelled".to_string())
+                        Err("Cancelled".into())
                     } else {
-                        Ok(value)
+                        Ok(v)
                     }
                 });
                 Some(GenerationEvent::Done(result))
@@ -206,6 +270,10 @@ impl<T> Drop for GenerationTask<T> {
     fn drop(&mut self) {
         if self.receiver.is_some() {
             self.cancellation.cancel();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(abort) = self.abort.take() {
+            abort.abort();
         }
     }
 }
@@ -245,17 +313,14 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
         let Some(task) = &mut self.task else {
             return false;
         };
-        let mut changed = false;
-        let mut finished = false;
-        let mut apply = Some(apply);
+        let (mut changed, mut finished, mut apply) = (false, false, Some(apply));
         while let Some(event) = task.poll() {
             match event {
-                GenerationEvent::Progress(message) => {
-                    if !self.cancelling && self.status != message {
-                        self.status = message;
-                        changed = true;
-                    }
+                GenerationEvent::Progress(msg) if !self.cancelling && self.status != msg => {
+                    self.status = msg;
+                    changed = true;
                 }
+                GenerationEvent::Progress(_) => {}
                 GenerationEvent::Done(result) => {
                     finished = true;
                     let cancelled = task.is_cancelled();
@@ -290,7 +355,7 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
 pub(crate) struct AsyncAssetCache<K, V> {
     results: HashMap<K, (shrimply_project_document::project::AssetSnapshot, V)>,
     pending: std::collections::HashSet<(K, shrimply_project_document::project::AssetSnapshot)>,
-    sender: mpsc::Sender<(K, shrimply_project_document::project::AssetSnapshot, V)>,
+    sender: Sender<(K, shrimply_project_document::project::AssetSnapshot, V)>,
     receiver: Receiver<(K, shrimply_project_document::project::AssetSnapshot, V)>,
 }
 
@@ -337,7 +402,7 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, V: Clone + Send + 'static
         }
         if self.pending.insert((key.clone(), snapshot.clone())) {
             let sender = self.sender.clone();
-            std::thread::spawn(move || {
+            shrimply_rpc::spawn_blocking(move || {
                 let value = load();
                 let _ = sender.send((key, snapshot, value));
             });

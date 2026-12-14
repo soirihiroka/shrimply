@@ -8,59 +8,68 @@ pub(crate) fn target_change(
     duration: Option<shrimply_project_document::project::Time>,
     inspector: bool,
 ) -> ProjectChange {
-    let mut change = ProjectChange {
+    let base = ProjectChange {
         duration,
         inspector,
         ..Default::default()
     };
     match target {
         InspectorTarget::Item(ItemAddress::Comment { .. })
-        | InspectorTarget::Track(TrackAddress::Comment { .. }) => {}
+        | InspectorTarget::Track(TrackAddress::Comment { .. }) => base,
         InspectorTarget::Transition {
-            item: ItemAddress::Comment { .. },
+            item: ItemAddress::Comment { .. } | ItemAddress::Caption { .. },
             ..
         } => {
-            unreachable!("comments do not have transitions")
+            unreachable!("comments and captions do not have transitions")
         }
         InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
             if inspector {
-                change.audio = true;
-                change.audio_beats = true;
-                change.audio_waveforms = true;
-                change.video = true;
-                change.live_preview = true;
-                change.captions = true;
+                ProjectChange {
+                    audio: true,
+                    audio_beats: true,
+                    audio_waveforms: true,
+                    video: true,
+                    live_preview: true,
+                    captions: true,
+                    ..base
+                }
+            } else {
+                base
             }
         }
         InspectorTarget::Item(ItemAddress::Audio { .. })
-        | InspectorTarget::Track(TrackAddress::Audio { .. }) => {
-            change.audio = true;
-            change.audio_beats = true;
-            change.audio_waveforms = true;
-        }
-        InspectorTarget::Item(ItemAddress::Video { .. }) => {
-            change.video = true;
-            change.live_preview = true;
-        }
-        InspectorTarget::Track(TrackAddress::Video { .. }) => change.video = true,
+        | InspectorTarget::Track(TrackAddress::Audio { .. }) => ProjectChange {
+            audio: true,
+            audio_beats: true,
+            audio_waveforms: true,
+            ..base
+        },
+        InspectorTarget::Item(ItemAddress::Video { .. }) => ProjectChange {
+            video: true,
+            live_preview: true,
+            ..base
+        },
+        InspectorTarget::Track(TrackAddress::Video { .. })
+        | InspectorTarget::Transition {
+            item: ItemAddress::Video { .. },
+            ..
+        } => ProjectChange {
+            video: true,
+            ..base
+        },
         InspectorTarget::Item(ItemAddress::Caption { .. })
-        | InspectorTarget::Track(TrackAddress::Caption { .. }) => change.captions = true,
+        | InspectorTarget::Track(TrackAddress::Caption { .. }) => ProjectChange {
+            captions: true,
+            ..base
+        },
         InspectorTarget::Transition {
             item: ItemAddress::Audio { .. },
             ..
-        } => change.audio = true,
-        InspectorTarget::Transition {
-            item: ItemAddress::Video { .. },
-            ..
-        } => change.video = true,
-        InspectorTarget::Transition {
-            item: ItemAddress::Caption { .. },
-            ..
-        } => {
-            unreachable!("captions do not have transitions")
-        }
+        } => ProjectChange {
+            audio: true,
+            ..base
+        },
     }
-    change
 }
 
 pub(crate) fn audio_path_change(
@@ -73,23 +82,24 @@ pub(crate) fn audio_path_change(
     }
     let inspector = kind != EditKind::Live;
     let live_preview = kind == EditKind::Live;
+    let base = ProjectChange {
+        inspector,
+        ..Default::default()
+    };
     Some(match path {
         "/enabled" | "/speed_method" => ProjectChange {
             audio: true,
-            inspector,
-            ..Default::default()
+            ..base
         },
         "/beat_detection" => ProjectChange {
             audio_beats: true,
-            inspector,
-            ..Default::default()
+            ..base
         },
         "/track_id" => ProjectChange {
             audio: true,
             audio_beats: true,
             audio_waveforms: true,
-            inspector,
-            ..Default::default()
+            ..base
         },
         "/playback_speed"
         | "/repeat_strategy"
@@ -99,20 +109,15 @@ pub(crate) fn audio_path_change(
         | "/source/seed" => ProjectChange {
             audio: true,
             audio_waveforms: true,
-            inspector,
-            ..Default::default()
+            ..base
         },
-        "/source" => ProjectChange {
-            inspector,
-            ..Default::default()
-        },
+        "/source" => base,
         p if matches!(p, "/gain" | "/gain/decibels") || p.starts_with("/modifiers/") => {
             ProjectChange {
                 audio: true,
                 audio_waveforms: !live_preview,
                 live_preview,
-                inspector,
-                ..Default::default()
+                ..base
             }
         }
         _ => return None,
@@ -124,16 +129,16 @@ pub(crate) fn audio_paths_change<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     kind: EditKind,
 ) -> Option<ProjectChange> {
-    let mut combined = ProjectChange::default();
+    let mut c = ProjectChange::default();
     for path in paths {
-        let change = audio_path_change(target, path, kind)?;
-        combined.audio |= change.audio;
-        combined.audio_beats |= change.audio_beats;
-        combined.audio_waveforms |= change.audio_waveforms;
-        combined.live_preview |= change.live_preview;
-        combined.inspector |= change.inspector;
+        let next = audio_path_change(target, path, kind)?;
+        c.audio |= next.audio;
+        c.audio_beats |= next.audio_beats;
+        c.audio_waveforms |= next.audio_waveforms;
+        c.live_preview |= next.live_preview;
+        c.inspector |= next.inspector;
     }
-    Some(combined)
+    Some(c)
 }
 
 pub(crate) fn audio_scalar_expression_change(target: &InspectorTarget) -> Option<ProjectChange> {

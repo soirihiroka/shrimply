@@ -16,16 +16,14 @@ use crate::store::Failure;
 
 pub(super) struct BlobStore {
     directory: PathBuf,
-    uploads: Vec<Mutex<()>>,
+    uploads: [Mutex<()>; 16],
 }
 
 impl BlobStore {
     pub(super) fn new(database: &Path) -> Self {
-        let mut directory = database.as_os_str().to_os_string();
-        directory.push(".blobs");
         Self {
-            directory: directory.into(),
-            uploads: (0..16).map(|_| Mutex::new(())).collect(),
+            directory: with_suffix(database, ".blobs"),
+            uploads: std::array::from_fn(|_| Mutex::new(())),
         }
     }
 
@@ -35,10 +33,8 @@ impl BlobStore {
     }
 
     pub(super) fn storage_info(&self, database: &Path) -> Result<StorageInfoReply, Failure> {
-        let mut wal = database.as_os_str().to_os_string();
-        wal.push("-wal");
         let database_bytes = fs::metadata(database).map_err(Failure::storage)?.len()
-            + file_length(Path::new(&wal))?.unwrap_or(0);
+            + file_length(&with_suffix(database, "-wal"))?.unwrap_or(0);
         let mut blob_bytes = 0;
         let volume = match fs::read_dir(&self.directory) {
             Ok(entries) => {
@@ -50,11 +46,11 @@ impl BlobStore {
                 }
                 self.directory.as_path()
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => database
+            Err(e) if e.kind() == io::ErrorKind::NotFound => database
                 .parent()
-                .filter(|path| !path.as_os_str().is_empty())
+                .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(".")),
-            Err(error) => return Err(Failure::storage(error)),
+            Err(e) => return Err(Failure::storage(e)),
         };
         let (disk_available_bytes, disk_total_bytes) =
             disk_space(volume).map_err(Failure::storage)?;
@@ -104,38 +100,42 @@ impl BlobStore {
         ))
     }
 
-    fn install(&self, source: &Path, digest: &str, length: u64) -> Result<(), Failure> {
+    fn install_verified(
+        &self,
+        verified: &Path,
+        digest: &str,
+        length: u64,
+    ) -> Result<UploadReceipt, Failure> {
         let path = self.blob(digest)?;
         let parent = path.parent().expect("blob has a directory");
         fs::create_dir_all(parent).map_err(Failure::storage)?;
-        match fs::hard_link(source, &path) {
+        match fs::hard_link(verified, &path) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if file_length(&path)? != Some(length) {
                     return Err(Failure::Storage(format!(
                         "media blob {digest} has an unexpected length"
                     )));
                 }
             }
-            Err(error) => return Err(Failure::storage(error)),
+            Err(e) => return Err(Failure::storage(e)),
         }
         #[cfg(unix)]
         fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
             .map_err(Failure::storage)?;
-        Ok(())
+        Ok(UploadReceipt {
+            offset: length,
+            complete: true,
+        })
     }
 
     pub(super) fn progress(&self, project: Uuid, digest: &str) -> Result<UploadReceipt, Failure> {
         let path = self.partial(project, digest)?;
         let _upload = self.lock(digest);
-        Self::progress_at_path(&path)
-    }
-
-    fn progress_at_path(path: &Path) -> Result<UploadReceipt, Failure> {
         let offset = match file_length(&path.with_extension("verified"))? {
             Some(length) => length,
-            None => file_length(path)?.unwrap_or(0),
+            None => file_length(&path)?.unwrap_or(0),
         };
         Ok(UploadReceipt {
             offset,
@@ -158,22 +158,21 @@ impl BlobStore {
             if length != total {
                 return Err(Failure::BadRequest("upload size changed".into()));
             }
-            self.install(&verified, digest, length)?;
-            return Ok(UploadReceipt {
-                offset: length,
-                complete: true,
-            });
+            return self.install_verified(&verified, digest, length);
         }
-        let receipt = Self::progress_at_path(&partial)?;
-        if receipt.offset > total {
+        let current = file_length(&partial)?.unwrap_or(0);
+        if current > total {
             return Err(Failure::BadRequest("upload size changed".into()));
         }
-        if receipt.offset != offset {
-            return Ok(receipt);
+        if current != offset {
+            return Ok(UploadReceipt {
+                offset: current,
+                complete: false,
+            });
         }
         let next = offset
             .checked_add(bytes.len() as u64)
-            .filter(|next| *next <= total)
+            .filter(|&n| n <= total)
             .ok_or_else(|| Failure::BadRequest("upload chunk exceeds media length".into()))?;
         if next == offset && total != offset {
             return Err(Failure::BadRequest("upload chunk is empty".into()));
@@ -202,11 +201,7 @@ impl BlobStore {
             return Err(error);
         }
         fs::rename(&partial, &verified).map_err(Failure::storage)?;
-        self.install(&verified, digest, next)?;
-        Ok(UploadReceipt {
-            offset: next,
-            complete: true,
-        })
+        self.install_verified(&verified, digest, next)
     }
 
     fn lock(&self, digest: &str) -> MutexGuard<'_, ()> {
@@ -223,14 +218,15 @@ impl BlobStore {
         length: u64,
         total: u64,
     ) -> Result<impl tokio::io::AsyncRead + use<>, Failure> {
-        let path = self.blob(digest)?;
-        let mut file = tokio::fs::File::open(path).await.map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                Failure::Missing
-            } else {
-                Failure::storage(error)
-            }
-        })?;
+        let mut file = tokio::fs::File::open(self.blob(digest)?)
+            .await
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    Failure::Missing
+                } else {
+                    Failure::storage(e)
+                }
+            })?;
         if file.metadata().await.map_err(Failure::storage)?.len() != total
             || length == 0
             || length > UPLOAD_CHUNK_BYTES as u64
@@ -248,25 +244,28 @@ impl BlobStore {
 }
 
 pub(super) fn validate_digest(digest: &str) -> Result<(), Failure> {
-    if !valid_digest(digest) {
-        return Err(Failure::BadRequest(
-            "invalid SHA-256 media identifier".into(),
-        ));
-    }
-    Ok(())
+    valid_digest(digest)
+        .then_some(())
+        .ok_or_else(|| Failure::BadRequest("invalid SHA-256 media identifier".into()))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut out = path.as_os_str().to_os_string();
+    out.push(suffix);
+    out.into()
 }
 
 fn ignore_missing(result: io::Result<()>) -> Result<(), Failure> {
     match result {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(Failure::storage(error)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Failure::storage(e)),
     }
 }
 
-fn verify(path: &Path, digest: &str) -> Result<u64, Failure> {
+fn verify(path: &Path, digest: &str) -> Result<(), Failure> {
     let mut checksum = Writer::default();
-    let length = io::copy(
+    io::copy(
         &mut fs::File::open(path).map_err(Failure::storage)?,
         &mut checksum,
     )
@@ -276,21 +275,21 @@ fn verify(path: &Path, digest: &str) -> Result<u64, Failure> {
             "media bytes do not match their SHA-256 identifier".into(),
         ));
     }
-    Ok(length)
+    Ok(())
 }
 
 fn file_length(path: &Path) -> Result<Option<u64>, Failure> {
     match fs::metadata(path) {
-        Ok(metadata) => Ok(Some(metadata.len())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Failure::storage(error)),
+        Ok(meta) => Ok(Some(meta.len())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Failure::storage(e)),
     }
 }
 
 #[cfg(unix)]
 fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
-    let stats = nix::sys::statvfs::statvfs(path)
-        .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+    let stats =
+        nix::sys::statvfs::statvfs(path).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
     let bytes = |blocks: u128| {
         u64::try_from(blocks * u128::from(stats.fragment_size())).unwrap_or(u64::MAX)
     };

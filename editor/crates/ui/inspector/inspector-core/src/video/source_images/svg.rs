@@ -1,13 +1,15 @@
 use super::*;
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{Color, SvgColorOverride, SvgPaintKind};
+
 const PREFIX: &str = "/@svg-color/";
+
 pub(super) fn controls(
     item: &VideoItem,
     snapshot: &AssetSnapshot,
     colors: &[SvgPaintColor],
 ) -> Vec<InspectorControl> {
-    let mut fills = 0;
-    let mut strokes = 0;
+    let (mut fills, mut strokes) = (0usize, 0usize);
     colors
         .iter()
         .map(|paint| {
@@ -26,19 +28,20 @@ pub(super) fn controls(
             let value = item
                 .svg_color_overrides
                 .iter()
-                .find(|value| value.kind == paint.kind && value.original == paint.color)
-                .map_or(paint.color, |value| value.replacement);
+                .find(|v| v.kind == paint.kind && v.original == paint.color)
+                .map_or(paint.color, |v| v.replacement);
             InspectorControl::new(
                 ControlKind::Color,
                 path,
                 shrimply_i18n::text_args(label, &[("number", count.to_string())]),
             )
-            .components(value.to_array().map(|value| value.to_string()).into())
+            .components(crate::present::rgba_components(value))
             .tooltip("SVG color")
             .live_commit("svg-color-override")
         })
         .collect()
 }
+
 impl InspectorController {
     pub(crate) fn set_svg_color(
         &self,
@@ -61,7 +64,7 @@ impl InspectorController {
                 return Err("SVG source colors are not ready".into());
             };
             snapshot.verify_current()?;
-            let fields = descriptor.split('/').collect::<Vec<_>>();
+            let fields: Vec<_> = descriptor.split('/').collect();
             if fields.len() != 6 || fields[0] != snapshot.cache_key() {
                 return Err("SVG source changed; refresh the inspector".into());
             }
@@ -70,35 +73,32 @@ impl InspectorController {
                 "stroke" => SvgPaintKind::Stroke,
                 _ => return Err("Unknown SVG paint kind".into()),
             };
-            let channels = fields[2..]
+            let ch = fields[2..]
                 .iter()
-                .map(|value| value.parse::<u8>().map_err(|_| "Invalid SVG color"))
+                .map(|v| v.parse::<u8>().map_err(|_| "Invalid SVG color"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let original = Color::new(channels[0], channels[1], channels[2], channels[3]);
+            let original = Color::new(ch[0], ch[1], ch[2], ch[3]);
             let Data::Svg(colors) = &*data else {
                 return Err("Source is no longer an SVG".into());
             };
-            if !colors
-                .iter()
-                .any(|paint| paint.kind == kind && paint.color == original)
-            {
+            if !colors.iter().any(|p| p.kind == kind && p.color == original) {
                 return Err("SVG source color is no longer available".into());
             }
             drop(project);
             let mut project = self.project.borrow_mut();
             let item = project.video_item_mut(address).expect("validated SVG item");
-            if let Some(index) = item
+            if let Some(i) = item
                 .svg_color_overrides
                 .iter()
-                .position(|value| value.kind == kind && value.original == original)
+                .position(|v| v.kind == kind && v.original == original)
             {
-                if item.svg_color_overrides[index].replacement == replacement {
+                if item.svg_color_overrides[i].replacement == replacement {
                     return Ok(());
                 }
                 if replacement == original {
-                    item.svg_color_overrides.remove(index);
+                    item.svg_color_overrides.remove(i);
                 } else {
-                    item.svg_color_overrides[index].replacement = replacement;
+                    item.svg_color_overrides[i].replacement = replacement;
                 }
             } else if replacement != original {
                 if item.svg_color_overrides.len()
@@ -119,13 +119,10 @@ impl InspectorController {
                 "svg-color-override",
             );
             drop(project);
-            shrimply_editor_state::player_state::refresh_project(
-                &self.player_state,
-                shrimply_editor_state::player_state::ProjectChange {
-                    video: true,
-                    ..Default::default()
-                },
-            );
+            self.refresh(ProjectChange {
+                video: true,
+                ..Default::default()
+            });
             Ok(())
         })())
     }

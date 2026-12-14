@@ -116,11 +116,12 @@ function setupExample(
   if (hadFocus) editor.focus({ preventScroll: true });
 
   async function evaluate(request: number, source: string, edits: Map<string, string>) {
+    const stale = () => signal.aborted || revision !== request;
     const loaded: { evaluation?: Evaluation } = {};
     try {
       preview?.prepareAnimation();
       const rate = hasPreviewSlot ? await frameRate : defaultFrameRate;
-      if (signal.aborted || revision !== request) return;
+      if (stale()) return;
       evaluator ??= new ebi.Evaluator(previewWidth, previewHeight, rate, !!result);
       const engine = evaluator;
       async function load(values: Map<string, string>): Promise<Metadata> {
@@ -137,17 +138,17 @@ function setupExample(
         if (source === previousSource || edits.size === 0 ||
             !(error instanceof Error && "code" in error &&
               (error.code === "S302" || error.code === "InvalidOverride"))) throw error;
-        if (signal.aborted || revision !== request) return;
+        if (stale()) return;
         // A source edit can remove an input or give its key a different type.
         metadata = await load(new Map());
         const retained = reflection.compatible(metadata.inputs, edits);
         if (retained.size === edits.size) throw error;
         edits = retained;
-        if (signal.aborted || revision !== request) return;
+        if (stale()) return;
         reflection.update(metadata.inputs, edits);
         if (edits.size) metadata = await load(edits);
       }
-      if (signal.aborted || revision !== request) return;
+      if (stale()) return;
       previousSource = source;
       reflection.update(metadata.inputs, edits);
       if (result) showResult(result, metadata.result);
@@ -162,7 +163,7 @@ function setupExample(
         if (preview && shown) preview.show(shown);
       }
     } catch (error) {
-      if (signal.aborted || revision !== request) return;
+      if (stale()) return;
       preview?.stopLoading();
       if (result) showResult(result, null);
       paintInspector?.(false);
@@ -238,12 +239,14 @@ async function mountAll(
   const previewEntries = slots.filter((entry): entry is { example: Example; slot: HTMLElement } => !!entry.slot);
   let desiredSlot: HTMLElement | undefined = previewEntries[0]?.slot;
 
+  const setSlotState = (slot: HTMLElement, active: boolean) => {
+    slot.toggleAttribute("data-inactive", !active);
+    slot.toggleAttribute("data-loading", active);
+  };
   // Bind Preview buttons immediately so clicks work even while Wasm is still loading.
   const activateCallbacks = new Map<HTMLElement, () => void>();
   for (const { slot } of previewEntries) {
-    const isInitial = slot === desiredSlot;
-    slot.toggleAttribute("data-inactive", !isInitial);
-    slot.toggleAttribute("data-loading", isInitial);
+    setSlotState(slot, slot === desiredSlot);
     slot.querySelector<HTMLButtonElement>("[data-activate-preview]")?.addEventListener("click", () => {
       desiredSlot = slot;
       const activate = activateCallbacks.get(slot);
@@ -251,10 +254,7 @@ async function mountAll(
         activate();
         return;
       }
-      for (const other of previewEntries) {
-        other.slot.toggleAttribute("data-inactive", other.slot !== slot);
-        other.slot.toggleAttribute("data-loading", other.slot === slot);
-      }
+      for (const other of previewEntries) setSlotState(other.slot, other.slot === slot);
     }, { signal });
   }
 
@@ -309,16 +309,14 @@ async function mountAll(
     const token = ++activeSwitch;
     const previousSlot = activeSlot;
     activeSlot = entry.slot;
-    entry.slot.removeAttribute("data-inactive");
-    entry.slot.setAttribute("data-loading", "");
+    setSlotState(entry.slot, true);
     if (previousSlot) {
       const previousRoot = previousSlot.closest<HTMLElement>(".ebi-widget");
       const previousHandle = previousRoot ? mounted.get(previousRoot) : undefined;
       if (previousHandle) {
         await previousHandle.detachPreview();
       } else {
-        previousSlot.removeAttribute("data-loading");
-        previousSlot.setAttribute("data-inactive", "");
+        setSlotState(previousSlot, false);
       }
     }
     if (signal.aborted || token !== activeSwitch) return;

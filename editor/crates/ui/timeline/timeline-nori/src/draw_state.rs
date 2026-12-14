@@ -68,6 +68,38 @@ impl NaturalEndMarker {
             real_end: None,
         }
     }
+
+    pub(crate) fn for_audio(item: &AudioItem, start: Time, end: Time, time_offset: Time) -> Self {
+        if matches!(&item.source, project::AudioSource::Generator(_)) {
+            return Self::plain(start, end);
+        }
+        let (real_start, real_end) = project::media_real_span(
+            start,
+            time_offset,
+            item.source_duration,
+            item.playback_speed,
+            item.repeat_strategy,
+        )
+        .unzip();
+        Self {
+            start,
+            end,
+            position: project::media_item_natural_end_position(
+                start,
+                time_offset,
+                item.source_duration,
+                item.playback_speed,
+                item.repeat_strategy,
+            ),
+            repeat_interval: project::media_natural_end_interval(
+                item.source_duration,
+                item.playback_speed,
+                item.repeat_strategy,
+            ),
+            real_start,
+            real_end,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +120,8 @@ pub struct TimelineDraw<'a> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
     pub(crate) batch: &'a std::cell::RefCell<WaveformBatch<'a>>,
     pub painter: &'a TimelinePainter<'a>,
+    pub project: &'a Project,
+    pub(crate) layout: &'a crate::rows::TrackLayout,
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: Option<&'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>>,
     pub timeline_x: f64,
@@ -95,7 +129,7 @@ pub struct TimelineDraw<'a> {
     pub waveform_chunks_per_second: u32,
     pub view: TimelineViewState,
     pub animation_seconds: f64,
-    pub border_color: Color,
+    pub theme: crate::theme::Theme,
 }
 
 #[derive(Clone)]

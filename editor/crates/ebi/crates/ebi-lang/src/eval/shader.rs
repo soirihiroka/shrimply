@@ -790,8 +790,8 @@ impl Compiler<'_, '_, '_> {
                         .transpose()?
                         .unwrap_or_else(|| "false".into());
                     scope.work = scope.work.saturating_add(3);
-                    let to_vec = self.ensure_vec(2);
-                    let to_arr = self.ensure_array(4);
+                    let to_vec = self.ensure_convert(2, false);
+                    let to_arr = self.ensure_convert(4, true);
                     return Ok((
                         List(4),
                         format!("{to_arr}(ika_mesh_sample({texture}, {to_vec}({uv}), {repeat}))"),
@@ -932,8 +932,8 @@ impl Compiler<'_, '_, '_> {
                 )));
             };
             scope.work = scope.work.saturating_add(48);
-            let to_vec = self.ensure_vec(2);
-            let to_arr = self.ensure_array(3);
+            let to_vec = self.ensure_convert(2, false);
+            let to_arr = self.ensure_convert(3, true);
             return Ok((List(3), format!("{to_arr}(ika_{name}({to_vec}({point})))")));
         }
         if matches!(builtin.name, "dot" | "norm" | "cross" | "normalize") {
@@ -949,7 +949,7 @@ impl Compiler<'_, '_, '_> {
             if builtin.name == "cross" && count != 3 {
                 return Err(error("cross requires Lists of length 3"));
             }
-            let convert = self.ensure_vec(count);
+            let convert = self.ensure_convert(count, false);
             let args = join_csv(values.iter().map(|(_, v)| format!("{convert}({v})")));
             let function = match builtin.name {
                 "norm" => return Ok((Number, format!("length({args})"))),
@@ -966,7 +966,7 @@ impl Compiler<'_, '_, '_> {
                 }
                 _ => "cross".into(),
             };
-            let convert_back = self.ensure_array(count);
+            let convert_back = self.ensure_convert(count, true);
             return Ok((List(count), format!("{convert_back}({function}({args}))")));
         }
         if !values.iter().all(|(ty, _)| *ty == Number) {
@@ -975,14 +975,12 @@ impl Compiler<'_, '_, '_> {
             ));
         }
         let name = builtin.name;
-        let args =
-            |vs: &[(ShaderType, std::string::String)]| join_csv(vs.iter().map(|(_, v)| v.as_str()));
         let call = match name {
             "Rgb" => {
                 if values.len() == 3 {
                     values.push((Number, "1.0f".into()));
                 }
-                return Ok((Color, format!("vec4f({})", args(&values))));
+                return Ok((Color, wgsl_call("vec4f", values.iter().map(|(_, v)| v))));
             }
             "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "abs" | "floor"
             | "ceil" | "trunc" | "sign" | "sqrt" | "exp" | "exp2" | "log2" | "min" | "max"
@@ -993,7 +991,15 @@ impl Compiler<'_, '_, '_> {
             }
             "ln" => "log",
             "lerp" => "mix",
-            "hypot" => return Ok((Number, format!("length(vec2f({}))", args(&values)))),
+            "hypot" => {
+                return Ok((
+                    Number,
+                    format!(
+                        "length({})",
+                        wgsl_call("vec2f", values.iter().map(|(_, v)| v))
+                    ),
+                ));
+            }
             _ => {
                 return Err(scope.error(
                     format!("'{name}' is not supported inside Ebi shaders"),
@@ -1001,7 +1007,7 @@ impl Compiler<'_, '_, '_> {
                 ));
             }
         };
-        Ok((Number, format!("{call}({})", args(&values))))
+        Ok((Number, wgsl_call(call, values.iter().map(|(_, v)| v))))
     }
 }
 
@@ -1093,19 +1099,24 @@ impl Compiler<'_, '_, '_> {
             self.helpers.insert(name.to_owned(), build());
         }
     }
-    fn ensure_vec(&mut self, count: usize) -> String {
-        let name = format!("ebi_vec{count}");
+    fn ensure_convert(&mut self, count: usize, to_array: bool) -> String {
+        let (prefix, from, to) = if to_array {
+            (
+                "ebi_array",
+                format!("vec{count}f"),
+                format!("array<f32, {count}>"),
+            )
+        } else {
+            (
+                "ebi_vec",
+                format!("array<f32, {count}>"),
+                format!("vec{count}f"),
+            )
+        };
+        let name = format!("{prefix}{count}");
         self.ensure_helper(&name, || {
             let comps = join_csv((0..count).map(|i| format!("value[{i}]")));
-            format!("fn {name}(value: array<f32, {count}>) -> vec{count}f {{ return vec{count}f({comps}); }}\n")
-        });
-        name
-    }
-    fn ensure_array(&mut self, count: usize) -> String {
-        let name = format!("ebi_array{count}");
-        self.ensure_helper(&name, || {
-            let comps = join_csv((0..count).map(|i| format!("value[{i}]")));
-            format!("fn {name}(value: vec{count}f) -> array<f32, {count}> {{ return array<f32, {count}>({comps}); }}\n")
+            format!("fn {name}(value: {from}) -> {to} {{ return {to}({comps}); }}\n")
         });
         name
     }

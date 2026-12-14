@@ -1,5 +1,9 @@
 //! The expression editor’s buffer, history, and completion state shared by native and web hosts.
-use std::{borrow::Cow, collections::HashMap, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, VecDeque},
+    ops::Range,
+};
 
 pub use ebi_core::text::{byte_at_utf16, utf16_at_byte};
 pub use ebi_lang::LintSeverity;
@@ -25,7 +29,7 @@ pub use display::DisplayText;
 pub use find::{FindAction, FindControl, FindFocus, FindOption, FindState};
 pub use pointer::{Modifiers, Pointer, PointerMove};
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct KeyInput {
     pub key: String,
     #[serde(flatten)]
@@ -148,7 +152,7 @@ pub(crate) struct TextCore {
     pub(crate) source: String,
     pub(crate) anchor: usize,
     pub(crate) caret: usize,
-    undo: Vec<Text>,
+    undo: VecDeque<Text>,
     redo: Vec<Text>,
     pub(crate) composition: Option<Composition>,
     pub(crate) revision: u64,
@@ -168,7 +172,7 @@ impl TextCore {
             source,
             anchor: 0,
             caret: 0,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             redo: Vec::new(),
             composition: None,
             revision: 0,
@@ -284,9 +288,9 @@ impl TextCore {
             return false;
         }
         if self.undo.len() >= MAX_UNDO {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
-        self.undo.push(previous);
+        self.undo.push_back(previous);
         self.redo.clear();
         self.dirty = true;
         true
@@ -358,18 +362,22 @@ impl TextCore {
     }
 
     fn undo_or_redo(&mut self, undo: bool) -> bool {
-        let (from, to) = if undo {
-            (&mut self.undo, &mut self.redo)
+        let next = if undo {
+            self.undo.pop_back()
         } else {
-            (&mut self.redo, &mut self.undo)
+            self.redo.pop()
         };
-        let Some(next) = from.pop() else { return false };
+        let Some(next) = next else { return false };
         let current = Text {
             source: std::mem::take(&mut self.source),
             anchor: self.anchor,
             caret: self.caret,
         };
-        to.push(current);
+        if undo {
+            self.redo.push(current);
+        } else {
+            self.undo.push_back(current);
+        }
         self.restore(next);
         self.dirty = true;
         true
@@ -455,6 +463,7 @@ pub struct EditorBuffer {
     selected: usize,
     focused: bool,
     parsed: Option<(Recovery, Vec<Highlight>)>,
+    analysis: Option<display::SourceAnalysis>,
     context: Option<context::Context>,
     display: Option<DisplayText>,
     folds: Vec<Range<usize>>,
@@ -475,6 +484,7 @@ impl EditorBuffer {
             selected: 0,
             focused: false,
             parsed: None,
+            analysis: None,
             context: None,
             display: None,
             folds: Vec::new(),
@@ -950,6 +960,7 @@ impl EditorBuffer {
 
     fn invalidate_syntax(&mut self) {
         self.parsed = None;
+        self.analysis = None;
         self.context = None;
         self.display = None;
         self.folds.clear();
@@ -1133,11 +1144,12 @@ fn line_at(source: &str, offset: usize) -> Range<usize> {
     start..end
 }
 
+pub(crate) fn is_ident_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
+}
+
 fn identifier(grapheme: &str) -> bool {
-    grapheme
-        .chars()
-        .next()
-        .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+    grapheme.chars().next().is_some_and(is_ident_char)
 }
 
 fn diagnostic_range(source: &str, range: Range<usize>) -> Range<usize> {

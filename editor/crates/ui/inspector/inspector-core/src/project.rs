@@ -6,7 +6,7 @@ use std::{
 
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_editing_api::imports::{self, ImportPreparation, PreparedEdit};
-
+use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{
     self, AssetOrigin, CanvasSize, Project, ProjectChanges, Time,
 };
@@ -22,7 +22,7 @@ use crate::{
 
 pub fn media_bin(project: &Project) -> InspectorSection {
     use shrimply_media_import::{FileKind, VisualMediaKind, file_kind};
-
+    let t = |s| shrimply_i18n::text(s).into_owned();
     let mut controls = vec![
         InspectorControl::new(ControlKind::Action, "", "Import File…")
             .action(InspectorControlAction::AddBinFile)
@@ -34,12 +34,12 @@ pub fn media_bin(project: &Project) -> InspectorSection {
     let project = project.indexed_assets().unwrap_or(Cow::Borrowed(project));
     #[cfg(not(target_arch = "wasm32"))]
     let sync_store = sync_store();
-    let mut paths = project
+    let mut paths: Vec<_> = project
         .asset_files
         .keys()
         .map(String::as_str)
-        .chain(project.text_files.iter().map(|(path, _)| path))
-        .collect::<Vec<_>>();
+        .chain(project.text_files.iter().map(|(p, _)| p))
+        .collect();
     paths.sort_unstable();
     let empty = paths.is_empty();
     for path in paths {
@@ -47,18 +47,12 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         let kind = file_kind(asset.map_or(Path::new(path), project::Asset::path));
         let insertable = match kind {
             Some(FileKind::Visual(VisualMediaKind::Ebi)) => true,
-            Some(FileKind::Audio | FileKind::Vtt | FileKind::Visual(_)) => {
-                project.asset_files.contains_key(path)
-            }
+            Some(FileKind::Audio | FileKind::Vtt | FileKind::Visual(_)) => asset.is_some(),
             _ => false,
         };
-        let available = asset.is_none_or(|asset| asset.is_bound() || asset.path().is_file());
-        let insertable = insertable && available;
+        let available = asset.is_none_or(|a| a.is_bound() || a.path().is_file());
         let (icon, origin) = match project.asset_origin(path) {
-            AssetOrigin::Recording => (
-                "audio-input-microphone-symbolic",
-                shrimply_i18n::text("Recording").into_owned(),
-            ),
+            AssetOrigin::Recording => ("audio-input-microphone-symbolic", t("Recording")),
             AssetOrigin::Internet { url } => ("cloud-symbolic", url.clone()),
             AssetOrigin::Imported => (
                 match kind {
@@ -73,12 +67,11 @@ pub fn media_bin(project: &Project) -> InspectorSection {
                     Some(FileKind::Vtt) => "media-view-subtitles-symbolic",
                     None => "text-x-generic-symbolic",
                 },
-                shrimply_i18n::text(if asset.is_some() {
+                t(if asset.is_some() {
                     "Imported file"
                 } else {
                     "Embedded text"
-                })
-                .into_owned(),
+                }),
             ),
         };
         let mut control = InspectorControl::new(ControlKind::ReadOnly, path, path)
@@ -93,7 +86,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         {
             control.value = binding.status.label().into();
         }
-        if insertable {
+        if insertable && available {
             control = control.drag_payload(shrimply_editing_api::bin_drag::bin_drag_payload(path));
         }
         control.prefix_icon = icon.into();
@@ -187,12 +180,12 @@ impl MediaFileSync {
                     .binding
                     .as_ref()
                     .ok_or("File sync is disabled on this device")?;
-                let resolution = if matches!(action, MediaSyncAction::KeepLocal) {
+                let res = if matches!(action, MediaSyncAction::KeepLocal) {
                     Resolution::KeepLocal
                 } else {
                     Resolution::UseServer
                 };
-                self.store.resolve(self.id, &binding.status, resolution)
+                self.store.resolve(self.id, &binding.status, res)
             }
             _ => Err("Choose a sync location or open the local file's folder".into()),
         }
@@ -210,8 +203,10 @@ impl MediaFileSync {
 #[cfg(not(target_arch = "wasm32"))]
 fn sync_store() -> Option<(PathBuf, Store)> {
     let path = project::active_project_path();
-    let workspace = SharedWorkspace::open(&path).ok()??;
-    Some((path, Store::new(workspace.link())))
+    Some((
+        path.clone(),
+        Store::new(SharedWorkspace::open(&path).ok()??.link()),
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -230,7 +225,7 @@ pub(crate) struct BinImports {
 #[cfg(not(target_arch = "wasm32"))]
 impl BinImports {
     fn queue(&mut self, prepare: BinEdit) {
-        let path = shrimply_project_document::project::active_project_path();
+        let path = project::active_project_path();
         if self.project_path.as_ref() != Some(&path) {
             *self = Self {
                 project_path: Some(path),
@@ -243,71 +238,68 @@ impl BinImports {
 
 impl crate::InspectorController {
     pub fn media_file_properties(&self, path: &str) -> Result<MediaFileProperties, String> {
+        let t = |s| shrimply_i18n::text(s).into_owned();
         let project = self.project.borrow();
         let project = project.indexed_assets()?;
         let asset = project.asset_files.get(path);
         if asset.is_none() && project.text_files.get(path).is_none() {
             return Err(format!("Project file {path:?} no longer exists"));
         }
-        let name = path.rsplit('/').next().unwrap_or(path);
         let kind = asset
             .map_or(Path::new(path), project::Asset::path)
             .extension()
-            .and_then(|part| part.to_str())
+            .and_then(|p| p.to_str())
             .map(str::to_ascii_uppercase)
-            .unwrap_or_else(|| shrimply_i18n::text("File").into_owned());
+            .unwrap_or_else(|| t("File"));
         let source = project.asset_origin(path);
         let mut fields = vec![
             ("File type", kind),
             (
                 "Source",
-                shrimply_i18n::text(match source {
+                t(match source {
                     AssetOrigin::Recording => "Recording",
                     AssetOrigin::Internet { .. } => "Internet",
                     AssetOrigin::Imported if asset.is_none() => "Embedded text",
                     AssetOrigin::Imported => "Imported file",
-                })
-                .into_owned(),
+                }),
             ),
             (
                 "Storage",
-                shrimply_i18n::text(match asset {
-                    Some(asset) if asset.has_bound_reader() => "Project server",
+                t(match asset {
+                    Some(a) if a.has_bound_reader() => "Project server",
                     Some(_) => "Local file",
                     None => "Embedded text",
-                })
-                .into_owned(),
+                }),
             ),
             (
                 "Access",
-                shrimply_i18n::text(if asset.is_some() {
+                t(if asset.is_some() {
                     "Read-only"
                 } else {
                     "Read/write"
-                })
-                .into_owned(),
+                }),
             ),
         ];
         if let AssetOrigin::Internet { url } = source {
             fields.push(("Source URL", url.clone()));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let original = project.asset_originals.get(path).or(asset);
-        #[cfg(not(target_arch = "wasm32"))]
-        let sync = if let Some(original) =
-            original.filter(|asset| blob_digest(asset.path()).is_some())
+        let sync = if let Some(original) = project
+            .asset_originals
+            .get(path)
+            .or(asset)
+            .filter(|a| blob_digest(a.path()).is_some())
             && let Some((document, store)) = sync_store()
         {
             let id = project.asset_id(path);
             let binding = store.read(id)?;
-            let mut name = PathBuf::from(name);
+            let mut name = PathBuf::from(path.rsplit('/').next().unwrap_or(path));
             name.set_extension(original.path().extension().unwrap_or_default());
             fields.push((
                 "Sync",
-                binding.as_ref().map_or_else(
-                    || shrimply_i18n::text("Sync off on this device").into_owned(),
-                    |binding| shrimply_i18n::text(binding.status.label()).into_owned(),
-                ),
+                t(binding
+                    .as_ref()
+                    .map_or("Sync off on this device", |b| b.status.label())),
             ));
             if let Some(binding) = &binding {
                 fields.push(("Local path", binding.path.display().to_string()));
@@ -363,7 +355,7 @@ impl crate::InspectorController {
         }
         let mut imports = self.bin_imports.borrow_mut();
         let path = imports.project_path.clone()?;
-        if path != shrimply_project_document::project::active_project_path() {
+        if path != project::active_project_path() {
             *imports = BinImports::default();
             return None;
         }
@@ -371,11 +363,10 @@ impl crate::InspectorController {
             let result = active.poll()?;
             imports.active = None;
             drop(imports);
-            let result = result.and_then(|(mut edit, changes)| {
+            return Some(result.and_then(|(mut edit, changes)| {
                 {
                     let project = self.project.borrow();
-                    let mut candidate =
-                        changes.apply(&project).map_err(|error| error.to_string())?;
+                    let mut candidate = changes.apply(&project).map_err(|e| e.to_string())?;
                     candidate.asset_import_sources =
                         std::mem::take(&mut edit.project.asset_import_sources);
                     edit.project = candidate;
@@ -383,8 +374,7 @@ impl crate::InspectorController {
                 }
                 self.apply_bin_edit(edit.commit("Add to Media Bin")?);
                 Ok(())
-            });
-            return Some(result);
+            }));
         }
         let prepare = imports.queued.pop_front()?;
         let project = self.project.borrow().clone();
@@ -394,8 +384,8 @@ impl crate::InspectorController {
         );
         match ImportPreparation::start(move || {
             let edit = prepare(project.clone(), &path, duration)?;
-            let changes = ProjectChanges::between(&project, &edit.project)
-                .map_err(|error| error.to_string())?;
+            let changes =
+                ProjectChanges::between(&project, &edit.project).map_err(|e| e.to_string())?;
             Ok((edit, changes))
         }) {
             Ok(active) => {
@@ -419,14 +409,11 @@ impl crate::InspectorController {
             .video_items()
             .any(|clip| clip.project_text_path().is_some());
         self.project.replace(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            shrimply_editor_state::player_state::ProjectChange {
-                video,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        self.refresh(ProjectChange {
+            video,
+            inspector: true,
+            ..Default::default()
+        });
     }
 }
 
@@ -437,7 +424,7 @@ pub(crate) fn details(project: &Project) -> Vec<crate::InspectorDetail> {
     #[cfg(target_arch = "wasm32")]
     let location = ("Project File", path.to_string_lossy().into_owned());
     #[cfg(not(target_arch = "wasm32"))]
-    let location = match shrimply_project_service::SharedWorkspace::open(&path) {
+    let location = match SharedWorkspace::open(&path) {
         Ok(Some(workspace)) => ("Host", workspace.link().server.clone()),
         _ => ("Project File", path.to_string_lossy().into_owned()),
     };
@@ -458,11 +445,11 @@ pub(crate) fn details(project: &Project) -> Vec<crate::InspectorDetail> {
             "%{count} caption tracks",
         ),
     ]
-    .map(|(count, singular, plural)| {
-        if count == 1 {
-            shrimply_i18n::text(singular).into_owned()
+    .map(|(n, s, p)| {
+        if n == 1 {
+            shrimply_i18n::text(s).into_owned()
         } else {
-            shrimply_i18n::text_args(plural, &[("count", count.to_string())])
+            shrimply_i18n::text_args(p, &[("count", n.to_string())])
         }
     })
     .join(", ");
@@ -491,8 +478,8 @@ pub const INFO_PAGE: (&str, &str) = ("info", "Info");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsPresentation {
-    pub frame_rate: crate::InspectorControl,
-    pub resolution: crate::InspectorControl,
+    pub frame_rate: InspectorControl,
+    pub resolution: InspectorControl,
     pub dirty: bool,
 }
 
@@ -501,18 +488,14 @@ impl crate::InspectorController {
         &self,
         update: impl FnOnce(&mut shrimply_components_core::project_settings::ProjectSettings) -> T,
     ) -> T {
+        use shrimply_components_core::project_settings::ProjectSettings;
         let project = self.project.borrow();
         let original = (project.canvas_size, project.fps);
         let mut state = self.project_settings.borrow_mut();
-        let draft = state.get_or_insert_with(|| {
-            shrimply_components_core::project_settings::ProjectSettings::from_values(
-                original.0, original.1,
-            )
-        });
+        let draft =
+            state.get_or_insert_with(|| ProjectSettings::from_values(original.0, original.1));
         if draft.original != Some(original) {
-            *draft = shrimply_components_core::project_settings::ProjectSettings::from_values(
-                original.0, original.1,
-            );
+            *draft = ProjectSettings::from_values(original.0, original.1);
         }
         update(draft)
     }
@@ -522,21 +505,31 @@ impl crate::InspectorController {
             let (canvas, fps) = draft
                 .settings()
                 .expect("project settings include frame rate");
-            settings_presentation(canvas, fps, draft.changed())
+            let choices = shrimply_project_document::project::frame_rate_choices(fps);
+            SettingsPresentation {
+                frame_rate: InspectorControl::new(ControlKind::Selector, "frame_rate", "FPS")
+                    .value(fps.to_string())
+                    .choices(
+                        choices.iter().map(|(r, _)| r.to_string()).collect(),
+                        choices.into_iter().map(|(_, l)| l).collect(),
+                    ),
+                resolution: resolution_control(canvas),
+                dirty: draft.changed(),
+            }
         })
     }
 
     pub fn stage_project_frame_rate(&self, value: panko_core::Fraction) -> Result<bool, String> {
-        self.with_settings_draft(|draft| {
-            draft.stage_frame_rate(value)?;
-            Ok(draft.changed())
+        self.with_settings_draft(|d| {
+            d.stage_frame_rate(value)?;
+            Ok(d.changed())
         })
     }
 
     pub fn stage_project_dimensions(&self, width: u32, height: u32) -> Result<bool, String> {
-        self.with_settings_draft(|draft| {
-            draft.stage_dimensions(width, height)?;
-            Ok(draft.changed())
+        self.with_settings_draft(|d| {
+            d.stage_dimensions(width, height)?;
+            Ok(d.changed())
         })
     }
 
@@ -549,37 +542,16 @@ impl crate::InspectorController {
     }
 
     pub fn apply_staged_project_settings(&self) -> Result<(), String> {
-        let (canvas, fps) = self.with_settings_draft(|draft| {
-            draft
-                .settings()
-                .expect("project settings include frame rate")
-        });
+        let (canvas, fps) = self
+            .with_settings_draft(|d| d.settings().expect("project settings include frame rate"));
         self.apply_project_settings(canvas, fps)?;
         self.discard_project_settings();
         Ok(())
     }
 }
 
-fn settings_presentation(
-    canvas: CanvasSize,
-    fps: panko_core::Fraction,
-    dirty: bool,
-) -> SettingsPresentation {
-    let choices = shrimply_project_document::project::frame_rate_choices(fps);
-    SettingsPresentation {
-        frame_rate: crate::InspectorControl::new(crate::ControlKind::Selector, "frame_rate", "FPS")
-            .value(fps.to_string())
-            .choices(
-                choices.iter().map(|(rate, _)| rate.to_string()).collect(),
-                choices.into_iter().map(|(_, label)| label).collect(),
-            ),
-        resolution: resolution_control(canvas),
-        dirty,
-    }
-}
-
-pub fn resolution_control(canvas: CanvasSize) -> crate::InspectorControl {
-    crate::InspectorControl::new(crate::ControlKind::Vector2, "resolution", "Resolution")
+pub fn resolution_control(canvas: CanvasSize) -> InspectorControl {
+    InspectorControl::new(ControlKind::Vector2, "resolution", "Resolution")
         .components(vec![canvas.width.to_string(), canvas.height.to_string()])
         .prefixes(["W", "H"])
         .width_characters(7)

@@ -1,6 +1,4 @@
-//! Common descriptions consumed by thin native widget renderers.
-use serde_json::{Value, json};
-use shrimply_i18n::{text, text_args};
+//! Common descriptions consumed by Nori UI components.
 
 /// Longer property values are displayed as a selectable subtitle.
 pub const INLINE_VALUE_MAX_CHARS: usize = 24;
@@ -28,9 +26,4 @@ pub struct NumberField {
     pub maximum: &'static str,
     pub step: &'static str,
     pub digits: usize,
-}
-
-pub fn tag_editor(tags: &[String]) -> Value {
-    json!({"label":text("Tags"),"add_label":text("Add tag"),"remove_icon":"window-close-symbolic",
-        "tags":tags.iter().map(|tag|json!({"value":tag,"remove_label":text_args("Remove tag %{tag}",&[("tag",tag.clone())])})).collect::<Vec<_>>()})
 }

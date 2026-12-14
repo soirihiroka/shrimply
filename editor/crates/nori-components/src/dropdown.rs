@@ -1,8 +1,10 @@
 use crate::{
-    Button, Frame, Theme,
+    Button, Frame, Modal, Role, RowGroup, ScrollView, TextField, Theme,
     button::Radius,
-    canvas::{FontId, Rect, Stroke, StrokeKind, Vec2, ika_rect, vec2},
+    canvas::{FontId, Rect, TextEnvironment, Vec2, ika_rect, vec2},
     icon,
+    math::{inset_x, is_empty, lerp, open_exit_progress},
+    text_entry::TextEntry,
 };
 mod navigation;
 pub use navigation::DropdownKey;
@@ -49,12 +51,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             style.glass,
             native.is_some(),
         );
-        self.painter.rect_stroke(
-            panel,
-            style.radius,
-            Stroke::new(1.0, style.border),
-            StrokeKind::Inside,
-        );
+        self.painter
+            .stroke_inside(panel, style.radius, 1.0, style.border);
     }
 }
 
@@ -325,12 +323,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
     }
 
-    /// Reuse measured pages while the labels are stable. Call
-    /// DropdownState::reset_results when replacing or filtering the model.
-    pub fn stable_labels(mut self) -> Self {
-        self.stable_labels = true;
-        self
-    }
+    crate::setters!(flag
+        /// Reuse measured pages while the labels are stable. Call
+        /// DropdownState::reset_results when replacing or filtering the model.
+        stable_labels
+    );
+    crate::setters!(exit_elapsed: Option<Duration>);
 
     /// Anchor a command menu at the pointer and prefer a side that fits the whole list.
     pub fn context_menu(mut self) -> Self {
@@ -369,11 +367,6 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
 
     pub fn opening_elapsed(mut self, elapsed: Duration) -> Self {
         self.elapsed = elapsed;
-        self
-    }
-
-    pub fn exit_elapsed(mut self, elapsed: Option<Duration>) -> Self {
-        self.exit_elapsed = elapsed;
         self
     }
 
@@ -514,34 +507,28 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if let Some((hint, action, clear)) = self.search {
             let search = state
                 .search
-                .get_or_insert_with(|| Box::new(crate::text_entry::TextEntry::new(String::new())));
+                .get_or_insert_with(|| Box::new(TextEntry::new(String::new())));
             let field = Rect::from_min_size(
                 viewport.min,
                 vec2(viewport.width(), style.search_height.min(viewport.height())),
             );
-            crate::TextField::new(search)
+            TextField::new(search)
                 .autofocus()
                 .placeholder(hint)
                 .show_search(frame, field, action, clear, hint);
             viewport.min.y = (viewport.top() + header).min(viewport.bottom());
         }
-        let metrics = MenuMetrics::new(style, state, font);
         if state.bottom_sheet && !state.commands && state.viewport > 0. {
-            let mut card = viewport;
-            card.max.y = card.min.y + state.viewport;
+            let metrics = MenuMetrics::new(style, state, font);
+            let card = Rect::from_min_size(viewport.min, vec2(viewport.width(), state.viewport));
             let gap = frame.theme.row_group_style().gap;
             let rows = state.visible.clone().map(|index| {
                 let start = state.top(index) - state.list.offset;
                 (index, start..start + style.row_height - gap)
             });
-            crate::RowGroup::new(&frame.theme).show_layout(
-                frame,
-                card,
-                rows,
-                |frame, index, slot| {
-                    metrics.draw_row(frame, state, index, slot, (self.options)(index))
-                },
-            );
+            RowGroup::new(&frame.theme).show_layout(frame, card, rows, |frame, index, slot| {
+                metrics.draw_row(frame, state, index, slot, (self.options)(index))
+            });
         } else {
             frame.with_clip(viewport, |frame| {
                 let draw_page = |frame: &mut Frame<'_, A, T>,
@@ -559,23 +546,25 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                         metrics.draw_row(frame, page, index, slot, options(index));
                     }
                 };
-                let mut x = 0.;
-                if let Some((slide, t)) = slide {
+                let x = if let Some((slide, t)) = slide {
                     let travel = if slide.forward {
                         viewport.width()
                     } else {
                         -viewport.width()
                     };
-                    x = (travel * (1. - t)).round();
+                    let x = (travel * (1. - t)).round();
                     frame.without_input(|frame| {
                         draw_page(frame, slide.previous, slide.options, x - travel)
                     });
-                }
+                    x
+                } else {
+                    0.
+                };
                 draw_page(frame, state, self.options, x);
             });
         }
         viewport.max.x = panel.right();
-        crate::ScrollView::new(viewport).overlay(frame, &mut state.list);
+        ScrollView::new(viewport).overlay(frame, &mut state.list);
     }
 
     /// A host may supply a separate surface for the resolved panel. Its canvas
@@ -587,7 +576,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         state: &mut DropdownState,
         surface: impl FnOnce(Rect, Rect, Option<Rect>, f32) -> Result<Option<DropdownSurface<'s>>, E>,
     ) -> Result<(), E> {
-        let text = crate::canvas::TextEnvironment::current();
+        let text = TextEnvironment::current();
         if state.text.as_ref() != Some(&text) {
             state.text = Some(text);
             state.label_width = 0.;
@@ -597,7 +586,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
         let (style, font) = self.resolve_style(frame, state);
         let available = parent.outset(Vec2::splat(-style.padding));
-        if available.size().min_element() <= 0.0 || (self.count == 0 && self.search.is_none()) {
+        if is_empty(available) || (self.count == 0 && self.search.is_none()) {
             state.bounds = None;
             state.list.detach();
             return Ok(());
@@ -620,9 +609,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                 state.surface_height
             } else {
                 slide
-                    .map_or(list_extent, |(slide, t)| {
-                        let old = slide.previous.viewport;
-                        old + (list_extent - old) * t
+                    .map_or(list_extent, |(s, t)| {
+                        lerp(s.previous.viewport, list_extent, t)
                     })
                     .min(style.sheet_content.y)
             };
@@ -636,7 +624,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     frame.theme.modal_style().motion,
                     self.exit_elapsed.is_some(),
                 );
-                crate::Modal::new(size)
+                Modal::new(size)
                     .opening_elapsed(self.elapsed)
                     .exit_elapsed(self.exit_elapsed)
                     .bottom_sheet(pull)
@@ -667,14 +655,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             })
         };
         let native = surface(panel, anchor, arrow(panel), shrink)?;
-        let mut panel = native.map_or(panel, |surface| surface.panel);
+        let mut panel = native.map_or(panel, |s| s.panel);
         let opens_below = panel.center().y >= anchor.center().y;
         if self.search.is_some() || opens_below {
             panel.max.y -= shrink;
         } else {
             panel.min.y += shrink;
         }
-        let (_, progress, animating) = crate::math::open_exit_progress(
+        let (_, progress, animating) = open_exit_progress(
             style.motion,
             style.exit,
             Some(self.elapsed),
@@ -682,7 +670,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             0.,
         );
         let progress = (progress as f32).clamp(0., 1.);
-        let scale = style.opening_scale + (1. - style.opening_scale) * progress;
+        let scale = lerp(style.opening_scale, 1., progress);
         let pivot = vec2(
             anchor.center().x.clamp(panel.left(), panel.right()),
             if state.anchor_index.is_some() {
@@ -725,12 +713,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             });
         };
         if let Some(DropdownSurface { canvas, .. }) = native {
-            let theme = frame.theme;
-            let mut local = frame.subframe(
-                crate::canvas::TimelinePainter::themed(canvas, &theme),
-                theme,
-            );
-            paint(&mut local);
+            frame.on_canvas(canvas, |local| paint(local));
         } else {
             paint(frame);
         }
@@ -756,14 +739,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         } else {
             self.anchor
         };
+        let pad2 = style.padding * 2.;
+        let chrome = header + pad2;
         let below = (available.bottom() - anchor.bottom() - style.gap).max(0.0);
         let above = (anchor.top() - available.top() - style.gap).max(0.0);
-        let cap = style.max_content_height + header + style.padding * 2.0;
-        let minimum = style.row_height + header + 2. * style.padding;
         let opens_below = if self.context {
-            below >= above || below >= list_extent + style.padding * 2.
+            below >= above || below >= list_extent + pad2
         } else {
-            below >= minimum || below >= above
+            below >= style.row_height + chrome || below >= above
         };
         let room = if selected.is_some() {
             available.height()
@@ -772,8 +755,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         } else {
             above
         }
-        .min(cap);
-        let capacity = (room - header - style.padding * 2.).max(style.row_height);
+        .min(style.max_content_height + chrome);
+        let capacity = (room - chrome).max(style.row_height);
         self.layout_rows(style, state, list_extent, capacity);
         let metrics = MenuMetrics::new(style, state, font);
         let start = state.visible.start.saturating_sub(state.rows);
@@ -787,7 +770,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if let Some(slide) = self.slide {
             state.inherit_surface(slide.previous);
         }
-        let natural_width = state.label_width + 2.0 * (style.padding + style.row_padding);
+        let natural_width = state.label_width + pad2 + style.row_padding * 2.;
         let width = if (pointing || selected.is_some()) && !style.match_trigger_width {
             natural_width
         } else {
@@ -797,20 +780,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         .min(available.width());
         let mut list_height = state.viewport;
         if self.search.is_some() {
-            list_height = list_height.max(
-                style
-                    .search_minimum
-                    .y
-                    .min(room - header - style.padding * 2.),
-            );
+            list_height = list_height.max(style.search_minimum.y.min(room - chrome));
         }
-        let display_height = slide.map_or(list_height, |(slide, t)| {
-            let old = slide.previous.viewport.min(capacity);
-            old + (list_height - old) * t
+        let display_height = slide.map_or(list_height, |(s, t)| {
+            lerp(s.previous.viewport.min(capacity), list_height, t)
         });
         state.surface_height = state.surface_height.max(list_height).min(capacity);
         let surface_height = state.surface_height;
-        let height = (header + surface_height + style.padding * 2.).min(available.height());
+        let height = (chrome + surface_height).min(available.height());
         let x = match style.placement {
             DropdownPlacement::BelowCenter => anchor.center().x - width * 0.5,
             DropdownPlacement::BelowStart => anchor.left(),
@@ -840,13 +817,13 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
 }
 
 /// Page-wide column metrics computed once per dropdown frame.
-type RowMeta<'b> = (
-    Option<&'b Rc<MenuItem>>,
-    Option<(&'b str, f32)>,
-    bool,
-    f32,
-    f32,
-);
+struct RowLayout<'b> {
+    metadata: Option<&'b Rc<MenuItem>>,
+    shortcut: Option<(&'b str, f32)>,
+    submenu: bool,
+    start: f32,
+    end: f32,
+}
 
 struct MenuMetrics<'a> {
     style: &'a DropdownStyle,
@@ -863,22 +840,15 @@ struct MenuMetrics<'a> {
 
 impl<'a> MenuMetrics<'a> {
     fn new(style: &'a DropdownStyle, state: &DropdownState, font: FontId) -> Self {
-        let columns = &state.columns;
+        let c = &state.columns;
+        let ind = if c.checks { c.indicator } else { 0. };
         Self {
             style,
             font,
             line_height: font.line_height(),
-            base_start: if columns.leading && columns.checks {
-                columns.indicator
-            } else {
-                0.
-            },
-            base_end: if columns.checks && !columns.leading {
-                columns.indicator
-            } else {
-                0.
-            },
-            indicator: columns.indicator,
+            base_start: if c.leading { ind } else { 0. },
+            base_end: if c.leading { 0. } else { ind },
+            indicator: c.indicator,
             commands: state.commands,
             boxed: state.bottom_sheet && !state.commands,
             keyboard: state.keyboard,
@@ -894,26 +864,29 @@ impl<'a> MenuMetrics<'a> {
         }
     }
 
-    fn row_meta<'b>(&self, state: &'b DropdownState, index: usize) -> RowMeta<'b> {
+    fn row_meta<'b>(&self, state: &'b DropdownState, index: usize) -> RowLayout<'b> {
         let metadata = state.items.get(&index);
         let submenu = metadata.is_some_and(|item| item.submenu);
         let shortcut = metadata
             .and_then(|item| item.shortcut.as_deref())
             .map(|keys| (keys, self.font.width(keys).ceil()));
-        let start = self.row_start(index);
-        let end = if let Some((_, width)) = shortcut {
-            width + self.indicator
-        } else if submenu {
-            self.indicator
-        } else {
-            self.base_end
+        let end = match (shortcut, submenu) {
+            (Some((_, width)), _) => width + self.indicator,
+            (None, true) => self.indicator,
+            (None, false) => self.base_end,
         };
-        (metadata, shortcut, submenu, start, end)
+        RowLayout {
+            metadata,
+            shortcut,
+            submenu,
+            start: self.row_start(index),
+            end,
+        }
     }
 
     fn row_width(&self, state: &DropdownState, index: usize, label: &str) -> f32 {
-        let (_, _, _, start, end) = self.row_meta(state, index);
-        start + self.font.width(label).ceil() + end
+        let meta = self.row_meta(state, index);
+        meta.start + self.font.width(label).ceil() + meta.end
     }
 
     fn draw_row<A: Copy + Eq + Hash, T: Theme>(
@@ -925,12 +898,12 @@ impl<'a> MenuMetrics<'a> {
         item: DropdownOption<'_, A>,
     ) {
         let style = self.style;
-        let (metadata, shortcut, submenu, start, end) = self.row_meta(state, index);
+        let meta = self.row_meta(state, index);
         let back = self.back && index == 0;
-        let content = crate::math::inset_x(slot, style.row_padding);
+        let content = inset_x(slot, style.row_padding);
         let mut label = content;
-        label.min.x = (label.left() + start).min(content.right());
-        label.max.x = (label.right() - end).max(label.left());
+        label.min.x = (label.left() + meta.start).min(content.right());
+        label.max.x = (label.right() - meta.end).max(label.left());
         if state.sections.binary_search(&index).is_ok() {
             let (left, right) = if style.separator_align_label {
                 (label.left(), content.right())
@@ -940,28 +913,24 @@ impl<'a> MenuMetrics<'a> {
                     slot.right() - style.separator_inset,
                 )
             };
+            let y = slot.top() - (style.separator_height + 1.) * 0.5;
             frame.painter.rect_filled(
-                Rect::from_xywh(
-                    left,
-                    slot.top() - (style.separator_height + 1.) * 0.5,
-                    (right - left).max(0.),
-                    1.,
-                ),
+                Rect::from_xywh(left, y, (right - left).max(0.), 1.),
                 0.,
                 frame.colors().border,
             );
         }
         let role = if self.commands {
-            metadata
+            meta.metadata
                 .and_then(|m| m.check_role)
-                .unwrap_or(crate::Role::MenuItem)
+                .unwrap_or(Role::MenuItem)
         } else {
-            crate::Role::ListBoxOption
+            Role::ListBoxOption
         };
         let mut control = frame.control_state(item.action, slot, item.selected, item.disabled);
         frame.register_control(item.action, item.label, slot, control, role);
         if let Some(target) = frame.last_target(item.action) {
-            target.menu = metadata.cloned();
+            target.menu = meta.metadata.cloned();
         }
         if !frame.is_visible(slot) {
             return;
@@ -994,7 +963,7 @@ impl<'a> MenuMetrics<'a> {
             (slot.height() < self.line_height).then(|| frame.painter.with_clip_rect(slot));
         let painter = clipped.as_ref().unwrap_or(&frame.painter);
         let label_width = painter.draw_ellipsized(label, item.label, self.font, foreground);
-        if let Some((keys, width)) = shortcut
+        if let Some((keys, width)) = meta.shortcut
             && width < content.width()
         {
             painter.draw_ellipsized(
@@ -1007,20 +976,18 @@ impl<'a> MenuMetrics<'a> {
         let size = style.indicator_size;
         let (symbol, x) = if back {
             ("go-previous-symbolic", content.left())
-        } else if submenu {
+        } else if meta.submenu {
             ("go-next-symbolic", content.right() - size)
         } else if item.selected {
-            (
-                "object-select-symbolic",
-                match style.indicator {
-                    DropdownIndicator::Leading => content.left(),
-                    DropdownIndicator::Trailing => content.right() - size,
-                    DropdownIndicator::AfterLabel => {
-                        (label.left() + label_width.ceil() + style.indicator_gap)
-                            .min(content.right() - size)
-                    }
-                },
-            )
+            let x = match style.indicator {
+                DropdownIndicator::Leading => content.left(),
+                DropdownIndicator::Trailing => content.right() - size,
+                DropdownIndicator::AfterLabel => {
+                    (label.left() + label_width.ceil() + style.indicator_gap)
+                        .min(content.right() - size)
+                }
+            };
+            ("object-select-symbolic", x)
         } else {
             return;
         };

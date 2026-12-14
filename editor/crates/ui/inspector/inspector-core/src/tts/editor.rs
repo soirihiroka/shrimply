@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use shrimply_project_document::project::{self, AudioSource, ItemAddress};
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project;
+use shrimply_project_document::project::{AudioSource, ItemAddress};
 use shrimply_tts::{TtsModel, TtsSettings};
 
 use super::{TtsGeneration, TtsInputEdit};
@@ -27,7 +29,7 @@ pub struct EditorPresentation {
 
 #[derive(Default)]
 pub struct Runtime {
-    catalog: ModelCatalog<TtsModel>,
+    pub(super) catalog: ModelCatalog<TtsModel>,
     jobs: HashMap<InspectorTarget, GenerationJob<TtsGeneration, TtsModel>>,
 }
 
@@ -38,36 +40,23 @@ fn start_tts_task(
 ) -> Result<GenerationTask<TtsGeneration>, String> {
     let url = server_url.to_string();
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let dir = project::project_directory();
-        GenerationTask::spawn(server_url, "tts-generation", move |token, progress| {
-            let request = shrimply_tts::speech_request(&model, &settings)?;
-            let speech = shrimply_tts::synthesize(&url, &token, &request, |m| progress(m))?;
-            Ok(TtsGeneration {
-                audio: shrimply_audio_engine::GeneratedAudio::save(
-                    &dir,
-                    &request.filename,
-                    &speech.wav,
-                )?,
-                speed_factor: speech.speed_factor,
-            })
+    let dir = project::project_directory();
+    GenerationTask::spawn(server_url, move |token, progress| async move {
+        let req = shrimply_tts::speech_request(&model, &settings)?;
+        let speech = shrimply_tts::synthesize(&url, &token, &req, |m| progress(m)).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let audio = tokio::task::spawn_blocking(move || {
+            shrimply_audio_engine::GeneratedAudio::save(&dir, &req.filename, &speech.wav)
         })
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        GenerationTask::spawn_local(server_url, move |token, progress| async move {
-            let request = shrimply_tts::speech_request(&model, &settings)?;
-            let speech =
-                shrimply_tts::synthesize_async(&url, &token, &request, |m| progress(m)).await?;
-            Ok(TtsGeneration {
-                audio: shrimply_audio_engine::GeneratedAudio::from_wav(
-                    &request.filename,
-                    speech.wav,
-                )?,
-                speed_factor: speech.speed_factor,
-            })
+        .await
+        .map_err(|e| e.to_string())??;
+        #[cfg(target_arch = "wasm32")]
+        let audio = shrimply_audio_engine::GeneratedAudio::from_wav(&req.filename, speech.wav)?;
+        Ok(TtsGeneration {
+            audio,
+            speed_factor: speech.speed_factor,
         })
-    }
+    })
 }
 
 impl InspectorController {
@@ -112,7 +101,9 @@ impl InspectorController {
         server_url: &str,
         id: &str,
     ) -> Result<(), String> {
-        self.ensure_tts_editable(target)?;
+        if self.tts_running(target) {
+            return Err("Text-to-speech generation is running".into());
+        }
         let (mut settings, _) = self.tts_settings(target)?;
         self.tts_runtime.borrow_mut().select_configuration_model(
             &mut settings,
@@ -130,18 +121,13 @@ impl InspectorController {
         key: &str,
         edit: TtsInputEdit,
     ) -> Result<bool, String> {
-        self.ensure_tts_editable(target)?;
+        if self.tts_running(target) {
+            return Err("Text-to-speech generation is running".into());
+        }
         let mut settings = self.tts_model_settings(target, model)?;
         let live = super::edit_input(&mut settings, model, key, edit)?;
         self.set_tts_settings(target, settings, live)?;
         Ok(live)
-    }
-
-    pub(crate) fn retry_tts_models(&self, server_url: &str) {
-        self.tts_runtime
-            .borrow_mut()
-            .catalog
-            .retry_failed(server_url);
     }
 
     pub(crate) fn tts_running(&self, target: &InspectorTarget) -> bool {
@@ -203,22 +189,16 @@ impl InspectorController {
         changed
     }
 
-    fn ensure_tts_editable(&self, target: &InspectorTarget) -> Result<(), String> {
-        (!self.tts_running(target))
-            .then_some(())
-            .ok_or_else(|| "Text-to-speech generation is running".into())
-    }
-
     fn tts_settings(&self, target: &InspectorTarget) -> Result<(TtsSettings, bool), String> {
         let InspectorTarget::Item(address @ ItemAddress::Audio { .. }) = target else {
-            return Err("Text-to-speech target is not an audio item".to_string());
+            return Err("Text-to-speech target is not an audio item".into());
         };
         let project = self.project.borrow();
         let item = project
             .audio_item(address)
             .ok_or("Text-to-speech item is no longer available")?;
         let AudioSource::Tts(settings) = &item.source else {
-            return Err("Audio item no longer uses text to speech".to_string());
+            return Err("Audio item no longer uses text to speech".into());
         };
         Ok(((**settings).clone(), !item.file.as_os_str().is_empty()))
     }
@@ -230,7 +210,7 @@ impl InspectorController {
     ) -> Result<TtsSettings, String> {
         let (settings, _) = self.tts_settings(target)?;
         if settings.model.as_deref().is_some_and(|id| id != model.id) {
-            return Err("Text-to-speech model changed; edit the current inspector".to_string());
+            return Err("Text-to-speech model changed; edit the current inspector".into());
         }
         Ok(super::synchronized_settings(&settings, model))
     }
@@ -263,7 +243,7 @@ impl Runtime {
         let can_retry = matches!(&state, Some(Err(_)));
         let loading = state.is_none();
         let (mut models, mut catalog_status) = match state {
-            None => (Vec::new(), "Loading text-to-speech models…".to_string()),
+            None => (Vec::new(), "Loading text-to-speech models…".into()),
             Some(Err(error)) => (Vec::new(), error),
             Some(Ok(models)) => (models, String::new()),
         };
@@ -277,7 +257,7 @@ impl Runtime {
                     "The server does not provide a text-to-speech model with caption timing"
                 }
             }
-            .to_string();
+            .into();
         }
         let model = match (&settings.model, kind) {
             (Some(id), ConfigurationKind::Regular) => models.iter().find(|m| m.id == *id),
@@ -287,8 +267,7 @@ impl Runtime {
         if let Some(model) = &model {
             *settings = super::synchronized_settings(settings, model);
         } else if !models.is_empty() {
-            catalog_status =
-                "Saved model is unavailable. Choose a text-to-speech model.".to_string();
+            catalog_status = "Saved model is unavailable. Choose a text-to-speech model.".into();
         }
         EditorPresentation {
             server_url: server_url.to_owned(),

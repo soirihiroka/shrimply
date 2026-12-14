@@ -3,14 +3,13 @@ use super::items::*;
 use super::tracks::folder_icon;
 use super::*;
 use crate::project::{ItemKind, ItemRef, ProjectItem};
-use crate::rows::{LayoutRow, TrackLayout, kind_order, track_kind_label_color};
+use crate::rows::{LayoutRow, kind_order, track_kind_label_color};
 use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_cubic};
 use shrimply_i18n::{text, text_args};
 use std::{cell::RefCell, time::Duration};
 
 pub(super) fn draw_import_preview(
     draw: &TimelineDraw<'_>,
-    layout: &TrackLayout,
     import_preview: &TimelineImportPreview,
     virtual_tracks: &[(TrackKind, usize)],
 ) {
@@ -18,7 +17,7 @@ pub(super) fn draw_import_preview(
     let visual_icon = import_preview.visual_kind.map(visual_media_kind_icon);
     let range = (preview.start, preview.end);
     for stream_index in 0..preview.video_streams {
-        let Some(row) = layout.preview_row_for_track(
+        let Some(row) = draw.layout.preview_row_for_track(
             virtual_tracks,
             TrackKind::Video,
             preview.video_base + stream_index,
@@ -36,7 +35,7 @@ pub(super) fn draw_import_preview(
         draw_status_box(draw, range, y, true, DragPreviewStatus::Clear, false);
     }
     for stream_index in 0..preview.audio_streams {
-        let Some(row) = layout.preview_row_for_track(
+        let Some(row) = draw.layout.preview_row_for_track(
             virtual_tracks,
             TrackKind::Audio,
             preview.audio_base + stream_index,
@@ -129,7 +128,6 @@ impl MovePreview {
     fn draw(
         &mut self,
         draw: &TimelineDraw<'_>,
-        project: &Project,
         placements: impl IntoIterator<Item = MovePlacement>,
     ) {
         const SNAP_TIMING: Timing = Timing {
@@ -207,7 +205,6 @@ impl MovePreview {
             let y = row_y(row) + row_delta;
             draw_preview_item(
                 &shifted,
-                project,
                 &placement.address,
                 range,
                 PreviewTimeMode::Move,
@@ -225,8 +222,6 @@ impl MovePreview {
 
 pub(super) fn draw_dragged_group(
     draw: &TimelineDraw<'_>,
-    project: &Project,
-    layout: &TrackLayout,
     group: &DraggedGroup,
     virtual_tracks: &[(TrackKind, usize)],
     motion: &mut MovePreview,
@@ -242,13 +237,15 @@ pub(super) fn draw_dragged_group(
         status => status,
     };
     let placements = group.items.iter().enumerate().filter_map(|(index, item)| {
-        let address = crate::selection_state::item_address(project, item.key)?;
-        let source_row = layout.row_for_track(item.key.kind, item.key.track_index)?;
+        let address = crate::selection_state::item_address(draw.project, item.key)?;
+        let source_row = draw
+            .layout
+            .row_for_track(item.key.kind, item.key.track_index)?;
         let range = target_item_times(group, item)?;
         let destination_row = group
             .cross_scope_preview_row
             .or_else(|| {
-                layout.preview_row_for_track(
+                draw.layout.preview_row_for_track(
                     virtual_tracks,
                     item.key.kind,
                     target_track_index(group, item)?,
@@ -267,27 +264,24 @@ pub(super) fn draw_dragged_group(
     });
     draw_collision_indicators(
         draw,
-        layout,
         virtual_tracks,
         &group.overwrite_indicators,
         &group.blocked_indicators,
     );
-    motion.draw(draw, project, placements);
+    motion.draw(draw, placements);
 }
 
 pub(super) fn draw_dragged_folded_items(
     draw: &TimelineDraw<'_>,
-    project: &Project,
-    layout: &TrackLayout,
     drag: &folded_sequence::FoldedDrag,
     motion: &mut MovePreview,
     snap_time: bool,
 ) {
     let placements = drag.items.iter().enumerate().filter_map(|(index, item)| {
-        let source_row = layout.row_for_address(&item.key.track())?;
+        let source_row = draw.layout.row_for_address(&item.key.track())?;
         let destination_row = drag
             .cross_scope_preview_row
-            .or_else(|| layout.row_for_address(&item.target_track))
+            .or_else(|| draw.layout.row_for_address(&item.target_track))
             .unwrap_or(source_row);
         Some(MovePlacement {
             index,
@@ -299,13 +293,12 @@ pub(super) fn draw_dragged_folded_items(
             snap_time,
         })
     });
-    motion.draw(draw, project, placements);
+    motion.draw(draw, placements);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_preview_item(
     draw: &TimelineDraw<'_>,
-    project: &Project,
     address: &project::ItemAddress,
     (start, end): (Time, Time),
     mode: PreviewTimeMode,
@@ -314,6 +307,7 @@ pub(super) fn draw_preview_item(
     with_transitions: bool,
     projected: Option<&ProjectedClip>,
 ) {
+    let project = draw.project;
     let Some(source) = projected
         .map(ProjectedClip::source)
         .or_else(|| project.item(address))
@@ -343,7 +337,7 @@ pub(super) fn draw_preview_item(
             return;
         }
         ItemRef::Video(source) => {
-            let (x, width) = draw_video_item(
+            let span = draw_video_item(
                 draw,
                 preview_video_marker(source, project.canvas_size, start, end, mode),
                 icon.unwrap_or_else(|| video_item_icon(&source.content)),
@@ -351,19 +345,21 @@ pub(super) fn draw_preview_item(
                 selected,
             );
             if projected.is_some() {
-                #[cfg(not(target_arch = "wasm32"))]
-                draw_live_playback_lock(draw.painter, source, rect(x, y, width, TRACK_HEIGHT));
-                #[cfg(target_arch = "wasm32")]
-                let _ = (x, width);
-                if matches!(source.content, VideoItemContent::Ebi(_))
-                    && let Some(source_item) = project.video_item(address)
-                {
-                    let events = shrimply_project_document::source_events::for_item(
-                        source_item,
-                        project.canvas_size,
-                    );
-                    draw_source_events(draw, source, (start, end), events.as_deref(), y);
-                }
+                let events = matches!(source.content, VideoItemContent::Ebi(_))
+                    .then(|| project.video_item(address))
+                    .flatten()
+                    .and_then(|src| {
+                        shrimply_project_document::source_events::for_item(src, project.canvas_size)
+                    });
+                draw_video_overlays(
+                    draw,
+                    source,
+                    (start, end),
+                    span,
+                    events.as_deref(),
+                    y,
+                    false,
+                );
             }
             Color::BLUE1
         }
@@ -398,7 +394,6 @@ pub(super) fn draw_preview_item(
 
 fn draw_collision_indicators(
     draw: &TimelineDraw<'_>,
-    layout: &TrackLayout,
     virtual_tracks: &[(TrackKind, usize)],
     overwrite: &[DragIndicator],
     blocked: &[DragIndicator],
@@ -408,9 +403,11 @@ fn draw_collision_indicators(
         (blocked, DragPreviewStatus::Blocked),
     ] {
         for &indicator in indicators {
-            let Some(row) =
-                layout.preview_row_for_track(virtual_tracks, indicator.kind, indicator.track_index)
-            else {
+            let Some(row) = draw.layout.preview_row_for_track(
+                virtual_tracks,
+                indicator.kind,
+                indicator.track_index,
+            ) else {
                 continue;
             };
             draw_status_box(
@@ -425,58 +422,48 @@ fn draw_collision_indicators(
     }
 }
 
-pub(super) fn draw_cut_preview(
-    painter: &TimelinePainter,
-    layout: &TrackLayout,
-    view: TimelineViewState,
-    cut: &TimelineCut,
-    timeline_x: f64,
-    timeline_width: f64,
-) {
-    let cut_x = time_to_x(cut.time.as_secs_f64(), timeline_x, view);
-    if cut_x < timeline_x || cut_x > timeline_x + timeline_width {
+pub(super) fn draw_cut_preview(draw: &TimelineDraw<'_>, cut: &TimelineCut) {
+    let cut_x = time_to_x(cut.time.as_secs_f64(), draw.timeline_x, draw.view);
+    if cut_x < draw.timeline_x || cut_x > draw.timeline_x + draw.timeline_width {
         return;
     }
     let stroke = Stroke::new(2.0, Color::new(0.94, 0.84, 0.30, 1.0));
     let segments = cut.keys.iter().flat_map(|key| {
-        layout
+        draw.layout
             .row_for_address(&key.track())
             .into_iter()
             .flat_map(move |row| {
-                let start_y = row_screen_y(row, view);
+                let start_y = row_screen_y(row, draw.view);
                 dashed_vertical_segments(cut_x, start_y, start_y + TRACK_HEIGHT, 6.0, 4.0)
             })
     });
-    painter.stroke_segments(segments, stroke);
+    draw.painter.stroke_segments(segments, stroke);
 }
 
-pub(super) fn draw_virtual_track_ghosts(
-    painter: &TimelinePainter,
-    layout: &TrackLayout,
-    timeline_x: f64,
-    timeline_width: f64,
-    height: f64,
-    view: TimelineViewState,
-    divider_color: Color,
-) {
-    for (row, entry) in layout.entries.iter().enumerate() {
+pub(super) fn draw_virtual_track_ghosts(draw: &TimelineDraw<'_>, height: f64) {
+    for (row, entry) in draw.layout.entries.iter().enumerate() {
         let LayoutRow::Virtual(key) = entry else {
             continue;
         };
-        let y = row_screen_y(row, view);
+        let y = row_screen_y(row, draw.view);
         if y >= height {
             continue;
         }
         let color = track_kind_label_color(key.kind);
         draw_framed_rect(
-            painter,
-            rect(timeline_x, y, timeline_width, TRACK_HEIGHT.min(height - y)),
+            draw.painter,
+            rect(
+                draw.timeline_x,
+                y,
+                draw.timeline_width,
+                TRACK_HEIGHT.min(height - y),
+            ),
             0,
             color.alpha_multiply(0.10),
             Stroke::new(1.0, color.alpha_multiply(0.72)),
         );
-        painter.system_text(
-            vec2((timeline_x + 8.0) as f32, (y + 11.0) as f32),
+        draw.painter.system_text(
+            vec2((draw.timeline_x + 8.0) as f32, (y + 11.0) as f32),
             text_args(
                 "New %{kind}",
                 &[("kind", text(key.kind.label()).into_owned())],
@@ -484,14 +471,18 @@ pub(super) fn draw_virtual_track_ghosts(
             FontId::proportional(LABEL_FONT_SIZE),
             color.alpha_multiply(0.92),
         );
-        draw_track_divider(painter, timeline_x, y, timeline_width, divider_color);
+        draw_track_divider(
+            draw.painter,
+            draw.timeline_x,
+            y,
+            draw.timeline_width,
+            draw.theme.sidebar_shade,
+        );
     }
 }
 
 pub(super) fn draw_resize_drag(
     draw: &TimelineDraw<'_>,
-    project: &Project,
-    layout: &TrackLayout,
     virtual_tracks: &[(TrackKind, usize)],
     resize: &ResizeDrag,
 ) {
@@ -499,14 +490,16 @@ pub(super) fn draw_resize_drag(
         let Some((start, end)) = resize_item_times(resize, item) else {
             continue;
         };
-        let Some(row) = layout.row_for_track(item.key.kind, item.key.track_index) else {
+        let Some(row) = draw
+            .layout
+            .row_for_track(item.key.kind, item.key.track_index)
+        else {
             continue;
         };
         let y = row_screen_y(row, draw.view);
-        if let Some(address) = crate::selection_state::item_address(project, item.key) {
+        if let Some(address) = crate::selection_state::item_address(draw.project, item.key) {
             draw_preview_item(
                 draw,
-                project,
                 &address,
                 (start, end),
                 PreviewTimeMode::Resize,
@@ -527,7 +520,6 @@ pub(super) fn draw_resize_drag(
     }
     draw_collision_indicators(
         draw,
-        layout,
         virtual_tracks,
         &resize.overwrite_indicators,
         &resize.blocked_indicators,

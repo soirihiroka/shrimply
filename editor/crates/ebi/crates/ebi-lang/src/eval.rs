@@ -1070,17 +1070,6 @@ impl<'a, 's> Runtime<'a, 's> {
                 } => {
                     let collection = self.expression(iterable, env)?;
                     let values = collection.list().map_err(self.err("S301", iterable.span))?;
-                    if values.len() > self.limits.max_iterations {
-                        return Err(self.error(
-                            "S303",
-                            format!(
-                                "for has {} iterations; limit is {}",
-                                values.len(),
-                                self.limits.max_iterations
-                            ),
-                            statement.span,
-                        ));
-                    }
                     if let Some(value) =
                         self.run_bounded_loop("for", values.len(), statement.span, body, |i| {
                             let mut scope = env.clone();
@@ -1099,16 +1088,6 @@ impl<'a, 's> Runtime<'a, 's> {
                         .map_err(|e| {
                             self.error("S303", format!("repeat count: {e}"), count.span)
                         })?;
-                    if count > self.limits.max_iterations {
-                        return Err(self.error(
-                            "S303",
-                            format!(
-                                "repeat count {count} exceeds iteration limit {}",
-                                self.limits.max_iterations
-                            ),
-                            statement.span,
-                        ));
-                    }
                     if let Some(value) =
                         self.run_bounded_loop("repeat", count, statement.span, body, |_| {
                             env.clone()
@@ -1174,6 +1153,16 @@ impl<'a, 's> Runtime<'a, 's> {
         body: &[Statement],
         scope_for: impl Fn(usize) -> Env,
     ) -> Result<Option<Value>, Diagnostic> {
+        if count > self.limits.max_iterations {
+            return Err(self.error(
+                "S303",
+                format!(
+                    "{tag} count {count} exceeds iteration limit {}",
+                    self.limits.max_iterations
+                ),
+                span,
+            ));
+        }
         let site = self.instance_site(span);
         for index in 0..count {
             let mut scope = scope_for(index);
@@ -1336,10 +1325,11 @@ impl<'a, 's> Runtime<'a, 's> {
         Ok(value)
     }
     fn expression_inner(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
-        let bad = |e| self.error("S305", e, expr.span);
         match &expr.kind {
             ExprKind::Function(declaration) => self.closure(declaration, env, expr.span),
-            ExprKind::Number(v) => Number::parse(v).map(Value::Number).map_err(bad),
+            ExprKind::Number(v) => Number::parse(v)
+                .map(Value::Number)
+                .map_err(self.err("S305", expr.span)),
             ExprKind::String(v) if self.template_expected(expr.span) => {
                 Ok(Value::Template(Arc::new(ebi_core::Template {
                     parts: vec![ebi_core::TemplatePart::Text(v.clone().into())].into(),
@@ -1427,15 +1417,13 @@ impl<'a, 's> Runtime<'a, 's> {
                 let mut out = ebi_core::Dict::new();
                 for (key, value) in entries {
                     let key_value = self.expression(key, env)?;
-                    let name = key_value
-                        .string()
-                        .map_err(|e| self.error("S305", e, key.span))?;
+                    let name = key_value.string().map_err(self.err("S305", key.span))?;
                     let value = self.expression(value, env)?;
                     if out
                         .insert(
                             name.to_string(),
                             ebi_data::to_shared_json(&value)
-                                .map_err(|e| self.error("S305", e, expr.span))?,
+                                .map_err(self.err("S305", expr.span))?,
                         )
                         .is_some()
                     {
@@ -1450,7 +1438,7 @@ impl<'a, 's> Runtime<'a, 's> {
             }
             ExprKind::Unary(op, value) => {
                 let value = self.expression(value, env)?;
-                math::operations::unary(op, value).map_err(|e| self.error("S305", e, expr.span))
+                math::operations::unary(op, value).map_err(self.err("S305", expr.span))
             }
             ExprKind::Binary(op, a, b) => {
                 let left = self.expression(a, env)?;
@@ -1463,30 +1451,23 @@ impl<'a, 's> Runtime<'a, 's> {
                 let right = self.expression(b, env)?;
                 // Preflight concatenation before it can double a large allocation.
                 if op == "+" && matches!(left, Value::String(_) | Value::List(_)) {
-                    let mut bytes = self.limits.data.max_bytes;
-                    let mut items = self.limits.data.max_values;
-                    ebi_core::value_budget::charge(
-                        &left,
-                        &mut bytes,
-                        &mut items,
-                        self.limits.data.max_depth,
-                    )
-                    .and_then(|()| {
+                    let (mut bytes, mut items) =
+                        (self.limits.data.max_bytes, self.limits.data.max_values);
+                    for operand in [&left, &right] {
                         ebi_core::value_budget::charge(
-                            &right,
+                            operand,
                             &mut bytes,
                             &mut items,
                             self.limits.data.max_depth,
                         )
-                    })
-                    .map_err(|e| self.error("S303", e, expr.span))?;
+                        .map_err(self.err("S303", expr.span))?;
+                    }
                 }
                 self.charge_work(
                     math::operations::binary_work(op, &left, &right) as u64,
                     expr.span,
                 )?;
-                math::operations::binary(op, left, right)
-                    .map_err(|e| self.error("S305", e, expr.span))
+                math::operations::binary(op, left, right).map_err(self.err("S305", expr.span))
             }
             ExprKind::Conditional { condition, yes, no } => {
                 let condition_value = self
@@ -1574,7 +1555,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         }
                         self.animation
                             .sample_property(&element, property, self.cursor)
-                            .map_err(|error| self.error("S305", error, expr.span))
+                            .map_err(self.err("S305", expr.span))
                     }
                     Value::Array { shape, .. } if name == "shape" => Ok(Value::List(
                         shape.into_iter().map(|n| Value::scalar(n as u64)).collect(),
@@ -1635,10 +1616,10 @@ impl<'a, 's> Runtime<'a, 's> {
                     .expression(index, env)?
                     .number()
                     .and_then(Number::usize)
-                    .map_err(|e| self.error("S305", e, expr.span))?;
+                    .map_err(self.err("S305", expr.span))?;
                 let item = value
                     .list()
-                    .map_err(|error| self.error("S305", error, expr.span))?
+                    .map_err(self.err("S305", expr.span))?
                     .get(index)
                     .cloned();
                 if direct {

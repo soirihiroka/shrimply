@@ -702,7 +702,7 @@ fn worker<T: Send + 'static>(
 ) -> impl Future<Output = T> {
     use std::panic::{self, AssertUnwindSafe};
     let (sender, receiver) = async_channel::bounded(1);
-    rayon::spawn(move || {
+    shrimply_rpc::spawn_blocking(move || {
         if sender.is_closed() {
             return;
         }

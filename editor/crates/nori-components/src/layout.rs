@@ -1,10 +1,16 @@
 //! Component layout backed by Ika's flex engine.
+use crate::{
+    Frame, Theme,
+    canvas::{FontId, Rect, vec2},
+    math::{hbar, inset_x},
+};
 pub use nori::adaptive::{Item, aligned_row, column, row, stack};
-use panko_geometry::Rect;
+use nori::animation::{Instant, Timing, Transition, ease_out_cubic};
+use std::{collections::HashMap, hash::Hash, time::Duration};
 
 /// Shared content edge for boxed rows. The hit target still spans the whole row.
 pub fn row_content(slot: Rect) -> Rect {
-    crate::math::inset_x(slot, 12.)
+    inset_x(slot, 12.)
 }
 
 /// GTK uses the same spacing between a form label and its controls and
@@ -21,7 +27,6 @@ pub(crate) fn value_row(
     value_width: f32,
     suffix: f32,
 ) -> [Rect; 2] {
-    use crate::canvas::{FontId, vec2};
     let body = FontId::body();
     let available = (content.width() - suffix - VALUE_GAP).max(0.);
     let title_width = body
@@ -40,9 +45,8 @@ pub(crate) fn value_row(
 }
 
 pub(crate) fn split_trailing(field: Rect, pad: f32, gap: f32, trailing_size: f32) -> [Rect; 2] {
-    use crate::canvas::vec2;
     row(
-        crate::math::inset_x(field, pad),
+        inset_x(field, pad),
         gap,
         [
             Item::stretch(vec2(0., field.height())),
@@ -60,12 +64,11 @@ pub(crate) fn stack_vertical(
     let top = value_h.map_or(bounds.top(), |h| {
         bounds.center().y - (label_h + gap + h) * 0.5
     });
-    let label = Rect::from_xywh(bounds.left(), top, bounds.width(), label_h);
+    let label = hbar(bounds, top, label_h);
     let value_top = label.bottom() + gap;
-    let value = Rect::from_xywh(
-        bounds.left(),
+    let value = hbar(
+        bounds,
         value_top,
-        bounds.width(),
         value_h.unwrap_or_else(|| (bounds.bottom() - value_top).max(0.)),
     );
     [label, value]
@@ -80,11 +83,11 @@ pub struct FormRow {
 }
 
 impl FormRow {
-    pub fn control_height(theme: &impl crate::Theme) -> f32 {
+    pub fn control_height(theme: &impl Theme) -> f32 {
         theme
             .sheet_style()
             .control_height
-            .max(crate::canvas::FontId::body().line_height().ceil())
+            .max(FontId::body().line_height().ceil())
     }
 
     pub fn entry(width: f32, title: &str) -> Self {
@@ -96,7 +99,6 @@ impl FormRow {
     }
 
     fn columns(width: f32, title: &str, minimum_field: Option<f32>) -> Self {
-        use crate::canvas::FontId;
         if title.is_empty() {
             return Self::default();
         }
@@ -121,20 +123,20 @@ impl FormRow {
     }
 
     pub fn slots(self, bounds: Rect) -> [Rect; 2] {
-        use crate::canvas::vec2;
         // Fixed-height hosts cannot make room for a second line.
         if self.extra_height > 0.
-            && bounds.height() >= self.extra_height + crate::canvas::FontId::body().line_height()
+            && bounds.height() >= self.extra_height + FontId::body().line_height()
         {
             return stack_vertical(bounds, self.extra_height - FORM_GAP, None, FORM_GAP);
         }
+        let gap = if self.label_width == 0. {
+            0.
+        } else {
+            FORM_GAP.min(bounds.width())
+        };
         row(
             bounds,
-            if self.label_width == 0. {
-                0.
-            } else {
-                FORM_GAP.min(bounds.width())
-            },
+            gap,
             [
                 Item::fixed(vec2(self.label_width, bounds.height())),
                 Item::stretch(vec2(0., bounds.height())),
@@ -166,10 +168,7 @@ impl Stack {
         }
     }
 
-    pub fn spacing(mut self, spacing: f32) -> Self {
-        self.spacing = spacing;
-        self
-    }
+    crate::setters!(spacing: f32);
 
     pub fn resolve<const N: usize>(self, bounds: Rect, items: [Item; N]) -> [Rect; N] {
         match self.direction {
@@ -182,20 +181,14 @@ impl Stack {
 /// Slide a fixed-size child into a column, clipping both paint and input.
 /// Returns the remaining column. Reversing a reveal preserves its current position.
 #[derive(Default)]
-pub struct Revealer(nori::animation::Transition);
+pub struct Revealer(Transition);
 
 impl Revealer {
     pub fn new(open: bool) -> Self {
-        Self(nori::animation::Transition::new(f64::from(open)))
+        Self(Transition::new(f64::from(open)))
     }
 
-    pub fn progress(
-        &mut self,
-        animating: &mut bool,
-        open: bool,
-        duration: std::time::Duration,
-    ) -> f32 {
-        use nori::animation::{Instant, Timing, ease_out_cubic};
+    pub fn progress(&mut self, animating: &mut bool, open: bool, duration: Duration) -> f32 {
         let motion = Timing {
             duration,
             easing: ease_out_cubic,
@@ -204,34 +197,33 @@ impl Revealer {
         self.0.value() as f32
     }
 
-    pub fn show<A: Copy + Eq + std::hash::Hash, T: crate::Theme>(
+    pub fn show<A: Copy + Eq + Hash, T: Theme>(
         &mut self,
-        frame: &mut crate::Frame<'_, A, T>,
+        frame: &mut Frame<'_, A, T>,
         area: Rect,
         height: f32,
         open: bool,
-        draw: impl FnOnce(&mut crate::Frame<'_, A, T>, Rect),
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> Rect {
         self.progress(
             &mut frame.controls.animating,
             open,
-            std::time::Duration::from_millis(250),
+            Duration::from_millis(250),
         );
         self.place(frame, area, height, open, draw)
     }
 
-    fn place<A: Copy + Eq + std::hash::Hash, T: crate::Theme>(
+    fn place<A: Copy + Eq + Hash, T: Theme>(
         &self,
-        frame: &mut crate::Frame<'_, A, T>,
+        frame: &mut Frame<'_, A, T>,
         area: Rect,
         height: f32,
         open: bool,
-        draw: impl FnOnce(&mut crate::Frame<'_, A, T>, Rect),
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> Rect {
         let mut rest = area;
         rest.min.y += self.height(height, open).min(area.height());
-        let mut clip = area;
-        clip.max.y = rest.min.y;
+        let clip = Rect::from_min_max(area.min, vec2(area.max.x, rest.min.y));
         if clip.height() <= 0. {
             return rest;
         }
@@ -257,20 +249,20 @@ impl Revealer {
 /// Only live entries take input. Sampling once before measuring keeps layout,
 /// clipping and hit testing in sync when the animation reverses.
 pub struct RevealedList<K, T> {
-    pub active: std::collections::HashMap<K, T>,
-    motion: std::collections::HashMap<K, (Revealer, Option<T>)>,
+    pub active: HashMap<K, T>,
+    motion: HashMap<K, (Revealer, Option<T>)>,
 }
 
 impl<K, T> Default for RevealedList<K, T> {
     fn default() -> Self {
         Self {
-            active: Default::default(),
-            motion: Default::default(),
+            active: HashMap::new(),
+            motion: HashMap::new(),
         }
     }
 }
 
-impl<K: Copy + Eq + std::hash::Hash, T> RevealedList<K, T> {
+impl<K: Copy + Eq + Hash, T> RevealedList<K, T> {
     /// Call before replacing the active children, for the keys to animate.
     pub fn transition(&mut self, key: K) {
         self.motion
@@ -288,7 +280,7 @@ impl<K: Copy + Eq + std::hash::Hash, T> RevealedList<K, T> {
         self.motion.clear();
     }
 
-    pub fn advance(&mut self, animating: &mut bool, duration: std::time::Duration) {
+    pub fn advance(&mut self, animating: &mut bool, duration: Duration) {
         self.motion.retain(|key, (reveal, leaving)| {
             let open = self.active.contains_key(key);
             if open {
@@ -311,13 +303,13 @@ impl<K: Copy + Eq + std::hash::Hash, T> RevealedList<K, T> {
             .map_or(0., |child| reveal.height(measure(child), active.is_some()))
     }
 
-    pub fn show<A: Copy + Eq + std::hash::Hash, S: crate::Theme>(
+    pub fn show<A: Copy + Eq + Hash, S: Theme>(
         &mut self,
         key: K,
-        frame: &mut crate::Frame<'_, A, S>,
+        frame: &mut Frame<'_, A, S>,
         area: Rect,
         measure: impl FnOnce(&T) -> f32,
-        draw: impl FnOnce(&mut crate::Frame<'_, A, S>, Rect, &mut T),
+        draw: impl FnOnce(&mut Frame<'_, A, S>, Rect, &mut T),
     ) -> Rect {
         let active = self.active.get_mut(&key);
         let open = active.is_some();

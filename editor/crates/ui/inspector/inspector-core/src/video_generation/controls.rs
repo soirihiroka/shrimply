@@ -1,9 +1,8 @@
 use super::*;
 use crate::{
     ControlKind as K, InspectorControl as C, InspectorControlAction as A, InspectorItem,
-    InspectorSection, NumberSpec,
+    InspectorSection,
 };
-use panko_core::fraction_as_f64;
 
 fn action(path: impl Into<String>, label: &str, action: A, enabled: bool) -> C {
     C::new(K::Action, path, label)
@@ -11,6 +10,7 @@ fn action(path: impl Into<String>, label: &str, action: A, enabled: bool) -> C {
         .sensitive(enabled)
         .action_sensitive(enabled)
 }
+
 impl InspectorController {
     pub fn video_generation_card(
         &self,
@@ -24,7 +24,7 @@ impl InspectorController {
             .project
             .borrow()
             .video_item(address)
-            .is_none_or(|item| item.video_generation.is_none())
+            .is_none_or(|i| i.video_generation.is_none())
         {
             return Ok(None);
         }
@@ -59,7 +59,7 @@ impl InspectorController {
                 let model = settings
                     .model
                     .as_ref()
-                    .and_then(|id| models.iter().find(|model| &model.id == id))
+                    .and_then(|id| models.iter().find(|m| &m.id == id))
                     .or_else(|| models.first())
                     .ok_or("Server has no video-generation models")?;
                 shrimply_video_generation::sync_settings(&mut settings, model);
@@ -74,9 +74,12 @@ impl InspectorController {
                     .sensitive(!active)
                     .immediate_commit("edit-video-generation"),
                 );
-                for (index, input) in model.inputs.iter().enumerate().filter(|(_, input)| {
-                    shrimply_video_generation::is_visible(input, &settings.inputs)
-                }) {
+                for (index, input) in model
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, i)| shrimply_video_generation::is_visible(i, &settings.inputs))
+                {
                     let path = format!("{INPUT_PREFIX}{model_id}/{index}");
                     let stored = settings
                         .inputs
@@ -116,18 +119,9 @@ impl InspectorController {
                                 ..
                             },
                             VideoGenerationValue::Number { value },
-                        ) => {
-                            let mut control =
-                                C::new(K::Fraction, path, label).value(value.to_string());
-                            control.number = NumberSpec {
-                                minimum: fraction_as_f64(*minimum),
-                                maximum: fraction_as_f64(*maximum),
-                                drag_step: fraction_as_f64(*step),
-                                digits: crate::tts::decimal_places(*step) as i32,
-                                unit: "",
-                            };
-                            control
-                        }
+                        ) => C::new(K::Fraction, path, label)
+                            .value(value.to_string())
+                            .number(crate::present::fraction_spec(*minimum, *maximum, *step)),
                         (
                             InputDefinition::Media {
                                 label,
@@ -148,13 +142,13 @@ impl InspectorController {
                                     .value(item.value.path().to_string_lossy()),
                                 );
                                 if *ordered {
-                                    for (label, offset, enabled) in [
+                                    for (lbl, offset, enabled) in [
                                         ("Move up", -1, media_index > 0),
                                         ("Move down", 1, media_index + 1 < items.len()),
                                     ] {
                                         controls.push(action(
                                             format!("{path}/{items_id}/{media_index}/{offset}"),
-                                            label,
+                                            lbl,
                                             A::MoveVideoGenerationMedia {
                                                 model: model_id,
                                                 input: index,
@@ -238,8 +232,7 @@ impl InspectorController {
             )
             .reset_video_field(
                 "/video_generation",
-                serde_json::to_value(VideoGenerationSettings::default())
-                    .expect("generation settings serialize"),
+                crate::present::json(&VideoGenerationSettings::default()),
                 "reset-video-generation",
             ),
         ))

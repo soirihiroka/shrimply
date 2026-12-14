@@ -470,8 +470,9 @@ impl App {
             self.graph_rows().unwrap().capture = Some((i, button));
         }
         let modifiers = FrameGraphModifiers {
-            control: self.primary(),
+            ctrl: self.primary(),
             shift: self.ui.modifiers.shift_key(),
+            ..Default::default()
         };
         self.graph_input(i, |core, plot| {
             core.begin_pointer(key, position(plot, point), modifiers)

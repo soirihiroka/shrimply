@@ -2,7 +2,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use shrimply_editor_state::player_state;
+use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_project_document::project::{self, Project, ProvisionalGesture};
 
 use crate::keyframe_graph::FrameGraphAction;
@@ -29,8 +29,8 @@ impl InspectorGraphEdit {
                 Ok(())
             }
             FrameGraphAction::KeysMoved(_) => {
-                if let Some(transaction) = self.transaction.as_mut() {
-                    transaction.apply(controller, |_| edit(action))
+                if let Some(tx) = self.transaction.as_mut() {
+                    tx.apply(controller, |_| edit(action))
                 } else if controller.control_edit_active() {
                     Err("Finish the current control gesture before editing another control".into())
                 } else {
@@ -38,10 +38,6 @@ impl InspectorGraphEdit {
                 }
             }
             FrameGraphAction::EditCancelled => self.cancel(controller),
-            FrameGraphAction::EditFinished => {
-                self.finish(controller)?;
-                edit(action)
-            }
             FrameGraphAction::HistoryRequested { redo } => {
                 self.finish(controller)?;
                 shrimply_editor_state::change_history(
@@ -60,17 +56,15 @@ impl InspectorGraphEdit {
     }
 
     pub fn finish(&mut self, controller: &InspectorController) -> Result<(), String> {
-        if let Some(transaction) = self.transaction.take() {
-            transaction.finish(controller)?;
-        }
-        Ok(())
+        self.transaction
+            .take()
+            .map_or(Ok(()), |tx| tx.finish(controller))
     }
 
     pub fn cancel(&mut self, controller: &InspectorController) -> Result<(), String> {
-        if let Some(transaction) = self.transaction.take() {
-            transaction.cancel(controller)?;
-        }
-        Ok(())
+        self.transaction
+            .take()
+            .map_or(Ok(()), |tx| tx.cancel(controller))
     }
 }
 
@@ -185,20 +179,17 @@ impl InspectorEditTransaction {
             self.baseline.copy_view_state_from(&project);
             *project = self.baseline.clone();
             drop(project);
-            player_state::refresh_project(
-                &controller.player_state,
-                player_state::ProjectChange {
-                    duration: Some(self.baseline.duration()),
-                    frame_rate: Some(self.baseline.fps),
-                    video: true,
-                    audio: true,
-                    audio_waveforms: true,
-                    audio_beats: true,
-                    captions: true,
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
+            controller.refresh(ProjectChange {
+                duration: Some(self.baseline.duration()),
+                frame_rate: Some(self.baseline.fps),
+                video: true,
+                audio: true,
+                audio_waveforms: true,
+                audio_beats: true,
+                captions: true,
+                inspector: true,
+                ..Default::default()
+            });
             self.changed = false;
         }
         Ok(())

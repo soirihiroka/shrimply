@@ -50,7 +50,7 @@ pub(super) async fn list_tts_models(
     let pref = preferences::snapshot(preferences);
     let server_url = pref.compute_server_url;
     let models = run_cancellable("TTS model discovery", &canceled, move || {
-        shrimply_tts::models(&server_url)
+        shrimply_rpc::block_on(shrimply_tts::models(&server_url)).map_err(|e| e.to_string())?
     })
     .await?;
     let default_model = select_model(
@@ -69,12 +69,14 @@ pub(super) async fn list_tts_models(
 }
 
 fn stt_models(server_url: &str) -> Result<Vec<String>, String> {
-    let mut models: Vec<_> = shrimply_compute_client::server_status(server_url)?
-        .capabilities
-        .into_iter()
-        .filter_map(|cap| cap.strip_prefix("stt:").map(str::to_string))
-        .filter(|m| !m.is_empty())
-        .collect();
+    let mut models: Vec<_> =
+        shrimply_rpc::block_on(shrimply_compute_client::server_status(server_url))
+            .map_err(|e| e.to_string())??
+            .capabilities
+            .into_iter()
+            .filter_map(|cap| cap.strip_prefix("stt:").map(str::to_string))
+            .filter(|m| !m.is_empty())
+            .collect();
     models.sort();
     models.dedup();
     Ok(models)
@@ -219,7 +221,7 @@ fn run_transcription(
         }
         let cancellation = shrimply_compute_client::CancellationToken::new(&server_url)?;
         *active_job.lock().expect("transcription job lock") = Some(cancellation.clone());
-        let result = shrimply_compute_client::transcribe(
+        let result = shrimply_rpc::block_on(shrimply_compute_client::transcribe(
             &server_url,
             &cancellation,
             &model,
@@ -229,7 +231,9 @@ fn run_transcription(
                 channels: 1,
             },
             |message| tracing::info!(chunk = index + 1, %message, "editing API transcription progress"),
-        );
+        ))
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
         active_job.lock().expect("transcription job lock").take();
         let transcription = result?;
         if canceled.is_cancelled() {
@@ -489,7 +493,8 @@ fn prepare_generated_tts(
 ) -> Result<(GeneratedOpus, shrimply_tts::TtsSettings), String> {
     use shrimply_tts::{InputDefinition, InputPurpose, TtsValue};
 
-    let models = shrimply_tts::models(&server_url)?;
+    let models =
+        shrimply_rpc::block_on(shrimply_tts::models(&server_url)).map_err(|e| e.to_string())??;
     let model = select_model(
         &models,
         |m| m.id.as_str(),
@@ -554,9 +559,13 @@ fn prepare_generated_tts(
     }
     shrimply_tts::set_text(&mut settings, &model, request.text);
     let speech_request = shrimply_tts::speech_request(&model, &settings)?;
-    let speech = shrimply_tts::synthesize(&server_url, &cancellation, &speech_request, |_| {
-        !cancellation.is_cancelled()
-    })?;
+    let speech = shrimply_rpc::block_on(shrimply_tts::synthesize(
+        &server_url,
+        &cancellation,
+        &speech_request,
+        |_| !cancellation.is_cancelled(),
+    ))
+    .map_err(|e| e.to_string())??;
     let audio = GeneratedOpus::save(
         &shrimply_path_core::project_directory_for(&project_path),
         &speech_request.filename,

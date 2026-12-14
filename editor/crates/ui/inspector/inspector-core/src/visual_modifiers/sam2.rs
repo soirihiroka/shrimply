@@ -5,13 +5,16 @@ use shrimply_visual_modifiers::{
     sam2::{Sam2Model, Sam2Modifier, Sam2PointLabel},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::AnalysisControlPresentation;
 use crate::{
-    AnalysisControlPresentation, InspectorControlAction, InspectorController, InspectorRuntime,
-    InspectorSection, InspectorTarget,
-    present::{action_button, choice, enum_text},
+    InspectorControlAction, InspectorController, InspectorRuntime, InspectorSection,
+    InspectorTarget,
+    present::{SectionBuilder, UNIT_X, action_button, choice, enum_text, layered_vec2, range},
 };
 
 pub const EDIT_COMMIT: &str = "edit-sam2-prompts";
+#[cfg(not(target_arch = "wasm32"))]
 pub const ANALYZE_TOOLTIP: &str =
     "Precompute compact CPU mask frames so normal playback does not run SAM2";
 
@@ -26,11 +29,10 @@ pub(super) fn presentation(
     modifier_id: uuid::Uuid,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
-    let base = format!("/modifiers/{index}/effect/effect/config");
-    let mut section = InspectorSection::default();
-    section.add(
+    let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
+    b.add(
         choice(
-            format!("{base}/model"),
+            b.path("model"),
             "Model",
             enum_text(value.model),
             &[
@@ -42,32 +44,27 @@ pub(super) fn presentation(
             EDIT_COMMIT,
         )
         .action(InspectorControlAction::SetSam2Model { modifier_id }),
+    )
+    .f32(
+        "threshold",
+        "Threshold",
+        &value.threshold,
+        range(-8.0, 8.0, ""),
+    )
+    .f32(
+        "softness",
+        "Edge softness",
+        &value.softness,
+        range(0.0, 8.0, ""),
     );
-    for (field, label, timeline, minimum) in [
-        ("threshold", "Threshold", &value.threshold, -8.0),
-        ("softness", "Edge softness", &value.softness, 0.0),
-    ] {
-        section.add(crate::present::layered_scalar(
-            format!("{base}/{field}"),
-            label,
-            timeline,
-            runtime,
-            crate::present::range(minimum, 8.0, ""),
-            8,
-            "visual-modifier-value",
-        ));
-    }
-    for (point_index, point) in value.points.iter().enumerate() {
-        section.add(
-            crate::present::layered_vec2(
-                format!("{base}/points/{point_index}/position"),
-                shrimply_i18n::text_args(
-                    "Point %{number}",
-                    &[("number", (point_index + 1).to_string())],
-                ),
+    for (pi, point) in value.points.iter().enumerate() {
+        b.add(
+            layered_vec2(
+                b.path(&format!("points/{pi}/position")),
+                shrimply_i18n::text_args("Point %{number}", &[("number", (pi + 1).to_string())]),
                 &point.position,
                 runtime,
-                crate::present::UNIT_X,
+                UNIT_X,
                 (["X", "Y"], false),
                 "visual-modifier-vector",
             )
@@ -76,9 +73,9 @@ pub(super) fn presentation(
                 point_id: point.id,
             }),
         );
-        section.add(
+        b.add(
             choice(
-                format!("{base}/points/{point_index}/label"),
+                b.path(&format!("points/{pi}/label")),
                 "Point type",
                 enum_text(point.label),
                 &[("foreground", "Foreground"), ("background", "Background")],
@@ -89,9 +86,9 @@ pub(super) fn presentation(
                 point_id: point.id,
             }),
         );
-        section.add(
+        b.add(
             action_button(
-                format!("{base}/points/{point_index}/remove"),
+                b.path(&format!("points/{pi}/remove")),
                 "",
                 "Remove point",
                 "user-trash-symbolic",
@@ -104,9 +101,9 @@ pub(super) fn presentation(
         );
     }
     if let Some(box_prompt) = value.box_prompt {
-        section.add(
+        b.add(
             action_button(
-                format!("{base}/box_prompt/remove"),
+                b.path("box_prompt/remove"),
                 "Box",
                 "Remove box",
                 "user-trash-symbolic",
@@ -131,8 +128,8 @@ pub(super) fn presentation(
             prompt_signature,
             can_analyze,
         );
-        section.add(super::modifier_analysis_control(
-            format!("{base}/analyze"),
+        b.add(super::modifier_analysis_control(
+            b.path("analyze"),
             analysis,
             InspectorControlAction::ToggleSam2Analysis {
                 modifier_id,
@@ -142,14 +139,10 @@ pub(super) fn presentation(
             },
         ));
     }
-    section.add(crate::present::toggle(
-        format!("{base}/invert"),
-        "Invert",
-        value.invert,
-        EDIT_COMMIT,
-    ));
-    section.set_target(modifier_id);
-    section
+    #[cfg(target_arch = "wasm32")]
+    let _ = address;
+    b.toggle("invert", "Invert", value.invert, EDIT_COMMIT);
+    b.finish(Some(modifier_id))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -188,14 +181,14 @@ impl InspectorController {
     pub(crate) fn poll_sam2_analysis(&self) -> bool {
         let changed = {
             let mut active = self.sam2_analysis_transitions.borrow_mut();
-            let previous_count = active.len();
-            active.retain(|target, (generation, signature)| {
+            let prev = active.len();
+            active.retain(|target, (generation, sig)| {
                 matches!(
-                    sam2_analysis::get_for_prompt(target, *generation, *signature),
+                    sam2_analysis::get_for_prompt(target, *generation, *sig),
                     Some(sam2_analysis::Status::Running { .. } | sam2_analysis::Status::Cancelling)
                 )
             });
-            previous_count != active.len()
+            prev != active.len()
         };
         if changed {
             self.refresh_analysis_output();
@@ -210,11 +203,9 @@ impl InspectorController {
         model: Sam2Model,
     ) -> Result<(), String> {
         self.edit_sam2(target, modifier_id, true, |sam2| {
-            if sam2.model == model {
-                return Ok(false);
-            }
+            let changed = sam2.model != model;
             sam2.model = model;
-            Ok(true)
+            Ok(changed)
         })
     }
 
@@ -226,38 +217,32 @@ impl InspectorController {
         first: f64,
         second: f64,
     ) -> Result<(), String> {
-        if !first.is_finite()
-            || !second.is_finite()
-            || !(0.0..=1.0).contains(&first)
-            || !(0.0..=1.0).contains(&second)
-        {
-            return Err("SAM2 point coordinates must be between 0 and 1".to_string());
+        if !(0.0..=1.0).contains(&first) || !(0.0..=1.0).contains(&second) {
+            return Err("SAM2 point coordinates must be between 0 and 1".into());
         }
         let path = {
             let project = self.project.borrow();
             let item = project
                 .video_item(crate::timeline::video_item_address(target)?)
-                .ok_or_else(|| "SAM2 item is no longer available".to_string())?;
-            let (modifier_index, modifier) = item
+                .ok_or("SAM2 item is no longer available")?;
+            let (mi, modifier) = item
                 .modifiers
                 .iter()
                 .enumerate()
-                .find(|(_, modifier)| modifier.id == modifier_id)
-                .ok_or_else(|| "SAM2 modifier is no longer available".to_string())?;
+                .find(|(_, m)| m.id == modifier_id)
+                .ok_or("SAM2 modifier is no longer available")?;
             let ModifierEffect::Raster(effect) = &modifier.effect else {
-                return Err("SAM2 modifier is no longer available".to_string());
+                return Err("SAM2 modifier is no longer available".into());
             };
             let RasterModifierEffect::Sam2(sam2) = &**effect else {
-                return Err("SAM2 modifier is no longer available".to_string());
+                return Err("SAM2 modifier is no longer available".into());
             };
-            let point_index = sam2
+            let pi = sam2
                 .points
                 .iter()
-                .position(|point| point.id == point_id)
-                .ok_or_else(|| "SAM2 point is no longer available".to_string())?;
-            format!(
-                "/modifiers/{modifier_index}/effect/effect/config/points/{point_index}/position"
-            )
+                .position(|p| p.id == point_id)
+                .ok_or("SAM2 point is no longer available")?;
+            format!("/modifiers/{mi}/effect/effect/config/points/{pi}/position")
         };
         self.set_vector2_value(
             target,
@@ -279,13 +264,11 @@ impl InspectorController {
             let point = sam2
                 .points
                 .iter_mut()
-                .find(|point| point.id == point_id)
+                .find(|p| p.id == point_id)
                 .ok_or("SAM2 point is no longer available")?;
-            if point.label == label {
-                return Ok(false);
-            }
+            let changed = point.label != label;
             point.label = label;
-            Ok(true)
+            Ok(changed)
         })
     }
 
@@ -296,12 +279,12 @@ impl InspectorController {
         point_id: uuid::Uuid,
     ) -> Result<(), String> {
         self.edit_sam2(target, modifier_id, false, |sam2| {
-            let index = sam2
+            let i = sam2
                 .points
                 .iter()
-                .position(|point| point.id == point_id)
+                .position(|p| p.id == point_id)
                 .ok_or("SAM2 point is no longer available")?;
-            sam2.points.remove(index);
+            sam2.points.remove(i);
             if sam2.points.is_empty() && sam2.box_prompt.is_none() {
                 sam2.seed_position = None;
             }
@@ -316,10 +299,7 @@ impl InspectorController {
         box_id: uuid::Uuid,
     ) -> Result<(), String> {
         self.edit_sam2(target, modifier_id, false, |sam2| {
-            if sam2
-                .box_prompt
-                .is_none_or(|box_prompt| box_prompt.id != box_id)
-            {
+            if sam2.box_prompt.is_none_or(|b| b.id != box_id) {
                 return Err("SAM2 box is no longer available".into());
             }
             sam2.box_prompt = None;
@@ -347,12 +327,10 @@ impl InspectorController {
             target,
             modifier_id,
             "SAM2 modifier is no longer available",
-            extract_sam2,
+            super::extract_raster!(Sam2),
         )?;
-        let current_generation = sam2.analysis_generation;
-        let prompt_signature = sam2.prompt_signature();
-        if let Some((run_id, _)) =
-            sam2_analysis::active_run(&analysis_target, current_generation, prompt_signature)
+        let (generation, sig) = (sam2.analysis_generation, sam2.prompt_signature());
+        if let Some((run_id, _)) = sam2_analysis::active_run(&analysis_target, generation, sig)
             && sam2_analysis::cancel(&analysis_target, run_id)
         {
             drop(project);
@@ -360,27 +338,26 @@ impl InspectorController {
             return Ok(());
         }
         if sam2.points.is_empty() && sam2.box_prompt.is_none() {
-            return Err("SAM2 analysis requires a point or box prompt".to_string());
+            return Err("SAM2 analysis requires a point or box prompt".into());
         }
-        let next_generation = current_generation.wrapping_add(1).max(1);
-        sam2.analysis_generation = next_generation;
+        let next_gen = generation.wrapping_add(1).max(1);
+        sam2.analysis_generation = next_gen;
         shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
         drop(project);
         sam2_analysis::start(
             analysis_target.clone(),
-            next_generation,
+            next_gen,
             sam2_analysis::Status::Running {
-                message: "Sending request…".to_string(),
+                message: "Sending request…".into(),
                 completed_frames: 0,
                 total_frames: 0,
-                prompt_signature,
+                prompt_signature: sig,
                 server_url,
             },
         );
-        // Observe completion independently of which inspector card is visible.
         self.sam2_analysis_transitions
             .borrow_mut()
-            .insert(analysis_target, (next_generation, prompt_signature));
+            .insert(analysis_target, (next_gen, sig));
         self.refresh_analysis_output();
         Ok(())
     }
@@ -404,7 +381,7 @@ impl InspectorController {
             modifier_id,
             EDIT_COMMIT,
             "SAM2 modifier is no longer available",
-            extract_sam2,
+            super::extract_raster!(Sam2),
             |sam2| {
                 if !edit(sam2)? {
                     return Ok(false);
@@ -420,15 +397,5 @@ impl InspectorController {
                 Ok(true)
             },
         )
-    }
-}
-
-fn extract_sam2(effect: &mut ModifierEffect) -> Option<&mut Sam2Modifier> {
-    match effect {
-        ModifierEffect::Raster(e) => match &mut **e {
-            RasterModifierEffect::Sam2(v) => Some(v),
-            _ => None,
-        },
-        _ => None,
     }
 }

@@ -56,15 +56,12 @@ pub(crate) fn card(item: &shrimply_project_document::project::VideoItem) -> Insp
     let VideoItemContent::Pdf(pdf) = &item.content else {
         panic!("PDF inspector card requires a PDF video item")
     };
-    let mut section = InspectorSection::default();
-    match pages(&item.file) {
+    let control = match pages(&item.file) {
         PdfPages::Loading => {
-            section.add(
-                InspectorControl::new(ControlKind::InfoLoading, "", "").value("Loading pages…"),
-            );
+            InspectorControl::new(ControlKind::InfoLoading, "", "").value("Loading pages…")
         }
         PdfPages::Failed(error) => {
-            section.add(InspectorControl::new(ControlKind::ReadOnly, "", "Error").value(error));
+            InspectorControl::new(ControlKind::ReadOnly, "", "Error").value(error)
         }
         PdfPages::Ready(pages) => {
             let last_page = u32::try_from(pages.len() - 1).expect("PDF page count must fit u32");
@@ -73,27 +70,28 @@ pub(crate) fn card(item: &shrimply_project_document::project::VideoItem) -> Insp
             } else {
                 shrimply_i18n::text_args("%{count} pages", &[("count", pages.len().to_string())])
             };
-            section.add(
-                InspectorControl::new(ControlKind::Number, PAGE_PATH, "Page")
-                    .subtitle(page_count)
-                    .value((pdf.page.min(last_page) + 1).to_string())
-                    .number(NumberSpec {
-                        minimum: 1.0,
-                        maximum: pages.len() as f64,
-                        drag_step: 1.0,
-                        digits: 0,
-                        ..NumberSpec::default()
-                    })
-                    .integer()
-                    .immediate_commit("pdf-page"),
-            );
+            InspectorControl::new(ControlKind::Number, PAGE_PATH, "Page")
+                .subtitle(page_count)
+                .value((pdf.page.min(last_page) + 1).to_string())
+                .number(NumberSpec {
+                    minimum: 1.0,
+                    maximum: pages.len() as f64,
+                    drag_step: 1.0,
+                    digits: 0,
+                    ..NumberSpec::default()
+                })
+                .integer()
+                .immediate_commit("pdf-page")
         }
-    }
-    InspectorItem::new("pdf", "PDF", section).reset_video_field(
-        PAGE_PATH,
-        serde_json::Value::from(0),
-        "reset-pdf-page",
+    };
+    InspectorItem::new(
+        "pdf",
+        "PDF",
+        InspectorSection {
+            controls: vec![control],
+        },
     )
+    .reset_video_field(PAGE_PATH, serde_json::Value::from(0), "reset-pdf-page")
 }
 
 impl InspectorController {
@@ -134,14 +132,14 @@ impl InspectorController {
                 .video_item(address)
                 .ok_or("video item is no longer available")?;
             if !matches!(item.content, VideoItemContent::Pdf(_)) {
-                return Err("video item is not a PDF".to_string());
+                return Err("video item is not a PDF".into());
             }
             item.file.clone()
         };
         let pages = match pages(&source) {
-            PdfPages::Ready(pages) => pages,
-            PdfPages::Loading => return Err("PDF pages are still loading".to_string()),
-            PdfPages::Failed(error) => return Err(error),
+            PdfPages::Ready(p) => p,
+            PdfPages::Loading => return Err("PDF pages are still loading".into()),
+            PdfPages::Failed(e) => return Err(e),
         };
         let size = pages
             .get(page as usize)
@@ -161,8 +159,8 @@ impl InspectorController {
                 panko::Vec2::new(item.source_width as f32, item.source_height as f32) * 0.5;
             let new_center = panko::Vec2::new(size.width as f32, size.height as f32) * 0.5;
             recenter_default_anchor(&mut item.transform, old_center, new_center);
-            if let Some(transform) = &mut item.default_transform {
-                recenter_default_anchor(transform, old_center, new_center);
+            if let Some(t) = &mut item.default_transform {
+                recenter_default_anchor(t, old_center, new_center);
             }
             let VideoItemContent::Pdf(pdf) = &mut item.content else {
                 unreachable!()

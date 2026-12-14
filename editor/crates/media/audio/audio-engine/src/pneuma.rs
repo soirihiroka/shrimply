@@ -81,7 +81,7 @@ pub(crate) fn source(
             return Err("Voice conversion canceled".into());
         }
         let cancellation = shrimply_compute_client::CancellationToken::new(&server_url)?;
-        let converted = shrimply_compute_client::pneuma::convert(
+        let converted = shrimply_rpc::block_on(shrimply_compute_client::pneuma::convert(
             shrimply_compute_client::pneuma::ConvertRequest {
                 model: &voice_change.model,
                 input: &upload,
@@ -95,7 +95,8 @@ pub(crate) fn source(
             &server_url,
             &cancellation,
             || !cancelled() && original.is_current(),
-        )?;
+        ))
+        .map_err(|e| e.to_string())??;
         original.ensure_current()?;
         super::codec::stage_opus_file(&output, false, |staged| {
             super::codec::transcode_bytes_to_opus(

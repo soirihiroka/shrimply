@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Asset, AssetSnapshot};
-use reqwest::{blocking::Client, header, redirect::Policy};
+use reqwest::{Client, header, redirect::Policy};
 use shrimply_resource_pipeline::{cache::Cache, fingerprint};
 use std::{
     hash::Hash,
@@ -32,7 +32,7 @@ pub struct Download {
     max_age: Option<Duration>,
 }
 
-type Slot<T> = Mutex<Option<Arc<T>>>;
+type Slot<T> = tokio::sync::Mutex<Option<Arc<T>>>;
 
 struct SlotCache<K, T>(OnceLock<Mutex<Cache<K, Slot<T>>>>);
 
@@ -53,7 +53,7 @@ impl<K: Clone + Eq + Hash, T> SlotCache<K, T> {
         if let Some(slot) = cache.get(key) {
             return slot;
         }
-        let slot = Arc::new(Mutex::new(None));
+        let slot = Arc::new(tokio::sync::Mutex::new(None));
         cache.insert(key.clone(), slot.clone(), reservation);
         slot
     }
@@ -95,29 +95,55 @@ pub fn clear_cache() {
 }
 
 pub fn load(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
-    request(url, max_bytes, false)
+    shrimply_rpc::block_on(request_async(url, max_bytes, false)).map_err(|e| e.to_string())?
 }
 
 /// Hosts can explicitly revalidate; remote resources are never polled by file watchers.
 pub fn refresh(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
-    request(url, max_bytes, true)
+    shrimply_rpc::block_on(request_async(url, max_bytes, true)).map_err(|e| e.to_string())?
+}
+
+async fn read_response_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    reserve: usize,
+) -> Result<Option<Vec<u8>>, reqwest::Error> {
+    let mut out = Vec::with_capacity(reserve.min(max_bytes));
+    while let Some(chunk) = response.chunk().await? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Ok(None);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Some(out))
 }
 
 /// Fetch the complete response for a project server capture.
 pub fn copy_once(url: &str, mut destination: impl io::Write) -> Result<u64, String> {
-    let mut response = client()?
-        .get(normalized_url(url)?)
-        .header(header::ACCEPT_ENCODING, "identity")
-        .timeout(CAPTURE_TIMEOUT)
-        .send()
-        .map_err(|e| e.without_url().to_string())?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err(format!(
-            "HTTP {} while capturing a complete resource",
-            response.status()
-        ));
-    }
-    io::copy(&mut response, &mut destination).map_err(|e| e.to_string())
+    let url = normalized_url(url)?;
+    let client = client()?.clone();
+    shrimply_rpc::block_on(async move {
+        let mut response = client
+            .get(url)
+            .header(header::ACCEPT_ENCODING, "identity")
+            .timeout(CAPTURE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(format!(
+                "HTTP {} while capturing a complete resource",
+                response.status()
+            ));
+        }
+        let mut total = 0_u64;
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            destination.write_all(&chunk).map_err(|e| e.to_string())?;
+            total += chunk.len() as u64;
+        }
+        Ok(total)
+    })
+    .map_err(|e| e.to_string())?
 }
 
 /// Expire an observed URL without network I/O.
@@ -125,10 +151,14 @@ pub fn invalidate(url: &str) -> Result<(), String> {
     let url = canonical_url(url)?;
     RANGES.lock().remove(&probe_key(url.as_str().into()));
     let slot = DOWNLOADS.lock().get(&url);
-    if let Some(slot) = slot
-        && let Some(previous) = slot.lock().expect("HTTP asset response poisoned").as_mut()
-    {
-        Arc::make_mut(previous).expires = Instant::now();
+    if let Some(slot) = slot {
+        if let Ok(mut guard) = slot.try_lock()
+            && let Some(previous) = guard.as_mut()
+        {
+            Arc::make_mut(previous).expires = Instant::now();
+        } else {
+            DOWNLOADS.lock().remove(&url);
+        }
     }
     Ok(())
 }
@@ -240,12 +270,16 @@ fn download_bytes(url: &str, d: &Download) -> usize {
         + size_of::<Slot<Download>>()
 }
 
-fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, String> {
+async fn request_async(
+    url: &str,
+    max_bytes: usize,
+    refresh: bool,
+) -> Result<Arc<Download>, String> {
     let client = client()?;
     let url = canonical_url(url)?;
     let slot = DOWNLOADS.slot(&url, size_of::<Slot<Download>>() + url.len());
     // Only requests for this URL serialize. Other assets load independently.
-    let mut retained = slot.lock().expect("HTTP asset response poisoned");
+    let mut retained = slot.lock().await;
     if refresh && let Some(previous) = retained.as_mut() {
         Arc::make_mut(previous).expires = Instant::now();
     }
@@ -264,7 +298,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     let disk_path = google_font_disk_cache_path(&url);
     if !refresh
         && let Some(path) = &disk_path
-        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(bytes) = tokio::fs::read(path).await
         && !bytes.is_empty()
         && bytes.len() <= max_bytes
     {
@@ -292,17 +326,18 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     }
     let response = req
         .send()
+        .await
         .map_err(|e| format!("could not download asset '{url}': {e}"))?;
     let status = response.status();
-    let headers = response.headers();
+    let headers = response.headers().clone();
     let not_modified = status == reqwest::StatusCode::NOT_MODIFIED;
     let previous_max_age = not_modified
         .then(|| retained.as_ref().and_then(|p| p.max_age))
         .flatten();
-    let (no_store, max_age, expires) = cache_policy(headers, previous_max_age);
-    let mut content_type = header_str(headers, header::CONTENT_TYPE).map(str::to_owned);
-    let mut etag = header_str(headers, header::ETAG).map(str::to_owned);
-    let mut last_modified = header_str(headers, header::LAST_MODIFIED).map(str::to_owned);
+    let (no_store, max_age, expires) = cache_policy(&headers, previous_max_age);
+    let mut content_type = header_str(&headers, header::CONTENT_TYPE).map(str::to_owned);
+    let mut etag = header_str(&headers, header::ETAG).map(str::to_owned);
+    let mut last_modified = header_str(&headers, header::LAST_MODIFIED).map(str::to_owned);
     let (bytes, digest) = if not_modified {
         let previous = retained
             .as_ref()
@@ -322,7 +357,8 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         {
             return Err(BUDGET_ERR.into());
         }
-        let bytes = crate::read_limited(response, max_bytes, 0)
+        let bytes = read_response_limited(response, max_bytes, 0)
+            .await
             .map_err(|e| format!("could not read remote asset '{url}': {e}"))?
             .ok_or(BUDGET_ERR)?;
         let digest = fingerprint::digest(&bytes);
@@ -341,11 +377,12 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         *retained = None;
     } else {
         if !not_modified
-            && let Some(path) = &disk_path
+            && let Some(path) = disk_path
             && let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_ok()
+            && tokio::fs::create_dir_all(parent).await.is_ok()
         {
-            let _ = crate::write_atomic(path, &downloaded.bytes);
+            let data = downloaded.bytes.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::write_atomic(&path, &data)).await;
         }
         *retained = Some(downloaded.clone());
         let size = download_bytes(&url, &downloaded);
@@ -418,9 +455,17 @@ pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
 }
 
 fn load_range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Result<Arc<Range>> {
+    let validator_owned = validator.cloned();
+    shrimply_rpc::block_on(load_range_async(key, validator_owned))?
+}
+
+async fn load_range_async(
+    key: RangeKey,
+    validator: Option<header::HeaderValue>,
+) -> io::Result<Arc<Range>> {
     let expected = (key.end - key.start + 1) as usize;
     let slot = RANGES.slot(&key, expected + key.url.len() + size_of::<Range>());
-    let mut state = slot.lock().expect("HTTP video range cache poisoned");
+    let mut state = slot.lock().await;
     if let Some(cached) = state.as_ref()
         && Instant::now() < cached.expires
     {
@@ -434,6 +479,7 @@ fn load_range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Res
         .header(header::RANGE, format!("bytes={start}-{end}"))
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
+        .await
         .map_err(io::Error::other)?;
     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(io::Error::other(format!(
@@ -442,9 +488,9 @@ fn load_range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Res
         )));
     }
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid video Content-Range");
-    let headers = response.headers();
-    let (no_store, _, expires) = cache_policy(headers, None);
-    let (bounds, length) = header_str(headers, header::CONTENT_RANGE)
+    let headers = response.headers().clone();
+    let (no_store, _, expires) = cache_policy(&headers, None);
+    let (bounds, length) = header_str(&headers, header::CONTENT_RANGE)
         .and_then(|v| v.strip_prefix("bytes "))
         .and_then(|v| v.split_once('/'))
         .ok_or_else(invalid)?;
@@ -464,12 +510,14 @@ fn load_range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Res
         .filter(|etag| !etag.as_bytes().starts_with(b"W/"))
         .or_else(|| headers.get(header::LAST_MODIFIED))
         .cloned();
-    if validator.is_some() && observed.as_ref() != validator {
+    if validator.is_some() && observed != validator {
         return Err(io::Error::other(
             "video source changed during byte-range read",
         ));
     }
-    let bytes = crate::read_limited(response, expected, expected)?
+    let bytes = read_response_limited(response, expected, expected)
+        .await
+        .map_err(io::Error::other)?
         .filter(|b| b.len() == expected)
         .ok_or_else(invalid)?;
     static UNVALIDATED: AtomicU64 = AtomicU64::new(0);

@@ -171,11 +171,25 @@ pub fn draw(
         },
         controls: &mut app.ui.controls,
     };
-    let draw_chrome = |ui: &mut Ui<'_>, nodes: &mut Nodes| {
+    let chrome_key = (
+        maximized,
+        [
+            buttons.leading.len() as u8,
+            buttons.trailing.len() as u8,
+            u8::from(window.active()),
+        ],
+    );
+    let draw_chrome = |ui: &mut Ui<'_>,
+                       chrome: &mut Option<nori_ui::Layer<Action, (bool, [u8; 3])>>,
+                       nodes: &mut Nodes| {
         let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
         ui.window_handle(header);
         nodes.push(("window.title", "drag-region", header));
-        header_controls.draw(ui, maximized, Action::Window);
+        let layer = chrome
+            .get_or_insert_with(|| ui.controls.mount().expect("mounted Nori controls").layer());
+        layer.draw(ui, header, &chrome_key, |ui, _| {
+            header_controls.draw(ui, maximized, Action::Window);
+        });
     };
     let mut popup_focus = None;
     if app.ui.presenter.is_some() {
@@ -186,7 +200,7 @@ pub fn draw(
         #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &mut app.screen {
             let mut preview = body(size, theme.header_style().height);
-            draw_chrome(&mut ui, &mut app.ui.nodes);
+            draw_chrome(&mut ui, &mut app.ui.chrome, &mut app.ui.nodes);
             {
                 let title = header_controls.title_bounds(0., 0., 0.);
                 let mut label = nori_ui::Label::new(&revision.title);
@@ -208,14 +222,16 @@ pub fn draw(
                     revision.rail_visible.get(),
                 );
                 app.ui.nodes.push(("preview", "canvas", preview));
-                if let Err(error) = playback.preview().draw_preview(
-                    &revision.render_prefs.borrow(),
-                    &canvas,
-                    gpu,
-                    preview,
-                    scale,
-                    theme.colors.window_bg,
-                ) {
+                if let Err(error) = playback
+                    .preview(&mut revision.preview_overlay)
+                    .draw_preview(
+                        &revision.render_prefs.borrow(),
+                        &mut ui,
+                        gpu,
+                        preview,
+                        scale,
+                    )
+                {
                     revision.error = Some(error);
                 }
             }
@@ -319,7 +335,7 @@ pub fn draw(
         }
 
         if !matches!(&app.screen, Screen::Editor(editor) if editor.fullscreen) {
-            draw_chrome(&mut ui, &mut app.ui.nodes);
+            draw_chrome(&mut ui, &mut app.ui.chrome, &mut app.ui.nodes);
         }
         #[cfg(not(target_arch = "wasm32"))]
         let ready = app.overlays.as_ref().expect("active renderer").is_ready()

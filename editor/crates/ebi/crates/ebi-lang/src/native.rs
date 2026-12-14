@@ -524,14 +524,8 @@ pub(crate) fn make_element_with_geometry(
                 .map(text::Cursor::list)
                 .transpose()?
                 .unwrap_or_default(),
-            white_space: a
-                .opt_str("white_space")?
-                .map(text::WhiteSpace::parse)
-                .transpose()?,
-            overflow_wrap: a
-                .opt_str("overflow_wrap")?
-                .map(text::OverflowWrap::parse)
-                .transpose()?,
+            white_space: a.opt_parsed("white_space", text::WhiteSpace::parse)?,
+            overflow_wrap: a.opt_parsed("overflow_wrap", text::OverflowWrap::parse)?,
             ..Default::default()
         },
         x_align: a.enum_or("x_align", default_align)?,
@@ -541,16 +535,9 @@ pub(crate) fn make_element_with_geometry(
             PositionMode::default(),
             PositionMode::parse,
         )?,
-        direction: match a.opt_str("flex_direction")? {
-            Some("row") => Some(Direction::Row),
-            Some("column") => Some(Direction::Column),
-            Some(other) => {
-                return Err(format!(
-                    "unknown flex_direction {other:?}; use row or column"
-                ));
-            }
-            None => (name == "Box").then_some(Direction::Column),
-        },
+        direction: a
+            .opt_parsed("flex_direction", Direction::parse)?
+            .or_else(|| (name == "Box").then_some(Direction::Column)),
         flex: args.contains_key("flex_direction"),
         flex_grow: number(args, "flex_grow", 0.into())?,
         flex_shrink: number(args, "flex_shrink", 1.into())?,

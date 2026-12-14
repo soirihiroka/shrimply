@@ -147,14 +147,7 @@ mod installed {
             }
             Err(error) => Some(error),
         };
-        families.sort_by(|l, r| {
-            l.name
-                .to_lowercase()
-                .cmp(&r.name.to_lowercase())
-                .then_with(|| {
-                    (l.source == FontSource::Google).cmp(&(r.source == FontSource::Google))
-                })
-        });
+        families.sort_by_cached_key(|f| (f.name.to_lowercase(), f.source == FontSource::Google));
         families.dedup_by(|l, r| l.source == r.source && l.name.eq_ignore_ascii_case(&r.name));
         FontCatalog {
             families,
@@ -223,71 +216,91 @@ mod installed {
     }
 
     pub fn lookup_google_family(input: &str) -> Result<GoogleFamily, String> {
-        lookup_css_family(&normalize_google_query(input)?)
+        let query = normalize_google_query(input)?;
+        shrimply_rpc::block_on(lookup_css_family(&query))
+            .map_err(|e| format!("could not query Google Fonts: {e}"))?
     }
 
     pub fn download_google_family(family: &GoogleFamily) -> Result<FontFamily, String> {
-        let mut filenames = HashSet::new();
-        let mut faces = Vec::new();
-        let client = http_client()?;
-        for face in &family.faces {
-            if !filenames.insert(face.filename.clone()) {
-                continue;
+        let faces = shrimply_rpc::block_on(async {
+            let mut filenames = HashSet::new();
+            let mut faces = Vec::new();
+            let client = shrimply_compute_client::http_client();
+            for face in &family.faces {
+                if !filenames.insert(face.filename.clone()) {
+                    continue;
+                }
+                let url = face
+                    .source_url
+                    .clone()
+                    .ok_or_else(|| format!("{} has no download URL", face.filename))?;
+                let response = client
+                    .get(url.clone())
+                    .timeout(REQUEST_TIMEOUT)
+                    .header(reqwest::header::USER_AGENT, "Shrimply Google Fonts")
+                    .send()
+                    .await
+                    .map_err(|e| format!("could not download {}: {e}", face.filename))?;
+                if !response.status().is_success() {
+                    return Err(format!(
+                        "could not download {}: HTTP {}",
+                        face.filename,
+                        response.status()
+                    ));
+                }
+                let data =
+                    shrimply_compute_client::read_limited(response, MAX_RESPONSE_BYTES).await?;
+                let font = FontFace::new(data.clone(), 0, MAX_RESPONSE_BYTES)
+                    .map_err(|e| format!("{}: {e}", face.filename))?;
+                faces.push(DownloadedFace {
+                    metadata: face.clone(),
+                    source_url: url.to_string(),
+                    data,
+                    axes: font.axes(),
+                });
             }
-            let url = face
-                .source_url
-                .clone()
-                .ok_or_else(|| format!("{} has no download URL", face.filename))?;
-            let response = client
-                .get(url.clone())
-                .send()
-                .map_err(|e| format!("could not download {}: {e}", face.filename))?;
-            if !response.status().is_success() {
+            if faces.is_empty() {
                 return Err(format!(
-                    "could not download {}: HTTP {}",
-                    face.filename,
-                    response.status()
+                    "Google Fonts returned no files for {}",
+                    family.name
                 ));
             }
-            let data = limited_bytes(response)?;
-            let font = FontFace::new(data.clone(), 0, MAX_RESPONSE_BYTES)
-                .map_err(|e| format!("{}: {e}", face.filename))?;
-            faces.push(DownloadedFace {
-                metadata: face.clone(),
-                source_url: url.to_string(),
-                data,
-                axes: font.axes(),
-            });
-        }
-        if faces.is_empty() {
-            return Err(format!(
-                "Google Fonts returned no files for {}",
-                family.name
-            ));
-        }
+            Ok(faces)
+        })
+        .map_err(|e| format!("could not download Google Fonts: {e}"))??;
         store_family(family, &faces)
     }
 
     fn preview_google_family(family: &GoogleFamily) -> Result<FontFace, String> {
-        let client = http_client()?;
-        for face in family.faces.iter().rev() {
-            let Some(url) = face.source_url.as_ref() else {
-                continue;
-            };
-            let response = client
-                .get(url.clone())
-                .send()
-                .map_err(|e| format!("could not download {} preview: {e}", family.name))?;
-            if response.status().is_success()
-                && let Ok(face) = FontFace::new(limited_bytes(response)?, 0, MAX_RESPONSE_BYTES)
-            {
-                return Ok(face);
+        shrimply_rpc::block_on(async {
+            let client = shrimply_compute_client::http_client();
+            for face in family.faces.iter().rev() {
+                let Some(url) = face.source_url.as_ref() else {
+                    continue;
+                };
+                let response = client
+                    .get(url.clone())
+                    .timeout(REQUEST_TIMEOUT)
+                    .header(reqwest::header::USER_AGENT, "Shrimply Google Fonts")
+                    .send()
+                    .await
+                    .map_err(|e| format!("could not download {} preview: {e}", family.name))?;
+                if response.status().is_success()
+                    && let Ok(face) = FontFace::new(
+                        shrimply_compute_client::read_limited(response, MAX_RESPONSE_BYTES).await?,
+                        0,
+                        MAX_RESPONSE_BYTES,
+                    )
+                {
+                    return Ok(face);
+                }
             }
-        }
-        Err(format!(
-            "Google Fonts returned no usable preview for {}",
-            family.name
-        ))
+            Err(format!(
+                "Google Fonts returned no usable preview for {}",
+                family.name
+            ))
+        })
+        .map_err(|e| format!("could not download {} preview: {e}", family.name))?
     }
 
     fn query_list<T, P: rusqlite::Params>(
@@ -301,18 +314,20 @@ mod installed {
         rows.collect::<Result<Vec<_>, _>>().map_err(database_error)
     }
 
+    fn google_family_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FontFamily> {
+        Ok(FontFamily {
+            name: r.get(0)?,
+            source: FontSource::Google,
+            revision: r.get(1)?,
+        })
+    }
+
     pub fn cached_google_families() -> Result<Vec<FontFamily>, String> {
         query_list(
             &connection()?,
             "SELECT name, revision FROM families ORDER BY name COLLATE NOCASE",
             [],
-            |r| {
-                Ok(FontFamily {
-                    name: r.get(0)?,
-                    source: FontSource::Google,
-                    revision: r.get(1)?,
-                })
-            },
+            google_family_row,
         )
     }
 
@@ -321,31 +336,24 @@ mod installed {
             .query_row(
                 "SELECT name, revision FROM families WHERE name = ?1 COLLATE NOCASE",
                 [name],
-                |r| {
-                    Ok(FontFamily {
-                        name: r.get(0)?,
-                        source: FontSource::Google,
-                        revision: r.get(1)?,
-                    })
-                },
+                google_family_row,
             )
             .optional()
             .map_err(database_error)
     }
 
     fn cached_preview_face(name: &str) -> Result<FontFace, String> {
-        let files = query_list(
+        query_list(
             &connection()?,
             "SELECT data FROM font_files WHERE family = ?1 COLLATE NOCASE \
              ORDER BY CASE style WHEN 'normal' THEN 0 ELSE 1 END, ABS(weight - 400), filename",
             [name],
             |r| r.get::<_, Vec<u8>>(0),
-        )?;
-        files
-            .into_iter()
-            .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
-            .find(|face| face.covers('A'))
-            .ok_or_else(|| format!("cached font {name} has no usable Latin preview face"))
+        )?
+        .into_iter()
+        .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
+        .find(|face| face.covers('A'))
+        .ok_or_else(|| format!("cached font {name} has no usable Latin preview face"))
     }
 
     pub fn preview_face(
@@ -400,7 +408,7 @@ mod installed {
         cache
             .lock()
             .expect("local font capability cache lock died")
-            .insert(name.to_string(), c.clone());
+            .insert(name.into(), c.clone());
         c
     }
 
@@ -555,16 +563,8 @@ mod installed {
         Ok(dir)
     }
 
-    fn http_client() -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent("Shrimply Google Fonts")
-            .build()
-            .map_err(|e| format!("could not create HTTP client: {e}"))
-    }
-
-    fn lookup_css_family(requested: &str) -> Result<GoogleFamily, String> {
-        let client = http_client()?;
+    async fn lookup_css_family(requested: &str) -> Result<GoogleFamily, String> {
+        let client = shrimply_compute_client::http_client();
         for spec in [
             format!("{requested}:ital,wght@0,100..900;1,100..900"),
             format!("{requested}:wght@100..900"),
@@ -575,11 +575,13 @@ mod installed {
             url.query_pairs_mut().append_pair("family", &spec);
             let response = client
                 .get(url)
+                .timeout(REQUEST_TIMEOUT)
                 .header(
                     reqwest::header::USER_AGENT,
                     "Mozilla/5.0 Shrimply Google Fonts",
                 )
                 .send()
+                .await
                 .map_err(|e| format!("could not query Google Fonts: {e}"))?;
             if response.status() == reqwest::StatusCode::BAD_REQUEST {
                 continue;
@@ -587,14 +589,14 @@ mod installed {
             if !response.status().is_success() {
                 return Err(format!("Google Fonts returned {}", response.status()));
             }
-            let css = limited_bytes(response)?;
+            let css = shrimply_compute_client::read_limited(response, MAX_RESPONSE_BYTES).await?;
             let css = std::str::from_utf8(&css)
                 .map_err(|e| format!("Google Fonts CSS is not UTF-8: {e}"))?;
             let faces = parse_css_faces(css, requested)?;
             if !faces.is_empty() {
                 return Ok(GoogleFamily {
-                    name: requested.to_string(),
-                    repository_path: GOOGLE_FONTS_CSS_ENDPOINT.to_string(),
+                    name: requested.into(),
+                    repository_path: GOOGLE_FONTS_CSS_ENDPOINT.into(),
                     faces,
                 });
             }
@@ -625,7 +627,7 @@ mod installed {
             let url = Url::parse(raw_url)
                 .map_err(|e| format!("Google Fonts returned an invalid font URL: {e}"))?;
             if url.scheme() != "https" || url.host_str() != Some("fonts.gstatic.com") {
-                return Err("Google Fonts returned an unexpected font host".to_string());
+                return Err("Google Fonts returned an unexpected font host".into());
             }
             if !urls.insert(url.clone()) {
                 continue;
@@ -636,9 +638,7 @@ mod installed {
                 .unwrap_or("woff2");
             faces.push(GoogleFace {
                 filename: format!("font-{}.{ext}", faces.len()),
-                style: css_property(block, "font-style")
-                    .unwrap_or("normal")
-                    .to_string(),
+                style: css_property(block, "font-style").unwrap_or("normal").into(),
                 weight: css_property(block, "font-weight")
                     .and_then(|w| w.split_whitespace().next()?.parse().ok())
                     .unwrap_or(400),
@@ -655,41 +655,26 @@ mod installed {
         })
     }
 
-    fn limited_bytes(response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {
-        if response
-            .content_length()
-            .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
-        {
-            return Err("Google Fonts response is too large".to_string());
-        }
-        let bytes = response
-            .bytes()
-            .map_err(|e| format!("could not read Google Fonts response: {e}"))?;
-        if bytes.len() > MAX_RESPONSE_BYTES {
-            return Err("Google Fonts response is too large".to_string());
-        }
-        Ok(bytes.to_vec())
-    }
-
     fn database_error(error: rusqlite::Error) -> String {
         format!("Google font cache error: {error}")
     }
 }
+
 pub fn matching_families(
     families: &[FontFamily],
     query: &str,
     lookup: Option<&GoogleFamily>,
 ) -> Vec<FontFamily> {
     let query = normalized_search(query);
-    let mut visible = families
+    let mut visible: Vec<_> = families
         .iter()
-        .filter(|family| query.is_empty() || family.name.to_lowercase().contains(&query))
+        .filter(|f| query.is_empty() || f.name.to_lowercase().contains(&query))
         .cloned()
-        .collect::<Vec<_>>();
+        .collect();
     if let Some(lookup) = lookup
-        && !visible.iter().any(|family| {
-            family.source == FontSource::Google && family.name.eq_ignore_ascii_case(&lookup.name)
-        })
+        && !visible
+            .iter()
+            .any(|f| f.source == FontSource::Google && f.name.eq_ignore_ascii_case(&lookup.name))
     {
         visible.push(FontFamily {
             name: lookup.name.clone(),
@@ -701,54 +686,50 @@ pub fn matching_families(
 }
 
 pub fn google_lookup_needed(families: &[FontFamily], query: &str) -> bool {
-    if query.trim().is_empty() {
-        return false;
-    }
-    normalize_google_query(query).map_or(true, |query| {
-        !families.iter().any(|family| {
-            family.source == FontSource::Google && family.name.eq_ignore_ascii_case(&query)
+    !query.trim().is_empty()
+        && normalize_google_query(query).map_or(true, |q| {
+            !families
+                .iter()
+                .any(|f| f.source == FontSource::Google && f.name.eq_ignore_ascii_case(&q))
         })
-    })
 }
 
 pub fn project_family(family: &FontFamily) -> ProjectFontFamily {
+    let name = family.name.clone();
     match family.source {
-        FontSource::Local => ProjectFontFamily::Local {
-            name: family.name.clone(),
-        },
-        FontSource::Google => ProjectFontFamily::GoogleFonts {
-            name: family.name.clone(),
-        },
+        FontSource::Local => ProjectFontFamily::Local { name },
+        FontSource::Google => ProjectFontFamily::GoogleFonts { name },
     }
 }
 
 pub fn normalize_google_query(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
-        return Err("Enter a Google font family name".to_string());
+        return Err("Enter a Google font family name".into());
     }
     let family = if input.contains("://") {
-        let url = Url::parse(input).map_err(|error| format!("invalid font URL: {error}"))?;
+        let url = Url::parse(input).map_err(|e| format!("invalid font URL: {e}"))?;
         if url.scheme() != "https" || url.host_str() != Some("fonts.google.com") {
-            return Err("Only HTTPS fonts.google.com specimen URLs are supported".to_string());
+            return Err("Only HTTPS fonts.google.com specimen URLs are supported".into());
         }
-        let segments = url
+        let segments: Vec<_> = url
             .path_segments()
-            .map(|segments| segments.collect::<Vec<_>>())
+            .map(Iterator::collect)
             .unwrap_or_default();
-        let Some(specimen) = segments.iter().position(|segment| *segment == "specimen") else {
-            return Err("Google Fonts URL must point to /specimen/FAMILY".to_string());
-        };
-        let Some(family) = segments.get(specimen + 1) else {
-            return Err("Google Fonts URL must include a family after /specimen/".to_string());
-        };
-        family.replace('+', " ")
+        let specimen = segments
+            .iter()
+            .position(|s| *s == "specimen")
+            .ok_or("Google Fonts URL must point to /specimen/FAMILY")?;
+        segments
+            .get(specimen + 1)
+            .ok_or("Google Fonts URL must include a family after /specimen/")?
+            .replace('+', " ")
     } else {
         input.replace('+', " ")
     };
     let family = family.split_whitespace().collect::<Vec<_>>().join(" ");
     if family.is_empty() {
-        Err("Enter a Google font family name".to_string())
+        Err("Enter a Google font family name".into())
     } else {
         Ok(family)
     }

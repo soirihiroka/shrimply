@@ -5,10 +5,9 @@ from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
 from api.gpu import Precision as Precision
 from api.media import AudioUpload
 from api.protocol import (
-    AudioInput, ErrorEvent as ErrorEvent, NumberInput, NumberValue, ProtocolModel,
-    QueuedEvent as QueuedEvent, Rational as Rational, SelectInput, SelectValue,
-    TableInput, TableValue, TextInput, TextValue, ToggleInput, ToggleValue,
-    ratio, validate_model_inputs,
+    AudioInput, ErrorEvent as ErrorEvent, ModelProgressEvent, ModelResultEvent, NumberInput, NumberValue,
+    ProtocolModel, QueuedEvent as QueuedEvent, Rational as Rational, SelectInput, SelectValue,
+    TableInput, TableValue, TextInput, TextValue, ToggleInput, ToggleValue, ratio, validate_model_inputs,
 )
 
 type ModelId = Literal[
@@ -80,16 +79,8 @@ class Speech(ProtocolModel):
         return self
 
 
-class ProgressEvent(ProtocolModel):
-    kind: Literal["progress"] = "progress"
-    message: str
-    model: ModelId
-    state: WorkerState
-
-
-class ResultEvent(ProtocolModel):
-    kind: Literal["result"] = "result"
-    result: Speech
+class ProgressEvent(ModelProgressEvent[ModelId, WorkerState]): ...
+class ResultEvent(ModelResultEvent[Speech]): ...
 
 
 type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]

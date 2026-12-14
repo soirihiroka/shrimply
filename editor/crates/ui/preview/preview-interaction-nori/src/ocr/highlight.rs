@@ -73,12 +73,18 @@ impl Selection {
             .collect::<Vec<_>>()
             .into_iter();
         let group = (rectangles.len() > 1).then(|| shrimply_timeline_edit::next_group_id(project));
+        let kf = |time, value, interpolation_to_next| TimelineVectorKeyframe {
+            id: uuid::Uuid::new_v4(),
+            time,
+            value,
+            interpolation_to_next,
+        };
         rectangles
             .into_iter()
-            .map(|(origin, size, rotation_degrees)| {
+            .map(|(position, size, rotation_degrees)| {
                 let mut item = VideoItem::shape_item(canvas, start, end);
                 item.transform = Transform::from_resolved(ResolvedTransform {
-                    position: origin,
+                    position,
                     rotation_degrees,
                     ..ResolvedTransform::IDENTITY
                 });
@@ -91,12 +97,6 @@ impl Selection {
                 shape.size = if reveal == Time::ZERO {
                     TimelineValue::new_const(size)
                 } else {
-                    let kf = |time, value, interpolation_to_next| TimelineVectorKeyframe {
-                        id: uuid::Uuid::new_v4(),
-                        time,
-                        value,
-                        interpolation_to_next,
-                    };
                     TimelineValue::new(TimelineBase::Keyframes(vec![
                         kf(Time::ZERO, Vec2::new(0.0, size.y), Interpolation::Spring),
                         kf(reveal, size, Interpolation::Linear),

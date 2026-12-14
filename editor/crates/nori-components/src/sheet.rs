@@ -1,9 +1,11 @@
 //! Header, drag region and dismissal for a single pane or split sheet.
 use crate::{
-    Button, Frame, Icon, Theme,
+    Button, ButtonStyle, Caption, Frame, Icon, Label, Theme,
     canvas::{Color, FontId, Rect, Vec2, vec2},
+    math::{hbar, inset_x, is_empty, square_at},
 };
 use ika_fonts::typography::HeadingLevel;
+use nori::animation::{Instant, Transition};
 use nori_theme::DismissPlacement;
 use std::hash::Hash;
 
@@ -76,26 +78,25 @@ impl Sheet {
             );
         }
         let h = style.header_height.min(bounds.height());
-        ui.window_handle(Rect::from_min_size(bounds.min, vec2(bounds.width(), h)));
-        let mut header = Rect::from_min_size(detail.min, vec2(detail.width(), h));
+        ui.window_handle(hbar(bounds, bounds.top(), h));
+        let mut header = hbar(detail, detail.top(), h);
         let mut content = detail;
         let mut leading = Rect::from_min_size(header.min, Vec2::splat(h));
         let done = matches!(response, SheetResponse::Done(_));
         let (dismiss, primary, secondary) = match response {
             SheetResponse::Actions { primary, secondary } => (
                 secondary.action,
-                Some(primary.style(crate::ButtonStyle::PRIMARY)),
-                Some(secondary.style(crate::ButtonStyle::SURFACE)),
+                Some(primary.style(ButtonStyle::PRIMARY)),
+                Some(secondary.style(ButtonStyle::SURFACE)),
             ),
-            SheetResponse::Secondary { dismiss, action } => (
-                dismiss,
-                None,
-                Some(action.style(crate::ButtonStyle::SURFACE)),
-            ),
-            SheetResponse::Close(dismiss)
-            | SheetResponse::About(dismiss)
-            | SheetResponse::Done(dismiss) => (dismiss, None, None),
+            SheetResponse::Secondary { dismiss, action } => {
+                (dismiss, None, Some(action.style(ButtonStyle::SURFACE)))
+            }
+            SheetResponse::Close(d) | SheetResponse::About(d) | SheetResponse::Done(d) => {
+                (d, None, None)
+            }
         };
+        let done_button = || Button::new("Done", dismiss).style(ButtonStyle::PRIMARY);
         let placement = if primary.is_some() && !style.actions_in_header {
             DismissPlacement::Footer
         } else {
@@ -116,14 +117,15 @@ impl Sheet {
                     ui,
                     "Close",
                     dismiss,
-                    crate::Caption::Close,
+                    Caption::Close,
                     close,
                     hovered,
                     false,
                 );
-                leading = leading.translated(vec2(close.right() - detail.left(), 0.));
+                let shift = close.right() - detail.left();
+                leading = leading.translated(vec2(shift, 0.));
                 header.min.x = close.right();
-                header.max.x -= close.right() - detail.left();
+                header.max.x -= shift;
             }
             DismissPlacement::Header(close) => {
                 let inset = ((h - style.control_height) * 0.5).max(0.);
@@ -145,27 +147,16 @@ impl Sheet {
                     };
                 let clearance = if let Some(primary) = primary {
                     let secondary = secondary.expect("paired sheet actions");
-                    let start = place(ui, secondary, true, inset);
-                    let end = place(ui, primary, false, inset);
-                    start.max(end)
+                    place(ui, secondary, true, inset).max(place(ui, primary, false, inset))
                 } else if done {
-                    place(
-                        ui,
-                        Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY),
-                        false,
-                        inset,
-                    )
+                    place(ui, done_button(), false, inset)
                 } else {
-                    let bounds = Rect::from_center_size(
-                        vec2(header.right() - h / 2., header.center().y),
-                        Vec2::splat(close.size),
-                    );
                     ui.draw(
                         Button::new("Close", dismiss)
                             .style(close.style)
                             .radius(close.radius)
                             .child(Icon::new("window-close-symbolic")),
-                        bounds,
+                        square_at(vec2(header.right() - h / 2., header.center().y), close.size),
                     );
                     secondary.map_or(h, |button| place(ui, button, false, h))
                 };
@@ -173,7 +164,7 @@ impl Sheet {
                     header.min.x += 12.;
                     header.max.x = (header.right() - clearance).max(header.left());
                 } else {
-                    header = crate::math::inset_x(header, clearance);
+                    header = inset_x(header, clearance);
                 }
             }
             DismissPlacement::Footer => {
@@ -186,11 +177,10 @@ impl Sheet {
                 if hide_title {
                     header.max.y = header.top();
                 }
-                let footer =
-                    Rect::from_min_max(vec2(detail.left(), detail.bottom() - height), detail.max);
+                let footer = hbar(detail, detail.bottom() - height, height);
                 content.max.y = footer.top();
                 ui.painter.rect_filled(
-                    Rect::from_min_size(footer.min, vec2(footer.width(), 1.)),
+                    hbar(footer, footer.top(), 1.),
                     0.,
                     ui.colors().foreground.alpha_multiply(0.07),
                 );
@@ -211,9 +201,7 @@ impl Sheet {
                     );
                     right -= gap;
                 };
-                place(primary.unwrap_or_else(|| {
-                    Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY)
-                }));
+                place(primary.unwrap_or_else(done_button));
                 if let Some(button) = secondary {
                     place(button);
                 }
@@ -238,7 +226,7 @@ impl Sheet {
                 .style(self.back.style)
                 .radius(self.back.radius)
                 .child(Icon::new("go-previous-symbolic")),
-            Rect::from_center_size(self.leading.center(), Vec2::splat(self.back.size)),
+            square_at(self.leading.center(), self.back.size),
         );
         let clearance = self.leading.right() - self.content.left();
         self.header.min.x = self.header.left().max(self.leading.right());
@@ -251,7 +239,7 @@ impl Sheet {
         title: &str,
         background: Color,
     ) {
-        if bounds.size().min_element() <= 0. {
+        if is_empty(bounds) {
             return;
         }
         let painter = if ui.theme.glass_style().is_some() {
@@ -267,9 +255,7 @@ impl Sheet {
         });
         let color = ui.colors().foreground;
         if leading {
-            crate::Label::new(title)
-                .font(font)
-                .paint(&painter, bounds, color);
+            Label::new(title).font(font).paint(&painter, bounds, color);
         } else {
             painter.centered_text_ellipsized(bounds, title, font, color);
         }
@@ -279,11 +265,11 @@ impl Sheet {
 /// Keep the previous page stationary and slide the detail page over it.
 /// Only the destination participates in focus, input and accessibility.
 #[derive(Default)]
-pub struct NavigationSlide(nori::animation::Transition);
+pub struct NavigationSlide(Transition);
 
 impl NavigationSlide {
     pub(crate) fn settle(&mut self, detail: bool) {
-        self.0 = nori::animation::Transition::new(f64::from(detail as u8));
+        self.0 = Transition::new(f64::from(detail as u8));
     }
 
     pub fn show<A: Copy + Eq + Hash, T: Theme>(
@@ -294,7 +280,7 @@ impl NavigationSlide {
         mut draw: impl FnMut(&mut Frame<'_, A, T>, bool),
     ) -> bool {
         let active = self.0.advance(
-            nori::animation::Instant::now(),
+            Instant::now(),
             f64::from(detail as u8),
             ui.theme.sheet_style().navigation,
         );

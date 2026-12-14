@@ -1,10 +1,7 @@
-from importlib.machinery import ModuleSpec
 import logging
 from multiprocessing.connection import Connection
 from pathlib import Path
-import sys
 import tempfile
-import types
 
 import numpy as np
 import torch
@@ -18,11 +15,8 @@ from api.tracking_3d.protocol import (
 )
 
 logger = logging.getLogger("shrimply.3dtracking.worker")
-SUBMAP_SIZE = 4
-OVERLAPPING_WINDOW_SIZE = 1
-MAXIMUM_LOOPS = 1
-CONFIDENCE_THRESHOLD = 25.0
-LOOP_CLOSURE_THRESHOLD = 0.95
+SUBMAP_SIZE, OVERLAPPING_WINDOW_SIZE, MAXIMUM_LOOPS = 4, 1, 1
+CONFIDENCE_THRESHOLD, LOOP_CLOSURE_THRESHOLD = 25.0, 0.95
 SALAD_CHECKPOINT_URL = "https://github.com/serizba/salad/releases/download/v1.0.0/dino_salad.ckpt"
 type ColmapOptionValue = bool | int | float | str | dict[str, bool | int]
 _CAMERA_MODELS = {
@@ -36,14 +30,10 @@ def unpack_archive(path: str, image_path: Path) -> tuple[AnalysisRequest, list[P
 
     def on_frame(idx: int, _off: int, length: int, file) -> None:
         if length:
-            img = image_path / f"frame_{idx:010}.jpg"
-            img.write_bytes(read_exact(file, length, "3D tracking"))
+            (img := image_path / f"frame_{idx:010}.jpg").write_bytes(read_exact(file, length, "3D tracking"))
             images.append(img)
 
-    req = scan_archive(
-        path, magic=ARCHIVE_MAGIC, max_header=MAXIMUM_HEADER_BYTES, max_frame=MAXIMUM_JPEG_BYTES,
-        validator=ANALYSIS_REQUEST_VALIDATOR, label="3D tracking", indexed=True, on_frame=on_frame,
-    )
+    req = scan_archive(path, magic=ARCHIVE_MAGIC, max_header=MAXIMUM_HEADER_BYTES, max_frame=MAXIMUM_JPEG_BYTES, validator=ANALYSIS_REQUEST_VALIDATOR, label="3D tracking", indexed=True, on_frame=on_frame)
     if len(images) < 2:
         raise ValueError("3D tracking requires at least two visible frames")
     return req, images
@@ -59,24 +49,20 @@ def colmap_options(pycolmap, request: AnalysisRequest, device_index: str | None)
         "high": {"max_image_size": 2400, "sift": {"max_num_features": 8192, "estimate_affine_shape": True}},
         "extreme": {"sift": {"max_num_features": 8192, "estimate_affine_shape": True, "domain_size_pooling": True}},
     }
-    ext = presets[q].copy()
+    ext: dict[str, ColmapOptionValue] = presets[q].copy()
     match: dict[str, ColmapOptionValue] = {"guided_matching": high}
     ratio = {"low": 1.32, "medium": 1.21}.get(q, 1.1)
     mapping: dict[str, ColmapOptionValue] = {
         "ba_local_max_num_iterations": {"low": 12, "medium": 16, "high": 30, "extreme": 40}[q],
         "ba_local_max_refinements": 3 if high else 2,
         "ba_global_max_num_iterations": {"low": 25, "medium": 33, "high": 75, "extreme": 100}[q],
-        "ba_global_frames_ratio": ratio, "ba_global_points_ratio": ratio,
-        "ba_global_max_refinements": 5 if high else 2,
+        "ba_global_frames_ratio": ratio, "ba_global_points_ratio": ratio, "ba_global_max_refinements": 5 if high else 2,
     }
     ext["use_gpu"] = match["use_gpu"] = device_index is not None
     if device_index is not None:
         ext["gpu_index"] = match["gpu_index"] = mapping["ba_gpu_index"] = device_index
         mapping["ba_use_gpu"] = True
-    return (
-        pycolmap.FeatureExtractionOptions(ext), pycolmap.FeatureMatchingOptions(match),
-        pycolmap.SequentialPairingOptions({}), pycolmap.IncrementalPipelineOptions(mapping),
-    )
+    return pycolmap.FeatureExtractionOptions(ext), pycolmap.FeatureMatchingOptions(match), pycolmap.SequentialPairingOptions({}), pycolmap.IncrementalPipelineOptions(mapping)
 
 
 def analyze_colmap(send, pycolmap, request: AnalysisRequest, images: list[Path], work: Path, device_name: str) -> int:
@@ -101,20 +87,17 @@ def analyze_colmap(send, pycolmap, request: AnalysisRequest, images: list[Path],
         registered += 1
         send(ProgressEvent(message="Reconstructing COLMAP cameras...", completed_frames=min(registered, request.frame_count), total_frames=request.frame_count))
 
-    recs = pycolmap.incremental_mapping(database, images[0].parent, models, options=mapping, next_image_callback=on_reg)
-    if not recs:
+    if not (recs := pycolmap.incremental_mapping(database, images[0].parent, models, options=mapping, next_image_callback=on_reg)):
         raise ValueError("COLMAP did not produce a reconstruction")
-    rec = max(recs.values(), key=lambda v: v.num_reg_images())
-    if rec.num_reg_images() < 2:
+    if (rec := max(recs.values(), key=lambda v: v.num_reg_images())).num_reg_images() < 2:
         raise ValueError("COLMAP registered fewer than two cameras")
     projections: dict[str, Projection] = {"OPENCV_FISHEYE": "fisheye", "EQUIRECTANGULAR": "equirectangular"}
-    count = 0
-    for image_id in rec.reg_image_ids():
+    ids = rec.reg_image_ids()
+    for image_id in ids:
         img = rec.image(image_id)
         if (cam := img.camera) is None:
             raise ValueError("Registered COLMAP image has no camera")
-        pose = img.cam_from_world()
-        proj: Projection = projections.get(cam.model_name, "perspective")
+        pose, proj = img.cam_from_world(), projections.get(cam.model_name, "perspective")
         send(CameraEvent(
             frame_index=int(Path(img.name).stem.removeprefix("frame_")),
             camera_from_world_rotation=pose.rotation.quat.tolist(),
@@ -122,35 +105,21 @@ def analyze_colmap(send, pycolmap, request: AnalysisRequest, images: list[Path],
             projection=proj, image_width=int(cam.width), image_height=int(cam.height),
             focal_y=None if proj == "equirectangular" else float(cam.focal_length_y),
         ))
-        count += 1
-    return count
+    return len(ids)
 
 
 class HeadlessViewer: ...
 
 
-def install_headless_vggt_modules() -> None:
-    def stub(name: str, *, package: bool = False, **attrs: object) -> types.ModuleType:
-        mod = types.ModuleType(name)
-        mod.__spec__ = ModuleSpec(name, loader=None, is_package=package)
-        if package:
-            mod.__path__ = []
-        for k, v in attrs.items():
-            setattr(mod, k, v)
-        return sys.modules.setdefault(name, mod)
-
-    stub("open3d")
-    mpl = stub("matplotlib", package=True)
-    for sub in ("pyplot", "colors", "cm"):
-        setattr(mpl, sub, stub(f"matplotlib.{sub}"))
-    stub("mpl_toolkits", package=True)
-    stub("mpl_toolkits.mplot3d", Axes3D=HeadlessViewer)
-    stub("vggt_slam.viewer", Viewer=HeadlessViewer)
-
-
 def load_vggt_slam(device: torch.device):
     __import__("pytorch_lightning")
-    install_headless_vggt_modules()
+    gpu.stub_module("open3d")
+    mpl = gpu.stub_module("matplotlib", package=True)
+    for sub in ("pyplot", "colors", "cm"):
+        setattr(mpl, sub, gpu.stub_module(f"matplotlib.{sub}"))
+    gpu.stub_module("mpl_toolkits", package=True)
+    gpu.stub_module("mpl_toolkits.mplot3d", Axes3D=HeadlessViewer)
+    gpu.stub_module("vggt_slam.viewer", Viewer=HeadlessViewer)
     from huggingface_hub import hf_hub_download
     from vggt.models.vggt import VGGT
     from vggt_slam.solver import Solver
@@ -177,10 +146,7 @@ def load_vggt_slam(device: torch.device):
             tokens, patch_idx, target_tokens, match_ratio = model.aggregator(images, compute_similarity)
             pose_enc = cam_head(tokens)[-1]
             depth, depth_conf = depth_head(tokens, images=images, patch_start_idx=patch_idx)
-        return {
-            "pose_enc": pose_enc, "depth": depth, "depth_conf": depth_conf,
-            "images": images, "target_tokens": target_tokens, "image_match_ratio": match_ratio,
-        }
+        return {"pose_enc": pose_enc, "depth": depth, "depth_conf": depth_conf, "images": images, "target_tokens": target_tokens, "image_match_ratio": match_ratio}
 
     return infer, Solver(init_conf_threshold=CONFIDENCE_THRESHOLD, lc_thres=LOOP_CLOSURE_THRESHOLD, vis_imgs=False)
 
@@ -255,14 +221,10 @@ def run(connection: Connection, model_id: ModelId, device_name: str) -> None:
         with tempfile.TemporaryDirectory(prefix="shrimply-3dtracking-worker-") as directory:
             work = Path(directory)
             (img_dir := work / "images").mkdir()
-            request, images = unpack_archive(payload.decode(), img_dir)
-            if request.model != model_id:
+            req, images = unpack_archive(payload.decode(), img_dir)
+            if req.model != model_id:
                 raise ValueError("3D tracking archive backend does not match worker")
-            count = (
-                analyze_colmap(send, backend, request, images, work, device_name)
-                if not isinstance(backend, tuple)
-                else analyze_vggt_slam(send, backend[0], backend[1], images)
-            )
+            count = analyze_vggt_slam(send, backend[0], backend[1], images) if isinstance(backend, tuple) else analyze_colmap(send, backend, req, images, work, device_name)
         send(ResultEvent(camera_count=count))
 
     run_worker_loop(connection, device_name, worker_logger=logger, label="3D tracking", init=init, handle=handle, error_code="analysis_failed")

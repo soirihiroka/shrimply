@@ -153,26 +153,20 @@ pub(crate) fn row_count(project: &Project) -> usize {
         return count;
     }
     let (mut path, mut stack) = (Vec::new(), Vec::new());
-    for track in &project.video_tracks {
-        visit_nested::<VisualTrack>(
-            project,
-            &track.items,
-            &mut path,
-            1,
-            &mut stack,
-            &mut |_, _, _| count += 1,
-        );
+    fn count_kind<T: MediaTrack>(
+        project: &Project,
+        path: &mut Vec<Uuid>,
+        stack: &mut Vec<Uuid>,
+        count: &mut usize,
+    ) {
+        for track in T::tracks(project) {
+            visit_nested::<T>(project, track.items(), path, 1, stack, &mut |_, _, _| {
+                *count += 1
+            });
+        }
     }
-    for track in &project.audio_tracks {
-        visit_nested::<AudioTrack>(
-            project,
-            &track.items,
-            &mut path,
-            1,
-            &mut stack,
-            &mut |_, _, _| count += 1,
-        );
-    }
+    count_kind::<VisualTrack>(project, &mut path, &mut stack, &mut count);
+    count_kind::<AudioTrack>(project, &mut path, &mut stack, &mut count);
     count
 }
 
@@ -184,20 +178,9 @@ fn push_root_track(
     path: &mut Vec<Uuid>,
     stack: &mut Vec<Uuid>,
 ) {
-    let address = match kind {
-        TrackKind::Comment => TrackAddress::Comment {
-            track_id: project.comment_tracks[track_index].id,
-        },
-        TrackKind::Caption => TrackAddress::Caption {
-            track_id: project.caption_tracks[track_index].id,
-        },
-        TrackKind::Video => {
-            VisualTrack::make_track_address(Vec::new(), project.video_tracks[track_index].id)
-        }
-        TrackKind::Audio => {
-            AudioTrack::make_track_address(Vec::new(), project.audio_tracks[track_index].id)
-        }
-    };
+    let address = dispatch_track_kind!(kind, |T| {
+        T::root_track_address(T::tracks(project)[track_index].id())
+    });
     entries.push(LayoutRow::Real(TrackRow {
         address,
         root_key: Some(TrackKey { kind, track_index }),
@@ -332,23 +315,20 @@ pub fn target_track_at_y(
         {
             return Some((key.track_index, None));
         }
-        let start = layout
-            .entries
-            .iter()
-            .position(|e| matches!(e, LayoutRow::Real(r) if r.address.kind() == kind))
-            .unwrap_or_else(|| {
-                layout
-                    .entries
-                    .iter()
-                    .filter(|e| matches!(e, LayoutRow::Real(r) if kind_order(r.address.kind()) < kind_order(kind)))
-                    .count()
-            });
-        let end = layout
-            .entries
-            .iter()
-            .rposition(|e| matches!(e, LayoutRow::Real(r) if r.address.kind() == kind))
-            .map_or(start, |last| last + 1);
-        (start, end)
+        let (mut first, mut last, mut before) = (None, None, 0usize);
+        for (i, entry) in layout.entries.iter().enumerate() {
+            if let LayoutRow::Real(r) = entry {
+                let k = r.address.kind();
+                if k == kind {
+                    first.get_or_insert(i);
+                    last = Some(i + 1);
+                } else if kind_order(k) < kind_order(kind) {
+                    before += 1;
+                }
+            }
+        }
+        let start = first.unwrap_or(before);
+        (start, last.unwrap_or(start))
     };
     if row.checked_add(1) == Some(start_row) {
         let index = if ascending { 0 } else { count };

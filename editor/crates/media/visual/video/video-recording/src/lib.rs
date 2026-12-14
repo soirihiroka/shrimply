@@ -86,7 +86,6 @@ pub enum LiveSessionEvent {
         height: u32,
     },
     Telemetry(LiveTelemetryMap),
-    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     RecordingStarted,
     Cancelled,
     #[cfg(target_os = "macos")]
