@@ -1,0 +1,44 @@
+# Dağılımlar
+
+```ebi-demo-open
+type WeatherDay = {
+    date: String, precipitation: Number, temp_max: Number,
+    temp_min: Number, wind: Number, weather: String
+}
+let url = "https://raw.githubusercontent.com/vega/vega/main/docs/data/seattle-weather.csv"
+let days = read<List<WeatherDay>>(url)
+let highs = days.map(fn (day: WeatherDay): Number { return day.temp_max })
+let bins = reflect(18)
+let bandwidth = reflect(2)
+let xs = LinearScale(domain=[-5, 40], range=[-180pt, 180pt])
+let ys = LinearScale(domain=[0, 0.08], range=[80pt, -80pt])
+let bars = <Histogram values={highs} bins={bins} normalization="density" x_scale={xs} y_scale={ys} fill="blue4"/>
+let estimate = <DensityPlot values={highs} bandwidth={bandwidth} x_scale={xs} y_scale={ys} fill="orange3" shade={false}/>
+let ax = NumberPlane(x_range=[-5, 40, 5], y_range=[0, 0.08, 0.02], x_length=360pt, y_length=160pt)
+<Plot axes={ax} edge_axes={true} font_size={10pt}>
+    {bars}
+    {estimate}
+</Plot>
+<Text text="Density" position={[-180pt, -98pt]} font_size={12pt}/>
+<Text text="Daily high (°C)" position={[0pt, 104pt]} font_size={12pt}/>
+estimate.create(duration=1s)
+wait(500ms)
+estimate.uncreate(duration=1s)
+```
+
+Çubuklar, Seattle'ın 2012'den 2015'e kadar olan 1.461 günlük en yüksek
+sıcaklık değerlerini gruplar. Grupları değiştirmek için **Bins** değerini,
+turuncu yoğunluk eğrisinin gözlemleri ne kadar yumuşattığını değiştirmek için
+**Bandwidth** değerini ayarlayın. [Vega Datasets aracılığıyla NOAA verileri](https://vega.github.io/vega-datasets/datasets/seattle_weather/)
+
+## Grafik seçme
+
+| Kullanım | Gösterilecek öğe |
+| --- | --- |
+| `Scatter`, `LinePlot` | Tekil noktalar veya birbirine bağlı bir seri. |
+| `AreaPlot`, `BandPlot` | Bir serinin altındaki veya `low` ve `high` değerleri arasındaki alan. |
+| `BoxPlot`, `BoxSummary(values)` | Çeyrekliklerle özetlenen bir dağılım. |
+| `Histogram`, `DensityPlot`, `NormalCurve`, `ECDFPlot` | Gruplar, yumuşatılmış bir tahmin, normal bir model veya kümülatif gözlemler. |
+| `Axis`, `Grid`, `Legend` | Ölçek çizgileri, ızgara çizgileri ve etiketler. |
+
+`LinearScale` bir veri `domain` alanını bir koordinat `range` aralığına eşler. Verilerden bir alan elde etmek için `DataRange(values)` kullanın. Listeleri doğrudan geçirin veya kayıtları [DataFrame'ler ve SQL](../../types/dataframes-and-sql.md) ile dönüştürüp `.to_list()` çağırın.
