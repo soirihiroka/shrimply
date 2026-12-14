@@ -14,14 +14,40 @@ const CACHE_VERSION: u32 = 1;
 const PNEUMA_OPUS_RATE: u32 = 48_000;
 const PNEUMA_OPUS_BIT_RATE: usize = 192_000;
 
-static SERVER_URL: RwLock<String> = RwLock::new(String::new());
+static SERVER_URLS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-pub fn set_server_url(url: &str) {
-    let url = url.trim();
-    let mut current = SERVER_URL.write().expect("Pneuma server URL lock poisoned");
-    if *current != url {
-        *current = url.to_string();
+pub fn set_server_urls(urls: &[String]) {
+    let next: Vec<String> = urls
+        .iter()
+        .map(|u| u.trim())
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut current = SERVER_URLS.write().expect("Pneuma server URLs lock poisoned");
+    if *current != next {
+        *current = next;
     }
+}
+
+fn resolve_server_and_model(model: &str, configured: &[String]) -> Result<(String, String), String> {
+    if let Some((server, raw_model)) = shrimply_compute_client::parse_compute_model(model) {
+        return Ok((server.to_owned(), raw_model.to_owned()));
+    }
+    let capability = format!("pneuma:{model}");
+    for url in configured {
+        if shrimply_rpc::block_on(shrimply_compute_client::server_status(url))
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|status| status.capabilities.iter().any(|c| c == &capability))
+        {
+            return Ok((url.clone(), model.to_owned()));
+        }
+    }
+    let fallback = configured
+        .first()
+        .cloned()
+        .ok_or("Configure an Inference Server in Preferences")?;
+    Ok((fallback, model.to_owned()))
 }
 
 pub(crate) fn source(
@@ -44,12 +70,13 @@ pub(crate) fn source(
 
     let cache_dir = project_cache_directory().join("pneuma");
     fs::create_dir_all(&cache_dir).map_err(|e| format!("Could not create Pneuma cache: {e}"))?;
-    let server_url = SERVER_URL
+    let configured_urls = SERVER_URLS
         .read()
-        .expect("Pneuma server URL lock poisoned")
+        .expect("Pneuma server URLs lock poisoned")
         .clone();
     let mut input = original.path().to_path_buf();
     for (i, voice_change) in voice_changes.iter().enumerate() {
+        let (server_url, raw_model) = resolve_server_and_model(&voice_change.model, &configured_urls)?;
         let hash = super::json_hash(&(
             CACHE_VERSION,
             original.cache_key(),
@@ -83,7 +110,7 @@ pub(crate) fn source(
         let cancellation = shrimply_compute_client::CancellationToken::new(&server_url)?;
         let converted = shrimply_rpc::block_on(shrimply_compute_client::pneuma::convert(
             shrimply_compute_client::pneuma::ConvertRequest {
-                model: &voice_change.model,
+                model: &raw_model,
                 input: &upload,
                 pitch_offset: voice_change
                     .pitch_offset

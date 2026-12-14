@@ -316,6 +316,13 @@ pub struct VideoWorkerChannels<F> {
 pub trait PendingGpuFrame {
     type Frame: Send + 'static;
     fn completed(&self) -> Result<bool, String>;
+    fn wait_timeout(&self, timeout: Duration) -> Result<bool, String> {
+        let done = self.completed()?;
+        if !done {
+            std::thread::sleep(timeout);
+        }
+        Ok(done)
+    }
     fn loading(&self) -> bool;
     fn settled(&self) -> bool;
     fn into_frame(self) -> (Self::Frame, FrameAudioAnalysis);
@@ -419,12 +426,33 @@ pub fn run_gpu_worker<C, F>(
         compositor.schedule_analysis(&project, &mut channels);
     }
     loop {
+        let can_submit = request.is_some_and(|current| {
+            !(current.accuracy.realtime_playback() && !pending.is_empty())
+                && pending.len() < PREVIEW_DISPLAY_SURFACES
+                && !pending.iter().any(|p| p.request.id == current.id)
+        });
         let next = if pending
             .front()
             .is_some_and(|s| matches!(s.output, PreviewSubmission::Clear(_)))
+            || can_submit
         {
-            None
-        } else if request.is_some() || !pending.is_empty() {
+            match channels.command_rx.try_recv() {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        } else if let Some(front) = pending.front() {
+            match channels.command_rx.try_recv() {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if let PreviewSubmission::Frame(frame) = &front.output {
+                        let _ = frame.wait_timeout(GPU_POLL_INTERVAL);
+                    }
+                    None
+                }
+            }
+        } else if request.is_some() {
             match channels.command_rx.recv_timeout(GPU_POLL_INTERVAL) {
                 Ok(cmd) => Some(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,

@@ -317,18 +317,23 @@ impl InspectorController {
         action: InspectorControlAction,
     ) -> Result<(), String> {
         use InspectorControlAction as A;
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            action,
+            A::GenerateVideo { .. }
+                | A::CancelVideoGeneration
+                | A::RetryVideoGenerationModels
+                | A::SelectVideoGenerationMedia { .. }
+                | A::RemoveVideoGenerationMedia { .. }
+                | A::MoveVideoGenerationMedia { .. }
+        ) {
+            return self.video_generation_action(target, action);
+        }
         let address = crate::timeline::video_item_address(target)?;
         match action {
             A::AddBinFile | A::CreateEbiBinFile => {
                 return Err("Open the Media Bin to use this action".into());
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            A::GenerateVideo { .. }
-            | A::CancelVideoGeneration
-            | A::RetryVideoGenerationModels
-            | A::SelectVideoGenerationMedia { .. }
-            | A::RemoveVideoGenerationMedia { .. }
-            | A::MoveVideoGenerationMedia { .. } => self.video_generation_action(target, action)?,
             #[cfg(not(target_arch = "wasm32"))]
             A::RebuildVideoStabilization => {
                 let project = self.project.borrow();

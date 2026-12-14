@@ -55,9 +55,10 @@ pub enum SettingsCommand {
     ServerRemove {
         url: String,
     },
-    ServerSelect {
-        url: String,
+    GoogleAiApiKeySet {
+        key: String,
     },
+    GoogleAiApiKeyClear,
     ServerCheck {
         url: String,
     },
@@ -298,6 +299,7 @@ pub enum FormSubmit {
     ComputeServerEdit(String),
     ProjectServerSignIn(Option<String>),
     PreferenceText(Id),
+    GoogleAiApiKey,
 }
 
 #[derive(Clone, Debug)]

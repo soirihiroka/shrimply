@@ -20,6 +20,8 @@ pub mod remote;
 pub mod settings;
 pub mod shortcuts;
 pub use editor_layout::{EditorLayout, update_editor_layout};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shrimply_path_core::cache_directory;
 pub use shrimply_compute_client::server_status as compute_server_status;
 
 const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "text_font_family";
@@ -133,13 +135,11 @@ macro_rules! define_preferences {
                     $( $e_field: read_parsed(conn, $e_key, $e_def, |v| v.key().into(), <$e_ty>::from_key), )*
                     $( $field: { let $conn = conn; $load }, )*
                 };
+                let legacy_compute_url =
+                    read_str(conn, "compute_server_url", "", |_| true);
                 snapshot.compute_server_urls =
-                    read_urls(conn, KEY_COMPUTE_SERVER_URLS, &snapshot.compute_server_url);
+                    read_urls(conn, KEY_COMPUTE_SERVER_URLS, &legacy_compute_url);
                 snapshot.project_server_urls = read_urls(conn, KEY_PROJECT_SERVER_URLS, "");
-                if !snapshot.compute_server_urls.contains(&snapshot.compute_server_url) {
-                    snapshot.compute_server_url =
-                        snapshot.compute_server_urls.first().cloned().unwrap_or_default();
-                }
                 snapshot
             }
         }
@@ -208,7 +208,7 @@ define_preferences! {
         timeline_beat_grid => "timeline_beat_grid" = "true", set_timeline_beat_grid;
     }
     strings {
-        pub(crate) compute_server_url => "compute_server_url" = "", set_compute_server_url;
+        pub google_ai_api_key => "google_ai_api_key" = "", set_google_ai_api_key;
         pub last_stt_model => "last_stt_model" = "", set_last_stt_model;
         pub last_tts_model => "last_tts_model" = "", set_last_tts_model;
     }
@@ -263,6 +263,28 @@ define_preferences! {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
+impl PreferencesSnapshot {
+    pub fn effective_google_ai_api_key(&self) -> Option<String> {
+        let trimmed = self.google_ai_api_key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(value) = std::env::var("GEMINI_API_KEY") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        None
+    }
+
+    pub fn google_ai_from_env(&self) -> bool {
+        self.google_ai_api_key.trim().is_empty() && self.effective_google_ai_api_key().is_some()
+    }
+}
+
 pub enum PreferencePage {
     Appearance,
     Performance,
@@ -320,7 +342,7 @@ impl PreferencePage {
                 "Integrations",
                 "application-x-executable-symbolic",
                 "#7651A6",
-                &["Command Line", "Blender"],
+                &["Command Line", "Blender", "Google AI"],
             ),
             Self::Servers => (
                 "servers",

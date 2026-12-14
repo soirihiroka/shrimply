@@ -153,6 +153,34 @@ impl Submission {
         state.mark_done();
         Ok(())
     }
+
+    pub fn wait_timeout(&self, timeout: std::time::Duration) -> Result<bool, String> {
+        let Some(state) = &self.state else {
+            return Ok(true);
+        };
+        if state.done.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        let index = state
+            .index
+            .lock()
+            .expect("submission index lock poisoned")
+            .clone();
+        let Some(index) = index else {
+            return Ok(state.done.load(Ordering::Acquire));
+        };
+        match self.device.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(timeout),
+        }) {
+            Ok(_) => {
+                state.mark_done();
+                Ok(true)
+            }
+            Err(wgpu::PollError::Timeout) => Ok(state.done.load(Ordering::Acquire)),
+            Err(error) => Err(format!("wgpu wait failed: {error}")),
+        }
+    }
 }
 
 pub struct Frame {
@@ -484,6 +512,7 @@ impl Renderer {
         let _ = self.device.compositor();
         let _ = self.device.unpack_pipelines();
         self.device.warmed.store(true, Ordering::Release);
+        wgpu_util::flush_pipeline_cache();
         Ok(())
     }
 
@@ -1242,4 +1271,10 @@ fn layer_output_bounds(
         return [0, 0, 0, 0];
     }
     [x0, y0, x1 - x0, y1 - y0]
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        wgpu_util::flush_pipeline_cache();
+    }
 }

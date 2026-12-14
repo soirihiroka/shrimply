@@ -49,8 +49,11 @@ pub fn generation_request(
     model: &VideoGenerationModel,
     settings: &VideoGenerationSettings,
 ) -> Result<GenerationRequest, String> {
-    if settings.model.as_deref() != Some(&model.id) {
-        return Err("Video-generation settings do not match the selected model".to_string());
+    let raw_model_id = shrimply_compute_client::raw_model_id(&model.id);
+    if settings.model.as_deref() != Some(&model.id)
+        && settings.model.as_deref() != Some(raw_model_id)
+    {
+        return Err("Generation settings do not match the selected model".to_string());
     }
     let active = model
         .inputs
@@ -163,7 +166,7 @@ pub fn generation_request(
         return Err("Video-generation media exceeds 512 MiB".to_string());
     }
     Ok(GenerationRequest {
-        model: model.id.clone(),
+        model: raw_model_id.to_string(),
         output: model.output,
         inputs,
     })
@@ -225,6 +228,7 @@ pub async fn generate(
     destination: &Path,
     mut on_progress: impl FnMut(&str) -> bool,
 ) -> Result<GenerationResult, String> {
+    let expected_video_streams = u32::from(request.output.video);
     let expected_audio_streams = u32::from(request.output.audio);
     tracing::info!(server_url, destination = %destination.display(), "Sending video-generation request");
     let (mut stream, _job) = shrimply_compute_client::stream_msgpack(
@@ -261,7 +265,12 @@ pub async fn generate(
                 content_type,
                 bytes,
             } => {
-                if content_type != "video/mp4" || bytes == 0 || output.is_some() {
+                let valid_content_type = if request.output.video {
+                    content_type == "video/mp4"
+                } else {
+                    content_type.starts_with("audio/")
+                };
+                if !valid_content_type || bytes == 0 || output.is_some() {
                     return Err("Server returned invalid output metadata".to_string());
                 }
                 expected_bytes = Some(bytes);
@@ -295,14 +304,16 @@ pub async fn generate(
                 if expected_bytes != Some(received_bytes) {
                     return Err("Generated output ended at the wrong size".to_string());
                 }
+                let valid_video = !request.output.video
+                    || (panko_core::fraction_is_finite(result.frame_rate)
+                        && result.frame_rate > panko_core::FRACTION_ZERO
+                        && result.width > 0
+                        && result.height > 0);
                 if !panko_core::fraction_is_finite(result.duration)
                     || result.duration <= panko_core::FRACTION_ZERO
-                    || !panko_core::fraction_is_finite(result.frame_rate)
-                    || result.frame_rate <= panko_core::FRACTION_ZERO
-                    || result.video_streams != 1
+                    || !valid_video
+                    || result.video_streams != expected_video_streams
                     || result.audio_streams != expected_audio_streams
-                    || result.width == 0
-                    || result.height == 0
                 {
                     return Err("Server returned invalid audio-video metadata".to_string());
                 }

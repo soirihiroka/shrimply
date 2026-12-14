@@ -152,43 +152,54 @@ mod desktop {
 
     #[derive(Default)]
     struct OcrServer {
-        url: String,
-        available: bool,
+        urls: Vec<String>,
+        active_url: String,
         next_check: Option<Instant>,
-        pending: Option<Receiver<bool>>,
+        pending: Option<Receiver<String>>,
     }
 
     impl OcrServer {
-        fn set_url(&mut self, url: &str) {
-            if self.url != url {
+        fn set_urls(&mut self, urls: &[String]) {
+            if self.urls != urls {
                 *self = Self {
-                    url: url.to_owned(),
+                    urls: urls.to_vec(),
                     ..Self::default()
                 };
             }
         }
 
+        fn available(&self) -> bool {
+            !self.active_url.is_empty()
+        }
+
         fn poll(&mut self) {
             if let Some(pending) = &self.pending {
-                self.available = match pending.try_recv() {
-                    Ok(available) => available,
+                self.active_url = match pending.try_recv() {
+                    Ok(url) => url,
                     Err(TryRecvError::Empty) => return,
-                    Err(TryRecvError::Disconnected) => false,
+                    Err(TryRecvError::Disconnected) => String::new(),
                 };
                 self.pending = None;
             }
             let now = Instant::now();
-            if self.url.is_empty() || self.next_check.is_some_and(|next| next > now) {
+            if self.urls.is_empty() || self.next_check.is_some_and(|next| next > now) {
                 return;
             }
             self.next_check = Some(now + OCR_SERVER_CHECK_INTERVAL);
-            let url = self.url.clone();
+            let urls = self.urls.clone();
             let (send, reply) = mpsc::channel();
             match shrimply_rpc::spawn(async move {
-                let ok = preferences_store::compute_server_status(&url)
-                    .await
-                    .is_ok_and(|s| s.capabilities.iter().any(|svc| svc.starts_with("ocr:")));
-                let _ = send.send(ok);
+                let mut found = String::new();
+                for url in urls {
+                    if preferences_store::compute_server_status(&url)
+                        .await
+                        .is_ok_and(|s| s.capabilities.iter().any(|svc| svc.starts_with("ocr:")))
+                    {
+                        found = url;
+                        break;
+                    }
+                }
+                let _ = send.send(found);
             }) {
                 Ok(_) => self.pending = Some(reply),
                 Err(error) => tracing::warn!(%error, "Could not check preview OCR availability"),
@@ -267,10 +278,10 @@ mod desktop {
                     text_selection_enabled: Cell::new(!read_only && pref.preview_ocr_enabled),
                     text_toolbar: Cell::default(),
                     compute_server: RefCell::new(OcrServer {
-                        url: if read_only {
-                            String::new()
+                        urls: if read_only {
+                            Vec::new()
                         } else {
-                            pref.compute_server_url.clone()
+                            pref.compute_server_urls.clone()
                         },
                         ..OcrServer::default()
                     }),
@@ -282,12 +293,12 @@ mod desktop {
                     return;
                 }
                 if !read_only {
-                    shrimply_audio_engine::pneuma::set_server_url(&pref.compute_server_url);
+                    shrimply_audio_engine::pneuma::set_server_urls(&pref.compute_server_urls);
                     media.text_selection_enabled.set(pref.preview_ocr_enabled);
                     media
                         .compute_server
                         .borrow_mut()
-                        .set_url(&pref.compute_server_url);
+                        .set_urls(&pref.compute_server_urls);
                 }
                 let next = resource_config(pref);
                 if configured.replace(next) != next {
@@ -572,7 +583,7 @@ mod desktop {
             let step = {
                 let mut server = self.inner.compute_server.borrow_mut();
                 server.poll();
-                text.available = server.available;
+                text.available = server.available();
                 let mut pipeline = self.inner.pipeline.borrow_mut();
                 let step = pipeline.poll(pipeline::Environment {
                     now,
@@ -581,7 +592,7 @@ mod desktop {
                     revision: self.inner.latest_revision.get(),
                     still,
                     ocr_enabled: text.available && text.enabled,
-                    server_url: &server.url,
+                    server_url: &server.active_url,
                 });
                 text.recognizing = pipeline.recognizing();
                 step

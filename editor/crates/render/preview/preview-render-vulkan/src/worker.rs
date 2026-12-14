@@ -63,6 +63,9 @@ impl PendingGpuFrame for PreviewFrame {
     fn completed(&self) -> Result<bool, String> {
         PreviewFrame::completed(self)
     }
+    fn wait_timeout(&self, timeout: std::time::Duration) -> Result<bool, String> {
+        PreviewFrame::wait_timeout(self, timeout)
+    }
     fn loading(&self) -> bool {
         self.rendered.loading
     }

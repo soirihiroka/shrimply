@@ -4,6 +4,10 @@ use shrimply_audio_engine::recording::GeneratedOpus;
 
 use super::*;
 
+fn matches_model_id(candidate: &str, query: &str) -> bool {
+    candidate == query || shrimply_compute_client::raw_model_id(candidate) == query
+}
+
 fn select_model<'a, T>(
     models: &'a [T],
     id: impl Fn(&T) -> &str,
@@ -12,12 +16,12 @@ fn select_model<'a, T>(
     kind: &str,
 ) -> Result<&'a T, String> {
     let model = requested
-        .and_then(|req| models.iter().find(|m| id(m) == req))
-        .or_else(|| models.iter().find(|m| id(m) == preferred))
+        .and_then(|req| models.iter().find(|m| matches_model_id(id(m), req)))
+        .or_else(|| models.iter().find(|m| matches_model_id(id(m), preferred)))
         .or_else(|| models.first())
-        .ok_or_else(|| format!("the compute server provided no {kind} models"))?;
+        .ok_or_else(|| format!("no configured compute server provided {kind} models"))?;
     if let Some(req) = requested
-        && id(model) != req
+        && !matches_model_id(id(model), req)
     {
         return Err(format!("{kind} model {req:?} is not available"));
     }
@@ -29,9 +33,9 @@ pub(super) async fn list_stt_models(
     canceled: CancelToken,
 ) -> Result<Value, String> {
     let pref = preferences::snapshot(preferences);
-    let server_url = pref.compute_server_url;
+    let server_urls = pref.compute_server_urls;
     let models = run_cancellable("STT model discovery", &canceled, move || {
-        stt_models(&server_url)
+        all_stt_models(&server_urls)
     })
     .await?;
     let default_model = select_model(&models, String::as_str, None, &pref.last_stt_model, "STT")
@@ -48,9 +52,9 @@ pub(super) async fn list_tts_models(
     canceled: CancelToken,
 ) -> Result<Value, String> {
     let pref = preferences::snapshot(preferences);
-    let server_url = pref.compute_server_url;
+    let server_urls = pref.compute_server_urls;
     let models = run_cancellable("TTS model discovery", &canceled, move || {
-        shrimply_rpc::block_on(shrimply_tts::models(&server_url)).map_err(|e| e.to_string())?
+        all_tts_models(&server_urls)
     })
     .await?;
     let default_model = select_model(
@@ -68,17 +72,72 @@ pub(super) async fn list_tts_models(
     })
 }
 
-fn stt_models(server_url: &str) -> Result<Vec<String>, String> {
-    let mut models: Vec<_> =
-        shrimply_rpc::block_on(shrimply_compute_client::server_status(server_url))
-            .map_err(|e| e.to_string())??
-            .capabilities
-            .into_iter()
-            .filter_map(|cap| cap.strip_prefix("stt:").map(str::to_string))
-            .filter(|m| !m.is_empty())
-            .collect();
-    models.sort();
-    models.dedup();
+fn all_stt_models(server_urls: &[String]) -> Result<Vec<String>, String> {
+    if server_urls.is_empty() {
+        return Err("Configure an Inference Server in Preferences".into());
+    }
+    let mut models = Vec::new();
+    let mut last_error = None;
+    for server_url in server_urls {
+        match shrimply_rpc::block_on(shrimply_compute_client::server_status(server_url))
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+        {
+            Ok(status) => {
+                let mut found: Vec<_> = status
+                    .capabilities
+                    .into_iter()
+                    .filter_map(|cap| cap.strip_prefix("stt:").map(str::to_string))
+                    .filter(|m| !m.is_empty())
+                    .collect();
+                found.sort();
+                found.dedup();
+                for model in found {
+                    models.push(shrimply_compute_client::qualified_compute_model(
+                        server_url, &model,
+                    ));
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if models.is_empty()
+        && let Some(error) = last_error
+    {
+        return Err(error);
+    }
+    Ok(models)
+}
+
+fn all_tts_models(server_urls: &[String]) -> Result<Vec<shrimply_tts::TtsModel>, String> {
+    if server_urls.is_empty() {
+        return Err("Configure an Inference Server in Preferences".into());
+    }
+    let mut models = Vec::new();
+    let mut last_error = None;
+    for server_url in server_urls {
+        match shrimply_rpc::block_on(shrimply_tts::models(server_url))
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+        {
+            Ok(list) => {
+                let host = shrimply_compute_client::server_display_name(server_url);
+                for mut model in list {
+                    model.id = shrimply_compute_client::qualified_compute_model(
+                        server_url, &model.id,
+                    );
+                    model.label = shrimply_compute_client::qualified_label(&model.label, host);
+                    models.push(model);
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if models.is_empty()
+        && let Some(error) = last_error
+    {
+        return Err(error);
+    }
     Ok(models)
 }
 
@@ -114,7 +173,7 @@ pub(super) async fn transcribe_audio(
             run_transcription(
                 transcription_project,
                 ranges,
-                pref.compute_server_url,
+                pref.compute_server_urls,
                 pref.last_stt_model,
                 requested_model,
                 worker_canceled,
@@ -197,14 +256,14 @@ pub(super) async fn transcribe_audio(
 fn run_transcription(
     project: Project,
     ranges: Vec<(Time, Time)>,
-    server_url: String,
+    server_urls: Vec<String>,
     preferred_model: String,
     requested_model: Option<String>,
     canceled: CancelToken,
     active_job: Arc<Mutex<Option<shrimply_compute_client::CancellationToken>>>,
 ) -> Result<(String, Vec<shrimply_transcription::TranscribedSegment>), String> {
-    let models = stt_models(&server_url)?;
-    let model = select_model(
+    let models = all_stt_models(&server_urls)?;
+    let qualified = select_model(
         &models,
         String::as_str,
         requested_model.as_deref(),
@@ -212,6 +271,9 @@ fn run_transcription(
         "STT",
     )?
     .clone();
+    let (server_url, raw_model) = shrimply_compute_client::parse_compute_model(&qualified)
+        .ok_or("Selected STT model has no compute server")?;
+    let (server_url, raw_model) = (server_url.to_owned(), raw_model.to_owned());
     let chunks = shrimply_transcription::prepare_transcription_chunks(&project, &ranges)?;
     let sample_rate = i64::from(shrimply_transcription::SAMPLE_RATE);
     let mut output = Vec::new();
@@ -224,7 +286,7 @@ fn run_transcription(
         let result = shrimply_rpc::block_on(shrimply_compute_client::transcribe(
             &server_url,
             &cancellation,
-            &model,
+            &raw_model,
             &shrimply_compute_client::AudioUpload::Pcm {
                 data: chunk.samples.iter().flat_map(|s| s.to_le_bytes()).collect(),
                 sample_rate: shrimply_transcription::SAMPLE_RATE,
@@ -268,7 +330,7 @@ fn run_transcription(
         }
         output.extend(segments);
     }
-    Ok((model, output))
+    Ok((qualified, output))
 }
 
 fn transcription_source(
@@ -418,20 +480,26 @@ pub(super) async fn generate_tts(
     let playhead_frame = player_state::current_time(context.player).as_frame(project.fps);
     let active_scope = selection_state::active_scope(context.selection);
     let pref = preferences::snapshot(context.preferences);
-    let cancellation = shrimply_compute_client::CancellationToken::new(&pref.compute_server_url)?;
-    let (worker_cancellation, worker_path, worker_request) =
-        (cancellation.clone(), project_path.clone(), request.clone());
+    let active_job = Arc::new(Mutex::new(
+        None::<shrimply_compute_client::CancellationToken>,
+    ));
+    let (worker_job, worker_path, worker_request) =
+        (active_job.clone(), project_path.clone(), request.clone());
     let (audio, settings) = run_with_cancel_hook(
         "TTS generation",
         &canceled,
-        move || cancellation.cancel(),
+        move || {
+            if let Some(job) = active_job.lock().expect("TTS job lock").as_ref() {
+                job.cancel();
+            }
+        },
         move || {
             prepare_generated_tts(
                 worker_path,
-                pref.compute_server_url,
+                pref.compute_server_urls,
                 pref.last_tts_model,
                 worker_request,
-                worker_cancellation,
+                worker_job,
             )
         },
     )
@@ -486,15 +554,14 @@ pub(super) async fn generate_tts(
 
 fn prepare_generated_tts(
     project_path: PathBuf,
-    server_url: String,
+    server_urls: Vec<String>,
     preferred_model: String,
     request: GenerateTtsRequest,
-    cancellation: shrimply_compute_client::CancellationToken,
+    active_job: Arc<Mutex<Option<shrimply_compute_client::CancellationToken>>>,
 ) -> Result<(GeneratedOpus, shrimply_tts::TtsSettings), String> {
     use shrimply_tts::{InputDefinition, InputPurpose, TtsValue};
 
-    let models =
-        shrimply_rpc::block_on(shrimply_tts::models(&server_url)).map_err(|e| e.to_string())??;
+    let models = all_tts_models(&server_urls)?;
     let model = select_model(
         &models,
         |m| m.id.as_str(),
@@ -503,6 +570,11 @@ fn prepare_generated_tts(
         "TTS",
     )?
     .clone();
+    let (server_url, _) = shrimply_compute_client::parse_compute_model(&model.id)
+        .ok_or("Selected TTS model has no compute server")?;
+    let server_url = server_url.to_owned();
+    let cancellation = shrimply_compute_client::CancellationToken::new(&server_url)?;
+    *active_job.lock().expect("TTS job lock") = Some(cancellation.clone());
     let mut settings = shrimply_tts::TtsSettings::default();
     shrimply_tts::sync_settings(&mut settings, &model);
     for (key, input) in request.inputs {

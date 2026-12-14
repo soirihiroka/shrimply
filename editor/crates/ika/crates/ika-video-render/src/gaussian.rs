@@ -68,7 +68,7 @@ impl State {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: wgpu_util::pipeline_cache(device).as_ref(),
             });
         let accumulation = Stage {
             layout: accumulation_pipeline.get_bind_group_layout(0),

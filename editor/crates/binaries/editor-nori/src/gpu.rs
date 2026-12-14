@@ -64,10 +64,18 @@ impl Gpu {
         .map_err(|error| format!("No graphics adapter for the Nori window: {error}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Nori editor"),
+            required_features: ika::gpu::wgpu_util::pipeline_cache_features(&adapter),
             required_limits: adapter.limits(),
             ..Default::default()
         }))
         .map_err(|error| error.to_string())?;
+        if let Ok(cache_dir) = shrimply_preferences_core::cache_directory() {
+            ika::gpu::wgpu_util::init_pipeline_cache(
+                &adapter,
+                &device,
+                &cache_dir.join("wgpu-pipelines"),
+            );
+        }
         Self::with_surface(surface, &instance, &adapter, device, queue)
     }
 
@@ -387,4 +395,11 @@ fn unpack_buffer(
         None => slot.insert(ika_video_render::Renderer::new()?),
     };
     Ok(renderer.unpack_to_texture(buffer, size, mipmaps))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        ika::gpu::wgpu_util::flush_pipeline_cache();
+    }
 }

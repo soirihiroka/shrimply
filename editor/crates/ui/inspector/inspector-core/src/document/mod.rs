@@ -543,6 +543,10 @@ impl crate::InspectorController {
         value: panko_core::Fraction,
     ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(r) = self.set_video_generation_field(target, &control.path, &value.to_string()) {
+            return r;
+        }
         if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
             && !control.commit_name.is_empty()
         {
@@ -611,6 +615,10 @@ impl crate::InspectorController {
         control: &InspectorControl,
         value: &str,
     ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(r) = self.set_video_generation_field(target, &control.path, value) {
+            return r;
+        }
         let named = !control.commit_name.is_empty();
         match target {
             InspectorTarget::Transition { .. } if named => self.set_transition_field(

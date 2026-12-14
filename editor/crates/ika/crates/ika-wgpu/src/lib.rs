@@ -3,6 +3,8 @@
 
 pub use wgpu;
 #[cfg(feature = "scene")]
+pub use ika_compositing::wgpu_util;
+#[cfg(feature = "scene")]
 pub mod audio_scope;
 
 #[cfg(feature = "scene")]

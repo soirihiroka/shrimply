@@ -60,7 +60,10 @@ enum SpeechEvent {
 
 pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<SpeechRequest, String> {
     tracing::info!(model = %model.id, "Preparing text-to-speech request");
-    if settings.model.as_deref() != Some(model.id.as_str()) {
+    let raw_model_id = shrimply_compute_client::raw_model_id(&model.id);
+    if settings.model.as_deref() != Some(model.id.as_str())
+        && settings.model.as_deref() != Some(raw_model_id)
+    {
         return Err("Text-to-speech settings do not match the selected model".into());
     }
     let mut inputs = BTreeMap::new();
@@ -94,7 +97,7 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
     }
     tracing::info!(model = %model.id, inputs = inputs.len(), "Prepared text-to-speech request");
     Ok(SpeechRequest {
-        model: model.id.clone(),
+        model: raw_model_id.to_string(),
         inputs,
         filename: speech_filename(&model.label, text),
     })

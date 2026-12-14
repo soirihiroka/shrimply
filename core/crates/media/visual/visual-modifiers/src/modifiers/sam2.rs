@@ -81,6 +81,8 @@ impl Sam2Box {
 #[serde(default)]
 pub struct Sam2Modifier {
     pub model: Sam2Model,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     pub seed_position: Option<Time>,
     pub points: Vec<Sam2Point>,
     pub box_prompt: Option<Sam2Box>,
@@ -94,6 +96,7 @@ impl Default for Sam2Modifier {
     fn default() -> Self {
         Self {
             model: Sam2Model::default(),
+            server: None,
             seed_position: None,
             points: Vec::new(),
             box_prompt: None,

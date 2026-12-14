@@ -20,6 +20,7 @@ pub enum TrackAddAction {
     LiveVideo,
     TextToSpeech,
     AudioGenerator,
+    AudioGeneration,
     LiveMicrophone,
 }
 
@@ -38,6 +39,7 @@ impl TrackAddAction {
             Self::LiveVideo => "Live Video",
             Self::TextToSpeech => "Text to Speech",
             Self::AudioGenerator => "Audio Generator",
+            Self::AudioGeneration => "Audio Generation",
             Self::LiveMicrophone => "Live Microphone",
         }
     }
@@ -55,6 +57,7 @@ impl TrackAddAction {
             Self::LiveVideo => "video-camera-symbolic",
             Self::TextToSpeech => "font-x-generic-symbolic",
             Self::AudioGenerator => "sound-symbolic",
+            Self::AudioGeneration => "magic-wand-symbolic",
             Self::LiveMicrophone => "audio-input-microphone-symbolic",
         }
     }
@@ -91,6 +94,7 @@ pub const fn track_add_menu(kind: TrackKind) -> &'static [TrackAddMenuEntry] {
             Separator,
             Action(TextToSpeech),
             Action(AudioGenerator),
+            Action(AudioGeneration),
         ],
     }
 }
@@ -179,6 +183,7 @@ pub fn prepare_track_add(
             item.gain.decibels = TimelineValue::new_const(DEFAULT_GENERATOR_GAIN_DB);
             audio(item)
         }
+        TrackAddAction::AudioGeneration => audio(AudioItem::audio_generation_item(start, end)),
         TrackAddAction::LiveMicrophone => {
             audio(AudioItem::live_audio_item(start, end, LiveInput::default()))
         }

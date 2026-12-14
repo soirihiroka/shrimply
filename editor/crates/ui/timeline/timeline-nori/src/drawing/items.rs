@@ -318,7 +318,8 @@ pub fn draw_audio_clip(
     folder_icon: Option<Icon>,
 ) {
     let skip_waveform = folder_icon.is_some()
-        || (matches!(&item.source, AudioSource::Tts(_)) && item.file.as_os_str().is_empty());
+        || ((matches!(&item.source, AudioSource::Tts(_)) || item.audio_generation.is_some())
+            && item.file.as_os_str().is_empty());
     let (waveform, fill_color, accent) = if skip_waveform {
         (
             WaveformState::Loaded(None),
@@ -361,10 +362,14 @@ pub fn draw_audio_clip(
     if !skip_waveform && detailed {
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
-    if let Some(icon) = folder_icon.or(match &item.source {
-        AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
-        AudioSource::Generator(_) => Some(Icon("sound-symbolic")),
-        _ => None,
+    if let Some(icon) = folder_icon.or(if item.audio_generation.is_some() {
+        Some(Icon("magic-wand-symbolic"))
+    } else {
+        match &item.source {
+            AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
+            AudioSource::Generator(_) => Some(Icon("sound-symbolic")),
+            _ => None,
+        }
     }) {
         draw_item_icon(
             draw.painter,

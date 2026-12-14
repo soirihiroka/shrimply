@@ -206,7 +206,7 @@ impl EditorSession {
             });
             let preference = preferences::snapshot(&preferences);
             shrimply_blender_core::set_binary(preference.blender_binary);
-            shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
+            shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
             let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
             let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
             let editing = attached::Editor::new(

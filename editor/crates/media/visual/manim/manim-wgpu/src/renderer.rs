@@ -135,9 +135,12 @@ impl Renderer {
         .map_err(|e| format!("request Manim WGPU adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Shrimply Manim WGPU device"),
+            required_features: ika::gpu::wgpu_util::pipeline_cache_features(&adapter),
             ..Default::default()
         }))
         .map_err(|e| format!("create Manim WGPU device: {e}"))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        ika::gpu::wgpu_util::init_default_pipeline_cache(&adapter, &device);
         Ok(Self::from_device(device, queue))
     }
 
@@ -696,7 +699,7 @@ fn make_pipeline(device: &wgpu::Device, resource: &PipelineResource, samples: u3
             targets: &color_targets,
         }),
         multiview_mask: None,
-        cache: None,
+        cache: ika::gpu::wgpu_util::pipeline_cache(device).as_ref(),
     });
     GpuPipeline {
         pipeline,

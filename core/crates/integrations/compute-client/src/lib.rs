@@ -740,3 +740,44 @@ pub async fn transcribe(
         }
     }
 }
+
+pub const COMPUTE_PROVIDER_PREFIX: &str = "compute|";
+pub const GOOGLE_AI_PROVIDER_PREFIX: &str = "google_ai|";
+
+pub fn server_display_name(server_url: &str) -> &str {
+    let trimmed = server_url.trim().trim_end_matches('/');
+    trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed)
+}
+
+pub fn qualified_compute_model(server_url: &str, model_id: &str) -> String {
+    format!("{COMPUTE_PROVIDER_PREFIX}{server_url}|{model_id}")
+}
+
+pub fn parse_compute_model(value: &str) -> Option<(&str, &str)> {
+    value.strip_prefix(COMPUTE_PROVIDER_PREFIX)?.split_once('|')
+}
+
+pub fn qualified_google_ai_model(model_id: &str) -> String {
+    format!("{GOOGLE_AI_PROVIDER_PREFIX}{model_id}")
+}
+
+pub fn parse_google_ai_model(value: &str) -> Option<&str> {
+    value.strip_prefix(GOOGLE_AI_PROVIDER_PREFIX)
+}
+
+pub fn qualified_label(label: &str, source_label: &str) -> String {
+    format!("{label} · {source_label}")
+}
+
+pub fn raw_model_id(value: &str) -> &str {
+    if let Some((_, model)) = parse_compute_model(value) {
+        model
+    } else if let Some(model) = parse_google_ai_model(value) {
+        model
+    } else {
+        value
+    }
+}

@@ -268,10 +268,8 @@ impl Preferences {
                     label: endpoint.clone(),
                     subtitle,
                     enabled: true,
-                    selected: endpoint == &settings.compute_server_url,
-                    select: Some(SettingsCommand::ServerSelect {
-                        url: endpoint.clone(),
-                    }),
+                    selected: false,
+                    select: None,
                     actions: vec![
                         SettingsAction::command(
                             text("Config"),
@@ -297,7 +295,7 @@ impl Preferences {
                 "",
                 ControlKind::List {
                     kind: "inference",
-                    radio: true,
+                    radio: false,
                     actions_label: text("Server actions").into_owned(),
                     rows,
                     add: Some(compute_server_editor("Add Server", None)),
@@ -482,6 +480,9 @@ impl Preferences {
             PreferencePage::ALL,
             Some(self.compute_servers_group(store)),
         ));
+        if let Some(page) = document.page_mut("preferences:integrations") {
+            page.groups.push(google_ai_group(&snap));
+        }
         decorate(&mut document);
         if let Some(url) = &self.inference_config {
             if snap.compute_server_urls.contains(url) {
@@ -635,13 +636,11 @@ impl Preferences {
                     preferences::KEY_COMPUTE_SERVER_URLS,
                     |s| &mut s.compute_server_urls,
                     None,
-                    Some(updated.clone()),
+                    Some(updated),
                 )?;
-                preferences::set_compute_server_url(store, &updated);
             }
             C::ServerEdit { previous, url } => {
                 let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
-                let was_active = preferences::snapshot(store).compute_server_url == previous;
                 preferences::update_server_urls(
                     store,
                     preferences::KEY_COMPUTE_SERVER_URLS,
@@ -649,16 +648,12 @@ impl Preferences {
                     Some(&previous),
                     Some(updated.clone()),
                 )?;
-                if was_active {
-                    preferences::set_compute_server_url(store, &updated);
-                }
                 self.forget_server(&previous);
                 if self.inference_config.as_deref() == Some(previous.as_str()) {
                     self.inference_config = Some(updated);
                 }
             }
             C::ServerRemove { url } => {
-                let was_active = preferences::snapshot(store).compute_server_url == url;
                 preferences::update_server_urls(
                     store,
                     preferences::KEY_COMPUTE_SERVER_URLS,
@@ -666,22 +661,13 @@ impl Preferences {
                     Some(&url),
                     None,
                 )?;
-                if was_active {
-                    let next = preferences::snapshot(store)
-                        .compute_server_urls
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default();
-                    preferences::set_compute_server_url(store, &next);
-                }
                 self.forget_server(&url);
             }
-            C::ServerSelect { url } => {
-                require_server(&url)?;
-                preferences::set_compute_server_url(store, &url);
-                if !self.requests.contains_key(&url) {
-                    self.request_server(url, None);
-                }
+            C::GoogleAiApiKeySet { key } => {
+                preferences::set_google_ai_api_key(store, key.trim());
+            }
+            C::GoogleAiApiKeyClear => {
+                preferences::set_google_ai_api_key(store, "");
             }
             C::ServerCheck { url } => {
                 require_server(&url)?;
@@ -890,4 +876,60 @@ fn register_search(document: &mut SettingsDocument, query: &str) {
         }
     }
     document.search_results = Some(results);
+}
+
+fn masked_api_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return text("Configured").into_owned();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+fn google_ai_group(snap: &preferences::PreferencesSnapshot) -> SettingsGroup {
+    let saved = snap.google_ai_api_key.trim();
+    let subtitle = if !saved.is_empty() {
+        masked_api_key(saved)
+    } else if snap.google_ai_from_env() {
+        text("Using GEMINI_API_KEY environment variable").into_owned()
+    } else {
+        text("Not configured").into_owned()
+    };
+    let title = text("Google AI API Key").into_owned();
+    let mut actions = vec![SettingsAction::form(
+        text(if saved.is_empty() { "Set API Key…" } else { "Edit…" }),
+        FormTarget::Editor(FormSpec {
+            title,
+            fields: vec![FormField {
+                label: text("API Key").into_owned(),
+                value: saved.to_owned(),
+                password: true,
+            }],
+            confirm_label: text("Save").into_owned(),
+            cancel_label: text("Cancel").into_owned(),
+            pending_label: None,
+            probe_server: false,
+            discover_servers: None,
+            submit: FormSubmit::GoogleAiApiKey,
+        }),
+    )];
+    if !saved.is_empty() {
+        actions.push(SettingsAction::command(
+            text("Clear"),
+            SettingsCommand::GoogleAiApiKeyClear,
+        ));
+    }
+    SettingsGroup::new(
+        "Google AI",
+        vec![
+            SettingsRow::actions(text("API Key"), subtitle, actions).keywords(
+                ["Google AI", "Gemini", "Veo", "Lyria", "API Key"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+        ],
+    )
 }

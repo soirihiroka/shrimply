@@ -220,4 +220,72 @@ impl InspectorController {
         });
         Ok(())
     }
+
+    pub(super) fn apply_generated_audio(
+        &self,
+        target: &InspectorTarget,
+        settings: &VideoGenerationSettings,
+        generated: Generated,
+    ) -> Result<(), String> {
+        let InspectorTarget::Item(address @ ItemAddress::Audio { .. }) = target else {
+            return Err("Audio-generation item is no longer available".into());
+        };
+        let mut candidate = self.project.borrow().clone();
+        let item = candidate
+            .audio_item(address)
+            .filter(|item| item.audio_generation.as_deref() == Some(settings))
+            .ok_or("Audio-generation settings changed while generating")?;
+        let result = generated.metadata;
+        if !panko_core::fraction_is_finite(result.duration)
+            || result.duration <= panko_core::FRACTION_ZERO
+            || result.audio_streams == 0
+        {
+            return Err("Audio generation produced invalid media metadata".into());
+        }
+        let source_duration = Time {
+            seconds: result.duration,
+        };
+        let (start, item_id) = (item.start, item.id);
+        let next_audio_start = match candidate.track(&address.track()) {
+            Some(TrackRef::Audio(track)) => track
+                .items
+                .iter()
+                .filter_map(|i| (i.id != item_id && i.start > start).then_some(i.start))
+                .min(),
+            _ => None,
+        };
+        let mut end = start
+            .saturating_add(source_duration)
+            .snapped(candidate.frame_step());
+        if let Some(next) = next_audio_start {
+            end = end.min(next);
+        }
+        if end <= start {
+            return Err("Generated audio has no usable timeline duration".into());
+        }
+        let item = candidate
+            .audio_item_mut(address)
+            .expect("validated generated audio item");
+        item.end = end;
+        item.time_offset = Time::ZERO;
+        item.source_duration = source_duration;
+        item.playback_speed = default_playback_speed();
+        item.repeat_strategy = RepeatStrategy::Hold;
+        item.source = AudioSource::Media;
+        item.track_id = 0;
+        item.file = generated.path().into();
+        shrimply_project_document::project::commit_edit_checked(&candidate, "generate-audio")?;
+        generated.keep();
+        let duration = candidate.duration();
+        *self.project.borrow_mut() = candidate;
+        self.refresh(ProjectChange {
+            duration: Some(duration),
+            audio: true,
+            audio_beats: true,
+            audio_waveforms: true,
+            inspector: true,
+            ..Default::default()
+        });
+        Ok(())
+    }
 }

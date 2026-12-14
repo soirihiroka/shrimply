@@ -526,9 +526,10 @@ fn run_analysis(
     if frame_count < 2 {
         return Err("source visual track has fewer than two analysis frames".into());
     }
-    let colmap = source.settings.model == COLMAP_TRACKING_MODEL;
+    let raw_model = shrimply_compute_client::raw_model_id(&source.settings.model);
+    let colmap = raw_model == COLMAP_TRACKING_MODEL;
     let request = shrimply_compute_client::Tracking3dAnalysisRequest::new(
-        source.settings.model.clone(),
+        raw_model.to_owned(),
         frame_count,
         colmap.then(|| {
             match source.settings.quality {

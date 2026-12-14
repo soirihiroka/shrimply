@@ -2,6 +2,7 @@
 mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::*;
+pub mod google_ai;
 use std::collections::BTreeMap;
 use std::path::Path;
 

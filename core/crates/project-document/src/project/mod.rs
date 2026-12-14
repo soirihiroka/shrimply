@@ -648,6 +648,8 @@ default_struct! {
         pub beat_detection: bool,
         pub group_id: Option<u64>,
         pub source: AudioSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub audio_generation: Option<Box<shrimply_video_generation::VideoGenerationSettings>>,
         pub track_id: u32,
         pub modifiers: Vec<AudioModifier>,
         pub transitions: AudioTransitions,
@@ -659,6 +661,13 @@ impl AudioItem {
     pub fn uses_file_asset(&self) -> bool {
         matches!(self.source, AudioSource::Media | AudioSource::Tts(_))
             || self.has_recorded_live_media()
+    }
+
+    pub fn audio_generation_item(start: Time, end: Time) -> Self {
+        Self {
+            audio_generation: Some(Box::default()),
+            ..Self::builder(start, end).source(AudioSource::Media).build()
+        }
     }
 
     pub fn builder(start: Time, end: Time) -> AudioItemBuilder {

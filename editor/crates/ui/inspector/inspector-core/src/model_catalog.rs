@@ -189,7 +189,27 @@ impl<T: Send + 'static> GenerationTask<T> {
     where
         F: std::future::Future<Output = Result<T, String>> + Send + 'static,
     {
-        let cancellation = CancellationToken::new(server)?;
+        Self::spawn_with_token(CancellationToken::new(server)?, work)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_local<F>(
+        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
+    ) -> Result<Self, String>
+    where
+        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    {
+        Self::spawn_with_token(CancellationToken::local(), work)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_with_token<F>(
+        cancellation: CancellationToken,
+        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
+    ) -> Result<Self, String>
+    where
+        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    {
         let (worker_token, progress_token) = (cancellation.clone(), cancellation.clone());
         let (sender, receiver) = mpsc::channel();
         let fut = work(
@@ -216,7 +236,17 @@ impl<T: Send + 'static> GenerationTask<T> {
     where
         F: std::future::Future<Output = Result<T, String>> + 'static,
     {
-        let cancellation = CancellationToken::new(server)?;
+        Self::spawn_with_token(CancellationToken::new(server)?, work)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn spawn_with_token<F>(
+        cancellation: CancellationToken,
+        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
+    ) -> Result<Self, String>
+    where
+        F: std::future::Future<Output = Result<T, String>> + 'static,
+    {
         let (worker_token, progress_token) = (cancellation.clone(), cancellation.clone());
         let (sender, receiver) = mpsc::channel();
         let fut = work(

@@ -58,6 +58,9 @@ pub(crate) fn same_audio_modifier_effect(
 }
 
 pub(crate) fn audio_title(item: &shrimply_project_document::project::AudioItem) -> &'static str {
+    if item.audio_generation.is_some() {
+        return "Audio Generation";
+    }
     match &item.source {
         AudioSource::Media => "Audio",
         AudioSource::FoldedSequence(_) => "Folded Sequence",

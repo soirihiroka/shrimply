@@ -278,13 +278,14 @@ pub fn compute_pipeline(
     module: &wgpu::ShaderModule,
     entry_point: &str,
 ) -> wgpu::ComputePipeline {
+    let cache = pipeline_cache(device);
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(label),
         layout,
         module,
         entry_point: Some(entry_point),
         compilation_options: Default::default(),
-        cache: None,
+        cache: cache.as_ref(),
     })
 }
 
@@ -358,7 +359,7 @@ pub fn render_pipeline<'a>(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache(device).as_ref(),
     })
 }
 
@@ -473,4 +474,173 @@ pub fn map_buffer_sync(
         .recv()
         .map_err(|error| format!("receive WebGPU pixels: {error}"))?
         .map_err(|error| format!("map WebGPU pixels: {error}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod pipeline_cache_store {
+    use std::{
+        hash::{Hash, Hasher},
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex},
+    };
+
+    struct Entry {
+        device: wgpu::Device,
+        cache: wgpu::PipelineCache,
+        path: PathBuf,
+        saved_hash: u64,
+    }
+
+    static CACHES: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    fn data_hash(data: &[u8]) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        data.len().hash(&mut hasher);
+        data.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn default_cache_dir() -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+                return Some(PathBuf::from(xdg).join("shrimply").join("wgpu-pipelines"));
+            }
+            return std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".cache").join("shrimply").join("wgpu-pipelines"));
+        }
+        #[cfg(windows)]
+        {
+            return std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(|dir| PathBuf::from(dir).join("shrimply").join("wgpu-pipelines"));
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            None
+        }
+    }
+
+    pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
+        adapter.features() & wgpu::Features::PIPELINE_CACHE
+    }
+
+    pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path) {
+        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            return;
+        }
+        let Some(key) = wgpu::util::pipeline_cache_key(&adapter.get_info()) else {
+            return;
+        };
+        let mut caches = CACHES.lock().expect("pipeline cache store poisoned");
+        if caches.iter().any(|entry| entry.device == *device) {
+            return;
+        }
+        let path = dir.join(key);
+        let data = std::fs::read(&path).ok().filter(|bytes| !bytes.is_empty());
+        let saved_hash = data.as_deref().map_or(0, data_hash);
+        // SAFETY: `fallback: true` lets wgpu ignore stale or incompatible driver cache bytes.
+        let cache = unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("Ika pipeline cache"),
+                data: data.as_deref(),
+                fallback: true,
+            })
+        };
+        caches.push(Entry {
+            device: device.clone(),
+            cache,
+            path,
+            saved_hash,
+        });
+    }
+
+    pub fn init_default(adapter: &wgpu::Adapter, device: &wgpu::Device) {
+        if let Some(dir) = default_cache_dir() {
+            init(adapter, device, &dir);
+        }
+    }
+
+    pub fn get(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
+        let caches = CACHES.lock().expect("pipeline cache store poisoned");
+        caches
+            .iter()
+            .find(|entry| entry.device == *device)
+            .map(|entry| entry.cache.clone())
+    }
+
+    pub fn flush() {
+        let mut caches = CACHES.lock().expect("pipeline cache store poisoned");
+        for entry in caches.iter_mut() {
+            let Some(data) = entry.cache.get_data() else {
+                continue;
+            };
+            if data.is_empty() {
+                continue;
+            }
+            let hash = data_hash(&data);
+            if hash == entry.saved_hash {
+                continue;
+            }
+            if let Some(parent) = entry.path.parent()
+                && std::fs::create_dir_all(parent).is_err()
+            {
+                continue;
+            }
+            let tmp = entry
+                .path
+                .with_extension(format!("tmp.{}", std::process::id()));
+            if std::fs::write(&tmp, &data).is_ok() {
+                if std::fs::rename(&tmp, &entry.path).is_ok() {
+                    entry.saved_hash = hash;
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+    }
+}
+
+pub fn pipeline_cache_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pipeline_cache_store::features(adapter)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = adapter;
+        wgpu::Features::empty()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn init_pipeline_cache(
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    dir: &std::path::Path,
+) {
+    pipeline_cache_store::init(adapter, device, dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn init_default_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device) {
+    pipeline_cache_store::init_default(adapter, device);
+}
+
+pub fn pipeline_cache(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pipeline_cache_store::get(device)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = device;
+        None
+    }
+}
+
+pub fn flush_pipeline_cache() {
+    #[cfg(not(target_arch = "wasm32"))]
+    pipeline_cache_store::flush();
 }

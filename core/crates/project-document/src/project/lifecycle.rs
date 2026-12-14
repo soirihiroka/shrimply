@@ -570,12 +570,9 @@ pub(super) fn replace_preserving_readers<T: serde::de::DeserializeOwned>(
     Ok(())
 }
 
-macro_rules! visit_video_assets_body {
-    ($self:expr, $visit:expr, $values:ident, $iter:ident, $as_ref:ident $(, $m:ident)?) => {
-        if $self.uses_file_asset() {
-            ($visit)(&$($m)? $self.file);
-        }
-        if let Some(settings) = &$($m)? $self.video_generation {
+macro_rules! visit_generation_assets {
+    ($settings:expr, $visit:expr, $values:ident $(, $m:ident)?) => {
+        if let Some(settings) = &$($m)? $settings {
             for value in settings.inputs.$values() {
                 if let shrimply_video_generation::VideoGenerationValue::Media { items } = value {
                     for media in items {
@@ -584,6 +581,15 @@ macro_rules! visit_video_assets_body {
                 }
             }
         }
+    };
+}
+
+macro_rules! visit_video_assets_body {
+    ($self:expr, $visit:expr, $values:ident, $iter:ident, $as_ref:ident $(, $m:ident)?) => {
+        if $self.uses_file_asset() {
+            ($visit)(&$($m)? $self.file);
+        }
+        visit_generation_assets!($self.video_generation, $visit, $values $(, $m)?);
         if let VideoItemContent::Paint(paint) = &$($m)? $self.content {
             for texture in paint.palette.$iter().filter_map(|e| e.texture.$as_ref()) {
                 ($visit)(&$($m)? texture.image_path);
@@ -611,6 +617,7 @@ macro_rules! visit_audio_assets_body {
         if $self.uses_file_asset() {
             ($visit)(&$($m)? $self.file);
         }
+        visit_generation_assets!($self.audio_generation, $visit, $values $(, $m)?);
         if let AudioSource::Tts(settings) = &$($m)? $self.source {
             for value in settings.inputs.$values() {
                 if let shrimply_tts::TtsValue::Audio { value } = value {

@@ -36,7 +36,7 @@ impl Generator {
             module: &module,
             entry_point: Some(shader::GENERATE_BACKGROUND_ENTRY),
             compilation_options: Default::default(),
-            cache: None,
+            cache: gpu::wgpu_util::pipeline_cache(device).as_ref(),
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label,

@@ -28,14 +28,10 @@ pub struct CancellationToken {
 }
 
 impl CancellationToken {
-    pub fn new(server_url: &str) -> Result<Self, String> {
-        let server_url = server_url.trim().trim_end_matches('/');
-        if server_url.is_empty() {
-            return Err("Server URL is empty".to_string());
-        }
-        Ok(Self {
+    fn build(server_url: String) -> Self {
+        Self {
             state: Arc::new(State {
-                server_url: server_url.to_string(),
+                server_url,
                 job_id: Uuid::new_v4(),
                 cancelled: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
@@ -45,7 +41,19 @@ impl CancellationToken {
                 #[cfg(target_arch = "wasm32")]
                 waiter: std::sync::Mutex::default(),
             }),
-        })
+        }
+    }
+
+    pub fn new(server_url: &str) -> Result<Self, String> {
+        let server_url = server_url.trim().trim_end_matches('/');
+        if server_url.is_empty() {
+            return Err("Server URL is empty".to_string());
+        }
+        Ok(Self::build(server_url.to_string()))
+    }
+
+    pub fn local() -> Self {
+        Self::build(String::new())
     }
 
     pub fn job_id(&self) -> Uuid {
@@ -68,7 +76,9 @@ impl CancellationToken {
         if let Some(waiter) = self.state.waiter.lock().unwrap().take() {
             waiter.wake();
         }
-        spawn_control(self.state.clone(), reqwest::Method::DELETE, "");
+        if !self.state.server_url.is_empty() {
+            spawn_control(self.state.clone(), reqwest::Method::DELETE, "");
+        }
     }
 
     pub fn manage(

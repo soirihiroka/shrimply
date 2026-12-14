@@ -69,6 +69,12 @@ impl PreviewFrame {
             .end_submission()
             .map_or(Ok(true), Submission::completed)
     }
+
+    pub fn wait_timeout(&self, timeout: std::time::Duration) -> Result<bool, String> {
+        self.rendered
+            .end_submission()
+            .map_or(Ok(true), |sub| sub.wait_timeout(timeout))
+    }
 }
 
 pub struct Compositor {
