@@ -596,37 +596,38 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-ebi { grid-column: span 7; --bento-accent: light-dark(#c64600, #ffa348); }
 .bento-collab { grid-column: span 7; --bento-accent: light-dark(#26a269, #57e389); }
 .bento-integrations { grid-column: span 6; --bento-accent: light-dark(#1a5fb4, #62a0ea); }
-.bento-import { grid-column: span 6; --bento-accent: light-dark(#613583, #dc8add); }
+.bento-import {
+  grid-column: span 6;
+  --bento-accent: light-dark(#613583, #dc8add);
+  --bento-bg-active: 3.2%;
+  --bento-bg-idle: 1.4%;
+}
 .bento-ai, .bento-raw, .bento-import { position: relative; overflow: hidden; }
 .bento-ai { grid-column: span 8; --bento-accent: light-dark(#1c71d8, #78e0dc); }
 .bento-more { grid-column: span 4; --bento-accent: light-dark(#c64600, #ffa348); }
 .bento-more .bento-pillars { grid-template-columns: minmax(0, 1fr); }
 .bento-bg {
+  --bento-bg-alpha: var(--bento-bg-active, 6.5%);
   position: absolute;
   inset: 0;
   z-index: -1;
   width: 100%;
   height: 100%;
   contain: strict;
-  color: color-mix(in srgb, var(--text) 6.5%, transparent);
+  color: color-mix(in srgb, var(--text) var(--bento-bg-alpha), transparent);
   pointer-events: none;
 }
-.bento-import .bento-bg { color: color-mix(in srgb, var(--text) 3.2%, transparent); }
 @media (hover: hover) {
   .bento-bg {
-    color: color-mix(in srgb, var(--text) 2.6%, transparent);
+    --bento-bg-alpha: var(--bento-bg-idle, 2.6%);
     transition: color calc(var(--control-motion) * 1.75) ease;
   }
-  .bento-import > .bento-bg { color: color-mix(in srgb, var(--text) 1.4%, transparent); }
-  .bento-card:hover > .bento-bg { color: color-mix(in srgb, var(--text) 6.5%, transparent); }
-  .bento-import:hover > .bento-bg { color: color-mix(in srgb, var(--text) 3.2%, transparent); }
+  .bento-card:hover > .bento-bg { --bento-bg-alpha: var(--bento-bg-active, 6.5%); }
 }
 .bento-raw {
   grid-column: span 5;
   --bento-accent: light-dark(#c64600, #ffa348);
-  --text: light-dark(rgb(0 0 6 / 84%), #fff);
   --muted: light-dark(#4e4548, rgb(255 255 255 / 86%));
-  color: var(--text);
   background: light-dark(#f6ecee, #322024);
 }
 .bento-bg-video {
@@ -648,14 +649,13 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .bento-bg-video { display: none; }
+  .bento-bg-video, .bento-raw::before { display: none; }
 }
 .bento-raw .bento-icon { background: light-dark(rgb(255 255 255 / 72%), rgb(18 20 26 / 55%)); }
-.bento-raw .bento-raw-badge { background: light-dark(rgb(255 255 255 / 78%), rgb(18 20 26 / 58%)); }
 .bento-raw .bento-link {
   --control-fill: light-dark(rgb(255 255 255 / 74%), rgb(75 45 52 / 78%));
-  --control-hover: light-dark(rgb(255 255 255 / 88%), rgb(91 55 64 / 86%));
-  --control-pressed: light-dark(rgb(255 255 255 / 96%), rgb(109 67 77 / 92%));
+  --control-hover: color-mix(in srgb, currentColor 9%, var(--control-fill));
+  --control-pressed: color-mix(in srgb, currentColor 18%, var(--control-fill));
 }
 .bento-card li { margin: 0; }
 .bento-copy { display: grid; align-self: start; gap: .85rem; }
@@ -682,7 +682,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 :is(.bento-ai, .bento-raw, .bento-import) :is(.bento-icon, .bento-link) { backdrop-filter: blur(8px); }
 .bento-link .icon { width: .85rem; height: .85rem; color: var(--muted); }
 
-:is(.bento-open-stage, .bento-ebi-stage, .bento-timeline, .bento-pillars li, .bento-raw-badge) {
+:is(.bento-open-stage, .bento-ebi-stage, .bento-timeline, .bento-pillars li) {
   border-radius: 12px;
   background: var(--page);
 }
@@ -941,7 +941,14 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-pillars strong { font-size: .92rem; line-height: 1.25; }
 
 .bento-raw-formats { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr)); gap: .55rem; }
-.bento-raw-badge { display: grid; align-content: center; gap: .15rem; padding: .75rem .7rem; }
+.bento-raw-badge {
+  display: grid;
+  align-content: center;
+  gap: .15rem;
+  padding: .75rem .7rem;
+  border-radius: 12px;
+  background: light-dark(rgb(255 255 255 / 78%), rgb(18 20 26 / 58%));
+}
 .bento-raw-badge strong { font-family: var(--font-mono); font-size: 1rem; letter-spacing: -.02em; color: var(--bento-accent); }
 .bento-raw-badge span { color: var(--muted); font-size: .78rem; font-weight: 600; }
 
