@@ -60,7 +60,7 @@ const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
 const iconDevelopmentKit = "../external/icon-development-kit/icons/";
 const [
   chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, translateIcon,
-  openIcon, ebiIcon, integrationsIcon, blenderIcon, kritaIcon, manimIcon, importIcon, collabIcon, computeIcon, rawIcon, playIcon,
+  openIcon, ebiIcon, integrationsIcon, importIcon, collabIcon, computeIcon, rawIcon, playIcon,
 ] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
@@ -75,9 +75,6 @@ const [
   icon(iconDevelopmentKit + "heart.svg"),
   icon(iconDevelopmentKit + "magic-wand.svg"),
   icon(iconDevelopmentKit + "cubes.svg"),
-  icon(iconDevelopmentKit + "3d-box.svg"),
-  icon(iconDevelopmentKit + "layers.svg"),
-  icon(iconDevelopmentKit + "draw-arc.svg"),
   icon(iconDevelopmentKit + "import.svg"),
   icon(iconDevelopmentKit + "people.svg"),
   icon(iconDevelopmentKit + "ai-slop.svg"),
@@ -189,23 +186,19 @@ type BentoCardProps = {
 function BentoCard({ id, icon: cardIcon, title, body, visual, links, background }: BentoCardProps) {
   return template`<article class="bento-card bento-${id}">
       ${background ?? ""}
-      <div class="bento-head">
-        <span class="bento-icon">${cardIcon}</span>
-        <h2>${escape(title)}</h2>
+      <div class="bento-copy">
+        <div class="bento-head">
+          <span class="bento-icon">${cardIcon}</span>
+          <h2>${escape(title)}</h2>
+        </div>
+        <p class="bento-body">${escape(body)}</p>
       </div>
-      <p class="bento-body">${escape(body)}</p>
       ${visual ? template`<div class="bento-visual">${visual}</div>` : ""}
       <div class="bento-links">
         ${links.map(({ href, label }) => template`<a class="bento-link" href="${attr(href)}"><span>${escape(label)}</span>${chevron}</a>`)}
       </div>
     </article>`;
 }
-
-const integrationItems = [
-  { icon: blenderIcon, name: "Blender", ext: ".blend" },
-  { icon: kritaIcon, name: "Krita & PSD", ext: ".kra · .psd" },
-  { icon: manimIcon, name: "Manim", ext: ".py" },
-];
 
 const importFormats = [
   { name: "Premiere Pro", ext: ".prproj" },
@@ -312,13 +305,15 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       icon: integrationsIcon,
       title: t.landing.integrationsTitle,
       body: t.landing.integrationsBody,
-      visual: template`<ul class="bento-stack">
-          ${integrationItems.map(({ icon: itemIcon, name, ext }) => template`<li>
-            <span class="bento-stack-icon">${itemIcon}</span>
-            <strong>${escape(name)}</strong>
-            <code dir="ltr">${escape(ext)}</code>
-          </li>`)}
-        </ul>`,
+      visual: template`<div class="bento-integrations-stage" aria-hidden="true">
+          <div class="bento-icon-cluster">
+            <img class="cluster-icon cluster-shrimply" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
+            <img class="cluster-icon cluster-krita" src="${hostedDocsUrl("img/icon-krita.svg")}" width="128" height="128" alt="">
+            <img class="cluster-icon cluster-psd" src="${hostedDocsUrl("img/icon-photoshop.svg")}" width="128" height="125" alt="">
+            <img class="cluster-icon cluster-blender" src="${hostedDocsUrl("img/icon-blender.svg")}" width="128" height="103" alt="">
+            <span class="cluster-icon cluster-manim"><img src="${hostedDocsUrl("img/icon-manim.svg")}" width="128" height="88" alt=""></span>
+          </div>
+        </div>`,
       links: [{ href: docs("editor/integrations.html"), label: t.landing.integrationsLink }],
     },
     {
@@ -326,12 +321,9 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       icon: importIcon,
       title: t.landing.importTitle,
       body: t.landing.importBody,
-      visual: template`<div class="bento-import-flow">
-          <ul class="bento-pills">
-            ${importFormats.map(({ name, ext }) => template`<li><span>${escape(name)}</span><code dir="ltr">${escape(ext)}</code></li>`)}
-          </ul>
-          <div class="bento-target">${chevron}${appIcon}<code dir="ltr">.shrimp</code></div>
-        </div>`,
+      visual: template`<ul class="bento-pills">
+          ${importFormats.map(({ name, ext }) => template`<li><span>${escape(name)}</span><code dir="ltr">${escape(ext)}</code></li>`)}
+        </ul>`,
       links: [{ href: docs("editor/import.html"), label: t.landing.importLink }],
     },
     {

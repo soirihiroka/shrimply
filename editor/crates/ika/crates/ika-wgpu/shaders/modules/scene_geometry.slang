@@ -134,12 +134,12 @@ float edge_area(float2 a, float2 b) {
     return height * ((right - left) * (left + right) * 0.5 + max(hi - 1.0, 0.0)) / (hi - lo);
 }
 
-float pixel_area(float2 position, float2 range, float2 shift, bool even_odd) {
+float pixel_area(float2 position, float2 range, float3 shift_row, bool even_odd) {
     let pixel = floor(position);
-    let origin = pixel - shift;
+    let origin = pixel - shift_row.xy;
     let base = uint(round(range.x));
     let end = base + uint(round(range.y));
-    float winding = edges[base][uint(pixel.y) & 3u];
+    float winding = edges[base][uint(int(pixel.y) - int(shift_row.z)) & 3u];
     for (uint i = base + 1u; i <= end; ++i) {
         let edge = edges[i];
         winding += edge_area(edge.xy - origin, edge.zw - origin);

@@ -34,6 +34,14 @@ struct AreaCacheKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TiledLocalKey {
+    edges_ptr: usize,
+    edges_len: usize,
+    matrix: [u32; 4],
+    fy_bits: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct LocalAreaKey {
     edges_ptr: usize,
     edges_len: usize,
@@ -66,7 +74,6 @@ struct CachedArea {
 
 struct LocalCachedArea {
     _keepalive: Arc<Vec<[f32; 4]>>,
-    local_min: Vec2,
     local_w: f32,
     edges: Vec<[f32; 4]>,
     strips: Vec<LocalStrip>,
@@ -77,15 +84,14 @@ struct LocalCachedArea {
 #[derive(Default)]
 struct AreaCache {
     entries: HashMap<AreaCacheKey, CachedArea>,
+    tiled: HashMap<TiledLocalKey, CachedArea>,
     local: HashMap<LocalAreaKey, LocalCachedArea>,
-    /// Intra-frame edge deduplication for translation-invariant local outlines:
-    /// repeated identical glyphs/shapes share one copy of their edges in `FrameData::edges`.
     frame_bases: HashMap<LocalAreaKey, usize>,
+    frame_tiled_bases: HashMap<TiledLocalKey, usize>,
     last_edges_len: usize,
     last_paints_len: usize,
-    /// 2-hit admission filter for tiled outlines: one-shot animating transforms
-    /// never allocate or evict static tiled outlines from `entries`.
     seen: HashSet<AreaCacheKey>,
+    seen_tiled: HashSet<TiledLocalKey>,
     bytes: usize,
     clock: u64,
 }
@@ -94,6 +100,7 @@ impl AreaCache {
     fn sync_frame(&mut self, edges_len: usize, paints_len: usize) {
         if edges_len < self.last_edges_len || paints_len < self.last_paints_len {
             self.frame_bases.clear();
+            self.frame_tiled_bases.clear();
         }
         self.last_edges_len = edges_len;
         self.last_paints_len = paints_len;
@@ -107,6 +114,14 @@ impl AreaCache {
         Some(entry)
     }
 
+    fn get_tiled(&mut self, key: &TiledLocalKey) -> Option<&CachedArea> {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        let entry = self.tiled.get_mut(key)?;
+        entry.stamp = stamp;
+        Some(entry)
+    }
+
     fn get_local(&mut self, key: &LocalAreaKey) -> Option<&LocalCachedArea> {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
@@ -115,7 +130,6 @@ impl AreaCache {
         Some(entry)
     }
 
-    /// Returns `true` if `key` has been seen before and should be cached.
     fn should_admit(&mut self, key: AreaCacheKey) -> bool {
         if self.seen.contains(&key) {
             return true;
@@ -127,37 +141,61 @@ impl AreaCache {
         false
     }
 
+    fn should_admit_tiled(&mut self, key: TiledLocalKey) -> bool {
+        if key.fy_bits == 0 || self.seen_tiled.contains(&key) {
+            return true;
+        }
+        if self.seen_tiled.len() >= SEEN_CAP {
+            self.seen_tiled.clear();
+        }
+        self.seen_tiled.insert(key);
+        false
+    }
+
     fn evict_to_fit(&mut self, incoming_bytes: usize) {
         while self.bytes + incoming_bytes > AREA_CACHE_MAX_BYTES
-            && (!self.entries.is_empty() || !self.local.is_empty())
+            && (!self.entries.is_empty() || !self.tiled.is_empty() || !self.local.is_empty())
         {
-            let oldest_tiled = self
+            let o_entries = self
                 .entries
                 .iter()
                 .min_by_key(|(_, v)| v.stamp)
                 .map(|(&k, v)| (k, v.stamp));
-            let oldest_local = self
+            let o_tiled = self
+                .tiled
+                .iter()
+                .min_by_key(|(_, v)| v.stamp)
+                .map(|(&k, v)| (k, v.stamp));
+            let o_local = self
                 .local
                 .iter()
                 .min_by_key(|(_, v)| v.stamp)
                 .map(|(&k, v)| (k, v.stamp));
-            match (oldest_tiled, oldest_local) {
-                (Some((tk, ts)), Some((_, ls))) if ts <= ls => {
-                    if let Some(removed) = self.entries.remove(&tk) {
-                        self.bytes = self.bytes.saturating_sub(removed.bytes);
-                    }
+            let min_stamp = [
+                o_entries.map(|x| x.1),
+                o_tiled.map(|x| x.1),
+                o_local.map(|x| x.1),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let Some(min_stamp) = min_stamp else { break };
+            if let Some((k, s)) = o_entries
+                && s == min_stamp
+            {
+                if let Some(removed) = self.entries.remove(&k) {
+                    self.bytes = self.bytes.saturating_sub(removed.bytes);
                 }
-                (Some((tk, _)), None) => {
-                    if let Some(removed) = self.entries.remove(&tk) {
-                        self.bytes = self.bytes.saturating_sub(removed.bytes);
-                    }
+            } else if let Some((k, s)) = o_tiled
+                && s == min_stamp
+            {
+                if let Some(removed) = self.tiled.remove(&k) {
+                    self.bytes = self.bytes.saturating_sub(removed.bytes);
                 }
-                (_, Some((lk, _))) => {
-                    if let Some(removed) = self.local.remove(&lk) {
-                        self.bytes = self.bytes.saturating_sub(removed.bytes);
-                    }
-                }
-                (None, None) => break,
+            } else if let Some((k, _)) = o_local
+                && let Some(removed) = self.local.remove(&k)
+            {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
             }
         }
     }
@@ -206,15 +244,58 @@ impl AreaCache {
         );
     }
 
+    fn insert_tiled(
+        &mut self,
+        key: TiledLocalKey,
+        keepalive: Arc<Vec<[f32; 4]>>,
+        edges: Vec<[f32; 4]>,
+        strips: Vec<AreaStrip>,
+    ) {
+        let bytes = edges.len() * size_of::<[f32; 4]>()
+            + strips.len() * size_of::<AreaStrip>()
+            + size_of::<CachedArea>();
+        if bytes > AREA_CACHE_MAX_BYTES / 4 {
+            return;
+        }
+        if let Some(prev) = self.tiled.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(prev.bytes);
+        }
+        while self.tiled.len() >= AREA_CACHE_MAX_ENTRIES {
+            let Some(&oldest) = self
+                .tiled
+                .iter()
+                .min_by_key(|(_, v)| v.stamp)
+                .map(|(k, _)| k)
+            else {
+                break;
+            };
+            if let Some(removed) = self.tiled.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.evict_to_fit(bytes);
+        self.clock = self.clock.wrapping_add(1);
+        self.bytes += bytes;
+        self.tiled.insert(
+            key,
+            CachedArea {
+                _keepalive: keepalive,
+                edges,
+                strips,
+                bytes,
+                stamp: self.clock,
+            },
+        );
+    }
+
     fn insert_local(
         &mut self,
         key: LocalAreaKey,
         keepalive: Arc<Vec<[f32; 4]>>,
-        local_min: Vec2,
         local_w: f32,
         edges: Vec<[f32; 4]>,
         strips: Vec<LocalStrip>,
-    ) -> &LocalCachedArea {
+    ) {
         let bytes = edges.len() * size_of::<[f32; 4]>()
             + strips.len() * size_of::<LocalStrip>()
             + size_of::<LocalCachedArea>();
@@ -237,15 +318,17 @@ impl AreaCache {
         self.evict_to_fit(bytes);
         self.clock = self.clock.wrapping_add(1);
         self.bytes += bytes;
-        self.local.entry(key).or_insert(LocalCachedArea {
-            _keepalive: keepalive,
-            local_min,
-            local_w,
-            edges,
-            strips,
-            bytes,
-            stamp: self.clock,
-        })
+        self.local.insert(
+            key,
+            LocalCachedArea {
+                _keepalive: keepalive,
+                local_w,
+                edges,
+                strips,
+                bytes,
+                stamp: self.clock,
+            },
+        );
     }
 }
 
@@ -421,6 +504,52 @@ impl QuadEmitter {
         Ok(())
     }
 
+    fn emit_shifted_strips(
+        &self,
+        frame: &mut FrameData,
+        base_edge: usize,
+        strips: &[AreaStrip],
+        sx_base: f32,
+        sy_base: f32,
+        size: Vec2,
+    ) -> Result<(), String> {
+        let strip_count = strips.len();
+        if strip_count == 0 {
+            return Ok(());
+        }
+        let v_add = strip_count
+            .checked_mul(4)
+            .ok_or("too many WebGPU vertices")?;
+        let i_add = strip_count
+            .checked_mul(6)
+            .ok_or("too many WebGPU indices")?;
+        if frame.vertices.len().saturating_add(v_add) > u32::MAX as usize {
+            return Err("too many WebGPU vertices".into());
+        }
+        if frame.indices.len().saturating_add(i_add) > u32::MAX as usize {
+            return Err("too many WebGPU indices".into());
+        }
+        frame.vertices.reserve(v_add);
+        frame.indices.reserve(i_add);
+        let rows = self.rows;
+        let mut v_base = frame.vertices.len() as u32;
+        for s in strips {
+            let y0 = (sy_base + s.row as f32 * rows).clamp(0., size.y);
+            let y1 = (sy_base + (s.row as f32 + 1.) * rows).clamp(0., size.y);
+            if y0 >= y1 {
+                continue;
+            }
+            let x0 = (sx_base + s.x0 as f32).clamp(0., size.x);
+            let x1 = (sx_base + s.x1 as f32).clamp(0., size.x);
+            if x0 >= x1 {
+                continue;
+            }
+            let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
+            self.push_quad(frame, &mut v_base, x0, x1, y0, y1, uv);
+        }
+        Ok(())
+    }
+
     fn emit_local_strips(
         &self,
         frame: &mut FrameData,
@@ -516,7 +645,6 @@ fn build_local_area(
             rel_base,
             edge_count: cnt,
         });
-        // Slot 0 of each strip holds the zero winding header; edges start at rel_base + 1.
         scratch.row_offsets[row] = rel_base + 1;
         total_edges += cnt as usize + 1;
     }
@@ -529,6 +657,290 @@ fn build_local_area(
         packed_edges[dst] = scratch.edges[edge_idx];
     }
     (packed_edges, strips)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bin_tiled(
+    edges_out: &mut Vec<[f32; 4]>,
+    fill: &PreparedFill,
+    m: panko::Mat2,
+    t: Vec2,
+    bounds_y: (f32, f32),
+    target_size: [usize; 2],
+    rows: usize,
+    pad_x: f32,
+    pad_y: f32,
+    vertical_shift: Option<f32>,
+    scratch: &mut AreaScratch,
+) -> Result<usize, String> {
+    let size = Vec2::new(target_size[0] as f32, target_size[1] as f32);
+    let max_row_limit = target_size[1].div_ceil(rows);
+    if max_row_limit > u16::MAX as usize
+        || target_size[0].div_ceil(WIDTH) >= u16::MAX as usize
+        || target_size[0] > u16::MAX as usize
+    {
+        return Err("Ika outline target exceeds tile coordinate range".into());
+    }
+
+    let row_base = ((bounds_y.0 - pad_y).max(0.) as usize / rows).min(max_row_limit);
+    let row_cap = (ceil_nonneg((bounds_y.1 + pad_y).min(size.y)).div_ceil(rows)).min(max_row_limit);
+    if row_base >= row_cap {
+        return Ok(edges_out.len());
+    }
+    let num_rows = row_cap - row_base;
+    scratch.row_counts.resize(num_rows, 0);
+    scratch.row_first_col.resize(num_rows, u32::MAX);
+
+    let mut remaining = MAX_EDGES - edges_out.len();
+    let rows_f = rows as f32;
+    for &[ax, ay, bx, by] in fill.edges.iter() {
+        let a = m.x_axis * ax + m.y_axis * ay + t;
+        let b = m.x_axis * bx + m.y_axis * by + t;
+        if a.y == b.y
+            || a.x.max(b.x) + pad_x <= 0.
+            || a.y.max(b.y) + pad_y <= 0.
+            || a.y.min(b.y) - pad_y >= size.y
+        {
+            continue;
+        }
+        let first = ((a.y.min(b.y) - pad_y).max(0.) as usize / rows).clamp(row_base, row_cap);
+        let end = ceil_nonneg((a.y.max(b.y) + pad_y).min(size.y))
+            .div_ceil(rows)
+            .clamp(row_base, row_cap);
+        if first >= end {
+            continue;
+        }
+        let edge_idx = scratch.edges.len() as u32;
+        scratch.edges.push([a.x, a.y, b.x, b.y]);
+        let packed_base = edge_idx << 2;
+        if first + 1 == end {
+            let row = first;
+            let left = (a.x.min(b.x) - pad_x).clamp(0., size.x) as usize / WIDTH;
+            let right = ceil_nonneg((a.x.max(b.x) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
+            let count = right.saturating_sub(left).max(1);
+            remaining = remaining
+                .checked_sub(right.saturating_sub(left) + 1)
+                .ok_or("Ika outline exceeds frame edge budget")?;
+            let r_idx = row - row_base;
+            scratch.row_counts[r_idx] += count as u32;
+            let first_col = &mut scratch.row_first_col[r_idx];
+            let c = left as u32;
+            if left < right {
+                if *first_col == u32::MAX {
+                    *first_col = if left + 1 == right { c } else { u32::MAX - 1 };
+                } else if *first_col != c || left + 1 < right {
+                    *first_col = u32::MAX - 1;
+                }
+                scratch
+                    .entries
+                    .push(pack_entry(row, left, packed_base | HAS_EDGE | HAS_DELTA));
+                for x in (left + 1)..right {
+                    scratch
+                        .entries
+                        .push(pack_entry(row, x, packed_base | HAS_EDGE));
+                }
+            } else {
+                if *first_col == u32::MAX {
+                    *first_col = c;
+                } else if *first_col != c {
+                    *first_col = u32::MAX - 1;
+                }
+                scratch
+                    .entries
+                    .push(pack_entry(row, left, packed_base | HAS_DELTA));
+            }
+            continue;
+        }
+        let inv_dy = 1.0 / (b.y - a.y);
+        let dx = b.x - a.x;
+        for row in first..end {
+            let top = (row * rows) as f32;
+            let t0 = ((top - pad_y - a.y) * inv_dy).clamp(0., 1.);
+            let t1 = ((top + rows_f + pad_y - a.y) * inv_dy).clamp(0., 1.);
+            let x0 = a.x + t0 * dx;
+            let x1 = a.x + t1 * dx;
+            let left = (x0.min(x1) - pad_x).clamp(0., size.x) as usize / WIDTH;
+            let right = ceil_nonneg((x0.max(x1) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
+            let count = right.saturating_sub(left).max(1);
+            remaining = remaining
+                .checked_sub(right.saturating_sub(left) + 1)
+                .ok_or("Ika outline exceeds frame edge budget")?;
+            let r_idx = row - row_base;
+            scratch.row_counts[r_idx] += count as u32;
+            let first_col = &mut scratch.row_first_col[r_idx];
+            if left < right {
+                let c = left as u32;
+                if *first_col == u32::MAX {
+                    *first_col = if left + 1 == right { c } else { u32::MAX - 1 };
+                } else if *first_col != c || left + 1 < right {
+                    *first_col = u32::MAX - 1;
+                }
+                scratch
+                    .entries
+                    .push(pack_entry(row, left, packed_base | HAS_EDGE | HAS_DELTA));
+                for x in (left + 1)..right {
+                    scratch
+                        .entries
+                        .push(pack_entry(row, x, packed_base | HAS_EDGE));
+                }
+            } else {
+                let c = left as u32;
+                if *first_col == u32::MAX {
+                    *first_col = c;
+                } else if *first_col != c {
+                    *first_col = u32::MAX - 1;
+                }
+                scratch
+                    .entries
+                    .push(pack_entry(row, left, packed_base | HAS_DELTA));
+            }
+        }
+    }
+    if scratch.entries.is_empty() {
+        return Ok(edges_out.len());
+    }
+
+    let total = scratch.entries.len();
+    scratch.row_offsets.resize(num_rows + 1, 0);
+    let mut sum = 0u32;
+    for (r, &cnt) in scratch.row_counts.iter().enumerate() {
+        scratch.row_offsets[r] = sum;
+        sum += cnt;
+    }
+    scratch.row_offsets[num_rows] = sum;
+    scratch.sorted.resize(total, 0);
+    scratch
+        .row_counts
+        .copy_from_slice(&scratch.row_offsets[..num_rows]);
+    for &entry in &scratch.entries {
+        let r_idx = entry_row(entry) - row_base;
+        let dst = scratch.row_counts[r_idx] as usize;
+        scratch.row_counts[r_idx] = (dst + 1) as u32;
+        scratch.sorted[dst] = entry;
+    }
+    for r in 0..num_rows {
+        if scratch.row_first_col[r] == u32::MAX - 1 {
+            let lo = scratch.row_offsets[r] as usize;
+            let hi = scratch.row_offsets[r + 1] as usize;
+            if hi - lo > 1 {
+                scratch.sorted[lo..hi].sort_unstable();
+            }
+        }
+    }
+
+    let base_edge = edges_out.len();
+    let entries = scratch.sorted.as_slice();
+    let edges = scratch.edges.as_slice();
+    let mut i = 0;
+    while i < entries.len() {
+        let row = entry_row(entries[i]);
+        let top = (row * rows) as f32;
+        let mut winding = [0.; ROWS];
+        let mut right = target_size[0];
+        while i < entries.len() && entry_row(entries[i]) == row {
+            let entry_k = entry_key(entries[i]);
+            let column = entry_col(entries[i]);
+            let mut j = i + 1;
+            while j < entries.len() && entry_key(entries[j]) == entry_k {
+                j += 1;
+            }
+            let bin_entries = &entries[i..j];
+            i = j;
+            let left = column * WIDTH;
+            if left < right {
+                let edge_count = bin_entries
+                    .iter()
+                    .filter(|&&e| entry_packed(e) & HAS_EDGE != 0)
+                    .count();
+                if edge_count == 0 {
+                    if winding.iter().any(|&v| v != 0.) {
+                        if edges_out.len() + 1 > MAX_EDGES {
+                            edges_out.truncate(base_edge);
+                            return Err("Ika outline exceeds frame edge budget".into());
+                        }
+                        let rel_base = (edges_out.len() - base_edge) as u32;
+                        edges_out.push(winding);
+                        scratch.strips.push(AreaStrip {
+                            row: row as u16,
+                            x0: left as u16,
+                            x1: right as u16,
+                            rel_base,
+                            edge_count: 0,
+                        });
+                    }
+                } else {
+                    let gap = (left + WIDTH).min(right);
+                    if gap < right && winding.iter().any(|&v| v != 0.) {
+                        if edges_out.len() + 1 > MAX_EDGES {
+                            edges_out.truncate(base_edge);
+                            return Err("Ika outline exceeds frame edge budget".into());
+                        }
+                        let rel_base = (edges_out.len() - base_edge) as u32;
+                        edges_out.push(winding);
+                        scratch.strips.push(AreaStrip {
+                            row: row as u16,
+                            x0: gap as u16,
+                            x1: right as u16,
+                            rel_base,
+                            edge_count: 0,
+                        });
+                    }
+                    if edges_out.len() + edge_count + 1 > MAX_EDGES {
+                        edges_out.truncate(base_edge);
+                        return Err("Ika outline exceeds frame edge budget".into());
+                    }
+                    let rel_base = (edges_out.len() - base_edge) as u32;
+                    edges_out.push(winding);
+                    for &e in bin_entries {
+                        let packed = entry_packed(e);
+                        if packed & HAS_EDGE != 0 {
+                            edges_out.push(edges[(packed >> 2) as usize]);
+                        }
+                    }
+                    scratch.strips.push(AreaStrip {
+                        row: row as u16,
+                        x0: left as u16,
+                        x1: gap as u16,
+                        rel_base,
+                        edge_count: edge_count as u32,
+                    });
+                }
+            }
+            for &e in bin_entries {
+                let packed = entry_packed(e);
+                if packed & HAS_DELTA != 0 {
+                    let [_, ay, _, by] = edges[(packed >> 2) as usize];
+                    if let Some(shift) = vertical_shift {
+                        for (k, y) in [top - shift, top, top + shift].into_iter().enumerate() {
+                            winding[k] += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                        }
+                    } else {
+                        for (k, value) in winding.iter_mut().enumerate() {
+                            let y = top + k as f32;
+                            *value += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                        }
+                    }
+                }
+            }
+            right = left;
+        }
+        if right > 0 && winding.iter().any(|&v| v.abs() > 0.001) {
+            if edges_out.len() + 1 > MAX_EDGES {
+                edges_out.truncate(base_edge);
+                return Err("Ika outline exceeds frame edge budget".into());
+            }
+            let rel_base = (edges_out.len() - base_edge) as u32;
+            edges_out.push(winding);
+            scratch.strips.push(AreaStrip {
+                row: row as u16,
+                x0: 0,
+                x1: right as u16,
+                rel_base,
+                edge_count: 0,
+            });
+        }
+    }
+    Ok(base_edge)
 }
 
 impl FrameData {
@@ -601,11 +1013,13 @@ impl FrameData {
             return Ok(start..start);
         }
 
-        // Translation-invariant single-column fast path: every glyph and compact
-        // shape bins once per (outline, linear matrix) and reuses its edges across
-        // arbitrary fractional translations and repeated glyphs in the same frame.
         let local_w = local_max.x - local_min.x;
         let local_h = local_max.y - local_min.y;
+        let shift = t + local_min;
+
+        // 1. Translation-invariant single-column fast path: every glyph and compact
+        // shape bins once per (outline, linear matrix) and reuses its edges across
+        // arbitrary fractional translations and repeated shapes in the same frame.
         if subpixel.is_none()
             && local_w.is_finite()
             && local_h.is_finite()
@@ -615,7 +1029,6 @@ impl FrameData {
             && local_h <= 1024.
             && (local_w <= WIDTH as f32 || (fill.edges.len() <= 48 && local_h <= 512.))
         {
-            let shift = t + local_min;
             let sx0 = shift.x.floor().clamp(0., size.x);
             let sx1 = (shift.x + local_w + 1e-3).ceil().clamp(0., size.x);
             if sx0 >= sx1 {
@@ -632,7 +1045,6 @@ impl FrameData {
                 scratch.cache.insert_local(
                     local_key,
                     Arc::clone(&fill.edges),
-                    local_min,
                     local_w,
                     packed_edges,
                     strips,
@@ -672,7 +1084,6 @@ impl FrameData {
             };
             let sy_base = shift.y.floor();
             let sx1_cached = (shift.x + cached.local_w + 1e-3).ceil().clamp(0., size.x);
-            let _ = cached.local_min;
             emitter.emit_local_strips(
                 self,
                 base_edge,
@@ -688,6 +1099,127 @@ impl FrameData {
             return Ok(start..self.indices.len() as u32);
         }
 
+        // 2. Translation-invariant tiled path for large non-subpixel shapes/text blocks:
+        // invariant to arbitrary fractional X translation and integer Y translation!
+        if subpixel.is_none()
+            && local_w.is_finite()
+            && local_h.is_finite()
+            && local_w > 0.
+            && local_h > 0.
+            && local_w <= 8192.
+            && local_h <= 8192.
+        {
+            let sx_base = shift.x.floor();
+            let sy_base = shift.y.floor();
+            let fy = shift.y - sy_base;
+            let tiled_key = TiledLocalKey {
+                edges_ptr: Arc::as_ptr(&fill.edges) as usize,
+                edges_len: fill.edges.len(),
+                matrix: matrix_bits,
+                fy_bits: f32_bits(fy),
+            };
+            let existing_base = scratch.cache.frame_tiled_bases.get(&tiled_key).copied();
+            if let Some(cached) = scratch.cache.get_tiled(&tiled_key) {
+                if cached.strips.is_empty() {
+                    return Ok(start..start);
+                }
+                let base_edge = if let Some(base) = existing_base
+                    && base + cached.edges.len() <= self.edges.len()
+                {
+                    base
+                } else {
+                    if self.edges.len() + cached.edges.len() > MAX_EDGES {
+                        return Err("Ika outline exceeds frame edge budget".into());
+                    }
+                    let base = self.edges.len();
+                    self.edges.extend_from_slice(&cached.edges);
+                    base
+                };
+                let draw = self.push_paint(shape, None, region, mode);
+                self.paints[draw as usize].projection[2] = [shift.x, sy_base, sy_base, 0.];
+                let emitter = QuadEmitter {
+                    draw,
+                    rows: ROWS as f32,
+                    inv_w2: 2.0 / size.x,
+                    inv_h2: 2.0 / size.y,
+                    origin_local: inverse.transform_point2(origin),
+                    step_x: inverse.matrix2.x_axis,
+                    step_y: inverse.matrix2.y_axis,
+                };
+                emitter.emit_shifted_strips(
+                    self,
+                    base_edge,
+                    &cached.strips,
+                    sx_base,
+                    sy_base,
+                    size,
+                )?;
+                scratch.cache.frame_tiled_bases.insert(tiled_key, base_edge);
+                scratch.cache.last_edges_len = self.edges.len();
+                scratch.cache.last_paints_len = self.paints.len();
+                return Ok(start..self.indices.len() as u32);
+            }
+            let local_tw = ceil_nonneg(local_w + 1e-3) + 2;
+            let local_th = ceil_nonneg(local_h + 1. + 1e-3) + 1;
+            let local_t = Vec2::new(-local_min.x, fy - local_min.y);
+            let base_edge = bin_tiled(
+                &mut self.edges,
+                fill,
+                m,
+                local_t,
+                (0., local_h + 1. + 1e-3),
+                [local_tw, local_th],
+                ROWS,
+                1.0,
+                0.0,
+                None,
+                scratch,
+            )?;
+            if scratch.strips.is_empty() {
+                if scratch.cache.should_admit_tiled(tiled_key) {
+                    scratch.cache.insert_tiled(
+                        tiled_key,
+                        Arc::clone(&fill.edges),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+                return Ok(start..start);
+            }
+            let draw = self.push_paint(shape, None, region, mode);
+            self.paints[draw as usize].projection[2] = [shift.x, sy_base, sy_base, 0.];
+            let emitter = QuadEmitter {
+                draw,
+                rows: ROWS as f32,
+                inv_w2: 2.0 / size.x,
+                inv_h2: 2.0 / size.y,
+                origin_local: inverse.transform_point2(origin),
+                step_x: inverse.matrix2.x_axis,
+                step_y: inverse.matrix2.y_axis,
+            };
+            emitter.emit_shifted_strips(
+                self,
+                base_edge,
+                &scratch.strips,
+                sx_base,
+                sy_base,
+                size,
+            )?;
+            if scratch.cache.should_admit_tiled(tiled_key) {
+                scratch.cache.insert_tiled(
+                    tiled_key,
+                    Arc::clone(&fill.edges),
+                    self.edges[base_edge..].to_vec(),
+                    scratch.strips.clone(),
+                );
+                scratch.cache.frame_tiled_bases.insert(tiled_key, base_edge);
+            }
+            scratch.cache.last_edges_len = self.edges.len();
+            scratch.cache.last_paints_len = self.paints.len();
+            return Ok(start..self.indices.len() as u32);
+        }
+
+        // 3. Fallback device-space tiled path (subpixel or huge outlines).
         let key = AreaCacheKey {
             edges_ptr: Arc::as_ptr(&fill.edges) as usize,
             edges_len: fill.edges.len(),
@@ -732,277 +1264,19 @@ impl FrameData {
             return Ok(start..self.indices.len() as u32);
         }
 
-        let max_row_limit = (region.size[1] as usize).div_ceil(rows);
-        if max_row_limit > u16::MAX as usize
-            || (region.size[0] as usize).div_ceil(WIDTH) >= u16::MAX as usize
-            || region.size[0] as usize > u16::MAX as usize
-        {
-            return Err("Ika outline target exceeds tile coordinate range".into());
-        }
-
-        let row_base = ((min_y - pad_y).max(0.) as usize / rows).min(max_row_limit);
-        let row_cap = (ceil_nonneg((max_y + pad_y).min(size.y)).div_ceil(rows)).min(max_row_limit);
-        if row_base >= row_cap {
-            return Ok(start..start);
-        }
-        let num_rows = row_cap - row_base;
-        scratch.row_counts.resize(num_rows, 0);
-        scratch.row_first_col.resize(num_rows, u32::MAX);
-
-        let mut remaining = MAX_EDGES - self.edges.len();
-        let rows_f = rows as f32;
-        for &[ax, ay, bx, by] in fill.edges.iter() {
-            let a = m.x_axis * ax + m.y_axis * ay + t;
-            let b = m.x_axis * bx + m.y_axis * by + t;
-            if a.y == b.y
-                || a.x.max(b.x) + pad_x <= 0.
-                || a.y.max(b.y) + pad_y <= 0.
-                || a.y.min(b.y) - pad_y >= size.y
-            {
-                continue;
-            }
-            let first = ((a.y.min(b.y) - pad_y).max(0.) as usize / rows).clamp(row_base, row_cap);
-            let end = ceil_nonneg((a.y.max(b.y) + pad_y).min(size.y))
-                .div_ceil(rows)
-                .clamp(row_base, row_cap);
-            if first >= end {
-                continue;
-            }
-            let edge_idx = scratch.edges.len() as u32;
-            scratch.edges.push([a.x, a.y, b.x, b.y]);
-            let packed_base = edge_idx << 2;
-            if first + 1 == end {
-                let row = first;
-                let left = (a.x.min(b.x) - pad_x).clamp(0., size.x) as usize / WIDTH;
-                let right = ceil_nonneg((a.x.max(b.x) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
-                let count = right.saturating_sub(left).max(1);
-                remaining = remaining
-                    .checked_sub(right.saturating_sub(left) + 1)
-                    .ok_or("Ika outline exceeds frame edge budget")?;
-                let r_idx = row - row_base;
-                scratch.row_counts[r_idx] += count as u32;
-                let first_col = &mut scratch.row_first_col[r_idx];
-                let c = left as u32;
-                if left < right {
-                    if *first_col == u32::MAX {
-                        *first_col = if left + 1 == right { c } else { u32::MAX - 1 };
-                    } else if *first_col != c || left + 1 < right {
-                        *first_col = u32::MAX - 1;
-                    }
-                    scratch
-                        .entries
-                        .push(pack_entry(row, left, packed_base | HAS_EDGE | HAS_DELTA));
-                    for x in (left + 1)..right {
-                        scratch
-                            .entries
-                            .push(pack_entry(row, x, packed_base | HAS_EDGE));
-                    }
-                } else {
-                    if *first_col == u32::MAX {
-                        *first_col = c;
-                    } else if *first_col != c {
-                        *first_col = u32::MAX - 1;
-                    }
-                    scratch
-                        .entries
-                        .push(pack_entry(row, left, packed_base | HAS_DELTA));
-                }
-                continue;
-            }
-            let inv_dy = 1.0 / (b.y - a.y);
-            let dx = b.x - a.x;
-            for row in first..end {
-                let top = (row * rows) as f32;
-                let t0 = ((top - pad_y - a.y) * inv_dy).clamp(0., 1.);
-                let t1 = ((top + rows_f + pad_y - a.y) * inv_dy).clamp(0., 1.);
-                let x0 = a.x + t0 * dx;
-                let x1 = a.x + t1 * dx;
-                let left = (x0.min(x1) - pad_x).clamp(0., size.x) as usize / WIDTH;
-                let right = ceil_nonneg((x0.max(x1) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
-                let count = right.saturating_sub(left).max(1);
-                remaining = remaining
-                    .checked_sub(right.saturating_sub(left) + 1)
-                    .ok_or("Ika outline exceeds frame edge budget")?;
-                let r_idx = row - row_base;
-                scratch.row_counts[r_idx] += count as u32;
-                let first_col = &mut scratch.row_first_col[r_idx];
-                if left < right {
-                    let c = left as u32;
-                    if *first_col == u32::MAX {
-                        *first_col = if left + 1 == right { c } else { u32::MAX - 1 };
-                    } else if *first_col != c || left + 1 < right {
-                        *first_col = u32::MAX - 1;
-                    }
-                    scratch
-                        .entries
-                        .push(pack_entry(row, left, packed_base | HAS_EDGE | HAS_DELTA));
-                    for x in (left + 1)..right {
-                        scratch
-                            .entries
-                            .push(pack_entry(row, x, packed_base | HAS_EDGE));
-                    }
-                } else {
-                    let c = left as u32;
-                    if *first_col == u32::MAX {
-                        *first_col = c;
-                    } else if *first_col != c {
-                        *first_col = u32::MAX - 1;
-                    }
-                    scratch
-                        .entries
-                        .push(pack_entry(row, left, packed_base | HAS_DELTA));
-                }
-            }
-        }
-        if scratch.entries.is_empty() {
-            return Ok(start..start);
-        }
-
-        // O(N) counting sort by row; only sort within rows that span multiple columns.
-        let total = scratch.entries.len();
-        scratch.row_offsets.resize(num_rows + 1, 0);
-        let mut sum = 0u32;
-        for (r, &cnt) in scratch.row_counts.iter().enumerate() {
-            scratch.row_offsets[r] = sum;
-            sum += cnt;
-        }
-        scratch.row_offsets[num_rows] = sum;
-        scratch.sorted.resize(total, 0);
-        scratch
-            .row_counts
-            .copy_from_slice(&scratch.row_offsets[..num_rows]);
-        for &entry in &scratch.entries {
-            let r_idx = entry_row(entry) - row_base;
-            let dst = scratch.row_counts[r_idx] as usize;
-            scratch.row_counts[r_idx] = (dst + 1) as u32;
-            scratch.sorted[dst] = entry;
-        }
-        for r in 0..num_rows {
-            if scratch.row_first_col[r] == u32::MAX - 1 {
-                let lo = scratch.row_offsets[r] as usize;
-                let hi = scratch.row_offsets[r + 1] as usize;
-                if hi - lo > 1 {
-                    scratch.sorted[lo..hi].sort_unstable();
-                }
-            }
-        }
-
-        // Write packed edges directly into `self.edges` and strips into reusable
-        // `scratch.strips` (zero heap allocation on one-shot animating shapes!).
-        let base_edge = self.edges.len();
-        let entries = scratch.sorted.as_slice();
-        let edges = scratch.edges.as_slice();
-        let mut i = 0;
-        while i < entries.len() {
-            let row = entry_row(entries[i]);
-            let top = (row * rows) as f32;
-            let mut winding = [0.; ROWS];
-            let mut right = region.size[0] as usize;
-            while i < entries.len() && entry_row(entries[i]) == row {
-                let entry_k = entry_key(entries[i]);
-                let column = entry_col(entries[i]);
-                let mut j = i + 1;
-                while j < entries.len() && entry_key(entries[j]) == entry_k {
-                    j += 1;
-                }
-                let bin_entries = &entries[i..j];
-                i = j;
-                let left = column * WIDTH;
-                if left < right {
-                    let edge_count = bin_entries
-                        .iter()
-                        .filter(|&&e| entry_packed(e) & HAS_EDGE != 0)
-                        .count();
-                    if edge_count == 0 {
-                        if winding.iter().any(|&v| v != 0.) {
-                            if self.edges.len() + 1 > MAX_EDGES {
-                                self.edges.truncate(base_edge);
-                                return Err("Ika outline exceeds frame edge budget".into());
-                            }
-                            let rel_base = (self.edges.len() - base_edge) as u32;
-                            self.edges.push(winding);
-                            scratch.strips.push(AreaStrip {
-                                row: row as u16,
-                                x0: left as u16,
-                                x1: right as u16,
-                                rel_base,
-                                edge_count: 0,
-                            });
-                        }
-                    } else {
-                        let gap = (left + WIDTH).min(right);
-                        if gap < right && winding.iter().any(|&v| v != 0.) {
-                            if self.edges.len() + 1 > MAX_EDGES {
-                                self.edges.truncate(base_edge);
-                                return Err("Ika outline exceeds frame edge budget".into());
-                            }
-                            let rel_base = (self.edges.len() - base_edge) as u32;
-                            self.edges.push(winding);
-                            scratch.strips.push(AreaStrip {
-                                row: row as u16,
-                                x0: gap as u16,
-                                x1: right as u16,
-                                rel_base,
-                                edge_count: 0,
-                            });
-                        }
-                        if self.edges.len() + edge_count + 1 > MAX_EDGES {
-                            self.edges.truncate(base_edge);
-                            return Err("Ika outline exceeds frame edge budget".into());
-                        }
-                        let rel_base = (self.edges.len() - base_edge) as u32;
-                        self.edges.push(winding);
-                        for &e in bin_entries {
-                            let packed = entry_packed(e);
-                            if packed & HAS_EDGE != 0 {
-                                self.edges.push(edges[(packed >> 2) as usize]);
-                            }
-                        }
-                        scratch.strips.push(AreaStrip {
-                            row: row as u16,
-                            x0: left as u16,
-                            x1: gap as u16,
-                            rel_base,
-                            edge_count: edge_count as u32,
-                        });
-                    }
-                }
-                // Edges to the right contribute their full signed height.
-                for &e in bin_entries {
-                    let packed = entry_packed(e);
-                    if packed & HAS_DELTA != 0 {
-                        let [_, ay, _, by] = edges[(packed >> 2) as usize];
-                        if let Some(sub) = subpixel.filter(|_| vertical) {
-                            let shift = sub.axis.y / 3.;
-                            for (k, y) in [top - shift, top, top + shift].into_iter().enumerate() {
-                                winding[k] += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
-                            }
-                        } else {
-                            for (k, value) in winding.iter_mut().enumerate() {
-                                let y = top + k as f32;
-                                *value += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
-                            }
-                        }
-                    }
-                }
-                right = left;
-            }
-            if right > 0 && winding.iter().any(|&v| v.abs() > 0.001) {
-                if self.edges.len() + 1 > MAX_EDGES {
-                    self.edges.truncate(base_edge);
-                    return Err("Ika outline exceeds frame edge budget".into());
-                }
-                let rel_base = (self.edges.len() - base_edge) as u32;
-                self.edges.push(winding);
-                scratch.strips.push(AreaStrip {
-                    row: row as u16,
-                    x0: 0,
-                    x1: right as u16,
-                    rel_base,
-                    edge_count: 0,
-                });
-            }
-        }
+        let base_edge = bin_tiled(
+            &mut self.edges,
+            fill,
+            m,
+            t,
+            (min_y, max_y),
+            [region.size[0] as usize, region.size[1] as usize],
+            rows,
+            pad_x,
+            pad_y,
+            subpixel.filter(|_| vertical).map(|s| s.axis.y / 3.),
+            scratch,
+        )?;
         if scratch.strips.is_empty() {
             if scratch.cache.should_admit(key) {
                 scratch
@@ -1025,7 +1299,7 @@ impl FrameData {
         }
         let emitter = QuadEmitter {
             draw,
-            rows: rows_f,
+            rows: rows as f32,
             inv_w2: 2.0 / size.x,
             inv_h2: 2.0 / size.y,
             origin_local: inverse.transform_point2(origin),

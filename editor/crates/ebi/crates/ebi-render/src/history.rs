@@ -21,7 +21,7 @@ impl Renderer {
         scene: &Scene,
         key: &StateKey,
         options: &Options,
-    ) -> Result<(Vec<Element>, Vec<usize>), String> {
+    ) -> Result<(Vec<Element>, Vec<usize>, usize), String> {
         let len = scene.animation.layers.len();
         let (mut keys, mut cached) = (Vec::with_capacity(len), Vec::with_capacity(len));
         for (root, layer) in scene.animation.layers.iter().enumerate() {
@@ -68,26 +68,30 @@ impl Renderer {
                 cached[root].as_ref().map(|state| state.elements[0].clone())
             },
         )?;
+        let mut total_bytes =
+            (elements.capacity() - elements.len()) * std::mem::size_of::<Element>();
         for (&root, element) in roots.iter().zip(&elements) {
-            if cached[root].is_some() {
+            if let Some(hit) = &cached[root] {
+                total_bytes = total_bytes.saturating_add(hit.bytes);
                 continue;
             }
             self.layers_computed += 1;
+            let bytes = state_bytes(std::slice::from_ref(element), limits.max_depth)?;
+            total_bytes = total_bytes.saturating_add(bytes);
             if let Some(key) = keys[root].take() {
-                let elements = vec![element.clone()];
-                let bytes = state_bytes(&elements, limits.max_depth)?;
                 self.states.insert(
                     key,
                     Arc::new(FrameState {
-                        elements,
+                        elements: vec![element.clone()],
                         roots: vec![root],
+                        bytes,
                         compute_micros: 0,
                     }),
                     bytes,
                 );
             }
         }
-        Ok((elements, roots))
+        Ok((elements, roots, total_bytes))
     }
 
     fn record_element(

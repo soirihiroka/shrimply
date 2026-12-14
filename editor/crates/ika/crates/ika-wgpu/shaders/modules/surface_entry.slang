@@ -12,7 +12,7 @@ float4 material_color(Vertex input, bool is_area) {
 float surface_opacity(Vertex input, uint mode) {
     let opacity = geometry_opacity(input.position.xy, input.draw);
     if (mode == 9u || mode == 10u) {
-        return opacity * pixel_area(input.position.xy, input.uv, draws[input.draw].projection[2].xy, mode == 10u);
+        return opacity * pixel_area(input.position.xy, input.uv, draws[input.draw].projection[2].xyz, mode == 10u);
     }
     return opacity;
 }

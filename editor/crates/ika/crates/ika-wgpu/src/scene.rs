@@ -618,6 +618,7 @@ impl GpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Ika frame"),
             });
+        let t0 = std::time::Instant::now();
         let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
         self.collect(
             commands,
@@ -627,6 +628,7 @@ impl GpuRenderer {
             &mut root,
             &mut encoder,
         )?;
+        let t_collect = t0.elapsed();
         check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
             depth: None,
@@ -706,6 +708,7 @@ impl GpuRenderer {
                 .expect("Ika scene bind group")
                 .1,
         };
+        let t_upload = t0.elapsed();
         let pass_count = frame.passes.len();
         let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);
         for (index_pass, pass) in frame.passes.iter().enumerate() {
@@ -819,6 +822,22 @@ impl GpuRenderer {
                 );
             }
             self.apply_filter(&mut encoder, pass);
+        }
+        if std::env::var_os("SHRIMPLY_BENCH_TRACE").is_some() {
+            let t_pass = t0.elapsed();
+            if t_pass.as_micros() >= 400 {
+                eprintln!(
+                    "[ika] total={}us collect={}us upload={}us pass={}us verts={} edges={} paints={} passes={}",
+                    t_pass.as_micros(),
+                    t_collect.as_micros(),
+                    t_upload.saturating_sub(t_collect).as_micros(),
+                    t_pass.saturating_sub(t_upload).as_micros(),
+                    frame.vertices.len(),
+                    frame.edges.len(),
+                    frame.paints.len(),
+                    pass_count,
+                );
+            }
         }
         Ok(encoder)
     }

@@ -210,6 +210,7 @@ impl Default for CacheLimits {
 pub struct FrameState {
     elements: Vec<Element>,
     roots: Vec<usize>,
+    bytes: usize,
     pub compute_micros: u64,
 }
 impl FrameState {
@@ -430,11 +431,11 @@ impl Renderer {
             return Ok(state);
         }
         let started = Instant::now();
-        let (elements, roots) = self.layout_history(scene, &key, options)?;
-        let bytes = state_bytes(&elements, ebi_data::Limits::default().max_depth)?;
+        let (elements, roots, bytes) = self.layout_history(scene, &key, options)?;
         let state = Arc::new(FrameState {
             elements,
             roots,
+            bytes,
             compute_micros: elapsed_micros(started),
         });
         self.states_computed += 1;
@@ -535,9 +536,22 @@ impl Renderer {
             self.cache_hits += 1;
             return Ok(recording);
         }
+        let t0 = Instant::now();
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
+        let t_state = t0.elapsed();
         self.video.begin_frame();
         let drawn = self.draw_history(scene, &state, &key, options, time, mode);
+        let t_draw = t0.elapsed();
+        if std::env::var_os("SHRIMPLY_BENCH_TRACE").is_some() && t_draw.as_micros() >= 500 {
+            eprintln!(
+                "[ebi] total={}us state={}us draw={}us layers={} roots={}",
+                t_draw.as_micros(),
+                t_state.as_micros(),
+                t_draw.saturating_sub(t_state).as_micros(),
+                scene.animation.layers.len(),
+                state.roots.len(),
+            );
+        }
         #[cfg(target_arch = "wasm32")]
         if drawn.is_ok() && scene.has_video && mode == VideoMode::Playback {
             let _ = self.video.prewarm(scene, time, false);
@@ -610,12 +624,11 @@ fn state_key(
     })
 }
 
-fn state_bytes(elements: &Vec<Element>, max_depth: usize) -> Result<usize, String> {
-    let slack = (elements.capacity() - elements.len()) * std::mem::size_of::<Element>();
+fn state_bytes(elements: &[Element], max_depth: usize) -> Result<usize, String> {
     ebi_core::value_budget::retained_bytes(
         elements,
         [],
-        slack,
+        0,
         usize::MAX,
         max_depth,
         "frame state byte size overflow",
