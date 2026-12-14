@@ -172,7 +172,26 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 }
 
-pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
+pub fn leading_close_button<A: Copy + Eq + Hash, T: Theme>(
+    ui: &mut Frame<'_, A, T>,
+    header: Rect,
+    label: &str,
+    action: A,
+) -> Rect {
+    let chrome = ui.theme.header_style();
+    let close = Rect::from_center_size(
+        vec2(
+            header.left() + chrome.inset + chrome.button_size.x * 0.5,
+            header.center().y,
+        ),
+        chrome.button_size,
+    );
+    let hovered = ui.pointer.position.is_some_and(|p| close.contains(p));
+    traffic_button(ui, label, action, Caption::Close, close, hovered, false);
+    close
+}
+
+fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
     ui: &mut Frame<'_, A, T>,
     label: &str,
     id: A,

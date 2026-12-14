@@ -49,7 +49,7 @@ mod value_row;
 pub use value_row::ValueRow;
 mod window_header;
 pub use tree::Tree;
-pub use window_header::{Caption, WindowButtons, WindowHeader};
+pub use window_header::{Caption, WindowButtons, WindowHeader, leading_close_button};
 
 pub use button::{Button, ButtonChild, ButtonColor, ButtonStyle, ButtonVariant};
 pub use composition::{

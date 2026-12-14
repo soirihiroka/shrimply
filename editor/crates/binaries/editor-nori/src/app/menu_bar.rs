@@ -97,6 +97,7 @@ fn prefs_hash(store: &SharedPreferences) -> u64 {
     shrimply_i18n::text("File").hash(&mut h);
     let keymap = shortcuts::keymap(store);
     for &cmd in Shortcut::ALL {
+        cmd.id().hash(&mut h);
         for chord in keymap.bindings(cmd, settings::PLATFORM) {
             chord.key.hash(&mut h);
             chord.modifiers.primary.hash(&mut h);

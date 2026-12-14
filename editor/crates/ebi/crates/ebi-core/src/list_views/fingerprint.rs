@@ -1,10 +1,7 @@
 //! Deterministic visual keys retain edit structure instead of flattening every
 //! shared snapshot into a repeated copy of the complete item geometry.
 use super::*;
-use serde::{
-    Serializer,
-    ser::{SerializeMap, SerializeSeq},
-};
+use serde::Serializer;
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 type Memo = RefCell<BTreeMap<usize, String>>;
@@ -188,93 +185,64 @@ fn descriptor(edit: &crate::ListEdit) -> (&'static str, usize, usize, Option<&st
     }
 }
 
-struct Catalog<'a> {
+fn serialize_catalog<'a>(
     lists: &'a ListViews,
     cells: &'a BTreeSet<u64>,
     signatures: &'a Signatures,
-}
-impl Serialize for Catalog<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        for (id, el) in &self.lists.catalog {
-            if self
-                .lists
-                .owners
-                .get(id)
-                .is_some_and(|c| self.cells.contains(c))
-            {
-                map.serialize_entry(id, &ElementKey::<false>(el, self.signatures))?;
-            }
-        }
-        map.end()
-    }
+) -> BTreeMap<&'a str, ElementKey<'a, false>> {
+    lists
+        .catalog
+        .iter()
+        .filter(|(id, _)| lists.owners.get(*id).is_some_and(|c| cells.contains(c)))
+        .map(|(id, el)| (id.as_str(), ElementKey::<false>(el, signatures)))
+        .collect()
 }
 
-struct Transitions<'a>(&'a Vector<Transition>);
-impl Serialize for Transitions<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for e in self.0 {
-            let (op, items) = match &e.operation {
-                Some(op) => (Some(descriptor(op)), None),
-                None => (
-                    None,
-                    Some(ids(&e.to.items).map_err(serde::ser::Error::custom)?),
-                ),
-            };
-            seq.serialize_element(&(e.start, e.end, e.easing, op, items))?;
-        }
-        seq.end()
-    }
-}
-
-struct Channels<'a> {
+fn serialize_channels<'a>(
     lists: &'a ListViews,
     cells: &'a BTreeSet<u64>,
-}
-impl Serialize for Channels<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.cells.len()))?;
-        for cell in self.cells {
-            let ch =
-                self.lists.channels.get(cell).ok_or_else(|| {
-                    serde::ser::Error::custom("live view references missing channel")
-                })?;
-            let initial = ids(&ch.initial.items).map_err(serde::ser::Error::custom)?;
-            map.serialize_entry(cell, &(initial, Transitions(&ch.transitions)))?;
-        }
-        map.end()
-    }
+) -> Result<BTreeMap<u64, (Vec<&'a str>, Vec<(Fraction, Fraction, Easing, Option<(&'static str, usize, usize, Option<&'a str>)>, Option<Vec<&'a str>>)>)>, String> {
+    cells
+        .iter()
+        .map(|&cell| {
+            let ch = lists.channels.get(&cell).ok_or("live view references missing channel")?;
+            let transitions = ch
+                .transitions
+                .iter()
+                .map(|e| {
+                    let (op, items) = match &e.operation {
+                        Some(op) => (Some(descriptor(op)), None),
+                        None => (None, Some(ids(&e.to.items)?)),
+                    };
+                    Ok((e.start, e.end, e.easing, op, items))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok((cell, (ids(&ch.initial.items)?, transitions)))
+        })
+        .collect()
 }
 
-struct CodeEvents<'a>(&'a Animation, &'a Signatures);
-impl Serialize for CodeEvents<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        for (id, state) in &self.0.code_views {
-            if self.0.find(id).is_none() || state.events.is_empty() {
-                continue;
-            }
-            let events: Result<Vec<_>, String> = state
+fn serialize_code_events<'a>(
+    anim: &'a Animation,
+    signatures: &'a Signatures,
+) -> Result<BTreeMap<&'a str, Vec<(Fraction, Fraction, Option<math::cycle::Cycle>, Option<(Fraction, Fraction)>, Easing, crate::code::view::PatchAnimation, String, String)>>, String> {
+    anim.code_views
+        .iter()
+        .filter(|(id, state)| anim.find(id).is_some() && !state.events.is_empty())
+        .map(|(id, state)| {
+            let events = state
                 .events
                 .values()
                 .map(|e| {
                     Ok((
-                        e.start,
-                        e.end,
-                        e.cycle,
-                        e.interpolation,
-                        e.easing,
-                        e.animation,
-                        self.1.snapshot(&e.from)?,
-                        self.1.snapshot(&e.to)?,
+                        e.start, e.end, e.cycle, e.interpolation, e.easing, e.animation,
+                        signatures.snapshot(&e.from)?, signatures.snapshot(&e.to)?,
                     ))
                 })
-                .collect();
-            map.serialize_entry(id, &events.map_err(serde::ser::Error::custom)?)?;
-        }
-        map.end()
-    }
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok((id.as_str(), events))
+        })
+        .collect()
 }
 
 impl Animation {
@@ -327,19 +295,12 @@ impl Animation {
             reactive,
             (
                 &views,
-                Catalog {
-                    lists: list_views,
-                    cells: &cells,
-                    signatures: &signatures,
-                },
-                Channels {
-                    lists: list_views,
-                    cells: &cells,
-                },
+                serialize_catalog(list_views, &cells, &signatures),
+                serialize_channels(list_views, &cells)?,
             ),
             element_index,
             flow_controlled,
-            CodeEvents(self, &signatures),
+            serialize_code_events(self, &signatures)?,
         ))
         .map_err(|e| e.to_string())
     }

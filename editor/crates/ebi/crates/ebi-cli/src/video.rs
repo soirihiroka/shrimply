@@ -1,16 +1,17 @@
 //! Exact-time Ebi video export with the host GPU encoder or standalone FFmpeg.
-use crate::{Args, attach_report, parent_dir, prepare_scene};
+use crate::{Args, atomic_file, elapsed_micros, parent_dir, prepare_scene, read_bounded};
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
+use serde_json::{Value, json};
 use std::{
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Instant,
 };
 
 const MAX_VIDEO_FRAMES: u64 = 1_000_000;
-const MAX_ENCODER_DIAGNOSTIC: u64 = 16_384;
+const MAX_ENCODER_DIAGNOSTIC: usize = 16_384;
 
 pub type NativeExport = fn(VideoExport<'_>) -> Result<String, String>;
 
@@ -21,36 +22,27 @@ pub struct VideoExport<'a> {
     pub prepared: Prepared,
 }
 
-struct HardwareEncoder {
-    name: &'static str,
-    device: &'static [&'static str],
-    output: &'static [&'static str],
-}
+type HardwareEncoder = (&'static str, &'static [&'static str], &'static [&'static str]);
 
 const ENCODERS: &[HardwareEncoder] = &[
-    HardwareEncoder {
-        name: "h264_nvenc",
-        device: &[],
-        output: &["-pix_fmt", "yuv420p"],
-    },
-    HardwareEncoder {
-        name: "h264_videotoolbox",
-        device: &[],
-        output: &["-allow_sw", "0", "-pix_fmt", "yuv420p"],
-    },
-    HardwareEncoder {
-        name: "h264_vaapi",
-        device: &["-init_hw_device", "vaapi=va", "-filter_hw_device", "va"],
-        output: &["-vf", "format=nv12,hwupload"],
-    },
+    ("h264_nvenc", &[], &["-pix_fmt", "yuv420p"]),
+    (
+        "h264_videotoolbox",
+        &[],
+        &["-allow_sw", "0", "-pix_fmt", "yuv420p"],
+    ),
+    (
+        "h264_vaapi",
+        &["-init_hw_device", "vaapi=va", "-filter_hw_device", "va"],
+        &["-vf", "format=nv12,hwupload"],
+    ),
 ];
 
 pub(super) fn render(
     prepared: Prepared,
     args: &Args,
-    lint: &ebi_lang::LintReport,
     native: Option<NativeExport>,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     if args.time.is_some() || args.frame != 0 {
         return Err(
             "video renders the whole timeline; --time and --frame select a single PNG with render"
@@ -92,40 +84,34 @@ pub(super) fn render(
             "video needs 1..={MAX_VIDEO_FRAMES} frames, got {frames}"
         ));
     }
-    let (statistics, performance) = (prepared.statistics.clone(), prepared.performance.clone());
     let (encoder, started) = if let Some(export) = native {
         if args.ffmpeg.is_some() {
             return Err("--ffmpeg is available in the standalone ebi executable".into());
         }
         let started = Instant::now();
-        let encoder = export(VideoExport {
-            source: &args.path,
-            output,
-            frames,
-            prepared,
-        })?;
-        (encoder, started)
+        (
+            export(VideoExport {
+                source: &args.path,
+                output,
+                frames,
+                prepared,
+            })?,
+            started,
+        )
     } else {
         encode(&prepared, output, args.ffmpeg.as_deref(), frames)?
     };
-    let result = attach_report(
-        serde_json::json!({
-            "ok": true, "output": output, "encoder": encoder, "frames": frames,
-            "rate": rate.to_string(), "duration": duration.to_string(),
-            "render_micros": started.elapsed().as_micros(), "width": width, "height": height,
-        }),
-        &statistics,
-        &performance,
-        &lint.diagnostics,
-    );
-    println!("{result}");
-    Ok(())
+    Ok(json!({
+        "ok": true, "output": output, "encoder": encoder, "frames": frames,
+        "rate": rate.to_string(), "duration": duration.to_string(),
+        "render_micros": elapsed_micros(started), "width": width, "height": height,
+    }))
 }
 
-fn ffmpeg_cmd(executable: &Path, codec: &HardwareEncoder) -> Command {
+fn ffmpeg_cmd(executable: &Path, device: &[&str]) -> Command {
     let mut cmd = Command::new(executable);
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-        .args(codec.device);
+        .args(device);
     cmd
 }
 
@@ -133,7 +119,7 @@ fn ffmpeg(
     override_path: Option<&Path>,
     size: &str,
     rate: &str,
-) -> Result<(PathBuf, &'static HardwareEncoder), String> {
+) -> Result<(PathBuf, HardwareEncoder), String> {
     let executable = override_path.map(Path::to_owned).unwrap_or_else(|| {
         let bundled = std::env::current_exe().ok().map(|app| {
             app.with_file_name(format!("shrimply-ffmpeg{}", std::env::consts::EXE_SUFFIX))
@@ -180,27 +166,26 @@ fn ffmpeg(
     }
     let listing = String::from_utf8_lossy(&probe.stdout);
     let mut failures = Vec::new();
-    for encoder in ENCODERS {
+    for &(name, device, output_args) in ENCODERS {
         if !listing
             .lines()
-            .any(|l| l.split_ascii_whitespace().nth(1) == Some(encoder.name))
+            .any(|l| l.split_ascii_whitespace().nth(1) == Some(name))
         {
             continue;
         }
-        let probe = ffmpeg_cmd(&executable, encoder)
+        let probe = ffmpeg_cmd(&executable, device)
             .args(["-f", "lavfi", "-i"])
             .arg(format!("color=size={size}:rate={rate},format=rgba"))
-            .args(["-frames:v", "1", "-c:v", encoder.name])
-            .args(encoder.output)
+            .args(["-frames:v", "1", "-c:v", name])
+            .args(output_args)
             .args(["-f", "null", "-"])
             .output()
-            .map_err(|e| format!("could not probe {}: {e}", encoder.name))?;
+            .map_err(|e| format!("could not probe {name}: {e}"))?;
         if probe.status.success() {
-            return Ok((executable, encoder));
+            return Ok((executable, (name, device, output_args)));
         }
         failures.push(format!(
-            "{}: {}",
-            encoder.name,
+            "{name}: {}",
             String::from_utf8_lossy(&probe.stderr).trim()
         ));
     }
@@ -220,75 +205,66 @@ fn encode(
     let (scene, mut options) = prepare_scene(prepared, &mut renderer)?;
     options.encode_png = false;
     renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
-    let temporary = tempfile::Builder::new()
-        .prefix(".ebi-video-")
-        .suffix(".mp4")
-        .tempfile_in(parent_dir(output))
-        .map_err(|e| format!("video output: {e}"))?;
-    let mut errors = tempfile::tempfile().map_err(|e| e.to_string())?;
     let (size, fps) = (
         format!("{}x{}", options.width, options.height),
         prepared.animation.rate.to_string(),
     );
-    let (executable, codec) = ffmpeg(ffmpeg_override, &size, &fps)?;
-    let mut encoder = ffmpeg_cmd(&executable, codec)
-        .args([
-            "-y",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "rgba",
-            "-video_size",
-            &size,
-            "-framerate",
-            &fps,
-            "-i",
-            "pipe:0",
-            "-an",
-            "-c:v",
-            codec.name,
-        ])
-        .args(codec.output)
-        .args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(temporary.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(errors.try_clone().map_err(|e| e.to_string())?))
-        .spawn()
-        .map_err(|e| format!("could not start FFmpeg encoder: {e}"))?;
-    let started = Instant::now();
-    let result = (|| {
-        let mut input = encoder.stdin.take().ok_or("FFmpeg stdin unavailable")?;
-        for index in 0..frames {
-            let frame =
-                renderer.render_opaque(&scene, scene.animation().frame_time(index)?, &options)?;
-            input
-                .write_all(&frame.rgba)
-                .map_err(|e| format!("FFmpeg frame {index}: {e}"))?;
+    let (executable, (codec, device, output_args)) = ffmpeg(ffmpeg_override, &size, &fps)?;
+    atomic_file(output, ".ebi-video-", ".mp4", |temporary| {
+        let mut errors = tempfile::tempfile().map_err(|e| e.to_string())?;
+        let mut encoder = ffmpeg_cmd(&executable, device)
+            .args([
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "rgba",
+                "-video_size",
+                &size,
+                "-framerate",
+                &fps,
+                "-i",
+                "pipe:0",
+                "-an",
+                "-c:v",
+                codec,
+            ])
+            .args(output_args)
+            .args(["-movflags", "+faststart", "-f", "mp4"])
+            .arg(temporary.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(errors.try_clone().map_err(|e| e.to_string())?))
+            .spawn()
+            .map_err(|e| format!("could not start FFmpeg encoder: {e}"))?;
+        let started = Instant::now();
+        let result = (|| {
+            let mut input = encoder.stdin.take().ok_or("FFmpeg stdin unavailable")?;
+            for index in 0..frames {
+                let frame =
+                    renderer.render_opaque(&scene, scene.animation().frame_time(index)?, &options)?;
+                input
+                    .write_all(&frame.rgba)
+                    .map_err(|e| format!("FFmpeg frame {index}: {e}"))?;
+            }
+            Ok::<_, String>(())
+        })();
+        if result.is_err() {
+            let _ = encoder.kill();
         }
-        Ok::<_, String>(())
-    })();
-    if result.is_err() {
-        let _ = encoder.kill();
-    }
-    let status = encoder
-        .wait()
-        .map_err(|e| format!("FFmpeg wait failed: {e}"))?;
-    if !status.success() || result.is_err() {
-        errors.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        let mut diag = String::new();
-        errors
-            .take(MAX_ENCODER_DIAGNOSTIC)
-            .read_to_string(&mut diag)
-            .map_err(|e| e.to_string())?;
-        return Err(format!(
-            "video encoding failed ({status}): {}\n{}",
-            result.err().unwrap_or_default(),
-            diag.trim()
-        ));
-    }
-    temporary
-        .persist(output)
-        .map_err(|e| format!("cannot publish video: {e}"))?;
-    Ok((codec.name.to_owned(), started))
+        let status = encoder
+            .wait()
+            .map_err(|e| format!("FFmpeg wait failed: {e}"))?;
+        if !status.success() || result.is_err() {
+            errors.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            let bytes =
+                read_bounded(&mut errors, MAX_ENCODER_DIAGNOSTIC).map_err(|e| e.to_string())?;
+            return Err(format!(
+                "video encoding failed ({status}): {}\n{}",
+                result.err().unwrap_or_default(),
+                String::from_utf8_lossy(&bytes).trim()
+            ));
+        }
+        Ok((codec.to_owned(), started))
+    })
 }

@@ -22,6 +22,9 @@ impl Scope<'_> {
     fn error(&self, message: impl Into<String>, span: Span) -> Diagnostic {
         Diagnostic::new("S170", message, self.module, span)
     }
+    fn fail<T>(&self, message: impl Into<String>, span: Span) -> Result<T, Diagnostic> {
+        Err(self.error(message, span))
+    }
 }
 
 struct IndexCode {
@@ -94,7 +97,7 @@ impl Runtime<'_, '_> {
         target: ShaderTarget,
     ) -> Result<ShaderProgram, Diagnostic> {
         let Value::Function { key, .. } = shader_value else {
-            return Err(self.error("S170", "expected a declared shader function", span));
+            return self.fail("S170", "expected a declared shader function", span);
         };
         let Some((group, callable)) = self
             .function_group(key)
@@ -105,7 +108,7 @@ impl Runtime<'_, '_> {
                     .map(|sig| (group.clone(), sig))
             })
         else {
-            return Err(self.error(
+            return self.fail(
                 "S170",
                 format!(
                     "expected a checked shader from {} to {}",
@@ -113,7 +116,7 @@ impl Runtime<'_, '_> {
                     target.result()
                 ),
                 span,
-            ));
+            );
         };
         let varying = target.varying(&callable);
         let signature = crate::analysis::remaining_signature(
@@ -537,10 +540,10 @@ impl Compiler<'_, '_, '_> {
                     writeln!(out, "{indent}}}").unwrap();
                 }
                 _ => {
-                    return Err(scope.error(
+                    return scope.fail(
                         "shaders support let bindings, if statements, and return",
                         statement.span,
-                    ));
+                    );
                 }
             }
         }
@@ -555,13 +558,13 @@ impl Compiler<'_, '_, '_> {
         }
         let binding = self.runtime.resolve_binding(expr, &scope.captures).cloned();
         let Some(binding @ (Binding::Value(_) | Binding::Deferred(_))) = binding else {
-            return Err(scope.error(
+            return scope.fail(
                 "expected a static shader capture; bind changing values as sig parameters",
                 expr.span,
-            ));
+            );
         };
         if matches!(binding, Binding::Value(Value::Signal(_))) {
-            return Err(scope.error("bind signals as shader parameters", expr.span));
+            return scope.fail("bind signals as shader parameters", expr.span);
         }
         let previous = std::mem::replace(&mut self.runtime.module, scope.module.to_owned());
         let value = self.runtime.binding_value(&binding, expr.span);
@@ -1001,10 +1004,10 @@ impl Compiler<'_, '_, '_> {
                 ));
             }
             _ => {
-                return Err(scope.error(
+                return scope.fail(
                     format!("'{name}' is not supported inside Ebi shaders"),
                     span,
-                ));
+                );
             }
         };
         Ok((Number, wgsl_call(call, values.iter().map(|(_, v)| v))))
@@ -1223,7 +1226,7 @@ impl Compiler<'_, '_, '_> {
     ) -> Result<(ShaderType, String), Diagnostic> {
         let (ty, option) = self.expression(option, scope, locals)?;
         let ShaderType::Optional(item) = &ty else {
-            return Err(scope.error("shader unwrap requires an Option", span));
+            return scope.fail("shader unwrap requires an Option", span);
         };
         let (_, default) = self.expression(default, scope, locals)?;
         let result = item.wgsl();

@@ -5,8 +5,9 @@ use ebi_lang::{
     ast::{Expr, ExprKind, Module, StatementKind},
     core::{Signature, Span, Type},
     editing::{
-        Symbol, SymbolKind, binding_prefix, builtin_short_name, declaration_signature,
-        markup_attribute_value, non_code, select_symbol, symbol_precedence, symbols, visible,
+        Symbol, SymbolKind, binding_prefix, builtin_short_name, declaration_signature, highlight_at,
+        is_ident_char, markup_attribute_value, non_code, select_symbol, symbol_precedence, symbols,
+        visible,
     },
     prelude,
 };
@@ -20,14 +21,63 @@ mod navigation;
 pub(crate) use ebi_lang::editing::native_signature;
 pub(crate) use navigation::definition;
 
+pub(super) const KIND_METHOD: u8 = 2;
+pub(super) const KIND_FUNCTION: u8 = 3;
+pub(super) const KIND_FIELD: u8 = 5;
+pub(super) const KIND_VARIABLE: u8 = 6;
+pub(super) const KIND_CLASS: u8 = 7;
+pub(super) const KIND_PROPERTY: u8 = 10;
+pub(super) const KIND_VALUE: u8 = 12;
+pub(super) const KIND_ENUM_MEMBER: u8 = 20;
+pub(super) const KIND_CONSTANT: u8 = 21;
+const SNIPPET_FORMAT: u8 = 2;
+const INLAY_TYPE: u8 = 1;
+
+pub(super) struct Item(Value);
+
+impl Item {
+    pub(super) fn new(label: impl Into<String>, kind: u8) -> Self {
+        Self(json!({"label": label.into(), "kind": kind}))
+    }
+    pub(super) fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.0["detail"] = detail.into().into();
+        self
+    }
+    pub(super) fn docs(mut self, docs: Option<String>) -> Self {
+        if let Some(docs) = docs {
+            self.0["documentation"] = markdown(docs);
+        }
+        self
+    }
+    pub(super) fn edit(mut self, doc: &Document, span: Span, text: impl Into<String>) -> Self {
+        self.0["textEdit"] = text_edit(doc, span, text);
+        self
+    }
+    pub(super) fn snippet(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.0["insertTextFormat"] = SNIPPET_FORMAT.into();
+        }
+        self
+    }
+    pub(super) fn finish(self) -> Value {
+        self.0
+    }
+}
+
 fn completion_list(items: Vec<Value>) -> Value {
-    json!({"isIncomplete":false,"items":items})
+    json!({"isIncomplete": false, "items": items})
 }
 fn location_json(uri: &str, document: &Document, span: Span) -> Value {
-    json!({"uri":uri,"range":document.range(span)})
+    json!({"uri": uri, "range": document.range(span)})
 }
 fn markdown(value: impl AsRef<str>) -> Value {
-    json!({"kind":"markdown","value":value.as_ref()})
+    json!({"kind": "markdown", "value": value.as_ref()})
+}
+fn text_edit(document: &Document, span: Span, new_text: impl Into<String>) -> Value {
+    json!({"range": document.range(span), "newText": new_text.into()})
+}
+fn hover_json(document: &Document, span: Span, contents: impl AsRef<str>) -> Value {
+    json!({"contents": markdown(contents), "range": document.range(span)})
 }
 
 pub(crate) fn append_hover(hover: &mut Value, document: &Document, span: Span, detail: String) {
@@ -35,9 +85,11 @@ pub(crate) fn append_hover(hover: &mut Value, document: &Document, span: Span, d
         return;
     }
     if hover.is_null() {
-        *hover = json!({"contents":markdown(detail),"range":document.range(span)});
+        *hover = hover_json(document, span, detail);
     } else if let Some(value) = hover["contents"]["value"].as_str() {
-        hover["contents"]["value"] = format!("{value}\n\n{detail}").into();
+        hover["contents"]["value"] = format!("{value}
+
+{detail}").into();
     }
 }
 
@@ -50,15 +102,15 @@ fn with_docs(mut item: Value, documentation: Option<impl AsRef<str>>) -> Value {
 
 fn join_docs(sections: impl Iterator<Item = String>) -> Option<String> {
     let docs: Vec<_> = sections.collect();
-    (!docs.is_empty()).then(|| docs.join("\n\n---\n\n"))
+    (!docs.is_empty()).then(|| docs.join("
+
+---
+
+"))
 }
 
 fn candidate_docs(candidates: &[(Signature, docs::Docs)]) -> Option<String> {
-    join_docs(
-        candidates
-            .iter()
-            .filter_map(|(_, docs)| docs.markdown(true)),
-    )
+    join_docs(candidates.iter().filter_map(|(_, docs)| docs.markdown(true)))
 }
 
 fn static_value_items(
@@ -74,7 +126,10 @@ fn static_value_items(
                 .into_iter()
                 .map(|value| {
                     let quoted = ebi_lang::core::template::quote_string(&value);
-                    json!({"label":quoted,"kind":20,"detail":expected.to_string(),"textEdit":{"range":document.range(span),"newText":quoted}})
+                    Item::new(&quoted, KIND_ENUM_MEMBER)
+                        .detail(expected.to_string())
+                        .edit(document, span, quoted)
+                        .finish()
                 })
                 .collect(),
         )
@@ -106,9 +161,12 @@ pub(crate) fn formatting(
     if formatted == document.text {
         return Ok(json!([]));
     }
-    Ok(
-        json!([{"range":document.range(Span {start:0,end:document.text.len(),..Default::default()}),"newText":formatted}]),
-    )
+    let full = Span {
+        start: 0,
+        end: document.text.len(),
+        ..Default::default()
+    };
+    Ok(json!([text_edit(document, full, formatted)]))
 }
 
 fn find_symbol(
@@ -118,6 +176,24 @@ fn find_symbol(
     offset: usize,
 ) -> Option<Symbol> {
     select_symbol(symbols(module, length), name, offset)
+}
+
+fn symbol_display_type(module: &AnalyzedModule, sym: &Symbol) -> Option<Type> {
+    (sym.kind == SymbolKind::Function)
+        .then(|| declaration_signature(module, &sym.name, sym.span))
+        .flatten()
+        .map(|sig| Type::Function(sig.clone()))
+        .or_else(|| sym.ty.clone())
+}
+
+fn module_at<'a>(
+    workspace: &'a Workspace,
+    uri: &str,
+    position: &Value,
+) -> Option<(&'a AnalyzedModule, usize, usize)> {
+    let (opened, offset) = workspace.doc_at(uri, position).ok()?;
+    let (_, module) = workspace.module(uri)?;
+    Some((module, opened.document.text.len(), offset))
 }
 
 fn smallest_expr(
@@ -300,10 +376,7 @@ fn literal_completion(
     offset: usize,
     syntax: &crate::workspace::Syntax,
 ) -> Option<Value> {
-    if syntax
-        .highlights
-        .iter()
-        .any(|s| s.kind.as_ref() == "comment" && s.start <= offset && offset < s.end)
+    if highlight_at(&syntax.highlights, offset, false).is_some_and(|s| s.kind.as_ref() == "comment")
     {
         return None;
     }
@@ -319,8 +392,9 @@ fn literal_completion(
         .or_else(|| {
             let (analysis, module) = workspace.module(uri)?;
             let call = call_position(analysis, module, offset)?;
+            let len = document.text.len();
             let expected = if let Some((native, receiver)) =
-                resolve_native(module, document.text.len(), &call.callee, offset)
+                resolve_native(module, len, &call.callee, offset)
             {
                 let mut params = native.parameters.iter().skip(usize::from(receiver));
                 let param = match call.named.as_deref() {
@@ -329,16 +403,12 @@ fn literal_completion(
                 }?;
                 (param.ty.clone(), native.name == "Color")
             } else {
-                let (_, callable) =
-                    callable_type(module, document.text.len(), &call.callee, offset)?;
+                let (_, callable) = callable_type(module, len, &call.callee, offset)?;
                 let ty = Type::union(
                     callable
                         .signatures()
                         .iter()
-                        .filter(|sig| {
-                            signature_cost(module, document.text.len(), &call, sig, offset, true)
-                                .is_some()
-                        })
+                        .filter(|sig| signature_cost(module, len, &call, sig, offset, true).is_some())
                         .filter_map(|sig| {
                             match &call.named {
                                 Some(name) => sig.parameters.iter().find(|p| p.name == *name),
@@ -383,8 +453,9 @@ pub(crate) fn completion(
     }
     let mut items = BTreeMap::new();
     if let Some((analysis, module)) = workspace.module(uri) {
+        let len = document.text.len();
         let mut locals = BTreeMap::<_, Vec<_>>::new();
-        for symbol in symbols(module, document.text.len())
+        for symbol in symbols(module, len)
             .into_iter()
             .filter(|s| visible(s, offset))
         {
@@ -408,40 +479,45 @@ pub(crate) fn completion(
                 .as_ref()
                 .map(ToString::to_string)
                 .unwrap_or_else(|| "declared in this scope".into());
+            let kind = if sym.kind == SymbolKind::Function {
+                KIND_FUNCTION
+            } else {
+                KIND_VARIABLE
+            };
             items.insert(
                 name.clone(),
-                with_docs(json!({"label":name,"kind":if sym.kind == SymbolKind::Function {3} else {6},"detail":detail}), docs),
+                Item::new(name, kind).detail(detail).docs(docs).finish(),
             );
         }
-        let prefix = &document.text[..offset];
-        let ident_start = |s: &str| {
-            s.rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .map_or(0, |i| i + 1)
-        };
-        let start = ident_start(prefix);
-        if prefix[..start].ends_with('.') {
-            let end = start - 1;
-            let base = &prefix[ident_start(&prefix[..end])..end];
-            if let Some(receiver) = ty(module, document.text.len(), base, offset) {
+        if let Some(before_dot) = document.text[..offset]
+            .trim_end_matches(is_ident_char)
+            .strip_suffix('.')
+        {
+            let base = &before_dot[before_dot.trim_end_matches(is_ident_char).len()..];
+            if let Some(receiver) = ty(module, len, base, offset) {
                 let mut members: Vec<_> = prelude::methods_for(&receiver)
-                    .map(|b| with_docs(json!({"label":builtin_short_name(b),"kind":2,"detail":native_signature(b,true).0}), docs::markdown(b.documentation)))
+                    .map(|b| {
+                        Item::new(builtin_short_name(b), KIND_METHOD)
+                            .detail(native_signature(b, true).0)
+                            .docs(docs::markdown(b.documentation))
+                            .finish()
+                    })
                     .collect();
                 if let Type::Record(fields) = &receiver {
-                    let imported = find_symbol(module, document.text.len(), base, offset)
+                    let imported = find_symbol(module, len, base, offset)
                         .filter(|s| s.kind == SymbolKind::Module)
-                        .and_then(|_| {
-                            navigation::imported_source(workspace, analysis, module, base)
-                        });
+                        .and_then(|_| navigation::imported_source(workspace, analysis, module, base));
                     members.extend(fields.iter().map(|(name, ty)| {
                         let docs = match &imported {
                             Some((m, _, src)) => candidate_docs(&docs::clauses(m, src, name, src.len())),
                             None => prelude::documentation(&format!("{base}.{name}")).and_then(docs::markdown),
                         };
-                        with_docs(json!({"label":name,"kind":if ty.signatures().is_empty() {5} else {3},"detail":ty.to_string()}), docs)
+                        let kind = if ty.signatures().is_empty() { KIND_FIELD } else { KIND_FUNCTION };
+                        Item::new(name, kind).detail(ty.to_string()).docs(docs).finish()
                     }));
                 }
                 if matches!(receiver, Type::DataFrame { .. }) {
-                    members.push(json!({"label":"columns","kind":5,"detail":"List<String>"}));
+                    members.push(Item::new("columns", KIND_FIELD).detail("List<String>").finish());
                 }
                 return Ok(completion_list(members));
             }
@@ -449,10 +525,10 @@ pub(crate) fn completion(
     }
     for b in prelude::builtins() {
         items.entry(b.name.into()).or_insert_with(|| {
-            with_docs(
-                json!({"label":b.name,"kind":3,"detail":native_signature(b,false).0}),
-                docs::markdown(b.documentation),
-            )
+            Item::new(b.name, KIND_FUNCTION)
+                .detail(native_signature(b, false).0)
+                .docs(docs::markdown(b.documentation))
+                .finish()
         });
     }
     for (name, def) in prelude::types() {
@@ -462,18 +538,18 @@ pub(crate) fn completion(
                 .instantiate(vec![])
                 .map(|ty| ty.to_string())
                 .unwrap_or_else(|_| format!("type {name}"));
-            with_docs(
-                json!({"label":name,"kind":7,"detail":detail}),
-                docs::markdown(def.documentation),
-            )
+            Item::new(*name, KIND_CLASS)
+                .detail(detail)
+                .docs(docs::markdown(def.documentation))
+                .finish()
         });
     }
     for (name, val) in prelude::values() {
         items.entry((*name).into()).or_insert_with(|| {
-            with_docs(
-                json!({"label":name,"kind":21,"detail":val.value.ty().to_string()}),
-                docs::markdown(val.documentation),
-            )
+            Item::new(*name, KIND_CONSTANT)
+                .detail(val.value.ty().to_string())
+                .docs(docs::markdown(val.documentation))
+                .finish()
         });
     }
     Ok(completion_list(items.into_values().collect()))
@@ -484,9 +560,7 @@ pub(crate) fn reflected_at(
     uri: &str,
     position: &Value,
 ) -> Option<std::sync::Arc<ebi_lang::core::reflection::Declaration>> {
-    let (opened, offset) = workspace.doc_at(uri, position).ok()?;
-    let len = opened.document.text.len();
-    let (_, module) = workspace.module(uri)?;
+    let (module, len, offset) = module_at(workspace, uri, position)?;
     let symbol = symbols(module, len)
         .into_iter()
         .find(|s| s.selection.contains(offset))
@@ -531,9 +605,7 @@ pub(crate) fn animation_at(
     uri: &str,
     position: &Value,
 ) -> Option<AnimationLocation> {
-    let (opened, offset) = workspace.doc_at(uri, position).ok()?;
-    let len = opened.document.text.len();
-    let (_, module) = workspace.module(uri)?;
+    let (module, len, offset) = module_at(workspace, uri, position)?;
     if let Some(s) = symbols(module, len)
         .into_iter()
         .find(|s| s.selection.contains(offset) && s.ty == Some(Type::Animation))
@@ -599,10 +671,7 @@ pub(crate) fn animation_sizes<'a>(
         })
         .collect();
     if count > MAX_CONTEXTS {
-        descriptions.push(format!(
-            "{} additional sizing contexts",
-            count - MAX_CONTEXTS
-        ));
+        descriptions.push(format!("{} additional sizing contexts", count - MAX_CONTEXTS));
     }
     descriptions
 }
@@ -628,14 +697,11 @@ pub(crate) fn animation_hover(
     let detail = if descriptions.is_empty() {
         layout.constraint.unwrap_or_default().to_owned()
     } else {
-        descriptions.join("\n\n")
+        descriptions.join("
+
+")
     };
-    append_hover(
-        hover,
-        &workspace.documents[uri].document,
-        location.span,
-        detail,
-    );
+    append_hover(hover, &workspace.documents[uri].document, location.span, detail);
 }
 
 pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
@@ -646,9 +712,11 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
         && let Some(docs) = docs::markdown(builtin.documentation)
     {
         let label = native_signature(builtin, false).0;
-        return Ok(
-            json!({"contents":markdown(format!("```ebi\n{label}\n```\n\n{docs}")),"range":document.range(span)}),
-        );
+        return Ok(hover_json(document, span, format!("```ebi
+{label}
+```
+
+{docs}")));
     }
     if let Some((opening, span)) = markup::attribute_position(&syntax, offset)
         && let Some(attr) = opening
@@ -659,7 +727,7 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
         let value = ebi_lang::utilities::describe(&opening.name, &attr.name)
             .map(|u| u.markdown())
             .unwrap_or_else(std::convert::identity);
-        return Ok(json!({"contents":markdown(value),"range":document.range(span)}));
+        return Ok(hover_json(document, span, value));
     }
     let Some((analysis, module)) = workspace.module(uri) else {
         return Ok(Value::Null);
@@ -672,12 +740,7 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
     let (label, documentation, range) = if let Some(sym) = declaration {
         let docs =
             docs::declaration(&module.ast, &document.text, &sym).and_then(|d| d.markdown(true));
-        let display_type = (sym.kind == SymbolKind::Function)
-            .then(|| declaration_signature(module, &sym.name, sym.span))
-            .flatten()
-            .map(|sig| Type::Function(sig.clone()))
-            .or(sym.ty);
-        let label = display_type
+        let label = symbol_display_type(module, &sym)
             .map(|ty| format!("{}: {ty}", sym.name))
             .unwrap_or(sym.name);
         (Some(label), docs, sym.selection)
@@ -730,18 +793,22 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
         return Ok(Value::Null);
     };
     let mut contents = label
-        .map(|l| format!("```ebi\n{l}\n```"))
+        .map(|l| format!("```ebi
+{l}
+```"))
         .unwrap_or_default();
     if let Some(docs) = documentation {
         if !contents.is_empty() {
-            contents.push_str("\n\n");
+            contents.push_str("
+
+");
         }
         contents.push_str(&docs);
     }
     Ok(if contents.is_empty() {
         Value::Null
     } else {
-        json!({"contents":markdown(contents),"range":document.range(range)})
+        hover_json(document, range, contents)
     })
 }
 
@@ -755,13 +822,10 @@ pub(crate) fn document_symbols(workspace: &Workspace, uri: &str) -> Result<Value
             .into_iter()
             .filter(|s| s.root)
             .map(|s| {
-                let detail = (s.kind == SymbolKind::Function)
-                    .then(|| declaration_signature(module, &s.name, s.span))
-                    .flatten()
-                    .map(|sig| Type::Function(sig.clone()).to_string())
-                    .or_else(|| s.ty.map(|ty| ty.to_string()))
+                let detail = symbol_display_type(module, &s)
+                    .map(|ty| ty.to_string())
                     .unwrap_or_default();
-                let kind = match s.kind {
+                let kind: u8 = match s.kind {
                     SymbolKind::Module => 2,
                     SymbolKind::Enum => 10,
                     SymbolKind::Function => 12,
@@ -967,10 +1031,10 @@ fn signature_information(
         .min(parameters.len().saturating_sub(1));
     let params: Vec<_> = parameters
         .iter()
-        .map(|(n, l)| with_docs(json!({"label":l}), docs.and_then(|d| d.parameter(n))))
+        .map(|(n, l)| with_docs(json!({"label": l}), docs.and_then(|d| d.parameter(n))))
         .collect();
     with_docs(
-        json!({"label":label,"parameters":params,"activeParameter":active}),
+        json!({"label": label, "parameters": params, "activeParameter": active}),
         docs.and_then(|d| d.markdown(false)),
     )
 }
@@ -998,14 +1062,15 @@ pub(crate) fn inlay_hints(
         }
         let pos = document.position(span.end);
         let mut hint = json!({
-            "position":pos,
-            "label":format!(": {}",ebi_lang::editing::type_display::compact(&module.checked,ty)),
-            "kind":1,"paddingRight":false,
-            "tooltip":markdown(crate::type_display::tooltip(module,ty))
+            "position": pos,
+            "label": format!(": {}", ebi_lang::editing::type_display::compact(&module.checked, ty)),
+            "kind": INLAY_TYPE,
+            "paddingRight": false,
+            "tooltip": markdown(crate::type_display::tooltip(module, ty))
         });
         if let Some(annotation) = crate::type_display::annotation(module, ty) {
             hint["textEdits"] =
-                json!([{"range":{"start":pos,"end":pos},"newText":format!(": {annotation}")}]);
+                json!([{"range": {"start": pos, "end": pos}, "newText": format!(": {annotation}")}]);
         }
         hints.insert((span.end, 0), hint);
     }
@@ -1029,7 +1094,12 @@ pub(crate) fn inlay_hints(
         });
         hints.insert(
             (program_end, 1),
-            json!({"position":program_position,"label":format!("duration: {size}"),"paddingLeft":true,"tooltip":"Total duration of the script's unassigned top-level animations."}),
+            json!({
+                "position": program_position,
+                "label": format!("duration: {size}"),
+                "paddingLeft": true,
+                "tooltip": "Total duration of the script's unassigned top-level animations."
+            }),
         );
     }
     Ok(json!(hints.into_values().collect::<Vec<_>>()))
@@ -1053,7 +1123,7 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
     let opened = workspace.open_doc(uri)?;
     let document = &opened.document;
     let Some((_, module)) = workspace.module(uri) else {
-        return Ok(json!({"data":[]}));
+        return Ok(json!({"data": []}));
     };
     let mut tokens = BTreeMap::<(usize, usize), (usize, u32)>::new();
     for span in &opened.syntax().highlights {
@@ -1091,11 +1161,7 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
             continue;
         }
         for (offset, text) in document.span_lines(start, end) {
-            let pos = document.position(offset);
-            let (nl, nc) = (
-                pos["line"].as_u64().unwrap(),
-                pos["character"].as_u64().unwrap(),
-            );
+            let (nl, nc) = document.position_coords(offset);
             data.extend([
                 nl - line,
                 if nl == line { nc - character } else { nc },
@@ -1107,5 +1173,5 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
         }
         covered = end;
     }
-    Ok(json!({"data":data}))
+    Ok(json!({"data": data}))
 }

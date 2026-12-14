@@ -337,14 +337,13 @@ impl<A: Copy + Eq + Hash> Content<A> {
             .is_some_and(|(cached, _)| *cached == key)
         {
             let clip_rect = |r: Rect| {
-                let r = key.clip.map_or(r, |c| {
-                    let min = r.min.max(c.min);
-                    Rect::from_min_max(min, r.max.min(c.max).max(min))
-                });
-                key.viewport.map_or(r, |v| {
-                    let min = r.min.max(v.min);
-                    Rect::from_min_max(min, r.max.min(v.max).max(min))
-                })
+                [key.clip, key.viewport]
+                    .into_iter()
+                    .flatten()
+                    .fold(r, |r, c| {
+                        let min = r.min.max(c.min);
+                        Rect::from_min_max(min, r.max.min(c.max).max(min))
+                    })
             };
             let mut out = Vec::with_capacity(self.targets.len());
             for target in self.targets.iter() {

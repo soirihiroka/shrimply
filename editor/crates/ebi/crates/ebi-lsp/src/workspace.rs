@@ -9,6 +9,13 @@ use std::{
     sync::Arc,
 };
 
+const SEVERITY_ERROR: u8 = 1;
+const SEVERITY_WARNING: u8 = 2;
+const SEVERITY_HINT: u8 = 4;
+const STATIC_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
+const STATIC_LAYOUT_ENTRIES: usize = 64;
+const STATIC_LAYOUT_OPERATIONS: u64 = 10_000;
+
 pub(crate) struct OpenDocument {
     pub path: PathBuf,
     pub document: Document,
@@ -70,58 +77,43 @@ pub(crate) struct Workspace {
     published: BTreeSet<String>,
 }
 
-const STATIC_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
-const STATIC_LAYOUT_ENTRIES: usize = 64;
-const STATIC_LAYOUT_OPERATIONS: u64 = 10_000;
-
 pub(crate) struct StaticLayout {
     pub duration: Option<ebi_lang::core::plan::Extent>,
     pub receipts: Arc<[ebi_lang::core::plan::Receipt]>,
     pub constraint: Option<&'static str>,
 }
 
-struct LayoutSources<'a> {
-    source: &'a dyn Sources,
-    modules: &'a BTreeMap<String, AnalyzedModule>,
-}
-impl Sources for LayoutSources<'_> {
-    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        if !self.modules.contains_key(path) {
-            return Err(format!("layout depends on external resource '{path}'"));
-        }
-        self.source.read(path)
-    }
-}
-
-struct Overlay<'a> {
+struct WorkspaceSources<'a> {
     files: FileSources,
     root: &'a Path,
     documents: &'a BTreeMap<String, OpenDocument>,
+    override_entry: Option<(&'a str, &'a str)>,
+    allowed: Option<&'a BTreeMap<String, AnalyzedModule>>,
 }
-impl Sources for Overlay<'_> {
-    fn read(&self, source: &str) -> Result<Vec<u8>, String> {
-        let path = canonical(&self.root.join(source));
-        self.documents
-            .values()
-            .find(|doc| doc.path == path)
-            .map(|doc| Ok(doc.document.text.as_bytes().to_vec()))
-            .unwrap_or_else(|| self.files.read(source))
+impl Sources for WorkspaceSources<'_> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if self.allowed.is_some_and(|m| !m.contains_key(path)) {
+            return Err(format!("layout depends on external resource '{path}'"));
+        }
+        if let Some((entry, text)) = self.override_entry
+            && path == entry
+        {
+            return Ok(text.as_bytes().to_vec());
+        }
+        open_by_path(self.documents, &canonical(&self.root.join(path)))
+            .map(|(_, doc)| Ok(doc.document.text.as_bytes().to_vec()))
+            .unwrap_or_else(|| self.files.read(path))
     }
 }
 
-struct Prefix<'a> {
-    sources: &'a dyn Sources,
-    entry: &'a str,
-    text: &'a str,
-}
-impl Sources for Prefix<'_> {
-    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        if path == self.entry {
-            Ok(self.text.as_bytes().to_vec())
-        } else {
-            self.sources.read(path)
-        }
-    }
+fn open_by_path<'a>(
+    documents: &'a BTreeMap<String, OpenDocument>,
+    canonical_path: &Path,
+) -> Option<(&'a str, &'a OpenDocument)> {
+    documents
+        .iter()
+        .find(|(_, d)| d.path == canonical_path)
+        .map(|(uri, doc)| (uri.as_str(), doc))
 }
 
 fn dependency_paths<V>(root: &Path, dependencies: &BTreeMap<String, V>) -> BTreeSet<PathBuf> {
@@ -228,7 +220,7 @@ impl Workspace {
                         root: self.root(&doc.path),
                         diagnostics: BTreeMap::from([(
                             uri,
-                            vec![diagnostic_json(range, 1, "LSP001", &error, false)],
+                            vec![diagnostic_json(range, SEVERITY_ERROR, "LSP001", &error, false)],
                         )]),
                         failed: true,
                         ..Default::default()
@@ -277,11 +269,13 @@ impl Workspace {
             .map_err(|e| e.to_string())?
             .to_str()
             .ok_or("document path must be UTF-8")?
-            .replace('\\', "/");
-        let sources = Overlay {
+            .replace('\', "/");
+        let mut sources = WorkspaceSources {
             files: FileSources::new(&root)?,
             root: &root,
             documents: &self.documents,
+            override_entry: None,
+            allowed: None,
         };
         let result = self
             .engines
@@ -316,9 +310,9 @@ impl Workspace {
                 analysis.dependencies = dependency_paths(&root, &report.dependencies);
                 for d in report.diagnostics {
                     let severity = match d.severity {
-                        LintSeverity::Error => 1,
-                        LintSeverity::Warning => 2,
-                        LintSeverity::Unused => 4,
+                        LintSeverity::Error => SEVERITY_ERROR,
+                        LintSeverity::Warning => SEVERITY_WARNING,
+                        LintSeverity::Unused => SEVERITY_HINT,
                     };
                     push_diag(
                         &d.source,
@@ -332,23 +326,28 @@ impl Workspace {
             }
             Err(d) => {
                 analysis.failed = true;
-                push_diag(&d.source, d.span, 1, &d.code, &d.message, d.code == "S112")?;
+                push_diag(
+                    &d.source,
+                    d.span,
+                    SEVERITY_ERROR,
+                    &d.code,
+                    &d.message,
+                    d.code == "S112",
+                )?;
                 let recovery = document.parse_syntax();
                 let prefix_end = ebi_lang::editing::recovery_prefix(&recovery, &d, &entry);
                 let recovered = (prefix_end > 0)
                     .then(|| {
-                        let prefix = Prefix {
-                            sources: &sources,
-                            entry: &entry,
-                            text: &document.document.text[..prefix_end],
-                        };
+                        sources.override_entry =
+                            Some((&entry, &document.document.text[..prefix_end]));
                         self.engines
                             .entry(root.clone())
                             .or_default()
-                            .lint(&entry, &prefix)
+                            .lint(&entry, &sources)
                             .ok()
                     })
                     .flatten();
+                drop(sources);
                 analysis.pending_calls = recovery.pending_calls;
                 if let Some(report) = recovered {
                     analysis.modules = report.modules;
@@ -374,8 +373,7 @@ impl Workspace {
 
     pub fn document_text(&self, uri: &str) -> Option<String> {
         let opened = self.documents.get(uri).or_else(|| {
-            let path = canonical(&text::path(uri).ok()?);
-            self.documents.values().find(|d| d.path == path)
+            open_by_path(&self.documents, &canonical(&text::path(uri).ok()?)).map(|(_, d)| d)
         });
         if let Some(doc) = opened {
             return Some(doc.document.text.clone());
@@ -410,10 +408,8 @@ impl Workspace {
 
     pub fn uri_for_path(&self, path: &Path) -> Result<String, String> {
         let path = canonical(path);
-        self.documents
-            .iter()
-            .find(|(_, d)| d.path == path)
-            .map(|(uri, _)| Ok(uri.clone()))
+        open_by_path(&self.documents, &path)
+            .map(|(uri, _)| Ok(uri.to_owned()))
             .unwrap_or_else(|| text::uri(&path))
     }
 
@@ -424,22 +420,20 @@ impl Workspace {
             return Some(layout);
         }
         let analysis = self.analyses.get(uri).filter(|a| !a.failed)?;
-        let overlay = Overlay {
+        let sources = WorkspaceSources {
             files: FileSources::new(&analysis.root).ok()?,
             root: &analysis.root,
             documents: &self.documents,
-        };
-        let sources = LayoutSources {
-            source: &overlay,
-            modules: &analysis.modules,
+            override_entry: None,
+            allowed: Some(&analysis.modules),
         };
         let engine = self.engines.get_mut(&analysis.root)?;
-        let mut bounded = engine.limits.clone();
         let (ops, ops_u, bytes) = (
             STATIC_LAYOUT_OPERATIONS,
             STATIC_LAYOUT_OPERATIONS as usize,
             STATIC_LAYOUT_BYTES,
         );
+        let mut bounded = engine.limits.clone();
         bounded.max_operations = bounded.max_operations.min(ops);
         bounded.max_iterations = bounded.max_iterations.min(ops_u);
         bounded.max_elements = bounded.max_elements.min(ops_u);
@@ -477,7 +471,7 @@ impl Workspace {
                 }),
             },
         });
-        let bytes = std::mem::size_of::<StaticLayout>()
+        let size = std::mem::size_of::<StaticLayout>()
             + uri.len()
             + layout
                 .receipts
@@ -489,7 +483,7 @@ impl Workspace {
                         })
                 })
                 .sum::<usize>();
-        self.layouts.insert(uri.to_owned(), layout.clone(), bytes);
+        self.layouts.insert(uri.to_owned(), layout.clone(), size);
         Some(layout)
     }
 
@@ -535,12 +529,24 @@ fn collect_utility_diagnostics(
                 }
             }
             for (prev, keys, redundant) in replaced.into_values() {
-                diagnostics.entry(uri.into()).or_default().push(json!({
-                    "range":document.document.range(prev.span),"severity":2,"source":"ebi","code":"U001",
-                    "message":format!("utility '{}' is {} by later '{}' for {}; remove the unnecessary setting",
-                        prev.name, if redundant {"repeated"} else {"overridden"}, attr.name, keys.join(", ")),
-                    "relatedInformation":[{"location":{"uri":uri,"range":document.document.range(attr.span)},"message":"Later utility takes precedence here"}],
-                }));
+                let mut item = diagnostic_json(
+                    document.document.range(prev.span),
+                    SEVERITY_WARNING,
+                    "U001",
+                    &format!(
+                        "utility '{}' is {} by later '{}' for {}; remove the unnecessary setting",
+                        prev.name,
+                        if redundant { "repeated" } else { "overridden" },
+                        attr.name,
+                        keys.join(", ")
+                    ),
+                    false,
+                );
+                item["relatedInformation"] = json!([{
+                    "location": {"uri": uri, "range": document.document.range(attr.span)},
+                    "message": "Later utility takes precedence here"
+                }]);
+                diagnostics.entry(uri.into()).or_default().push(item);
             }
         }
     }

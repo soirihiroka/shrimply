@@ -15,6 +15,12 @@ pub use text::{Document as TextDocument, uri as file_uri};
 
 pub type RuntimeQuery<'a> = &'a mut dyn FnMut(&std::path::Path) -> Result<Value, String>;
 
+const ERR_NOT_INITIALIZED: i32 = -32002;
+const ERR_INVALID_REQUEST: i32 = -32600;
+const ERR_METHOD_NOT_FOUND: i32 = -32601;
+const ERR_INVALID_PARAMS: i32 = -32602;
+const ERR_INTERNAL: i32 = -32603;
+
 #[derive(Default)]
 struct Server<'a> {
     workspace: Workspace,
@@ -74,13 +80,13 @@ impl Server<'_> {
     fn handle(&mut self, message: Value) -> Vec<Value> {
         let req_id = || message.get("id").cloned().unwrap_or(Value::Null);
         if message["jsonrpc"] != "2.0" {
-            return vec![error(req_id(), -32600, "expected a JSON-RPC 2.0 message")];
+            return vec![error(req_id(), ERR_INVALID_REQUEST, "expected a JSON-RPC 2.0 message")];
         }
         let Some(method) = message["method"].as_str() else {
             return if message.get("result").is_some() || message.get("error").is_some() {
                 Vec::new()
             } else {
-                vec![error(req_id(), -32600, "request requires method")]
+                vec![error(req_id(), ERR_INVALID_REQUEST, "request requires method")]
             };
         };
         let (id, params) = (message.get("id").cloned(), &message["params"]);
@@ -89,12 +95,12 @@ impl Server<'_> {
         }
         if !self.initialized {
             return id.map_or_else(Vec::new, |id| {
-                vec![error(id, -32002, "server is not initialized")]
+                vec![error(id, ERR_NOT_INITIALIZED, "server is not initialized")]
             });
         }
         if self.shutdown {
             return id.map_or_else(Vec::new, |id| {
-                vec![error(id, -32600, "server has shut down; send exit")]
+                vec![error(id, ERR_INVALID_REQUEST, "server has shut down; send exit")]
             });
         }
         match method {
@@ -123,7 +129,7 @@ impl Server<'_> {
             return vec![log("initialize requires a request ID")];
         };
         if self.initialized {
-            return vec![error(id, -32600, "server was already initialized")];
+            return vec![error(id, ERR_INVALID_REQUEST, "server was already initialized")];
         }
         let roots: Vec<_> = params["workspaceFolders"]
             .as_array()
@@ -132,7 +138,7 @@ impl Server<'_> {
         for uri in roots {
             match text::path(uri).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
                 Ok(root) => self.workspace.roots.push(root),
-                Err(msg) => return vec![error(id, -32602, format!("workspace root: {msg}"))],
+                Err(msg) => return vec![error(id, ERR_INVALID_PARAMS, format!("workspace root: {msg}"))],
             }
         }
         self.workspace.snippet_support = params["capabilities"]["textDocument"]["completion"]
@@ -208,90 +214,71 @@ impl Server<'_> {
     }
 
     fn handle_request(&mut self, id: Value, method: &str, params: &Value) -> Vec<Value> {
-        let doc = &params["textDocument"];
+        let uri = || {
+            params["textDocument"]["uri"]
+                .as_str()
+                .ok_or_else(|| "request requires textDocument.uri".to_owned())
+        };
+        let pos = &params["position"];
         match method {
             "ebi/stdlib" => vec![response(id, json!(stdlib::content()))],
             "ebi/runtime" => {
                 let Some(query) = self.runtime.as_mut() else {
-                    return vec![error(
-                        id,
-                        -32601,
-                        "Runtime queries require shrimply ebi lsp",
-                    )];
+                    return vec![error(id, ERR_METHOD_NOT_FOUND, "Runtime queries require shrimply ebi lsp")];
                 };
-                let result = doc["uri"]
-                    .as_str()
-                    .ok_or_else(|| "request requires textDocument.uri".to_owned())
-                    .and_then(|uri| self.workspace.open_doc(uri))
+                let result = uri()
+                    .and_then(|u| self.workspace.open_doc(u))
                     .and_then(|opened| query(&opened.path));
-                reply(id, -32603, result)
+                reply(id, ERR_INTERNAL, result)
             }
             "shutdown" => {
                 self.shutdown = true;
                 vec![response(id, Value::Null)]
             }
-            "textDocument/completion"
-            | "textDocument/hover"
-            | "textDocument/definition"
-            | "textDocument/signatureHelp"
-            | "textDocument/documentSymbol"
-            | "textDocument/inlayHint"
-            | "textDocument/formatting"
-            | "textDocument/semanticTokens/full" => {
-                let result = doc["uri"]
-                    .as_str()
-                    .ok_or_else(|| "request requires textDocument.uri".to_owned())
-                    .and_then(|uri| match method {
-                        "textDocument/completion" => features::completion(
+            _ => {
+                let result = match method {
+                    "textDocument/completion" => uri().and_then(|u| {
+                        features::completion(
                             &self.workspace,
-                            uri,
-                            &params["position"],
+                            u,
+                            pos,
                             params["context"]["triggerCharacter"].as_str(),
-                        ),
-                        "textDocument/hover" => {
-                            let mut hover =
-                                features::hover(&self.workspace, uri, &params["position"])?;
-                            features::animation_hover(
-                                &mut self.workspace,
-                                uri,
-                                &params["position"],
-                                &mut hover,
-                            );
-                            if let Some(query) = self.runtime.as_mut() {
-                                runtime::hover(
-                                    &self.workspace,
-                                    uri,
-                                    &params["position"],
-                                    &mut hover,
-                                    &mut **query,
-                                );
-                            }
-                            Ok(hover)
+                        )
+                    }),
+                    "textDocument/hover" => uri().and_then(|u| {
+                        let mut hover = features::hover(&self.workspace, u, pos)?;
+                        features::animation_hover(&mut self.workspace, u, pos, &mut hover);
+                        if let Some(query) = self.runtime.as_mut() {
+                            runtime::hover(&self.workspace, u, pos, &mut hover, &mut **query);
                         }
-                        "textDocument/definition" => {
-                            features::definition(&self.workspace, uri, &params["position"])
-                        }
-                        "textDocument/signatureHelp" => {
-                            features::signature(&self.workspace, uri, &params["position"])
-                        }
-                        "textDocument/inlayHint" => {
-                            features::inlay_hints(&mut self.workspace, uri, &params["range"])
-                        }
-                        "textDocument/formatting" => {
-                            features::formatting(&self.workspace, uri, &params["options"])
-                        }
-                        "textDocument/semanticTokens/full" => {
-                            features::semantic_tokens(&self.workspace, uri)
-                        }
-                        _ => features::document_symbols(&self.workspace, uri),
-                    });
-                reply(id, -32602, result)
+                        Ok(hover)
+                    }),
+                    "textDocument/definition" => {
+                        uri().and_then(|u| features::definition(&self.workspace, u, pos))
+                    }
+                    "textDocument/signatureHelp" => {
+                        uri().and_then(|u| features::signature(&self.workspace, u, pos))
+                    }
+                    "textDocument/inlayHint" => uri()
+                        .and_then(|u| features::inlay_hints(&mut self.workspace, u, &params["range"])),
+                    "textDocument/formatting" => uri()
+                        .and_then(|u| features::formatting(&self.workspace, u, &params["options"])),
+                    "textDocument/semanticTokens/full" => {
+                        uri().and_then(|u| features::semantic_tokens(&self.workspace, u))
+                    }
+                    "textDocument/documentSymbol" => {
+                        uri().and_then(|u| features::document_symbols(&self.workspace, u))
+                    }
+                    _ => {
+                        return vec![error(
+                            id,
+                            ERR_METHOD_NOT_FOUND,
+                            format!("method '{method}' is not implemented"),
+                        )];
+                    }
+                };
+                reply(id, ERR_INVALID_PARAMS, result)
             }
-            _ => vec![error(
-                id,
-                -32601,
-                format!("method '{method}' is not implemented"),
-            )],
         }
     }
 }

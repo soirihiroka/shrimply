@@ -1,6 +1,6 @@
 //! Header, drag region and dismissal for a single pane or split sheet.
 use crate::{
-    Button, ButtonStyle, Caption, Frame, Icon, Label, Theme,
+    Button, ButtonStyle, Frame, Icon, Label, Theme,
     canvas::{Color, FontId, Rect, Vec2, vec2},
     math::{hbar, inset_x, is_empty, square_at},
 };
@@ -104,24 +104,7 @@ impl Sheet {
         };
         match placement {
             DismissPlacement::LeadingClose => {
-                let chrome = ui.theme.header_style();
-                let close = Rect::from_center_size(
-                    vec2(
-                        header.left() + chrome.inset + chrome.button_size.x / 2.,
-                        header.center().y,
-                    ),
-                    chrome.button_size,
-                );
-                let hovered = ui.pointer.position.is_some_and(|p| close.contains(p));
-                crate::window_header::traffic_button(
-                    ui,
-                    "Close",
-                    dismiss,
-                    Caption::Close,
-                    close,
-                    hovered,
-                    false,
-                );
+                let close = crate::leading_close_button(ui, header, "Close", dismiss);
                 let shift = close.right() - detail.left();
                 leading = leading.translated(vec2(shift, 0.));
                 header.min.x = close.right();

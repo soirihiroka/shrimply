@@ -1,16 +1,17 @@
 //! Measure the same requested-frame path used by preview, without raster readback.
-use crate::{Args, prepare_scene};
+use crate::{Args, elapsed_micros, prepare_scene};
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 pub(crate) const MAX_SAMPLES: u32 = 10_000;
 
 pub(crate) fn run(prepared: &Prepared, args: &Args) -> Result<Value, String> {
     let mut renderer = Renderer::default();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let (scene, options) = prepare_scene(prepared, &mut renderer)?;
-    let scene_micros = started.elapsed().as_micros();
+    let scene_micros = elapsed_micros(started);
     let frames = ebi_core::math::frame_count(scene.animation().duration, scene.animation().rate)?;
     let samples = u64::from(args.samples.unwrap_or(30)).min(frames.max(1));
     let times = (0..samples)
@@ -35,14 +36,14 @@ pub(crate) fn run(prepared: &Prepared, args: &Args) -> Result<Value, String> {
             renderer.geometries_prepared,
             renderer.geometry_key_hits,
         );
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut latencies = Vec::with_capacity(times.len());
         for &time in &times {
-            let frame_started = std::time::Instant::now();
+            let frame_started = Instant::now();
             renderer.record(&scene, time, &options)?;
-            latencies.push(frame_started.elapsed().as_micros());
+            latencies.push(elapsed_micros(frame_started));
         }
-        let elapsed = started.elapsed().as_micros();
+        let elapsed = elapsed_micros(started);
         latencies.sort_unstable();
         passes.push(json!({
             "name": name, "samples": samples, "elapsed_micros": elapsed,

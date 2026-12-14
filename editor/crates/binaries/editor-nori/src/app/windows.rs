@@ -120,7 +120,7 @@ impl App {
             let parent = size_px.to_logical::<f64>(scale);
             let x = (pos.x + (parent.width - f64::from(size[0])) * 0.5).round() as i32;
             let y = (pos.y + (parent.height - f64::from(size[1])) * 0.5).round() as i32;
-            window = window.position([x.max(0), y.max(0)]);
+            window = window.position([x, y]);
         }
         #[cfg(windows)]
         let window = window.owned_by(self.window_host());

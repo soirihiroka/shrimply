@@ -1,4 +1,4 @@
-use crate::{Args, diagnostic, read_bounded};
+use crate::{Args, diagnostic, read_path_bounded};
 use ebi_core::{Diagnostic, Value};
 use ebi_data::inspect::{Node, inspect};
 use ebi_lang::{
@@ -17,8 +17,7 @@ mod terminal;
 pub(crate) fn run(args: &Args, entry: &str, mut sources: FileSources) -> Result<u8, String> {
     let mut engine = args.engine().with_result();
     if args.path.as_os_str() == "-" {
-        let bytes = read_bounded(io::stdin(), engine.limits.max_source_bytes)
-            .map_err(|e| format!("cannot read Ebi source from stdin: {e}"))?;
+        let bytes = read_path_bounded(&args.path, engine.limits.max_source_bytes)?;
         sources = sources.with_entry(entry, bytes);
     }
     let prepared = engine
@@ -129,10 +128,8 @@ pub(crate) fn repl() -> Result<u8, String> {
                     && (error.span.start == pending.len()
                         || error
                             .message
-                            .starts_with("unterminated string; expected closing \"\"\"")
-                        || error
-                            .message
-                            .starts_with("unterminated string; expected closing '''")) =>
+                            .strip_prefix("unterminated string; expected closing ")
+                            .is_some_and(|r| r.starts_with("\"\"\"") || r.starts_with("'''"))) =>
             {
                 incomplete = Some(error);
                 pending.push('\n');

@@ -224,13 +224,15 @@ impl<'a> Reader<'a> {
         digest: Digest,
     ) -> Pin<Box<dyn Future<Output = Result<Node, Failure>> + Send + 'a>> {
         Box::pin(async move {
-            let mut stmt = self
-                .db
-                .prepare_cached(
-                    "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
-                )
-                .await?;
-            let bytes: Vec<u8> = stmt.query_row((self.project, &digest[..])).await?.get(0)?;
+            let bytes: Vec<u8> = {
+                let mut stmt = self
+                    .db
+                    .prepare_cached(
+                        "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
+                    )
+                    .await?;
+                stmt.query_row((self.project, &digest[..])).await?.get(0)?
+            };
             if digest_bytes(&bytes) != digest {
                 return Err(Failure::storage("project history object checksum mismatch"));
             }

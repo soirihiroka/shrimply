@@ -157,20 +157,13 @@ impl Engine {
 }
 
 fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'static str> {
-    let ExprKind::Call { callee, .. } = &expression.kind else {
+    let ExprKind::Call { callee, args, .. } = &expression.kind else {
         return None;
     };
-    let method = checked
-        .native_methods
-        .get(&(callee.span.start, callee.span.end));
-    let builtin = match &callee.kind {
-        ExprKind::Name(name) => prelude::builtin(name),
-        ExprKind::Member(_, _) => method.and_then(|method| prelude::builtin(&method.name)),
-        _ => None,
-    }?;
-    if method.is_some_and(|method| method.materializes) {
+    if checked.native_methods.get(&crate::ast::span_key(callee.span)).is_some_and(|m| m.materializes) {
         return Some("SQLite DataFrame/Series materialization");
     }
+    let builtin = crate::timing::builtin_call(callee, args, &checked.native_methods)?.builtin;
 
     match builtin.execute {
         prelude::Execution::Read | prelude::Execution::Font => Some("resource read/decoding"),

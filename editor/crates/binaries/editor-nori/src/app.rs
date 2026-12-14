@@ -1995,6 +1995,7 @@ impl App {
                     | WindowEvent::KeyboardInput { .. }
                     | WindowEvent::Touch(_)
                     | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::PinchGesture { .. }
                     | WindowEvent::Ime(_)
                     | WindowEvent::DroppedFile(_)
             )

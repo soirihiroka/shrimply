@@ -1,7 +1,7 @@
 //! Syntax-only formatting and explicitly requested atomic source replacement.
-use crate::{Args, atomic_write, diagnostic, read_bounded};
+use crate::{Args, atomic_file, diagnostic, read_path_bounded};
 use ebi_lang::{Sources, formatter::format_source, is_source_extension};
-use std::path::Path;
+use std::io::Write;
 
 pub(crate) fn run(args: &Args) -> Result<u8, String> {
     if args.write
@@ -13,18 +13,11 @@ pub(crate) fn run(args: &Args) -> Result<u8, String> {
     {
         return Err("--write only replaces .ebi source files".into());
     }
-    let bytes = if args.path == Path::new("-") {
-        read_bounded(std::io::stdin().lock(), args.limits.max_source_bytes)
-    } else {
-        let file = std::fs::File::open(&args.path)
-            .map_err(|e| format!("cannot open source {}: {e}", args.path.display()))?;
-        read_bounded(file, args.limits.max_source_bytes)
-    }
-    .map_err(|e| e.to_string())?;
-    if bytes.len() > args.limits.max_source_bytes {
+    let limit = args.limits.max_source_bytes;
+    let bytes = read_path_bounded(&args.path, limit)?;
+    if bytes.len() > limit {
         return Err(format!(
-            "source exceeds the {}-byte formatting input limit",
-            args.limits.max_source_bytes
+            "source exceeds the {limit}-byte formatting input limit"
         ));
     }
     let original = String::from_utf8(bytes).map_err(|e| format!("source must be UTF-8: {e}"))?;
@@ -38,24 +31,20 @@ pub(crate) fn run(args: &Args) -> Result<u8, String> {
         if !metadata.is_file() || metadata.permissions().readonly() {
             return Err("source is not a writable regular file".into());
         }
-        atomic_write(
-            &target,
-            ".ebi-fmt-",
-            formatted.as_bytes(),
-            Some(metadata.permissions()),
-            || {
-                let file = std::fs::File::open(&target).map_err(|e| e.to_string())?;
-                let current =
-                    read_bounded(file, args.limits.max_source_bytes).map_err(|e| e.to_string())?;
-                if current != original.as_bytes() {
-                    return Err(
-                        "source changed while formatting; retry after the current edit is saved"
-                            .into(),
-                    );
-                }
-                Ok(())
-            },
-        )
+        atomic_file(&target, ".ebi-fmt-", "", |temp| {
+            temp.write_all(formatted.as_bytes())
+                .map_err(|e| e.to_string())?;
+            temp.as_file()
+                .set_permissions(metadata.permissions())
+                .map_err(|e| e.to_string())?;
+            temp.as_file().sync_all().map_err(|e| e.to_string())?;
+            if read_path_bounded(&target, limit)? != original.as_bytes() {
+                return Err(
+                    "source changed while formatting; retry after the current edit is saved".into(),
+                );
+            }
+            Ok(())
+        })
         .map_err(|e| format!("cannot publish formatted source: {e}"))?;
     }
     let accepted = !args.format_check || !changed;
@@ -67,26 +56,13 @@ pub(crate) fn run(args: &Args) -> Result<u8, String> {
             result["formatted"] = formatted.into();
         }
         println!("{result}");
-    } else if args.format_check {
-        println!(
-            "{}: {}",
-            if changed {
-                "Needs formatting"
-            } else {
-                "Formatted"
-            },
-            args.path.display()
-        );
-    } else if args.write {
-        println!(
-            "{}: {}",
-            if changed {
-                "Formatted"
-            } else {
-                "Already formatted"
-            },
-            args.path.display()
-        );
+    } else if args.format_check || args.write {
+        let status = match (args.format_check, changed) {
+            (true, true) => "Needs formatting",
+            (false, false) => "Already formatted",
+            _ => "Formatted",
+        };
+        println!("{status}: {}", args.path.display());
     } else {
         print!("{formatted}");
     }

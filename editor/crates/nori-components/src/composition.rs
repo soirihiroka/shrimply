@@ -420,14 +420,14 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         next
     }
 
-    /// Only the switch itself competes with vertical scrolling for a
-    /// horizontal drag. The rest of its row remains a regular tap target.
     pub fn motion(&mut self, position: Vec2) {
         if let Some(switch) = &mut self.switch {
             switch.update(position.x);
         }
     }
 
+    /// Only the switch itself competes with vertical scrolling for a
+    /// horizontal drag. The rest of its row remains a regular tap target.
     pub fn switch_at(&self, point: Vec2) -> Option<Rect> {
         Dispatcher::target_at(self.hit_targets.iter(), point)
             .filter(|t| {

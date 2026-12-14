@@ -81,8 +81,13 @@ impl BlobStore {
         ignore_missing(fs::remove_file(self.blob(digest)?))
     }
 
-    pub(super) fn has_blob(&self, digest: &str, length: u64) -> Result<bool, Failure> {
-        Ok(file_length(&self.blob(digest)?)? == Some(length))
+    pub(super) async fn has_blob(&self, digest: &str, length: u64) -> Result<bool, Failure> {
+        let path = self.blob(digest)?;
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) => Ok(meta.len() == length),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(Failure::storage(error)),
+        }
     }
 
     pub(super) fn probe(&self, digest: &str, length: u64) -> Result<Vec<u8>, Failure> {

@@ -22,6 +22,7 @@ mod wayland;
 /// compositor cannot supply the backdrop so the caller can use its own.
 #[derive(Default)]
 pub struct BackgroundBlur {
+    #[cfg(not(target_os = "macos"))]
     enabled: bool,
     #[cfg(target_os = "linux")]
     wayland: Option<Option<wayland::Blur>>,
@@ -32,8 +33,7 @@ impl BackgroundBlur {
     pub fn update(&mut self, host: &WindowHost, area: Option<panko_geometry::Rect>) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.enabled = self.macos.update(host.native(), area);
-            return self.enabled;
+            self.macos.update(host.native(), area)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -93,7 +93,7 @@ mod macos_blur {
     #[derive(Default)]
     pub(super) struct Backdrop {
         view: Option<Retained<NSVisualEffectView>>,
-        last: Option<(Rect, f64)>,
+        last: Option<NSRect>,
     }
 
     impl Backdrop {
@@ -115,26 +115,26 @@ mod macos_blur {
                 return false;
             };
             let ns_view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
+            let Some(superview) = (unsafe { ns_view.superview() }) else {
+                return false;
+            };
             let bounds = ns_view.bounds();
-            let height = bounds.size.height;
-            if self.last == Some((area, height)) && self.view.is_some() {
-                return true;
-            }
             let y = if ns_view.isFlipped() {
                 f64::from(area.min.y)
             } else {
-                height - f64::from(area.max.y)
+                bounds.size.height - f64::from(area.max.y)
             };
-            let frame = NSRect::new(
+            let local = NSRect::new(
                 NSPoint::new(f64::from(area.min.x), y),
                 NSSize::new(f64::from(area.width()), f64::from(area.height())),
             );
+            let frame = superview.convertRect_fromView(local, Some(ns_view));
+            if self.last == Some(frame) && self.view.is_some() {
+                return true;
+            }
             if let Some(effect) = &self.view {
                 effect.setFrame(frame);
             } else {
-                let Some(superview) = (unsafe { ns_view.superview() }) else {
-                    return false;
-                };
                 let effect = NSVisualEffectView::initWithFrame(mtm.alloc(), frame);
                 effect.setMaterial(NSVisualEffectMaterial::Sidebar);
                 effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
@@ -146,7 +146,7 @@ mod macos_blur {
                 );
                 self.view = Some(effect);
             }
-            self.last = Some((area, height));
+            self.last = Some(frame);
             true
         }
     }

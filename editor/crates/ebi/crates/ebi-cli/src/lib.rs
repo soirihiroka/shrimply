@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 mod catalog;
@@ -52,7 +53,7 @@ pub fn run_with_video_export(
 ) -> u8 {
     let Ok(argv) = arguments
         .into_iter()
-        .map(|v| v.into_string().map_err(|_| "Ebi arguments must be UTF-8"))
+        .map(std::ffi::OsString::into_string)
         .collect::<Result<Vec<_>, _>>()
     else {
         eprintln!("Ebi arguments must be UTF-8");
@@ -145,10 +146,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
                 "check" => args.format_check = true,
                 "write" => args.write = true,
                 "check-format" => args.check_format = true,
-                "tabs" => {
-                    args.format.use_tabs = true;
-                    args.format_set = true;
-                }
+                "tabs" => (args.format.use_tabs, args.format_set) = (true, true),
                 _ => return Err(format!("unsupported boolean option '{name}'")),
             }
             i += 1;
@@ -209,19 +207,13 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
                     .checked_mul(1000)
                     .ok_or("--warn-prepare-ms exceeds the supported range")?;
             }
-            "indent-width" => {
-                args.format.indent_width = dim()? as usize;
-                args.format_set = true;
-            }
-            "line-width" => {
-                args.format.line_width = dim()? as usize;
-                args.format_set = true;
-            }
+            "indent-width" => (args.format.indent_width, args.format_set) = (dim()? as usize, true),
+            "line-width" => (args.format.line_width, args.format_set) = (dim()? as usize, true),
             _ => return Err(format!("unknown option '{name}'")),
         }
         i += 2;
     }
-    if matches!(args.command.as_str(), "render" | "video" | "watch") && args.output.is_none() {
+    if catalog::needs_output(&args.command) && args.output.is_none() {
         return Err("render/video/watch requires --output PATH".into());
     }
     if args.cycles == Some(0) {
@@ -250,6 +242,29 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     Ok(args)
 }
 
+fn emit_report(
+    args: &Args,
+    lint: &ebi_lang::LintReport,
+    perf: &[ebi_lang::PerformanceWarning],
+    stats: Option<&ebi_lang::Statistics>,
+    payload: impl FnOnce(bool) -> Result<Value, String>,
+    text: impl FnOnce() -> String,
+) -> Result<u8, String> {
+    let accepted = !args.warnings_denied(lint, perf);
+    if args.json {
+        let value = payload(accepted)?;
+        let out = match stats {
+            Some(s) => attach_report(value, s, perf, &lint.diagnostics),
+            None => value,
+        };
+        println!("{out}");
+    } else {
+        println!("{}", text());
+        print_warnings(&lint.diagnostics, perf);
+    }
+    Ok(u8::from(!accepted))
+}
+
 fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String> {
     match args.command.as_str() {
         "repl" => return console::repl(),
@@ -275,48 +290,52 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         source_format::check_lint(&args, entry, &sources, &mut lint)?;
     }
     if args.command == "lint" {
-        let accepted = !args.warnings_denied(&lint, &[]);
-        if args.json {
-            let mut value = serde_json::to_value(&lint).map_err(|e| e.to_string())?;
-            value["ok"] = accepted.into();
-            value["warning_count"] = lint.warning_count().into();
-            println!("{value}");
-        } else {
-            println!(
-                "Ebi lint: {} warning(s); source and imports type-check",
-                lint.warning_count()
-            );
-            print_warnings(&lint.diagnostics, &[]);
-        }
-        return Ok(u8::from(!accepted));
+        return emit_report(
+            &args,
+            &lint,
+            &[],
+            None,
+            |accepted| {
+                let mut value = serde_json::to_value(&lint).map_err(|e| e.to_string())?;
+                (value["ok"], value["warning_count"]) =
+                    (accepted.into(), lint.warning_count().into());
+                Ok(value)
+            },
+            || {
+                format!(
+                    "Ebi lint: {} warning(s); source and imports type-check",
+                    lint.warning_count()
+                )
+            },
+        );
     }
     if args.command == "duration" {
         let report = engine
             .duration_json(entry, &sources, &args.sets)
             .map_err(|e| diagnostic(&e, args.json))?;
-        let accepted = !args.warnings_denied(&lint, &report.performance);
-        if args.json {
-            println!(
-                "{}",
-                attach_report(
-                    json!({"ok": accepted, "seconds": report.duration.to_string(), "indefinite": report.indefinite, "frames": report.frames, "viewport": report.viewport, "dependencies": report.dependencies}),
-                    &report.statistics,
-                    &report.performance,
-                    &lint.diagnostics,
-                )
-            );
-        } else {
-            if report.indefinite {
-                println!(
-                    "forever ({}s compiled prefix, {} frames)",
-                    report.duration, report.frames
-                );
-            } else {
-                println!("{}s ({} frames)", report.duration, report.frames);
-            }
-            print_warnings(&lint.diagnostics, &report.performance);
-        }
-        return Ok(u8::from(!accepted));
+        return emit_report(
+            &args,
+            &lint,
+            &report.performance,
+            Some(&report.statistics),
+            |accepted| {
+                Ok(json!({
+                    "ok": accepted, "seconds": report.duration.to_string(),
+                    "indefinite": report.indefinite, "frames": report.frames,
+                    "viewport": report.viewport, "dependencies": report.dependencies,
+                }))
+            },
+            || {
+                if report.indefinite {
+                    format!(
+                        "forever ({}s compiled prefix, {} frames)",
+                        report.duration, report.frames
+                    )
+                } else {
+                    format!("{}s ({} frames)", report.duration, report.frames)
+                }
+            },
+        );
     }
 
     let prepared = engine
@@ -335,50 +354,31 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
             .map_err(render_err)?;
         renderer.validate_geometry(&scene).map_err(render_err)?;
     }
+    let (stats, perf) = (prepared.statistics.clone(), prepared.performance.clone());
+    let report = |v| attach_report(v, &stats, &perf, &lint.diagnostics);
     if !args.json {
-        print_warnings(&lint.diagnostics, &prepared.performance);
+        print_warnings(&lint.diagnostics, &perf);
     }
-    if args.warnings_denied(&lint, &prepared.performance) {
+    if args.warnings_denied(&lint, &perf) {
         if args.json {
-            println!(
-                "{}",
-                attach_report(
-                    json!({"ok": false}),
-                    &prepared.statistics,
-                    &prepared.performance,
-                    &lint.diagnostics,
-                )
-            );
+            println!("{}", report(json!({"ok": false})));
         }
         return Ok(1);
     }
-    if args.command == "video" {
-        video::render(prepared, &args, &lint, video_export)?;
-        return Ok(0);
-    }
-    let report = |v| {
-        attach_report(
-            v,
-            &prepared.statistics,
-            &prepared.performance,
-            &lint.diagnostics,
-        )
-    };
     match args.command.as_str() {
-        "inspect" => {
-            let value = report(json!({
+        "inspect" => println!(
+            "{}",
+            serde_json::to_string_pretty(&report(json!({
                 "source": prepared.source, "animation": prepared.animation,
                 "temporal_layout": prepared.temporal_layout, "time_map": prepared.time_map,
                 "element_sources": prepared.element_sources, "reflected": prepared.reflected,
                 "types": prepared.types, "symbols": prepared.symbols, "checks": prepared.checks,
                 "contracts": prepared.contracts, "dependencies": prepared.dependencies,
                 "fingerprint": prepared.fingerprint,
-            }));
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
-            );
-        }
+            })))
+            .map_err(|e| e.to_string())?
+        ),
+        "video" => println!("{}", report(video::render(prepared, &args, video_export)?)),
         "profile" => println!(
             "{}",
             report(json!({"ok": true, "profile": profile::run(&prepared, &args)?}))
@@ -499,33 +499,41 @@ pub(crate) fn parent_dir(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+pub(crate) fn elapsed_micros(started: Instant) -> u64 {
+    started.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
+}
+
 pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
-pub(crate) fn atomic_write(
+pub(crate) fn read_path_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    if path == Path::new("-") {
+        read_bounded(std::io::stdin().lock(), limit)
+            .map_err(|e| format!("cannot read Ebi source from stdin: {e}"))
+    } else {
+        let file = std::fs::File::open(path)
+            .map_err(|e| format!("cannot open source {}: {e}", path.display()))?;
+        read_bounded(file, limit).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) fn atomic_file<T>(
     target: &Path,
     prefix: &str,
-    bytes: &[u8],
-    permissions: Option<std::fs::Permissions>,
-    before_persist: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+    suffix: &str,
+    write: impl FnOnce(&mut tempfile::NamedTempFile) -> Result<T, String>,
+) -> Result<T, String> {
     let mut temp = tempfile::Builder::new()
         .prefix(prefix)
+        .suffix(suffix)
         .tempfile_in(parent_dir(target))
         .map_err(|e| e.to_string())?;
-    temp.write_all(bytes).map_err(|e| e.to_string())?;
-    if let Some(perms) = permissions {
-        temp.as_file()
-            .set_permissions(perms)
-            .map_err(|e| e.to_string())?;
-        temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    }
-    before_persist()?;
+    let output = write(&mut temp)?;
     temp.persist(target).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(output)
 }
 
 fn print_warnings(
@@ -548,7 +556,7 @@ fn print_warnings(
     }
 }
 
-pub(crate) fn performance_diagnostics(warnings: &[ebi_lang::PerformanceWarning]) -> Vec<Value> {
+fn performance_diagnostics(warnings: &[ebi_lang::PerformanceWarning]) -> Vec<Value> {
     warnings
         .iter()
         .map(|w| {
@@ -559,7 +567,7 @@ pub(crate) fn performance_diagnostics(warnings: &[ebi_lang::PerformanceWarning])
         .collect()
 }
 
-pub(crate) fn attach_report(
+fn attach_report(
     mut value: Value,
     statistics: &ebi_lang::Statistics,
     performance: &[ebi_lang::PerformanceWarning],
@@ -580,7 +588,7 @@ fn diagnostic(error: &ebi_core::Diagnostic, as_json: bool) -> String {
 }
 
 fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u64, String> {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let (scene, options) = prepare_scene(prepared, renderer)?;
     let time = match args.time {
         Some(time) => time,
@@ -594,8 +602,10 @@ fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u
     }
     let frame = renderer.render(&scene, time, &options)?;
     let output = args.output.as_ref().ok_or("missing output path")?;
-    atomic_write(output, ".ebi-render-", &frame.png, None, || Ok(()))?;
-    Ok(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX))
+    atomic_file(output, ".ebi-render-", "", |temp| {
+        temp.write_all(&frame.png).map_err(|e| e.to_string())
+    })?;
+    Ok(elapsed_micros(started))
 }
 
 pub(crate) fn prepare_scene(

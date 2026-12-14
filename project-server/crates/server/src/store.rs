@@ -15,7 +15,7 @@ use shrimply_project_protocol::{
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
 use shrimply_rpc::{decode, project as rpc};
-use turso::{Builder, Connection, Database, IntoParams, IoBackend, Row};
+use turso::{Builder, Connection, Database, IntoParams, Row, transaction::{DropBehavior, TransactionBehavior}};
 use uuid::Uuid;
 
 use crate::{
@@ -79,7 +79,7 @@ async fn open_database(path: &Path) -> Result<Database, Failure> {
     #[cfg(target_os = "linux")]
     if path != ":memory:" {
         match Builder::new_local(path)
-            .with_io(IoBackend::IoUring)
+            .with_io(turso::IoBackend::IoUring)
             .build()
             .await
         {
@@ -96,14 +96,20 @@ pub(super) async fn write_tx<T>(
     conn: &mut Connection,
     f: impl AsyncFnOnce(&Connection) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let tx = conn.transaction().await?;
+    let mut tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
     match f(&tx).await {
         Ok(value) => {
             tx.commit().await?;
             Ok(value)
         }
         Err(error) => {
-            let _ = tx.rollback().await;
+            if tx.is_autocommit().unwrap_or(false) {
+                tx.set_drop_behavior(DropBehavior::Ignore);
+            } else {
+                let _ = tx.rollback().await;
+            }
             Err(error)
         }
     }
@@ -289,6 +295,18 @@ impl Store {
         connection.busy_timeout(DB_BUSY_TIMEOUT)?;
         connection.pragma_update("journal_mode", "WAL").await?;
         connection.pragma_update("foreign_keys", "ON").await?;
+        if let Some(row) = query_optional(
+            &connection,
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND UPPER(sql) LIKE '%WITHOUT ROWID%' LIMIT 1",
+            (),
+        )
+        .await?
+        {
+            let table: String = row.get(0)?;
+            return Err(Failure::Storage(format!(
+                "legacy WITHOUT ROWID table '{table}' must be migrated to a rowid table before opening with Turso"
+            )));
+        }
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS server_auth (
@@ -610,7 +628,7 @@ impl Store {
         let display_name = filename
             .and_then(|n| Path::new(n).file_stem()?.to_str())
             .unwrap_or(digest);
-        let length = history::sql_revision(length)?;
+        let length = i64::try_from(length).map_err(|_| Failure::BadRequest("invalid media length".into()))?;
         let project = project.to_string();
         write_tx(&mut self.connection, async |tx| {
             tx.execute(
@@ -864,7 +882,7 @@ impl Store {
         }
         for digest in request.media.iter().chain(request.project.media.iter()) {
             match self.media(id, digest).await {
-                Ok(blob) if self.blobs.has_blob(digest, blob.length)? => {}
+                Ok(blob) if self.blobs.has_blob(digest, blob.length).await? => {}
                 Ok(_) | Err(Failure::Missing) => {
                     return Err(Failure::BadRequest(format!(
                         "shared project media {digest} has not finished uploading"
@@ -880,15 +898,17 @@ impl Store {
             ..
         } = request.project;
         let key = id.to_string();
-        let previous_revision = i64::try_from(current_revision)
-            .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
-        let revision = if root == session_root {
-            previous_revision
+        let next_revision = if root == session_root {
+            current_revision
         } else {
-            previous_revision
+            current_revision
                 .checked_add(1)
                 .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?
         };
+        let previous_revision = i64::try_from(current_revision)
+            .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
+        let revision = i64::try_from(next_revision)
+            .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
         let name = project_name(&document);
         let operation_id = request.operation_id.to_string();
         let operation_digest = request.operation_digest.as_bytes();
@@ -926,14 +946,13 @@ impl Store {
             self.sessions.remove(&id);
             return Err(Failure::Conflict(self.session(id).await?.revision));
         }
-        let revision = from_disk_revision(revision)?;
-        if revision != current_revision {
+        if next_revision != current_revision {
             let session = self.sessions.get_mut(&id).expect("session was opened");
             session.document = Arc::new(document);
             session.root = root;
-            session.revision = revision;
+            session.revision = next_revision;
         }
-        Ok(revision)
+        Ok(next_revision)
     }
 
     pub(super) async fn name_revision(
@@ -948,7 +967,7 @@ impl Store {
     async fn session(&mut self, id: Uuid) -> Result<&mut Session, Failure> {
         if !self.sessions.contains_key(&id) {
             let key = id.to_string();
-            let revision: i64 = query_optional(
+            let revision: u64 = query_optional(
                 &self.connection,
                 "SELECT revision FROM projects WHERE id = ?1",
                 [key.as_str()],
@@ -956,11 +975,9 @@ impl Store {
             .await?
             .ok_or(Failure::Missing)?
             .get(0)?;
-            let (project, root) = history::load(&self.connection, &key, revision).await?;
-            self.sessions.insert(
-                id,
-                Session::new(from_disk_revision(revision)?, project, root),
-            );
+            let (project, root) =
+                history::load(&self.connection, &key, history::sql_revision(revision)?).await?;
+            self.sessions.insert(id, Session::new(revision, project, root));
         }
         Ok(self.sessions.get_mut(&id).expect("session was loaded"))
     }
@@ -1069,6 +1086,4 @@ fn project_name(project: &Document) -> &str {
     }
 }
 
-fn from_disk_revision(value: i64) -> Result<u64, Failure> {
-    u64::try_from(value).map_err(|_| Failure::Storage("invalid stored project revision".into()))
-}
+

@@ -695,15 +695,9 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool, close_only: bo
     let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
     // Prevent CoreAnimation from stretching the previous Metal drawable during live resize.
     view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
-    if !custom_titlebar {
-        return;
-    }
     let Some(ns_window) = view.window() else {
         return;
     };
-    let toolbar = NSToolbar::init(mtm.alloc());
-    ns_window.setToolbar(Some(&toolbar));
-    ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
     if close_only {
         for kind in [
             NSWindowButton::MiniaturizeButton,
@@ -714,6 +708,12 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool, close_only: bo
             }
         }
     }
+    if !custom_titlebar {
+        return;
+    }
+    let toolbar = NSToolbar::init(mtm.alloc());
+    ns_window.setToolbar(Some(&toolbar));
+    ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
 }
 
 #[cfg(target_os = "macos")]

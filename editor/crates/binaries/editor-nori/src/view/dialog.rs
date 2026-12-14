@@ -251,23 +251,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     );
     #[cfg(not(target_os = "macos"))]
     if leading_close {
-        let close = Rect::from_center_size(
-            vec2(
-                panel.left() + header_style.inset + header_style.button_size.x * 0.5,
-                header.center().y,
-            ),
-            header_style.button_size,
-        );
-        let hovered = ui.pointer.position.is_some_and(|p| close.contains(p));
-        nori_ui::window_header::traffic_button(
-            ui,
-            "Cancel",
-            Action::Dismiss,
-            nori_ui::Caption::Close,
-            close,
-            hovered,
-            false,
-        );
+        nori_ui::leading_close_button(ui, header, "Cancel", Action::Dismiss);
     } else {
         ui.draw(
             Button::new("Cancel", Action::Dismiss)

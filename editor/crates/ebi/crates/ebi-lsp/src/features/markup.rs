@@ -1,5 +1,8 @@
 //! Native-markup completion uses the grammar's indexed source ranges and constructor metadata.
-use super::{completion_list, static_value_items};
+use super::{
+    Item, KIND_CLASS, KIND_ENUM_MEMBER, KIND_PROPERTY, KIND_VALUE, completion_list,
+    static_value_items,
+};
 use crate::{text::Document, workspace::Syntax};
 use ebi_lang::{
     core::{Span, Type},
@@ -10,7 +13,7 @@ use ebi_lang::{
     parser::MarkupOpening,
     prelude,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(super) fn native_tag_at(
     syntax: &Syntax,
@@ -27,19 +30,13 @@ pub(super) fn native_tag_at(
 pub(super) fn attribute_position(syntax: &Syntax, offset: usize) -> Option<(&MarkupOpening, Span)> {
     let opening = markup_opening_at(&syntax.markup, offset)?;
     (!non_code(&syntax.highlights, offset))
-        .then(|| Some((opening, markup_attribute_span(opening, offset)?)))
+        .then(|| markup_attribute_span(opening, offset).map(|span| (opening, span)))
         .flatten()
 }
 
 fn value_completion(document: &Document, param: &prelude::Parameter, span: Span) -> Option<Value> {
     let braced = document.text[..span.start].trim_end().ends_with('{');
-    let wrap = |v: &str| {
-        if braced {
-            v.to_owned()
-        } else {
-            format!("{{{v}}}")
-        }
-    };
+    let wrap = |v: &str| if braced { v.to_owned() } else { format!("{{{v}}}") };
     if let Type::Enum { name, variants } = &param.ty {
         return Some(completion_list(
             variants
@@ -47,16 +44,19 @@ fn value_completion(document: &Document, param: &prelude::Parameter, span: Span)
                 .filter(|(_, fields)| fields.is_empty())
                 .map(|(variant, _)| {
                     let value = format!("{name}.{variant}");
-                    json!({"label":value,"kind":20,"detail":param.ty.to_string(),"textEdit":{"range":document.range(span),"newText":wrap(&value)}})
+                    Item::new(&value, KIND_ENUM_MEMBER)
+                        .detail(param.ty.to_string())
+                        .edit(document, span, wrap(&value))
+                        .finish()
                 })
                 .collect(),
         ));
     }
-    if param.ty == Type::Bool && !document.text[span.start..span.end].starts_with(['\'', '"']) {
+    if param.ty == Type::Bool && !document.text[span.start..span.end].starts_with([''', '"']) {
         return Some(completion_list(
             ["true", "false"]
                 .into_iter()
-                .map(|v| json!({"label":v,"kind":12,"textEdit":{"range":document.range(span),"newText":wrap(v)}}))
+                .map(|v| Item::new(v, KIND_VALUE).edit(document, span, wrap(v)).finish())
                 .collect(),
         ));
     }
@@ -90,14 +90,12 @@ pub(super) fn completion(
                     } else {
                         format!("{name} $0/>")
                     };
-                    let mut item = super::with_docs(
-                        json!({"label":name,"kind":7,"detail":super::native_signature(builtin,false).0,"textEdit":{"range":document.range(opening.name_span),"newText":text}}),
-                        super::docs::markdown(builtin.documentation),
-                    );
-                    if insert_body {
-                        item["insertTextFormat"] = json!(2);
-                    }
-                    item
+                    Item::new(*name, KIND_CLASS)
+                        .detail(super::native_signature(builtin, false).0)
+                        .docs(super::docs::markdown(builtin.documentation))
+                        .edit(document, opening.name_span, text)
+                        .snippet(insert_body)
+                        .finish()
                 })
                 .collect(),
         ));
@@ -109,7 +107,10 @@ pub(super) fn completion(
             .starts_with(prefix)
             .then(|| {
                 let tail = if document.text[span.end..].starts_with('>') { "" } else { ">" };
-                json!({"label":opening.name,"kind":7,"detail":"Close the innermost native element","textEdit":{"range":document.range(span),"newText":format!("{}{tail}",opening.name)}})
+                Item::new(&opening.name, KIND_CLASS)
+                    .detail("Close the innermost native element")
+                    .edit(document, span, format!("{}{tail}", opening.name))
+                    .finish()
             })
             .into_iter()
             .collect();
@@ -125,7 +126,13 @@ pub(super) fn completion(
     let prefix = &document.text[span.start..offset];
     let mut items: Vec<_> = utility_completions(opening, span, prefix)
         .into_iter()
-        .map(|u| json!({"label":u.token,"kind":20,"detail":u.detail(),"documentation":super::markdown(u.markdown()),"textEdit":{"range":document.range(span),"newText":u.token}}))
+        .map(|u| {
+            Item::new(&u.token, KIND_ENUM_MEMBER)
+                .detail(u.detail())
+                .docs(Some(u.markdown()))
+                .edit(document, span, u.token)
+                .finish()
+        })
         .collect();
     let snippet = snippets && !document.text[span.end..].trim_start().starts_with('=');
     items.extend(markup_parameters(opening, span, prefix).into_iter().map(|p| {
@@ -139,11 +146,11 @@ pub(super) fn completion(
         } else {
             format!("{}={{$1}}$0", p.name)
         };
-        let mut item = json!({"label":p.name,"kind":10,"detail":p.ty.to_string(),"textEdit":{"range":document.range(span),"newText":text}});
-        if snippet {
-            item["insertTextFormat"] = json!(2);
-        }
-        item
+        Item::new(p.name, KIND_PROPERTY)
+            .detail(p.ty.to_string())
+            .edit(document, span, text)
+            .snippet(snippet)
+            .finish()
     }));
     Some(completion_list(items))
 }

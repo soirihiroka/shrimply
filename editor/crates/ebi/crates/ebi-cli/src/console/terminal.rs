@@ -28,6 +28,8 @@ const LEFT: u8 = 0x83;
 const HOME: u8 = 0x84;
 const END: u8 = 0x85;
 const DELETE: u8 = 0x86;
+const EOF: u8 = 0x87;
+const MAX_HISTORY: usize = 128;
 
 impl Editor {
     pub(super) fn read_line(
@@ -43,20 +45,16 @@ impl Editor {
         let mut bytes = input.bytes();
         loop {
             redraw(output, prompt, &line, cursor, mode.columns())?;
-            let Some(byte) = bytes.next().transpose()? else {
-                writeln!(output)?;
-                return Ok(Input::Eof);
-            };
-            let key = if byte == 27 {
-                escape(&mut bytes)?
-            } else {
-                byte
+            let key = match bytes.next().transpose()? {
+                None => EOF,
+                Some(27) => escape(&mut bytes)?,
+                Some(byte) => byte,
             };
             match key {
                 b'\r' | b'\n' => {
                     writeln!(output)?;
                     if !line.trim().is_empty() && self.history.last() != Some(&line) {
-                        if self.history.len() == 128 {
+                        if self.history.len() == MAX_HISTORY {
                             self.history.remove(0);
                         }
                         self.history.push(line.clone());
@@ -67,7 +65,7 @@ impl Editor {
                     writeln!(output, "^C")?;
                     return Ok(Input::Interrupted);
                 }
-                4 if line.is_empty() => {
+                EOF | 4 if key == EOF || line.is_empty() => {
                     writeln!(output)?;
                     return Ok(Input::Eof);
                 }
@@ -159,19 +157,14 @@ fn escape(bytes: &mut impl Iterator<Item = io::Result<u8>>) -> io::Result<u8> {
         match byte {
             b'0'..=b'9' if param == 0 => param = byte,
             b'@'..=b'~' => {
-                return Ok(match byte {
-                    b'A' => UP,
-                    b'B' => DOWN,
-                    b'C' => RIGHT,
-                    b'D' => LEFT,
-                    b'H' => HOME,
-                    b'F' => END,
-                    b'~' => match param {
-                        b'1' | b'7' => HOME,
-                        b'3' => DELETE,
-                        b'4' | b'8' => END,
-                        _ => 0,
-                    },
+                return Ok(match (byte, param) {
+                    (b'A', _) => UP,
+                    (b'B', _) => DOWN,
+                    (b'C', _) => RIGHT,
+                    (b'D', _) => LEFT,
+                    (b'H', _) | (b'~', b'1' | b'7') => HOME,
+                    (b'F', _) | (b'~', b'4' | b'8') => END,
+                    (b'~', b'3') => DELETE,
                     _ => 0,
                 });
             }
