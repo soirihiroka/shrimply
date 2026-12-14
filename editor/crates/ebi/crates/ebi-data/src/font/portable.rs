@@ -139,24 +139,33 @@ pub(super) fn shape(
     italic: bool,
     recipe: Option<Recipe>,
 ) -> Result<Arc<ShapedText>, String> {
-    static CACHE: SharedCache<ShapeKey, (Font, Arc<ShapedText>)> =
+    static CACHE: SharedCache<ShapeKey, (Font, Arc<ShapedText>, f32)> =
         SharedCache::new(crate::Limits::DEFAULT.max_bytes, 2048);
     let max_bytes = crate::Limits::DEFAULT.max_bytes;
     if text.len() > max_bytes {
         return Err("text exceeds its source byte budget".into());
     }
-    let key = ShapeKey {
-        font: FontKey::of(font),
-        epoch: matches!(font, Font::Family(_)).then(portable::epoch),
-        text: text.to_owned(),
-        size,
-        weight,
-        italic,
-        recipe,
-    };
-    CACHE
-        .get_or_try_insert_with(key, || {
-            let layout = paragraph_layout(font, text, size, weight, italic, recipe, &mut [])?;
+    let recipe = recipe.map(|mut r| {
+        if !r.white_space.wraps() {
+            r.width = None;
+        }
+        r
+    });
+    let font_key = FontKey::of(font);
+    let epoch = matches!(font, Font::Family(_)).then(portable::epoch);
+    let lookup_or_shape = |target_recipe: Option<Recipe>| -> Result<Arc<(Font, Arc<ShapedText>, f32)>, String> {
+        let key = ShapeKey {
+            font: font_key.clone(),
+            epoch,
+            text: text.to_owned(),
+            size,
+            weight,
+            italic,
+            recipe: target_recipe,
+        };
+        CACHE.get_or_try_insert_with(key, || {
+            let layout = paragraph_layout(font, text, size, weight, italic, target_recipe, &mut [])?;
+            let full_width = layout.full_width();
             let shape = shape_outlines(font, &layout, max_bytes)?;
             let retained = text.len()
                 + std::mem::size_of_val(shape.outline.as_slice())
@@ -164,9 +173,19 @@ pub(super) fn shape(
                     Font::Asset(bytes) => bytes.len(),
                     Font::Family(names) => names.iter().map(String::len).sum(),
                 };
-            Ok((Arc::new((font.clone(), shape)), retained))
+            Ok((Arc::new((font.clone(), shape, full_width)), retained))
         })
-        .map(|entry| entry.1.clone())
+    };
+    if let Some(r) = recipe
+        && let Some(max_w) = r.width
+    {
+        let max_w_f32 = to_f64(max_w)? as f32;
+        let unconstrained = lookup_or_shape(Some(Recipe { width: None, ..r }))?;
+        if unconstrained.2 + 1e-3 <= max_w_f32 {
+            return Ok(unconstrained.1.clone());
+        }
+    }
+    lookup_or_shape(recipe).map(|entry| entry.1.clone())
 }
 
 fn paragraph_layout(

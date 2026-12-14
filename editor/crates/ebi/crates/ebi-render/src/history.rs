@@ -2,7 +2,7 @@
 use crate::{
     FrameState, Options, RecordKey, Recording, Renderer, Scene, StateKey, draw, state_bytes,
 };
-use ebi_core::{Element, Reveal, Value, math::to_f64};
+use ebi_core::{Element, Reveal, math::to_f64};
 use std::sync::Arc;
 
 impl Renderer {
@@ -41,11 +41,6 @@ impl Renderer {
             limits.max_values,
             ebi_core::value_budget::Budget::default(),
         );
-        let trace = std::env::var_os("SHRIMPLY_BENCH_TRACE").is_some();
-        let t0 = web_time::Instant::now();
-        let mut t_resolve = 0u128;
-        let mut t_charge = 0u128;
-        let mut pending_cnt = 0usize;
         let mut roots = Vec::new();
         let elements = scene.animation.layout_for_render(
             key.time,
@@ -53,16 +48,10 @@ impl Renderer {
             key.shader_images,
             |element, time| {
                 let pending = ebi_data::requires_resolution(element);
-                let tr = trace.then(web_time::Instant::now);
                 ebi_data::resolve_pending(element, time)?;
-                if let Some(tr) = tr {
-                    t_resolve += tr.elapsed().as_micros();
-                }
                 if pending {
-                    pending_cnt += 1;
-                    let tc = trace.then(web_time::Instant::now);
-                    ebi_core::value_budget::charge_with_budget(
-                        &Value::Element(Arc::new(element.clone())),
+                    ebi_core::value_budget::charge_element_with_budget(
+                        element,
                         &mut bytes,
                         &mut items,
                         limits.max_depth,
@@ -71,9 +60,6 @@ impl Renderer {
                     .map_err(|error| {
                         format!("native frame geometry for '{}': {error}", element.id)
                     })?;
-                    if let Some(tc) = tc {
-                        t_charge += tc.elapsed().as_micros();
-                    }
                 }
                 Ok(())
             },
@@ -82,17 +68,13 @@ impl Renderer {
                 cached[root].as_ref().map(|state| state.elements[0].clone())
             },
         )?;
-        let t_layout = t0.elapsed().as_micros();
-        let tb0 = web_time::Instant::now();
         let mut total_bytes =
             (elements.capacity() - elements.len()) * std::mem::size_of::<Element>();
-        let mut computed_layers = 0usize;
         for (&root, element) in roots.iter().zip(&elements) {
             if let Some(hit) = &cached[root] {
                 total_bytes = total_bytes.saturating_add(hit.bytes);
                 continue;
             }
-            computed_layers += 1;
             self.layers_computed += 1;
             let bytes = state_bytes(std::slice::from_ref(element), limits.max_depth)?;
             total_bytes = total_bytes.saturating_add(bytes);
@@ -106,22 +88,6 @@ impl Renderer {
                         compute_micros: 0,
                     }),
                     bytes,
-                );
-            }
-        }
-        if trace {
-            let t_bytes = tb0.elapsed().as_micros();
-            if t_layout + t_bytes >= 500 {
-                eprintln!(
-                    "[layout] total={}us layout={}us resolve={}us charge={}us bytes={}us pending={} computed={}/{}",
-                    t_layout + t_bytes,
-                    t_layout,
-                    t_resolve,
-                    t_charge,
-                    t_bytes,
-                    pending_cnt,
-                    computed_layers,
-                    roots.len(),
                 );
             }
         }

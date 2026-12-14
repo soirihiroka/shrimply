@@ -1291,7 +1291,7 @@ impl Animation {
         for layer in &self.layers {
             if layer.visible_at(time)? {
                 let mut element = layer.element.clone();
-                self.sample_in_place(&mut element, time, &mut sampler, &mut native)?;
+                self.sample_in_place(&mut element, time, &mut sampler, &mut native, true)?;
                 elements.push(element);
             }
         }
@@ -1310,7 +1310,7 @@ impl Animation {
     ) -> Result<Element, String> {
         let mut out = element.clone();
         let mut sampler = self.reactive.sampler(time)?;
-        self.sample_in_place(&mut out, time, &mut sampler, &mut native)?;
+        self.sample_in_place(&mut out, time, &mut sampler, &mut native, true)?;
         Ok(out)
     }
 
@@ -1368,6 +1368,7 @@ impl Animation {
         time: Fraction,
         sampler: &mut crate::reactive::Sampler<'_>,
         native: &mut impl FnMut(&mut Element, Fraction) -> Result<(), String>,
+        has_native: bool,
     ) -> Result<(), String> {
         if let Some(state) = self.code_views.get(&out.id)
             && let Some(value) = state.presentation(time)?
@@ -1450,14 +1451,30 @@ impl Animation {
             *current = children;
         }
         native(out, time)?;
-        if out.geometry.children().is_some_and(|c| !c.is_empty())
+        if let Some(children) = out.geometry.children()
+            && !children.is_empty()
+            && (has_native || children.iter().any(|c| self.subtree_needs_sample(c)))
             && let Some(children) = Arc::make_mut(&mut out.geometry).children_mut()
         {
             for child in children {
-                self.sample_in_place(child, time, sampler, native)?;
+                if has_native || self.subtree_needs_sample(child) {
+                    self.sample_in_place(child, time, sampler, native, has_native)?;
+                }
             }
         }
         Ok(())
+    }
+
+    fn subtree_needs_sample(&self, el: &Element) -> bool {
+        self.code_views.contains_key(&el.id)
+            || self.reactive.properties(&el.id).is_some()
+            || self.tracks.contains_key(&el.id)
+            || self.list_views.view_cell(&el.id).is_some()
+            || el.layout.plot.as_ref().is_some_and(|p| p.needs_depth(el))
+            || el
+                .geometry
+                .children()
+                .is_some_and(|c| c.iter().any(|child| self.subtree_needs_sample(child)))
     }
 
     pub fn find(&self, id: &str) -> Option<&Element> {

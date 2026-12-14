@@ -80,7 +80,7 @@ impl Animation {
                 }
             };
             let mut element = layer.element.clone();
-            self.sample_in_place(&mut element, time, frame_sampler, &mut |_, _| Ok(()))?;
+            self.sample_in_place(&mut element, time, frame_sampler, &mut |_, _| Ok(()), false)?;
             tree::resolve(
                 &mut element,
                 size,

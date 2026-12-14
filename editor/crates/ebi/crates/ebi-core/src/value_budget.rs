@@ -659,6 +659,23 @@ pub fn charge_with_budget(
     .visit(value, max_depth)
 }
 
+pub fn charge_element_with_budget(
+    element: &Element,
+    bytes: &mut usize,
+    items: &mut usize,
+    max_depth: usize,
+    fonts: &mut Budget,
+) -> Result<(), String> {
+    let mut cursor = Cursor {
+        bytes,
+        items,
+        budget: fonts,
+    };
+    cursor.check_depth(max_depth, "generated value nesting limit exceeded")?;
+    cursor.take(size_of::<Value>())?;
+    cursor.element(element, max_depth - 1)
+}
+
 /// Measure `(bytes, items)` consumed by one value at `max_depth`.
 pub fn measure(value: &Value, max_depth: usize) -> Result<(usize, usize), String> {
     let (mut rem_bytes, mut rem_items) = (usize::MAX, usize::MAX);

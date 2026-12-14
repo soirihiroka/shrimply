@@ -536,22 +536,9 @@ impl Renderer {
             self.cache_hits += 1;
             return Ok(recording);
         }
-        let t0 = Instant::now();
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
-        let t_state = t0.elapsed();
         self.video.begin_frame();
         let drawn = self.draw_history(scene, &state, &key, options, time, mode);
-        let t_draw = t0.elapsed();
-        if std::env::var_os("SHRIMPLY_BENCH_TRACE").is_some() && t_draw.as_micros() >= 500 {
-            eprintln!(
-                "[ebi] total={}us state={}us draw={}us layers={} roots={}",
-                t_draw.as_micros(),
-                t_state.as_micros(),
-                t_draw.saturating_sub(t_state).as_micros(),
-                scene.animation.layers.len(),
-                state.roots.len(),
-            );
-        }
         #[cfg(target_arch = "wasm32")]
         if drawn.is_ok() && scene.has_video && mode == VideoMode::Playback {
             let _ = self.video.prewarm(scene, time, false);

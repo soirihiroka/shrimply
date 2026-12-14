@@ -23,6 +23,7 @@ struct Endpoint {
     options: Arc<Options>,
     tokens: imbl::Vector<Token>,
     cursors: imbl::Vector<Element>,
+    elements: imbl::Vector<Element>,
     size: [f64; 2],
     rows: Vec<super::SourceRow>,
 }
@@ -161,12 +162,15 @@ fn endpoint(
         extra_bytes,
         "code layout",
     )?;
+    let mut elements: imbl::Vector<Element> = prepared.tokens.iter().map(transition::at).collect();
+    elements.append(prepared.cursors.clone());
     let endpoint = Arc::new(Endpoint {
         _source: snapshot.document.clone(),
         document,
         options: options.clone(),
         tokens: prepared.tokens,
         cursors: prepared.cursors,
+        elements,
         size: prepared.size,
         rows: prepared.rows,
     });
@@ -330,13 +334,13 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
                 PatchAnimation::Morph,
             )
         };
-    let (resolved, mut children, mut size) = if raw_progress == 0.into() || raw_progress == 1.into()
+    let (resolved, mut children, mut size, has_cursors) = if raw_progress == 0.into() || raw_progress == 1.into()
     {
         let snapshot = if raw_progress == 0.into() { &from } else { &to };
         let resolved = endpoint(&element.id, snapshot, recipe, &element.layout.text.cursors)?;
-        let children = resolved.tokens.iter().map(transition::at).collect();
+        let children = resolved.elements.clone();
         let size = resolved.size;
-        (resolved, children, size)
+        (resolved, children, size, true)
     } else {
         let old = endpoint(&element.id, &from, recipe, &[])?;
         let new = endpoint(&element.id, &to, recipe, &element.layout.text.cursors)?;
@@ -364,7 +368,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
             math::motion_lerp(old.size[0], new.size[0], progress, true)?.max(0.),
             math::motion_lerp(old.size[1], new.size[1], progress, true)?.max(0.),
         ];
-        (new, children, size)
+        (new, children, size, false)
     };
     if animation == PatchAnimation::Typewriter
         && raw_progress > 0.into()
@@ -384,7 +388,9 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
             }
         }
     }
-    children.append(resolved.cursors.clone());
+    if !has_cursors {
+        children.append(resolved.cursors.clone());
+    }
     let padding = 2. * math::to_f64(element.layout.padding)?;
     for (target, size) in [
         (&mut element.layout.width, size[0]),

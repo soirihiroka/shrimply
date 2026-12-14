@@ -595,11 +595,11 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-collab { grid-column: span 7; --bento-accent: light-dark(#26a269, #57e389); }
 .bento-integrations { grid-column: span 6; --bento-accent: light-dark(#1a5fb4, #62a0ea); }
 .bento-import { grid-column: span 6; --bento-accent: light-dark(#613583, #dc8add); }
-.bento-ai, .bento-raw { position: relative; isolation: isolate; overflow: hidden; }
+.bento-ai, .bento-raw, .bento-import { position: relative; isolation: isolate; overflow: hidden; }
 .bento-ai { grid-column: span 8; --bento-accent: light-dark(#1c71d8, #78e0dc); }
 .bento-more { grid-column: span 4; --bento-accent: light-dark(#c64600, #ffa348); }
 .bento-more .bento-pillars { grid-template-columns: minmax(0, 1fr); }
-.bento-ai-bg {
+.bento-bg {
   position: absolute;
   inset: 0;
   z-index: -1;
@@ -608,6 +608,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   color: color-mix(in srgb, var(--text) 6.5%, transparent);
   pointer-events: none;
 }
+.bento-import .bento-bg { color: color-mix(in srgb, var(--text) 3.2%, transparent); }
 .bento-raw {
   grid-column: span 5;
   --bento-accent: #ffa348;
@@ -640,9 +641,9 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-raw .bento-icon { background: rgb(18 20 26 / 55%); }
 .bento-raw .bento-raw-badge { background: rgb(18 20 26 / 58%); }
 .bento-raw .bento-link {
-  --control-fill: light-dark(#5c2630, #4b2d34);
-  --control-hover: light-dark(#6c2e39, #5b3740);
-  --control-pressed: light-dark(#7d3643, #6d434d);
+  --control-fill: light-dark(rgb(92 38 48 / 78%), rgb(75 45 52 / 78%));
+  --control-hover: light-dark(rgb(108 46 57 / 86%), rgb(91 55 64 / 86%));
+  --control-pressed: light-dark(rgb(125 54 67 / 92%), rgb(109 67 77 / 92%));
 }
 .bento-card li { margin: 0; }
 .bento-copy { display: grid; align-self: start; gap: .85rem; }
@@ -665,7 +666,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   grid-template-rows: minmax(0, 1fr);
 }
 .bento-links { display: flex; flex-wrap: wrap; align-self: end; gap: .5rem; }
-.bento-link { gap: .25rem; min-height: 2rem; padding-block: .25rem; padding-inline: .75rem .5rem; }
+.bento-link { gap: .25rem; min-height: 2rem; padding-block: .25rem; padding-inline: .75rem .5rem; backdrop-filter: blur(8px); }
 .bento-link .icon { width: .85rem; height: .85rem; color: var(--muted); }
 
 :is(.bento-open-stage, .bento-ebi-stage, .bento-timeline, .bento-pillars li, .bento-raw-badge) {

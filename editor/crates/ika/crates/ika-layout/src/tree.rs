@@ -233,6 +233,9 @@ impl<N: Node, H: Host<N>> Resolver<'_, N, H> {
             node.constrain_text(from_visual_f64(inset(width, pad))?);
         }
         self.host.measure(node)?;
+        if kind == Kind::Code {
+            return Ok(());
+        }
         let height = resolve_len(node.size()[1])?
             .or(phys.map(|s| s[1]))
             .or(if is_box { None } else { parent.height });

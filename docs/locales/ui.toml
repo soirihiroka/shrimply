@@ -255,7 +255,7 @@ moreBody = "Todo lo demás que necesitas para editar, etalonar y terminar en un 
 moreModifiers = "Modificadores y keyframes"
 moreCaptions = "Subtítulos y lip-sync"
 moreEffects = "Efectos 3D y GPU"
-moreRecording = "Grabación de pantalla y voz"
+moreRecording = "Grabación de pantalla y micrófono"
 
 [messages.fr]
 docsTitle = "Documentation de Shrimply"
@@ -516,7 +516,7 @@ moreBody = "カットからカラーグレーディング、仕上げまで、�
 moreModifiers = "モディファイアとキーフレーム"
 moreCaptions = "字幕とリップシンク"
 moreEffects = "3D・GPUエフェクト"
-moreRecording = "画面・マイク録画"
+moreRecording = "画面録画・マイク録音"
 
 [messages."zh-CN"]
 docsTitle = "Shrimply 文档"
@@ -777,7 +777,7 @@ moreBody = "컷 편집부터 색보정과 마무리까지 필요한 모든 기�
 moreModifiers = "모디파이어 및 키프레임"
 moreCaptions = "자막 및 립싱크"
 moreEffects = "3D 및 GPU 효과"
-moreRecording = "화면 및 마이크 녹화"
+moreRecording = "화면 녹화 및 마이크 녹음"
 
 [messages.pt]
 docsTitle = "Documentação do Shrimply"
@@ -1473,7 +1473,7 @@ moreBody = "Mọi thứ khác bạn cần để cắt dựng, chỉnh màu và h
 moreModifiers = "Bộ chỉnh sửa & khung hình chính"
 moreCaptions = "Phụ đề & đồng bộ khẩu hình"
 moreEffects = "Hiệu ứng 3D & GPU"
-moreRecording = "Quay màn hình & micro"
+moreRecording = "Quay màn hình & ghi âm"
 
 [messages.hi]
 docsTitle = "Shrimply दस्तावेज़"
