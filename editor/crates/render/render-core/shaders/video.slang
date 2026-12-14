@@ -22,7 +22,7 @@ void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
                   StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                   uniform BufferIndex y_pitch, uniform BufferIndex uv_pitch,
                   uniform uint width, uniform uint height, RWStructuredBuffer<uint> output,
-                  uniform int4 coefficients, uniform bool full_range,
+                  uniform int4 coefficients, uniform uint full_range,
                   uniform float2 chroma_offset) {
   uint i = id.x;
   if (i >= width * height) return;
@@ -37,7 +37,7 @@ void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
            video_chroma(uv_plane, uv_pitch, width, height, low.x + 1, low.y + 1), f.x), f.y);
   output[i] = color_to_rgba(from_ycbcr(
       float(load_byte(y_plane, BufferIndex(y) * y_pitch + x)) / 255.0f,
-      chroma, coefficients, full_range));
+      chroma, coefficients, full_range != 0u));
 }
 
 // Pack 4 NV12 bytes per invocation (coalesced 32-bit writes, zero atomics).
@@ -129,14 +129,14 @@ void estimate_flow(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> source
                    uniform uint width, uniform uint height,
                    uniform uint grid_width, uniform uint grid_height,
                    uniform uint previous_width, uniform uint previous_height,
-                   uniform bool has_previous) {
+                   uniform uint has_previous) {
   uint i = id.x;
   if (i >= grid_width * grid_height) return;
   float2 uv = float2(i % grid_width, i / grid_width) / float2(grid_width - 1, grid_height - 1);
   int margin = FLOW_PATCH_RADIUS + FLOW_SEARCH_RADIUS;
   int2 extent = int2(width - 1, height - 1), low_pos = min(int2(margin), extent / 2);
   int2 position = clamp(int2(round(uv * float2(extent))), low_pos, max(extent - margin, low_pos));
-  float2 estimate = has_previous
+  float2 estimate = has_previous != 0u
       ? 2.0 * sample_grid_bilinear(previous, previous_width, previous_height, uv)
       : float2(0.0);
   int2 center = int2(round(estimate)), best = center;

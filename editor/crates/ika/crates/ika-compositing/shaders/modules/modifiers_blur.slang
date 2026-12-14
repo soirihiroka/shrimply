@@ -153,13 +153,13 @@ gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> 
                                           RWStructuredBuffer<uint> output,
                                           uniform BufferIndex output_count,
                                           uniform uint radius,
-                                          uniform bool blur_rgb,
-                                          uniform bool blur_alpha) {
+                                          uniform uint blur_rgb,
+                                          uniform uint blur_alpha) {
   uint i = id.x;
   if (i >= output_count)
     return;
   output[i] = gaussian_output(
-      gaussian_vertical(input, i, width, height, radius), original[i], blur_rgb, blur_alpha);
+      gaussian_vertical(input, i, width, height, radius), original[i], blur_rgb != 0u, blur_alpha != 0u);
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void glow_bloom_horizontal(uint3 id : SV_DispatchThreadID,
@@ -258,7 +258,7 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                   StructuredBuffer<float> statistics, uniform uint width,
                   uniform uint height, RWStructuredBuffer<uint> output,
                   uniform BufferIndex output_count, uniform uint radius,
-                  uniform bool generalized) {
+                  uniform uint generalized) {
   uint i = id.x;
   if (i >= output_count)
     return;
@@ -281,7 +281,7 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
   float area = float(radius + 1u) * float(radius + 1u),
         alpha = color_from_rgba(input[i]).a;
   float3 rgb = float3(0.0f);
-  if (generalized) {
+  if (generalized != 0u) {
     float total = 0.0f;
     for (uint r = 0u; r < 4u; ++r) {
       float inverse = 1.0f / (region_variance(regions[r], area) + 0.0001f),

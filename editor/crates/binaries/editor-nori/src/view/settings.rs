@@ -269,7 +269,18 @@ pub(crate) fn draw(
                 };
                 let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
-                draw_page(dialog, ui, sheet.content, appearance, footer_action);
+                let corner = |at_edge: bool| if at_edge { ui.colors().dialog_radius * 0.75 } else { 0. };
+                draw_page(
+                    dialog,
+                    ui,
+                    sheet.content,
+                    [
+                        corner(sheet.content.top() <= bounds.top() + 1.),
+                        corner(sheet.content.bottom() >= bounds.bottom() - 1.),
+                    ],
+                    appearance,
+                    footer_action,
+                );
             } else {
                 let mut slide = std::mem::take(&mut dialog.slide);
                 let mut page = dialog.navigation;
@@ -354,7 +365,18 @@ fn navigation(
             theme.colors.window_bg
         };
         nori_ui::Sheet::title(ui, sheet.header, &dialog.title, background);
-        draw_page(dialog, ui, sheet.content, appearance, false);
+        let corner = |at_edge: bool| if at_edge { ui.colors().dialog_radius * 0.75 } else { 0. };
+        draw_page(
+            dialog,
+            ui,
+            sheet.content,
+            [
+                corner(sheet.content.top() <= bounds.top() + 1.),
+                corner(sheet.content.bottom() >= bounds.bottom() - 1.),
+            ],
+            appearance,
+            false,
+        );
     }
 }
 
@@ -873,6 +895,7 @@ fn draw_page(
     dialog: &mut Dialog,
     ui: &mut Ui<'_>,
     content: Rect,
+    bar_insets: [f32; 2],
     appearance: Appearance,
     footer_action: bool,
 ) {
@@ -903,7 +926,9 @@ fn draw_page(
     } else {
         PAGE_SIDE_PADDING
     };
-    let view = nori_ui::ScrollView::new(content).padding(vec2(side_padding, 0.0));
+    let view = nori_ui::ScrollView::new(content)
+        .padding(vec2(side_padding, 0.0))
+        .scrollbar_insets(bar_insets[0], bar_insets[1]);
     let viewport = view.content;
     let heading = FontId::body().semibold();
     let row_group = panel_group(theme, form);

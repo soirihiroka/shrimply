@@ -200,3 +200,41 @@ pub fn shape_popup(
         conn.flush().map_err(|e| e.to_string())
     }
 }
+
+pub(crate) fn window_id(native: &Window) -> Option<u32> {
+    match native.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_appmenu_properties(native: &Window, service: &str, path: &str) -> Option<u32> {
+    let window = window_id(native)?;
+    let (connection, _) = x11rb::connect(None).ok()?;
+    let utf8 = connection
+        .intern_atom(false, b"UTF8_STRING")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    for (name, value) in [
+        ("_KDE_NET_WM_APPMENU_SERVICE_NAME", service),
+        ("_KDE_NET_WM_APPMENU_OBJECT_PATH", path),
+    ] {
+        let atom = connection
+            .intern_atom(false, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let _ = connection.change_property8(
+            PropMode::REPLACE,
+            window,
+            atom,
+            utf8,
+            value.as_bytes(),
+        );
+    }
+    let _ = connection.flush();
+    Some(window)
+}

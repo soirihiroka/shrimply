@@ -131,13 +131,13 @@ void chroma_key(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void luma_key(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
               RWStructuredBuffer<uint> output, uniform BufferIndex output_count,
-              uniform float threshold, uniform float softness, uniform bool invert) {
+              uniform float threshold, uniform float softness, uniform uint invert) {
   uint i = id.x;
   if (i >= output_count) return;
   Color value = color_from_rgba(input[i]);
   float half_soft = max(softness, 0.00001f) * 0.5f;
   float keep = smoothstep_exact(threshold - half_soft, threshold + half_soft, rec709_luma(value));
-  if (invert) keep = 1.0f - keep;
+  if (invert != 0u) keep = 1.0f - keep;
   output[i] = color_to_rgba(color_with_alpha(value, value.a * keep));
 }
 

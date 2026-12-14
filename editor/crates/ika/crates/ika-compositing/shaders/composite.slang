@@ -101,6 +101,7 @@ void pack_straight_rgba(uint3 id : SV_DispatchThreadID) {
 [shader("fragment")]
 float4 buffer_rgba(float4 position : SV_Position) : SV_Target {
   let pixel = uint2(position.xy);
-  let result = color_from_rgba(packed_rgba.Load(4u * (pixel.y * buffer_params.width + pixel.x)));
+  let result = color_premultiply(
+      color_from_rgba(packed_rgba.Load(4u * (pixel.y * buffer_params.width + pixel.x))));
   return float4(result.r, result.g, result.b, result.a);
 }

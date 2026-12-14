@@ -62,12 +62,12 @@ void gaussian_fft_horizontal(
 void gaussian_fft_vertical(
     uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
     StructuredBuffer<uint> input, StructuredBuffer<uint> original, uniform uint width, uniform uint height,
-    RWStructuredBuffer<uint> output, uniform uint radius, uniform bool blur_rgb, uniform bool blur_alpha
+    RWStructuredBuffer<uint> output, uniform uint radius, uniform uint blur_rgb, uniform uint blur_alpha
 ) {
     let value = gaussian_tile(input, width, height, group.xy, lane, radius, true);
     let y = group.x * FFT_LANES + lane;
     if (y < height) {
         let index = y * width + group.y;
-        output[index] = gaussian_output(value, original[index], blur_rgb, blur_alpha);
+        output[index] = gaussian_output(value, original[index], blur_rgb != 0u, blur_alpha != 0u);
     }
 }

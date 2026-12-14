@@ -185,17 +185,27 @@ impl Modal {
                 } else {
                     surface
                 };
+                let glass = frame.theme.glass_style().is_some();
                 if !compact && style.shadow > 0.0 {
                     let s = style.shadow_strength;
+                    let layers = if glass {
+                        [
+                            (6., 0., style.shadow * 2.5, 0.16),
+                            (1., 0., style.shadow * 0.6, 0.08),
+                            (0., 0.5, 0., 0.06),
+                        ]
+                    } else {
+                        [
+                            (0., 2., style.shadow * 2., 0.03 * s),
+                            (0., 2., style.shadow * (10. / 14.), 0.10 * s),
+                            (0., 1., 0., 0.05 * s),
+                        ]
+                    };
                     frame.painter.offset_shadows(
                         shell,
                         radius,
                         Color::<f32>::from(Color::from_rgb_u32(0x000006)),
-                        &[
-                            (0., 2., style.shadow * 2., 0.03 * s),
-                            (0., 2., style.shadow * (10. / 14.), 0.10 * s),
-                            (0., 1., 0., 0.05 * s),
-                        ],
+                        &layers,
                     );
                 }
                 frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
@@ -205,7 +215,7 @@ impl Modal {
                     .clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
                 draw(frame, surface);
                 frame.painter.stroke_inside(
-                    shell.outset(Vec2::splat(-0.5)),
+                    shell,
                     radius,
                     1.0,
                     Color::<f32>::WHITE.alpha_multiply(0.07),

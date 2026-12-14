@@ -19,78 +19,51 @@ pub struct PopupSpace {
     pub composited: bool,
 }
 
-#[derive(Clone, Debug)]
-pub enum NativeMenuItem {
-    Separator,
-    Action {
-        label: String,
-        enabled: bool,
-        checked: bool,
-        id: usize,
-    },
-    Submenu {
-        label: String,
-        items: Vec<NativeMenuItem>,
-    },
-}
+pub use crate::menu_bar::NativeMenuItem;
 
 impl WindowHost {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn popup_space(&self) -> Option<PopupSpace> {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let native = self.native();
         let scale = native.scale_factor() as f32;
         let monitor = native.current_monitor()?;
         let dimensions = monitor.size();
         let extent = Vec2::new(dimensions.width as f32, dimensions.height as f32) / scale;
-        match native.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Wayland(_) => {
-                // Global origins are private. Constrain the width but leave
-                // vertical flipping and sliding to the xdg positioner.
-                return Some(PopupSpace {
-                    available: Rect::from_min_size(Vec2::ZERO, Vec2::new(extent.x, extent.y * 2.)),
-                    scale,
-                    origin: Vec2::ZERO,
-                    composited: true,
-                    parent: Some(self.surface_handle()),
-                });
+        #[cfg(target_os = "linux")]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match native.window_handle().ok()?.as_raw() {
+                RawWindowHandle::Wayland(_) => {
+                    // Global origins are private. Constrain the width but leave
+                    // vertical flipping and sliding to the xdg positioner.
+                    return Some(PopupSpace {
+                        available: Rect::from_min_size(
+                            Vec2::ZERO,
+                            Vec2::new(extent.x, extent.y * 2.),
+                        ),
+                        scale,
+                        origin: Vec2::ZERO,
+                        composited: true,
+                        parent: Some(self.surface_handle()),
+                    });
+                }
+                RawWindowHandle::Xlib(_) => {}
+                _ => return None,
             }
-            RawWindowHandle::Xlib(_) => {}
-            _ => return None,
         }
         let position = native.inner_position().ok()?;
         let origin =
             Vec2::new(position.x as f32, position.y as f32) + Vec2::splat(self.inset() * scale);
         let pos = monitor.position();
-
+        #[cfg(target_os = "linux")]
+        let (parent, composited) = (None, self.compositor.is_some());
+        #[cfg(target_os = "macos")]
+        let (parent, composited) = (Some(self.surface_handle()), true);
         Some(PopupSpace {
             scale,
             origin,
-            parent: None,
-            composited: self.compositor.is_some(),
-            available: Rect::from_min_size(
-                (Vec2::new(pos.x as f32, pos.y as f32) - origin) / scale,
-                extent,
-            ),
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn popup_space(&self) -> Option<PopupSpace> {
-        let native = self.native();
-        let scale = native.scale_factor() as f32;
-        let monitor = native.current_monitor()?;
-        let dimensions = monitor.size();
-        let extent = Vec2::new(dimensions.width as f32, dimensions.height as f32) / scale;
-        let position = native.inner_position().ok()?;
-        let origin =
-            Vec2::new(position.x as f32, position.y as f32) + Vec2::splat(self.inset() * scale);
-        let pos = monitor.position();
-        Some(PopupSpace {
-            scale,
-            origin,
-            parent: Some(self.surface_handle()),
-            composited: true,
+            parent,
+            composited,
             available: Rect::from_min_size(
                 (Vec2::new(pos.x as f32, pos.y as f32) - origin) / scale,
                 extent,
@@ -107,7 +80,7 @@ impl WindowHost {
     /// Returns the chosen `NativeMenuItem::Action::id`, or `None` if dismissed.
     #[cfg(target_os = "macos")]
     pub fn show_context_menu(&self, point: Vec2, items: &[NativeMenuItem]) -> Option<usize> {
-        macos_menu::show(self.native(), point, items)
+        crate::menu_bar::macos::show_context_menu(self.native(), point + self.content_origin(), items)
     }
 }
 
@@ -203,12 +176,14 @@ impl PopupSpace {
             .create_window(attributes)
             .map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
-        macos_popup::configure(self.parent.as_deref(), &window);
+        macos_popup::configure(&window);
         Ok(Arc::new(PopupWindow {
             kind: Kind::Window(
                 Box::new(window),
                 #[cfg(target_os = "linux")]
                 Box::new(x11rb::connect(None).map_err(|e| e.to_string())?.0),
+                #[cfg(target_os = "macos")]
+                self.parent.clone(),
             ),
             placement,
             panel,
@@ -223,6 +198,7 @@ enum Kind {
     Window(
         Box<Window>,
         #[cfg(target_os = "linux")] Box<x11rb::rust_connection::RustConnection>,
+        #[cfg(target_os = "macos")] Option<Arc<Window>>,
     ),
     #[cfg(target_os = "linux")]
     Wayland(Box<crate::wayland::Popup>),
@@ -271,6 +247,30 @@ impl PopupWindow {
                 )
             }
         }
+    }
+
+    /// Show the popup window without stealing key focus from its parent on macOS.
+    pub fn show(&self) {
+        #[cfg(target_os = "macos")]
+        if let Kind::Window(window, parent) = &self.kind {
+            if let Some(parent) = parent {
+                macos_popup::attach_above(parent, window);
+            } else {
+                macos_popup::order_front(window);
+            }
+            return;
+        }
+        if let Some(window) = self.native() {
+            window.set_visible(true);
+        }
+    }
+
+    pub fn has_focus(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = self.native() {
+            return window.has_focus() || macos_popup::pointer_inside_active(window);
+        }
+        self.native().is_some_and(Window::has_focus)
     }
 
     pub fn native(&self) -> Option<&Window> {
@@ -332,15 +332,44 @@ mod macos_popup {
         view.window()
     }
 
-    pub(super) fn configure(parent: Option<&Window>, popup: &Window) {
+    pub(super) fn configure(popup: &Window) {
         let Some(child) = ns_window(popup) else {
             return;
         };
         child.setLevel(NSPopUpMenuWindowLevel);
         child.setHidesOnDeactivate(true);
-        if let Some(parent) = parent.and_then(ns_window) {
-            parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above);
+    }
+
+    pub(super) fn attach_above(parent: &Window, popup: &Window) {
+        if let (Some(parent), Some(child)) = (ns_window(parent), ns_window(popup)) {
+            unsafe {
+                parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above);
+            }
         }
+    }
+
+    pub(super) fn order_front(popup: &Window) {
+        if let Some(child) = ns_window(popup) {
+            child.orderFront(None);
+        }
+    }
+
+    pub(super) fn pointer_inside_active(popup: &Window) -> bool {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return false;
+        };
+        if !objc2_app_kit::NSApplication::sharedApplication(mtm).isActive() {
+            return false;
+        }
+        let Some(child) = ns_window(popup) else {
+            return false;
+        };
+        let frame = child.frame();
+        let pt = objc2_app_kit::NSEvent::mouseLocation();
+        pt.x >= frame.origin.x
+            && pt.x <= frame.origin.x + frame.size.width
+            && pt.y >= frame.origin.y
+            && pt.y <= frame.origin.y + frame.size.height
     }
 
     pub(super) fn detach(popup: &Window) {
@@ -352,131 +381,3 @@ mod macos_popup {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos_menu {
-    use super::NativeMenuItem;
-    use objc2::{
-        DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
-        runtime::AnyObject, sel,
-    };
-    use objc2_app_kit::{NSControlStateValueOn, NSMenu, NSMenuItem, NSView};
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSString};
-    use panko_geometry::Vec2;
-    use std::cell::Cell;
-    use winit::{
-        raw_window_handle::{HasWindowHandle, RawWindowHandle},
-        window::Window,
-    };
-
-    struct TargetIvars {
-        chosen: Cell<Option<usize>>,
-    }
-
-    define_class!(
-        #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
-        #[ivars = TargetIvars]
-        struct MenuTarget;
-
-        unsafe impl NSObjectProtocol for MenuTarget {}
-
-        impl MenuTarget {
-            #[unsafe(method(selectItem:))]
-            fn select_item(&self, sender: &NSMenuItem) {
-                if let Ok(id) = usize::try_from(sender.tag()) {
-                    self.ivars().chosen.set(Some(id));
-                }
-            }
-        }
-    );
-
-    impl MenuTarget {
-        fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = mtm.alloc::<Self>().set_ivars(TargetIvars {
-                chosen: Cell::new(None),
-            });
-            unsafe { msg_send![super(this), init] }
-        }
-    }
-
-    fn populate(
-        menu: &NSMenu,
-        items: &[NativeMenuItem],
-        target: &MenuTarget,
-        mtm: MainThreadMarker,
-    ) {
-        menu.setAutoenablesItems(false);
-        let empty = NSString::from_str("");
-        for entry in items {
-            match entry {
-                NativeMenuItem::Separator => {
-                    menu.addItem(&NSMenuItem::separatorItem(mtm));
-                }
-                NativeMenuItem::Action {
-                    label,
-                    enabled,
-                    checked,
-                    id,
-                } => {
-                    let title = NSString::from_str(label);
-                    let item = unsafe {
-                        NSMenuItem::initWithTitle_action_keyEquivalent(
-                            mtm.alloc(),
-                            &title,
-                            Some(sel!(selectItem:)),
-                            &empty,
-                        )
-                    };
-                    item.setTag(*id as isize);
-                    item.setEnabled(*enabled);
-                    if *checked {
-                        item.setState(NSControlStateValueOn);
-                    }
-                    unsafe {
-                        let target_obj: &AnyObject = &*(target as *const MenuTarget).cast();
-                        item.setTarget(Some(target_obj));
-                    }
-                    menu.addItem(&item);
-                }
-                NativeMenuItem::Submenu { label, items } => {
-                    let title = NSString::from_str(label);
-                    let item = unsafe {
-                        NSMenuItem::initWithTitle_action_keyEquivalent(
-                            mtm.alloc(),
-                            &title,
-                            None,
-                            &empty,
-                        )
-                    };
-                    let sub = NSMenu::initWithTitle(mtm.alloc(), &title);
-                    populate(&sub, items, target, mtm);
-                    item.setSubmenu(Some(&sub));
-                    menu.addItem(&item);
-                }
-            }
-        }
-    }
-
-    pub(super) fn show(window: &Window, point: Vec2, items: &[NativeMenuItem]) -> Option<usize> {
-        let mtm = MainThreadMarker::new()?;
-        let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
-        let bounds = view.bounds();
-        let y = if view.isFlipped() {
-            f64::from(point.y)
-        } else {
-            bounds.size.height - f64::from(point.y)
-        };
-        let target = MenuTarget::new(mtm);
-        let menu = NSMenu::new(mtm);
-        populate(&menu, items, &target, mtm);
-        let _ = menu.popUpMenuPositioningItem_atLocation_inView(
-            None,
-            NSPoint::new(f64::from(point.x), y),
-            Some(view),
-        );
-        target.ivars().chosen.get()
-    }
-}

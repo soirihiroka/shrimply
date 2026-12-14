@@ -183,6 +183,7 @@ impl App {
             && !state.bottom_sheet
             && let Anchor::Context(point, _) = anchor
         {
+            self.close_dropdown();
             self.show_macos_context_menu(point, &choices, &state);
             return;
         }
@@ -337,6 +338,7 @@ impl App {
                         let sub = build(children, None, commands);
                         items.push(NativeMenuItem::Submenu {
                             label: choice.label.clone(),
+                            enabled: choice.enabled,
                             items: sub,
                         });
                     }
@@ -348,6 +350,7 @@ impl App {
                             enabled: choice.enabled,
                             checked: choice.selected,
                             id,
+                            shortcut: None,
                         });
                     }
                 }

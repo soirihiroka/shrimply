@@ -32,6 +32,7 @@ use std::{
 pub struct ScrollView {
     pub(crate) viewport: Rect,
     pub content: Rect,
+    pub(crate) bar_insets: [f32; 2],
 }
 
 impl ScrollView {
@@ -39,11 +40,18 @@ impl ScrollView {
         Self {
             viewport,
             content: viewport,
+            bar_insets: [0., 0.],
         }
     }
 
     pub fn padding(mut self, inset: Vec2) -> Self {
         self.content = crate::math::inset_xy(self.viewport, inset.x, inset.y);
+        self
+    }
+
+    /// Clear rounded top/bottom container corners so the scrollbar track is never clipped.
+    pub fn scrollbar_insets(mut self, top: f32, bottom: f32) -> Self {
+        self.bar_insets = [top.max(0.), bottom.max(0.)];
         self
     }
 

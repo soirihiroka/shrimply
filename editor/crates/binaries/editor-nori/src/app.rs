@@ -28,6 +28,8 @@ mod input;
 mod launcher_screen;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod location;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod menu_bar;
 pub(crate) mod picker;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_components_nori::color_picker::ColorSelection;
@@ -195,6 +197,8 @@ pub enum Event {
     Inspect(inspect::Request),
     #[cfg(target_os = "linux")]
     WindowPreferences,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    MenuBar(usize),
 }
 
 #[derive(Clone)]
@@ -740,6 +744,8 @@ pub(crate) struct WindowState {
     trackpad_momentum: bool,
     #[cfg(target_os = "macos")]
     pending_menu_command: Option<Command>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    menu_bar: Option<menu_bar::SystemMenuBar>,
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<Canvas>,
     modifiers: ModifiersState,
@@ -1201,6 +1207,8 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return;
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.sync_menu_bar();
         let frame_start = Instant::now();
         let scale = self.window().scale_factor() as f32;
         let mut gpu = self.gpu.take().expect("active Nori GPU");
@@ -1416,11 +1424,12 @@ impl App {
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
+        let mut redraw = false;
         #[cfg(target_os = "macos")]
         if let Some(command) = self.ui.pending_menu_command.take() {
             let res = self.command(command, None, event_loop);
             self.report_err(res);
-            self.window().request_redraw();
+            redraw = true;
         }
         let pending = self.completions.take();
         for callback in pending {
@@ -1429,9 +1438,9 @@ impl App {
             {
                 self.report(e);
             }
-            self.window().request_redraw();
+            redraw = true;
         }
-        let mut redraw = self.advance_scroll();
+        redraw |= self.advance_scroll();
         #[cfg(not(target_arch = "wasm32"))]
         {
             redraw |= self.poll_catalog();
@@ -1761,6 +1770,8 @@ impl ApplicationHandler<Event> for App {
             self.sync_android_insets();
             self.sync_android_chrome();
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.init_menu_bar();
         self.window().request_redraw();
     }
 
@@ -1813,11 +1824,9 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Wake => {
                 self.reactive.flush();
-                // Web dispatches AboutToWait after the wake. Advance the clock
-                // there, but still request the reactive layer's redraw below.
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.tick(event_loop);
+                self.tick(event_loop);
+                if self.ui.occluded {
                     return;
                 }
             }
@@ -1887,6 +1896,10 @@ impl ApplicationHandler<Event> for App {
                     .reload();
                 self.refresh_system_dark(self.window().theme());
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Event::MenuBar(id) => {
+                self.dispatch_menu_bar(id, event_loop);
+            }
         }
         self.window().request_redraw();
     }
@@ -1934,7 +1947,16 @@ impl ApplicationHandler<Event> for App {
                 WindowEvent::Touch(touch) => translate(&mut touch.location),
                 WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
-                | WindowEvent::CursorLeft { .. } => {}
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::Ime(_) => {}
+                WindowEvent::Focused(false) => {
+                    if !self.window().has_focus() {
+                        self.close_dropdown();
+                        self.window().request_redraw();
+                    }
+                    return;
+                }
                 WindowEvent::RedrawRequested => {
                     self.window().request_redraw();
                     return;
@@ -2016,7 +2038,11 @@ impl App {
                             && launcher.sources.hit(previous.unwrap_or(point))
                                 == launcher.sources.hit(point)
                     }
-                    (_, Some(dialog)) if dialog.panel.is_none() && dialog.fonts.is_none() => true,
+                    (_, Some(dialog)) if dialog.panel.is_none() && dialog.fonts.is_none() => {
+                        !dialog.scroll.dragging()
+                            && dialog.scroll.hit(previous.unwrap_or(point))
+                                == dialog.scroll.hit(point)
+                    }
                     _ => false,
                 };
                 if pure_controls
@@ -2065,9 +2091,15 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::DroppedFile(path) if self.ui.presenter.is_none() => self.drop_path(path),
             WindowEvent::Focused(false) => {
-                self.cancel_input();
-                if self.ui.dropdown.is_some() {
-                    self.close_dropdown();
+                #[cfg(not(target_arch = "wasm32"))]
+                let popup_focused = self.gpu.as_ref().is_some_and(Gpu::popup_has_focus);
+                #[cfg(target_arch = "wasm32")]
+                let popup_focused = false;
+                if !popup_focused {
+                    self.cancel_input();
+                    if self.ui.dropdown.is_some() {
+                        self.close_dropdown();
+                    }
                 }
             }
             WindowEvent::Moved(_)
@@ -2105,7 +2137,12 @@ impl App {
                     return;
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                // Redraw synchronously on resize so live-resize loops on macOS,
+                // Windows, and Linux animate smoothly without stretching or stalling.
+                self.redraw(event_loop);
+                return;
+            }
             _ => return,
         }
         if !self.ui.occluded {

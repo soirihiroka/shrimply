@@ -180,6 +180,8 @@ impl WindowBuilder {
                 .with_prevent_default(true);
         }
         let native = Arc::new(event_loop.create_window(attributes)?);
+        #[cfg(target_os = "macos")]
+        configure_macos_window(&native, self.resize_border.is_some());
         #[cfg(target_os = "linux")]
         let compositor = if self.resize_border.is_some() && self.transparent {
             crate::x11::Compositor::detect(&native)
@@ -651,6 +653,38 @@ impl WindowHost {
         self.pending_move
             .set(source.map(|source| (point, config.drag_threshold, source)));
     }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_window(window: &Window, custom_titlebar: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowToolbarStyle,
+    };
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
+    // Prevent CoreAnimation from stretching the previous Metal drawable during live resize.
+    view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
+    if !custom_titlebar {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    let toolbar = NSToolbar::init(mtm.alloc());
+    toolbar.setShowsBaselineSeparator(false);
+    ns_window.setToolbar(Some(&toolbar));
+    ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
 }
 
 #[cfg(target_os = "macos")]

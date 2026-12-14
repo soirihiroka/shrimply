@@ -6,8 +6,9 @@ import scene_geometry;
 float4 material(SurfaceInput input) {
     let ink = param(0u);
     let shape = param(1u);
-    let edge = box_edge(input.local, param(2u), shape.x, false);
-    let d = box_edge(input.local - param(3u).xy, param(2u), shape.x, false);
+    let continuous = shape.w > 0.5;
+    let edge = box_edge(input.local, param(2u), shape.x, continuous);
+    let d = box_edge(input.local - param(3u).xy, param(2u), shape.x, continuous);
     let pixel = max(fwidth(d), 0.0001);
     let z = (d - shape.y) / max(shape.z, 0.001);
     let coverage = shape.z > 0.0

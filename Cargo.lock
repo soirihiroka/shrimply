@@ -5162,6 +5162,7 @@ dependencies = [
  "panko-geometry",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-plasma",
  "web-sys",
  "web-time",
  "winit",

@@ -120,15 +120,15 @@ pub fn draw(
         let ink = Color::<f32>::BLACK;
         let bounds = ika_rect(content_bounds);
         if window.active() {
-            canvas.outer_shadow(bounds, radius, 5., 14., ink.alpha_multiply(0.15));
-            canvas.outer_shadow(bounds, radius, 2., 5., ink.alpha_multiply(0.10));
+            canvas.outer_shadow(bounds, corners, 5., 14., ink.alpha_multiply(0.15));
+            canvas.outer_shadow(bounds, corners, 2., 5., ink.alpha_multiply(0.10));
         } else {
-            canvas.outer_shadow(bounds, radius, 5., 10., ink.alpha_multiply(0.08));
+            canvas.outer_shadow(bounds, corners, 5., 10., ink.alpha_multiply(0.08));
         }
-        canvas.outer_shadow(bounds, radius, 1., 0., ink.alpha_multiply(0.05));
+        canvas.outer_shadow(bounds, corners, 1., 0., ink.alpha_multiply(0.05));
     }
     if gpu.transparent_surface
-        && (inset > 0. || !window.uses_client_shadow())
+        && (inset > 0. || (!window.uses_client_shadow() && !cfg!(target_os = "macos")))
         && !window.native().is_maximized()
         && window.native().fullscreen().is_none()
     {

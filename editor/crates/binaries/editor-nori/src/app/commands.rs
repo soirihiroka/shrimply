@@ -1009,7 +1009,7 @@ impl App {
         Ok(())
     }
 
-    fn command(
+    pub(super) fn command(
         &mut self,
         command: Command,
         input: Option<&str>,

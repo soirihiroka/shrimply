@@ -955,7 +955,7 @@ impl GpuRenderer {
                                 .get(&id)
                                 .cloned()
                                 .ok_or("Ika render input was not imported")?,
-                            ImageSampling::Linear.mode(),
+                            image_flags(ImageSampling::Linear, true),
                             None,
                         ),
                         #[cfg(target_arch = "wasm32")]

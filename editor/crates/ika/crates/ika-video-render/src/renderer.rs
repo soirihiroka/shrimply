@@ -33,13 +33,6 @@ use std::{num::NonZeroU64, sync::Arc};
 
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
-const CROP_FIELDS: [&str; 4] = ["p.crop[0]", "p.crop[1]", "p.crop[2]", "p.crop[3]"];
-const PADDING_FIELDS: [&str; 4] = [
-    "p.padding[0]",
-    "p.padding[1]",
-    "p.padding[2]",
-    "p.padding[3]",
-];
 
 #[derive(Clone)]
 pub struct Submission {
@@ -534,13 +527,9 @@ impl Renderer {
 }
 
 fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), String> {
-    for (field, &v) in CROP_FIELDS.iter().zip(&p.crop) {
-        args.set_val(field, v)?;
-    }
-    for (field, &v) in PADDING_FIELDS.iter().zip(&p.padding) {
-        args.set_val(field, v)?;
-    }
-    args.set_val("p.y_pitch", p.y_pitch)?
+    args.set_val("p.crop", p.crop)?
+        .set_val("p.padding", p.padding)?
+        .set_val("p.y_pitch", p.y_pitch)?
         .set_val("p.uv_pitch", p.uv_pitch)?
         .set_val("p.rgba_pitch", p.rgba_pitch)?
         .set_val("p.source_width", p.source_width)?
@@ -557,3 +546,4 @@ fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), Str
         .set_val("p.kind", p.kind as u32)?;
     Ok(())
 }
+

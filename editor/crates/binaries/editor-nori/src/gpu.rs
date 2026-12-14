@@ -215,6 +215,11 @@ impl Gpu {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn popup_has_focus(&self) -> bool {
+        self.popup.as_ref().is_some_and(|p| p.window.has_focus())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn popup_frame(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -249,10 +254,8 @@ impl Gpu {
             popup
                 .window
                 .shape(&space, layout, shrink, popup.shrink.is_none())?;
-            if popup.shrink.is_none()
-                && let Some(native) = popup.window.native()
-            {
-                native.set_visible(true);
+            if popup.shrink.is_none() {
+                popup.window.show();
             }
             popup.shrink = Some(shrink);
         }

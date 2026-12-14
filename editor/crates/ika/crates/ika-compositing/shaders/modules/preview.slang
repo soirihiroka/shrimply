@@ -35,23 +35,23 @@ bool address_index(int index, uint size, float crop_start, float crop_end,
 }
 float load_luma(StructuredBuffer<uint> y_plane, Nv12LayerParams p, int x, int y) {
   uint sx, sy;
-  if (!address_index(x, p.source_width, p.crop[3], p.crop[1], p.address_mode, sx) ||
-      !address_index(y, p.source_height, p.crop[0], p.crop[2], p.address_mode, sy))
+  if (!address_index(x, p.source_width, p.crop.w, p.crop.y, p.address_mode, sx) ||
+      !address_index(y, p.source_height, p.crop.x, p.crop.z, p.address_mode, sy))
     return 0.0f;
   return float(load_byte(y_plane, sy * p.y_pitch + sx)) / 255.0f;
 }
 float load_chroma(StructuredBuffer<uint> uv_plane, Nv12LayerParams p, int x, int y, uint component) {
   uint sx, sy, cw = max((p.source_width + 1u) / 2u, 1u),
                ch = max((p.source_height + 1u) / 2u, 1u);
-  if (!address_index(x, cw, p.crop[3], p.crop[1], p.address_mode, sx) ||
-      !address_index(y, ch, p.crop[0], p.crop[2], p.address_mode, sy))
+  if (!address_index(x, cw, p.crop.w, p.crop.y, p.address_mode, sx) ||
+      !address_index(y, ch, p.crop.x, p.crop.z, p.address_mode, sy))
     return 0.5f;
   return float(load_byte(uv_plane, sy * p.uv_pitch + sx * 2u + component)) / 255.0f;
 }
 Color load_rgba(StructuredBuffer<uint> rgba, Nv12LayerParams p, int x, int y) {
   uint sx, sy;
-  if (!address_index(x, p.source_width, p.crop[3], p.crop[1], p.address_mode, sx) ||
-      !address_index(y, p.source_height, p.crop[0], p.crop[2], p.address_mode, sy))
+  if (!address_index(x, p.source_width, p.crop.w, p.crop.y, p.address_mode, sx) ||
+      !address_index(y, p.source_height, p.crop.x, p.crop.z, p.address_mode, sy))
     return color(0.0f, 0.0f, 0.0f, 0.0f);
   return color_premultiply(color_from_rgba(rgba[sy * (p.rgba_pitch / 4u) + sx]));
 }
@@ -141,8 +141,8 @@ Color sample_rgba_weighted_p(StructuredBuffer<uint> rgba, Nv12LayerParams p, flo
 }
 float valid_at(Nv12LayerParams p, int x, int y) {
   uint value;
-  return address_index(x, p.source_width, p.crop[3], p.crop[1], p.address_mode, value) &&
-                 address_index(y, p.source_height, p.crop[0], p.crop[2], p.address_mode, value)
+  return address_index(x, p.source_width, p.crop.w, p.crop.y, p.address_mode, value) &&
+                 address_index(y, p.source_height, p.crop.x, p.crop.z, p.address_mode, value)
              ? 1.0f
              : 0.0f;
 }
@@ -184,12 +184,12 @@ float coverage(Nv12LayerParams p, float x, float y) {
   return coverage_weighted(p, x, y, p.sample_method);
 }
 float4 crop_rect(Nv12LayerParams p) {
-  float left = float(p.source_width) * p.crop[3],
-        top = float(p.source_height) * p.crop[0];
+  float left = float(p.source_width) * p.crop.w,
+        top = float(p.source_height) * p.crop.x;
   return float4(
       left, top,
-      max(float(p.source_width) * (1.0f - p.crop[1] - p.crop[3]), 1.0f),
-      max(float(p.source_height) * (1.0f - p.crop[0] - p.crop[2]), 1.0f));
+      max(float(p.source_width) * (1.0f - p.crop.y - p.crop.w), 1.0f),
+      max(float(p.source_height) * (1.0f - p.crop.x - p.crop.z), 1.0f));
 }
 float outside_distance(Nv12LayerParams p, float x, float y) {
   float4 crop = crop_rect(p);
@@ -809,12 +809,12 @@ bool sample_layer(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plan
                   float canvas_x, float canvas_y, out Color result) {
   result = color(0.0f, 0.0f, 0.0f, 0.0f);
   float2 source = transform_point2(inverse, float2(canvas_x, canvas_y));
-  float left = float(p.source_width) * p.crop[3],
-        right = float(p.source_width) * (1.0f - p.crop[1]),
-        top = float(p.source_height) * p.crop[0],
-        bottom = float(p.source_height) * (1.0f - p.crop[2]);
-  if (source.x < left - p.padding[3] || source.y < top - p.padding[0] ||
-      source.x >= right + p.padding[1] || source.y >= bottom + p.padding[2] ||
+  float left = float(p.source_width) * p.crop.w,
+        right = float(p.source_width) * (1.0f - p.crop.y),
+        top = float(p.source_height) * p.crop.x,
+        bottom = float(p.source_height) * (1.0f - p.crop.z);
+  if (source.x < left - p.padding.w || source.y < top - p.padding.x ||
+      source.x >= right + p.padding.y || source.y >= bottom + p.padding.z ||
       (p.address_mode == TextureAddressMode::Transparent &&
        (source.x < left || source.y < top || source.x >= right ||
         source.y >= bottom)))

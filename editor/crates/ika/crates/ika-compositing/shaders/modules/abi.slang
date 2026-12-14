@@ -217,8 +217,8 @@ enum LayerKind : EnumStorage {
 };
 
 struct Nv12LayerParams {
-  float crop[4];
-  float padding[4];
+  float4 crop;
+  float4 padding;
   uint y_pitch;
   uint uv_pitch;
   uint rgba_pitch;

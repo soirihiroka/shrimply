@@ -79,7 +79,9 @@ pub(super) fn draw(
             refreshing,
         )
     });
-    nori_ui::ScrollView::new(layout.project_viewport).indicator(ui, projects);
+    nori_ui::ScrollView::new(layout.project_viewport)
+        .scrollbar_insets(0., ui.theme.window_radius * 0.75)
+        .indicator(ui, projects);
 }
 
 pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {

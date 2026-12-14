@@ -64,6 +64,7 @@ pub struct VirtualList {
 
 #[derive(Default)]
 struct Overlay {
+    viewport: Option<Rect>,
     bar: Option<Scrollbar>,
     transform: Affine2,
     slider: slider::Lifecycle,
@@ -103,7 +104,7 @@ impl VirtualList {
     }
 
     pub fn bounds(&self) -> Option<Rect> {
-        self.overlay.bar.map(|bar| bar.bounds)
+        self.overlay.viewport
     }
 
     pub fn dragging(&self) -> bool {
@@ -173,19 +174,40 @@ impl VirtualList {
         transform: Affine2,
         pointer: Option<Vec2>,
     ) -> Option<(slider::Frame, Option<Instant>)> {
-        if self.limit <= 0. || bounds.size().min_element() <= 0. {
+        self.scrollbar_with_insets(theme, bounds, [0., 0.], transform, pointer)
+    }
+
+    /// Position the scrollbar track inset from rounded top/bottom viewport corners
+    /// while preserving full-viewport bounds for wheel and keyboard paging.
+    pub fn scrollbar_with_insets(
+        &mut self,
+        theme: &impl Theme,
+        viewport: Rect,
+        bar_insets: [f32; 2],
+        transform: Affine2,
+        pointer: Option<Vec2>,
+    ) -> Option<(slider::Frame, Option<Instant>)> {
+        if self.limit <= 0. || viewport.size().min_element() <= 0. {
             self.detach();
             return None;
         }
+        let [top, bottom] = bar_insets;
+        let min_y = (viewport.min.y + top.max(0.)).min(viewport.max.y);
+        let max_y = (viewport.max.y - bottom.max(0.)).max(min_y);
+        let bar_bounds = Rect::from_min_max(
+            Vec2::new(viewport.min.x, min_y),
+            Vec2::new(viewport.max.x, max_y),
+        );
         let style = theme.scrollbar_style(0., false);
         let overlay = &mut self.overlay;
+        overlay.viewport = Some(viewport);
         overlay.transform = transform;
         overlay.bar = Some(Scrollbar {
             axis: Axis::Vertical,
             layout: theme.scrollbar_layout(),
-            bounds,
-            content_length: (bounds.height() + self.limit).into(),
-            viewport_length: bounds.height().into(),
+            bounds: bar_bounds,
+            content_length: (viewport.height() + self.limit).into(),
+            viewport_length: viewport.height().into(),
             value: self.offset.into(),
             color: style.thumb,
             outline_color: style.outline,

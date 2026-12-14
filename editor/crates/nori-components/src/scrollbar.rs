@@ -110,9 +110,10 @@ impl ScrollView {
         ui: &mut Frame<'_, A, T>,
         list: &mut VirtualList,
     ) {
-        let Some((frame, deadline)) = list.scrollbar(
+        let Some((frame, deadline)) = list.scrollbar_with_insets(
             &ui.theme,
             self.viewport,
+            self.bar_insets,
             ui.surface_transform(),
             ui.pointer.position,
         ) else {
@@ -123,10 +124,8 @@ impl ScrollView {
             ui.controls.redraw_at(at);
         }
         if let Some(bar) = frame.scrollbar {
-            ui.draw(
-                ScrollViewBar::new(bar).opacity(frame.opacity),
-                self.viewport,
-            );
+            let bounds = bar.bounds;
+            ui.draw(ScrollViewBar::new(bar).opacity(frame.opacity), bounds);
         }
     }
 }

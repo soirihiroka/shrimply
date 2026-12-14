@@ -274,7 +274,7 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         tonal_buttons: false,
     },
     header: HeaderStyle {
-        height: 48.,
+        height: 52.,
         caption: CaptionStyle::TrafficLights,
         glass_actions: true,
         button_size: Vec2::new(24., 24.),

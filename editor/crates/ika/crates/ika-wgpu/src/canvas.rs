@@ -1000,8 +1000,15 @@ impl Canvas {
     }
 
     /// Exterior-only rounded shadow. Spread and CSS blur radius are in local units.
-    pub fn outer_shadow(&self, bounds: Rect, radius: f32, spread: f32, blur: f32, color: Color) {
-        self.offset_shadow(bounds, radius, Vec2::ZERO, spread, blur, color);
+    pub fn outer_shadow(
+        &self,
+        bounds: Rect,
+        corners: impl Into<Corners>,
+        spread: f32,
+        blur: f32,
+        color: Color,
+    ) {
+        self.offset_shadow(bounds, corners, Vec2::ZERO, spread, blur, color);
     }
 
     /// Logical padding for a CSS shadow, including the three-sigma blur tail.
@@ -1015,7 +1022,7 @@ impl Canvas {
     pub fn offset_shadow(
         &self,
         bounds: Rect,
-        radius: f32,
+        corners: impl Into<Corners>,
         offset: Vec2,
         spread: f32,
         blur: f32,
@@ -1024,6 +1031,9 @@ impl Canvas {
         if bounds.is_empty() || color.is_transparent() {
             return;
         }
+        let corners = corners.into();
+        let radius = corners.fitted_radius(bounds);
+        let continuous = f32::from(matches!(corners, Corners::Continuous(_)));
         let sigma = blur.max(0.) * 0.5;
         let pad = Self::shadow_padding(offset, spread, blur);
         self.material(
@@ -1033,7 +1043,7 @@ impl Canvas {
                 wgsl: crate::scene::materials::SHADOW,
                 inputs: [
                     color.to_array(),
-                    [radius, spread, sigma, 0.],
+                    [radius, spread, sigma, continuous],
                     [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
                     [offset.x, offset.y, 0., 0.],
                 ],

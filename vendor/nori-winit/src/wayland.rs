@@ -311,3 +311,54 @@ impl Drop for Blur {
         self.manager.destroy();
     }
 }
+
+use wayland_protocols_plasma::appmenu::client::{
+    org_kde_kwin_appmenu::OrgKdeKwinAppmenu,
+    org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager,
+};
+
+delegate_noop!(State: ignore OrgKdeKwinAppmenuManager);
+delegate_noop!(State: ignore OrgKdeKwinAppmenu);
+
+pub(crate) struct AppMenu {
+    _queue: EventQueue<State>,
+    manager: OrgKdeKwinAppmenuManager,
+    menu: OrgKdeKwinAppmenu,
+}
+
+impl AppMenu {
+    pub fn supported(window: &Window) -> bool {
+        let Some(objects) = window.xdg_surface() else {
+            return false;
+        };
+        let queue = objects.connection.new_event_queue::<State>();
+        objects
+            .globals
+            .bind::<OrgKdeKwinAppmenuManager, _, _>(&queue.handle(), 1..=2, ())
+            .is_ok()
+    }
+
+    pub fn attach(window: &Window, service: &str, path: &str) -> Option<Self> {
+        let objects = window.xdg_surface()?;
+        let queue = objects.connection.new_event_queue::<State>();
+        let qh = queue.handle();
+        let manager: OrgKdeKwinAppmenuManager = objects.globals.bind(&qh, 1..=2, ()).ok()?;
+        let menu = manager.create(&objects.surface, &qh, ());
+        menu.set_address(service.to_string(), path.to_string());
+        let _ = objects.connection.flush();
+        Some(Self {
+            _queue: queue,
+            manager,
+            menu,
+        })
+    }
+}
+
+impl Drop for AppMenu {
+    fn drop(&mut self) {
+        self.menu.release();
+        if self.manager.version() >= 2 {
+            self.manager.release();
+        }
+    }
+}

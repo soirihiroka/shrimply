@@ -2,6 +2,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod accessibility;
+pub mod menu_bar;
 pub mod popup;
 mod resize;
 pub mod slider;

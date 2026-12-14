@@ -706,10 +706,11 @@ impl<'a> TimelinePainter<'a> {
         layers: &[(f32, f32, f32, f32)],
     ) {
         let bounds = ika_rect(rect);
+        let corners = self.corners(rect, radius);
         for &(y, spread, blur, alpha) in layers {
             self.canvas.offset_shadow(
                 bounds,
-                radius,
+                corners,
                 vec2(0., y),
                 spread,
                 blur,
