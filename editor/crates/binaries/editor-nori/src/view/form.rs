@@ -1,6 +1,7 @@
 use super::{Action, FontId, Rect, Ui, vec2};
 use crate::app::settings::form::Form;
-use nori_ui::{ComboRow, Paragraph, RowGroup, TextField, Theme};
+use nori_ui::{Button, ButtonStyle, Icon, Paragraph, RowGroup, Spinner, TextField, Theme};
+use panko::Vec2;
 
 pub(super) struct Layout {
     feedback: Option<Paragraph>,
@@ -13,7 +14,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn new(form: &Form, ui: &Ui<'_>, width: f32) -> Self {
-        let count = form.fields.len() + usize::from(form.discovery.is_some());
+        let count = form.fields.len();
         let group = RowGroup::form(&ui.theme);
         let minimum: f32 = if ui.theme.entry_style(false).filled_row.is_some() {
             56.
@@ -23,9 +24,16 @@ impl Layout {
         let entry =
             minimum.max(FontId::body().line_height() + FontId::supporting().line_height() + 12.);
         let fields_height = group.extent(count, entry);
-        let feedback = (!form.feedback.is_empty()).then(|| {
+        let status_text = if !form.feedback.is_empty() {
+            form.feedback.as_str()
+        } else {
+            form.discovery
+                .as_ref()
+                .map_or("", |nearby| nearby.message.as_str())
+        };
+        let feedback = (!status_text.is_empty()).then(|| {
             Paragraph::new(
-                &form.feedback,
+                status_text,
                 FontId::body(),
                 width,
                 nori_ui::canvas::sp(20.),
@@ -59,25 +67,6 @@ impl Layout {
             &rows,
             |_| self.entry,
             |ui, &index, slot| {
-                if let Some(nearby) = &form.discovery
-                    && index == 0
-                {
-                    let selected = form
-                        .selected_server()
-                        .map_or("", |i| nearby.servers[i].label.as_str());
-                    let disabled = nearby.servers.is_empty() || form.pending;
-                    if !disabled {
-                        focus(Action::Nearby, slot);
-                    }
-                    ui.draw(
-                        ComboRow::new("Nearby Servers", selected, Action::Nearby)
-                            .subtitle(&nearby.message)
-                            .disabled(disabled),
-                        slot,
-                    );
-                    return;
-                }
-                let index = index - usize::from(form.discovery.is_some());
                 let label = form.spec.fields[index].label.as_str();
                 let label = if label.is_empty() { title } else { label };
                 let action = Action::Field(index);
@@ -89,6 +78,33 @@ impl Layout {
                     field = field.autofocus();
                 }
                 field.show_row(ui, slot, action, label, form.pending);
+                if index == 0
+                    && let Some(nearby) = &form.discovery
+                {
+                    if nearby.pending {
+                        let indicator = Rect::from_center_size(
+                            vec2(slot.right() - 22., slot.center().y),
+                            Vec2::splat(16.),
+                        );
+                        ui.draw(Spinner::default(), indicator);
+                    } else if !nearby.servers.is_empty() {
+                        let trigger = Rect::from_center_size(
+                            vec2(slot.right() - 22., slot.center().y),
+                            Vec2::splat(30.),
+                        );
+                        if !form.pending {
+                            focus(Action::Nearby, trigger);
+                        }
+                        ui.draw(
+                            Button::new("Suggested Servers", Action::Nearby)
+                                .tooltip("Suggested Servers")
+                                .style(ButtonStyle::TEXT)
+                                .disabled(form.pending)
+                                .child(Icon::new("pan-down-symbolic")),
+                            trigger,
+                        );
+                    }
+                }
             },
         );
         let status = Rect::from_xywh(

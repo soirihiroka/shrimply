@@ -162,6 +162,15 @@ pub struct Loading {
     loader: ProjectLoader,
     pub filename: String,
     pub image: crate::view::LoadingImage,
+    pending_editor: Option<EditorSession>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum GpuWarmup {
+    Idle,
+    Pending(async_channel::Receiver<Result<(), String>>),
+    Ready,
+    Failed(String),
 }
 
 pub enum Screen {
@@ -195,7 +204,7 @@ pub enum Event {
     FileChosen(WindowId, Option<PathBuf>),
     #[cfg(not(target_arch = "wasm32"))]
     Inspect(inspect::Request),
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_arch = "wasm32"))]
     WindowPreferences,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     MenuBar(usize),
@@ -217,7 +226,7 @@ enum Command {
     Preview(shrimply_preview_render_core::playback::toolbar::ContextAction),
     Settings(settings::Page),
     Appearance(AppearanceSelection),
-    ThemeColor(settings::Accent),
+    ThemeColor,
     SelectSource(usize),
     SettingsApply(preferences::remote::SettingsCommand),
     ExportSet(String, serde_json::Value),
@@ -586,10 +595,11 @@ pub type TextField = nori_ui::text_entry::TextEntry;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Appearance {
     style: Style,
-    colors: ThemeColors,
+    accent_override: Option<Color<u8>>,
     dark_override: Option<bool>,
     system_dark: bool,
     system_accent: Option<Color<u8>>,
+    system_material: Option<[panko::perceptual::material::Expressive; 2]>,
 }
 
 impl Appearance {
@@ -597,10 +607,24 @@ impl Appearance {
         self.dark_override.unwrap_or(self.system_dark)
     }
 
+    pub(crate) fn has_system_theme_color(self) -> bool {
+        self.system_accent.is_some()
+            || (self.style == Style::MaterialExpressive && self.system_material.is_some())
+    }
+
+    pub(crate) fn effective_accent(self) -> Color<u8> {
+        self.accent_override
+            .unwrap_or_else(|| Color::from_srgba(self.theme().colors.accent_bg.to_array()))
+    }
+
     fn theme(self) -> shrimply_components_nori::theme::Theme {
         let colors = ThemeColors {
-            material_seed: self.colors.material_seed.or(self.system_accent),
-            ..self.colors
+            accent: self.accent_override.or(self.system_accent),
+            material: self
+                .accent_override
+                .is_none()
+                .then_some(self.system_material)
+                .flatten(),
         };
         shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors)
     }
@@ -738,6 +762,9 @@ pub(crate) struct WindowState {
     pub(crate) chrome: Option<nori_ui::Layer<Action, (bool, [u8; 3])>>,
     pub pointer: Pointer,
     text_cursor: bool,
+    last_cursor: winit::window::CursorIcon,
+    refresh_monitor: Option<winit::monitor::MonitorHandle>,
+    refresh_interval: Duration,
     pub nodes: Vec<(&'static str, &'static str, Rect)>,
     pub dialog: Option<Dialog>,
     pub(crate) modal_parents: Vec<Dialog>,
@@ -753,6 +780,7 @@ pub(crate) struct WindowState {
     frame_reaction: Option<Reaction>,
     retry_present: bool,
     occluded: bool,
+    #[cfg(not(target_os = "macos"))]
     last_trackpad_end: Option<Instant>,
     trackpad_momentum: bool,
     #[cfg(target_os = "macos")]
@@ -858,6 +886,26 @@ impl WindowState {
             self.modal_parents.push(parent);
         }
     }
+
+    pub(super) fn sync_refresh_interval(&mut self, force: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let monitor = window.native().current_monitor();
+        if force || monitor != self.refresh_monitor {
+            self.refresh_interval = monitor_refresh_interval(monitor.as_ref());
+            self.refresh_monitor = monitor;
+        }
+    }
+}
+
+fn monitor_refresh_interval(monitor: Option<&winit::monitor::MonitorHandle>) -> Duration {
+    monitor
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .filter(|&mhz| mhz >= 30_000)
+        .map_or(FRAME, |mhz| {
+            Duration::from_nanos(1_000_000_000_000 / u64::from(mhz))
+        })
 }
 
 type Completion = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
@@ -869,6 +917,8 @@ pub struct App {
     children: Vec<windows::Child>,
     pub(crate) window_preferences: Option<window::Preferences>,
     gpu: Option<Gpu>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gpu_warmup: GpuWarmup,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) overlays: Option<nori_signals::Resource<()>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -967,19 +1017,11 @@ pub fn run(
         })
         .unwrap_or_default();
     let environment = ThemeColors::environment();
-    let saved_color = |key| {
-        preferences::nori_appearance(&preferences, key)
+    let accent_override = environment.accent.or_else(|| {
+        preferences::nori_appearance(&preferences, NoriAppearance::Primary)
             .and_then(|value| panko::parse_css_color(&value))
             .filter(|color| color.a == 255)
-    };
-    let theme_colors = ThemeColors {
-        primary: environment
-            .primary
-            .or_else(|| saved_color(NoriAppearance::Primary)),
-        material_seed: environment
-            .material_seed
-            .or_else(|| saved_color(NoriAppearance::MaterialSeed)),
-    };
+    });
     let color_scheme = preferences::nori_appearance(&preferences, NoriAppearance::ColorScheme);
     let reactive = {
         let proxy = proxy.clone();
@@ -989,7 +1031,7 @@ pub fn run(
     };
     let (appearance, set_appearance) = reactive.create_signal(Appearance {
         style,
-        colors: theme_colors,
+        accent_override,
         dark_override: match color_scheme.as_deref() {
             Some("light") => Some(false),
             Some("dark") => Some(true),
@@ -997,6 +1039,7 @@ pub fn run(
         },
         system_dark: false,
         system_accent: None,
+        system_material: None,
     });
     let launcher = || {
         let wake = proxy.clone();
@@ -1024,6 +1067,7 @@ pub fn run(
                     .to_string_lossy()
                     .into_owned(),
                 image: Default::default(),
+                pending_editor: None,
             }))
         } else {
             launcher()
@@ -1051,6 +1095,8 @@ pub fn run(
         gpu: None,
         #[cfg(target_arch = "wasm32")]
         gpu: Some(gpu),
+        #[cfg(not(target_arch = "wasm32"))]
+        gpu_warmup: GpuWarmup::Idle,
         #[cfg(not(target_arch = "wasm32"))]
         overlays: None,
         #[cfg(not(target_arch = "wasm32"))]
@@ -1095,21 +1141,44 @@ impl App {
         self.appearance.get()
     }
 
-    fn set_system_dark(&self, system_dark: bool) {
+    pub(super) fn refresh_system_theme(&mut self, fallback: Option<Theme>) {
+        let system_dark = self.system_dark().unwrap_or(fallback == Some(Theme::Dark));
+        #[cfg(target_os = "macos")]
+        {
+            let effective_dark = self.appearance().dark_override.unwrap_or(system_dark);
+            if let Some(prefs) = self.window_preferences.as_mut() {
+                prefs.reload_accent(effective_dark);
+            }
+        }
         let system_accent = self.window_preferences.as_ref().and_then(|p| p.accent);
+        let system_material = self.window_preferences.as_ref().and_then(|p| p.material);
         self.set_appearance.update(|current| Appearance {
             system_dark,
             system_accent,
+            system_material,
             ..*current
         });
     }
 
-    fn refresh_system_dark(&self, fallback: Option<Theme>) {
-        self.set_system_dark(self.system_dark().unwrap_or(fallback == Some(Theme::Dark)));
-    }
-
     fn window(&self) -> &Window {
         self.window_host().native()
+    }
+
+    pub(super) fn set_cursor(&mut self, cursor: winit::window::CursorIcon) {
+        if self.ui.last_cursor != cursor {
+            self.ui.last_cursor = cursor;
+            self.window().set_cursor(cursor);
+        }
+    }
+
+    fn on_window_geometry_changed(&mut self, force_refresh: bool) {
+        self.ui.sync_refresh_interval(force_refresh);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.presenter.is_none()
+            && let Some(gpu) = &mut self.gpu
+        {
+            gpu.backdrop.invalidate_geometry();
+        }
     }
 
     pub(crate) fn window_host(&self) -> &WindowHost {
@@ -1133,10 +1202,6 @@ impl App {
     }
 
     fn system_dark(&self) -> Option<bool> {
-        #[cfg(target_os = "android")]
-        if let Ok(Some(value)) = nori_sys::android::call("dark", "") {
-            return Some(value == "true");
-        }
         self.window_preferences.as_ref().and_then(|p| p.dark)
     }
 
@@ -1390,7 +1455,7 @@ impl App {
                 .is_some();
         if text_cursor != self.ui.text_cursor {
             self.ui.text_cursor = text_cursor;
-            self.window().set_cursor(if text_cursor {
+            self.set_cursor(if text_cursor {
                 winit::window::CursorIcon::Text
             } else {
                 winit::window::CursorIcon::Default
@@ -1451,10 +1516,13 @@ impl App {
         let active_job =
             self.export.is_some() || !self.children.is_empty() || self.ui.dialog.is_some();
         #[cfg(not(target_arch = "wasm32"))]
-        let active_job = active_job
-            || self.capture.is_some()
-            || !self.waiters.is_empty()
-            || matches!(self.screen, Screen::Loading(_));
+        let loading_project = matches!(
+            &self.screen,
+            Screen::Loading(loading) if loading.pending_editor.is_none()
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let active_job =
+            active_job || self.capture.is_some() || !self.waiters.is_empty() || loading_project;
         if self.ui.occluded {
             return active_job.then_some(EDITOR_IDLE_POLL);
         }
@@ -1464,7 +1532,7 @@ impl App {
         match &self.screen {
             Screen::Launcher(launcher) => launcher.refreshing().then_some(ACTIVE_POLL),
             #[cfg(not(target_arch = "wasm32"))]
-            Screen::Loading(_) => Some(ACTIVE_POLL),
+            Screen::Loading(_) => None,
             Screen::Editor(editor) => Some(if editor.has_background_work() {
                 ACTIVE_POLL
             } else {
@@ -1472,6 +1540,44 @@ impl App {
             }),
             #[cfg(not(target_arch = "wasm32"))]
             Screen::Revision(_) => Some(EDITOR_IDLE_POLL),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_gpu_warmup(&mut self) -> bool {
+        let result = match &self.gpu_warmup {
+            GpuWarmup::Pending(rx) => match rx.try_recv() {
+                Ok(result) => result,
+                Err(async_channel::TryRecvError::Empty) => return false,
+                Err(async_channel::TryRecvError::Closed) => {
+                    Err("GPU startup worker stopped unexpectedly".into())
+                }
+            },
+            _ => return false,
+        };
+        match result {
+            Ok(()) => {
+                self.gpu_warmup = GpuWarmup::Ready;
+                if let Screen::Loading(loading) = &mut self.screen
+                    && let Some(session) = loading.pending_editor.take()
+                {
+                    self.enter_editor(session);
+                    return true;
+                }
+                false
+            }
+            Err(error) => {
+                tracing::error!(%error, "GPU warmup failed");
+                self.gpu_warmup = GpuWarmup::Failed(error.clone());
+                if let Screen::Loading(loading) = &mut self.screen
+                    && loading.pending_editor.take().is_some()
+                {
+                    self.exit_status = 1;
+                    self.report(error);
+                    return true;
+                }
+                false
+            }
         }
     }
 
@@ -1523,11 +1629,15 @@ impl App {
             redraw = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Screen::Loading(loading) = &mut self.screen
-            && let Some(event) = loading.loader.poll()
         {
-            self.load_event(event, event_loop);
-            redraw = true;
+            redraw |= self.poll_gpu_warmup();
+            if let Screen::Loading(loading) = &mut self.screen
+                && loading.pending_editor.is_none()
+                && let Some(event) = loading.loader.poll()
+            {
+                self.load_event(event, event_loop);
+                redraw = true;
+            }
         }
         let layout = self.layout();
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
@@ -1637,14 +1747,11 @@ impl App {
                 }
             });
         }
-        let frame_interval = self
-            .window()
-            .current_monitor()
-            .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .filter(|&mhz| mhz >= 30_000)
-            .map_or(FRAME, |mhz| {
-                Duration::from_nanos(1_000_000_000_000 / u64::from(mhz))
-            });
+        let frame_interval = if self.ui.refresh_interval.is_zero() {
+            FRAME
+        } else {
+            self.ui.refresh_interval
+        };
         // On Android, winit's NativeActivity overrides ControlFlow::WaitUntil to
         // Duration::ZERO whenever pending_redraw is set. Pace continuous redraws
         // to the display refresh interval so we never spin-loop or overfill the swapchain.
@@ -1744,6 +1851,7 @@ impl ApplicationHandler<Event> for App {
                     event_loop.exit();
                     return;
                 }
+                self.ui.sync_refresh_interval(true);
                 self.sync_android_insets();
                 self.sync_android_chrome();
                 self.window().request_redraw();
@@ -1777,7 +1885,7 @@ impl ApplicationHandler<Event> for App {
         #[cfg(not(target_arch = "wasm32"))]
         let surface = window.surface_handle();
         self.window_preferences = Some(window::Preferences::watch(&self.proxy));
-        self.refresh_system_dark(window.native().theme());
+        self.refresh_system_theme(window.native().theme());
         #[cfg(not(target_arch = "wasm32"))]
         match Gpu::new(surface) {
             Ok(gpu) => {
@@ -1792,6 +1900,14 @@ impl ApplicationHandler<Event> for App {
                     self.ui.wayland_trackpad = nori_winit::Trackpad::attach(self.window());
                 }
                 self.gpu = Some(gpu);
+                let (warmup_tx, warmup_rx) = async_channel::bounded(1);
+                let warmup_proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let result = ika_video_render::Renderer::new().and_then(|mut r| r.warmup());
+                    let _ = warmup_tx.send_blocking(result);
+                    let _ = warmup_proxy.send_event(Event::Wake);
+                });
+                self.gpu_warmup = GpuWarmup::Pending(warmup_rx);
             }
             Err(error) => {
                 self.error = Some(format!("Initialize Nori GPU: {error}"));
@@ -1949,7 +2065,11 @@ impl ApplicationHandler<Event> for App {
             Event::Wake => {
                 self.reactive.flush();
                 #[cfg(not(target_arch = "wasm32"))]
-                self.tick(event_loop);
+                {
+                    self.tick(event_loop);
+                    return;
+                }
+                #[cfg(target_arch = "wasm32")]
                 if self.ui.occluded {
                     return;
                 }
@@ -2012,13 +2132,14 @@ impl ApplicationHandler<Event> for App {
                 }
                 return;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_arch = "wasm32"))]
             Event::WindowPreferences => {
+                #[cfg(any(target_os = "linux", windows, target_os = "android"))]
                 self.window_preferences
                     .as_mut()
                     .expect("active Nori preferences")
                     .reload();
-                self.refresh_system_dark(self.window().theme());
+                self.refresh_system_theme(self.window().theme());
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Event::MenuBar(id) => {
@@ -2231,17 +2352,23 @@ impl App {
                     }
                 }
             }
-            WindowEvent::Moved(_)
-                if self.ui.dropdown.is_some()
+            WindowEvent::Moved(_) => {
+                self.on_window_geometry_changed(false);
+                if !(self.ui.dropdown.is_some()
                     || (matches!(self.screen, Screen::Launcher(_))
                         && self.appearance().style == Style::LiquidGlass
-                        && self.gpu.as_ref().is_some_and(|g| g.transparent_surface)) => {}
+                        && self.gpu.as_ref().is_some_and(|g| g.transparent_surface)))
+                {
+                    return;
+                }
+            }
             WindowEvent::Focused(true) => {
                 #[cfg(target_os = "android")]
                 {
-                    if let Some(dark) = self.system_dark() {
-                        self.set_system_dark(dark);
+                    if let Some(prefs) = self.window_preferences.as_mut() {
+                        prefs.reload();
                     }
+                    self.refresh_system_theme(self.window().theme());
                     if matches!(self.screen, Screen::Launcher(_)) {
                         self.refresh_catalog();
                         match nori_sys::android::call("dialog", "")
@@ -2257,7 +2384,11 @@ impl App {
                 }
             }
             WindowEvent::ThemeChanged(theme) => {
-                self.refresh_system_dark(Some(theme));
+                #[cfg(any(windows, target_os = "android"))]
+                if let Some(prefs) = self.window_preferences.as_mut() {
+                    prefs.reload();
+                }
+                self.refresh_system_theme(Some(theme));
                 return;
             }
             WindowEvent::Occluded(occluded) => {
@@ -2267,6 +2398,10 @@ impl App {
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.on_window_geometry_changed(matches!(
+                    event,
+                    WindowEvent::ScaleFactorChanged { .. }
+                ));
                 // Redraw synchronously on resize so live-resize loops on macOS,
                 // Windows, and Linux animate smoothly without stretching or stalling.
                 self.redraw(event_loop);
@@ -2420,6 +2555,7 @@ impl App {
             LoadEvent::Ready {
                 project, forced, ..
             } => {
+                let _ = self.poll_gpu_warmup();
                 let session = match EditorSession::with_preferences(
                     *project,
                     &forced,
@@ -2432,7 +2568,24 @@ impl App {
                         return;
                     }
                 };
-                self.enter_editor(session);
+                match &self.gpu_warmup {
+                    GpuWarmup::Ready | GpuWarmup::Idle => self.enter_editor(session),
+                    GpuWarmup::Pending(_) => {
+                        if let Screen::Loading(loading) = &mut self.screen {
+                            loading.pending_editor = Some(session);
+                            self.status =
+                                shrimply_i18n::text("Preparing GPU renderer…").into_owned();
+                            self.ui.dialog = None;
+                        } else {
+                            self.enter_editor(session);
+                        }
+                    }
+                    GpuWarmup::Failed(error) => {
+                        let error = error.clone();
+                        self.exit_status = 1;
+                        self.report(error);
+                    }
+                }
                 return;
             }
             LoadEvent::Canceled => {

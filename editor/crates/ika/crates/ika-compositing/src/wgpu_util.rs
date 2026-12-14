@@ -47,7 +47,9 @@ impl Stage<wgpu::RenderPipeline> {
             &[Some(color_attachment(
                 target,
                 None,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                // SAFETY: `Stage::fullscreen` uses `blend: None` and `ColorWrites::ALL`,
+                // and `draw` renders a fullscreen triangle overwriting every pixel in `target`.
+                wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
                 wgpu::StoreOp::Store,
             ))],
             None,

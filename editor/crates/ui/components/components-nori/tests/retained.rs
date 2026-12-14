@@ -1431,8 +1431,8 @@ fn fullscreen_palette_follows_adwaita_osd_and_the_material_seed() {
 
     let seed = panko::Color::from_srgba(light.colors.accent_bg.to_array());
     let options = ThemeColors {
-        primary: None,
-        material_seed: Some(seed),
+        accent: Some(seed),
+        material: None,
     };
     let dark = activate_with(Style::MaterialExpressive, true, options);
     let parent = activate_with(Style::MaterialExpressive, false, options);

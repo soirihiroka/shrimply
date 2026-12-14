@@ -222,6 +222,7 @@ impl Renderer {
             self.export_staging = Some((staging, total));
         }
         let staging = &self.export_staging.as_ref().unwrap().0;
+        let _ = self.flush_frame_encoder();
         let mut encoder =
             self.device
                 .device
@@ -238,6 +239,7 @@ impl Renderer {
         encoder.copy_buffer_to_buffer(y_buf.raw(), 0, staging, 0, y_copy);
         encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, staging, y_copy, uv_copy);
         let submission = self.device.queue.submit(Some(encoder.finish()));
+        self.reset_uniform_cursor();
         wgpu_util::map_buffer_sync(&self.device.device, staging, submission)?;
         let result = (|| -> Result<(), String> {
             let mapped = staging

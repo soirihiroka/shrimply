@@ -77,16 +77,22 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
     let raw = path
         .to_str()
         .ok_or_else(|| "database path must be UTF-8".to_string())?;
+    let multiprocess = raw != ":memory:";
     #[cfg(target_os = "linux")]
-    if raw != ":memory:" && !IO_URING_DISABLED.load(Ordering::Relaxed) {
+    if multiprocess && !IO_URING_DISABLED.load(Ordering::Relaxed) {
         match Builder::new_local(raw)
+            .experimental_multiprocess_wal(true)
             .with_io(turso::IoBackend::IoUring)
             .build()
             .await
         {
             Ok(db) => return Ok(db),
             Err(error) => {
-                if let Ok(db) = Builder::new_local(raw).build().await {
+                if let Ok(db) = Builder::new_local(raw)
+                    .experimental_multiprocess_wal(true)
+                    .build()
+                    .await
+                {
                     if !IO_URING_DISABLED.swap(true, Ordering::Relaxed) {
                         eprintln!(
                             "Turso io_uring unavailable ({error}); falling back to syscall I/O"
@@ -99,6 +105,7 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
         }
     }
     Builder::new_local(raw)
+        .experimental_multiprocess_wal(multiprocess)
         .build()
         .await
         .map_err(|error| error.to_string())

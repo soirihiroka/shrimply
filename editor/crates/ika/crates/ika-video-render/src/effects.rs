@@ -1,9 +1,11 @@
 use crate::{
     Buffer, Renderer, Submission,
     device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
+    renderer::BindGroupKey,
 };
 use ika_compositing::wgpu_util::{self, Stage};
 use shrimply_render_core::background_shader as bg;
+use std::{num::NonZeroU64, sync::Arc};
 
 impl Renderer {
     pub fn mesh_flow(
@@ -72,42 +74,64 @@ impl Renderer {
     ) -> Result<(Buffer, Submission), String> {
         let (w, h) = (uniforms.common.width, uniforms.common.height);
         let output = self.allocate(checked_rgba_bytes(w, h, "Background")?)?;
-        let device = &self.device.device;
-        let (stage, uniform_buf) = self.background.get_or_insert_with(|| {
-            let module = wgpu_util::wgsl_module(device, "Ika background", bg::WGSL);
-            let stage = Stage::compute(device, &module, bg::RENDER_BACKGROUND_ENTRY, 0);
-            let buf = wgpu_util::buffer(
-                device,
-                "Background uniforms",
-                size_of::<bg::BackgroundUniforms>() as u64,
-                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            );
-            (stage, buf)
-        });
-        self.device
-            .queue
-            .write_buffer(uniform_buf, 0, uniforms.as_bytes());
-        let bind_group = wgpu_util::bind_group(
-            device,
-            "Background bind group",
-            &stage.layout,
-            &[
-                wgpu_util::bg_buf(bg::OUTPUT_PIXELS_BINDING, output.raw()),
-                wgpu_util::bg_buf(bg::UNIFORMS_BINDING, uniform_buf),
-            ],
+        let stage = self
+            .background
+            .get_or_insert_with(|| {
+                let device = &self.device.device;
+                let module = wgpu_util::wgsl_module(device, "Ika background", bg::WGSL);
+                Arc::new(Stage::compute(
+                    device,
+                    &module,
+                    bg::RENDER_BACKGROUND_ENTRY,
+                    0,
+                ))
+            })
+            .clone();
+        let uniform_size = size_of::<bg::BackgroundUniforms>() as u64;
+        let (uniform_buf, uniform_buf_id, uniform_offset) =
+            self.upload_uniform(uniforms.as_bytes());
+        let mut buffers = [0u64; 8];
+        buffers[0] = output.raw_id();
+        let bind_group = self.cached_bind_group(
+            BindGroupKey {
+                kernel: "__background",
+                uniform: Some((uniform_buf_id, uniform_offset, uniform_size)),
+                buffer_count: 1,
+                buffers,
+            },
+            || {
+                wgpu_util::bind_group(
+                    &self.device.device,
+                    "Background bind group",
+                    &stage.layout,
+                    &[
+                        wgpu_util::bg_buf(bg::OUTPUT_PIXELS_BINDING, output.raw()),
+                        wgpu_util::bg_entry(
+                            bg::UNIFORMS_BINDING,
+                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &uniform_buf,
+                                offset: uniform_offset,
+                                size: NonZeroU64::new(uniform_size),
+                            }),
+                        ),
+                    ],
+                )
+            },
         );
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Render background"),
-        });
         let [wx, wy, _] = bg::RENDER_BACKGROUND_WORKGROUP;
-        wgpu_util::dispatch_compute(
-            &mut encoder,
-            None,
-            &stage.pipeline,
-            &bind_group,
-            [w.div_ceil(wx), h.div_ceil(wy), 1],
-        );
-        let index = self.device.queue.submit(Some(encoder.finish()));
-        Ok((output, Submission::from_index(self.device.clone(), index)))
+        let submission = self.with_encoder("Render background", |encoder, keepalive| {
+            wgpu_util::dispatch_compute(
+                encoder,
+                None,
+                &stage.pipeline,
+                &bind_group,
+                [w.div_ceil(wx), h.div_ceil(wy), 1],
+            );
+            if let Some(keepalive) = keepalive {
+                keepalive.push(output.clone());
+            }
+            Ok(())
+        })?;
+        Ok((output, submission))
     }
 }

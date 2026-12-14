@@ -130,6 +130,7 @@ pub(super) struct Settings {
     sign_in: Query<(Option<String>, String)>,
     error: Option<String>,
     versions: Vec<VersionCheck>,
+    discovery_kind: Option<ServerKind>,
     discovery: Query<Vec<DiscoveredServer>>,
     discoveries: Option<DiscoveryState>,
 }
@@ -162,9 +163,14 @@ impl Settings {
         config: Option<&mut Config>,
     ) {
         if let Some(result) = self.discovery.poll(String::new) {
+            let kind = self.discovery_kind.unwrap_or(ServerKind::Project);
             self.discoveries = Some(match result {
                 Ok(servers) if servers.is_empty() => DiscoveryState {
-                    message: text("No project servers found on this network").into_owned(),
+                    message: match kind {
+                        ServerKind::Project => text("No project servers found on this network"),
+                        ServerKind::Inference => text("No inference servers found on this network"),
+                    }
+                    .into_owned(),
                     ..Default::default()
                 },
                 Ok(servers) => DiscoveryState {
@@ -178,12 +184,16 @@ impl Settings {
                     ..Default::default()
                 },
                 Err(_) => DiscoveryState {
-                    message: text("Could not discover project servers").into_owned(),
+                    message: match kind {
+                        ServerKind::Project => text("Could not discover project servers"),
+                        ServerKind::Inference => text("Could not discover inference servers"),
+                    }
+                    .into_owned(),
                     ..Default::default()
                 },
             });
         }
-        document.project_server_discovery = self.discoveries.clone();
+        document.server_discovery = self.discoveries.clone();
         if let Some(result) = self
             .sign_in
             .poll(|| "Project server sign-in stopped".into())
@@ -337,11 +347,19 @@ impl Settings {
         }
         self.error = None;
         match command {
-            SettingsCommand::ProjectServerDiscover => {
-                self.discovery = Query::spawn(service::discovery::discover);
+            SettingsCommand::ServerDiscover { kind } => {
+                self.discovery_kind = Some(kind);
+                self.discovery = Query::spawn(move || match kind {
+                    ServerKind::Project => service::discovery::discover(),
+                    ServerKind::Inference => service::discovery::discover_compute(),
+                });
+                let message = match kind {
+                    ServerKind::Project => text("Looking for nearby project servers…"),
+                    ServerKind::Inference => text("Looking for nearby inference servers…"),
+                };
                 self.discoveries = Some(DiscoveryState {
                     pending: true,
-                    message: text("Looking for nearby project servers…").into_owned(),
+                    message: message.into_owned(),
                     servers: Vec::new(),
                 });
                 Ok(())
@@ -385,7 +403,7 @@ fn editor(label: &str, url: Option<&str>, enabled: bool) -> SettingsAction {
             cancel_label: text("Cancel").into_owned(),
             pending_label: Some(text("Signing In…").into_owned()),
             probe_server: false,
-            discover_project_servers: url.is_none(),
+            discover_servers: url.is_none().then_some(ServerKind::Project),
             submit: FormSubmit::ProjectServerSignIn(url.map(str::to_owned)),
         }),
     )

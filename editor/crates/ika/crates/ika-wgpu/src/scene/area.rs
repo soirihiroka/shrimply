@@ -36,6 +36,7 @@ fn unpack_key(key: u64) -> (usize, usize) {
 
 struct QuadEmitter {
     draw: u32,
+    rows: usize,
     origin: Vec2,
     viewport: Vec2,
     inverse: Affine2,
@@ -51,8 +52,8 @@ impl QuadEmitter {
         edge_count: usize,
     ) -> Result<(), String> {
         let uv = [base as f32, edge_count as f32];
-        let offset = Vec2::new(span.start as f32, (row * ROWS) as f32);
-        let extent = Vec2::new(span.len() as f32, ROWS as f32);
+        let offset = Vec2::new(span.start as f32, (row * self.rows) as f32);
+        let extent = Vec2::new(span.len() as f32, self.rows as f32);
         let vertices = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y].map(|corner| {
             let point = offset + corner * extent;
             let pos = point / self.viewport;
@@ -113,17 +114,26 @@ impl FrameData {
         if !inverse.is_finite() {
             return Ok(start..start);
         }
+        let subpixel = fill.subpixel;
+        let vertical = subpixel.is_some_and(|s| s.axis.y != 0.);
+        let rows = if vertical { 1 } else { ROWS };
+        let pad_x = subpixel.map_or(0., |s| s.axis.x.abs() / 3.);
+        let pad_y = subpixel.map_or(0., |s| s.axis.y.abs() / 3.);
         let origin = gpu::u32_vec2(region.origin);
         let size = gpu::u32_vec2(region.size);
         let mut remaining = MAX_EDGES - self.edges.len();
         for &[ax, ay, bx, by] in fill.edges.iter() {
             let a = shape.transform.transform_point2(Vec2::new(ax, ay)) - origin;
             let b = shape.transform.transform_point2(Vec2::new(bx, by)) - origin;
-            if a.y == b.y || a.x.max(b.x) <= 0. || a.y.max(b.y) <= 0. || a.y.min(b.y) >= size.y {
+            if a.y == b.y
+                || a.x.max(b.x) + pad_x <= 0.
+                || a.y.max(b.y) + pad_y <= 0.
+                || a.y.min(b.y) - pad_y >= size.y
+            {
                 continue;
             }
-            let first = a.y.min(b.y).max(0.) as usize / ROWS;
-            let end = (a.y.max(b.y).min(size.y).ceil() as usize).div_ceil(ROWS);
+            let first = (a.y.min(b.y) - pad_y).max(0.) as usize / rows;
+            let end = ((a.y.max(b.y) + pad_y).min(size.y).ceil() as usize).div_ceil(rows);
             if first >= end {
                 continue;
             }
@@ -131,12 +141,12 @@ impl FrameData {
             scratch.edges.push([a.x, a.y, b.x, b.y]);
             let packed_base = edge_idx << 2;
             for row in first..end {
-                let top = (row * ROWS) as f32;
+                let top = (row * rows) as f32;
                 let x_at = |y: f32| a.x + ((y - a.y) / (b.y - a.y)).clamp(0., 1.) * (b.x - a.x);
-                let x0 = x_at(top);
-                let x1 = x_at(top + ROWS as f32);
-                let left = x0.min(x1).clamp(0., size.x) as usize / WIDTH;
-                let right = (x0.max(x1).clamp(0., size.x).ceil() as usize).div_ceil(WIDTH);
+                let x0 = x_at(top - pad_y);
+                let x1 = x_at(top + rows as f32 + pad_y);
+                let left = (x0.min(x1) - pad_x).clamp(0., size.x) as usize / WIDTH;
+                let right = ((x0.max(x1) + pad_x).clamp(0., size.x).ceil() as usize).div_ceil(WIDTH);
                 remaining = remaining
                     .checked_sub(right.saturating_sub(left) + 1)
                     .ok_or("Ika outline exceeds frame edge budget")?;
@@ -160,9 +170,26 @@ impl FrameData {
             return Ok(start..start);
         }
         scratch.entries.sort_unstable();
-        let draw = self.push_paint(shape, None, region, if fill.even_odd { 10 } else { 9 });
+        let mode = match (subpixel.is_some(), fill.even_odd) {
+            (false, false) => 9,
+            (false, true) => 10,
+            (true, false) => 11,
+            (true, true) => 12,
+        };
+        let draw = self.push_paint(shape, None, region, mode);
+        if let Some(sub) = subpixel {
+            let paint = &mut self.paints[draw as usize];
+            paint.projection[0] = [sub.background[0], sub.background[1], sub.background[2], 0.];
+            paint.projection[1] = [
+                sub.axis.x / 3.,
+                sub.axis.y / 3.,
+                if vertical { 1. } else { 0. },
+                0.,
+            ];
+        }
         let emitter = QuadEmitter {
             draw,
+            rows,
             origin,
             viewport: size,
             inverse,
@@ -172,7 +199,7 @@ impl FrameData {
         let mut i = 0;
         while i < entries.len() {
             let (row, _) = unpack_key(entries[i].0);
-            let top = (row * ROWS) as f32;
+            let top = (row * rows) as f32;
             let mut winding = [0.; ROWS];
             let mut right = region.size[0] as usize;
             while i < entries.len() && (entries[i].0 >> 32) as usize == row {
@@ -216,9 +243,16 @@ impl FrameData {
                 for &(_, packed) in bin_entries {
                     if packed & HAS_DELTA != 0 {
                         let [_, ay, _, by] = edges[(packed >> 2) as usize];
-                        for (k, value) in winding.iter_mut().enumerate() {
-                            let y = top + k as f32;
-                            *value += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                        if let Some(sub) = subpixel.filter(|_| vertical) {
+                            let shift = sub.axis.y / 3.;
+                            for (k, y) in [top - shift, top, top + shift].into_iter().enumerate() {
+                                winding[k] += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                            }
+                        } else {
+                            for (k, value) in winding.iter_mut().enumerate() {
+                                let y = top + k as f32;
+                                *value += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                            }
                         }
                     }
                 }

@@ -9,20 +9,23 @@ pub fn activate(style: Style, dark: bool) -> Theme {
 }
 
 pub fn activate_with(style: Style, dark: bool, options: ThemeColors) -> Theme {
-    let mut tokens = style.tokens(dark, options.material_seed);
-    let override_color = options.primary.map(|color| {
-        let primary = Color::from(color);
-        let white =
-            contrast(primary.to_array(), Color::WHITE.to_array()).expect("opaque RGB contrast");
-        let black =
-            contrast(primary.to_array(), Color::BLACK.to_array()).expect("opaque RGB contrast");
-        let foreground = if white >= black {
-            Color::WHITE
-        } else {
-            Color::BLACK
-        };
-        (primary, foreground)
-    });
+    let mut tokens = style.tokens_with_material(dark, options.accent, options.material);
+    let override_color = (style != Style::MaterialExpressive)
+        .then_some(options.accent)
+        .flatten()
+        .map(|color| {
+            let primary = Color::from(color);
+            let white =
+                contrast(primary.to_array(), Color::WHITE.to_array()).expect("opaque RGB contrast");
+            let black =
+                contrast(primary.to_array(), Color::BLACK.to_array()).expect("opaque RGB contrast");
+            let foreground = if white >= black {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            (primary, foreground)
+        });
     if let Some(palette) = &mut tokens.palette
         && let Some((primary, foreground)) = override_color
     {
@@ -38,15 +41,15 @@ pub fn activate_with(style: Style, dark: bool, options: ThemeColors) -> Theme {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct ThemeColors {
-    pub primary: Option<Color<u8>>,
-    pub material_seed: Option<Color<u8>>,
+    pub accent: Option<Color<u8>>,
+    pub material: Option<[panko::perceptual::material::Expressive; 2]>,
 }
 
 impl ThemeColors {
     pub fn environment() -> Self {
         static ENV: LazyLock<ThemeColors> = LazyLock::new(|| ThemeColors {
-            primary: environment_color("SHRIMPLY_NORI_PRIMARY"),
-            material_seed: environment_color("SHRIMPLY_NORI_MATERIAL_SEED"),
+            accent: environment_color("SHRIMPLY_NORI_PRIMARY"),
+            material: None,
         });
         *ENV
     }

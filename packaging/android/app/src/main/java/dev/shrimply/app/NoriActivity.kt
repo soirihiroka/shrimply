@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
@@ -65,6 +66,12 @@ open class NoriActivity : NativeActivity() {
     private external fun backProgress(progress: Float, swipeEdge: Int, touchY: Float)
     private external fun backCancel()
     private external fun setSafeInsets(left: Int, top: Int, right: Int, bottom: Int)
+    private external fun themeChanged()
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        themeChanged()
+    }
 
     private fun setBackIntercept(intercept: Boolean) {
         if (intercept) {
@@ -106,6 +113,8 @@ open class NoriActivity : NativeActivity() {
     fun nori(action: String, data: String): String? {
         when (action) {
             "dark" -> return resources.configuration.isNightModeActive.toString()
+            "accent" -> return String.format(java.util.Locale.ROOT, "#%06x", getColor(android.R.color.system_accent1_500) and 0xFFFFFF)
+            "materialPalette" -> return materialPalette()
             "insets" -> {
                 val root = window.decorView.rootWindowInsets?.getInsets(INSET_TYPES)
                 val b = if (root != null) intArrayOf(root.left, root.top, root.right, root.bottom) else safeInsets
@@ -165,6 +174,43 @@ open class NoriActivity : NativeActivity() {
             }
         }
         return null
+    }
+
+    private fun materialPalette(): String? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        fun hex(id: Int) = String.format(java.util.Locale.ROOT, "#%06x", getColor(id) and 0xFFFFFF)
+        fun scheme(ids: IntArray) = JSONArray(ids.map(::hex))
+        val light = intArrayOf(
+            android.R.color.system_surface_light,
+            android.R.color.system_surface_bright_light,
+            android.R.color.system_surface_container_highest_light,
+            android.R.color.system_outline_light,
+            android.R.color.system_surface_container_light,
+            android.R.color.system_surface_container_low_light,
+            android.R.color.system_on_surface_light,
+            android.R.color.system_on_surface_variant_light,
+            android.R.color.system_outline_variant_light,
+            android.R.color.system_primary_light,
+            android.R.color.system_on_primary_light,
+            android.R.color.system_secondary_container_light,
+            android.R.color.system_on_secondary_container_light,
+        )
+        val dark = intArrayOf(
+            android.R.color.system_surface_dark,
+            android.R.color.system_surface_bright_dark,
+            android.R.color.system_surface_container_highest_dark,
+            android.R.color.system_outline_dark,
+            android.R.color.system_surface_container_dark,
+            android.R.color.system_surface_container_low_dark,
+            android.R.color.system_on_surface_dark,
+            android.R.color.system_on_surface_variant_dark,
+            android.R.color.system_outline_variant_dark,
+            android.R.color.system_primary_dark,
+            android.R.color.system_on_primary_dark,
+            android.R.color.system_secondary_container_dark,
+            android.R.color.system_on_secondary_container_dark,
+        )
+        return JSONArray(listOf(scheme(light), scheme(dark))).toString()
     }
 
     private fun complete(path: String?) {

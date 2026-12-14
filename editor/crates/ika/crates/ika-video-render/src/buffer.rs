@@ -1,4 +1,4 @@
-use crate::device::Device;
+use crate::device::{Device, PooledBuffer, write_buffer_padded};
 use ika_compositing::wgpu_util;
 use std::sync::Arc;
 
@@ -7,31 +7,31 @@ pub struct Buffer(Arc<Storage>);
 
 struct Storage {
     device: Arc<Device>,
-    raw: wgpu::Buffer,
+    raw: Option<PooledBuffer>,
     len: usize,
     id: u64,
 }
 
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Some(raw) = self.raw.take() {
+            self.device.recycle_buffer(raw);
+        }
+    }
+}
+
 impl Buffer {
-    fn from_raw(device: &Arc<Device>, raw: wgpu::Buffer, len: usize) -> Self {
+    fn from_raw(device: &Arc<Device>, raw: PooledBuffer, len: usize) -> Self {
         Self(Arc::new(Storage {
             device: device.clone(),
-            raw,
+            raw: Some(raw),
             len,
             id: Device::next_buffer_id(),
         }))
     }
 
     pub(crate) fn allocate(device: &Arc<Device>, length: usize) -> Result<Self, String> {
-        let size = (length.max(4) as u64).next_multiple_of(4);
-        let raw = wgpu_util::buffer(
-            &device.device,
-            "Ika GPU buffer",
-            size,
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        );
+        let raw = device.acquire_buffer(length as u64);
         Ok(Self::from_raw(device, raw, length))
     }
 
@@ -39,14 +39,8 @@ impl Buffer {
         if bytes.is_empty() {
             return Self::allocate(device, 0);
         }
-        let raw = wgpu_util::buffer_init_bytes(
-            &device.device,
-            "Ika GPU buffer",
-            bytes,
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        );
+        let raw = device.acquire_buffer(bytes.len() as u64);
+        write_buffer_padded(&device.queue, &raw.raw, 0, bytes);
         Ok(Self::from_raw(device, raw, bytes.len()))
     }
 
@@ -54,8 +48,21 @@ impl Buffer {
         self.0.id
     }
 
+    pub(crate) fn raw_id(&self) -> u64 {
+        self.0
+            .raw
+            .as_ref()
+            .expect("live buffer owns GPU storage")
+            .raw_id
+    }
+
     pub fn raw(&self) -> &wgpu::Buffer {
-        &self.0.raw
+        &self
+            .0
+            .raw
+            .as_ref()
+            .expect("live buffer owns GPU storage")
+            .raw
     }
 
     pub fn len(&self) -> usize {
@@ -84,7 +91,7 @@ impl Buffer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Ika GPU readback"),
                 });
-        encoder.copy_buffer_to_buffer(&self.0.raw, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(self.raw(), 0, &staging, 0, size);
         let submission = self.0.device.queue.submit(Some(encoder.finish()));
         wgpu_util::map_buffer_sync(&self.0.device.device, &staging, submission)?;
         let mapped = staging

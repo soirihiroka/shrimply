@@ -1,5 +1,5 @@
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from http import HTTPStatus
 import logging
 from pathlib import Path
@@ -7,6 +7,7 @@ import subprocess
 import tomllib
 
 import env
+import mdns
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -45,16 +46,29 @@ def read_git_hash() -> str:
 SERVER_GIT_HASH = read_git_hash()
 
 
-@asynccontextmanager
-async def lifespan(_app: Server) -> AsyncGenerator[None]:
-    try:
-        yield
-    finally:
-        resource.shutdown_all()
+def _lifespan(host: str, port: int) -> Callable[[Server], AbstractAsyncContextManager[None]]:
+    @asynccontextmanager
+    async def lifespan(_app: Server) -> AsyncGenerator[None]:
+        advertiser = mdns.start_advertiser(host, port)
+        try:
+            yield
+        finally:
+            if advertiser is not None:
+                advertiser.stop()
+            resource.shutdown_all()
+
+    return lifespan
 
 
-def create_app() -> Server:
-    app = Server(title="Shrimply Server", version=SERVER_VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+def create_app(host: str = env.SERVER_HOST, port: int = env.SERVER_PORT) -> Server:
+    app = Server(
+        title="Shrimply Server",
+        version=SERVER_VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=_lifespan(host, port),
+    )
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"],
         allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Content-Type", "Shrimply-Job-ID"],
@@ -114,7 +128,7 @@ def create_app() -> Server:
 
 def main(host: str, port: int, share: bool) -> None:
     logger.info("Shrimply server listening on http://%s:%d", host, port)
-    create_app().launch(server_name=host, server_port=port, share=share)
+    create_app(host, port).launch(server_name=host, server_port=port, share=share)
 
 
 if __name__ == "__main__":

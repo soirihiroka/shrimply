@@ -119,7 +119,7 @@ impl Scene {
             }
             VideoItemContent::Ebi(_) => {
                 self.ebi_active.insert(item.id);
-                let files = project.project_sources();
+                let files = item.project_text_path().map(|_| project.project_sources());
                 let source = match self.ebi.entry(item.id) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
@@ -131,7 +131,7 @@ impl Scene {
                                 rate: project.fps,
                                 ..Default::default()
                             },
-                            Some(&files),
+                            files.as_ref(),
                         )?;
                         if let Some(backend) = &self.ebi_video_backend {
                             source.set_video_backend(backend.clone());
@@ -152,7 +152,7 @@ impl Scene {
                     project.canvas_size,
                     project.fps,
                     self.strict_sources,
-                    Some(&files),
+                    files.as_ref(),
                 )?;
                 if let Some(error) = source.take_error() {
                     self.ebi_errors.push(error);

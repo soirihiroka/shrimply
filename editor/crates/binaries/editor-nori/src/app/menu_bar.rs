@@ -17,7 +17,8 @@ struct MenuBarKey {
     export_open: bool,
     inspector_open: bool,
     timeline_open: bool,
-    prefs_hash: u64,
+    prefs_version: u64,
+    locale_ptr: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +39,7 @@ enum MenuCommand {
 pub(super) struct SystemMenuBar {
     key: Option<MenuBarKey>,
     commands: Vec<MenuCommand>,
+    prefs_version: Rc<Cell<u64>>,
     #[cfg(target_os = "macos")]
     native: nori_winit::menu_bar::MenuBar,
     #[cfg(target_os = "linux")]
@@ -45,7 +47,18 @@ pub(super) struct SystemMenuBar {
 }
 
 impl SystemMenuBar {
-    pub(super) fn new(window: &WindowHost, proxy: EventLoopProxy<Event>) -> Option<Self> {
+    pub(super) fn new(
+        window: &WindowHost,
+        preferences: &SharedPreferences,
+        proxy: EventLoopProxy<Event>,
+    ) -> Option<Self> {
+        let track_prefs = || {
+            let version = Rc::new(Cell::new(0u64));
+            preferences::connect_weak(preferences, &version, |v, _| {
+                v.set(v.get().wrapping_add(1));
+            });
+            version
+        };
         #[cfg(target_os = "macos")]
         {
             let _ = window;
@@ -55,6 +68,7 @@ impl SystemMenuBar {
             Some(Self {
                 key: None,
                 commands: Vec::new(),
+                prefs_version: track_prefs(),
                 native,
             })
         }
@@ -65,6 +79,7 @@ impl SystemMenuBar {
             Some(Self {
                 key: None,
                 commands: Vec::new(),
+                prefs_version: track_prefs(),
                 linux,
             })
         }
@@ -92,38 +107,21 @@ fn shortcut_for(keymap: &shortcuts::Keymap, command: Shortcut) -> Option<MenuSho
     })
 }
 
-fn prefs_hash(store: &SharedPreferences) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    shrimply_i18n::text("File").hash(&mut h);
-    let keymap = shortcuts::keymap(store);
-    for &cmd in Shortcut::ALL {
-        cmd.id().hash(&mut h);
-        for chord in keymap.bindings(cmd, settings::PLATFORM) {
-            chord.key.hash(&mut h);
-            chord.modifiers.primary.hash(&mut h);
-            chord.modifiers.secondary.hash(&mut h);
-            chord.modifiers.alt.hash(&mut h);
-            chord.modifiers.shift.hash(&mut h);
-        }
-    }
-    h.finish()
-}
-
 impl App {
     pub(super) fn init_menu_bar(&mut self) {
         if self.ui.menu_bar.is_none()
             && let Some(window) = &self.ui.window
         {
-            self.ui.menu_bar = SystemMenuBar::new(window, self.proxy.clone());
+            self.ui.menu_bar = SystemMenuBar::new(window, &self.preferences, self.proxy.clone());
         }
         self.sync_menu_bar();
     }
 
     pub(super) fn sync_menu_bar(&mut self) {
-        if self.ui.menu_bar.is_none() {
+        let Some(bar) = self.ui.menu_bar.as_ref() else {
             return;
-        }
+        };
+        let prefs_version = bar.prefs_version.get();
         let (editing, can_undo, can_redo, inspector_open, timeline_open) = match &self.screen {
             Screen::Editor(editor) => (
                 true,
@@ -143,7 +141,8 @@ impl App {
             export_open: self.export.is_some(),
             inspector_open,
             timeline_open,
-            prefs_hash: prefs_hash(&self.preferences),
+            prefs_version,
+            locale_ptr: shrimply_i18n::text("File").as_ptr() as usize,
         };
         if self
             .ui

@@ -215,7 +215,7 @@ impl App {
         }
         if let Some(scroll) = self.ui.gesture.auto_scroll_mut() {
             scroll.motion(position);
-            self.window().set_cursor(CursorIcon::AllScroll);
+            self.set_cursor(CursorIcon::AllScroll);
             return;
         }
         if self.popup_active() {
@@ -238,7 +238,7 @@ impl App {
             } else {
                 CursorIcon::Default
             };
-            self.window().set_cursor(cursor);
+            self.set_cursor(cursor);
             return;
         }
         let layout = self.layout();
@@ -276,7 +276,7 @@ impl App {
         }
         if self.ui.gesture.is_none() && self.text_motion(position) {
             self.ui.text_cursor = true;
-            self.window().set_cursor(CursorIcon::Text);
+            self.set_cursor(CursorIcon::Text);
             return;
         }
         let code = self
@@ -293,7 +293,7 @@ impl App {
             && let Some(Action::Code(id)) = code
         {
             self.code_pointer(id, position, TouchPhase::Moved);
-            self.window().set_cursor(CursorIcon::Text);
+            self.set_cursor(CursorIcon::Text);
             return;
         }
         self.ui.text_cursor = false;
@@ -305,7 +305,7 @@ impl App {
             CursorIcon::Default
         };
         if self.ui.dialog.is_some() {
-            self.window().set_cursor(cursor);
+            self.set_cursor(cursor);
             return;
         }
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref())
@@ -374,7 +374,7 @@ impl App {
                 };
             }
         }
-        self.window().set_cursor(cursor);
+        self.set_cursor(cursor);
     }
 
     fn leave_code(&mut self, id: CodeId) {
@@ -412,7 +412,7 @@ impl App {
 
     fn sync_preview_cursor(&mut self) {
         let cursor = self.preview_cursor(CursorIcon::Default);
-        self.window().set_cursor(cursor);
+        self.set_cursor(cursor);
     }
 
     fn preview_cursor(&mut self, fallback: CursorIcon) -> CursorIcon {
@@ -441,7 +441,7 @@ impl App {
     }
 
     fn leave_preview(&mut self) {
-        self.window().set_cursor(CursorIcon::Default);
+        self.set_cursor(CursorIcon::Default);
         if std::mem::take(&mut self.ui.cursor_hidden) {
             self.window().set_cursor_visible(true);
         }
@@ -474,7 +474,11 @@ impl App {
         }
         self.finish_scrub(false);
         self.ime(winit::event::Ime::Disabled);
-        self.cancel_drag();
+        if !matches!(self.ui.drag, nori_ui::drag::DragDrop::Idle) {
+            self.cancel_drag();
+            self.ui.last_cursor = CursorIcon::Default;
+            self.window().set_cursor(CursorIcon::Default);
+        }
         self.ui.cancel_controls();
         self.end_pull(true);
         self.cancel_touch_scroll();
@@ -649,7 +653,7 @@ impl App {
                 .or_else(|| self.canvas_press(position, button, true, false));
             if let Some(scroll) = result.auto_scroll(position, || self.scroll_axes(position)) {
                 self.ui.gesture = Gesture::AutoScroll(scroll);
-                self.window().set_cursor(CursorIcon::AllScroll);
+                self.set_cursor(CursorIcon::AllScroll);
             }
             return;
         }
@@ -1072,7 +1076,7 @@ impl App {
         };
         if self.scroll_axes(origin).is_none() {
             self.ui.gesture = Gesture::None;
-            self.window().set_cursor(CursorIcon::Default);
+            self.set_cursor(CursorIcon::Default);
             return true;
         }
         let delta = self
@@ -1429,10 +1433,23 @@ impl App {
                 self.trackpad_update(phase, pan, 1.0, false);
                 return;
             }
+            #[cfg(target_os = "macos")]
+            {
+                self.ui.trackpad_momentum = nori_winit::macos_scroll_is_momentum();
+                if self.ui.trackpad_momentum {
+                    if self.ui.trackpad.take().is_some() {
+                        self.end_pull(self.ui.dialog.is_some());
+                    }
+                } else if phase == TouchPhase::Started {
+                    self.ui.trackpad = self
+                        .ui
+                        .pointer
+                        .position
+                        .map(nori_ui::scale::ScrollGesture::new);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
             if phase == TouchPhase::Started {
-                // macOS AppKit emits a second Started..Ended pair immediately (~8-16ms)
-                // after finger lift for trackpad momentum. Treat that continuation as
-                // momentum rather than a live finger pull.
                 self.ui.trackpad_momentum = self
                     .ui
                     .last_trackpad_end
@@ -1463,8 +1480,11 @@ impl App {
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                 let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
-                self.ui.last_trackpad_end =
-                    (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    self.ui.last_trackpad_end =
+                        (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
+                }
                 self.ui.trackpad = None;
                 self.end_pull(
                     was_momentum || phase == TouchPhase::Cancelled || self.ui.dialog.is_some(),
@@ -1924,6 +1944,7 @@ impl App {
         {
             self.cancel_drag();
             self.ui.cancel_controls();
+            self.ui.last_cursor = CursorIcon::Default;
             self.window().set_cursor(CursorIcon::Default);
             return;
         }

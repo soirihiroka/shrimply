@@ -365,12 +365,7 @@ fn navigation(
         if sidebar.is_none() {
             sheet.back_button(ui, Action::SettingsBack);
         }
-        let background = if theme.style == Style::LiquidGlass {
-            theme.colors.view_bg
-        } else {
-            theme.colors.window_bg
-        };
-        nori_ui::Sheet::title(ui, sheet.header, &dialog.title, background);
+        nori_ui::Sheet::title(ui, sheet.header, &dialog.title, theme.colors.window_bg);
         let insets = sheet_scrollbar_insets(sheet.content, bounds, ui.colors().dialog_radius);
         draw_page(dialog, ui, sheet.content, insets, appearance, false);
     }

@@ -107,10 +107,17 @@ impl CoverageBatch {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SubpixelFill {
+    pub(crate) background: [f32; 3],
+    pub(crate) axis: Vec2,
+}
+
 #[derive(Clone)]
 pub struct PreparedFill {
     pub(crate) edges: Arc<Vec<[f32; 4]>>,
     pub(crate) even_odd: bool,
+    pub(crate) subpixel: Option<SubpixelFill>,
     bounds: Rect,
 }
 
@@ -130,6 +137,7 @@ impl PreparedFill {
             bounds: Rect::from_points(edges.iter().map(|&[x, y, ..]| draw::Point::new(x, y))),
             edges: Arc::new(edges),
             even_odd: rule == FillRule::EvenOdd,
+            subpixel: None,
         }
     }
 
@@ -721,33 +729,21 @@ impl Canvas {
         background: Color,
         axis: Vec2,
     ) {
-        use panko::LayerBlendMode;
         let scale = self.pixel_scale();
-        if foreground.a != 1.0 || background.a != 1.0 || scale.min_element() <= 0.0 {
+        if foreground.a != 1.0
+            || background.a != 1.0
+            || scale.min_element() <= 0.0
+            || axis == Vec2::ZERO
+        {
             self.fill_prepared(fill, foreground);
             return;
         }
-        for (index, (fg, bg)) in foreground
-            .to_rgb_array()
-            .into_iter()
-            .zip(background.to_rgb_array())
-            .enumerate()
-        {
-            if fg == bg {
-                continue;
-            }
-            let (mode, neutral, component) = if fg > bg {
-                (LayerBlendMode::Screen, 0.0, (fg - bg) / (1.0 - bg))
-            } else {
-                (LayerBlendMode::Multiply, 1.0, fg / bg)
-            };
-            let mut rgb = [neutral; 3];
-            rgb[index] = component;
-            self.save_layer_with(1.0, LayerEffect::Blend(mode));
-            self.translate(axis * ((1.0 - index as f32) / 3.0) / scale);
-            self.fill_prepared(fill, Color::from(rgb));
-            self.restore();
-        }
+        let mut subpixel = fill.clone();
+        subpixel.subpixel = Some(SubpixelFill {
+            background: background.to_rgb_array(),
+            axis,
+        });
+        self.paint_outline(subpixel, Brush::solid(foreground));
     }
 
     pub fn fill_brush(

@@ -69,6 +69,7 @@ impl Cache {
         };
         let view = manim.render_texture_view(slot_id, &frame.prepared, frame.frame_index)?;
         let (buffer, submission) = gpu.pack_texture_view(&view)?;
+        let _ = gpu.flush_frame_encoder();
         submission.wait()?;
         self.slots.map.insert(
             frame.item_id,

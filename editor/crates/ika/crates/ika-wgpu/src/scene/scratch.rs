@@ -8,12 +8,12 @@ use std::{
 };
 use wgpu::{TextureFormat, TextureUsages};
 
-// Browser WebGPU has no transient attachments. One UHD 4x color target
-// alone consumes 126.6 MiB, so it must fit alongside the UI attachments.
-#[cfg(target_arch = "wasm32")]
+// Retain enough scratch VRAM for UHD/Retina 4x color + backdrop + blur targets
+// without per-frame eviction thrashing.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 const MAX_RETAINED_BYTES: usize = 256 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_RETAINED_BYTES: usize = 128 * 1024 * 1024;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+const MAX_RETAINED_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RETAINED_TEXTURES: usize = 96;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -136,7 +136,12 @@ impl Scratch {
                 1,
                 attachment | TextureUsages::COPY_SRC,
             ),
-            Kind::ResolvedLayer => ("Ika layer color", format, 1, sampled),
+            Kind::ResolvedLayer => (
+                "Ika layer color",
+                format,
+                1,
+                sampled | TextureUsages::COPY_SRC,
+            ),
             Kind::FilteredLayer => ("Ika filtered layer color", format, 1, sampled),
             Kind::Multisample => (
                 "Ika layer multisample color",
@@ -164,7 +169,12 @@ impl Scratch {
                 SPATIAL_SAMPLES,
                 sampled,
             ),
-            Kind::Backdrop => ("Ika backdrop snapshot", format, 1, sampled),
+            Kind::Backdrop => (
+                "Ika backdrop snapshot",
+                format,
+                1,
+                sampled | TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
+            ),
             Kind::BackdropHorizontal => ("Ika horizontal Gaussian", format, 1, sampled),
             Kind::BackdropGaussian => ("Ika Gaussian backdrop", format, 1, sampled),
         };
@@ -176,10 +186,10 @@ impl Scratch {
             view,
             texture,
         });
-        // Transient attachments stay on-chip on Vulkan TBDR and should not evict
-        // real retained scratch attachments at full MSAA byte cost.
+        // Transient attachments are memoryless on TBDR GPUs and should never
+        // evict real retained scratch attachments on any platform.
         let charged_samples = if usage.contains(TextureUsages::TRANSIENT_ATTACHMENT) {
-            if cfg!(target_os = "android") { 0 } else { 1 }
+            0
         } else {
             samples as usize
         };

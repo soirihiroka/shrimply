@@ -24,6 +24,7 @@ impl RowGroup {
                 inner: 0.,
                 gap,
                 separator: None,
+                border: None,
                 card_shadow: false,
             },
         }
@@ -149,5 +150,11 @@ impl RowGroup {
                 .rect_filled(card, self.style.outer, self.style.fill);
         }
         ui.with_rounded_clip(card, self.style.outer, |ui| draw(ui, content));
+        if fill
+            && visible
+            && let Some(border) = self.style.border
+        {
+            ui.painter.stroke_inside(card, self.style.outer, 1., border);
+        }
     }
 }

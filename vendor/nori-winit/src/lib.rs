@@ -11,6 +11,8 @@ mod window;
 mod x11;
 
 pub use resize::ResizeBorder;
+#[cfg(target_os = "macos")]
+pub use window::macos_scroll_is_momentum;
 pub use window::{
     Command, DragSource, Outcome, PointerLock, TitleAction, Titlebar, WindowBuilder, WindowHost,
 };
@@ -100,14 +102,16 @@ mod macos_blur {
 
     impl Backdrop {
         pub(super) fn update(&mut self, window: &Window, area: Option<Rect>) -> bool {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return false;
-            };
             let Some(area) = area else {
-                if let Some(effect) = self.view.take() {
+                if let Some(effect) = self.view.take()
+                    && MainThreadMarker::new().is_some()
+                {
                     effect.removeFromSuperview();
                 }
                 self.last = None;
+                return false;
+            };
+            let Some(mtm) = MainThreadMarker::new() else {
                 return false;
             };
             let Ok(handle) = window.window_handle() else {

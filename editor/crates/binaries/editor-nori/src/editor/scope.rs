@@ -30,8 +30,6 @@ impl Editor {
             #[cfg(target_arch = "wasm32")]
             |item, window| self.media.scope_samples(item, window),
         );
-        let device = gpu.renderer.device();
-        let queue = gpu.renderer.queue();
         let (context, selection) = self.scope.menu();
         let mode = selection.rgb();
         let key = (context == Some(scopes::Context::Audio) && mode.is_none())
@@ -45,37 +43,51 @@ impl Editor {
         if let Some(mode) = mode {
             use ika::gpu::waveform;
             #[cfg(not(target_arch = "wasm32"))]
-            let view = {
+            {
                 let target = self.media.scope_target();
-                frame
-                    .and_then(|f| f.scope_source(target.as_deref()))
-                    .map(|(buffer, size)| gpu.buffer_view(buffer, size, false))
-                    .transpose()?
-            };
-            let device = gpu.renderer.device();
-            let queue = gpu.renderer.queue();
-            let plot = self
-                .waveform
-                .get_or_insert_with(|| waveform::Waveform::new(device));
-            #[cfg(not(target_arch = "wasm32"))]
-            plot.update(
-                device,
-                queue,
-                view.as_ref(),
-                waveform::Options {
+                let source = frame.and_then(|f| f.scope_source(target.as_deref()));
+                let options = waveform::Options {
                     mode,
                     ..Default::default()
-                },
-            )?;
+                };
+                let rgb_key = (
+                    source.map(|(buffer, _)| buffer.id()),
+                    options.mode,
+                    options.premultiplied,
+                );
+                let needs_update = self.waveform.is_none() || self.rgb_plot != Some(rgb_key);
+                let view = if needs_update {
+                    source
+                        .map(|(buffer, size)| gpu.buffer_view(buffer, size, false))
+                        .transpose()?
+                } else {
+                    None
+                };
+                let device = gpu.renderer.device();
+                let queue = gpu.renderer.queue();
+                let plot = self
+                    .waveform
+                    .get_or_insert_with(|| waveform::Waveform::new(device));
+                if needs_update {
+                    plot.update(device, queue, view.as_ref(), options)?;
+                    self.rgb_plot = Some(rgb_key);
+                }
+            }
             #[cfg(target_arch = "wasm32")]
-            self.media.video.plot(
-                &mut self.media.sources.borrow_mut(),
-                &self.session.project.borrow(),
-                &self.session.selection_state,
-                &mut gpu.renderer,
-                plot,
-                mode,
-            )?;
+            {
+                let plot = self
+                    .waveform
+                    .get_or_insert_with(|| waveform::Waveform::new(gpu.renderer.device()));
+                self.media.video.plot(
+                    &mut self.media.sources.borrow_mut(),
+                    &self.session.project.borrow(),
+                    &self.session.selection_state,
+                    &mut gpu.renderer,
+                    plot,
+                    mode,
+                )?;
+            }
+            let plot = self.waveform.as_ref().expect("initialized RGB waveform");
             // The compute output is already a sampleable premultiplied texture.
             canvas.rect(
                 ika_rect(bounds),
@@ -90,6 +102,8 @@ impl Editor {
             );
             return Ok(());
         }
+        let device = gpu.renderer.device();
+        let queue = gpu.renderer.queue();
         let recording = self
             .scope
             .canvas(viewport, &mut self.scope_audio, device, queue)?;

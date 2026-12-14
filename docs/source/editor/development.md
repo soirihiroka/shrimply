@@ -67,8 +67,7 @@ Optional environment variables override saved appearance at launch:
 | Variable | Example | Effect |
 | --- | --- | --- |
 | `SHRIMPLY_NORI_THEME` | `material-expressive` | Overrides window style (`liquid-glass` on macOS, `material-expressive` on Android, `adwaita` elsewhere). |
-| `SHRIMPLY_NORI_PRIMARY` | `#005fb8` | Overrides primary accent color. |
-| `SHRIMPLY_NORI_MATERIAL_SEED` | `#6750a4` | Overrides the Material seed accent. |
+| `SHRIMPLY_NORI_PRIMARY` | `#005fb8` | Overrides the theme accent color (and Material Expressive seed). |
 
 ## Licensing
 

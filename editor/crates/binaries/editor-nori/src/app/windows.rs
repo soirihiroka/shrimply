@@ -42,11 +42,15 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         nori_sys::clipboard::attach(window.native());
         window.show(transparent);
+        let refresh_monitor = window.native().current_monitor();
+        let refresh_interval = monitor_refresh_interval(refresh_monitor.as_ref());
         Box::new(WindowState {
             controls: Controls::mounted(nori_ui::Mount::new(&self.reactive, move || {
                 host.request_redraw()
             })),
             window: Some(window),
+            refresh_monitor,
+            refresh_interval,
             #[cfg(not(target_arch = "wasm32"))]
             access_adapter: Some(adapter),
             frame_reaction: Some(

@@ -26,6 +26,7 @@ const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "text_font_family";
 pub(crate) const KEY_COMPUTE_SERVER_URLS: &str = "compute_server_urls";
 const KEY_PROJECT_SERVER_URLS: &str = "project_server_urls";
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
+pub const DEFAULT_COMPUTE_SERVER_PORT: u16 = 8787;
 
 const MIN_CAPTION_FONT_SIZE: f32 = 8.0;
 const MAX_CAPTION_FONT_SIZE: f32 = 240.0;
@@ -75,7 +76,6 @@ pub enum NoriAppearance {
     Style,
     ColorScheme,
     Primary,
-    MaterialSeed,
 }
 
 impl NoriAppearance {
@@ -84,7 +84,6 @@ impl NoriAppearance {
             Self::Style => "nori_style",
             Self::ColorScheme => "nori_color_scheme",
             Self::Primary => "nori_primary",
-            Self::MaterialSeed => "nori_material_seed",
         }
     }
 }
@@ -104,7 +103,7 @@ macro_rules! define_preferences {
             )*
         }
     ) => {
-        #[derive(Clone)]
+        #[derive(Clone, PartialEq)]
         pub struct PreferencesSnapshot {
             pub shortcuts: shortcuts::Keymap,
             pub editor_layout: EditorLayout,
@@ -499,23 +498,32 @@ impl PreferenceListenerEntry {
 pub struct PreferencesStore {
     snapshot: PreferencesSnapshot,
     conn: Option<Connection>,
+    revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    raw_rows: Option<Vec<(String, String)>>,
     listeners: Vec<PreferenceListenerEntry>,
 }
 
 impl PreferencesStore {
     fn new_with_conn(conn: Option<Connection>) -> Self {
+        let snapshot = PreferencesSnapshot::load(conn.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw_rows = conn.as_ref().and_then(|c| read_all_raw(c).ok());
         Self {
-            snapshot: PreferencesSnapshot::load(conn.as_ref()),
+            snapshot,
             conn,
+            revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            raw_rows,
             listeners: Vec::new(),
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_with_defaults() -> SharedPreferences {
+fn open_db() -> Option<Connection> {
     let path = settings_db_path();
-    let conn = db::run(async {
+    db::run(async {
         let conn = db::open(&path)
             .await
             .map_err(|e| format!("Could not open preferences DB at {}: {e}", path.display()))?;
@@ -547,8 +555,12 @@ pub fn open_with_defaults() -> SharedPreferences {
         Ok(conn)
     })
     .inspect_err(|error| tracing::warn!("{error}"))
-    .ok();
-    Rc::new(RefCell::new(PreferencesStore::new_with_conn(conn)))
+    .ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_with_defaults() -> SharedPreferences {
+    Rc::new(RefCell::new(PreferencesStore::new_with_conn(open_db())))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -564,6 +576,87 @@ pub fn open_with_defaults() -> SharedPreferences {
 
 pub fn snapshot(store: &SharedPreferences) -> PreferencesSnapshot {
     store.borrow().snapshot.clone()
+}
+
+pub fn revision(store: &SharedPreferences) -> u64 {
+    store.borrow().revision
+}
+
+pub fn refresh(store: &SharedPreferences) -> bool {
+    let mut state = store.borrow_mut();
+    if !sync_from_db(&mut state) {
+        return false;
+    }
+    notify_listeners(state);
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_all_raw(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    db::run(db::query_all(
+        conn,
+        "SELECT key, CAST(value AS TEXT) FROM key_values ORDER BY key",
+        (),
+        |row| {
+            let key = row.get::<String>(0).map_err(|e| e.to_string())?;
+            let value = row.get::<String>(1).map_err(|e| e.to_string())?;
+            Ok((key, value))
+        },
+    ))
+}
+
+fn ensure_conn(state: &mut PreferencesStore) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if state.conn.is_none() {
+        state.conn = open_db();
+        state.raw_rows = None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = state;
+}
+
+fn record_raw_row(state: &mut PreferencesStore, key: &str, value: String) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(rows) = &mut state.raw_rows {
+        match rows.binary_search_by(|(k, _)| k.as_str().cmp(key)) {
+            Ok(index) => rows[index].1 = value,
+            Err(index) => rows.insert(index, (key.to_owned(), value)),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (state, key, value);
+}
+
+fn sync_from_db(state: &mut PreferencesStore) -> bool {
+    ensure_conn(state);
+    let Some(conn) = state.conn.as_ref() else {
+        return false;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Ok(rows) = read_all_raw(conn) else {
+            return false;
+        };
+        if state.raw_rows.as_ref() == Some(&rows) {
+            return false;
+        }
+        let next = PreferencesSnapshot::load(Some(conn));
+        state.raw_rows = read_all_raw(conn).ok().or(Some(rows));
+        if next != state.snapshot {
+            state.snapshot = next;
+            return true;
+        }
+        false
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let next = PreferencesSnapshot::load(Some(conn));
+        if next != state.snapshot {
+            state.snapshot = next;
+            return true;
+        }
+        false
+    }
 }
 
 pub fn connect(store: &SharedPreferences, listener: impl Fn(PreferencesSnapshot) + 'static) {
@@ -600,15 +693,24 @@ fn update_pref<T: PartialEq>(
     encode: impl FnOnce(&T) -> String,
 ) {
     let mut state = store.borrow_mut();
+    let synced = sync_from_db(&mut state);
     if *field(&mut state.snapshot) == next {
+        if synced {
+            notify_listeners(state);
+        }
         return;
     }
+    let encoded = encode(&next);
     if let Some(conn) = &state.conn
-        && let Err(error) = write_string(conn, key, &encode(&next))
+        && let Err(error) = write_string(conn, key, &encoded)
     {
         tracing::warn!(key, %error, "Could not write preference");
+        if synced {
+            notify_listeners(state);
+        }
         return;
     }
+    record_raw_row(&mut state, key, encoded);
     *field(&mut state.snapshot) = next;
     notify_listeners(state);
 }
@@ -637,8 +739,16 @@ pub fn set_nori_appearance(
     preference: NoriAppearance,
     value: &str,
 ) -> Result<(), String> {
-    if let Some(conn) = &store.borrow().conn {
+    let mut state = store.borrow_mut();
+    ensure_conn(&mut state);
+    let wrote = if let Some(conn) = &state.conn {
         write_string(conn, preference.key(), value).map_err(|e| e.to_string())?;
+        true
+    } else {
+        false
+    };
+    if wrote {
+        record_raw_row(&mut state, preference.key(), value.to_owned());
     }
     Ok(())
 }
@@ -667,13 +777,17 @@ pub(crate) fn update_server_urls(
     value: Option<String>,
 ) -> Result<(), String> {
     let mut state = store.borrow_mut();
+    let synced = sync_from_db(&mut state);
     let mut urls = field(&mut state.snapshot).clone();
     let mut index = urls.len();
     if let Some(previous) = previous {
-        index = urls
-            .iter()
-            .position(|url| url == previous)
-            .ok_or("Server selection is no longer available")?;
+        let Some(pos) = urls.iter().position(|url| url == previous) else {
+            if synced {
+                notify_listeners(state);
+            }
+            return Err("Server selection is no longer available".into());
+        };
+        index = pos;
         urls.remove(index);
     }
     if let Some(url) = value
@@ -682,11 +796,16 @@ pub(crate) fn update_server_urls(
         urls.insert(index, url);
     }
     if *field(&mut state.snapshot) == urls {
+        if synced {
+            notify_listeners(state);
+        }
         return Ok(());
     }
+    let encoded = urls.join("\n");
     if let Some(conn) = &state.conn {
-        write_string(conn, key, &urls.join("\n")).map_err(|e| e.to_string())?;
+        write_string(conn, key, &encoded).map_err(|e| e.to_string())?;
     }
+    record_raw_row(&mut state, key, encoded);
     *field(&mut state.snapshot) = urls;
     notify_listeners(state);
     Ok(())
@@ -707,15 +826,7 @@ pub fn update_project_server(
     )
 }
 
-pub fn normalize_project_server_url(value: &str) -> Result<String, &'static str> {
-    let url = normalize_server_url(value)?;
-    if url.contains(['@', '?', '#']) {
-        return Err("Enter a project server base URL without credentials, query, or fragment");
-    }
-    Ok(url)
-}
-
-pub(crate) fn normalize_server_url(value: &str) -> Result<String, &'static str> {
+fn validate_http_url(value: &str) -> Result<String, &'static str> {
     let value = value.trim().trim_end_matches('/');
     let rest = value
         .strip_prefix("http://")
@@ -729,6 +840,94 @@ pub(crate) fn normalize_server_url(value: &str) -> Result<String, &'static str> 
         return Err("Enter a valid server URL");
     }
     Ok(value.to_string())
+}
+
+fn split_authority(rest: &str) -> (&str, &str) {
+    match rest.find(['/', '?', '#']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    }
+}
+
+fn split_host_port(authority: &str) -> Result<(&str, Option<u16>), &'static str> {
+    let parse_port = |port_str: &str| {
+        port_str
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p != 0)
+            .ok_or("Enter a valid server URL")
+    };
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']').ok_or("Enter a valid server URL")?;
+        if host.is_empty() {
+            return Err("Server URL must include a host");
+        }
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("Enter a valid server URL");
+        }
+        let bracketed = &authority[..host.len() + 2];
+        if tail.is_empty() {
+            return Ok((bracketed, None));
+        }
+        let port_str = tail.strip_prefix(':').ok_or("Enter a valid server URL")?;
+        return Ok((bracketed, Some(parse_port(port_str)?)));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') {
+            return Err("Enter a valid server URL");
+        }
+        return Ok((host, Some(parse_port(port_str)?)));
+    }
+    if authority.contains(['[', ']']) {
+        return Err("Enter a valid server URL");
+    }
+    Ok((authority, None))
+}
+
+pub fn normalize_project_server_url(value: &str) -> Result<String, &'static str> {
+    let url = validate_http_url(value)?;
+    if url.contains(['@', '?', '#']) {
+        return Err("Enter a project server base URL without credentials, query, or fragment");
+    }
+    Ok(url)
+}
+
+pub(crate) fn normalize_server_url(value: &str) -> Result<String, &'static str> {
+    let value = value.trim().trim_end_matches('/');
+    if value.is_empty() {
+        return Err("Server URL must include a host");
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err("Enter a valid server URL");
+    }
+    if value.contains("://") {
+        let url = validate_http_url(value)?;
+        let (http, rest) = match url.strip_prefix("http://") {
+            Some(rest) => (true, rest),
+            None => (false, url.strip_prefix("https://").unwrap_or_default()),
+        };
+        let (authority, suffix) = split_authority(rest);
+        if !authority.contains('@') {
+            let (_, port) = split_host_port(authority)?;
+            if http && port.is_none() && suffix.is_empty() {
+                return Ok(format!("http://{authority}:{DEFAULT_COMPUTE_SERVER_PORT}"));
+            }
+        }
+        return Ok(url);
+    }
+    if let Ok(std::net::IpAddr::V6(ip)) = value.parse::<std::net::IpAddr>() {
+        return Ok(format!("http://[{ip}]:{DEFAULT_COMPUTE_SERVER_PORT}"));
+    }
+    let (authority, suffix) = split_authority(value);
+    if authority.is_empty() {
+        return Err("Server URL must include a host");
+    }
+    if authority.contains(['\\', '@']) {
+        return Err("Enter a valid server URL");
+    }
+    let (host, port) = split_host_port(authority)?;
+    let port = port.unwrap_or(DEFAULT_COMPUTE_SERVER_PORT);
+    validate_http_url(&format!("http://{host}:{port}{suffix}"))
 }
 
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
@@ -754,14 +953,26 @@ pub fn preview_image_folder(store: &SharedPreferences) -> Option<PathBuf> {
 }
 
 pub fn set_preview_image_folder(store: &SharedPreferences, path: &Path) {
-    if let Some(conn) = &store.borrow().conn
-        && let Err(error) = write_string(conn, KEY_PREVIEW_IMAGE_FOLDER, &path.to_string_lossy())
-    {
-        tracing::warn!("Could not write preview image folder preference: {error}");
+    let mut state = store.borrow_mut();
+    ensure_conn(&mut state);
+    let encoded = path.to_string_lossy().into_owned();
+    let wrote = if let Some(conn) = &state.conn {
+        if let Err(error) = write_string(conn, KEY_PREVIEW_IMAGE_FOLDER, &encoded) {
+            tracing::warn!("Could not write preview image folder preference: {error}");
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+    if wrote {
+        record_raw_row(&mut state, KEY_PREVIEW_IMAGE_FOLDER, encoded);
     }
 }
 
 fn notify_listeners(mut state: std::cell::RefMut<'_, PreferencesStore>) {
+    state.revision = state.revision.wrapping_add(1);
     state.listeners.retain(PreferenceListenerEntry::alive);
     let snapshot = state.snapshot.clone();
     let listeners: Vec<_> = state.listeners.iter().map(|e| e.listener.clone()).collect();
@@ -947,10 +1158,11 @@ fn read_string_or_default(
 ) -> String {
     match read_raw(conn, key) {
         Ok(Some(value)) if valid(&value) => value,
-        other => {
-            if let Err(error) = other {
-                tracing::warn!("Could not read preference {key}: {error}");
-            }
+        Err(error) => {
+            tracing::warn!("Could not read preference {key}: {error}");
+            default.to_string()
+        }
+        Ok(_) => {
             if let Err(error) = write_string(conn, key, default) {
                 tracing::warn!("Could not write default preference {key}: {error}");
             }

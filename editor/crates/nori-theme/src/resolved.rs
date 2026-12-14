@@ -8,7 +8,8 @@ pub struct ResolvedTheme {
     pub colors: Colors,
     pub radius: f32,
     pub window_radius: f32,
-    material_seed: Option<Color<u8>>,
+    accent: Option<Color<u8>>,
+    system_material: Option<[panko::perceptual::material::Expressive; 2]>,
     pub(crate) material: Option<panko::perceptual::material::Expressive>,
     button_appearance: ButtonAppearance,
     pub(crate) standalone_accent: Color,
@@ -60,15 +61,15 @@ impl ResolvedTheme {
             dialog: colors.dialog_bg,
             surface: colors.card_bg,
             on_surface: colors.card_fg,
-            list_surface: if style == Style::MaterialExpressive {
-                colors.view_bg
-            } else {
-                colors.card_bg
+            list_surface: match style {
+                Style::MaterialExpressive => colors.view_bg,
+                Style::LiquidGlass => crate::rgb(if colors.dark { 0x2a2a2c } else { 0xf7f7f7 }),
+                Style::Adwaita => colors.card_bg,
             },
-            on_list_surface: if style == Style::MaterialExpressive {
-                colors.view_fg
-            } else {
-                colors.card_fg
+            on_list_surface: match style {
+                Style::MaterialExpressive => colors.view_fg,
+                Style::LiquidGlass => colors.window_fg,
+                Style::Adwaita => colors.card_fg,
             },
             list_radius: shell.list_radius,
             primary: colors.accent_bg,
@@ -90,10 +91,9 @@ impl ResolvedTheme {
             colors,
             radius: shell.corner_radius,
             window_radius: shell.window_radius,
-            material_seed: tokens.material_seed,
-            material: tokens
-                .material_seed
-                .map(|seed| crate::presets::material_roles(colors.dark, seed)),
+            accent: tokens.accent,
+            system_material: tokens.material,
+            material: tokens.material_roles,
             button_appearance: tokens.button,
             standalone_accent,
             palette,
@@ -103,12 +103,13 @@ impl ResolvedTheme {
     /// A dark overlay for controls on top of media. Resolve locally so that
     /// adjacent views and the window's configured color scheme are unaffected.
     pub fn on_screen_display(self) -> Self {
-        let mut tokens = self.style.tokens(true, self.material_seed);
-        // A seeded palette has its own dark primary. Keep explicit overrides.
+        let mut tokens = self
+            .style
+            .tokens_with_material(true, self.accent, self.system_material);
+        // A Material palette has its own dark primary; other styles keep their accent.
         if let Some(palette) = &mut tokens.palette
-            && self
-                .material
-                .is_none_or(|m| self.colors.accent_bg != m.primary)
+            && self.style != Style::MaterialExpressive
+            && self.accent.is_some()
         {
             palette.accent_bg = self.colors.accent_bg;
             palette.accent_fg = self.colors.accent_fg;
@@ -175,16 +176,13 @@ impl crate::Theme for ResolvedTheme {
                 inner: 4.,
                 gap: 2.,
                 separator: None,
+                border: None,
                 card_shadow: false,
             };
         }
         let mac = self.style == Style::LiquidGlass;
         crate::RowGroupStyle {
-            fill: if mac {
-                palette.background
-            } else {
-                palette.list_surface
-            },
+            fill: palette.list_surface,
             outer: if mac {
                 palette.list_radius
             } else {
@@ -193,7 +191,16 @@ impl crate::Theme for ResolvedTheme {
             inner: 0.,
             // Adwaita boxed rows allocate a 1px bottom border except on the last row.
             gap: if self.style == Style::Adwaita { 1. } else { 0. },
-            separator: Some(self.colors.card_shade),
+            separator: Some(if mac {
+                self.colors.window_fg.alpha_multiply(0.08)
+            } else {
+                self.colors.card_shade
+            }),
+            border: mac.then(|| {
+                self.colors
+                    .window_fg
+                    .alpha_multiply(if self.colors.dark { 0.08 } else { 0.05 })
+            }),
             card_shadow: self.style == Style::Adwaita,
         }
     }

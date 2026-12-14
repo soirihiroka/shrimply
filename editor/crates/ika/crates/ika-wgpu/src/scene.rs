@@ -96,6 +96,7 @@ enum DrawKind {
         seed: Range<u32>,
         texture: Arc<wgpu::BindGroup>,
         opacity: f32,
+        bounds: [u32; 4],
     },
 }
 
@@ -127,6 +128,22 @@ impl Draw {
             DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => false,
             DrawKind::Material(material) => material.backdrop,
             DrawKind::BackdropLayer { .. } => true,
+        }
+    }
+
+    fn backdrop_bounds(&self) -> Option<[u32; 4]> {
+        match &self.kind {
+            DrawKind::Material(material) => material.bounds,
+            DrawKind::BackdropLayer { bounds, .. } => Some(*bounds),
+            _ => None,
+        }
+    }
+
+    fn backdrop_copy_bounds(&self, pass_size: [u32; 2]) -> [u32; 4] {
+        match &self.kind {
+            DrawKind::Material(material) => material.copy_bounds,
+            DrawKind::BackdropLayer { .. } => [0, 0, pass_size[0], pass_size[1]],
+            _ => [0, 0, 0, 0],
         }
     }
 }
@@ -551,6 +568,7 @@ impl GpuRenderer {
         self.sampled_tiles.clear();
         self.retained_layers.clear();
         self.prev_texture_bindings.clear();
+        self.materials.discard_bindings();
         self.meshes.discard_generated();
     }
 
@@ -890,7 +908,12 @@ impl GpuRenderer {
                 } => {
                     if let Some(outline) = &geometry.outline {
                         let indices = frame.area_fill(geometry, outline, region)?;
-                        append_draw(draws, indices, self.white.clone(), Coverage::Translucent);
+                        let coverage = if geometry.depth.is_none() {
+                            Coverage::Opaque
+                        } else {
+                            Coverage::Translucent
+                        };
+                        append_draw(draws, indices, self.white.clone(), coverage);
                         continue;
                     }
                     let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
@@ -1229,7 +1252,12 @@ impl GpuRenderer {
                         TileSampling::Repeat => 2,
                     };
                     let indices = frame.push(geometry, None, region, mode, uv)?;
-                    append_draw(draws, indices, image, Coverage::Translucent);
+                    let coverage = if geometry.depth.is_none() {
+                        Coverage::Opaque
+                    } else {
+                        Coverage::Translucent
+                    };
+                    append_draw(draws, indices, image, coverage);
                 }
                 Command::Material {
                     geometry,
@@ -1305,7 +1333,8 @@ impl GpuRenderer {
                         let prepared = self.materials.prepare_layer(
                             &self.device,
                             self.format,
-                            region.size,
+                            region,
+                            child_region,
                             &effect,
                             opacity,
                             (child_target.origin, view),
@@ -1328,6 +1357,7 @@ impl GpuRenderer {
                                 seed: frame.composite(1., region, region, region)?,
                                 texture: image,
                                 opacity,
+                                bounds: materials::region_rect_in_pass(region, child_region, 2),
                             },
                         });
                     } else {
@@ -1733,6 +1763,9 @@ fn append_draw(
     texture: Arc<wgpu::BindGroup>,
     coverage: Coverage,
 ) {
+    if indices.is_empty() {
+        return;
+    }
     if let Some(last) = draws.last_mut()
         && let DrawKind::Geometry {
             texture: previous,

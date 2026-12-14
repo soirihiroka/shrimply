@@ -171,6 +171,12 @@ impl Gpu {
         size: [u32; 2],
         mipmaps: bool,
     ) -> Result<wgpu::TextureView, String> {
+        if let Some((prev_id, prev_mips, view)) = &self.video
+            && *prev_id == buffer.id()
+            && (!mipmaps || *prev_mips)
+        {
+            return Ok(view.clone());
+        }
         unpack_buffer(&mut self.video_renderer, buffer, size, mipmaps)
     }
 

@@ -2,7 +2,7 @@ use crate::app::Event;
 #[cfg(target_os = "linux")]
 use ika::fonts::typography::SubpixelOrder;
 use nori_ui::{WindowButtons, canvas::TextOptions};
-use panko::Color;
+use panko::{Color, perceptual::material::Expressive};
 use winit::event_loop::EventLoopProxy;
 #[cfg(target_os = "linux")]
 use zbus::zvariant::OwnedValue;
@@ -22,6 +22,33 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct MacColorObserver(
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+);
+
+#[cfg(target_os = "macos")]
+impl Drop for MacColorObserver {
+    fn drop(&mut self) {
+        unsafe {
+            objc2_foundation::NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref());
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WindowsColorWatcher {
+    settings: windows::UI::ViewManagement::UISettings,
+    token: i64,
+}
+
+#[cfg(windows)]
+impl Drop for WindowsColorWatcher {
+    fn drop(&mut self) {
+        let _ = self.settings.RemoveColorValuesChanged(self.token);
+    }
+}
+
 pub struct Preferences {
     pub buttons: WindowButtons,
     #[cfg(not(target_arch = "wasm32"))]
@@ -31,11 +58,16 @@ pub struct Preferences {
     pub titlebar: nori_winit::Titlebar,
     pub dark: Option<bool>,
     pub accent: Option<Color<u8>>,
+    pub material: Option<[Expressive; 2]>,
     pub text: TextOptions,
     #[cfg(target_os = "linux")]
     _monitor: Option<AbortOnDrop>,
     #[cfg(target_os = "linux")]
     portal: PortalSettings,
+    #[cfg(target_os = "macos")]
+    _observer: MacColorObserver,
+    #[cfg(windows)]
+    windows: Option<WindowsColorWatcher>,
 }
 
 impl Preferences {
@@ -68,9 +100,13 @@ impl Preferences {
                         .abort_handle(),
                 )
             });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let observer = watch_macos_colors(proxy.clone());
+        #[cfg(windows)]
+        let windows = watch_windows_colors(proxy.clone());
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let _ = proxy;
-        Self {
+        let mut prefs = Self {
             buttons: WindowButtons::from_layout(layout),
             #[cfg(not(target_arch = "wasm32"))]
             wallpaper: None,
@@ -79,12 +115,50 @@ impl Preferences {
             titlebar: Default::default(),
             dark: None,
             accent: None,
+            material: None,
             text: TextOptions::default(),
             #[cfg(target_os = "linux")]
             _monitor: monitor,
             #[cfg(target_os = "linux")]
             portal,
-        }
+            #[cfg(target_os = "macos")]
+            _observer: observer,
+            #[cfg(windows)]
+            windows,
+        };
+        #[cfg(any(windows, target_os = "android"))]
+        prefs.reload();
+        prefs
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn reload_accent(&mut self, dark: bool) {
+        self.accent = macos_accent(dark);
+    }
+
+    #[cfg(windows)]
+    pub fn reload(&mut self) {
+        self.accent = self
+            .windows
+            .as_ref()
+            .and_then(|w| windows_accent(&w.settings));
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn reload(&mut self) {
+        self.dark = nori_sys::android::call("dark", "")
+            .ok()
+            .flatten()
+            .map(|value| value == "true");
+        self.accent = nori_sys::android::call("accent", "")
+            .ok()
+            .flatten()
+            .and_then(|value| panko::parse_css_color(&value))
+            .filter(|color| color.a == 255);
+        self.material = nori_sys::android::call("materialPalette", "")
+            .ok()
+            .flatten()
+            .and_then(|json| parse_android_material(&json));
     }
 
     #[cfg(target_os = "linux")]
@@ -182,6 +256,116 @@ impl Preferences {
             None
         };
     }
+}
+
+#[cfg(target_os = "macos")]
+fn watch_macos_colors(proxy: EventLoopProxy<Event>) -> MacColorObserver {
+    use block2::RcBlock;
+    use objc2_app_kit::NSSystemColorsDidChangeNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::ptr::NonNull;
+
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _ = proxy.send_event(Event::WindowPreferences);
+    });
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSSystemColorsDidChangeNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    MacColorObserver(observer)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_accent(dark: bool) -> Option<Color<u8>> {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSColorSpace,
+    };
+
+    let read = || {
+        let color =
+            NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+        let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some(Color::new(
+            channel(color.redComponent()),
+            channel(color.greenComponent()),
+            channel(color.blueComponent()),
+            255,
+        ))
+    };
+    let name = unsafe {
+        if dark {
+            NSAppearanceNameDarkAqua
+        } else {
+            NSAppearanceNameAqua
+        }
+    };
+    if let Some(appearance) = NSAppearance::appearanceNamed(name) {
+        let slot = std::cell::Cell::new(None);
+        let block = block2::StackBlock::new(|| slot.set(read()));
+        appearance.performAsCurrentDrawingAppearance(&block);
+        if let Some(color) = slot.get() {
+            return Some(color);
+        }
+    }
+    read()
+}
+
+#[cfg(windows)]
+fn watch_windows_colors(proxy: EventLoopProxy<Event>) -> Option<WindowsColorWatcher> {
+    use windows::{Foundation::TypedEventHandler, UI::ViewManagement::UISettings};
+
+    let settings = UISettings::new()
+        .inspect_err(|error| tracing::warn!(%error, "Windows UISettings unavailable"))
+        .ok()?;
+    let handler = TypedEventHandler::new(move |_, _| {
+        let _ = proxy.send_event(Event::WindowPreferences);
+        Ok(())
+    });
+    let token = settings
+        .ColorValuesChanged(&handler)
+        .inspect_err(|error| tracing::warn!(%error, "Windows color change listener unavailable"))
+        .ok()?;
+    Some(WindowsColorWatcher { settings, token })
+}
+
+#[cfg(windows)]
+fn windows_accent(settings: &windows::UI::ViewManagement::UISettings) -> Option<Color<u8>> {
+    use windows::UI::ViewManagement::UIColorType;
+
+    let color = settings.GetColorValue(UIColorType::Accent).ok()?;
+    Some(Color::new(color.R, color.G, color.B, 255))
+}
+
+#[cfg(target_os = "android")]
+fn parse_android_material(json: &str) -> Option<[Expressive; 2]> {
+    let schemes: [[String; 13]; 2] = serde_json::from_str(json).ok()?;
+    let parse_scheme = |values: &[String; 13]| -> Option<Expressive> {
+        let mut parsed = [Color::TRANSPARENT; 13];
+        for (dst, raw) in parsed.iter_mut().zip(values.iter()) {
+            let color = panko::parse_css_color(raw).filter(|c| c.a == 255)?;
+            *dst = Color::from(color);
+        }
+        Some(Expressive {
+            surface: parsed[0],
+            surface_bright: parsed[1],
+            surface_container_highest: parsed[2],
+            outline: parsed[3],
+            surface_container: parsed[4],
+            surface_container_low: parsed[5],
+            on_surface: parsed[6],
+            on_surface_variant: parsed[7],
+            outline_variant: parsed[8],
+            primary: parsed[9],
+            on_primary: parsed[10],
+            secondary_container: parsed[11],
+            on_secondary_container: parsed[12],
+        })
+    };
+    Some([parse_scheme(&schemes[0])?, parse_scheme(&schemes[1])?])
 }
 
 #[cfg(target_os = "linux")]

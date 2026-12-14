@@ -107,23 +107,17 @@ impl Choice {
                     .into(),
                 None,
             ),
-            Command::ThemeColor(accent) => {
-                let (color, fallback) = match accent {
-                    Accent::Primary => (appearance.colors.primary, "Default"),
-                    Accent::MaterialSeed => (
-                        appearance.colors.material_seed,
-                        if appearance.system_accent.is_some() {
-                            "System"
-                        } else {
-                            "Default"
-                        },
-                    ),
+            Command::ThemeColor => {
+                let fallback = if appearance.has_system_theme_color() {
+                    "System"
+                } else {
+                    "Default"
                 };
-                let label = color.map_or_else(
+                let label = appearance.accent_override.map_or_else(
                     || fallback.into(),
                     |color| shrimply_components_core::color::color_label(color, false),
                 );
-                (label, Some(accent.effective_color(appearance)))
+                (label, Some(appearance.effective_accent()))
             }
             _ => (self.label.as_str().into(), None),
         }
@@ -176,41 +170,6 @@ pub(crate) struct SettingsSearchResult {
     row: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
-pub enum Accent {
-    Primary,
-    MaterialSeed,
-}
-
-impl Accent {
-    fn effective_color(self, appearance: Appearance) -> Color<u8> {
-        match self {
-            Self::Primary => appearance.colors.primary.unwrap_or_else(|| {
-                Color::from_srgba(appearance.theme().colors.accent_bg.to_array())
-            }),
-            Self::MaterialSeed => appearance
-                .colors
-                .material_seed
-                .or(appearance.system_accent)
-                .unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED),
-        }
-    }
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Primary => "primary-color",
-            Self::MaterialSeed => "material-seed",
-        }
-    }
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Primary => "Primary Color",
-            Self::MaterialSeed => "Material Palette Seed",
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) enum NumberTarget {
     Preference(PreferenceId),
@@ -230,6 +189,8 @@ impl NumberTarget {
     }
 }
 
+const STORE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Default)]
 pub(super) struct Settings {
     bridge: preferences::settings::Preferences,
@@ -237,6 +198,7 @@ pub(super) struct Settings {
     servers: project_servers::Settings,
     #[cfg(not(target_arch = "wasm32"))]
     project_config: Option<project_servers::Config>,
+    last_store_refresh: Option<Instant>,
     page: Option<PreferencePage>,
     pub(super) offset: f32,
 }
@@ -244,6 +206,17 @@ pub(super) struct Settings {
 impl Settings {
     fn current_page(&self) -> PreferencePage {
         self.page.unwrap_or(PreferencePage::Appearance)
+    }
+
+    fn poll_store(&mut self, store: &preferences::SharedPreferences) -> bool {
+        if self
+            .last_store_refresh
+            .is_some_and(|at| at.elapsed() < STORE_REFRESH_INTERVAL)
+        {
+            return false;
+        }
+        self.last_store_refresh = Some(Instant::now());
+        preferences::refresh(store)
     }
 
     fn poll_servers(&mut self) -> bool {
@@ -290,6 +263,7 @@ impl Settings {
                 .and_then(|cache| cache.cached_bytes().map_err(|e| e.to_string()))
                 .unwrap_or_default();
         }
+        self.last_store_refresh = Some(Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
         let servers = &mut self.servers;
         #[cfg(not(target_arch = "wasm32"))]
@@ -331,6 +305,7 @@ impl Settings {
         command: SettingsCommand,
         path: Option<&std::path::Path>,
     ) -> Result<SettingsDocument, String> {
+        preferences::refresh(store);
         match command {
             #[cfg(not(target_arch = "wasm32"))]
             SettingsCommand::HttpCacheClear => {
@@ -378,7 +353,7 @@ impl Settings {
                 *config = project_servers::Config::new(config.url.clone());
             }
             #[cfg(not(target_arch = "wasm32"))]
-            command @ (SettingsCommand::ProjectServerDiscover
+            command @ (SettingsCommand::ServerDiscover { .. }
             | SettingsCommand::ProjectServerRemove { .. }
             | SettingsCommand::ProjectServerSignIn { .. }) => {
                 self.servers.apply(store, command)?;
@@ -456,6 +431,7 @@ impl App {
         let store = self.preferences.clone();
         let mut dialog = match page {
             Page::Shortcuts(key) => {
+                preferences::refresh(&store);
                 self.settings.offset = 0.;
                 shortcuts_dialog(&store, key)
             }
@@ -486,6 +462,7 @@ impl App {
                     self.settings.bridge.extra_cache_bytes = self.video_cache_bytes() as u64;
                 }
                 let document = if category == PreferencePage::Appearance {
+                    self.settings.last_store_refresh = Some(Instant::now());
                     preferences::remote::appearance_document(&store)
                 } else {
                     self.settings.snapshot(&store)
@@ -761,6 +738,10 @@ impl App {
                 ..*current
             },
         });
+        #[cfg(target_os = "macos")]
+        if matches!(selection, AppearanceSelection::ColorScheme(_)) {
+            self.refresh_system_theme(self.window().theme());
+        }
         Ok(())
     }
 
@@ -907,7 +888,11 @@ impl App {
                 let bytes = self.video_cache_bytes() as u64;
                 std::mem::replace(&mut self.settings.bridge.extra_cache_bytes, bytes) != bytes
             };
-        if !(pending || page == PreferencePage::Servers && self.settings.poll_servers()) {
+        let store_changed = self.settings.poll_store(&store);
+        if !(pending
+            || store_changed
+            || page == PreferencePage::Servers && self.settings.poll_servers())
+        {
             return false;
         }
         let document = self.settings.snapshot(&store);
@@ -992,17 +977,13 @@ impl App {
         Ok(false)
     }
 
-    pub(super) fn change_theme_color(
-        &mut self,
-        accent: Accent,
-        input: Option<&str>,
-    ) -> Result<(), String> {
+    pub(super) fn change_theme_color(&mut self, input: Option<&str>) -> Result<(), String> {
         let Some(input) = input.map(str::trim) else {
-            let initial = accent.effective_color(self.appearance());
+            let initial = self.appearance().effective_accent();
             self.ui.dialog = Some(
                 Dialog::new(
-                    accent.label(),
-                    vec![Choice::new("Apply", Command::ThemeColor(accent)).primary()],
+                    "Theme Color",
+                    vec![Choice::new("Apply", Command::ThemeColor).primary()],
                 )
                 .color(initial, false, true)
                 .return_to(PreferencePage::Appearance),
@@ -1018,18 +999,10 @@ impl App {
                     .ok_or("Enter an opaque CSS color")?,
             )
         };
-        let key = match accent {
-            Accent::Primary => NoriAppearance::Primary,
-            Accent::MaterialSeed => NoriAppearance::MaterialSeed,
-        };
-        preferences::set_nori_appearance(&self.preferences, key, input)?;
-        self.set_appearance.update(|current| {
-            let mut updated = *current;
-            match accent {
-                Accent::Primary => updated.colors.primary = color,
-                Accent::MaterialSeed => updated.colors.material_seed = color,
-            }
-            updated
+        preferences::set_nori_appearance(&self.preferences, NoriAppearance::Primary, input)?;
+        self.set_appearance.update(|current| Appearance {
+            accent_override: color,
+            ..*current
         });
         Ok(())
     }

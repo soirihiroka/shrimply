@@ -92,15 +92,45 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MonitorGeometry {
+    screen: Vec2,
+    origin: Vec2,
+}
+
+fn monitor_geometry(host: &WindowHost) -> Option<MonitorGeometry> {
+    let window = host.native();
+    let monitor = window.current_monitor()?;
+    let scale = window.scale_factor() as f32;
+    let output = monitor.size();
+    let screen = vec2(output.width as f32, output.height as f32) / scale;
+    let origin = if let Ok(pos) = window.inner_position() {
+        let display = monitor.position();
+        vec2((pos.x - display.x) as f32, (pos.y - display.y) as f32) / scale + host.content_origin()
+    } else {
+        // Wayland withholds the global toplevel position. Preserve the
+        // output's crop, using the center of the monitor as the anchor.
+        let size = window.inner_size();
+        (screen - host.content_size(vec2(size.width as f32, size.height as f32) / scale)) * 0.5
+    };
+    Some(MonitorGeometry { screen, origin })
+}
+
 #[derive(Default)]
 pub struct Backdrop {
     native: BackgroundBlur,
     blurred: bool,
     enabled: bool,
+    geometry_dirty: bool,
+    monitor: Option<MonitorGeometry>,
     image: Option<(Source, Vec2, Resource<Option<VectorTile>>)>,
 }
 
 impl Backdrop {
+    pub fn invalidate_geometry(&mut self) {
+        self.geometry_dirty = true;
+    }
+
     pub fn update(
         &mut self,
         host: &WindowHost,
@@ -114,14 +144,20 @@ impl Backdrop {
         if self.blurred || !self.enabled {
             return;
         }
-        let (Some(source), Some(monitor)) = (source, host.native().current_monitor()) else {
+        let Some(source) = source else {
+            self.image = None;
+            self.monitor = None;
+            return;
+        };
+        if self.monitor.is_none() || self.geometry_dirty {
+            self.geometry_dirty = false;
+            self.monitor = monitor_geometry(host);
+        }
+        let Some(geometry) = self.monitor else {
             self.image = None;
             return;
         };
-        let window = host.native();
-        let scale = window.scale_factor() as f32;
-        let output = monitor.size();
-        let screen = vec2(output.width as f32, output.height as f32) / scale;
+        let screen = geometry.screen;
         if self
             .image
             .as_ref()
@@ -145,36 +181,23 @@ impl Backdrop {
         }
     }
 
-    pub fn draw(&self, host: &WindowHost, canvas: &Canvas, pane: Rect) -> bool {
+    pub fn draw(&self, canvas: &Canvas, pane: Rect) -> bool {
         if self.blurred || !self.enabled {
             return self.blurred;
         }
-        let Some((_, screen, resource)) = &self.image else {
+        let Some((_, _, resource)) = &self.image else {
+            return false;
+        };
+        let Some(geometry) = self.monitor else {
             return false;
         };
         let Some(tile) = resource.read().get().flatten() else {
             return false;
         };
-        let window = host.native();
-        let Some(monitor) = window.current_monitor() else {
-            return false;
-        };
-        let scale = window.scale_factor() as f32;
-        let screen = *screen;
-        let origin = if let Ok(pos) = window.inner_position() {
-            let display = monitor.position();
-            vec2((pos.x - display.x) as f32, (pos.y - display.y) as f32) / scale
-                + host.content_origin()
-        } else {
-            // Wayland withholds the global toplevel position. Preserve the
-            // output's crop, using the center of the monitor as the anchor.
-            let size = window.inner_size();
-            (screen - host.content_size(vec2(size.width as f32, size.height as f32) / scale)) * 0.5
-        };
         canvas.save();
         canvas.clip_rect(ika_rect(pane), Corners::Round(0.));
         canvas.image_tile(
-            ika_rect(Rect::from_min_size(-origin, screen)),
+            ika_rect(Rect::from_min_size(-geometry.origin, geometry.screen)),
             &tile,
             TileSampling::RetainedLinear,
             1.,

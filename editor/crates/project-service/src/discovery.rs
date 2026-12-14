@@ -11,6 +11,8 @@ use shrimply_project_protocol::DNS_SD_SERVICE;
 
 use crate::text;
 
+pub const COMPUTE_DNS_SD_SERVICE: &str = "_shrimply-compute._tcp.local.";
+
 const BROWSE_TIME: Duration = Duration::from_secs(3);
 const MAX_RESULTS: usize = 32;
 
@@ -21,8 +23,16 @@ pub struct DiscoveredServer {
 }
 
 pub fn discover() -> Result<Vec<DiscoveredServer>, String> {
+    discover_service(DNS_SD_SERVICE)
+}
+
+pub fn discover_compute() -> Result<Vec<DiscoveredServer>, String> {
+    discover_service(COMPUTE_DNS_SD_SERVICE)
+}
+
+pub fn discover_service(service_type: &str) -> Result<Vec<DiscoveredServer>, String> {
     let daemon = ServiceDaemon::new().map_err(text)?;
-    let result = daemon.browse(DNS_SD_SERVICE).map(|events| {
+    let result = daemon.browse(service_type).map(|events| {
         let mut servers = BTreeMap::new();
         let deadline = Instant::now() + BROWSE_TIME;
         while servers.len() < MAX_RESULTS && Instant::now() < deadline {

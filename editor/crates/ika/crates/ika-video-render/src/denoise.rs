@@ -50,15 +50,16 @@ impl Renderer {
         size: (u32, u32),
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
-        let mut encoder =
-            self.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Ika denoise atrous"),
-                });
-        self.encode_denoise_atrous(&mut encoder, input, output, depth_normal, size)?;
-        let index = self.device.queue.submit(Some(encoder.finish()));
-        submissions.push(Submission::from_index(self.device.clone(), index));
+        let submission = self.with_encoder("Ika denoise atrous", |encoder, keepalive| {
+            self.encode_denoise_atrous(encoder, input, output, depth_normal, size)?;
+            if let Some(keepalive) = keepalive {
+                keepalive.push(input.clone());
+                keepalive.push(output.clone());
+                keepalive.push(depth_normal.clone());
+            }
+            Ok(())
+        })?;
+        submissions.push(submission);
         Ok(())
     }
 }

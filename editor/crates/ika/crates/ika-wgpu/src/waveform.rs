@@ -27,6 +27,7 @@ pub struct Waveform {
     external: std::cell::OnceCell<Stage<wgpu::ComputePipeline>>,
     options: wgpu::Buffer,
     empty_bg: wgpu::BindGroup,
+    cached_bg: std::sync::Mutex<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
     output: wgpu::TextureView,
 }
 
@@ -118,6 +119,7 @@ impl Waveform {
             external: Default::default(),
             options,
             empty_bg,
+            cached_bg: std::sync::Mutex::new(None),
             output,
         }
     }
@@ -133,20 +135,29 @@ impl Waveform {
         options: Options,
     ) -> Result<(), String> {
         match input {
-            Some(view) => self.dispatch(
-                device,
-                queue,
-                &self.pipeline,
-                wgpu::BindingResource::TextureView(view),
-                options,
-            ),
-            None => self.submit_bg(
-                device,
-                queue,
-                &self.pipeline.pipeline,
-                &self.empty_bg,
-                options,
-            ),
+            Some(view) => {
+                let mut cached = self.cached_bg.lock().expect("Ika waveform binding");
+                if cached.as_ref().is_none_or(|(prev, _)| prev != view) {
+                    let bg = self.create_bg(
+                        device,
+                        &self.pipeline,
+                        wgpu::BindingResource::TextureView(view),
+                    );
+                    *cached = Some((view.clone(), bg));
+                }
+                let bg = &cached.as_ref().expect("cached waveform bind group").1;
+                self.submit_bg(device, queue, &self.pipeline.pipeline, bg, options)
+            }
+            None => {
+                *self.cached_bg.lock().expect("Ika waveform binding") = None;
+                self.submit_bg(
+                    device,
+                    queue,
+                    &self.pipeline.pipeline,
+                    &self.empty_bg,
+                    options,
+                )
+            }
         }
     }
 
@@ -165,11 +176,16 @@ impl Waveform {
                 wgpu::BindingType::ExternalTexture,
             )
         });
-        self.dispatch(
+        let bindings = self.create_bg(
             device,
-            queue,
             pipeline,
             wgpu::BindingResource::ExternalTexture(input),
+        );
+        self.submit_bg(
+            device,
+            queue,
+            &pipeline.pipeline,
+            &bindings,
             Options {
                 mode,
                 ..Default::default()
@@ -177,15 +193,13 @@ impl Waveform {
         )
     }
 
-    fn dispatch(
+    fn create_bg(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         stage: &Stage<wgpu::ComputePipeline>,
         resource: wgpu::BindingResource<'_>,
-        options: Options,
-    ) -> Result<(), String> {
-        let bindings = gpu::bind_group(
+    ) -> wgpu::BindGroup {
+        gpu::bind_group(
             device,
             "Ika waveform input and output",
             &stage.layout,
@@ -194,8 +208,7 @@ impl Waveform {
                 gpu::bg_tex(bindings::PLOT_BINDING, &self.output),
                 gpu::bg_buf(bindings::PARAMETERS_BINDING, &self.options),
             ],
-        );
-        self.submit_bg(device, queue, &stage.pipeline, &bindings, options)
+        )
     }
 
     fn submit_bg(

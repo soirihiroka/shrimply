@@ -76,7 +76,8 @@ pub(crate) mod macos {
         runtime::Sel, sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem, NSView,
+        NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu,
+        NSMenuItem, NSView,
     };
     use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSString};
     use panko_geometry::Vec2;
@@ -152,19 +153,133 @@ pub(crate) mod macos {
         item
     }
 
+    enum LiveNode {
+        Separator,
+        Action {
+            label: String,
+            id: usize,
+            shortcut: Option<MenuShortcut>,
+            enabled: bool,
+            checked: Option<bool>,
+            item: Retained<NSMenuItem>,
+        },
+        Submenu {
+            label: String,
+            enabled: bool,
+            item: Retained<NSMenuItem>,
+            children: Vec<LiveNode>,
+        },
+    }
+
+    struct LiveBar {
+        app_name: String,
+        app_items: Vec<LiveNode>,
+        menus: Vec<LiveNode>,
+    }
+
+    fn same_structure(nodes: &[LiveNode], items: &[NativeMenuItem]) -> bool {
+        nodes.len() == items.len()
+            && nodes
+                .iter()
+                .zip(items)
+                .all(|(node, item)| match (node, item) {
+                    (LiveNode::Separator, NativeMenuItem::Separator) => true,
+                    (
+                        LiveNode::Action {
+                            label,
+                            id,
+                            shortcut,
+                            ..
+                        },
+                        NativeMenuItem::Action {
+                            label: next_label,
+                            id: next_id,
+                            shortcut: next_shortcut,
+                            ..
+                        },
+                    ) => label == next_label && id == next_id && shortcut == next_shortcut,
+                    (
+                        LiveNode::Submenu {
+                            label, children, ..
+                        },
+                        NativeMenuItem::Submenu {
+                            label: next_label,
+                            items: next_items,
+                            ..
+                        },
+                    ) => label == next_label && same_structure(children, next_items),
+                    _ => false,
+                })
+    }
+
+    fn apply_flags(nodes: &mut [LiveNode], items: &[NativeMenuItem]) {
+        for (node, item) in nodes.iter_mut().zip(items) {
+            match (node, item) {
+                (
+                    LiveNode::Action {
+                        enabled,
+                        checked,
+                        item: ns_item,
+                        ..
+                    },
+                    NativeMenuItem::Action {
+                        enabled: next_enabled,
+                        checked: next_checked,
+                        ..
+                    },
+                ) => {
+                    if *enabled != *next_enabled {
+                        *enabled = *next_enabled;
+                        ns_item.setEnabled(*next_enabled);
+                    }
+                    if *checked != *next_checked {
+                        *checked = *next_checked;
+                        ns_item.setState(if *next_checked == Some(true) {
+                            NSControlStateValueOn
+                        } else {
+                            NSControlStateValueOff
+                        });
+                    }
+                }
+                (
+                    LiveNode::Submenu {
+                        enabled,
+                        item: ns_item,
+                        children,
+                        ..
+                    },
+                    NativeMenuItem::Submenu {
+                        enabled: next_enabled,
+                        items: next_items,
+                        ..
+                    },
+                ) => {
+                    if *enabled != *next_enabled {
+                        *enabled = *next_enabled;
+                        ns_item.setEnabled(*next_enabled);
+                    }
+                    apply_flags(children, next_items);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn populate(
         menu: &NSMenu,
         items: &[NativeMenuItem],
         target: &MenuTarget,
         mtm: MainThreadMarker,
         autoenable: bool,
-    ) {
+    ) -> Vec<LiveNode> {
         menu.setAutoenablesItems(autoenable);
         let empty = NSString::from_str("");
+        let mut live = Vec::with_capacity(items.len());
         for entry in items {
             match entry {
                 NativeMenuItem::Separator => {
                     menu.addItem(&NSMenuItem::separatorItem(mtm));
+                    live.push(LiveNode::Separator);
                 }
                 NativeMenuItem::Action {
                     label,
@@ -200,6 +315,14 @@ pub(crate) mod macos {
                         item.setTarget(Some(target));
                     }
                     menu.addItem(&item);
+                    live.push(LiveNode::Action {
+                        label: label.clone(),
+                        id: *id,
+                        shortcut: shortcut.clone(),
+                        enabled: *enabled,
+                        checked: *checked,
+                        item,
+                    });
                 }
                 NativeMenuItem::Submenu {
                     label,
@@ -217,16 +340,24 @@ pub(crate) mod macos {
                     };
                     item.setEnabled(*enabled);
                     let sub = NSMenu::initWithTitle(mtm.alloc(), &title);
-                    populate(&sub, items, target, mtm, false);
+                    let children = populate(&sub, items, target, mtm, false);
                     item.setSubmenu(Some(&sub));
                     menu.addItem(&item);
+                    live.push(LiveNode::Submenu {
+                        label: label.clone(),
+                        enabled: *enabled,
+                        item,
+                        children,
+                    });
                 }
             }
         }
+        live
     }
 
     pub struct MenuBar {
         target: Retained<MenuTarget>,
+        live: Option<LiveBar>,
     }
 
     impl MenuBar {
@@ -234,11 +365,12 @@ pub(crate) mod macos {
             let mtm = MainThreadMarker::new()?;
             Some(Self {
                 target: MenuTarget::new(mtm, on_select),
+                live: None,
             })
         }
 
         pub fn update(
-            &self,
+            &mut self,
             app_name: &str,
             app_items: &[NativeMenuItem],
             menus: &[NativeMenuItem],
@@ -246,13 +378,22 @@ pub(crate) mod macos {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
+            if let Some(live) = &mut self.live
+                && live.app_name == app_name
+                && same_structure(&live.app_items, app_items)
+                && same_structure(&live.menus, menus)
+            {
+                apply_flags(&mut live.app_items, app_items);
+                apply_flags(&mut live.menus, menus);
+                return;
+            }
             let app = NSApplication::sharedApplication(mtm);
             let menubar = NSMenu::new(mtm);
 
             // Application menu (Shrimply)
             let app_item = NSMenuItem::new(mtm);
             let app_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(app_name));
-            populate(&app_menu, app_items, &self.target, mtm, true);
+            let live_app_items = populate(&app_menu, app_items, &self.target, mtm, true);
             if !app_items.is_empty() {
                 app_menu.addItem(&NSMenuItem::separatorItem(mtm));
             }
@@ -294,6 +435,7 @@ pub(crate) mod macos {
             menubar.addItem(&app_item);
 
             // Application-defined top-level menus (File, Edit, View, ...)
+            let mut live_menus = Vec::with_capacity(menus.len());
             for entry in menus {
                 if let NativeMenuItem::Submenu {
                     label,
@@ -304,9 +446,15 @@ pub(crate) mod macos {
                     let top = NSMenuItem::new(mtm);
                     top.setEnabled(*enabled);
                     let sub = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(label));
-                    populate(&sub, items, &self.target, mtm, false);
+                    let children = populate(&sub, items, &self.target, mtm, false);
                     top.setSubmenu(Some(&sub));
                     menubar.addItem(&top);
+                    live_menus.push(LiveNode::Submenu {
+                        label: label.clone(),
+                        enabled: *enabled,
+                        item: top,
+                        children,
+                    });
                 }
             }
 
@@ -341,6 +489,11 @@ pub(crate) mod macos {
             app.setServicesMenu(Some(&services_menu));
             app.setWindowsMenu(Some(&window_menu));
             app.setMainMenu(Some(&menubar));
+            self.live = Some(LiveBar {
+                app_name: app_name.to_owned(),
+                app_items: live_app_items,
+                menus: live_menus,
+            });
         }
     }
 
@@ -372,7 +525,7 @@ pub(crate) mod macos {
         let sink = chosen.clone();
         let target = MenuTarget::new(mtm, move |id| sink.set(Some(id)));
         let menu = NSMenu::new(mtm);
-        populate(&menu, items, &target, mtm, false);
+        let _ = populate(&menu, items, &target, mtm, false);
         let _ = menu.popUpMenuPositioningItem_atLocation_inView(
             None,
             NSPoint::new(f64::from(point.x), y),

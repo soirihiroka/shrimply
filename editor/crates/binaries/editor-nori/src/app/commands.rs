@@ -1179,7 +1179,7 @@ impl App {
             },
             Command::Settings(page) => self.show_settings(page),
             Command::Appearance(selection) => self.set_appearance_selection(selection)?,
-            Command::ThemeColor(accent) => self.change_theme_color(accent, input)?,
+            Command::ThemeColor => self.change_theme_color(input)?,
             Command::SelectSource(index) => {
                 self.activate_checked(Action::Source(index), event_loop)?
             }

@@ -1,4 +1,4 @@
-use super::{Accent, Choice, Command, Dialog, NumberTarget, Page};
+use super::{Choice, Command, Dialog, NumberTarget, Page};
 use panko::Color;
 use shrimply_editor_state::preferences::{
     PreferencePage,
@@ -386,14 +386,7 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
             [
                 ("Window Style", Command::Settings(Page::Theme)),
                 ("Color Scheme", Command::Settings(Page::ColorScheme)),
-                (
-                    Accent::Primary.label(),
-                    Command::ThemeColor(Accent::Primary),
-                ),
-                (
-                    Accent::MaterialSeed.label(),
-                    Command::ThemeColor(Accent::MaterialSeed),
-                ),
+                ("Theme Color", Command::ThemeColor),
             ]
             .into_iter()
             .map(|(title, command)| {

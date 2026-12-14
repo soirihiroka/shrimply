@@ -24,27 +24,13 @@ impl<T: ?Sized> PartialEq for PtrRc<T> {
     }
 }
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct PreviewOverlayKey {
-    pub revision: u64,
-    pub position: shrimply_project_document::project::Time,
-    pub selected: Option<shrimply_project_document::project::ItemAddress>,
-    pub guides_visible: bool,
-    pub fullscreen: bool,
-    pub caption_font_size: u32,
-    pub caption_bg: [u32; 4],
-    pub content_rect: [u32; 4],
-    pub clip_rect: [u32; 4],
-}
-
-pub(crate) type PreviewOverlayLayer = Layer<Action, PreviewOverlayKey>;
+pub(crate) type PreviewOverlayLayer = Layer<Action, ()>;
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
     meter: Layer<Action, u64>,
     tracks: Layer<Action, ()>,
-    timeline_overlay: Layer<Action, [u64; 10]>,
     pub(crate) preview_overlay: PreviewOverlayLayer,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
@@ -65,7 +51,6 @@ impl Layers {
             header: mount.layer(),
             meter: mount.layer(),
             tracks: mount.layer(),
-            timeline_overlay: mount.layer(),
             preview_overlay: mount.layer(),
             inspector_header: mount.layer(),
             inspector: mount.layer(),
@@ -180,7 +165,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         if let Some(tracks) = layout.tracks {
             ctx.nodes.push(("timeline", "canvas", tracks));
             let timeline = &mut editor.timeline;
-            let overlay_pending = timeline.overlay_pending();
             if timeline.tracks_changed() {
                 editor.layers.tracks.invalidate();
             }
@@ -193,16 +177,12 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                         timeline.draw_tracks(ui.painter.canvas(), local.size())
                     });
                 });
-            let overlay_key = timeline.overlay_key();
-            if overlay_pending || timeline.overlay_pending() {
-                editor.layers.timeline_overlay.invalidate();
-            }
-            editor
-                .layers
-                .timeline_overlay
-                .draw_local(ui, tracks, &overlay_key, |ui, _| {
-                    timeline.draw_overlay(ui.painter.canvas(), ui.theme.colors.accent_bg);
-                });
+            let canvas = ui.painter.canvas();
+            canvas.save();
+            canvas.clip_rect(ika_rect(tracks), ika::draw::Corners::Round(0.0));
+            canvas.transform(Affine2::from_translation(tracks.min));
+            timeline.draw_overlay(canvas, ui.theme.colors.accent_bg);
+            canvas.restore();
             if let Some(at) = timeline.next_redraw() {
                 ui.controls.redraw_at(at);
             }

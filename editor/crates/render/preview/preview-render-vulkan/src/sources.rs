@@ -10,6 +10,9 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+const IMAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const IMAGE_CACHE_ENTRIES: usize = 64;
+
 /// Frame-scoped cache that retains only entries touched during the current frame.
 pub(crate) struct FrameCache<K, V> {
     pub(crate) map: HashMap<K, V>,
@@ -60,6 +63,66 @@ impl<K: Eq + Hash + Clone, V> FrameCache<K, V> {
     }
 }
 
+/// Byte- and entry-bounded LRU cache for uploaded GPU source assets.
+struct LruCache<K, V> {
+    entries: HashMap<K, (V, usize, u64)>,
+    total_bytes: usize,
+    max_bytes: usize,
+    max_entries: usize,
+    clock: u64,
+}
+
+impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            max_bytes,
+            max_entries,
+            clock: 0,
+        }
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn get(&mut self, key: &K) -> Option<&V> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.2 = self.clock;
+        Some(&entry.0)
+    }
+
+    fn insert(&mut self, key: K, value: V, bytes: usize) {
+        if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        }
+        if self.max_entries == 0 || bytes > self.max_bytes {
+            return;
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.total_bytes.saturating_add(bytes) > self.max_bytes)
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, _, stamp))| *stamp)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, evicted_bytes, _)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (value, bytes, self.clock));
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SampledImage {
     raster: u64,
@@ -67,9 +130,8 @@ struct SampledImage {
     target: [u32; 2],
 }
 
-#[derive(Default)]
 pub(super) struct Sources {
-    images: FrameCache<u64, Buffer>,
+    images: LruCache<u64, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
@@ -78,18 +140,30 @@ pub(super) struct Sources {
     luts: FrameCache<usize, (Weak<CubeLut>, Buffer)>,
 }
 
+impl Default for Sources {
+    fn default() -> Self {
+        Self {
+            images: LruCache::new(IMAGE_CACHE_BYTES, IMAGE_CACHE_ENTRIES),
+            sampled_images: RetainedLayers::default(),
+            previous_samples: HashSet::new(),
+            frame_samples: HashSet::new(),
+            videos: FrameCache::default(),
+            live_rgba: FrameCache::default(),
+            luts: FrameCache::default(),
+        }
+    }
+}
+
 impl Sources {
     pub(super) fn begin_frame(&mut self) {
         std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
         self.frame_samples.clear();
-        self.images.begin_frame();
         self.videos.begin_frame();
         self.live_rgba.begin_frame();
         self.luts.begin_frame();
     }
 
     pub(super) fn retain_used(&mut self) {
-        self.images.retain_used();
         self.videos.retain_with(|_, frame, used| {
             // Dropping an in-flight import would wait on the GPU.
             used || !frame.completed().expect("poll imported video frame")
@@ -100,7 +174,7 @@ impl Sources {
     }
 
     pub(super) fn has_image(&self, identity: u64) -> bool {
-        self.images.map.contains_key(&identity)
+        self.images.contains_key(&identity)
     }
 
     fn get_lut(&self, lut: &Arc<CubeLut>) -> Option<&Buffer> {
@@ -162,12 +236,14 @@ impl Sources {
     }
 
     pub(super) fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
-        Ok(self
-            .images
-            .get_or_try_insert(image.identity(), || {
-                renderer.upload(image.rgba8()?.as_ref())
-            })?
-            .clone())
+        let id = image.identity();
+        if let Some(cached) = self.images.get(&id) {
+            return Ok(cached.clone());
+        }
+        let buffer = renderer.upload(image.rgba8()?.as_ref())?;
+        let bytes = buffer.len();
+        self.images.insert(id, buffer.clone(), bytes);
+        Ok(buffer)
     }
 
     /// Rasterize stable stills into their clipped canvas region once per transform.

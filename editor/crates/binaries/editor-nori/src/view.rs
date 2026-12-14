@@ -247,7 +247,7 @@ pub fn draw(
             base.min.x = layout.sidebar.right();
             let sidebar = layout.sidebar;
             #[cfg(not(target_arch = "wasm32"))]
-            let material = gpu.backdrop.draw(window, &canvas, sidebar);
+            let material = gpu.backdrop.draw(&canvas, sidebar);
             #[cfg(target_arch = "wasm32")]
             let material = false;
             ui.painter.rect_filled(

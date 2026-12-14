@@ -29,6 +29,8 @@ pub(super) fn render_generated(
     if let Some(cached) = state.canvases.get(key.as_ref()) {
         return Ok(cached);
     }
+    // Flush any queued pack_texture_view reading Ebi's shared output target before overwriting it.
+    let _ = renderer.flush_frame_encoder();
     let (view, region) = match &frame.visual {
         Source::Canvas(_) => {
             let (canvas, region) = frame.record_canvas(extent)?.expect("generated canvas");

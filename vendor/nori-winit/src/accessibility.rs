@@ -95,7 +95,6 @@ impl<K: Copy + Eq + Hash> Update<'_, K> {
         if focused {
             self.focus = id;
         }
-        self.children.push(id);
         let min = (bounds.min + self.origin) * self.scale;
         let max = (bounds.max + self.origin) * self.scale;
         node.set_bounds(accesskit::Rect {
@@ -104,10 +103,9 @@ impl<K: Copy + Eq + Hash> Update<'_, K> {
             x1: f64::from(max.x),
             y1: f64::from(max.y),
         });
-        assert!(
-            self.nodes.insert(id, node).is_none(),
-            "duplicate accessible node"
-        );
+        if self.nodes.insert(id, node).is_none() {
+            self.children.push(id);
+        }
     }
 
     pub fn text(&mut self, parent: &mut Node, run_key: K, text: &str, [anchor, focus]: [usize; 2]) {

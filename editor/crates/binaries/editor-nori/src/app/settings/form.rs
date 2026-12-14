@@ -16,11 +16,12 @@ pub(crate) struct Form {
 
 impl Form {
     pub(crate) fn selected_server(&self) -> Option<usize> {
+        let current = self.fields[0].text().trim();
         self.discovery
             .as_ref()?
             .servers
             .iter()
-            .position(|server| server.url == self.fields[0].text())
+            .position(|server| server.url == current)
     }
 
     pub(crate) fn can_submit(&self) -> bool {
@@ -61,14 +62,17 @@ impl App {
         if fields.is_empty() {
             return Err("Settings editor has no fields".into());
         }
-        let discovery = if spec.discover_project_servers {
+        #[cfg(not(target_arch = "wasm32"))]
+        let discovery = if let Some(kind) = spec.discover_servers {
             let store = self.preferences.clone();
             self.settings
-                .apply(&store, SettingsCommand::ProjectServerDiscover)?
-                .project_server_discovery
+                .apply(&store, SettingsCommand::ServerDiscover { kind })?
+                .server_discovery
         } else {
             None
         };
+        #[cfg(target_arch = "wasm32")]
+        let discovery = None;
         let mut dialog =
             Dialog::new(spec.title.clone(), vec![]).return_to(self.settings.current_page());
         let mut form = Form {
@@ -179,7 +183,7 @@ impl App {
             };
             if discovering && let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut())
             {
-                form.discovery = snapshot.project_server_discovery.take();
+                form.discovery = snapshot.server_discovery.take();
             }
             if pending {
                 self.finish_form(snapshot);
@@ -208,6 +212,6 @@ impl App {
                     .selected(selected == Some(index))
             })
             .collect();
-        self.present_dropdown(Action::Nearby, choices);
+        self.present_dropdown(Action::Field(0), choices);
     }
 }

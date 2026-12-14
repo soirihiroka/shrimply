@@ -37,6 +37,26 @@ float pixel_area(float2 position, float2 range, bool even_odd) {
     return even_odd ? 1.0 - abs(2.0 * frac(winding * 0.5) - 1.0) : saturate(abs(winding));
 }
 
+float3 pixel_area_subpixel(float2 position, float2 range, float2 shift, bool vertical, bool even_odd) {
+    let origin = floor(position);
+    let base = uint(round(range.x));
+    let end = base + uint(round(range.y));
+    let init = edges[base];
+    float3 winding = vertical ? init.xyz : float3(init[uint(origin.y) % 4u]);
+    let o_r = origin - shift;
+    let o_g = origin;
+    let o_b = origin + shift;
+    for (uint i = base + 1u; i <= end; ++i) {
+        let edge = edges[i];
+        winding.r += edge_area(edge.xy - o_r, edge.zw - o_r);
+        winding.g += edge_area(edge.xy - o_g, edge.zw - o_g);
+        winding.b += edge_area(edge.xy - o_b, edge.zw - o_b);
+    }
+    return even_odd
+        ? float3(1.0) - abs(2.0 * frac(winding * 0.5) - 1.0)
+        : saturate(abs(winding));
+}
+
 float mitchell(float distance) {
     let x = abs(distance);
     if (x < 1.0) {
@@ -158,6 +178,18 @@ float4 shade(Vertex input) {
     let diffuse = abs(dot(normal, light));
     let illumination = lerp(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
     color = float4(color.rgb * illumination, color.a * opacity);
+    if (mode == 11u || mode == 12u) {
+        let cov = pixel_area_subpixel(
+            input.position.xy,
+            input.uv,
+            draw.projection[1].xy,
+            draw.projection[1].z != 0.0,
+            mode == 12u
+        ) * color.a;
+        let a = max(cov.r, max(cov.g, cov.b));
+        let bg = draw.projection[0].rgb;
+        return float4(bg * (a - cov) + color.rgb * cov, a);
+    }
     if (mode == 9u || mode == 10u) {
         color.a *= pixel_area(input.position.xy, input.uv, mode == 10u);
     } else if (draw.image.x == 3u) {

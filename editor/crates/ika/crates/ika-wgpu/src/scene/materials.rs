@@ -47,28 +47,97 @@ const _: () = assert!(
 
 struct BlurPlan {
     size: [u32; 2],
+    sigma: f32,
     scissors: [[u32; 4]; 2],
 }
 
+fn screen_rect(points: [Vec2; 4], pad: f32, region_size: [u32; 2]) -> [u32; 4] {
+    let limit = gpu::u32_vec2(region_size);
+    let pad = Vec2::splat(pad.max(0.));
+    let min = points
+        .into_iter()
+        .reduce(Vec2::min)
+        .unwrap_or(Vec2::ZERO)
+        - pad;
+    let max = points
+        .into_iter()
+        .reduce(Vec2::max)
+        .unwrap_or(Vec2::ZERO)
+        + pad;
+    let lo = min.floor().clamp(Vec2::ZERO, limit);
+    let hi = max.ceil().clamp(Vec2::ZERO, limit);
+    [
+        lo.x as u32,
+        lo.y as u32,
+        (hi.x - lo.x) as u32,
+        (hi.y - lo.y) as u32,
+    ]
+}
+
+pub(super) fn region_rect_in_pass(parent: Region, child: Region, pad: u32) -> [u32; 4] {
+    let x0 = child.origin[0]
+        .saturating_sub(parent.origin[0])
+        .saturating_sub(pad)
+        .min(parent.size[0]);
+    let y0 = child.origin[1]
+        .saturating_sub(parent.origin[1])
+        .saturating_sub(pad)
+        .min(parent.size[1]);
+    let x1 = child.origin[0]
+        .saturating_add(child.size[0])
+        .saturating_sub(parent.origin[0])
+        .saturating_add(pad)
+        .min(parent.size[0]);
+    let y1 = child.origin[1]
+        .saturating_add(child.size[1])
+        .saturating_sub(parent.origin[1])
+        .saturating_add(pad)
+        .min(parent.size[1]);
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+fn rects_overlap(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[2] > 0
+        && a[3] > 0
+        && b[2] > 0
+        && b[3] > 0
+        && a[0] < b[0].saturating_add(b[2])
+        && b[0] < a[0].saturating_add(a[2])
+        && a[1] < b[1].saturating_add(b[3])
+        && b[1] < a[1].saturating_add(a[3])
+}
+
+fn rect_union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    if a[2] == 0 || a[3] == 0 {
+        return b;
+    }
+    if b[2] == 0 || b[3] == 0 {
+        return a;
+    }
+    let x0 = a[0].min(b[0]);
+    let y0 = a[1].min(b[1]);
+    let x1 = (a[0] + a[2]).max(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).max(b[1] + b[3]);
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
 fn blur_plan(
-    geometry: &Geometry,
-    region: Region,
+    points: [Vec2; 4],
+    region_size: [u32; 2],
     sigma: f32,
     displacement: f32,
 ) -> Option<BlurPlan> {
-    let origin = gpu::u32_vec2(region.origin);
-    let size = gpu::u32_vec2(region.size);
-    let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
+    let size = gpu::u32_vec2(region_size);
     let pad = Vec2::splat(displacement.max(0.) + 2.);
     let min = points.into_iter().reduce(Vec2::min)? - pad;
     let max = points.into_iter().reduce(Vec2::max)? + pad;
     // At sigma >= 4 full-res pixels, half-res has sigma >= 2 texels (alias-free
     // under Nyquist while cutting blur pixel count 4x and vertical taps 2x).
-    let downsample = sigma >= 4. && region.size[0] >= 2 && region.size[1] >= 2;
+    let downsample = sigma >= 4. && region_size[0] >= 2 && region_size[1] >= 2;
     let blur_size = if downsample {
-        [region.size[0].div_ceil(2), region.size[1].div_ceil(2)]
+        [region_size[0].div_ceil(2), region_size[1].div_ceil(2)]
     } else {
-        region.size
+        region_size
     };
     let blur_bounds = gpu::u32_vec2(blur_size);
     let scale = blur_bounds / size;
@@ -92,9 +161,10 @@ fn blur_plan(
         return None;
     }
     let support = (3. * sigma).ceil();
-    let horizontal = scissor(Vec2::new(0., support + (support / 24.).max(1.) + 2.));
+    let horizontal = scissor(Vec2::new(0., support + (support / 24.).max(1.) + 4.));
     Some(BlurPlan {
         size: blur_size,
+        sigma,
         scissors: [horizontal, vertical],
     })
 }
@@ -168,6 +238,8 @@ pub(super) struct Prepared {
     pipeline: Arc<wgpu::RenderPipeline>,
     offset: u32,
     pub(super) backdrop: bool,
+    pub(super) bounds: Option<[u32; 4]>,
+    pub(super) copy_bounds: [u32; 4],
     blur: Option<BlurPlan>,
     layer: Option<wgpu::TextureView>,
     values: Option<wgpu::Buffer>,
@@ -226,6 +298,18 @@ fn compile_pipeline(
     ))
 }
 
+type BindingKey = (
+    Option<wgpu::TextureView>,
+    Option<wgpu::TextureView>,
+    Option<wgpu::Buffer>,
+);
+
+#[derive(Default)]
+struct BindingCache {
+    current: HashMap<BindingKey, Arc<wgpu::BindGroup>>,
+    previous: HashMap<BindingKey, Arc<wgpu::BindGroup>>,
+}
+
 pub(super) struct Renderer {
     bindings: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -234,11 +318,13 @@ pub(super) struct Renderer {
     pub(super) empty_values: wgpu::Buffer,
     values: Cache<Arc<str>, wgpu::Buffer>,
     builtins: Arc<BuiltinTable>,
+    source_digests: HashMap<(usize, usize), (Arc<str>, [u8; 32])>,
     pipelines: Cache<([u8; 32], Output), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
     input_buffer: upload::Upload,
     common_binding: std::cell::OnceCell<Arc<wgpu::BindGroup>>,
+    binding_cache: std::cell::RefCell<BindingCache>,
     gaussian: std::cell::OnceCell<wgpu::RenderPipeline>,
     blit: std::cell::OnceCell<wgpu::RenderPipeline>,
     bound_inputs: Option<wgpu::Buffer>,
@@ -290,12 +376,14 @@ impl Renderer {
             ),
             values: Cache::new(16 * 1024 * 1024, 128),
             builtins: Arc::new(std::array::from_fn(|_| OnceLock::new())),
+            source_digests: HashMap::new(),
             pipelines: Cache::new(1024 * 1024, 32),
             input_bytes: Vec::new(),
             input_stride: UNIFORM_BYTES
                 .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize),
             input_buffer: upload::Upload::default(),
             common_binding: Default::default(),
+            binding_cache: std::cell::RefCell::new(BindingCache::default()),
             gaussian: Default::default(),
             blit: Default::default(),
             bound_inputs: None,
@@ -304,16 +392,40 @@ impl Renderer {
 
     pub(super) fn begin_frame(&mut self) {
         self.input_bytes.clear();
+        let cache = self.binding_cache.get_mut();
+        cache.previous.clear();
+        std::mem::swap(&mut cache.previous, &mut cache.current);
+    }
+
+    pub(super) fn discard_bindings(&mut self) {
+        let cache = self.binding_cache.get_mut();
+        cache.current.clear();
+        cache.previous.clear();
+    }
+
+    fn source_digest(&mut self, source: &str) -> [u8; 32] {
+        let key = (source.as_ptr() as usize, source.len());
+        if let Some((cached, digest)) = self.source_digests.get(&key)
+            && cached.as_ref() == source
+        {
+            return *digest;
+        }
+        let digest = digest_bytes(source.as_bytes());
+        if self.source_digests.len() >= 64 {
+            self.source_digests.clear();
+        }
+        self.source_digests.insert(key, (Arc::from(source), digest));
+        digest
     }
 
     pub(super) fn needs_preparation(&mut self, material: Material<'_>) -> bool {
         let output = Output::for_surface(material);
         let missing = match builtin_index(material.wgsl) {
             Some(index) => self.builtins[builtin_slot(index, output)].get().is_none(),
-            None => self
-                .pipelines
-                .get(&(digest_bytes(material.wgsl.as_bytes()), output))
-                .is_none(),
+            None => {
+                let digest = self.source_digest(material.wgsl);
+                self.pipelines.get(&(digest, output)).is_none()
+            }
         };
         missing
             || matches!(material.backdrop, Some(Backdrop::Gaussian { sigma, .. }) if sigma > 0.)
@@ -337,6 +449,7 @@ impl Renderer {
         )?;
         if self.bound_inputs.as_ref() != Some(&buffer) {
             self.common_binding.take();
+            self.discard_bindings();
             self.bound_inputs = Some(buffer);
         }
         Ok(())
@@ -351,15 +464,43 @@ impl Renderer {
         geometry: &Geometry,
         region: Region,
     ) -> Result<Prepared, String> {
-        let (blur_sigma, area) = match material.backdrop {
+        let origin = gpu::u32_vec2(region.origin);
+        let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
+        let (blur_sigma, area, bounds, copy_bounds) = match material.backdrop {
             Some(Backdrop::Gaussian {
                 sigma,
                 displacement,
             }) if sigma > 0. => {
                 let sigma = sigma.clamp(0., 128.);
-                (sigma, blur_plan(geometry, region, sigma, displacement))
+                let displacement = displacement.max(0.);
+                let plan = blur_plan(points, region.size, sigma, displacement);
+                let support = (3. * sigma).ceil();
+                let step = (support / 24.).max(1.);
+                let taps = (support / step).ceil();
+                (
+                    sigma,
+                    plan,
+                    Some(screen_rect(points, 2., region.size)),
+                    screen_rect(points, displacement + taps * step + 6., region.size),
+                )
             }
-            _ => (0., None),
+            Some(_) => {
+                let is_glass = material.wgsl.len() == GLASS.len()
+                    && (std::ptr::eq(material.wgsl.as_ptr(), GLASS.as_ptr())
+                        || material.wgsl == GLASS);
+                if is_glass {
+                    let refraction = material.inputs[1][1].clamp(0., 128.);
+                    (
+                        0.,
+                        None,
+                        Some(screen_rect(points, 2., region.size)),
+                        screen_rect(points, refraction + 4., region.size),
+                    )
+                } else {
+                    (0., None, None, [0, 0, region.size[0], region.size[1]])
+                }
+            }
+            None => (0., None, None, [0, 0, 0, 0]),
         };
         let values = values
             .map(|values| self.layer_values(device, values))
@@ -378,18 +519,23 @@ impl Renderer {
             values,
         )?;
         prepared.blur = area;
+        prepared.bounds = bounds;
+        prepared.copy_bounds = copy_bounds;
         Ok(prepared)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_layer(
         &mut self,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        size: [u32; 2],
+        region: Region,
+        child_region: Region,
         effect: &LayerEffect,
         opacity: f32,
         (source_origin, layer): ([u32; 2], wgpu::TextureView),
     ) -> Result<Prepared, String> {
+        let size = region.size;
         let mut inputs = [[0.; 4]; 6];
         let mut buffer = None;
         let origin_vec = gpu::u32_vec2(source_origin);
@@ -563,7 +709,7 @@ impl Renderer {
                 buffer = self.layer_values(device, lattice)?;
             }
         }
-        self.prepare_program(
+        let mut prepared = self.prepare_program(
             device,
             format,
             ika_2d::rect([0., 0., 1., 1.]),
@@ -574,7 +720,13 @@ impl Renderer {
             0.,
             Some(layer),
             buffer,
-        )
+        )?;
+        if prepared.backdrop {
+            let rect = region_rect_in_pass(region, child_region, 2);
+            prepared.bounds = Some(rect);
+            prepared.copy_bounds = rect;
+        }
+        Ok(prepared)
     }
 
     fn layer_values(
@@ -639,7 +791,7 @@ impl Renderer {
             )
             .clone()
         } else {
-            let key = (digest_bytes(source.as_bytes()), output);
+            let key = (self.source_digest(source), output);
             let layout = &self.pipeline_layout;
             gpu::cache_try_get_or_insert(&mut self.pipelines, key, || {
                 compile_pipeline(device, layout, format, source, output, false)
@@ -664,6 +816,8 @@ impl Renderer {
             pipeline,
             offset,
             backdrop,
+            bounds: None,
+            copy_bounds: [0; 4],
             blur: None,
             layer,
             values,
@@ -677,6 +831,7 @@ impl Renderer {
         filtered: Option<&wgpu::TextureView>,
         material: &Prepared,
     ) -> Arc<wgpu::BindGroup> {
+        let layer = filtered.or(material.layer.as_ref());
         let create = || {
             let entries = [
                 gpu::bg_tex(bindings::IMAGE_BINDING, backdrop.unwrap_or(&self.fallback)),
@@ -694,9 +849,7 @@ impl Renderer {
                 ),
                 gpu::bg_tex(
                     bindings::IKA_SURFACE_LAYER_BINDING,
-                    filtered
-                        .or(material.layer.as_ref())
-                        .unwrap_or(&self.fallback),
+                    layer.unwrap_or(&self.fallback),
                 ),
                 gpu::bg_buf(
                     bindings::LAYER_VALUES_BINDING,
@@ -710,14 +863,17 @@ impl Renderer {
                 &entries,
             ))
         };
-        if backdrop.is_none()
-            && filtered.is_none()
-            && material.layer.is_none()
-            && material.values.is_none()
-        {
+        if backdrop.is_none() && layer.is_none() && material.values.is_none() {
             return Arc::clone(self.common_binding.get_or_init(create));
         }
-        create()
+        let key = (backdrop.cloned(), layer.cloned(), material.values.clone());
+        let mut cache = self.binding_cache.borrow_mut();
+        if let Some(bindings) = cache.current.get(&key) {
+            return Arc::clone(bindings);
+        }
+        let bindings = cache.previous.remove(&key).unwrap_or_else(create);
+        cache.current.insert(key, Arc::clone(&bindings));
+        bindings
     }
 }
 
@@ -794,12 +950,21 @@ impl<'a> FlatFrame<'a> {
             gpu.apply_filter(encoder, pass);
             return;
         };
-        let mut slot = 0usize;
-        let mut cur = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2);
+        let target_tex = pass.target.texture();
+        let direct = target_tex.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            && target_tex.format() == gpu.format
+            && target_tex.dimension() == wgpu::TextureDimension::D2
+            && target_tex.depth_or_array_layers() == 1
+            && target_tex.sample_count() == 1
+            && [target_tex.width(), target_tex.height()] == pass.size;
+        let canvas = (!direct)
+            .then(|| gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2));
+        let main_view = canvas.as_ref().map_or(&pass.target, |t| &t.view);
+        let main_tex = canvas.as_ref().map_or(target_tex, |t| &t.texture);
         {
             let mut before = begin(
                 encoder,
-                &cur.view,
+                main_view,
                 None,
                 wgpu::LoadOp::Clear(clear),
                 wgpu::StoreOp::Store,
@@ -810,45 +975,74 @@ impl<'a> FlatFrame<'a> {
                 &pass.draws[..first_backdrop],
             );
         }
+        let mut snapshot: Option<Arc<scratch::Target>> = None;
         let mut index = first_backdrop;
         loop {
-            let next_backdrop = pass.draws[index + 1..]
+            let batch_end = backdrop_batch_end(&pass.draws, index);
+            let next_backdrop = pass.draws[batch_end..]
                 .iter()
                 .position(Draw::reads_backdrop)
-                .map(|offset| index + 1 + offset);
+                .map(|offset| batch_end + offset);
             let segment_end = next_backdrop.unwrap_or(pass.draws.len());
-            let draw = &pass.draws[index];
-            let filtered = self.prepare_backdrop(encoder, level, &cur, draw);
-            let next_target = next_backdrop.map(|_| {
-                slot = 1 - slot;
-                gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2 + slot)
+            let batch = &pass.draws[index..batch_end];
+            let trailing = &pass.draws[batch_end..segment_end];
+            if !direct && next_backdrop.is_none() {
+                let src = canvas.as_ref().expect("1x scratch canvas");
+                let filtered = self.prepare_backdrop_batch(encoder, level, src, batch);
+                let mut rp = begin(
+                    encoder,
+                    &pass.target,
+                    None,
+                    // SAFETY: `blit_backdrop` draws a fullscreen triangle with `blend: None`
+                    // overwriting every pixel in `pass.target`.
+                    wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
+                    wgpu::StoreOp::Store,
+                );
+                self.blit_backdrop(&mut rp, src);
+                self.draw_backdrop_batch(&mut rp, batch, &filtered, &src.view, trailing);
+                break;
+            }
+            let snap = &*snapshot.get_or_insert_with(|| {
+                let slot = if direct { level * 2 } else { level * 2 + 1 };
+                gpu.scratch_target(scratch::Kind::Backdrop, pass.size, slot)
             });
-            let dst = next_target.as_ref().map_or(&pass.target, |t| &t.view);
+            let copy_rect = batch.iter().fold([0u32; 4], |acc, draw| {
+                rect_union(acc, draw.backdrop_copy_bounds(pass.size))
+            });
+            if copy_rect[2] > 0 && copy_rect[3] > 0 {
+                let origin = wgpu::Origin3d {
+                    x: copy_rect[0],
+                    y: copy_rect[1],
+                    z: 0,
+                };
+                let mut src_copy = main_tex.as_image_copy();
+                src_copy.origin = origin;
+                let mut dst_copy = snap.texture.as_image_copy();
+                dst_copy.origin = origin;
+                encoder.copy_texture_to_texture(
+                    src_copy,
+                    dst_copy,
+                    wgpu::Extent3d {
+                        width: copy_rect[2],
+                        height: copy_rect[3],
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            let filtered = self.prepare_backdrop_batch(encoder, level, snap, batch);
             {
                 let mut rp = begin(
                     encoder,
-                    dst,
+                    main_view,
                     None,
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    wgpu::LoadOp::Load,
                     wgpu::StoreOp::Store,
                 );
-                self.blit_backdrop(&mut rp, &cur);
-                let mut state = self.buffers.begin(&mut rp);
-                self.draw_backdrop(
-                    &mut rp,
-                    &mut state,
-                    draw,
-                    &cur.view,
-                    filtered.as_ref().map(|target| &target.view),
-                );
-                self.draw_draws(&mut rp, &mut state, &pass.draws[index + 1..segment_end]);
+                self.draw_backdrop_batch(&mut rp, batch, &filtered, &snap.view, trailing);
             }
-            match (next_backdrop, next_target) {
-                (Some(next), Some(target)) => {
-                    cur = target;
-                    index = next;
-                }
-                _ => break,
+            match next_backdrop {
+                Some(next) => index = next,
+                None => break,
             }
         }
         gpu.apply_filter(encoder, pass);
@@ -866,48 +1060,108 @@ impl<'a> FlatFrame<'a> {
         let gpu = self.renderer;
         let msaa_target = gpu.scratch_target(msaa_kind(&pass.draws), pass.size, level);
         let msaa = &msaa_target.view;
-        let mut load = wgpu::LoadOp::Clear(clear);
-        let mut start = 0;
-        for (index, draw) in pass.draws.iter().enumerate() {
-            if !draw.reads_backdrop() {
-                continue;
-            }
-            let backdrop = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level);
-            {
-                let mut before = begin(
-                    encoder,
-                    msaa,
-                    Some(&backdrop.view),
-                    load,
-                    wgpu::StoreOp::Store,
-                );
-                self.draw_segment(&mut before, seed.take().as_ref(), &pass.draws[start..index]);
-            }
+        let Some(first_backdrop) = pass.draws.iter().position(Draw::reads_backdrop) else {
+            let mut rp = begin(
+                encoder,
+                msaa,
+                Some(&pass.target),
+                wgpu::LoadOp::Clear(clear),
+                wgpu::StoreOp::Discard,
+            );
+            self.draw_segment(&mut rp, seed.as_ref(), &pass.draws);
+            drop(rp);
+            gpu.apply_filter(encoder, pass);
+            return;
+        };
+        let backdrop = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level);
+        {
+            let mut before = begin(
+                encoder,
+                msaa,
+                Some(&backdrop.view),
+                wgpu::LoadOp::Clear(clear),
+                wgpu::StoreOp::Store,
+            );
+            self.draw_segment(
+                &mut before,
+                seed.take().as_ref(),
+                &pass.draws[..first_backdrop],
+            );
+        }
+        let mut index = first_backdrop;
+        loop {
+            let batch_end = backdrop_batch_end(&pass.draws, index);
+            let next_backdrop = pass.draws[batch_end..]
+                .iter()
+                .position(Draw::reads_backdrop)
+                .map(|offset| batch_end + offset);
+            let segment_end = next_backdrop.unwrap_or(pass.draws.len());
+            let batch = &pass.draws[index..batch_end];
             // A dependent layer reads a resolved snapshot, then blends its
             // complete result back into the preserved parent's samples.
-            load = wgpu::LoadOp::Load;
-            let filtered = self.prepare_backdrop(encoder, level, &backdrop, draw);
-            let mut rp = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
-            let mut state = self.buffers.begin(&mut rp);
+            let filtered = self.prepare_backdrop_batch(encoder, level, &backdrop, batch);
+            let (resolve, store) = if next_backdrop.is_some() {
+                (&backdrop.view, wgpu::StoreOp::Store)
+            } else {
+                (&pass.target, wgpu::StoreOp::Discard)
+            };
+            {
+                let mut rp = begin(
+                    encoder,
+                    msaa,
+                    Some(resolve),
+                    wgpu::LoadOp::Load,
+                    store,
+                );
+                self.draw_backdrop_batch(
+                    &mut rp,
+                    batch,
+                    &filtered,
+                    &backdrop.view,
+                    &pass.draws[batch_end..segment_end],
+                );
+            }
+            match next_backdrop {
+                Some(next) => index = next,
+                None => break,
+            }
+        }
+        gpu.apply_filter(encoder, pass);
+    }
+
+    fn prepare_backdrop_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        level: usize,
+        backdrop: &scratch::Target,
+        batch: &[Draw],
+    ) -> Vec<Option<Arc<scratch::Target>>> {
+        let mut filtered = Vec::with_capacity(batch.len());
+        for draw in batch {
+            filtered.push(self.prepare_backdrop(encoder, level, backdrop, draw));
+        }
+        filtered
+    }
+
+    fn draw_backdrop_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &[Draw],
+        filtered: &[Option<Arc<scratch::Target>>],
+        backdrop: &wgpu::TextureView,
+        trailing: &[Draw],
+    ) {
+        let mut state = self.buffers.begin(pass);
+        for (draw, blurred) in batch.iter().zip(filtered) {
             self.draw_backdrop(
-                &mut rp,
+                pass,
                 &mut state,
                 draw,
-                &backdrop.view,
-                filtered.as_ref().map(|target| &target.view),
+                backdrop,
+                blurred.as_ref().map(|target| &target.view),
             );
-            start = index + 1;
         }
-        let mut last = begin(
-            encoder,
-            msaa,
-            Some(&pass.target),
-            load,
-            wgpu::StoreOp::Discard,
-        );
-        self.draw_segment(&mut last, seed.as_ref(), &pass.draws[start..]);
-        drop(last);
-        gpu.apply_filter(encoder, pass);
+        self.draw_draws(pass, &mut state, trailing);
     }
 
     fn prepare_backdrop(
@@ -1022,7 +1276,7 @@ impl<'a> FlatFrame<'a> {
                 encoder,
                 target,
                 None,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                wgpu::LoadOp::Load,
                 wgpu::StoreOp::Store,
             );
             p.set_pipeline(blur);
@@ -1137,6 +1391,40 @@ impl<'a> FlatFrame<'a> {
         );
         pass.draw_indexed(draw.indices.clone(), 0, 0..1);
     }
+}
+
+fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
+    let Some(cand_bounds) = candidate.backdrop_bounds() else {
+        return false;
+    };
+    let cand_blur = candidate.material().and_then(|m| m.blur.as_ref());
+    for prev in existing {
+        let Some(prev_bounds) = prev.backdrop_bounds() else {
+            return false;
+        };
+        if rects_overlap(prev_bounds, cand_bounds) {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (prev.material().and_then(|m| m.blur.as_ref()), cand_blur)
+            && a.size == b.size
+            && a.sigma != b.sigma
+            && rects_overlap(a.scissors[1], b.scissors[1])
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn backdrop_batch_end(draws: &[Draw], start: usize) -> usize {
+    let mut end = start + 1;
+    while end < draws.len() && draws[end].reads_backdrop() {
+        if !can_batch_backdrop(&draws[start..end], &draws[end]) {
+            break;
+        }
+        end += 1;
+    }
+    end
 }
 
 fn set_local_transform(inputs: &mut [[f32; 4]; 6], to_local: Affine2, origin: Vec2) {

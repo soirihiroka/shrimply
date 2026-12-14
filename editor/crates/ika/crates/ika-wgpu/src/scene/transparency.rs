@@ -64,6 +64,7 @@ impl Layer {
 pub(super) struct Composite {
     layout: BindGroupLayout,
     pipeline: RenderPipeline,
+    bindings: std::cell::RefCell<Option<([TextureView; 2], BindGroup)>>,
 }
 
 impl Composite {
@@ -84,7 +85,11 @@ impl Composite {
             &[Some(super::color_target(format))],
             SPATIAL_SAMPLES,
         );
-        Self { layout, pipeline }
+        Self {
+            layout,
+            pipeline,
+            bindings: std::cell::RefCell::new(None),
+        }
     }
 
     pub(super) fn draw(
@@ -96,14 +101,25 @@ impl Composite {
         target: &TextureView,
         [width, height]: [u32; 2],
     ) {
-        let entries =
-            std::array::from_fn::<_, 2, _>(|i| gpu::bg_tex(BINDINGS[i], &layer.msaa[i].view));
-        let bindings = gpu::bind_group(
-            device,
-            "Ika translucent layer textures",
-            &self.layout,
-            &entries,
-        );
+        let mut cached = self.bindings.borrow_mut();
+        let same = cached.as_ref().is_some_and(|(views, _)| {
+            views[0] == layer.msaa[0].view && views[1] == layer.msaa[1].view
+        });
+        if !same {
+            let entries =
+                std::array::from_fn::<_, 2, _>(|i| gpu::bg_tex(BINDINGS[i], &layer.msaa[i].view));
+            let bindings = gpu::bind_group(
+                device,
+                "Ika translucent layer textures",
+                &self.layout,
+                &entries,
+            );
+            *cached = Some((
+                [layer.msaa[0].view.clone(), layer.msaa[1].view.clone()],
+                bindings,
+            ));
+        }
+        let bindings = &cached.as_ref().expect("cached translucent bind group").1;
         let color = [Some(gpu::color_attachment(
             msaa,
             Some(target),
@@ -113,7 +129,7 @@ impl Composite {
         let mut pass = gpu::render_pass(encoder, "Ika translucent layer composite", &color, None);
         pass.set_pipeline(&self.pipeline);
         pass.set_scissor_rect(0, 0, width, height);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
 }

@@ -486,8 +486,9 @@ impl Renderer {
             );
         }
 
-        let idx = queue.submit(Some(encoder.finish()));
-        submissions.push(Submission::from_index(self.device.clone(), idx));
+        let submission = Submission::submit(self.device.clone(), encoder.finish());
+        self.reset_uniform_cursor();
+        submissions.push(submission);
         Ok(output)
     }
 }

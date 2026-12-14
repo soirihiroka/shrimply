@@ -8436,6 +8436,7 @@ name = "shrimply-editor-nori"
 version = "0.2.1"
 dependencies = [
  "async-channel",
+ "block2 0.6.2",
  "chrono",
  "ebi-core",
  "ebi-editor",
@@ -8450,6 +8451,9 @@ dependencies = [
  "nori-sys",
  "nori-ui",
  "nori-winit",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "panko",
  "panko-core",
  "panko-interpolation",
@@ -8500,6 +8504,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "windows 0.101.0",
  "winit",
  "zbus",
 ]

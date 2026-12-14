@@ -36,6 +36,10 @@ pub fn set_safe_insets(insets: [f32; 4]) {
     send(app::Event::SafeInsets(insets));
 }
 
+pub fn theme_changed() {
+    send(app::Event::WindowPreferences);
+}
+
 #[unsafe(no_mangle)]
 pub fn android_main(activity: winit::platform::android::activity::AndroidApp) {
     nori_sys::android::attach(activity.clone());

@@ -385,11 +385,15 @@ pub(super) fn material_roles(dark: bool, seed: Color<u8>) -> Expressive {
     })
 }
 
-pub(crate) fn palette(style: Style, dark: bool, seed: Color<u8>) -> Option<PlatformPalette> {
+pub(crate) fn palette(
+    style: Style,
+    dark: bool,
+    material: Option<Expressive>,
+) -> Option<PlatformPalette> {
     match style {
         Style::Adwaita => None,
         Style::MaterialExpressive => {
-            let colors = material_roles(dark, seed);
+            let colors = material.unwrap_or_else(|| material_roles(dark, Expressive::DEFAULT_SEED));
             Some(PlatformPalette {
                 window_bg: colors.surface_container,
                 window_fg: colors.on_surface,
@@ -407,15 +411,15 @@ pub(crate) fn palette(style: Style, dark: bool, seed: Color<u8>) -> Option<Platf
             let color = |light, dim| crate::rgb(if dark { dim } else { light });
             let foreground = color(0x1e1e1e, 0xf3f3f3);
             Some(PlatformPalette {
-                window_bg: color(0xf7f7f7, 0x252525),
+                window_bg: color(0xffffff, 0x1e1e1e),
                 window_fg: foreground,
                 view_bg: color(0xfbfbfb, 0x1e1e1e),
                 view_fg: foreground,
-                alternate_bg: color(0xededed, 0x151515),
+                alternate_bg: color(0xededed, 0x252525),
                 button_bg: color(0xffffff, 0x363636),
                 button_fg: foreground,
                 border: color(0xd5d5d5, 0x3c3c3c),
-                accent_bg: color(0x1a60d9, 0x2467ce),
+                accent_bg: color(0x007aff, 0x0a84ff),
                 accent_fg: color(0xffffff, 0xffffff),
             })
         }

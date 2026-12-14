@@ -113,6 +113,9 @@ pub struct Source {
     video_mode: VideoMode,
     video_backend: Option<VideoBackend>,
     scene: Option<(String, CanvasSize, Scene)>,
+    initial_frame: Option<(ebi_core::Fraction, Arc<Recording>)>,
+    scene_prep: Option<frame::ScenePrep>,
+    scene_error: Option<(String, CanvasSize, String)>,
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
@@ -168,6 +171,9 @@ impl Source {
             video_mode: VideoMode::Scrub,
             video_backend: None,
             scene: None,
+            initial_frame: None,
+            scene_prep: None,
+            scene_error: None,
             generation,
             warned_revision: 0,
             error: None,
@@ -189,6 +195,9 @@ impl Source {
                 wake();
             }
         })));
+        if let Some(prep) = &self.scene_prep {
+            prep.set_waker(wake.clone());
+        }
         self.waker = wake;
         self.renderer.set_video_waker(self.waker.clone());
     }
@@ -203,7 +212,30 @@ impl Source {
     }
 
     pub fn needs_update(&self) -> bool {
-        self.runtime.snapshot().generation != self.generation || self.renderer.video_changed()
+        if self.renderer.video_changed()
+            || self
+                .scene_prep
+                .as_ref()
+                .is_some_and(frame::ScenePrep::has_result)
+        {
+            return true;
+        }
+        let state = self.runtime.snapshot();
+        if state.generation == self.generation {
+            return false;
+        }
+        if state.preparing
+            && state.prepared.is_none()
+            && self.feedback.as_ref().is_some_and(|fb| {
+                fb.base.is_none()
+                    && !fb.failed
+                    && !fb.preparing_scene
+                    && fb.recorded_at.elapsed() < feedback::REFRESH_INTERVAL
+            })
+        {
+            return false;
+        }
+        true
     }
 
     pub fn take_error(&mut self) -> Option<String> {
@@ -300,6 +332,7 @@ impl Source {
                 .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
                 .map(Status::Ready);
         }
+        let mut latest_state = None;
         let prepared = if let Some(prepared) = self.export.as_ref().filter(|_| strict).cloned() {
             prepared
         } else {
@@ -334,7 +367,7 @@ impl Source {
                 return Err(error.to_string());
             }
             let Some(prepared) = state.prepared.clone() else {
-                let recording = self.feedback(canvas, &state, None)?;
+                let recording = self.feedback(canvas, &state, None, false)?;
                 return if !state.preparing && state.diagnostic.is_some() {
                     Ok(Status::Failed(recording))
                 } else {
@@ -344,6 +377,7 @@ impl Source {
             if strict {
                 self.export = Some(prepared.clone());
             }
+            latest_state = Some(state);
             prepared
         };
         let Some(time) = sample_time(item, position, &prepared) else {
@@ -354,11 +388,23 @@ impl Source {
         } else {
             self.video_mode
         };
-        let frame = self.record_frame(&prepared, time, canvas, mode)?;
+        let frame = if !strict && self.waker.is_some() {
+            match self.record_frame_async(&prepared, time, canvas, mode)? {
+                Some(frame) => frame,
+                None => {
+                    let state = latest_state.as_ref().expect("interactive snapshot");
+                    return Ok(Status::Loading(self.feedback(canvas, state, None, true)?));
+                }
+            }
+        } else {
+            self.record_frame(&prepared, time, canvas, mode)?
+        };
         if !strict {
             let state = self.runtime.snapshot();
             if !state.preparing && state.diagnostic.is_some() {
-                return Ok(Status::Ready(self.feedback(canvas, &state, Some(frame))?));
+                return Ok(Status::Ready(
+                    self.feedback(canvas, &state, Some(frame), false)?,
+                ));
             }
         }
         self.inspection = Some(inspection::FrameSource::new(
@@ -380,28 +426,61 @@ impl Source {
         canvas: CanvasSize,
         state: &Snapshot,
         base: Option<Arc<Recording>>,
+        preparing_scene: bool,
     ) -> Result<Arc<Recording>, String> {
+        let error = (!preparing_scene)
+            .then(|| {
+                state
+                    .diagnostic
+                    .as_ref()
+                    .filter(|_| !state.preparing)
+                    .map(ToString::to_string)
+            })
+            .flatten();
+        let failed = error.is_some()
+            || (!preparing_scene && state.progress.state == ebi_runtime::State::Failed);
+        let elapsed_tenths = state.progress.elapsed_micros / 100_000;
         if let Some(previous) = &self.feedback
-            && previous.generation == state.generation
             && previous.canvas == canvas
+            && previous.failed == failed
+            && previous.preparing_scene == preparing_scene
+            && previous.error == error
             && match (&previous.base, &base) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             }
+            && (previous.generation == state.generation
+                || preparing_scene
+                || (!failed && previous.recorded_at.elapsed() < feedback::REFRESH_INTERVAL)
+                || (previous.phase == state.progress.phase
+                    && previous.completed == state.progress.completed
+                    && previous.total == state.progress.total
+                    && previous.resource == state.progress.resource
+                    && previous.elapsed_tenths == elapsed_tenths))
         {
             return Ok(previous.recording.clone());
         }
-        let error = state
-            .diagnostic
-            .as_ref()
-            .filter(|_| !state.preparing)
-            .map(ToString::to_string);
-        let recording = feedback::record(canvas, &state.progress, error.as_deref(), base.clone())?;
+        let recording = feedback::record(
+            canvas,
+            &state.progress,
+            error.as_deref(),
+            preparing_scene,
+            base.clone(),
+        )?;
         self.feedback = Some(feedback::Feedback {
             generation: state.generation,
             canvas,
             base,
+            error,
+            failed,
+            preparing_scene,
+            phase: state.progress.phase,
+            completed: state.progress.completed,
+            total: state.progress.total,
+            resource: state.progress.resource.clone(),
+            elapsed_tenths,
+            recorded_at: Instant::now(),
             recording: recording.clone(),
         });
         Ok(recording)

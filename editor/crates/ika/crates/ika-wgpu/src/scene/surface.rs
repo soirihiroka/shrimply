@@ -7,6 +7,8 @@ pub struct SurfacePresenter {
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     configured: bool,
+    supports_copy_src: bool,
+    idle_copy_frames: u8,
     snapshot: Option<(wgpu::Origin3d, wgpu::TextureView)>,
 }
 
@@ -28,12 +30,12 @@ impl SurfacePresenter {
             .find(|format| capabilities.formats.contains(format))
             .ok_or("Native surface does not support a compatible Ika pixel format")?;
         configuration.format = format;
-        // Android has no multi-window popups, and COPY_SRC disables AFBC/UBWC
-        // hardware framebuffer compression on Mali and Adreno GPUs.
-        #[cfg(not(target_os = "android"))]
-        {
-            configuration.usage |= capabilities.usages & wgpu::TextureUsages::COPY_SRC;
-        }
+        // Keep COPY_SRC off by default so Metal uses framebufferOnly = YES
+        // (lossless compression + direct scanout) and Vulkan/DX12 keep DCC/AFBC.
+        // Enable COPY_SRC on demand only while `snapshot_region` is active.
+        configuration.usage.remove(wgpu::TextureUsages::COPY_SRC);
+        let supports_copy_src = cfg!(not(target_os = "android"))
+            && capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC);
         if capabilities.present_modes.contains(&present_mode) {
             configuration.present_mode = present_mode;
         }
@@ -47,6 +49,8 @@ impl SurfacePresenter {
             surface,
             configuration,
             configured: false,
+            supports_copy_src,
+            idle_copy_frames: 0,
             snapshot: None,
         })
     }
@@ -64,13 +68,17 @@ impl SurfacePresenter {
         size: [u32; 2],
         cached: Option<&wgpu::TextureView>,
     ) -> Option<wgpu::TextureView> {
+        if !self.supports_copy_src || size.contains(&0) {
+            return None;
+        }
+        self.idle_copy_frames = 0;
         if !self
             .configuration
             .usage
             .contains(wgpu::TextureUsages::COPY_SRC)
-            || size.contains(&0)
         {
-            return None;
+            self.configuration.usage |= wgpu::TextureUsages::COPY_SRC;
+            self.configured = false;
         }
         let extent = wgpu::Extent3d {
             width: size[0],
@@ -111,6 +119,20 @@ impl SurfacePresenter {
         before_present: impl FnOnce(),
     ) -> Result<bool, String> {
         let snapshot = self.snapshot.take();
+        if snapshot.is_some() {
+            self.idle_copy_frames = 0;
+        } else if self
+            .configuration
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            self.idle_copy_frames = self.idle_copy_frames.saturating_add(1);
+            if self.idle_copy_frames >= 2 {
+                self.configuration.usage.remove(wgpu::TextureUsages::COPY_SRC);
+                self.configured = false;
+                self.idle_copy_frames = 0;
+            }
+        }
         let [width, height] = canvas.size();
         if width == 0 || height == 0 {
             return Ok(false);

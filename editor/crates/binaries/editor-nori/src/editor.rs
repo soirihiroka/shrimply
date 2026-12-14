@@ -70,6 +70,8 @@ pub struct Editor {
     audio_plot: Option<(scopes::Viewport, scopes::Mode)>,
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
     waveform: Option<ika::gpu::waveform::Waveform>,
+    #[cfg(not(target_arch = "wasm32"))]
+    rgb_plot: Option<(Option<u64>, ika::gpu::waveform::Mode, bool)>,
     pub scopes_visible: bool,
     pub scope_extent: [f32; 2],
     pub title: Rc<shrimply_cross_ui_core::editor::EditorTitle>,
@@ -237,6 +239,8 @@ impl Editor {
             audio_plot: None,
             scope_audio: None,
             waveform: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            rgb_plot: None,
             scope: scopes::Pane::default(),
             scopes_visible: false,
             scope_extent: [0.0; 2],
@@ -310,6 +314,7 @@ impl Editor {
         }
         if self.inspector.poll_document_dependencies() {
             self.invalidate_document.update(|n| n + 1);
+            redraw = true;
         }
         redraw |= match bounds.tracks {
             Some(bounds) => self.timeline.needs_redraw(bounds.size()),
@@ -737,7 +742,12 @@ impl ProjectPreview<'_> {
             scale,
             prefs,
         )?;
-        {
+        let _ = self.overlay;
+        let selected = self
+            .selection
+            .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
+        let local = Rect::from_min_size(Vec2::ZERO, bounds.size());
+        let overlay_result = {
             let canvas = ui.painter.canvas();
             canvas.save();
             canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
@@ -787,52 +797,24 @@ impl ProjectPreview<'_> {
                     return Err(e);
                 }
             }
+            let overlay = self.surface.draw_overlay(
+                canvas,
+                &project,
+                selected.as_ref(),
+                clock,
+                config,
+                CaptionAppearance {
+                    preview_rect: local,
+                    font_size: prefs.caption_font_size,
+                    background_color: prefs.caption_background_color,
+                    bottom_inset: 0.0,
+                },
+                None,
+                |_| {},
+            );
             canvas.restore();
-        }
-        let selected = self
-            .selection
-            .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
-        let rect_bits = |r: Rect| {
-            [
-                r.min.x.to_bits(),
-                r.min.y.to_bits(),
-                r.max.x.to_bits(),
-                r.max.y.to_bits(),
-            ]
+            overlay
         };
-        let overlay_key = crate::view::editor::PreviewOverlayKey {
-            revision: player_state::snapshot(self.player_state).revision,
-            position: self.surface.displayed_position(clock),
-            selected: selected.clone(),
-            guides_visible: config.guides_visible,
-            fullscreen: self.fullscreen,
-            caption_font_size: prefs.caption_font_size.to_bits(),
-            caption_bg: prefs.caption_background_color.to_srgba().map(f32::to_bits),
-            content_rect: rect_bits(content_rect),
-            clip_rect: rect_bits(layout.clip_rect),
-        };
-        if self.surface.take_frame_pending() {
-            self.overlay.invalidate();
-        }
-        let mut overlay_result = Ok(());
-        self.overlay
-            .draw_local(ui, bounds, &overlay_key, |ui, local| {
-                overlay_result = self.surface.draw_overlay(
-                    ui.painter.canvas(),
-                    &project,
-                    selected.as_ref(),
-                    clock,
-                    config,
-                    CaptionAppearance {
-                        preview_rect: local,
-                        font_size: prefs.caption_font_size,
-                        background_color: prefs.caption_background_color,
-                        bottom_inset: 0.0,
-                    },
-                    None,
-                    |_| {},
-                );
-            });
         let _ = self.surface.take_frame_pending();
         overlay_result
     }

@@ -351,6 +351,9 @@ impl VirtualList {
         programmatic: bool,
     ) {
         self.set_scroll_behavior(behavior);
+        if !programmatic && delta == 0.0 {
+            return;
+        }
         if programmatic || self.limit <= 0. {
             self.scroll(delta, false);
         } else if gesture {
@@ -362,11 +365,29 @@ impl VirtualList {
 
     /// Release wheel/momentum edge bounce promptly after the last scroll sample.
     fn wheel(&mut self, delta: f32) {
+        if !delta.is_finite() || delta == 0.0 || !self.limit.is_finite() {
+            return;
+        }
+        let rebounding =
+            self.pull == 0.0 && (self.rebound.value() as f32 - self.refresh_rest).abs() > 0.05;
+        let same_edge =
+            (self.offset <= 0.0 && delta < 0.0) || (self.offset >= self.limit && delta > 0.0);
+        if rebounding && same_edge {
+            return;
+        }
         let edge = self.behavior.overshoot_limit.is_some() && self.limit > 0.;
-        let damped = if self.behavior.displace_content && delta.is_finite() {
-            let clamped = (self.offset + delta).clamp(0.0, self.limit);
-            let in_bounds = clamped - self.offset;
-            let overflow = delta - in_bounds;
+        let clamped = (self.offset + delta).clamp(0.0, self.limit);
+        let in_bounds = clamped - self.offset;
+        let overflow = delta - in_bounds;
+        if self.wheel_pull
+            && self.pull != 0.0
+            && overflow != 0.0
+            && overflow.signum() == self.pull.signum()
+            && overflow.abs() < 1.5
+        {
+            return;
+        }
+        let damped = if self.behavior.displace_content {
             in_bounds + overflow * 0.35
         } else {
             delta

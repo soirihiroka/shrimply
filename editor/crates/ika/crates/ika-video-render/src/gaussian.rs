@@ -390,7 +390,8 @@ impl Renderer {
         }
 
         // 4. Pack texture to straight RGBA storage buffer
-        self.compositor
+        self.device
+            .compositor()
             .pack_rgba(device, &mut encoder, &t.color, output.raw());
         queue.submit(Some(encoder.finish()));
         Ok(output)

@@ -23,47 +23,118 @@ pub use imported_frame::ImportedFrame;
 pub use optical_flow::OpticalFlow;
 pub use video_surface::decoder_backend;
 
-use crate::device::{Device, checked_rgba_bytes, pod_bytes};
+use crate::device::{Device, checked_rgba_bytes, pod_bytes, write_buffer_padded};
 use ika_compositing::{
     Region,
     wgpu_util::{self, Stage},
 };
 use shrimply_render_core::{LayerKind, Nv12LayerParams};
-use std::{num::NonZeroU64, sync::Arc};
+use std::{
+    collections::HashMap,
+    num::NonZeroU64,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
+
+const INITIAL_UNIFORM_ARENA_BYTES: u64 = 64 * 1024;
+const MAX_CACHED_BIND_BUFFERS: usize = 8;
+const BIND_GROUP_CACHE_LIMIT: usize = 64;
+const UNPACK_POOL_SLOTS: usize = 3;
+const UNPACK_POOL_MAX_KEYS: usize = 6;
+const UNPACK_BG_CACHE_LIMIT: usize = 32;
+
+struct SubmissionState {
+    done: AtomicBool,
+    index: Mutex<Option<wgpu::SubmissionIndex>>,
+}
+
+impl SubmissionState {
+    fn pending() -> Arc<Self> {
+        Arc::new(Self {
+            done: AtomicBool::new(false),
+            index: Mutex::new(None),
+        })
+    }
+
+    fn mark_done(&self) {
+        self.done.store(true, Ordering::Release);
+    }
+
+    fn attach_submit(self: &Arc<Self>, device: &Device, command_buffer: wgpu::CommandBuffer) {
+        let index = device.queue.submit(Some(command_buffer));
+        *self.index.lock().expect("submission index lock poisoned") = index.clone();
+        if index.is_some() {
+            let state = self.clone();
+            device.queue.on_submitted_work_done(move || {
+                state.mark_done();
+            });
+        } else {
+            self.mark_done();
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Submission {
     device: Arc<Device>,
-    index: Option<wgpu::SubmissionIndex>,
+    state: Option<Arc<SubmissionState>>,
 }
 
 impl Submission {
     pub(crate) fn empty(device: Arc<Device>) -> Self {
         Self {
             device,
-            index: None,
+            state: None,
         }
     }
 
-    pub(crate) fn from_index(device: Arc<Device>, index: Option<wgpu::SubmissionIndex>) -> Self {
-        Self { device, index }
+    pub(crate) fn submit(device: Arc<Device>, command_buffer: wgpu::CommandBuffer) -> Self {
+        let state = SubmissionState::pending();
+        state.attach_submit(&device, command_buffer);
+        Self {
+            device,
+            state: Some(state),
+        }
+    }
+
+    fn from_state(device: Arc<Device>, state: Arc<SubmissionState>) -> Self {
+        Self {
+            device,
+            state: Some(state),
+        }
     }
 
     pub fn completed(&self) -> Result<bool, String> {
-        if self.index.is_none() {
+        let Some(state) = &self.state else {
+            return Ok(true);
+        };
+        if state.done.load(Ordering::Acquire) {
             return Ok(true);
         }
-        match self.device.device.poll(wgpu::PollType::Poll) {
-            Ok(wgpu::PollStatus::QueueEmpty | wgpu::PollStatus::WaitSucceeded) => Ok(true),
-            Ok(wgpu::PollStatus::Poll) => Ok(false),
-            Err(error) => Err(format!("wgpu poll failed: {error}")),
-        }
+        self.device
+            .device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|error| format!("wgpu poll failed: {error}"))?;
+        Ok(state.done.load(Ordering::Acquire))
     }
 
     pub fn wait(&self) -> Result<(), String> {
-        let Some(index) = self.index.clone() else {
+        let Some(state) = &self.state else {
+            return Ok(());
+        };
+        if state.done.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let index = state
+            .index
+            .lock()
+            .expect("submission index lock poisoned")
+            .clone();
+        let Some(index) = index else {
             return Ok(());
         };
         self.device
@@ -73,7 +144,9 @@ impl Submission {
                 timeout: None,
             })
             .map(|_| ())
-            .map_err(|error| format!("wgpu wait failed: {error}"))
+            .map_err(|error| format!("wgpu wait failed: {error}"))?;
+        state.mark_done();
+        Ok(())
     }
 }
 
@@ -92,12 +165,175 @@ impl Frame {
     }
 }
 
+struct UniformArena {
+    buffer: wgpu::Buffer,
+    buf_id: u64,
+    capacity: u64,
+    cursor: u64,
+    scratch: Vec<u8>,
+}
+
+impl UniformArena {
+    fn new(device: &wgpu::Device) -> Self {
+        let buffer = wgpu_util::buffer(
+            device,
+            "Ika batch uniforms",
+            INITIAL_UNIFORM_ARENA_BYTES,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        Self {
+            buffer,
+            buf_id: Device::next_raw_buffer_id(),
+            capacity: INITIAL_UNIFORM_ARENA_BYTES,
+            cursor: 0,
+            scratch: Vec::with_capacity(4096),
+        }
+    }
+
+    fn upload(&mut self, device: &Device, data: &[u8]) -> (wgpu::Buffer, u64, u64) {
+        let align = device.min_uniform_align;
+        let len = (data.len() as u64).max(4).next_multiple_of(4);
+        let aligned_cursor = self.cursor.next_multiple_of(align);
+        let end = aligned_cursor.saturating_add(len);
+        if end > self.capacity {
+            let new_cap = len.next_power_of_two().max(self.capacity.saturating_mul(2));
+            self.buffer = wgpu_util::buffer(
+                &device.device,
+                "Ika batch uniforms",
+                new_cap,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            );
+            self.buf_id = Device::next_raw_buffer_id();
+            self.capacity = new_cap;
+            device.bump_eviction_gen();
+            write_buffer_padded(&device.queue, &self.buffer, 0, data);
+            self.cursor = len.next_multiple_of(align);
+            return (self.buffer.clone(), self.buf_id, 0);
+        }
+        write_buffer_padded(&device.queue, &self.buffer, aligned_cursor, data);
+        self.cursor = end.next_multiple_of(align);
+        (self.buffer.clone(), self.buf_id, aligned_cursor)
+    }
+
+    fn upload_scratch(&mut self, device: &Device) -> (wgpu::Buffer, u64, u64) {
+        let data = std::mem::take(&mut self.scratch);
+        let uploaded = self.upload(device, &data);
+        self.scratch = data;
+        uploaded
+    }
+
+    fn reset(&mut self) {
+        self.cursor = 0;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct BindGroupKey {
+    pub(crate) kernel: &'static str,
+    pub(crate) uniform: Option<(u64, u64, u64)>,
+    pub(crate) buffer_count: u8,
+    pub(crate) buffers: [u64; MAX_CACHED_BIND_BUFFERS],
+}
+
+#[derive(Default)]
+struct BindGroupCache {
+    entries: HashMap<BindGroupKey, (wgpu::BindGroup, u64)>,
+    clock: u64,
+    eviction_gen: u64,
+}
+
+impl BindGroupCache {
+    fn sync_gen(&mut self, eviction_gen: u64) {
+        if self.eviction_gen != eviction_gen {
+            self.entries.clear();
+            self.eviction_gen = eviction_gen;
+        }
+    }
+
+    fn get(&mut self, eviction_gen: u64, key: &BindGroupKey) -> Option<wgpu::BindGroup> {
+        self.sync_gen(eviction_gen);
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.1 = self.clock;
+        Some(entry.0.clone())
+    }
+
+    fn insert(&mut self, eviction_gen: u64, key: BindGroupKey, group: wgpu::BindGroup) {
+        self.sync_gen(eviction_gen);
+        if self.entries.len() >= BIND_GROUP_CACHE_LIMIT
+            && !self.entries.contains_key(&key)
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, stamp))| *stamp)
+                .map(|(k, _)| *k)
+        {
+            self.entries.remove(&oldest);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (group, self.clock));
+    }
+}
+
+struct UnpackSlot {
+    _texture: wgpu::Texture,
+    full_view: wgpu::TextureView,
+    mip_views: Vec<wgpu::TextureView>,
+    mip_bind_groups: Vec<wgpu::BindGroup>,
+}
+
+struct UnpackPoolEntry {
+    slots: Vec<UnpackSlot>,
+    next: usize,
+    last_used: u64,
+}
+
+struct FrameBatch {
+    encoder: Option<wgpu::CommandEncoder>,
+    keepalive: Vec<Buffer>,
+    submission_state: Arc<SubmissionState>,
+    submitted: bool,
+}
+
+impl FrameBatch {
+    fn new() -> Self {
+        Self {
+            encoder: None,
+            keepalive: Vec::new(),
+            submission_state: SubmissionState::pending(),
+            submitted: false,
+        }
+    }
+
+    fn finish(mut self, device: &Arc<Device>) -> Option<Submission> {
+        self.submitted = true;
+        let Some(encoder) = self.encoder.take() else {
+            self.submission_state.mark_done();
+            return None;
+        };
+        self.submission_state
+            .attach_submit(device, encoder.finish());
+        self.keepalive.clear();
+        Some(Submission::from_state(
+            device.clone(),
+            self.submission_state.clone(),
+        ))
+    }
+}
+
+impl Drop for FrameBatch {
+    fn drop(&mut self) {
+        if !self.submitted {
+            self.submission_state.mark_done();
+        }
+    }
+}
+
 pub struct Renderer {
     pub(crate) device: Arc<Device>,
-    pub(crate) compositor: ika_compositing::Compositor,
     pub(crate) gaussian: Option<gaussian::State>,
     pub(crate) obj: Option<obj::State>,
-    pub(crate) background: Option<(Stage<wgpu::ComputePipeline>, wgpu::Buffer)>,
+    pub(crate) background: Option<Arc<Stage<wgpu::ComputePipeline>>>,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) export_staging: Option<(wgpu::Buffer, u64)>,
     pub(crate) sw_scaler: Option<(
@@ -106,13 +342,21 @@ pub struct Renderer {
         u32,
         ffmpeg_next::software::scaling::Context,
     )>,
+    batch: Mutex<Option<FrameBatch>>,
+    uniforms: Mutex<UniformArena>,
+    bind_groups: Mutex<BindGroupCache>,
+    unpack_pool: HashMap<([u32; 2], bool), UnpackPoolEntry>,
+    unpack_clock: u64,
+    unpack_width: u32,
+    unpack_width_buf: wgpu::Buffer,
+    unpack_bg_cache: HashMap<u64, wgpu::BindGroup>,
+    unpack_bg_eviction_gen: u64,
 }
 
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         let device = Device::get()?;
-        let compositor =
-            ika_compositing::Compositor::new(&device.device, wgpu::TextureFormat::Rgba8Unorm);
+        let _ = device.compositor();
         let linear_sampler = wgpu_util::sampler(
             &device.device,
             "Ika linear sampler",
@@ -120,15 +364,34 @@ impl Renderer {
             true,
             [wgpu::AddressMode::ClampToEdge; 2],
         );
+        let uniforms = UniformArena::new(&device.device);
+        let unpack_width_buf = wgpu_util::buffer(
+            &device.device,
+            "Ika unpack width",
+            16,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let eviction_gen = device.pool_eviction_gen();
         Ok(Self {
             device,
-            compositor,
             gaussian: None,
             obj: None,
             background: None,
             linear_sampler,
             export_staging: None,
             sw_scaler: None,
+            batch: Mutex::new(None),
+            uniforms: Mutex::new(uniforms),
+            bind_groups: Mutex::new(BindGroupCache {
+                eviction_gen,
+                ..Default::default()
+            }),
+            unpack_pool: HashMap::new(),
+            unpack_clock: 0,
+            unpack_width: 0,
+            unpack_width_buf,
+            unpack_bg_cache: HashMap::new(),
+            unpack_bg_eviction_gen: eviction_gen,
         })
     }
 
@@ -147,12 +410,130 @@ impl Renderer {
     }
 
     pub fn warmup(&mut self) -> Result<(), String> {
+        if self.device.warmed.load(Ordering::Acquire) {
+            return Ok(());
+        }
         for name in ["clear_canvas", "composite_layer", "nv12_to_rgba"] {
             if let Some(kernel) = KERNELS.iter().find(|k| k.name == name) {
                 let _ = self.device.pipeline(kernel.name, kernel.wgsl);
             }
         }
+        let _ = self.device.compositor();
+        let _ = self.device.unpack_pipelines();
+        self.device.warmed.store(true, Ordering::Release);
         Ok(())
+    }
+
+    pub fn begin_frame_encoder(&self) {
+        let previous = {
+            let mut guard = self.batch.lock().expect("frame batch poisoned");
+            let prev = guard.take();
+            *guard = Some(FrameBatch::new());
+            prev
+        };
+        if previous.is_some() {
+            drop(previous);
+            self.reset_uniform_cursor();
+        }
+    }
+
+    fn take_and_submit_batch(&self, reopen: bool) -> Option<Submission> {
+        let batch = {
+            let mut guard = self.batch.lock().expect("frame batch poisoned");
+            let existing = guard.take()?;
+            if reopen {
+                *guard = Some(FrameBatch::new());
+            }
+            existing
+        };
+        let submission = batch.finish(&self.device);
+        if submission.is_some() {
+            self.reset_uniform_cursor();
+        }
+        submission
+    }
+
+    pub fn flush_frame_encoder(&self) -> Option<Submission> {
+        self.take_and_submit_batch(true)
+    }
+
+    pub fn finish_frame_encoder(&self) -> Option<Submission> {
+        self.take_and_submit_batch(false)
+    }
+
+    pub fn cancel_frame_encoder(&self) {
+        let batch = self.batch.lock().expect("frame batch poisoned").take();
+        if batch.is_some() {
+            drop(batch);
+            self.reset_uniform_cursor();
+        }
+    }
+
+    pub(crate) fn upload_uniform(&self, bytes: &[u8]) -> (wgpu::Buffer, u64, u64) {
+        self.uniforms
+            .lock()
+            .expect("uniform arena poisoned")
+            .upload(&self.device, bytes)
+    }
+
+    pub(crate) fn reset_uniform_cursor(&self) {
+        self.uniforms
+            .lock()
+            .expect("uniform arena poisoned")
+            .reset();
+    }
+
+    pub(crate) fn cached_bind_group(
+        &self,
+        key: BindGroupKey,
+        create: impl FnOnce() -> wgpu::BindGroup,
+    ) -> wgpu::BindGroup {
+        let eviction_gen = self.device.pool_eviction_gen();
+        if let Some(cached) = self
+            .bind_groups
+            .lock()
+            .expect("bind group cache poisoned")
+            .get(eviction_gen, &key)
+        {
+            return cached;
+        }
+        let created = create();
+        self.bind_groups
+            .lock()
+            .expect("bind group cache poisoned")
+            .insert(eviction_gen, key, created.clone());
+        created
+    }
+
+    pub(crate) fn with_encoder(
+        &self,
+        label: &str,
+        encode: impl FnOnce(&mut wgpu::CommandEncoder, Option<&mut Vec<Buffer>>) -> Result<(), String>,
+    ) -> Result<Submission, String> {
+        let mut guard = self.batch.lock().expect("frame batch poisoned");
+        if let Some(batch) = guard.as_mut() {
+            let encoder = batch.encoder.get_or_insert_with(|| {
+                self.device
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Ika frame batch"),
+                    })
+            });
+            encode(encoder, Some(&mut batch.keepalive))?;
+            return Ok(Submission::from_state(
+                self.device.clone(),
+                batch.submission_state.clone(),
+            ));
+        }
+        drop(guard);
+        let mut encoder = self
+            .device
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        encode(&mut encoder, None)?;
+        let submission = Submission::submit(self.device.clone(), encoder.finish());
+        self.reset_uniform_cursor();
+        Ok(submission)
     }
 
     pub fn arguments(&self, name: &str) -> Result<Arguments, String> {
@@ -172,6 +553,7 @@ impl Renderer {
     }
 
     pub fn readback(&self, source: &Buffer) -> Result<Vec<u8>, String> {
+        let _ = self.flush_frame_encoder();
         source.readback()
     }
 
@@ -185,16 +567,16 @@ impl Renderer {
             size.height,
             "Packed texture",
         )?)?;
-        let mut encoder =
+        let submission = self.with_encoder("Ika pack texture", |encoder, keepalive| {
             self.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Ika pack texture"),
-                });
-        self.compositor
-            .pack_rgba(&self.device.device, &mut encoder, source, output.raw());
-        let index = self.device.queue.submit(Some(encoder.finish()));
-        Ok((output, Submission::from_index(self.device.clone(), index)))
+                .compositor()
+                .pack_rgba(&self.device.device, encoder, source, output.raw());
+            if let Some(keepalive) = keepalive {
+                keepalive.push(output.clone());
+            }
+            Ok(())
+        })?;
+        Ok((output, submission))
     }
 
     pub fn unpack_to_texture(
@@ -209,38 +591,173 @@ impl Renderer {
         } else {
             1
         };
-        let texture = wgpu_util::texture_2d(
-            &self.device.device,
-            "Ika preview texture",
-            size,
-            mip_level_count,
-            1,
-            wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let level0 = texture.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        let mut encoder =
+        if self.unpack_width != size[0] {
             self.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Ika unpack preview"),
-                });
-        self.compositor.unpack_rgba(
-            &self.device.device,
-            &mut encoder,
-            buffer.raw(),
-            size[0],
-            &level0,
-        );
-        if mip_level_count > 1 {
-            self.generate_mips(&mut encoder, &texture, mip_level_count);
+                .queue
+                .write_buffer(&self.unpack_width_buf, 0, &size[0].to_ne_bytes());
+            self.unpack_width = size[0];
         }
-        self.device.queue.submit(Some(encoder.finish()));
-        texture.create_view(&Default::default())
+
+        let eviction_gen = self.device.pool_eviction_gen();
+        if self.unpack_bg_eviction_gen != eviction_gen {
+            self.unpack_bg_cache.clear();
+            self.unpack_bg_eviction_gen = eviction_gen;
+        }
+        let raw_id = buffer.raw_id();
+        let pipelines = self.device.unpack_pipelines();
+        let unpack_bg = if let Some(bg) = self.unpack_bg_cache.get(&raw_id) {
+            bg.clone()
+        } else {
+            if self.unpack_bg_cache.len() >= UNPACK_BG_CACHE_LIMIT {
+                self.unpack_bg_cache.clear();
+            }
+            let bg = wgpu_util::bind_group(
+                &self.device.device,
+                "Ika unpack rgba",
+                &pipelines.buffer_rgba.layout,
+                &[
+                    wgpu_util::bg_buf(0, buffer.raw()),
+                    wgpu_util::bg_buf(1, &self.unpack_width_buf),
+                ],
+            );
+            self.unpack_bg_cache.insert(raw_id, bg.clone());
+            bg
+        };
+
+        let key = (size, mipmaps);
+        let slot_index = {
+            if !self.unpack_pool.contains_key(&key)
+                && self.unpack_pool.len() >= UNPACK_POOL_MAX_KEYS
+                && let Some(oldest) = self
+                    .unpack_pool
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(&k, _)| k)
+            {
+                self.unpack_pool.remove(&oldest);
+            }
+            self.unpack_clock = self.unpack_clock.wrapping_add(1);
+            let clock = self.unpack_clock;
+            let device = &self.device.device;
+            let linear_sampler = &self.linear_sampler;
+            let entry = self
+                .unpack_pool
+                .entry(key)
+                .or_insert_with(|| UnpackPoolEntry {
+                    slots: Vec::with_capacity(UNPACK_POOL_SLOTS),
+                    next: 0,
+                    last_used: clock,
+                });
+            entry.last_used = clock;
+            if entry.slots.len() < UNPACK_POOL_SLOTS {
+                let texture = wgpu_util::texture_2d(
+                    device,
+                    "Ika preview texture",
+                    size,
+                    mip_level_count,
+                    1,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                let full_view = texture.create_view(&Default::default());
+                let mip_views: Vec<wgpu::TextureView> = (0..mip_level_count)
+                    .map(|base_mip_level| {
+                        texture.create_view(&wgpu::TextureViewDescriptor {
+                            base_mip_level,
+                            mip_level_count: Some(1),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                let mip_bind_groups: Vec<wgpu::BindGroup> = (1..mip_level_count as usize)
+                    .map(|level| {
+                        wgpu_util::bind_group(
+                            device,
+                            "Ika preview mip",
+                            &pipelines.blit_linear.layout,
+                            &[
+                                wgpu_util::bg_tex(2, &mip_views[level - 1]),
+                                wgpu_util::bg_sampler(3, linear_sampler),
+                            ],
+                        )
+                    })
+                    .collect();
+                entry.slots.push(UnpackSlot {
+                    _texture: texture,
+                    full_view,
+                    mip_views,
+                    mip_bind_groups,
+                });
+                entry.slots.len() - 1
+            } else {
+                let idx = entry.next;
+                entry.next = (idx + 1) % entry.slots.len();
+                idx
+            }
+        };
+        let slot = &self.unpack_pool[&key].slots[slot_index];
+        let full_view = slot.full_view.clone();
+
+        let encode_unpack = |encoder: &mut wgpu::CommandEncoder| {
+            {
+                let mut pass = wgpu_util::render_pass(
+                    encoder,
+                    "Ika unpack preview",
+                    &[Some(wgpu_util::color_attachment(
+                        &slot.mip_views[0],
+                        None,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        wgpu::StoreOp::Store,
+                    ))],
+                    None,
+                );
+                pass.set_pipeline(&pipelines.buffer_rgba.pipeline);
+                pass.set_bind_group(0, &unpack_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            for (level, bg) in slot.mip_bind_groups.iter().enumerate() {
+                let mut pass = wgpu_util::render_pass(
+                    encoder,
+                    "Ika preview mip",
+                    &[Some(wgpu_util::color_attachment(
+                        &slot.mip_views[level + 1],
+                        None,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        wgpu::StoreOp::Store,
+                    ))],
+                    None,
+                );
+                pass.set_pipeline(&pipelines.blit_linear.pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        };
+
+        let mut guard = self.batch.lock().expect("frame batch poisoned");
+        if let Some(batch) = guard.as_mut() {
+            let encoder = batch.encoder.get_or_insert_with(|| {
+                self.device
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Ika frame batch"),
+                    })
+            });
+            encode_unpack(encoder);
+            batch.keepalive.push(buffer.clone());
+            drop(guard);
+            let _ = self.flush_frame_encoder();
+        } else {
+            drop(guard);
+            let mut encoder =
+                self.device
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Ika unpack preview"),
+                    });
+            encode_unpack(&mut encoder);
+            self.device.queue.submit(Some(encoder.finish()));
+        }
+        full_view
     }
 
     pub(crate) fn upload_mipmapped_texture(
@@ -300,7 +817,7 @@ impl Renderer {
         texture: &wgpu::Texture,
         levels: u32,
     ) {
-        self.compositor.generate_mips(
+        self.device.compositor().generate_mips(
             &self.device.device,
             encoder,
             &self.linear_sampler,
@@ -321,6 +838,115 @@ impl Renderer {
         self.dispatch_batch_extents(stages.into_iter().map(|args| (args, extent)))
     }
 
+    fn encode_active_extents(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        active: &[(&Arguments, [usize; 3])],
+        mut keepalive: Option<&mut Vec<Buffer>>,
+    ) {
+        let align = self.device.min_uniform_align as usize;
+        let mut uniform_slices = Vec::with_capacity(active.len());
+        let uniform_upload = {
+            let mut arena = self.uniforms.lock().expect("uniform arena poisoned");
+            arena.scratch.clear();
+            for (args, _) in active {
+                if args.kernel.uniform_binding.is_some() {
+                    let offset = arena.scratch.len();
+                    let bytes = if args.uniform_bytes.is_empty() {
+                        &[0u8; 16][..]
+                    } else {
+                        &args.uniform_bytes
+                    };
+                    arena.scratch.extend_from_slice(bytes);
+                    let padded = arena.scratch.len().next_multiple_of(align);
+                    arena.scratch.resize(padded, 0);
+                    uniform_slices.push(Some((offset as u64, bytes.len() as u64)));
+                } else {
+                    uniform_slices.push(None);
+                }
+            }
+            (!arena.scratch.is_empty()).then(|| arena.upload_scratch(&self.device))
+        };
+        let mut entries = Vec::new();
+        let mut prepared = Vec::with_capacity(active.len());
+        for ((args, extent), slice) in active.iter().zip(uniform_slices) {
+            let compiled = self.device.pipeline(args.kernel.name, args.kernel.wgsl);
+            let uniform_binding =
+                match (args.kernel.uniform_binding, slice, uniform_upload.as_ref()) {
+                    (Some(binding), Some((rel_offset, size)), Some((buf, buf_id, base_offset))) => {
+                        Some((binding, buf, *buf_id, base_offset + rel_offset, size))
+                    }
+                    _ => None,
+                };
+            if let Some(keepalive) = keepalive.as_deref_mut() {
+                for (_, buf) in &args.buffers {
+                    if let Some(buf) = buf {
+                        keepalive.push(buf.clone());
+                    }
+                }
+            }
+
+            let cache_key = (args.buffers.len() <= MAX_CACHED_BIND_BUFFERS).then(|| {
+                let mut buffers = [0u64; MAX_CACHED_BIND_BUFFERS];
+                for (slot, (_, buf)) in buffers.iter_mut().zip(&args.buffers) {
+                    *slot = buf.as_ref().map_or(0, Buffer::raw_id);
+                }
+                BindGroupKey {
+                    kernel: args.kernel.name,
+                    uniform: uniform_binding
+                        .map(|(_, _, buf_id, offset, size)| (buf_id, offset, size)),
+                    buffer_count: args.buffers.len() as u8,
+                    buffers,
+                }
+            });
+
+            let build_bg = || {
+                entries.clear();
+                if let Some((binding, buf, _, offset, size)) = uniform_binding {
+                    entries.push(wgpu_util::bg_entry(
+                        binding,
+                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: buf,
+                            offset,
+                            size: NonZeroU64::new(size),
+                        }),
+                    ));
+                }
+                for (spec, (_, buf)) in args.kernel.bindings.iter().zip(&args.buffers) {
+                    let raw = buf.as_ref().map_or(&self.device.dummy_storage, Buffer::raw);
+                    entries.push(wgpu_util::bg_buf(spec.binding, raw));
+                }
+                wgpu_util::bind_group(
+                    &self.device.device,
+                    args.kernel.name,
+                    &compiled.layout,
+                    &entries,
+                )
+            };
+            let bg = match cache_key {
+                Some(key) => self.cached_bind_group(key, build_bg),
+                None => build_bg(),
+            };
+
+            let groups = [
+                (extent[0] as u32).div_ceil(args.kernel.workgroup[0]),
+                (extent[1] as u32).div_ceil(args.kernel.workgroup[1]),
+                (extent[2] as u32).div_ceil(args.kernel.workgroup[2]),
+            ];
+            prepared.push((compiled, bg, groups));
+        }
+
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Ika compute batch"),
+            timestamp_writes: None,
+        });
+        for (compiled, bg, [gx, gy, gz]) in &prepared {
+            pass.set_pipeline(&compiled.pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(*gx, *gy, *gz);
+        }
+    }
+
     pub(crate) fn encode_batch_extents<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -333,81 +959,7 @@ impl Renderer {
         if active.is_empty() {
             return false;
         }
-        let align = self
-            .device
-            .device
-            .limits()
-            .min_uniform_buffer_offset_alignment
-            .max(1) as usize;
-        let mut uniform_data = Vec::new();
-        let mut uniform_slices = Vec::with_capacity(active.len());
-        for (args, _) in &active {
-            if args.kernel.uniform_binding.is_some() {
-                let offset = uniform_data.len();
-                let bytes = if args.uniform_bytes.is_empty() {
-                    &[0u8; 16][..]
-                } else {
-                    &args.uniform_bytes
-                };
-                uniform_data.extend_from_slice(bytes);
-                let padded = uniform_data.len().next_multiple_of(align);
-                uniform_data.resize(padded, 0);
-                uniform_slices.push(Some((offset as u64, bytes.len() as u64)));
-            } else {
-                uniform_slices.push(None);
-            }
-        }
-        let uniform_buf = (!uniform_data.is_empty()).then(|| {
-            wgpu_util::buffer_init_bytes(
-                &self.device.device,
-                "Ika batch uniforms",
-                &uniform_data,
-                wgpu::BufferUsages::UNIFORM,
-            )
-        });
-        let mut entries = Vec::new();
-        let mut prepared = Vec::with_capacity(active.len());
-        for ((args, extent), slice) in active.into_iter().zip(uniform_slices) {
-            let compiled = self.device.pipeline(args.kernel.name, args.kernel.wgsl);
-            entries.clear();
-            if let (Some(binding), Some((offset, size)), Some(buf)) =
-                (args.kernel.uniform_binding, slice, uniform_buf.as_ref())
-            {
-                entries.push(wgpu_util::bg_entry(
-                    binding,
-                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: buf,
-                        offset,
-                        size: NonZeroU64::new(size),
-                    }),
-                ));
-            }
-            for (spec, (_, buf)) in args.kernel.bindings.iter().zip(&args.buffers) {
-                let raw = buf.as_ref().map_or(&self.device.dummy_storage, Buffer::raw);
-                entries.push(wgpu_util::bg_buf(spec.binding, raw));
-            }
-            let bg = wgpu_util::bind_group(
-                &self.device.device,
-                args.kernel.name,
-                &compiled.layout,
-                &entries,
-            );
-            let groups = [
-                (extent[0] as u32).div_ceil(args.kernel.workgroup[0]),
-                (extent[1] as u32).div_ceil(args.kernel.workgroup[1]),
-                (extent[2] as u32).div_ceil(args.kernel.workgroup[2]),
-            ];
-            prepared.push((compiled, bg, groups));
-        }
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Ika compute batch"),
-            timestamp_writes: None,
-        });
-        for (compiled, bg, [gx, gy, gz]) in &prepared {
-            pass.set_pipeline(&compiled.pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(*gx, *gy, *gz);
-        }
+        self.encode_active_extents(encoder, &active, None);
         true
     }
 
@@ -415,17 +967,17 @@ impl Renderer {
         &self,
         stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
     ) -> Result<Submission, String> {
-        let mut encoder =
-            self.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Ika compute batch"),
-                });
-        if !self.encode_batch_extents(&mut encoder, stages) {
+        let active: Vec<_> = stages
+            .into_iter()
+            .filter(|(_, extent)| !extent.contains(&0))
+            .collect();
+        if active.is_empty() {
             return Ok(Submission::empty(self.device.clone()));
         }
-        let index = self.device.queue.submit(Some(encoder.finish()));
-        Ok(Submission::from_index(self.device.clone(), index))
+        self.with_encoder("Ika compute batch", |encoder, keepalive| {
+            self.encode_active_extents(encoder, &active, keepalive);
+            Ok(())
+        })
     }
 
     pub fn composite_buffers(
@@ -465,7 +1017,11 @@ impl Renderer {
         let bytes = checked_rgba_bytes(width, height, "Composite output")?;
         let output = self.allocate(bytes)?;
         let count = width * height;
-        if layers.is_empty() {
+        let visible: Vec<&(Nv12LayerParams, Buffer)> = layers
+            .iter()
+            .filter(|(p, _)| p.opacity > 0.0 && p.source_width > 0 && p.source_height > 0)
+            .collect();
+        if visible.is_empty() {
             let mut args = self.arguments("clear_canvas")?;
             args.set_buffer("output", &output)?
                 .set_val("output_count", count)?
@@ -476,7 +1032,9 @@ impl Renderer {
                 submission,
             });
         }
-        let transforms_buf = if transforms.is_empty() {
+        let has_motion =
+            !transforms.is_empty() && visible.iter().any(|(p, _)| p.motion_sample_count != 0);
+        let transforms_buf = if !has_motion {
             None
         } else {
             let packed: Vec<[[f32; 4]; 3]> = transforms
@@ -491,10 +1049,13 @@ impl Renderer {
                 .collect();
             Some(self.upload(pod_bytes(&packed))?)
         };
-        let transform_count =
-            u32::try_from(transforms.len()).map_err(|_| "Motion transform count overflow")?;
-        let mut stages = Vec::with_capacity(layers.len());
-        for (index, (params, buffer)) in layers.iter().enumerate() {
+        let transform_count = if has_motion {
+            u32::try_from(transforms.len()).map_err(|_| "Motion transform count overflow")?
+        } else {
+            0
+        };
+        let mut stages = Vec::with_capacity(visible.len());
+        for (index, (params, buffer)) in visible.iter().enumerate() {
             let mut args = self.arguments("composite_layer")?;
             if params.kind == LayerKind::Nv12 {
                 args.set_buffer("y_plane", buffer)?

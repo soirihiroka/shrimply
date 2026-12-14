@@ -225,6 +225,8 @@ impl WindowBuilder {
             pending_move: Cell::new(None),
             ime_purpose: Cell::new(None),
             ime_rect: Cell::new(None),
+            #[cfg(target_os = "macos")]
+            caption_inset: Cell::new(None),
         })
     }
 }
@@ -252,6 +254,8 @@ pub struct WindowHost {
     pending_move: Cell<Option<(Vec2, f32, DragSource)>>,
     ime_purpose: Cell<Option<ImePurpose>>,
     ime_rect: Cell<Option<(Vec2, Vec2)>>,
+    #[cfg(target_os = "macos")]
+    caption_inset: Cell<Option<f32>>,
 }
 
 /// A relative drag owns the native grab. Dropping it also handles cancellation
@@ -383,6 +387,8 @@ impl WindowHost {
         }
         self.sync_geometry();
         self.native.set_visible(true);
+        #[cfg(target_os = "macos")]
+        self.caption_inset.set(None);
     }
 
     /// Width occupied by native titlebar controls over the content, in logical units.
@@ -390,11 +396,18 @@ impl WindowHost {
         #[cfg(target_os = "macos")]
         {
             self.resize_border?;
-            Some(if self.native.fullscreen().is_some() {
-                0.0
-            } else {
-                macos_caption_inset(&self.native).unwrap_or_default()
-            })
+            if let Some(inset) = self.caption_inset.get() {
+                return Some(inset);
+            }
+            if self.native.fullscreen().is_some() {
+                self.caption_inset.set(Some(0.0));
+                return Some(0.0);
+            }
+            let inset = macos_caption_inset(&self.native);
+            if let Some(inset) = inset {
+                self.caption_inset.set(Some(inset));
+            }
+            Some(inset.unwrap_or_default())
         }
         #[cfg(not(target_os = "macos"))]
         None
@@ -412,6 +425,8 @@ impl WindowHost {
         if let Some(compositor) = &self.compositor {
             compositor.sync((f64::from(self.inset()) * self.native.scale_factor()).round() as u32);
         }
+        #[cfg(target_os = "macos")]
+        self.caption_inset.set(None);
     }
 
     /// A compositor can temporarily take keyboard focus for an interactive
@@ -568,7 +583,9 @@ impl WindowHost {
         match command {
             Command::Minimize => self.native.set_minimized(true),
             Command::Maximize if self.native.fullscreen().is_some() => {
-                self.native.set_fullscreen(None)
+                self.native.set_fullscreen(None);
+                #[cfg(target_os = "macos")]
+                self.caption_inset.set(None);
             }
             Command::Maximize => self.native.set_maximized(!self.native.is_maximized()),
             Command::Close => return Outcome::CloseRequested,
@@ -743,4 +760,19 @@ fn macos_caption_inset(window: &Window) -> Option<f32> {
     })
     .fold(0.0, f32::max);
     Some(right)
+}
+
+/// Returns whether the AppKit event currently being dispatched is a post-release
+/// trackpad momentum scroll event (`NSEvent.momentumPhase != NSEventPhaseNone`).
+#[cfg(target_os = "macos")]
+pub fn macos_scroll_is_momentum() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventPhase};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .is_some_and(|event| event.momentumPhase() != NSEventPhase::None)
 }

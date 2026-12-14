@@ -449,7 +449,7 @@ impl App {
                     }
                     let key = match &choice.action {
                         Command::Settings(page) => page.id().into(),
-                        Command::ThemeColor(accent) => accent.id().into(),
+                        Command::ThemeColor => "theme-color".into(),
                         Command::Project(action) => action.id().into(),
                         Command::Timeline(action) => action.id().into(),
                         _ => format!("{index}"),

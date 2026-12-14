@@ -448,6 +448,7 @@ pub struct RowGroupStyle {
     pub inner: f32,
     pub gap: f32,
     pub separator: Option<Color>,
+    pub border: Option<Color>,
     pub card_shadow: bool,
 }
 
@@ -459,6 +460,7 @@ impl RowGroupStyle {
             inner: 0.,
             gap: 0.,
             separator: Some(palette.border),
+            border: None,
             card_shadow: false,
         }
     }
@@ -685,12 +687,31 @@ impl Style {
         self.spec().modal
     }
 
-    pub fn tokens(self, dark: bool, material_seed: Option<Color<u8>>) -> Tokens {
+    pub fn tokens(self, dark: bool, accent: Option<Color<u8>>) -> Tokens {
+        self.tokens_with_material(dark, accent, None)
+    }
+
+    pub fn tokens_with_material(
+        self,
+        dark: bool,
+        accent: Option<Color<u8>>,
+        material: Option<[panko::perceptual::material::Expressive; 2]>,
+    ) -> Tokens {
         let spec = self.spec();
-        let seed = material_seed.unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED);
+        let seed = accent.unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED);
+        let material_roles = (self == Self::MaterialExpressive).then(|| {
+            material.map_or_else(
+                || presets::material_roles(dark, seed),
+                |pair| pair[usize::from(dark)],
+            )
+        });
         Tokens {
-            palette: presets::palette(self, dark, seed),
-            material_seed: (self == Self::MaterialExpressive).then_some(seed),
+            palette: presets::palette(self, dark, material_roles),
+            accent,
+            material: (self == Self::MaterialExpressive)
+                .then_some(material)
+                .flatten(),
+            material_roles,
             button: spec.button,
             surfaces: spec.surfaces,
         }
@@ -729,7 +750,9 @@ impl Style {
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
-    material_seed: Option<Color<u8>>,
+    accent: Option<Color<u8>>,
+    material: Option<[panko::perceptual::material::Expressive; 2]>,
+    material_roles: Option<panko::perceptual::material::Expressive>,
     pub palette: Option<PlatformPalette>,
     pub button: ButtonAppearance,
     pub surfaces: SurfaceShapes,

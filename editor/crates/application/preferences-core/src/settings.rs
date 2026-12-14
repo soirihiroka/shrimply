@@ -148,7 +148,8 @@ fn compute_server_editor(label: &str, endpoint: Option<&str>) -> SettingsAction 
             cancel_label: text("Cancel").into_owned(),
             pending_label: None,
             probe_server: true,
-            discover_project_servers: false,
+            discover_servers: (cfg!(not(target_arch = "wasm32")) && endpoint.is_none())
+                .then_some(ServerKind::Inference),
             submit: match endpoint {
                 Some(url) => FormSubmit::ComputeServerEdit(url.to_owned()),
                 None => FormSubmit::ComputeServerAdd,
@@ -462,8 +463,15 @@ impl Preferences {
         store: &SharedPreferences,
         decorate: impl FnOnce(&mut SettingsDocument),
     ) -> SettingsDocument {
+        preferences::refresh(store);
         self.poll_servers();
         let snap = preferences::snapshot(store);
+        self.servers
+            .retain(|url, _| snap.compute_server_urls.contains(url));
+        self.requests
+            .retain(|url, _| snap.compute_server_urls.contains(url));
+        self.device_errors
+            .retain(|url, _| snap.compute_server_urls.contains(url));
         for endpoint in &snap.compute_server_urls {
             if !self.servers.contains_key(endpoint) && !self.requests.contains_key(endpoint) {
                 self.request_server(endpoint.clone(), None);
@@ -533,6 +541,7 @@ impl Preferences {
         path: Option<&Path>,
     ) -> Result<(), String> {
         let _ = path;
+        preferences::refresh(store);
         use SettingsCommand as C;
         let require_server = |url: &str| {
             preferences::snapshot(store)

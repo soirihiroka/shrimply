@@ -623,8 +623,9 @@ pub fn run_gpu_worker<C, F>(
         }
         match rendered {
             Ok(Some(output)) => {
+                let loading = matches!(&output, PreviewSubmission::Frame(f) if f.loading());
                 if current.accuracy.continuous_playback()
-                    && !matches!(&output, PreviewSubmission::Frame(f) if f.loading())
+                    && (!loading || current.accuracy.realtime_playback())
                 {
                     if let Some(observer) = &channels.playback_observer {
                         observer(PlaybackRenderEvent::Submitted {
@@ -634,7 +635,9 @@ pub fn run_gpu_worker<C, F>(
                     }
                     if current.accuracy.realtime_playback() {
                         request = None;
-                        last_request = None;
+                        if !loading {
+                            last_request = None;
+                        }
                     }
                 }
                 pending.push_back(PendingSubmission {

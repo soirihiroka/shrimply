@@ -2,10 +2,21 @@ use super::*;
 use ebi_core::{Animation, Color, Element, Font, Fraction, Geometry, Unit, Vec2, math::to_f64};
 use ebi_runtime::{Progress, State};
 
+pub(super) const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
+
 pub(super) struct Feedback {
     pub generation: u64,
     pub canvas: CanvasSize,
     pub base: Option<Arc<Recording>>,
+    pub error: Option<String>,
+    pub failed: bool,
+    pub preparing_scene: bool,
+    pub phase: ebi_runtime::Phase,
+    pub completed: Option<u64>,
+    pub total: Option<u64>,
+    pub resource: Option<String>,
+    pub elapsed_tenths: u64,
+    pub recorded_at: Instant,
     pub recording: Arc<Recording>,
 }
 
@@ -13,6 +24,7 @@ pub(super) fn record(
     canvas: CanvasSize,
     progress: &Progress,
     error: Option<&str>,
+    preparing_scene: bool,
     base: Option<Arc<Recording>>,
 ) -> Result<Arc<Recording>, String> {
     let (width, height) = (f64::from(canvas.width), f64::from(canvas.height));
@@ -25,7 +37,7 @@ pub(super) fn record(
     let margin = if overlay { size * 0.5 } else { size };
     let font = Font::default();
     let text_size = Fraction::from(size);
-    let failed = error.is_some() || progress.state == State::Failed;
+    let failed = error.is_some() || (!preparing_scene && progress.state == State::Failed);
     let title = match (failed, overlay) {
         (true, true) => "Ebi reload failed — showing last valid animation",
         (true, false) => "Ebi could not load",
@@ -35,6 +47,8 @@ pub(super) fn record(
     let mut lines = vec![title.to_owned()];
     if let Some(error) = error {
         lines.extend(error.lines().map(str::to_owned));
+    } else if preparing_scene {
+        lines.push("Preparing scene".into());
     } else {
         lines.push(progress.phase.label().into());
         if let Some(resource) = &progress.resource {

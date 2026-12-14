@@ -242,7 +242,22 @@ impl Compositor {
         }
     }
 
-    pub fn render_gpu(&mut self, mut plan: FramePlan, background: u32) -> Result<Rendered, String> {
+    pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
+        self.renderer.begin_frame_encoder();
+        match self.render_gpu_inner(plan, background) {
+            Ok(rendered) => Ok(rendered),
+            Err(error) => {
+                self.renderer.cancel_frame_encoder();
+                Err(error)
+            }
+        }
+    }
+
+    fn render_gpu_inner(
+        &mut self,
+        mut plan: FramePlan,
+        background: u32,
+    ) -> Result<Rendered, String> {
         let size = (plan.width, plan.height);
         let output =
             shrimply_preview_render_core::math::playback_extent(&plan, self.scene.preview_extent);
@@ -303,6 +318,9 @@ impl Compositor {
                 &mut submissions,
             )?
         };
+        if let Some(batch_sub) = self.renderer.finish_frame_encoder() {
+            submissions.push(batch_sub);
+        }
         let video_producer = match plan.layers.first().map(|layer| &layer.source) {
             Some(Source::Video(video)) if direct => Some(self.sources.video_import(video)),
             _ => None,

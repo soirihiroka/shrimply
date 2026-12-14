@@ -78,7 +78,9 @@ pub enum SettingsCommand {
     ProjectServerCheck {
         url: String,
     },
-    ProjectServerDiscover,
+    ServerDiscover {
+        kind: ServerKind,
+    },
     ProjectServerRemove {
         url: String,
     },
@@ -174,7 +176,7 @@ pub struct SettingsDocument {
     pub source_picker: Option<SourcePicker>,
     pub dialog: Option<SettingsNotice>,
     pub async_dialog: Option<SettingsNotice>,
-    pub project_server_discovery: Option<DiscoveryState>,
+    pub server_discovery: Option<DiscoveryState>,
     pub project_server_sign_in: SignInState,
     pub search_results: Option<Vec<SearchResult>>,
 }
@@ -306,7 +308,7 @@ pub struct FormSpec {
     pub cancel_label: String,
     pub pending_label: Option<String>,
     pub probe_server: bool,
-    pub discover_project_servers: bool,
+    pub discover_servers: Option<ServerKind>,
     pub submit: FormSubmit,
 }
 
@@ -652,7 +654,7 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
                 cancel_label: text("Cancel").into_owned(),
                 pending_label: None,
                 probe_server: false,
-                discover_project_servers: false,
+                discover_servers: None,
                 submit: FormSubmit::PreferenceText(id),
             }),
         )]),
@@ -666,6 +668,7 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
 /// Building the initial page must not start server probes, enumerate devices
 /// or inspect the media cache.
 pub fn appearance_document(store: &SharedPreferences) -> SettingsDocument {
+    crate::refresh(store);
     SettingsDocument::new(preference_pages(store, [PreferencePage::Appearance], None))
 }
 

@@ -48,6 +48,14 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_setSafeInsets(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_themeChanged(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+) {
+    shrimply_editor_nori::theme_changed();
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NoriActivity_initialize<'caller>(
     mut unowned: EnvUnowned<'caller>,
     _this: JObject<'caller>,
