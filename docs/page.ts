@@ -53,7 +53,7 @@ function LanguagePicker({ locale, localeUrl, label }: {
   return template`<details class="language-picker">
     <summary class="language-toggle" aria-label="${attr(label)}" title="${attr(label)}">${translateIcon}</summary>
     <ul class="language-menu">
-      ${locales.map((item) => template`<li><a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}" dir="${item.dir}"${item.code === locale ? ' aria-current="true"' : ""}>${escape(item.name)}</a></li>`)}
+      ${locales.map((item) => template`<li><a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ""}><bdi dir="${item.dir}">${escape(item.name)}</bdi></a></li>`)}
     </ul>
   </details>`;
 }

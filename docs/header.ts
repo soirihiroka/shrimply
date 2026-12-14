@@ -7,15 +7,20 @@ export const searchForm = header.querySelector<HTMLFormElement>("#header-search"
 export const searchInput = searchForm.querySelector<HTMLInputElement>('input[type="search"]')!;
 let expanded: HTMLButtonElement | undefined;
 
-function closeLanguagePickers() {
+function closeExpanded() {
+  if (!expanded) return;
+  expanded.ariaExpanded = "false";
+  expanded = undefined;
+}
+
+function closeLanguagePickers(except?: Node) {
   for (const picker of document.querySelectorAll<HTMLDetailsElement>(".language-picker[open]")) {
-    picker.open = false;
+    if (!except || !picker.contains(except)) picker.open = false;
   }
 }
 
 export function closeHeaderControls() {
-  if (expanded) expanded.ariaExpanded = "false";
-  expanded = undefined;
+  closeExpanded();
   closeLanguagePickers();
 }
 
@@ -35,24 +40,25 @@ for (const toggle of [menu, searchToggle]) {
 
 function dismissOutside(event: Event) {
   const target = event.target as Node;
-  if (expanded && !header.contains(target) && !(expanded === menu && sidebar?.contains(target))) {
-    expanded.ariaExpanded = "false";
-    expanded = undefined;
+  const inPicker = target instanceof Element && Boolean(target.closest(".language-picker"));
+  if (expanded && (inPicker || (!header.contains(target) && !(expanded === menu && sidebar?.contains(target))))) {
+    closeExpanded();
   }
-  for (const picker of document.querySelectorAll<HTMLDetailsElement>(".language-picker[open]")) {
-    if (!picker.contains(target)) picker.open = false;
-  }
+  closeLanguagePickers(target);
 }
 
 document.addEventListener("focusin", dismissOutside);
 document.addEventListener("pointerdown", dismissOutside);
 document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(".language-menu a");
-  if (!link) return;
-  const suffix = (location.search && !link.search ? location.search : "") + (location.hash && !link.hash ? location.hash : "");
-  if (suffix) {
+  if (!link || (!location.search && !location.hash)) return;
+  const destination = new URL(link.href);
+  if (location.search && !destination.search) destination.search = location.search;
+  if (location.hash && !destination.hash) destination.hash = location.hash;
+  if (destination.href !== link.href) {
     event.preventDefault();
-    location.assign(link.href + suffix);
+    location.assign(destination.href);
   }
 });
 document.addEventListener("keydown", (event) => {
@@ -65,7 +71,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (!expanded) return;
   const toggle = expanded;
-  closeHeaderControls();
+  closeExpanded();
   toggle.focus({ preventScroll: true });
 });
 
@@ -85,7 +91,7 @@ function updateHeader() {
 }
 
 function sizeHeader() {
-  if (expanded && !expanded.getClientRects().length) closeHeaderControls();
+  if (expanded && !expanded.getClientRects().length) closeExpanded();
   height = header.getBoundingClientRect().height;
   layout.style.setProperty("--header-height", height + "px");
   updateHeader();

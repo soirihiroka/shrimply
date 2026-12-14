@@ -116,7 +116,8 @@ button { border: 0; cursor: pointer; }
   align-items: center;
   flex-wrap: wrap;
   gap: .5rem;
-  padding: var(--header-inset) .75rem var(--header-inset) var(--header-inset);
+  padding-block: var(--header-inset);
+  padding-inline: var(--header-inset) .75rem;
   background-color: var(--page);
   transition: background-color var(--control-motion) ease, box-shadow var(--control-motion) ease;
   font-size: .9rem;
@@ -171,7 +172,7 @@ button { border: 0; cursor: pointer; }
     overflow: auto;
     overscroll-behavior: contain;
   }
-  .site:has(> .site-header #nav-toggle:not([hidden])) > .sidebar:dir(rtl) { transform: translateX(100%); }
+  .site:has(> .site-header #nav-toggle:not([hidden])) > .sidebar:where(:dir(rtl)) { transform: translateX(100%); }
   .site:has(> .site-header #nav-toggle:not([hidden])) > .sidebar-scrim {
     display: block;
     inset-inline: 0;
@@ -329,13 +330,12 @@ button { border: 0; cursor: pointer; }
 .edit-link .icon, .language-toggle .icon { width: 1.12rem; height: 1.12rem; }
 .language-picker { position: relative; }
 .language-toggle { list-style: none; cursor: pointer; }
-.language-toggle::-webkit-details-marker { display: none; }
 .site-header .language-toggle { width: var(--control-height); height: var(--control-height); }
 .language-menu {
   position: absolute;
   inset-block-start: calc(100% + .35rem);
   inset-inline-end: 0;
-  z-index: 10;
+  z-index: 2;
   min-width: 11rem;
   max-height: min(22rem, 60dvh);
   overflow: auto;
@@ -371,7 +371,8 @@ button { border: 0; cursor: pointer; }
   cursor: pointer;
 }
 .site-nav summary::-webkit-details-marker,
-.toc summary::-webkit-details-marker { display: none; }
+.toc summary::-webkit-details-marker,
+.language-toggle::-webkit-details-marker { display: none; }
 .toc details[open] > summary .icon { rotate: 90deg; }
 .toc li { margin-block: .25rem; }
 .toc li[data-level="3"] { padding-inline-start: .65rem; }
@@ -771,4 +772,4 @@ td img:not(.action-icon) { max-width: none; }
 :dir(rtl) .toc details:not([open]) > summary .icon { rotate: 180deg; }
 :dir(rtl) .related a[rel="prev"] .icon { rotate: 0deg; }
 :dir(rtl) .related a[rel="next"] .icon { rotate: 180deg; }
-:dir(rtl) :is(pre, code, .code-block, .ebi-widget) { direction: ltr; text-align: left; }
+:dir(rtl) :is(pre, code, .code-block, .ebi-widget) { direction: ltr; text-align: left; unicode-bidi: isolate; }

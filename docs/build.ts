@@ -123,7 +123,7 @@ export async function renderSite() {
         }
 
         const english = englishPages?.get(id);
-        let allHeadings: Heading[];
+        let allHeadings = rawHeadings;
         if (english) {
           if (rawHeadings.length !== english.allHeadings.length ||
               rawHeadings.some((heading, index) => heading.level !== english.allHeadings[index].level)) {
@@ -131,21 +131,14 @@ export async function renderSite() {
               `${labelPrefix}${file} headings (${rawHeadings.map((h) => "h" + h.level).join(",")}) ` +
               `do not match English (${english.allHeadings.map((h) => "h" + h.level).join(",")})`,
             );
-            allHeadings = rawHeadings.map((heading, index) => ({
-              ...heading,
-              id: english.allHeadings[index]?.id ?? (heading.id || `section-${index}`),
-            }));
-          } else {
-            allHeadings = rawHeadings.map((heading, index) => ({
-              ...heading,
-              id: english.allHeadings[index].id,
-            }));
           }
-        } else {
-          allHeadings = rawHeadings.filter((heading) => heading.id);
+          allHeadings = rawHeadings.map((heading, index) => ({
+            ...heading,
+            id: english.allHeadings[index]?.id ?? (heading.id || `section-${index}`),
+          }));
         }
 
-        const headings = allHeadings.slice(1);
+        const headings = allHeadings.slice(1).filter((heading) => heading.id);
         const ids = new Set<string>();
         const links: URL[] = [];
         const base = new URL(file, site);
@@ -153,13 +146,16 @@ export async function renderSite() {
         let headingIndex = 0;
         let animationCount = 0;
 
-        const html = new HTMLRewriter()
-          .on("h1, h2, h3, h4, h5, h6", {
+        const rewriter = new HTMLRewriter();
+        if (!isDefault) {
+          rewriter.on("h1, h2, h3, h4, h5, h6", {
             element(element) {
               const heading = allHeadings[headingIndex++];
               if (heading?.id) element.setAttribute("id", heading.id);
             },
-          })
+          });
+        }
+        const html = rewriter
           .on("pre", {
             async element(element) {
               const block = codeBlocks[codeIndex++];
@@ -217,7 +213,7 @@ export async function renderSite() {
                 element.setAttribute("href", path.slice(0, -3) + ".html" + href.slice(path.length));
               } else if (!isDefault && path) {
                 const target = decodeURIComponent(url.pathname.slice(1));
-                if (assets.has(target) || iconLicenses.has(target) || sourceFiles.has(target)) {
+                if (assets.has(target) || iconLicenses.has(target)) {
                   element.setAttribute("href", posix.relative(pageDir, target) + url.search + url.hash);
                 }
               }

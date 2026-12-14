@@ -63,85 +63,100 @@ export type UiMessages = {
   };
 };
 
+const requiredTopKeys = [
+  "docsTitle", "skipToContent", "navToggle", "mainNav", "docs", "searchDocs",
+  "searchPlaceholder", "documentationNav", "home", "installation", "development",
+  "subpagesOf", "language", "editPage", "onThisPage", "adjacentPages", "previous",
+  "next", "searchTitle", "searchOne", "searchMany", "searchEmpty", "searchUnavailable",
+] as const;
+
+const requiredSectionKeys = [
+  "editor", "ebi", "computeServer", "projectServer", "project",
+] as const;
+
+const requiredLandingKeys = [
+  "description", "tagline", "install", "documentation", "screenshotAlt",
+  "installHeading", "preAlpha", "installPlatform", "androidInstall", "androidAdd",
+  "comingSoon", "platformGuide", "projectLinks", "viewSource", "discussion",
+  "footerNav", "overview", "community", "project", "licenses",
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 function placeholders(text: string): string {
-  return [...text.matchAll(/\{[a-z]+\}/g)].map((m) => m[0]).sort().join(",");
+  return [...text.matchAll(/\{[^}]+\}/g)].map((m) => m[0]).sort().join(",");
 }
 
 function assertStringRecord(
   value: unknown,
-  reference: Record<string, string>,
+  keys: readonly string[],
   path: string,
-) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${path} must be a table`);
-  }
-  const record = value as Record<string, unknown>;
-  const expected = Object.keys(reference);
-  for (const key of expected) {
-    const entry = record[key];
+  reference?: Record<string, string>,
+): Record<string, string> {
+  if (!isRecord(value)) throw new Error(`${path} must be a table`);
+  const result: Record<string, string> = {};
+  const allowed = new Set(keys);
+  for (const key of keys) {
+    const entry = value[key];
     if (typeof entry !== "string" || !entry.trim()) {
       throw new Error(`${path}.${key} must be a non-empty string`);
     }
-    if (placeholders(entry) !== placeholders(reference[key])) {
+    if (reference && placeholders(entry) !== placeholders(reference[key])) {
       throw new Error(`${path}.${key} placeholders do not match ${defaultLocale}`);
     }
+    result[key] = entry;
   }
-  for (const key of Object.keys(record)) {
-    if (!(key in reference)) throw new Error(`${path}.${key} is unexpected`);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`${path}.${key} is unexpected`);
   }
+  return result;
 }
 
 function validateUi(raw: unknown): { locales: readonly Locale[]; messages: Record<LocaleCode, UiMessages> } {
-  if (!raw || typeof raw !== "object") throw new Error("docs/locales/ui.toml must be a table");
-  const { locales: rawLocales, messages: rawMessages } = raw as Record<string, unknown>;
+  if (!isRecord(raw)) throw new Error("docs/locales/ui.toml must be a table");
+  const { locales: rawLocales, messages: rawMessages } = raw;
   if (!Array.isArray(rawLocales) || !rawLocales.length) {
     throw new Error("docs/locales/ui.toml must define [[locales]]");
   }
   const seen = new Set<string>();
   for (const [index, entry] of rawLocales.entries()) {
-    if (!entry || typeof entry !== "object") throw new Error(`locales[${index}] must be a table`);
-    const { code, name, dir } = entry as Record<string, unknown>;
-    if (typeof code !== "string" || !code.trim()) throw new Error(`locales[${index}].code must be a non-empty string`);
+    if (!isRecord(entry)) throw new Error(`locales[${index}] must be a table`);
+    const { code, name, dir } = entry;
+    if (typeof code !== "string" || !/^[A-Za-z0-9-]+$/.test(code)) {
+      throw new Error(`locales[${index}].code must be a path-safe locale tag`);
+    }
     if (typeof name !== "string" || !name.trim()) throw new Error(`locales[${index}].name must be a non-empty string`);
     if (dir !== "ltr" && dir !== "rtl") throw new Error(`locales[${index}].dir must be "ltr" or "rtl"`);
     if (seen.has(code)) throw new Error(`Duplicate locale ${code}`);
     seen.add(code);
   }
   if (!seen.has(defaultLocale)) throw new Error(`Missing default locale ${defaultLocale}`);
-  if (!rawMessages || typeof rawMessages !== "object" || Array.isArray(rawMessages)) {
-    throw new Error("docs/locales/ui.toml must define [messages]");
-  }
-  const msgs = rawMessages as Record<string, unknown>;
-  const base = msgs[defaultLocale] as Record<string, unknown> | undefined;
-  if (!base || typeof base !== "object") throw new Error(`Missing [messages.${defaultLocale}]`);
-  const baseTop: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) {
-    if (k !== "sections" && k !== "landing") {
-      if (typeof v !== "string" || !v.trim()) throw new Error(`messages.${defaultLocale}.${k} must be a non-empty string`);
-      baseTop[k] = v;
-    }
-  }
-  const baseSections = base.sections as Record<string, string>;
-  const baseLanding = base.landing as Record<string, string>;
-  assertStringRecord(baseSections, baseSections, `messages.${defaultLocale}.sections`);
-  assertStringRecord(baseLanding, baseLanding, `messages.${defaultLocale}.landing`);
+  if (!isRecord(rawMessages)) throw new Error("docs/locales/ui.toml must define [messages]");
+
+  const base = rawMessages[defaultLocale];
+  if (!isRecord(base)) throw new Error(`Missing [messages.${defaultLocale}]`);
+  const { sections: baseSectionsRaw, landing: baseLandingRaw, ...baseTopRaw } = base;
+  const baseTop = assertStringRecord(baseTopRaw, requiredTopKeys, `messages.${defaultLocale}`);
+  const baseSections = assertStringRecord(baseSectionsRaw, requiredSectionKeys, `messages.${defaultLocale}.sections`);
+  const baseLanding = assertStringRecord(baseLandingRaw, requiredLandingKeys, `messages.${defaultLocale}.landing`);
 
   for (const code of seen) {
-    const entry = msgs[code];
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new Error(`Missing [messages.${code}]`);
-    }
-    const { sections, landing, ...top } = entry as Record<string, unknown>;
-    assertStringRecord(top, baseTop, `messages.${code}`);
-    assertStringRecord(sections, baseSections, `messages.${code}.sections`);
-    assertStringRecord(landing, baseLanding, `messages.${code}.landing`);
+    if (code === defaultLocale) continue;
+    const entry = rawMessages[code];
+    if (!isRecord(entry)) throw new Error(`Missing [messages.${code}]`);
+    const { sections, landing, ...top } = entry;
+    assertStringRecord(top, requiredTopKeys, `messages.${code}`, baseTop);
+    assertStringRecord(sections, requiredSectionKeys, `messages.${code}.sections`, baseSections);
+    assertStringRecord(landing, requiredLandingKeys, `messages.${code}.landing`, baseLanding);
   }
-  for (const code of Object.keys(msgs)) {
+  for (const code of Object.keys(rawMessages)) {
     if (!seen.has(code)) throw new Error(`Unexpected [messages.${code}]`);
   }
   return {
     locales: rawLocales as readonly Locale[],
-    messages: msgs as Record<LocaleCode, UiMessages>,
+    messages: rawMessages as Record<LocaleCode, UiMessages>,
   };
 }
 

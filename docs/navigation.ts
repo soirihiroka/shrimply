@@ -6,13 +6,13 @@ const legacyComputeFeatures = [
   "voice-conversion", "camera-tracking", "video-generation",
 ];
 
-export const sections = [
+export const sections: readonly { key: SectionKey; pages: readonly string[] }[] = [
   {
-    key: "editor" as SectionKey,
+    key: "editor",
     pages: ["editor/install", "editor/index", "editor/import", "editor/integrations", "editor/development"],
   },
   {
-    key: "ebi" as SectionKey,
+    key: "ebi",
     pages: [
       "ebi/quickstart", "ebi/syntax", "ebi/variables", "ebi/functions", "ebi/types",
       "ebi/elements", "ebi/animation", "ebi/expressions",
@@ -20,15 +20,15 @@ export const sections = [
     ],
   },
   {
-    key: "computeServer" as SectionKey,
+    key: "computeServer",
     pages: ["compute-server/install", "compute-server/index", "compute-server/licenses", "compute-server/development"],
   },
   {
-    key: "projectServer" as SectionKey,
+    key: "projectServer",
     pages: ["project-server/install", "project-server/index", "project-server/development"],
   },
   {
-    key: "project" as SectionKey,
+    key: "project",
     pages: ["contributing", "licenses"],
   },
 ];

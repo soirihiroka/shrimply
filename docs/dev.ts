@@ -43,8 +43,8 @@ const server = await createServer({
     configureServer(vite) {
       vite.watcher.on("all", (event, file) => {
         const path = normalizePath(file);
-        if ((!path.startsWith(docsSource) && !path.startsWith(docsLocales)) || !["add", "change", "unlink"].includes(event)) return;
-        if (event !== "change" || path.endsWith(".md")) site = undefined;
+        if ((!path.startsWith(docsSource) && !path.startsWith(docsLocales)) || path.endsWith(".toml") || !["add", "change", "unlink"].includes(event)) return;
+        if (event !== "change" || path.endsWith(".md") || path.endsWith(".ebi")) site = undefined;
         if (!path.endsWith(".css")) vite.ws.send({ type: "full-reload" });
       });
       return () => vite.middlewares.use(async (request, response, next) => {

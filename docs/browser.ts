@@ -243,11 +243,11 @@ function renderSearchResults(query: string, results: HTMLOListElement, status: H
       item.append(link, preview);
       results.append(item);
     }
-    const countLabel = matches.length === 1 ? status.dataset.one : status.dataset.many;
+    const countLabel = matches.length === 1 ? status.dataset.one! : status.dataset.many!;
     status.textContent = matches.length
-      ? (countLabel ?? "{count} results").replace("{count}", String(matches.length))
-      : (status.dataset.empty ?? "No results found.");
+      ? countLabel.replace("{count}", String(matches.length))
+      : status.dataset.empty!;
   } catch {
-    status.textContent = status.dataset.unavailable ?? "Search is unavailable.";
+    status.textContent = status.dataset.unavailable!;
   }
 }
