@@ -361,6 +361,7 @@ manim:
 	uv run --directory editor/crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)
 
 manim-python-check:
+	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python ruff check editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim packaging editor/crates/media/visual/blender/blender-core/src/worker.py editor/crates/ebi/editors/zed editor/crates/ika-icons/catalogs/import.py
 	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python pyrefly check --python-version 3.14 --search-path external/manim editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim
 
 fmt fmt-check:

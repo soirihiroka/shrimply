@@ -35,7 +35,7 @@ def wavenet_residual(
     cond_all: Tensor | None, hidden: int, drop: nn.Module | None = None,
 ) -> Tensor:
     out, last = torch.zeros_like(x), len(in_layers) - 1
-    for i, (in_layer, res_skip) in enumerate(zip(in_layers, res_skip_layers)):
+    for i, (in_layer, res_skip) in enumerate(zip(in_layers, res_skip_layers, strict=True)):
         x_in = in_layer(x) + (cond_all[:, i * 2 * hidden : (i + 1) * 2 * hidden, :] if cond_all is not None else 0)
         acts = torch.tanh(x_in[:, :hidden, :]) * torch.sigmoid(x_in[:, hidden:, :])
         rs = res_skip(drop(acts) if drop is not None else acts)

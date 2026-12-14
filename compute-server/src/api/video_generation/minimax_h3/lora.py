@@ -71,7 +71,7 @@ def convert_musubi_lora(source: Path, output: Path) -> Path:
             if module == "attn_qkv_proj":
                 if up.shape[0] % 3:
                     raise ValueError(f"QKV up projection cannot split into thirds: {up.shape}")
-                for target, chunk in zip(("attn.to_q", "attn.to_k", "attn.to_v"), scaled_up.chunk(3, dim=0)):
+                for target, chunk in zip(("attn.to_q", "attn.to_k", "attn.to_v"), scaled_up.chunk(3, dim=0), strict=True):
                     converted[f"{prefix}{target}.lora_A.weight"] = down.clone()
                     converted[f"{prefix}{target}.lora_B.weight"] = chunk.contiguous()
             else:

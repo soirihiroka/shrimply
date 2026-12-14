@@ -197,7 +197,7 @@ def run(connection: Connection, model_id: ModelId, device_name: str) -> None:
     device = torch.device(device_name)
 
     def init(send):
-        progress: Callable[[str, WorkerState], None] = lambda msg, st: send(ProgressEvent(message=msg, model=model_id, state=st))
+        def progress(msg: str, st: WorkerState) -> None: send(ProgressEvent(message=msg, model=model_id, state=st))
         logger.info("Worker pid=%d initializing model=%s device=%s", os.getpid(), model_id, device)
         progress("Runtime ready", "loading")
         transcribe = load_transcriber(model_id, device, progress)

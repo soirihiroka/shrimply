@@ -15,4 +15,5 @@ manimgl = { path = "../../../../../../../external/manim", editable = true }
 [dependency-groups]
 dev = [
     "pyrefly==1.5.2",
+    "ruff==0.15.20",
 ]

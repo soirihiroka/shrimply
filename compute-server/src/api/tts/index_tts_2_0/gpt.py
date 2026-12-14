@@ -169,7 +169,7 @@ class PerceiverResampler(nn.Module):
         ctx, latents = self.proj_context(context), self.latents.unsqueeze(0).expand(context.shape[0], -1, -1)
         for layer in self.layers:
             assert isinstance(layer, nn.ModuleList)
-            latents = layer[1]((latents := layer[0](latents, ctx, mask) + latents)) + latents
+            latents = layer[1](latents := layer[0](latents, ctx, mask) + latents) + latents
         return self.norm(latents)
 
 

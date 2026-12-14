@@ -996,7 +996,7 @@ def run_worker_loop(
     from api import log_failure, public_error_message
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    send = lambda event: send_worker_event(connection, event)
+    def send(event: BaseModel) -> None: send_worker_event(connection, event)
 
     def report_error(prefix: str, code: str, exc: Exception, oom_override: str | None = None) -> None:
         if sanitize_errors:

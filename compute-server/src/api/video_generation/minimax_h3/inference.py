@@ -23,7 +23,7 @@ from .config import MODEL_ID, ReferenceSpec, align_num_frames, validate_canvas, 
 
 _TRANSFORMER_SKIP = ["proj_in", "audio_proj_in", "context_embedder", "time_embedder", "time_proj", "token_refiner", "norm_out", "proj_out", "audio_proj_out"]
 _TEXT_ENCODER_SKIP = ["model.visual", "model.language_model.embed_tokens", "model.language_model.norm", "lm_head"]
-_OFFLOAD_ALL = lambda hooks, *_args: list(hooks)
+def _offload_all(hooks: Any, *_args: Any) -> list[Any]: return list(hooks)
 
 
 @dataclass(frozen=True)
@@ -309,7 +309,7 @@ def _prepare_managed_pipeline(
         _enable_disk_groups(lm, root / "language_model")
         if include_visual:
             _enable_disk_groups(pipe.text_encoder.model.visual, root / "visual")
-    manager.enable_auto_cpu_offload(device="cuda", offload_strategy=_OFFLOAD_ALL)
+    manager.enable_auto_cpu_offload(device="cuda", offload_strategy=_offload_all)
     if destructive_transformer and transformer is not None:
         if (hook := next((h for h in manager.model_hooks or [] if h.model is transformer), None)) is None:
             raise RuntimeError("ComponentsManager did not attach an offload hook to the H3 transformer")

@@ -7,7 +7,7 @@ from api.resource import send_worker_event as send
 from api.video_generation.minimax_h3.inference import GenerationRequest as H3Request, align_num_frames, decode_checkpoint, generate
 from api.video_generation.protocol import (
     ErrorEvent, GenerationResult, ModelId, ProgressEvent,
-    WorkerCheckpointEvent, WorkerResultEvent, WorkerStage, ratio,
+    WorkerCheckpointEvent, WorkerResultEvent, WorkerStage, WorkerState, ratio,
 )
 from api.video_generation.wan.inference import GenerationRequest as WanRequest, generate as generate_wan
 
@@ -25,7 +25,7 @@ def run(connection: Connection, request: H3Request | WanRequest, model_id: Model
         if stage == "generation" and not gpu.bf16_supported(device):
             raise RuntimeError("Video generation requires a GPU with native BF16 support")
         torch.set_num_threads(1)
-        progress = lambda message, state: send(connection, ProgressEvent(message=message, model=model_id, state=state))
+        def progress(message: str, state: WorkerState) -> None: send(connection, ProgressEvent(message=message, model=model_id, state=state))
 
         with stream_model_progress(lambda msg: progress(msg, "loading"), include_diffusers=True):
             if isinstance(request, WanRequest):

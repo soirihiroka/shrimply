@@ -220,7 +220,7 @@ class SwiftF0Torch(nn.Module):
         self.register_buffer("_stft_window", torch.empty(1024, dtype=torch.float32))
         self.register_buffer("_pitch_bin_centers", torch.empty(200, dtype=torch.float32))
         channels = (1, 8, 16, 32, 64, 1)
-        self.conv_layers = nn.Sequential(*(m for a, b in zip(channels, channels[1:]) for m in (nn.Conv2d(a, b, 5, padding=2), nn.ReLU())))
+        self.conv_layers = nn.Sequential(*(m for a, b in zip(channels, channels[1:], strict=False) for m in (nn.Conv2d(a, b, 5, padding=2), nn.ReLU())))
         self.freq_projection = nn.Conv1d(132, 200, kernel_size=1)
 
     def infer_from_audio(self, audio: torch.Tensor) -> torch.Tensor:

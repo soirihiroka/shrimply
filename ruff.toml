@@ -1,0 +1,13 @@
+target-version = "py313"
+extend-exclude = ["external", "vendor", "target", "docs/build"]
+
+[lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501", "B009", "B010", "UP047"]
+
+[lint.per-file-ignores]
+"compute-server/src/api/pneuma/inference/hubert.py" = ["E402"]
+"editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim/__init__.py" = ["E402"]
+"editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim/ir_worker.py" = ["E402"]
+"editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim/worker.py" = ["E402"]
+"editor/crates/media/visual/blender/blender-core/src/worker.py" = ["E402"]

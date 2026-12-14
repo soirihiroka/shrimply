@@ -26,8 +26,9 @@ class VocoderConfig(BaseModel):
 
 
 class Vocoder(nn.Module):
-    def __init__(self, config: VocoderConfig = VocoderConfig()) -> None:
+    def __init__(self, config: VocoderConfig | None = None) -> None:
         super().__init__()
+        config = VocoderConfig() if config is None else config
         if len(config.upsample_rates) != len(config.upsample_kernel_sizes) or len(config.resblock_kernel_sizes) != len(config.resblock_dilation_sizes):
             raise ValueError("Vocoder upsample or residual config lengths do not match")
         self.num_kernels, self.num_upsamples = len(config.resblock_kernel_sizes), len(config.upsample_rates)

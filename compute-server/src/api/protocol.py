@@ -46,20 +46,20 @@ class FrameProgressEvent(ProtocolModel):
     total_frames: int = Field(gt=0)
 
 
-class ModelProgressEvent[_M, _S](ProtocolModel):
+class ModelProgressEvent[M, S](ProtocolModel):
     kind: Literal["progress"] = "progress"
     message: str
-    model: _M
-    state: _S
+    model: M
+    state: S
 
 
-class ModelResultEvent[_R](ProtocolModel):
+class ModelResultEvent[R](ProtocolModel):
     kind: Literal["result"] = "result"
-    result: _R
+    result: R
 
 
-class ModelsResponse[_T](ProtocolModel):
-    models: list[_T]
+class ModelsResponse[T](ProtocolModel):
+    models: list[T]
 
 
 def encode_event(event: BaseModel) -> bytes:
@@ -302,7 +302,7 @@ def num(
     step: Rational | int = 1, *, presentation: Literal["number", "slider"] = "number",
     purpose: InputPurpose | None = None, visible_when: VisibleWhen | None = None,
 ) -> NumberInput:
-    r = lambda v: v if isinstance(v, Rational) else ratio(v)
+    def r(v: Rational | int) -> Rational: return v if isinstance(v, Rational) else ratio(v)
     return NumberInput(key=key, label=label, default=r(default), minimum=r(minimum), maximum=r(maximum), step=r(step), presentation=presentation, purpose=purpose, visible_when=visible_when)
 
 

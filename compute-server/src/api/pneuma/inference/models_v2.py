@@ -93,7 +93,7 @@ class MultiHeadAttention(nn.Module):
 
     def forward(self, x: torch.Tensor, attn_mask: torch.Tensor) -> torch.Tensor:
         b, d, t = x.size()
-        proj = lambda layer: layer(x).view(b, self.n_heads, self.k_channels, t).transpose(2, 3)
+        def proj(layer: nn.Module) -> torch.Tensor: return layer(x).view(b, self.n_heads, self.k_channels, t).transpose(2, 3)
         q, k, v = proj(self.conv_q) / math.sqrt(self.k_channels), proj(self.conv_k), proj(self.conv_v)
         rel_logits = F.pad(torch.matmul(q, self._rel(self.emb_rel_k, t).unsqueeze(0).transpose(-2, -1)), (0, 1)).view(b, self.n_heads, t * 2 * t)
         scores_local = F.pad(rel_logits, (0, t - 1)).view(b, self.n_heads, t + 1, 2 * t - 1)[:, :, :t, t - 1 :]
@@ -125,7 +125,7 @@ class Encoder(nn.Module):
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor) -> torch.Tensor:
         attn_mask, x = x_mask.unsqueeze(2) * x_mask.unsqueeze(-1), x * x_mask
-        for attn, n1, ffn, n2 in zip(self.attn_layers, self.norm_layers_1, self.ffn_layers, self.norm_layers_2):
+        for attn, n1, ffn, n2 in zip(self.attn_layers, self.norm_layers_1, self.ffn_layers, self.norm_layers_2, strict=True):
             x = n2((x := n1(x + attn(x, attn_mask))) + ffn(x, x_mask))
         return x * x_mask
 

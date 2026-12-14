@@ -210,7 +210,7 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
             raise ValueError(f"Unknown IndexTTS 2 timing mode {tmode}")
         do_sample = get_toggle(inp, "do_sample")
         typical = get_toggle(inp, "typical_sampling") if do_sample else False
-        f = lambda k: float(get_number(inp, k))
+        def f(k: str) -> float: return float(get_number(inp, k))
         return IndexTts2Request(
             model=mid, text=get_text(inp, "text"),
             language=INDEX_LANGUAGE_VALIDATOR.validate_python(get_select(inp, "language")) if mid == "IndexTeam/IndexTTS-2.5" else None,

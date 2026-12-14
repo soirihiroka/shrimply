@@ -84,7 +84,7 @@ def run(connection: Connection, model_id: ModelId, device_name: str, precision: 
         qwen_model: Qwen3TTSModel | None = None
         index_models: IndexModels | None = None
         dtype = gpu.inference_dtype(device, precision)
-        model_progress = lambda msg: send(ProgressEvent(message=msg, model=model_id, state="loading"))
+        def model_progress(msg: str) -> None: send(ProgressEvent(message=msg, model=model_id, state="loading"))
         with stream_model_progress(model_progress):
             if model_id in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
                 paths = download_model_paths(Path(HF_HUB_CACHE), "2.5" if model_id == "IndexTeam/IndexTTS-2.5" else "2.0")

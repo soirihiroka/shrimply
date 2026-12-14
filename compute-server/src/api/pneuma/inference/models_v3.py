@@ -47,7 +47,7 @@ class V3Attention(nn.Module):
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor) -> torch.Tensor:
         b, _, t = x.shape
-        proj = lambda layer: layer(x).view(b, self.n_heads, self.head_channels, t).transpose(2, 3)
+        def proj(layer: nn.Module) -> torch.Tensor: return layer(x).view(b, self.n_heads, self.head_channels, t).transpose(2, 3)
         q, k, v = self.rope(self.q_norm(proj(self.conv_q))), self.rope(self.k_norm(proj(self.conv_k))), proj(self.conv_v)
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=x_mask.squeeze(1).bool()[:, None, None, :])
         return self.conv_o(out.transpose(2, 3).contiguous().view(b, self.channels, t)) * x_mask

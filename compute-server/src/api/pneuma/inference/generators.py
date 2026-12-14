@@ -58,12 +58,12 @@ class NSFGenerator(nn.Module):
         self.conv_pre: nn.Module = weight_norm(conv_pre) if bigvgan else conv_pre
         self.noise_convs, self.ups, self.resblocks = nn.ModuleList(), nn.ModuleList(), nn.ModuleList()
         ch = upsample_initial_channel
-        for i, (u, k) in enumerate(zip(upsample_rates, upsample_kernel_sizes)):
+        for i, (u, k) in enumerate(zip(upsample_rates, upsample_kernel_sizes, strict=True)):
             in_ch, ch = upsample_initial_channel // (2**i), upsample_initial_channel // (2 ** (i + 1))
             self.ups.append(weight_norm(ConvTranspose1d(in_ch, ch, k, u, padding=(k - u) // 2)))
             stride_f0 = math.prod(upsample_rates[i + 1 :]) if i + 1 < len(upsample_rates) else 0
             self.noise_convs.append(Conv1d(1, ch, kernel_size=stride_f0 * 2, stride=stride_f0, padding=stride_f0 // 2) if stride_f0 else Conv1d(1, ch, kernel_size=1))
-            for k_res, dil in zip(resblock_kernel_sizes, resblock_dilation_sizes):
+            for k_res, dil in zip(resblock_kernel_sizes, resblock_dilation_sizes, strict=True):
                 self.resblocks.append(VocoderResBlock(ch, k_res, dil, _wn_conv1d, snake=bigvgan, lrelu_slope=LRELU_SLOPE))
         if bigvgan:
             self.activation_post = Activation1d(ch)
@@ -75,7 +75,7 @@ class NSFGenerator(nn.Module):
     def forward(self, x: torch.Tensor, f0: torch.Tensor, g: torch.Tensor | None = None) -> torch.Tensor:
         har_source = self.m_source(f0, self.upp).transpose(1, 2)
         x = self.conv_pre(x) + (self.cond(g) if g is not None else 0)
-        for i, (upsample, noise_conv) in enumerate(zip(self.ups, self.noise_convs)):
+        for i, (upsample, noise_conv) in enumerate(zip(self.ups, self.noise_convs, strict=True)):
             x = upsample(x if self.bigvgan else F.leaky_relu(x, LRELU_SLOPE)) + noise_conv(har_source)
             blocks = [self.resblocks[i * self.num_kernels + j](x) for j in range(self.num_kernels)]
             x = sum(blocks[1:], blocks[0]) / self.num_kernels

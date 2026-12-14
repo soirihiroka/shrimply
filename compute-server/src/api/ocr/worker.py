@@ -82,7 +82,7 @@ def bounds_from_projection(foreground: np.ndarray, tokens: list[Token]) -> list[
     xs = np.flatnonzero(cols)
     left, right, edges = int(xs[0]), int(xs[-1]) + 1, np.minimum(cols[:-1], cols[1:])
     bounds = [left]
-    for before, after in zip(tokens, tokens[1:]):
+    for before, after in zip(tokens, tokens[1:], strict=False):
         lo, hi = max(bounds[-1] + 1, int((before.start + before.end) * w / 2) + 1), min(right, int(np.ceil((after.start + after.end) * w / 2)))
         if lo >= hi:
             return None
