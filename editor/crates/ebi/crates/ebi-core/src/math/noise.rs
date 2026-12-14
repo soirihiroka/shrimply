@@ -62,12 +62,13 @@ pub fn simplex(point: Vec2) -> [f32; 3] {
         (middle, local - middle + Vec2::splat(UNSKEW)),
         (Vec2::ONE, local - Vec2::splat(1. - 2. * UNSKEW)),
     ] {
+        let influence = 0.5 - delta.length_squared();
+        if influence <= 0. {
+            continue;
+        }
         let x = (cell.x as i32 as u32).wrapping_add(corner.x as u32);
         let y = (cell.y as i32 as u32).wrapping_add(corner.y as u32);
-        let angle = (hash(x, y) >> 8) as f32 * (std::f32::consts::TAU / 16_777_216.);
-        let (sin, cos) = angle.sin_cos();
-        let gradient = Vec2::new(cos, sin);
-        let influence = (0.5 - delta.length_squared()).max(0.);
+        let gradient = direction(x, y);
         let cubed = influence * influence * influence;
         let projection = gradient.dot(delta);
         value += cubed * influence * projection;

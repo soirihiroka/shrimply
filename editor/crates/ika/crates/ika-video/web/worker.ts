@@ -34,6 +34,7 @@ type Session = {
   discardedTimestamp?: number;
   needsSeek?: boolean;
   playbackStart?: number;
+  pendingRefine?: number;
   mode: Mode;
 };
 type Mode = "scrub" | "playback" | "export";
@@ -41,7 +42,7 @@ type Request =
   | { type: "clearCache" }
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; accurate?: boolean; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -55,7 +56,7 @@ const maxCachedBytes = 64 * 1024 * 1024;
 const scrubSeek = 250_000;
 const smallForwardSeek = 1_000_000;
 const maximumSessions = 4;
-const decodeBatch = 4;
+const decodeBatch = 6;
 // Bound parameter storage across in-flight chunks and retained outputs.
 const grainSlots = 32;
 const decodeTimeout = 2_000;
@@ -228,6 +229,7 @@ function reset(ffmpeg: Module, session: Session) {
   session.failure = undefined;
   session.eof = false;
   session.discardedTimestamp = undefined;
+  session.pendingRefine = undefined;
 }
 
 function close(ffmpeg: Module, session: Session) {
@@ -280,11 +282,15 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
   if (length > 1024 * 1024) return null;
   const description = ffmpeg.HEAPU8.slice(pointer, pointer + length);
   const hex = (offset: number) => description[offset].toString(16).padStart(2, "0");
+  const pixels = metadata.width * metadata.height;
+  const vp9Level = pixels <= 36_864 ? "10" : pixels <= 221_184 ? "20" : pixels <= 552_960 ? "30"
+    : pixels <= 983_040 ? "31" : pixels <= 2_228_224 ? "41" : pixels <= 8_912_896 ? "51" : "60";
+  const av1Level = pixels <= 983_040 ? "05" : pixels <= 2_228_224 ? "08" : pixels <= 8_912_896 ? "13" : "16";
   const codec = name === "h264" && length >= 4 && description[0] === 1
     ? `avc1.${hex(1)}${hex(2)}${hex(3)}`
     : name === "vp8" ? "vp8"
-    : name === "vp9" ? "vp09.00.10.08"
-    : name === "av1" ? "av01.0.08M.08" : undefined;
+    : name === "vp9" ? `vp09.00.${vp9Level}.08`
+    : name === "av1" ? `av01.0.${av1Level}M.08` : undefined;
   if (!codec) return null;
   const info: VideoDecoderConfig = {
     codec,
@@ -481,13 +487,15 @@ async function grainFrame(ffmpeg: Module, handle: number, slot: number, frame: V
   return bytes;
 }
 
-async function fill(ffmpeg: Module, session: Session, previous?: number) {
+async function fill(ffmpeg: Module, session: Session, previous?: number, fastSeek = false) {
   const start = performance.now();
   let batch = 0;
   while (true) {
     abortIfSuperseded();
     if (session.failure) throw new Error(session.failure);
-    const selected = closest(session, start, previous);
+    const selected = fastSeek && session.frames.length > 0
+      ? session.frames[0]
+      : closest(session, start, previous);
     if (selected) {
       // Decoder callbacks can evict the successor while copyTo is pending.
       const next = Math.min(
@@ -495,7 +503,8 @@ async function fill(ffmpeg: Module, session: Session, previous?: number) {
           (session.eof ? Infinity : selected.time),
         session.discardedTimestamp ?? Infinity,
       );
-      return { selected, next };
+      const approximate = fastSeek && selected.time < session.target;
+      return { selected, next, approximate };
     }
     if (session.eof) throw new Error("No video frame covers the requested time");
     if (batch === decodeBatch) {
@@ -616,16 +625,23 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     advance > 0 && advance <= elapsed + smallForwardSeek ? request.previous : undefined;
   session.playbackStart = request.mode === "playback" ? now : undefined;
   const behind = previous !== undefined && request.time - previous > smallForwardSeek;
+  const previousMode = session.mode;
   session.mode = request.mode;
+  const accurate = request.accurate ?? (request.mode !== "scrub");
+  const continuingRefine = accurate && previousMode === request.mode &&
+    session.pendingRefine === request.time && !session.needsSeek && !modeChanged &&
+    request.time < (session.discardedTimestamp ?? Infinity);
   const rewind = request.time < session.target &&
     (session.mode !== "scrub" || request.time < (session.frames[0]?.time ?? Infinity));
-  const seek = session.needsSeek || modeChanged || rewind ||
+  const seek = !continuingRefine && (session.needsSeek || modeChanged || rewind ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     (behind ? call(ffmpeg, "ika_video_can_advance", session.context, previous, request.time) !== 0
-      : advance > (session.mode === "scrub" ? scrubSeek : smallForwardSeek));
+      : advance > (session.mode === "scrub" ? scrubSeek : smallForwardSeek)));
   session.target = request.time;
   session.needsSeek = false;
+  session.pendingRefine = undefined;
   try {
+    const fastSeek = request.mode === "scrub" && !accurate && seek && !session.prores && !session.braw;
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session);
     else trimHistory(ffmpeg, session);
@@ -644,9 +660,10 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     }
     let selected: Frame;
     let next: number;
+    let approximate = false;
     let av1: Uint8Array | undefined;
     try {
-      ({ selected, next } = await fill(ffmpeg, session, seek ? undefined : previous));
+      ({ selected, next, approximate } = await fill(ffmpeg, session, seek ? undefined : previous, fastSeek));
       if (selected.grain !== undefined && selected.time !== request.previous) {
         av1 = await grainFrame(ffmpeg, session.grain!.handle, selected.grain, selected.decoded as VideoFrame, source.metadata);
       }
@@ -661,10 +678,11 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       }
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");
-      ({ selected, next } = await fill(ffmpeg, session));
+      ({ selected, next, approximate } = await fill(ffmpeg, session, undefined, fastSeek));
     }
     abortIfSuperseded();
-    const result = { request: request.request, time: selected.time, next };
+    if (approximate) session.pendingRefine = request.time;
+    const result = { request: request.request, time: selected.time, next, ...(approximate && { approximate: 1 }) };
     if (request.previous === selected.time) {
       context.postMessage(result);
       return;

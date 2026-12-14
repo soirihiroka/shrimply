@@ -1,6 +1,6 @@
 use super::*;
 use shrimply_editor_state::preferences::remote::{
-    DiscoveryState, FormSpec, FormSubmit, FormTarget, SettingsCommand, SettingsDocument,
+    DiscoveryState, FormSpec, FormSubmit, FormTarget, ServerCommand, SettingsCommand, SettingsDocument,
 };
 
 pub(crate) struct Form {
@@ -66,7 +66,7 @@ impl App {
         let discovery = if let Some(kind) = spec.discover_servers {
             let store = self.preferences.clone();
             self.settings
-                .apply(&store, SettingsCommand::ServerDiscover { kind })?
+                .apply(&store, SettingsCommand::Server(ServerCommand::Discover(kind)))?
                 .server_discovery
         } else {
             None
@@ -108,22 +108,28 @@ impl App {
                 .map_or_else(String::new, |field| field.text().to_owned())
         };
         let command = match &form.spec.submit {
-            FormSubmit::ComputeServerAdd => SettingsCommand::ServerAdd { url: field(0) },
-            FormSubmit::ComputeServerEdit(previous) => SettingsCommand::ServerEdit {
-                previous: previous.clone(),
-                url: field(0),
-            },
-            FormSubmit::ProjectServerSignIn(previous) => SettingsCommand::ProjectServerSignIn {
-                previous: previous.clone(),
-                address: field(0),
-                username: field(1),
-                password: field(2),
-            },
+            FormSubmit::ComputeServerAdd => {
+                SettingsCommand::Server(ServerCommand::Add(field(0)))
+            }
+            FormSubmit::ComputeServerEdit(previous) => {
+                SettingsCommand::Server(ServerCommand::Edit {
+                    previous: previous.clone(),
+                    url: field(0),
+                })
+            }
+            FormSubmit::ProjectServerSignIn(previous) => {
+                SettingsCommand::Server(ServerCommand::ProjectSignIn {
+                    previous: previous.clone(),
+                    address: field(0),
+                    username: field(1),
+                    password: field(2),
+                })
+            }
             FormSubmit::PreferenceText(id) => SettingsCommand::SetText {
                 id: *id,
                 value: field(0),
             },
-            FormSubmit::GoogleAiApiKey => SettingsCommand::GoogleAiApiKeySet { key: field(0) },
+            FormSubmit::GoogleAiApiKey => SettingsCommand::GoogleAiApiKey(Some(field(0))),
         };
         match self.settings.apply(&store, command) {
             Err(err) => form.feedback = err,

@@ -5,7 +5,7 @@ use super::{
 };
 
 const KEY: &str = "editor_layout";
-const DEFAULT_INSPECTOR_WIDTH: f32 = shrimply_components_core::layout::INSPECTOR_MIN_WIDTH;
+const DEFAULT_INSPECTOR_WIDTH: f32 = shrimply_components_nori::layout::INSPECTOR_MIN_WIDTH;
 
 /// Desired layout, independent of temporary viewport constraints and fullscreen.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

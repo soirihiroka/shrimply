@@ -1,7 +1,7 @@
 //! Ebi inline suggestions for script and property-expression editors.
 use ebi_editor::surface::{Editor, InlineSnapshot};
 use serde_json::Value;
-use shrimply_components_core::copilot::{
+use shrimply_components_nori::copilot::{
     CompletionDocument,
     client::{close_editor, with_client},
 };

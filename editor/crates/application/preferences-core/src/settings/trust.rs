@@ -6,7 +6,7 @@ use shrimply_trust_core::{Entry, Kind};
 use crate::{
     PreferencePage,
     remote::{
-        ControlKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
+        ControlKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, TrustCommand,
         SettingsListRow, SettingsNotice, SettingsPage, SettingsRow, SourcePicker, TrustKind,
     },
 };
@@ -32,11 +32,11 @@ impl Sources {
                 accept_label: text("Trust").into_owned(),
                 folder: *kind == Some(Kind::Folder),
                 mixed: kind.is_none(),
-                complete: SettingsCommand::TrustAdd {
+                complete: SettingsCommand::Trust(TrustCommand::Add {
                     picker: id.clone(),
                     retry_on_error: false,
-                },
-                cancel: SettingsCommand::TrustCancel { picker: id.clone() },
+                }),
+                cancel: SettingsCommand::Trust(TrustCommand::Cancel(id.clone())),
             });
         }
         document.dialog = self.dialog.clone();
@@ -50,20 +50,28 @@ impl Sources {
         Ok(*expected)
     }
 
+    pub(super) fn close_dialog(&mut self) {
+        self.dialog = None;
+    }
+
+    pub(super) fn has_overlay(&self) -> bool {
+        self.pending.is_some() || self.dialog.is_some()
+    }
+
     pub(super) fn apply(
         &mut self,
-        command: &SettingsCommand,
+        command: &TrustCommand,
         path: Option<&Path>,
     ) -> Result<(), String> {
         match command {
-            SettingsCommand::TrustPick { kind } => {
+            TrustCommand::Pick(kind) => {
                 self.pending = Some((uuid::Uuid::new_v4().to_string(), kind.map(to_kind)));
             }
-            SettingsCommand::TrustCancel { picker } => {
+            TrustCommand::Cancel(picker) => {
                 self.verify_picker(picker)?;
                 self.pending = None;
             }
-            SettingsCommand::TrustAdd {
+            TrustCommand::Add {
                 picker,
                 retry_on_error,
             } => {
@@ -86,25 +94,23 @@ impl Sources {
                 shrimply_trust_core::approve_source(path, selected)?;
                 self.pending = None;
             }
-            SettingsCommand::TrustRemove { kind, path_bytes } => {
+            TrustCommand::Remove { kind, path_bytes } => {
                 shrimply_trust_core::remove(&find_entry(*kind, path_bytes)?)?;
             }
-            SettingsCommand::TrustInfo { kind, path_bytes } => {
+            TrustCommand::Info { kind, path_bytes } => {
                 let p = find_entry(*kind, path_bytes)?.presentation();
                 self.dialog = Some(SettingsNotice {
                     title: p.title,
                     body: p.body,
                     close_label: p.close_label,
                     document_layout: false,
-                    command: Some(SettingsCommand::DialogClose),
+                    command: Some(SettingsCommand::CloseDialog),
                     choices: Vec::new(),
                 });
             }
-            SettingsCommand::TrustShow { kind, path_bytes } => {
+            TrustCommand::Show { kind, path_bytes } => {
                 find_entry(*kind, path_bytes)?;
             }
-            SettingsCommand::DialogClose => self.dialog = None,
-            _ => return Err("Unknown trust action".into()),
         }
         Ok(())
     }
@@ -128,24 +134,24 @@ impl Sources {
                             actions: [
                                 (
                                     "Info",
-                                    SettingsCommand::TrustInfo {
+                                    SettingsCommand::Trust(TrustCommand::Info {
                                         kind: trust_kind,
                                         path_bytes: bytes.clone(),
-                                    },
+                                    }),
                                 ),
                                 (
                                     "Show in File Manager",
-                                    SettingsCommand::TrustShow {
+                                    SettingsCommand::Trust(TrustCommand::Show {
                                         kind: trust_kind,
                                         path_bytes: bytes.clone(),
-                                    },
+                                    }),
                                 ),
                                 (
                                     "Remove",
-                                    SettingsCommand::TrustRemove {
+                                    SettingsCommand::Trust(TrustCommand::Remove {
                                         kind: trust_kind,
                                         path_bytes: bytes,
-                                    },
+                                    }),
                                 ),
                             ]
                             .into_iter()
@@ -174,7 +180,7 @@ impl Sources {
                 rows,
                 add: Some(SettingsAction::command(
                     text("Add source"),
-                    SettingsCommand::TrustPick { kind: None },
+                    SettingsCommand::Trust(TrustCommand::Pick(None)),
                 )),
             },
         ));

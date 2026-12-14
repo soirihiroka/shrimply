@@ -1,7 +1,7 @@
 //! Shrimply preference overrides and legacy custom canvas colors.
 pub use nori_theme::{ResolvedTheme as Theme, Style};
-use panko::{Color, parse_css_color, perceptual::contrast};
-use shrimply_cross_ui_theme as shared;
+use panko::{Color, parse_css_color};
+use nori_theme::ambient as shared;
 use std::sync::LazyLock;
 
 pub fn activate(style: Style, dark: bool) -> Theme {
@@ -15,11 +15,11 @@ pub fn activate_with(style: Style, dark: bool, options: ThemeColors) -> Theme {
         .flatten()
         .map(|color| {
             let primary = Color::from(color);
-            let white =
-                contrast(primary.to_array(), Color::WHITE.to_array()).expect("opaque RGB contrast");
-            let black =
-                contrast(primary.to_array(), Color::BLACK.to_array()).expect("opaque RGB contrast");
-            let foreground = if white >= black {
+            // Perceptual OKLab lightness keeps standard Adwaita/Apple accents
+            // (blue, teal, green, red, orange, pink, purple, slate) on white
+            // text/marks, switching to black only for genuinely bright accents.
+            let lightness = Color::from_srgba(primary.to_array()).to_oklab().l;
+            let foreground = if lightness < 0.75 {
                 Color::WHITE
             } else {
                 Color::BLACK

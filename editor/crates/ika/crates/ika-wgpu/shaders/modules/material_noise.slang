@@ -1,23 +1,27 @@
-float noise_hash(int2 point, uint channel) {
+uint noise_hash_bits(int2 point, uint channel) {
     let cell = asuint(point);
     uint bits = (cell.x * 0x9e3779b9u) ^ (cell.y * 0x85ebca6bu) ^ (channel * 0xc2b2ae35u);
     bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
     bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
-    return float((bits ^ (bits >> 16u)) >> 8u) / 16777216.0;
+    return bits ^ (bits >> 16u);
+}
+
+float noise_hash(int2 point, uint channel) {
+    return float(noise_hash_bits(point, channel) >> 8u) / 16777216.0;
 }
 
 float2 noise_gradient(int2 point, uint channel, bool discrete) {
-    let hash = noise_hash(point, channel);
+    let bits = noise_hash_bits(point, channel);
     if (discrete) {
         // Eight unit directions avoid trigonometry for dense surface textures.
-        let direction = uint(hash * 8.0);
+        let direction = bits >> 29u;
         let sign = select((uint2(direction) & uint2(1u, 2u)) != uint2(0u), float2(1.0), float2(-1.0));
         if (direction < 4u) {
             return sign * 0.70710678118;
         }
         return (direction & 1u) != 0u ? float2(0., sign.y) : float2(sign.y, 0.);
     }
-    let theta = hash * 6.28318530718;
+    let theta = (float(bits >> 8u) / 16777216.0) * 6.28318530718;
     return float2(cos(theta), sin(theta));
 }
 
@@ -56,8 +60,11 @@ float3 perlin_noise_sample(float2 point) {
 }
 
 float3 simplex_corner(int2 cell, float2 delta) {
-    let gradient = noise_gradient(cell, 0u, false);
-    let influence = max(0.5 - dot(delta, delta), 0.0);
+    let influence = 0.5 - dot(delta, delta);
+    if (influence <= 0.0) {
+        return float3(0.0);
+    }
+    let gradient = noise_gradient(cell, 0u, true);
     let cubed = influence * influence * influence;
     let projection = dot(gradient, delta);
     let slope = cubed * (influence * gradient - 8.0 * projection * delta);

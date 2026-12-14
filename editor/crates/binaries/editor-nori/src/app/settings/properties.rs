@@ -3,7 +3,7 @@ use super::{
     *,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_cross_ui_core::history;
+use crate::cross_ui::history;
 use shrimply_inspector_core::{
     ControlKind, InspectorCategory, InspectorTarget, info::metadata::Thumbnail,
     property_navigation, property_section,

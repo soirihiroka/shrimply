@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use shrimply_caption_export_core::{self as captions, CaptionFormat, ExportMode};
+use crate::captions::{self as captions, CaptionFormat, ExportMode};
 use shrimply_project_document::Project;
 use std::{
     path::PathBuf,

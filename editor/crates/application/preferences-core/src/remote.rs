@@ -24,148 +24,126 @@ pub enum TrustKind {
 }
 
 #[derive(Clone, Debug)]
-pub enum SettingsCommand {
-    SetBool {
-        id: Id,
-        value: bool,
-    },
-    SetChoice {
-        id: Id,
-        value: i64,
-    },
-    SetNumber {
-        id: Id,
-        value: String,
-    },
-    SetText {
-        id: Id,
-        value: String,
-    },
-    SetColor {
-        id: Id,
-        color: Color<u8>,
-    },
-    ServerAdd {
-        url: String,
-    },
-    ServerEdit {
+pub enum ServerCommand {
+    Add(String),
+    Edit {
         previous: String,
         url: String,
     },
-    ServerRemove {
-        url: String,
-    },
-    GoogleAiApiKeySet {
-        key: String,
-    },
-    GoogleAiApiKeyClear,
-    ServerCheck {
-        url: String,
-    },
-    ServerDevice {
+    Remove(String),
+    Check(String),
+    Device {
         url: String,
         device: String,
     },
-    CategorySearch {
-        query: String,
-    },
-    PreferencesClose,
-    HttpCacheClear,
-    ServerConfig {
+    Config {
         kind: ServerKind,
         url: String,
     },
-    ServerConfigClose,
-    ProjectServerCheck {
-        url: String,
-    },
-    ServerDiscover {
-        kind: ServerKind,
-    },
-    ProjectServerRemove {
-        url: String,
-    },
-    ProjectServerSignIn {
+    CloseConfig,
+    Discover(ServerKind),
+    ProjectCheck(String),
+    ProjectRemove(String),
+    ProjectSignIn {
         previous: Option<String>,
         address: String,
         username: String,
         password: String,
     },
-    FontSelectNative {
-        family: FontFamily,
+}
+
+#[derive(Clone, Debug)]
+pub enum ShortcutCommand {
+    Set { key: String, chord: Option<String> },
+    Clear(String),
+    Reset(String),
+    ResetAll,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub enum TrustCommand {
+    Pick(Option<TrustKind>),
+    Cancel(String),
+    Add {
+        picker: String,
+        retry_on_error: bool,
     },
-    DesktopBlenderPick,
-    DesktopBlenderCancel,
-    DesktopBlenderClear,
-    DesktopBlenderSet,
-    DesktopCliInstall,
-    DesktopCopilotInstall,
-    DesktopCopilotLogin,
-    DesktopCopilotLogout,
-    DesktopCopilotCancel {
-        login: u64,
+    Remove {
+        kind: TrustKind,
+        path_bytes: Vec<u8>,
     },
-    DesktopCopilotBrowserOpened {
+    Info {
+        kind: TrustKind,
+        path_bytes: Vec<u8>,
+    },
+    Show {
+        kind: TrustKind,
+        path_bytes: Vec<u8>,
+    },
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[derive(Clone, Debug)]
+pub enum CopilotCommand {
+    Install,
+    Login,
+    Logout,
+    Cancel(u64),
+    BrowserOpened {
         login: u64,
         success: bool,
     },
-    DesktopCopilotMessage {
+    Message {
         login: u64,
         id: Value,
         choice: Option<usize>,
     },
-    DesktopCopilotSetInline {
-        value: bool,
-    },
-    DesktopCodecInstall {
-        codec: String,
-    },
-    DesktopCodecCancel,
-    DesktopCodecAccept,
-    DesktopCodecEnable {
-        codec: String,
-        value: bool,
-    },
-    TrustPick {
-        kind: Option<TrustKind>,
-    },
-    TrustCancel {
-        picker: String,
-    },
-    TrustAdd {
-        picker: String,
-        retry_on_error: bool,
-    },
-    TrustRemove {
-        kind: TrustKind,
-        path_bytes: Vec<u8>,
-    },
-    TrustInfo {
-        kind: TrustKind,
-        path_bytes: Vec<u8>,
-    },
-    TrustShow {
-        kind: TrustKind,
-        path_bytes: Vec<u8>,
-    },
-    DialogClose,
-    ShortcutSet {
-        key: String,
-        chord: Option<String>,
-    },
-    ShortcutClear {
-        key: String,
-    },
-    ShortcutReset {
-        key: String,
-    },
-    ShortcutResetAll,
-    CopyCode {
-        code: String,
-    },
-    OpenBrowserLink {
-        url: String,
-    },
+    SetInline(bool),
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[derive(Clone, Debug)]
+pub enum CodecCommand {
+    Install(String),
+    Cancel,
+    Accept,
+    Enable { codec: String, value: bool },
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[derive(Clone, Debug)]
+pub enum DesktopCommand {
+    BlenderPick,
+    BlenderCancel,
+    BlenderClear,
+    BlenderSet,
+    CliInstall,
+    Copilot(CopilotCommand),
+    Codec(CodecCommand),
+}
+
+#[derive(Clone, Debug)]
+pub enum SettingsCommand {
+    SetBool { id: Id, value: bool },
+    SetChoice { id: Id, value: i64 },
+    SetNumber { id: Id, value: String },
+    SetText { id: Id, value: String },
+    SetColor { id: Id, color: Color<u8> },
+    FontSelectNative { family: FontFamily },
+    GoogleAiApiKey(Option<String>),
+    HttpCacheClear,
+    CategorySearch(String),
+    Close,
+    CloseDialog,
+    CopyCode(String),
+    OpenBrowserLink(String),
+    Server(ServerCommand),
+    Shortcut(ShortcutCommand),
+    #[cfg(not(target_arch = "wasm32"))]
+    Trust(TrustCommand),
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    Desktop(DesktopCommand),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -667,20 +645,17 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
         .keywords(keywords)
 }
 
-/// Building the initial page must not start server probes, enumerate devices
-/// or inspect the media cache.
-pub fn appearance_document(store: &SharedPreferences) -> SettingsDocument {
-    crate::refresh(store);
-    SettingsDocument::new(preference_pages(store, [PreferencePage::Appearance], None))
-}
-
 pub(crate) fn preference_pages<const N: usize>(
     store: &SharedPreferences,
     pages: [PreferencePage; N],
+    active: Option<PreferencePage>,
     mut servers: Option<SettingsGroup>,
 ) -> [SettingsPage; N] {
     let snap = snapshot(store);
     pages.map(|page| {
+        if active.is_some_and(|only| only != page) {
+            return SettingsPage::for_preference(page, Vec::new());
+        }
         let mut page_groups = Vec::new();
         for &group_label in page.groups() {
             if page == PreferencePage::Servers && group_label == "Inference Servers" {

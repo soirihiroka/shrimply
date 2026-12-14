@@ -1264,7 +1264,23 @@ impl Sampler<'_> {
                 })?
             }
         };
-        leaf_type(&value)?;
+        match node {
+            Node::Constant(_)
+            | Node::Index { .. }
+            | Node::Field { .. }
+            | Node::Conditional { .. } => {}
+            Node::NativeConfig {
+                operation: crate::code::values::Native::MeshShader(_),
+                ..
+            } => {
+                crate::math::mesh_shader::Program::validate_reactive_budget(
+                    &value,
+                    MAX_REACTIVE_BYTES,
+                    MAX_REACTIVE_NODES,
+                )?;
+            }
+            _ => validate_leaf(&value)?,
+        }
         if matches!(value, Value::Texture(_)) {
             crate::value_budget::charge_with_budget(
                 &value,
@@ -1366,15 +1382,13 @@ fn interpolated_type(ty: &Type) -> bool {
     ) || matches!(ty, Type::List(inner, _) if math::operations::scalar_unit(inner).is_some())
 }
 
-fn leaf_type(value: &Value) -> Result<Type, String> {
+fn validate_leaf(value: &Value) -> Result<(), String> {
     match value {
-        Value::Number(n) if math::finite(&n.value) => {}
-        Value::Fraction(v) if math::finite(v) => {}
-        Value::Bool(_) => {}
-        Value::String(text) if text.len() <= math::format::MAX_OUTPUT_BYTES => {
-            return Ok(Type::StringLiteral(text.clone()));
-        }
-        Value::Font(font) => font.validate()?,
+        Value::Number(n) if math::finite(&n.value) => Ok(()),
+        Value::Fraction(v) if math::finite(v) => Ok(()),
+        Value::Bool(_) => Ok(()),
+        Value::String(text) if text.len() <= math::format::MAX_OUTPUT_BYTES => Ok(()),
+        Value::Font(font) => font.validate(),
         Value::Element(_)
         | Value::Code(_)
         | Value::Curve(_)
@@ -1389,16 +1403,18 @@ fn leaf_type(value: &Value) -> Result<Type, String> {
         | Value::Variant { .. } => {
             let (mut bytes, mut items) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_NODES);
             crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
-            crate::validate_value(&value.ty(), value)?;
+            crate::validate_value(&value.ty(), value)
         }
-        Value::Color(c) if c.has_valid_channels() => {}
-        _ => {
-            return Err(format!(
-                "a value of type {} cannot be retained as a native animated argument; use finite scalar, font, code, enum or structured configuration values",
-                value.ty()
-            ));
-        }
+        Value::Color(c) if c.has_valid_channels() => Ok(()),
+        _ => Err(format!(
+            "a value of type {} cannot be retained as a native animated argument; use finite scalar, font, code, enum or structured configuration values",
+            value.ty()
+        )),
     }
+}
+
+fn leaf_type(value: &Value) -> Result<Type, String> {
+    validate_leaf(value)?;
     Ok(constant_schema(value))
 }
 

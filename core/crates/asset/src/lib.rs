@@ -35,12 +35,21 @@ pub struct Asset {
 }
 
 /// A read-only view for resource loaders. Text and media keep their own storage.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct ProjectSources {
     pub text: Arc<BTreeMap<String, Arc<str>>>,
     pub assets: Arc<BTreeMap<String, Asset>>,
     pub asset_revision: u64,
     pub http: Option<ProjectHttpAssets>,
+}
+
+impl PartialEq for ProjectSources {
+    fn eq(&self, other: &Self) -> bool {
+        self.asset_revision == other.asset_revision
+            && self.http == other.http
+            && (Arc::ptr_eq(&self.text, &other.text) || self.text == other.text)
+            && (Arc::ptr_eq(&self.assets, &other.assets) || self.assets == other.assets)
+    }
 }
 
 type HttpResolver = dyn Fn(&str) -> Result<Asset, String> + Send + Sync;

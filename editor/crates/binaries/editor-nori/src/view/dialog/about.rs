@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::About;
 use nori_ui::{ButtonColor, RowGroup, button::Radius, canvas::sp};
-use shrimply_components_core::about;
+use shrimply_components_nori::about;
 
 const TOP: f32 = 12.;
 const GROUP_SPACING: f32 = 18.;

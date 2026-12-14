@@ -19,7 +19,7 @@ pub(super) const EXPORT_PROGRESS_TITLE: &str = "Exporting";
 
 impl About {
     fn dialog(self) -> Dialog {
-        use shrimply_components_core::about;
+        use shrimply_components_nori::about;
         let link = |(label, url)| Choice::new(label, Command::About(Self::Link(url)));
         let back = || Choice::new("Back", Command::About(Self::Overview));
         let (title, choices) = match self {
@@ -649,7 +649,7 @@ impl App {
                     (!reset).then(|| session.picker.color())
                 });
                 let normalized =
-                    picked.map(|color| shrimply_components_core::color::color_hex(color, true));
+                    picked.map(|color| shrimply_components_nori::color::color_hex(color, true));
                 // Panel input is the live search query, never a response to a row action.
                 let input = dialog.input.as_ref().filter(|_| dialog.panel.is_none());
                 if let Err(error) = self
@@ -660,7 +660,7 @@ impl App {
                     )
                     .inspect(|_| {
                         if let Some(color) = picked {
-                            shrimply_cross_ui_core::screen_color::remember_color(color);
+                            crate::cross_ui::screen_color::remember_color(color);
                         }
                     })
                 {
@@ -811,7 +811,7 @@ impl App {
             PathAction::New(ref request) => {
                 PathBuf::from(launcher::default_project_filename(&request.name))
             }
-            PathAction::SaveAs => shrimply_cross_ui_core::editor::suggested_save_as_path(),
+            PathAction::SaveAs => crate::cross_ui::editor::suggested_save_as_path(),
             _ => PathBuf::new(),
         };
         let title = match action {
@@ -1649,7 +1649,7 @@ fn show_media_folder(path: &Path) -> Result<(), String> {
     };
     #[cfg(not(target_os = "macos"))]
     let mut command = {
-        use shrimply_cross_ui_core::desktop_open::{Action, prepare};
+        use crate::cross_ui::desktop_open::{Action, prepare};
         let Action::Open(folder) = prepare(path, None)? else {
             return Ok(());
         };

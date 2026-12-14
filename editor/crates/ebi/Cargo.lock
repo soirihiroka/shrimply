@@ -1095,13 +1095,13 @@ dependencies = [
  "ika",
  "ika-fonts",
  "nori",
+ "nori-theme",
  "panko",
  "panko-geometry",
  "parley",
  "regex",
  "serde",
  "serde_json",
- "shrimply-cross-ui-theme",
  "unicode-segmentation",
  "web-time",
 ]
@@ -5552,14 +5552,6 @@ name = "shrimply-codec-ipc"
 version = "0.1.0"
 dependencies = [
  "iceoryx2",
-]
-
-[[package]]
-name = "shrimply-cross-ui-theme"
-version = "0.1.0"
-dependencies = [
- "nori-theme",
- "panko",
 ]
 
 [[package]]

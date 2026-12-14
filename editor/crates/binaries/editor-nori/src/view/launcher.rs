@@ -5,7 +5,7 @@ use nori_ui::{
     Label, ListItem, Style, Theme as _,
     layout::{Item, row},
 };
-use shrimply_cross_ui_core::launcher;
+use crate::cross_ui::launcher;
 use std::sync::LazyLock;
 
 mod layout;

@@ -215,14 +215,16 @@ impl Playback {
         #[cfg(target_arch = "wasm32")]
         self.decoder.clear();
     }
-    pub fn set_waker(&mut self, _wake: Option<Wake>) {
+    pub fn set_waker(&mut self, wake: Option<Wake>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.wake = _wake;
+            self.wake = wake;
             if let Some(decoder) = &self.decoder {
                 decoder.set_waker(Some(self.notification()));
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        self.decoder.set_waker(wake);
     }
 }
 

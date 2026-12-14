@@ -25,6 +25,7 @@ const localeFont: Partial<Record<LocaleCode, string>> = {
   "zh-TW": "Noto+Sans+TC:wght@400..800",
   ko: "Noto+Sans+KR:wght@400..800",
   ar: "Noto+Sans+Arabic:wght@400..800",
+  hi: "Noto+Sans+Devanagari:wght@400..800",
 };
 
 function webfontStylesheet(locale: LocaleCode) {
@@ -57,7 +58,10 @@ async function icon(path: string) {
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
 const iconDevelopmentKit = "../external/icon-development-kit/icons/";
-const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, translateIcon] = await Promise.all([
+const [
+  chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, translateIcon,
+  openIcon, ebiIcon, integrationsIcon, blenderIcon, kritaIcon, manimIcon, importIcon, collabIcon, computeIcon, rawIcon, playIcon,
+] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon(iconDevelopmentKit + "pencil.svg"),
@@ -68,7 +72,24 @@ const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon
   icon(iconDevelopmentKit + "book.svg"),
   icon(adwaita + "actions/chat-message-new-symbolic.svg"),
   icon(iconDevelopmentKit + "translate.svg"),
+  icon(iconDevelopmentKit + "heart.svg"),
+  icon(iconDevelopmentKit + "magic-wand.svg"),
+  icon(iconDevelopmentKit + "cubes.svg"),
+  icon(iconDevelopmentKit + "3d-box.svg"),
+  icon(iconDevelopmentKit + "layers.svg"),
+  icon(iconDevelopmentKit + "draw-arc.svg"),
+  icon(iconDevelopmentKit + "import.svg"),
+  icon(iconDevelopmentKit + "people.svg"),
+  icon(iconDevelopmentKit + "ai-slop.svg"),
+  icon(iconDevelopmentKit + "camera-shutter.svg"),
+  icon(adwaita + "actions/media-playback-start-symbolic.svg"),
 ]);
+
+const fossVennArt = ssr(`<svg class="bento-open-art" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 184" preserveAspectRatio="xMidYMid meet"><defs><pattern id="foss-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#57e389"/><line x1="0" y1="0" x2="0" y2="5" stroke="#26a269" stroke-opacity=".35" stroke-width="2"/></pattern><pattern id="foss-dots" width="5.5" height="5.5" patternUnits="userSpaceOnUse"><rect width="5.5" height="5.5" fill="#f8e45c"/><circle cx="2.75" cy="2.75" r="1.2" fill="#e5a50a" fill-opacity=".55"/></pattern></defs><rect x="-600" y="-200" width="780" height="584" fill="url(#foss-hatch)"/><rect x="180" y="-200" width="780" height="584" fill="url(#foss-dots)"/><circle cx="180" cy="92" r="104" fill="#18181c"/><g fill="#ffffff" font-family="var(--font-mono)" font-size="17" font-weight="900"><text x="0" y="0" transform="translate(114.23 60.33) rotate(-64.29)" text-anchor="middle" dominant-baseline="central">F</text><text x="0" y="0" transform="translate(122.93 46.49) rotate(-51.43)" text-anchor="middle" dominant-baseline="central">R</text><text x="0" y="0" transform="translate(134.49 34.93) rotate(-38.57)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(148.33 26.23) rotate(-25.71)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(180.00 19.00) rotate(0.00)" text-anchor="middle" dominant-baseline="central">&amp;</text><text x="0" y="0" transform="translate(211.67 26.23) rotate(25.71)" text-anchor="middle" dominant-baseline="central">O</text><text x="0" y="0" transform="translate(225.51 34.93) rotate(38.57)" text-anchor="middle" dominant-baseline="central">P</text><text x="0" y="0" transform="translate(237.07 46.49) rotate(51.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(245.77 60.33) rotate(64.29)" text-anchor="middle" dominant-baseline="central">N</text><text x="0" y="0" fill-opacity=".45" transform="translate(253.00 92.00) rotate(90.00)" text-anchor="middle" dominant-baseline="central">·</text><text x="0" y="0" transform="translate(245.77 123.67) rotate(115.71)" text-anchor="middle" dominant-baseline="central">F</text><text x="0" y="0" transform="translate(237.07 137.51) rotate(128.57)" text-anchor="middle" dominant-baseline="central">R</text><text x="0" y="0" transform="translate(225.51 149.07) rotate(141.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(211.67 157.77) rotate(154.29)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(180.00 165.00) rotate(180.00)" text-anchor="middle" dominant-baseline="central">&amp;</text><text x="0" y="0" transform="translate(148.33 157.77) rotate(205.71)" text-anchor="middle" dominant-baseline="central">O</text><text x="0" y="0" transform="translate(134.49 149.07) rotate(218.57)" text-anchor="middle" dominant-baseline="central">P</text><text x="0" y="0" transform="translate(122.93 137.51) rotate(231.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(114.23 123.67) rotate(244.29)" text-anchor="middle" dominant-baseline="central">N</text><text x="0" y="0" fill-opacity=".45" transform="translate(107.00 92.00) rotate(270.00)" text-anchor="middle" dominant-baseline="central">·</text></g><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z M38 34A4.5 4.5 0 1 0 29 34A4.5 4.5 0 1 0 38 34Z" fill="#ffa348" fill-rule="evenodd" transform="translate(180 92) scale(.54) translate(-64 -60)"/></svg>`);
+
+function installCommand(command: string, language = "bash") {
+  return template`<pre><code class="language-${language}">${ssr(highlightCode(command, language))}</code></pre>`;
+}
 
 function LanguagePicker({ locale, localeUrl, label }: {
   locale: LocaleCode;
@@ -154,9 +175,45 @@ function formatInlineTemplate(pattern: string, replacements: Record<string, Retu
 
 type Installation = { flatpak: string; homebrew: string; powershell: string; obtainium: string };
 
-function installCommand(command: string, language = "bash") {
-  return template`<pre><code class="language-${language}">${ssr(highlightCode(command, language))}</code></pre>`;
+
+type BentoCardProps = {
+  id: string;
+  icon: ReturnType<typeof ssr>;
+  title: string;
+  body: string;
+  visual?: ReturnType<typeof template>;
+  links: { href: string; label: string }[];
+  background?: ReturnType<typeof template>;
+};
+
+function BentoCard({ id, icon: cardIcon, title, body, visual, links, background }: BentoCardProps) {
+  return template`<article class="bento-card bento-${id}">
+      ${background ?? ""}
+      <div class="bento-head">
+        <span class="bento-icon">${cardIcon}</span>
+        <h2>${escape(title)}</h2>
+      </div>
+      <p class="bento-body">${escape(body)}</p>
+      ${visual ? template`<div class="bento-visual">${visual}</div>` : ""}
+      <div class="bento-links">
+        ${links.map(({ href, label }) => template`<a class="bento-link" href="${attr(href)}"><span>${escape(label)}</span>${chevron}</a>`)}
+      </div>
+    </article>`;
 }
+
+const integrationItems = [
+  { icon: blenderIcon, name: "Blender", ext: ".blend" },
+  { icon: kritaIcon, name: "Krita & PSD", ext: ".kra · .psd" },
+  { icon: manimIcon, name: "Manim", ext: ".py" },
+];
+
+const importFormats = [
+  { name: "Premiere Pro", ext: ".prproj" },
+  { name: "Final Cut Pro", ext: ".fcpxml" },
+  { name: "DaVinci Resolve", ext: ".drp · .drt" },
+  { name: "Kdenlive", ext: ".kdenlive" },
+  { name: "OpenTimelineIO", ext: ".otio" },
+];
 
 function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installation & { locale: LocaleCode }) {
   const t = messages[locale];
@@ -167,12 +224,143 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
     obtainium: template`<a href="https://obtainium.imranr.dev">Obtainium</a>`,
     add: template`<a href="${attr(obtainium)}">${escape(t.landing.androidAdd)}</a>`,
   });
-  const platforms = [
+  const platforms: { id: string; name: string; steps: ReturnType<typeof template>; guide?: string; guideLabel?: string }[] = [
     { id: "linux", name: "Linux", steps: installCommand(flatpak) },
     { id: "macos", name: "macOS", steps: installCommand(homebrew) },
     { id: "windows", name: "Windows", steps: installCommand(powershell, "powershell") },
     { id: "android", name: "Android", steps: template`<p>${androidSteps}</p>` },
-    { id: "ios", name: "iOS", steps: template`<p>${escape(t.landing.comingSoon)}</p>` },
+    { id: "ios", name: "iOS", steps: template`<p>${escape(t.landing.iosContribute)}</p>`, guide: docs("contributing.html"), guideLabel: t.landing.contributing },
+  ];
+  const bentoCards: BentoCardProps[] = [
+    {
+      id: "open",
+      icon: openIcon,
+      title: t.landing.openTitle,
+      body: t.landing.openBody,
+      visual: template`<div class="bento-open-stage" aria-hidden="true">${fossVennArt}</div>`,
+      links: [
+        { href: repository, label: "GitHub" },
+        { href: docs("licenses.html"), label: t.landing.licenses },
+      ],
+    },
+    {
+      id: "ebi",
+      icon: ebiIcon,
+      title: t.landing.ebiTitle,
+      body: t.landing.ebiBody,
+      visual: template`<div class="bento-ebi-stage" aria-hidden="true"><span class="bento-ebi-shape"></span></div>`,
+      links: [{ href: docs("ebi/quickstart.html"), label: t.landing.ebiLink }],
+    },
+    {
+      id: "collab",
+      icon: collabIcon,
+      title: t.landing.collabTitle,
+      body: t.landing.collabBody,
+      visual: template`<div class="bento-timeline" aria-hidden="true" dir="ltr">
+          <div class="bento-ruler">
+            <span>0:20</span><span>0:40</span><span>1:00</span><span>1:20</span>
+          </div>
+          <div class="bento-tracks">
+            <div class="bento-track caption-track">
+              <span class="bento-track-label caption">S0</span>
+              <div class="bento-lane">
+                <span class="bento-clip caption" style="--start: 3%; --width: 24%;"></span>
+                <span class="bento-clip caption" style="--start: 30%; --width: 28%;"></span>
+                <span class="bento-clip caption" style="--start: 62%; --width: 24%;"></span>
+              </div>
+            </div>
+            <div class="bento-track">
+              <span class="bento-track-label video">V0</span>
+              <div class="bento-lane">
+                <span class="bento-clip video" style="--start: 2%; --width: 19%;"></span>
+                <span class="bento-clip video peer-moved-clip"></span>
+                <span class="bento-clip video" style="--start: 78%; --width: 19%;"></span>
+              </div>
+            </div>
+            <div class="bento-track">
+              <span class="bento-track-label audio">A0</span>
+              <div class="bento-lane">
+                <span class="bento-clip audio" style="--start: 4%; --width: 38%;"></span>
+                <span class="bento-clip audio" style="--start: 46%; --width: 44%;"></span>
+              </div>
+            </div>
+            <span class="bento-peer peer-a"><span class="bento-peer-tag">maya</span></span>
+            <span class="bento-peer peer-b"><span class="bento-peer-tag">${playIcon}<span>kai</span></span></span>
+            <span class="bento-playhead"></span>
+          </div>
+        </div>`,
+      links: [{ href: docs("project-server/index.html"), label: t.sections.projectServer }],
+    },
+    {
+      id: "raw",
+      icon: rawIcon,
+      title: t.landing.rawTitle,
+      body: t.landing.rawBody,
+      background: template`<video class="bento-bg-video" autoplay muted loop playsinline aria-hidden="true" poster="${hostedDocsUrl("img/flower-poster.jpg")}">
+          <source src="${hostedDocsUrl("img/flower.webm")}" type="video/webm">
+          <source src="${hostedDocsUrl("img/flower.mp4")}" type="video/mp4">
+        </video>`,
+      visual: template`<div class="bento-raw-formats">
+          <div class="bento-raw-badge"><strong dir="ltr">R3D</strong><span>RED</span></div>
+          <div class="bento-raw-badge"><strong dir="ltr">BRAW</strong><span>Blackmagic</span></div>
+          <div class="bento-raw-badge"><strong dir="ltr">ProRes</strong><span>Apple</span></div>
+        </div>`,
+      links: [{ href: docs("editor/integrations/nonfree-codecs.html"), label: t.landing.rawLink }],
+    },
+    {
+      id: "integrations",
+      icon: integrationsIcon,
+      title: t.landing.integrationsTitle,
+      body: t.landing.integrationsBody,
+      visual: template`<ul class="bento-stack">
+          ${integrationItems.map(({ icon: itemIcon, name, ext }) => template`<li>
+            <span class="bento-stack-icon">${itemIcon}</span>
+            <strong>${escape(name)}</strong>
+            <code dir="ltr">${escape(ext)}</code>
+          </li>`)}
+        </ul>`,
+      links: [{ href: docs("editor/integrations.html"), label: t.landing.integrationsLink }],
+    },
+    {
+      id: "import",
+      icon: importIcon,
+      title: t.landing.importTitle,
+      body: t.landing.importBody,
+      visual: template`<div class="bento-import-flow">
+          <ul class="bento-pills">
+            ${importFormats.map(({ name, ext }) => template`<li><span>${escape(name)}</span><code dir="ltr">${escape(ext)}</code></li>`)}
+          </ul>
+          <div class="bento-target">${chevron}${appIcon}<code dir="ltr">.shrimp</code></div>
+        </div>`,
+      links: [{ href: docs("editor/import.html"), label: t.landing.importLink }],
+    },
+    {
+      id: "ai",
+      icon: computeIcon,
+      title: t.landing.aiTitle,
+      body: t.landing.aiBody,
+      visual: template`<ul class="bento-pillars">
+          <li>
+            <strong>Compute Server</strong>
+            <span>${escape(t.landing.aiSelfHosted)}</span>
+            <code dir="ltr">Parakeet · Qwen3 · SAM 2.1 · Wan 2.2 · COLMAP</code>
+          </li>
+          <li>
+            <strong>Google Vertex AI</strong>
+            <span>${escape(t.landing.aiVertex)}</span>
+            <code dir="ltr">Veo · Lyria</code>
+          </li>
+          <li>
+            <strong>GitHub Copilot</strong>
+            <span>${escape(t.landing.aiCopilot)}</span>
+            <code dir="ltr">Ebi · Expressions</code>
+          </li>
+        </ul>`,
+      links: [
+        { href: docs("compute-server/index.html"), label: t.sections.computeServer },
+        { href: docs("editor/integrations/copilot.html"), label: "GitHub Copilot" },
+      ],
+    },
   ];
   return createComponent(SiteDocument, {
     locale,
@@ -205,14 +393,19 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       <h2 id="install-title">${escape(t.landing.installHeading)}</h2>
       <p>${escape(t.landing.preAlpha)}</p>
       <fieldset class="installation" aria-label="${attr(t.landing.installPlatform)}">
-        ${platforms.map(({ id, name, steps }) => template`
+        ${platforms.map(({ id, name, steps, guide = docs("editor/" + id + ".html"), guideLabel = t.landing.platformGuide.replace("{platform}", name) }) => template`
           <input type="radio" name="install-platform" id="install-${id}" aria-controls="install-${id}-instructions"${id === "linux" ? " checked" : ""}>
           <label for="install-${id}" id="install-${id}-label">${name}</label>
           <section class="install-panel" id="install-${id}-instructions" aria-labelledby="install-${id}-label">
             ${steps}
-            ${id === "ios" ? "" : template`<a href="${attr(docs("editor/" + id + ".html"))}">${escape(t.landing.platformGuide.replace("{platform}", name))}</a>`}
+            <a href="${attr(guide)}">${escape(guideLabel)}</a>
           </section>`)}
       </fieldset>
+    </section>
+    <section class="landing-bento">
+      <div class="bento-grid">
+        ${bentoCards.map((card) => createComponent(BentoCard, card))}
+      </div>
     </section>
     <nav class="landing-links" aria-label="${attr(t.landing.projectLinks)}">
       <a class="landing-card" href="${repository}">${escape(t.landing.viewSource)}${sourceIcon}</a>

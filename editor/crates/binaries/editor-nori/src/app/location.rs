@@ -92,7 +92,7 @@ impl App {
                 }
                 let path = browser.path(field);
                 let mut command = browser.picker.complete.clone();
-                if let SettingsCommand::TrustAdd { retry_on_error, .. } = &mut command {
+                if let SettingsCommand::Trust(preferences::remote::TrustCommand::Add { retry_on_error, .. }) = &mut command {
                     *retry_on_error = true;
                 }
                 return self.apply_settings_command(command, Some(&path));

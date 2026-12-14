@@ -26,7 +26,7 @@ use shrimply_preview_render_core::scopes;
 use std::{cell::RefCell, rc::Rc};
 
 use shrimply_components_nori::{Rect, canvas::ika_rect};
-use shrimply_cross_ui_core::editor::EditorSession;
+use crate::cross_ui::editor::EditorSession;
 use shrimply_editor_state::{
     player_state,
     preferences::{self, EditorLayout},
@@ -74,7 +74,7 @@ pub struct Editor {
     rgb_plot: Option<(Option<u64>, ika::gpu::waveform::Mode, bool)>,
     pub scopes_visible: bool,
     pub scope_extent: [f32; 2],
-    pub title: Rc<shrimply_cross_ui_core::editor::EditorTitle>,
+    pub title: Rc<crate::cross_ui::editor::EditorTitle>,
     pub document: Rc<InspectorDocument>,
     pub document_revision: ReadSignal<u64>,
     invalidate_document: WriteSignal<u64>,

@@ -1,3 +1,16 @@
+pub mod about;
+pub mod color;
+#[cfg(feature = "copilot")]
+pub mod copilot;
+pub mod layered;
+pub mod layout;
+pub mod math;
+pub mod number;
+pub mod performance;
+pub mod presentation;
+pub mod project_settings;
+pub mod selector;
+
 use ika::gpu::canvas::Canvas;
 pub use nori::{input, virtual_list::VirtualList};
 pub use nori_ui::scroll_effect::{

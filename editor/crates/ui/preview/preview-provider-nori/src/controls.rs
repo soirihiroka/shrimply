@@ -12,7 +12,7 @@ pub use ika::overlay::{
 pub const KEYPOINT_HIT_RADIUS: f32 = 11.0;
 
 pub fn selection_color() -> Color {
-    shrimply_cross_ui_theme::current().accent_bg
+    nori_theme::ambient::current().accent_bg
 }
 
 pub fn with_control_outline(canvas: &PreviewCanvas, draw: impl FnOnce(&PreviewCanvas)) {
@@ -20,7 +20,7 @@ pub fn with_control_outline(canvas: &PreviewCanvas, draw: impl FnOnce(&PreviewCa
 }
 
 pub fn draw_rotation_handle(canvas: &PreviewCanvas, position: Vec2) {
-    let theme = shrimply_cross_ui_theme::current();
+    let theme = nori_theme::ambient::current();
     ika::overlay::draw_rotation_handle(canvas, position, theme.accent_bg, theme.accent_fg);
 }
 

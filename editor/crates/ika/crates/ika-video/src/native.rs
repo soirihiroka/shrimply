@@ -11,13 +11,17 @@ use std::{
     hash::{Hash, Hasher},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     thread,
 };
 
-const MAX_WARM_SESSIONS: usize = 4;
+const WORKER_LANES: usize = 2;
+// Budgets are per lane so total memory and warm sessions stay bounded across all lanes.
+const MAX_WARM_SESSIONS: usize = 2;
 const MAX_PIXELS: i64 = 4096 * 2160;
+const SCRUB_HISTORY_FRAMES: usize = 12;
+const SCRUB_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -83,6 +87,7 @@ struct Request {
     source: Source,
     target: Target,
     control: DecodeControl,
+    refine: bool,
 }
 
 #[derive(Default)]
@@ -91,8 +96,66 @@ struct Cursor {
     requested: Option<Target>,
     pending: Option<Request>,
     result: Option<Result<Sample, String>>,
+    approximate: bool,
     running: bool,
     seen: u64,
+}
+
+struct CachedFrame {
+    source: Arc<str>,
+    target: Time,
+    sample: Sample,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct ScrubHistory {
+    entries: VecDeque<CachedFrame>,
+    bytes: usize,
+}
+
+impl ScrubHistory {
+    fn get(&mut self, source: &str, target: Time) -> Option<Sample> {
+        let index = self
+            .entries
+            .iter()
+            .rposition(|e| e.source.as_ref() == source && e.target == target)?;
+        let entry = self.entries.remove(index)?;
+        let sample = entry.sample.clone();
+        self.entries.push_back(entry);
+        Some(sample)
+    }
+
+    fn insert(&mut self, source: Arc<str>, target: Time, sample: Sample) {
+        // Never pin hardware decoder surfaces in scrub history; hardware pools are small.
+        let Some(rgba) = sample.rgba.as_ref() else {
+            return;
+        };
+        let bytes = rgba.len();
+        if bytes > SCRUB_HISTORY_BYTES {
+            return;
+        }
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| e.source == source && e.target == target)
+            && let Some(old) = self.entries.remove(index)
+        {
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        self.entries.push_back(CachedFrame {
+            source,
+            target,
+            sample,
+            bytes,
+        });
+        while self.bytes > SCRUB_HISTORY_BYTES || self.entries.len() > SCRUB_HISTORY_FRAMES {
+            if let Some(old) = self.entries.pop_front() {
+                self.bytes -= old.bytes;
+            }
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -146,72 +209,133 @@ fn within_forward_window(previous: Time, current: Time) -> bool {
 struct Work {
     cursors: HashMap<CursorKey, Cursor>,
     order: VecDeque<CursorKey>,
+    history: ScrubHistory,
     wake: Option<Wake>,
     stopped: bool,
     epoch: u64,
-    pixels: u64,
 }
 
 type Shared = (Mutex<Work>, Condvar);
 
-/// One worker and a bounded set of warm source cursors for a render host.
+#[derive(Default)]
+struct Router {
+    lanes: HashMap<CursorKey, usize>,
+    pixels: u64,
+}
+
+/// Parallel worker lanes with bounded warm source cursors for a render host.
 pub struct Decoder {
-    shared: Arc<Shared>,
+    lanes: [Arc<Shared>; WORKER_LANES],
+    router: Mutex<Router>,
+    next_lane: AtomicUsize,
 }
 
 impl Decoder {
     pub fn new(backend: DecoderBackend) -> Result<Self, String> {
-        let shared = Arc::new(Shared::default());
-        let worker = shared.clone();
-        thread::Builder::new()
-            .name("ika-video".into())
-            .spawn(move || decode(worker, backend))
-            .map_err(|error| format!("start Ika video worker: {error}"))?;
-        Ok(Self { shared })
+        let mut lanes: Vec<Arc<Shared>> = Vec::with_capacity(WORKER_LANES);
+        for index in 0..WORKER_LANES {
+            let shared = Arc::new(Shared::default());
+            let worker = shared.clone();
+            let backend = backend.clone();
+            if let Err(error) = thread::Builder::new()
+                .name(format!("ika-video-{index}"))
+                .spawn(move || decode(worker, backend))
+            {
+                for started in &lanes {
+                    let (lock, changed) = &**started;
+                    lock.lock().expect("Ika video work").stopped = true;
+                    changed.notify_all();
+                }
+                return Err(format!("start Ika video worker: {error}"));
+            }
+            lanes.push(shared);
+        }
+        Ok(Self {
+            lanes: lanes.try_into().ok().expect("worker lane array"),
+            router: Mutex::default(),
+            next_lane: AtomicUsize::new(0),
+        })
     }
 
     pub fn set_waker(&self, wake: Option<Wake>) {
-        self.shared.0.lock().expect("Ika video work").wake = wake;
+        for lane in &self.lanes {
+            lane.0.lock().expect("Ika video work").wake = wake.clone();
+        }
     }
 
     pub fn pending(&self) -> bool {
-        self.shared
-            .0
-            .lock()
-            .expect("Ika video work")
-            .cursors
-            .values()
-            .any(|slot| slot.running || slot.pending.is_some())
+        self.lanes.iter().any(|lane| {
+            lane.0
+                .lock()
+                .expect("Ika video work")
+                .cursors
+                .values()
+                .any(|slot| slot.running || slot.pending.is_some())
+        })
     }
 
     /// Bracket visible cursor requests with this method and `end_frame`.
     pub fn begin_frame(&self) {
-        let mut work = self.shared.0.lock().expect("Ika video work");
-        work.epoch = work
-            .epoch
-            .checked_add(1)
-            .expect("Ika video epoch exhausted");
-        work.pixels = 0;
+        self.router.lock().expect("Ika video router").pixels = 0;
+        for lane in &self.lanes {
+            let mut work = lane.0.lock().expect("Ika video work");
+            work.epoch = work
+                .epoch
+                .checked_add(1)
+                .expect("Ika video epoch exhausted");
+        }
     }
 
     pub fn end_frame(&self) {
-        let (lock, changed) = &*self.shared;
-        let mut work = lock.lock().expect("Ika video work");
-        let epoch = work.epoch;
-        if epoch == 0 {
-            return;
-        }
-        let Work { cursors, order, .. } = &mut *work;
-        cursors.retain(|_, cursor| {
-            if cursor.seen != epoch {
-                cursor.generation.fetch_add(1, Ordering::Release);
-                false
-            } else {
-                true
+        let mut expired_keys = Vec::new();
+        for lane in &self.lanes {
+            let (lock, changed) = &**lane;
+            let mut work = lock.lock().expect("Ika video work");
+            let epoch = work.epoch;
+            if epoch == 0 {
+                continue;
             }
-        });
-        order.retain(|key| cursors.contains_key(key));
-        changed.notify_all();
+            let Work { cursors, order, .. } = &mut *work;
+            cursors.retain(|key, cursor| {
+                if cursor.seen != epoch {
+                    cursor.generation.fetch_add(1, Ordering::Release);
+                    expired_keys.push(key.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            order.retain(|key| cursors.contains_key(key));
+            changed.notify_all();
+        }
+        if !expired_keys.is_empty() {
+            let mut router = self.router.lock().expect("Ika video router");
+            for key in expired_keys {
+                router.lanes.remove(&key);
+            }
+        }
+    }
+
+    fn lookup_or_reserve_lane(
+        &self,
+        source: &Source,
+        cursor: &str,
+    ) -> Result<(usize, Option<CursorKey>, bool), String> {
+        let lookup = CursorLookup(&source.key, cursor);
+        let mut router = self.router.lock().expect("Ika video router");
+        if let Some(&lane) = router.lanes.get(&lookup as &dyn CursorKeyRef) {
+            return Ok((lane, None, false));
+        }
+        super::reserve_frame(&mut router.pixels, source.metadata)?;
+        let lane = self.next_lane.fetch_add(1, Ordering::Relaxed) % WORKER_LANES;
+        let key = CursorKey(source.key.clone(), Arc::from(cursor));
+        router.lanes.insert(key.clone(), lane);
+        Ok((lane, Some(key), true))
+    }
+
+    fn reserve(&self, metadata: Metadata) -> Result<(), String> {
+        let mut router = self.router.lock().expect("Ika video router");
+        super::reserve_frame(&mut router.pixels, metadata)
     }
 
     /// Preview returns the latest available sample, if any. Export waits for the
@@ -223,43 +347,74 @@ impl Decoder {
         time: Time,
         mode: Mode,
     ) -> Result<Option<Sample>, String> {
-        let (lock, changed) = &*self.shared;
+        let (lane_index, new_key, already_reserved) =
+            self.lookup_or_reserve_lane(source, cursor)?;
+        let (lock, changed) = &*self.lanes[lane_index];
         let mut work = lock.lock().expect("Ika video work");
         let lookup = CursorLookup(&source.key, cursor);
         let target = Target { time, mode };
         let epoch = work.epoch;
+        let needs_reserve = !already_reserved
+            && work
+                .cursors
+                .get(&lookup as &dyn CursorKeyRef)
+                .is_none_or(|slot| slot.seen != epoch);
+        if needs_reserve {
+            drop(work);
+            self.reserve(source.metadata)?;
+            work = lock.lock().expect("Ika video work");
+        }
         let w = &mut *work;
         let slot = if let Some(slot) = w.cursors.get_mut(&lookup as &dyn CursorKeyRef) {
-            if slot.seen != epoch {
-                super::reserve_frame(&mut w.pixels, source.metadata)?;
-                slot.seen = epoch;
-            }
+            slot.seen = epoch;
             slot
         } else {
-            super::reserve_frame(&mut w.pixels, source.metadata)?;
-            let key = CursorKey(source.key.clone(), Arc::from(cursor));
+            let key = new_key.unwrap_or_else(|| CursorKey(source.key.clone(), Arc::from(cursor)));
             w.order.push_back(key.clone());
             let slot = w.cursors.entry(key).or_default();
             slot.seen = epoch;
             slot
         };
         if slot.requested != Some(target) {
-            let generation = if mode != Mode::Playback
-                || slot.requested.is_none_or(|previous| {
-                    previous.mode != mode || !within_forward_window(previous.time, time)
-                }) {
-                slot.result = slot.result.take().filter(Result::is_ok);
-                slot.generation.fetch_add(1, Ordering::AcqRel) + 1
+            if mode == Mode::Scrub
+                && let Some(cached) = w.history.get(&source.key, time)
+            {
+                slot.generation.fetch_add(1, Ordering::AcqRel);
+                slot.requested = Some(target);
+                slot.pending = None;
+                slot.approximate = false;
+                slot.result = Some(Ok(cached.clone()));
+                return Ok(Some(cached));
+            }
+            let same_scrub_refining = mode == Mode::Export
+                && slot.requested == Some(Target { time, mode: Mode::Scrub })
+                && slot.pending.as_ref().is_some_and(|pending| pending.refine);
+            if same_scrub_refining {
+                slot.requested = Some(target);
+                if let Some(pending) = &mut slot.pending {
+                    pending.target = target;
+                    pending.refine = true;
+                }
             } else {
-                slot.generation.load(Ordering::Acquire)
-            };
-            slot.requested = Some(target);
-            slot.pending = Some(Request {
-                source: source.clone(),
-                target,
-                control: DecodeControl::new(generation, slot.generation.clone()),
-            });
-            changed.notify_all();
+                let generation = if mode != Mode::Playback
+                    || slot.requested.is_none_or(|previous| {
+                        previous.mode != mode || !within_forward_window(previous.time, time)
+                    }) {
+                    slot.result = slot.result.take().filter(Result::is_ok);
+                    slot.generation.fetch_add(1, Ordering::AcqRel) + 1
+                } else {
+                    slot.generation.load(Ordering::Acquire)
+                };
+                slot.requested = Some(target);
+                slot.approximate = false;
+                slot.pending = Some(Request {
+                    source: source.clone(),
+                    target,
+                    control: DecodeControl::new(generation, slot.generation.clone()),
+                    refine: mode == Mode::Export,
+                });
+                changed.notify_all();
+            }
         }
         if mode != Mode::Export {
             return slot.result.clone().transpose();
@@ -270,7 +425,7 @@ impl Decoder {
                 .get(&lookup as &dyn CursorKeyRef)
                 .filter(|slot| slot.requested == Some(target))
                 .ok_or("video request was superseded")?;
-            if !slot.running && slot.pending.is_none() {
+            if !slot.running && slot.pending.is_none() && !slot.approximate {
                 return slot.result.clone().transpose();
             }
             work = changed.wait(work).expect("Ika video completion");
@@ -280,13 +435,15 @@ impl Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        let (lock, changed) = &*self.shared;
-        let mut work = lock.lock().expect("Ika video work");
-        work.stopped = true;
-        for slot in work.cursors.values() {
-            slot.generation.fetch_add(1, Ordering::Release);
+        for lane in &self.lanes {
+            let (lock, changed) = &**lane;
+            let mut work = lock.lock().expect("Ika video work");
+            work.stopped = true;
+            for slot in work.cursors.values() {
+                slot.generation.fetch_add(1, Ordering::Release);
+            }
+            changed.notify_all();
         }
-        changed.notify_all();
     }
 }
 
@@ -324,7 +481,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 work = changed.wait(work).expect("Ika video request");
             }
         };
-        let result = sample(&mut sessions, key.clone(), &request, &backend);
+        let (result, approximate) = sample(&mut sessions, key.clone(), &request, &backend);
         let wake = {
             let mut work = lock.lock().expect("Ika video work");
             if request.control.superseded() {
@@ -334,11 +491,27 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 changed.notify_all();
                 continue;
             }
+            if !approximate && let Ok(sample) = &result && request.target.mode == Mode::Scrub {
+                work.history
+                    .insert(request.source.key.clone(), request.target.time, sample.clone());
+            }
             let Some(slot) = work.cursors.get_mut(&key) else {
                 continue;
             };
             slot.running = false;
+            slot.approximate = approximate && result.is_ok();
             slot.result = Some(result);
+            if slot.approximate && slot.pending.is_none() {
+                // Immediately refine the best-effort keyframe to the time-accurate frame
+                // without re-seeking; superseded automatically if the scrub target moves.
+                let refine_target = slot.requested.unwrap_or(request.target);
+                slot.pending = Some(Request {
+                    source: request.source,
+                    target: refine_target,
+                    control: request.control,
+                    refine: true,
+                });
+            }
             changed.notify_all();
             work.wake.clone()
         };
@@ -401,7 +574,7 @@ fn sample(
     key: CursorKey,
     request: &Request,
     backend: &DecoderBackend,
-) -> Result<Sample, String> {
+) -> (Result<Sample, String>, bool) {
     // Use the last slot for overflow so stable layers keep their decoders warm.
     let index = sessions
         .iter()
@@ -411,41 +584,68 @@ fn sample(
     let mut session = if let Some((_, session)) = cached.filter(|(cached, _)| *cached == key) {
         session
     } else {
-        Session::open(request, backend.clone()).or_else(|error| {
+        match Session::open(request, backend.clone()).or_else(|error| {
             if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
                 return Err(error);
             }
             Session::open(request, DecoderBackend::Software)
-        })?
-    };
-    let result = match decode_sample(&mut session, request) {
-        Err(_) if !session.software && !request.control.superseded() => {
-            session = Session::open(request, DecoderBackend::Software)?;
-            decode_sample(&mut session, request)
+        }) {
+            Ok(session) => session,
+            Err(error) => return (Err(error), false),
         }
-        result => result,
+    };
+    let (result, approximate) = match decode_sample(&mut session, request) {
+        Err(_) if !session.software && !request.control.superseded() => {
+            match Session::open(request, DecoderBackend::Software) {
+                Ok(fallback) => {
+                    session = fallback;
+                    match decode_sample(&mut session, request) {
+                        Ok((sample, approx)) => (Ok(sample), approx),
+                        Err(e) => (Err(e), false),
+                    }
+                }
+                Err(e) => (Err(e), false),
+            }
+        }
+        Ok((sample, approx)) => (Ok(sample), approx),
+        Err(e) => (Err(e), false),
     };
     if result.is_ok() || request.control.superseded() {
         sessions.insert(index, (key, session));
     }
-    result
+    (result, approximate)
 }
 
-fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, String> {
+fn decode_sample(session: &mut Session, request: &Request) -> Result<(Sample, bool), String> {
     session.decoder.update_io_control(request.control.clone());
-    let mode = if matches!(request.target.mode, Mode::Playback | Mode::Export)
-        && session
-            .cached
-            .as_ref()
-            .is_some_and(|cached| within_forward_window(cached.position, request.target.time))
-    {
-        if request.target.mode == Mode::Export {
-            DecodeMode::ContinuousAccurate
-        } else {
-            DecodeMode::Continuous
+    let forward = session
+        .cached
+        .as_ref()
+        .is_some_and(|cached| within_forward_window(cached.position, request.target.time));
+    let mode = match request.target.mode {
+        Mode::Export => {
+            if forward {
+                DecodeMode::ContinuousAccurate
+            } else {
+                DecodeMode::Accurate
+            }
         }
-    } else {
-        DecodeMode::Accurate
+        Mode::Playback => {
+            if forward {
+                DecodeMode::ContinuousProgress
+            } else {
+                DecodeMode::Accurate
+            }
+        }
+        Mode::Scrub => {
+            if request.refine {
+                DecodeMode::Accurate
+            } else if forward {
+                DecodeMode::LocalScrub
+            } else {
+                DecodeMode::BestEffort
+            }
+        }
     };
     let cached: Option<DecodedVisual> = session
         .cached
@@ -457,9 +657,13 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
         [Some(&request.control), None],
         mode,
     )?;
-    let DecodeOutcome::Frame(Some(frame)) = outcome else {
-        return Err("video decode was superseded or produced no frame".into());
+    let (frame, progress) = match outcome {
+        DecodeOutcome::Frame(Some(frame)) => (frame, false),
+        DecodeOutcome::Progress(frame) => (frame, true),
+        _ => return Err("video decode was superseded or produced no frame".into()),
     };
+    let approximate =
+        progress || (mode == DecodeMode::BestEffort && frame.0 < request.target.time);
     if [frame.1.native().width(), frame.1.native().height()] != request.source.metadata.coded_size {
         return Err("video changed coded dimensions during playback".into());
     }
@@ -472,7 +676,7 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
         .as_ref()
         .filter(|cached| cached.frame.id() == frame.1.id())
     {
-        return Ok(cached.clone());
+        return Ok((cached.clone(), approximate));
     }
     let native = frame.1.native();
     let software_frame = native
@@ -486,11 +690,7 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
             session.converter = Some(RgbFrameConverter::new(ffmpeg_next::format::Pixel::RGBA)?);
         }
         let converter = session.converter.as_mut().expect("open video converter");
-        Some(
-            converter
-                .rgba(frame.1.native(), request.source.metadata.rotation)?
-                .into(),
-        )
+        Some(converter.rgba_arc(frame.1.native(), request.source.metadata.rotation)?)
     } else {
         use ffmpeg_next::format::Pixel;
         if matches!(
@@ -514,5 +714,5 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
         rgba,
     };
     session.cached = Some(sample.clone());
-    Ok(sample)
+    Ok((sample, approximate))
 }

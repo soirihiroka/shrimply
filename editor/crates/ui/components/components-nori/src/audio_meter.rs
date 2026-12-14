@@ -2,7 +2,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use panko::Color;
-use shrimply_cross_ui_theme as theme;
+use nori_theme::ambient as theme;
 
 use crate::canvas::{Align2, FontId, Rect, Stroke, TimelinePainter, vec2};
 

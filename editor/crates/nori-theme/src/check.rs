@@ -55,7 +55,7 @@ impl CheckStyle {
             mark_size: if !state.selected {
                 0.
             } else if radio {
-                8.
+                6.
             } else {
                 14.
             },
@@ -132,7 +132,7 @@ impl CheckStyle {
             border: fg.alpha_multiply(alpha * 0.18 * (1. - selection)),
             border_width: 1.,
             mark: Color::<f32>::WHITE.alpha_multiply(alpha * if radio { 1. } else { selection }),
-            mark_size: if radio { 8. * selection } else { size - 4. },
+            mark_size: if radio { 6. * selection } else { size - 4. },
         }
     }
 }

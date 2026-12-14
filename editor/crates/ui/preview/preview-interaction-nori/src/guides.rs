@@ -305,7 +305,7 @@ pub(crate) fn draw(
             StrokeOptions::default().with_line_width(1.5),
         );
     }
-    let theme = shrimply_cross_ui_theme::current();
+    let theme = nori_theme::ambient::current();
     for strip in [
         Rect::from_min_size(surface.min, vec2(surface.width(), RULER_SIZE_PX)),
         Rect::from_min_size(

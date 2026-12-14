@@ -15,7 +15,7 @@ use shrimply_components_nori::{
     Edge,
     canvas::{Rect, TimelinePainter, vec2},
 };
-use shrimply_discrete_keyframe_graph_nori as discrete;
+use crate::discrete;
 use uuid::Uuid;
 
 use crate::{

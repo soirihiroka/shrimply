@@ -1,5 +1,7 @@
 //! Renderer-independent themes, role colors, and motion for Nori controls.
 
+pub mod ambient;
+
 mod button;
 mod chrome;
 pub use chrome::{

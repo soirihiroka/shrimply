@@ -21,7 +21,7 @@ use crate::{
 pub mod control {
     //! Control presentation and edits for the Nori inspector.
 
-    use shrimply_components_core::{layered, selector::StringChoice};
+    use shrimply_components_nori::{layered, selector::StringChoice};
     use shrimply_i18n::text;
 
     use crate::{
@@ -33,7 +33,7 @@ pub mod control {
         control: &'a InspectorControl,
         query: &str,
     ) -> impl Iterator<Item = (&'a str, &'a str)> {
-        shrimply_components_core::selector::ranked_matching_indices(
+        shrimply_components_nori::selector::ranked_matching_indices(
             &control.labels,
             &control.search_terms,
             query,
@@ -229,7 +229,7 @@ impl InspectorDocument {
 }
 
 pub fn media_bin_matches(path: &str, query: &str) -> bool {
-    path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
+    path.is_empty() || shrimply_components_nori::selector::matches_query(path, query)
 }
 
 #[derive(Default)]

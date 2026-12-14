@@ -2,7 +2,7 @@ mod preview;
 use super::*;
 use crate::app::property;
 use nori_ui::{Expander, Switch};
-use shrimply_framegraph_nori::view::{FrameGraph, plot_bounds};
+use crate::framegraph::view::{FrameGraph, plot_bounds};
 use shrimply_inspector_core::{
     CategoryIcon, HeaderCommand, InspectorControl, InspectorDocument, InspectorItem,
     control::{self as inspector_control, TimelineToggle},
@@ -371,7 +371,7 @@ fn document(
     }
     let switch_size = Switch::<Action>::preferred_size(&ui.theme);
     let duration = std::time::Duration::from_millis(
-        shrimply_components_core::layered::REVEAL_DURATION_MS.into(),
+        shrimply_components_nori::layered::REVEAL_DURATION_MS.into(),
     );
     ctx.state
         .graphs
@@ -1089,7 +1089,7 @@ fn draw_value(
     match control.kind {
         ControlKind::Color | ControlKind::LayeredColor => {
             let color = crate::app::picker::property_color(control);
-            let hex = shrimply_components_core::color::color_hex(color, control.with_alpha);
+            let hex = shrimply_components_nori::color::color_hex(color, control.with_alpha);
             ui.draw(
                 Button::new(&hex, action)
                     .style(ButtonStyle::SURFACE)
@@ -1123,7 +1123,7 @@ fn draw_value(
             for (axis, slot) in fields.enumerate() {
                 let action = Action::Property(i, axis);
                 let prefix = control.prefixes.get(axis).map_or("", String::as_str);
-                use shrimply_components_core::number::{format_value, parse_fraction};
+                use shrimply_components_nori::number::{format_value, parse_fraction};
                 let value = scrubbing.map(|values| values[axis]).unwrap_or_else(|| {
                     parse_fraction(&property::value(control, axis)).expect("numeric presentation")
                 });

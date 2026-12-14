@@ -186,7 +186,7 @@ fn deleting_selected_text_during_a_pointer_grab_drops_stale_byte_offsets() {
 #[test]
 fn color_edits_keep_one_undo_step_per_drag_and_preserve_hue_at_black() {
     use nori_ui::text_entry::TextEntry;
-    use shrimply_components_core::color::{PALETTE, color_label};
+    use shrimply_components_nori::color::{PALETTE, color_label};
     use shrimply_components_nori::{
         Color,
         color_picker::{ColorPicker, ColorSelection},

@@ -10,6 +10,7 @@ use ika_fonts::{
     portable::{self, LayoutOptions},
 };
 use nori::scrollbar::{Axis, HOVER_HIT_SIZE, Scrollbar, ScrollbarState};
+use nori_theme::ambient::Theme;
 use panko::{Color, Vec2};
 use panko_geometry::Rect;
 use parley::{
@@ -17,7 +18,6 @@ use parley::{
     editing::{Cursor, Selection},
     style::OverflowWrap,
 };
-use shrimply_cross_ui_theme::Theme;
 use std::{cell::RefCell, ops::Range, sync::OnceLock};
 
 const INSET: f32 = 8.0;

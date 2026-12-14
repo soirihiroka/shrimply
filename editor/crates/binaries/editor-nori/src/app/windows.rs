@@ -82,13 +82,13 @@ impl App {
     pub(super) fn open_revision(
         &mut self,
         event_loop: &ActiveEventLoop,
-        workspace: shrimply_cross_ui_core::history::SharedWorkspace,
+        workspace: crate::cross_ui::history::SharedWorkspace,
         id: u64,
     ) -> Result<(), String> {
         if cfg!(target_os = "android") {
             return Err("Revision previews require a second window".into());
         }
-        let title = shrimply_cross_ui_core::history::revision_title(id);
+        let title = crate::cross_ui::history::revision_title(id);
         let child = self.child_window(event_loop, &title, [800, 600], [320, 200], false)?;
         let proxy = self.proxy.clone();
         let task = self.reactive.task(

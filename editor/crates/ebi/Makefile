@@ -71,6 +71,8 @@ bench:
 	$(CARGO) bench -p ebi-lang --bench headless
 frame-cache-bench:
 	$(CARGO) run --release -p ebi-render --example frame_cache -- $(ARGS)
+playground-bench:
+	$(CARGO) run --release -p ebi-render --example playground_bench -- $(ARGS)
 state-cache-bench:
 	$(CARGO) run --release -p ebi-lang --example state_reload -- $(ARGS)
 reflection-bench:

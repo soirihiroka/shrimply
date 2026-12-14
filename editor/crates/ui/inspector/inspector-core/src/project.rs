@@ -469,7 +469,7 @@ pub(crate) fn details(project: &Project) -> Vec<crate::InspectorDetail> {
     ]
 }
 
-pub use shrimply_components_core::project_settings::{
+pub use shrimply_components_nori::project_settings::{
     SETTINGS_APPLY, SETTINGS_CANCEL, SETTINGS_DISCARD, SETTINGS_TITLE, SETTINGS_WARNING,
 };
 
@@ -486,9 +486,9 @@ pub struct SettingsPresentation {
 impl crate::InspectorController {
     fn with_settings_draft<T>(
         &self,
-        update: impl FnOnce(&mut shrimply_components_core::project_settings::ProjectSettings) -> T,
+        update: impl FnOnce(&mut shrimply_components_nori::project_settings::ProjectSettings) -> T,
     ) -> T {
-        use shrimply_components_core::project_settings::ProjectSettings;
+        use shrimply_components_nori::project_settings::ProjectSettings;
         let project = self.project.borrow();
         let original = (project.canvas_size, project.fps);
         let mut state = self.project_settings.borrow_mut();

@@ -27,8 +27,18 @@ struct Pipelines {
 
 pub(super) struct Prepared {
     pipelines: Arc<Pipelines>,
-    inputs: wgpu::BindGroup,
+    inputs: Arc<wgpu::BindGroup>,
     pub generated: Option<Arc<Generated>>,
+}
+
+#[derive(Default)]
+struct DrawSlot {
+    uploads: [upload::Upload; 2],
+    cached: Option<(
+        [wgpu::Buffer; 2],
+        [wgpu::TextureView; TEXTURE_BINDINGS.len()],
+        Arc<wgpu::BindGroup>,
+    )>,
 }
 
 impl Prepared {
@@ -49,7 +59,7 @@ impl Prepared {
         } else {
             &self.pipelines.opaque
         });
-        pass.set_bind_group(1, &self.inputs, &[]);
+        pass.set_bind_group(1, self.inputs.as_ref(), &[]);
     }
 }
 
@@ -62,6 +72,9 @@ pub(super) struct Renderer {
     generators: Cache<[u8; 32], wgpu::ComputePipeline>,
     generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
+    draw_slot: usize,
+    slots: Vec<DrawSlot>,
+    source_hashes: HashMap<String, [u8; 32]>,
 }
 
 struct Layout {
@@ -90,25 +103,46 @@ impl Renderer {
             generators: Cache::new(4 * 1024 * 1024, 32),
             generated: Cache::new(16 * 1024 * 1024, 16),
             generation_layout: None,
+            draw_slot: 0,
+            slots: Vec::new(),
+            source_hashes: HashMap::new(),
         }
+    }
+
+    pub(super) fn begin_frame(&mut self) {
+        self.draw_slot = 0;
+    }
+
+    pub(super) fn end_frame(&mut self) {
+        self.slots.truncate(self.draw_slot);
+    }
+
+    fn hash_source(&mut self, source: &str) -> [u8; 32] {
+        if let Some(&digest) = self.source_hashes.get(source) {
+            return digest;
+        }
+        let digest = digest_bytes(source.as_bytes());
+        if self.source_hashes.len() >= 64 {
+            self.source_hashes.clear();
+        }
+        self.source_hashes.insert(source.to_owned(), digest);
+        digest
     }
 
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         scene_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
         stages: [Option<MeshShader<'_>>; 2],
         images: &[Option<Arc<CachedImage>>; TEXTURE_BINDINGS.len()],
         opaque: bool,
     ) -> Result<Prepared, String> {
-        let hashes = std::array::from_fn(|i| {
-            digest_bytes(
-                stages[i]
-                    .as_ref()
-                    .map_or(b"".as_slice(), |s| s.source.as_bytes()),
-            )
-        });
+        let hashes = [
+            self.hash_source(stages[0].as_ref().map_or("", |s| s.source)),
+            self.hash_source(stages[1].as_ref().map_or("", |s| s.source)),
+        ];
         let key = (hashes, opaque);
         let layout = self.layout.get_or_insert_with(|| {
             let f = ShaderStages::FRAGMENT;
@@ -170,29 +204,54 @@ impl Renderer {
                     bytes,
                 ))
             })?;
-        let owned_buffers = stages.map(|shader| {
-            shader.as_ref().map(|stage| {
-                gpu::buffer_init(
+        let slot_index = self.draw_slot;
+        self.draw_slot += 1;
+        if slot_index >= self.slots.len() {
+            self.slots.resize_with(slot_index + 1, DrawSlot::default);
+        }
+        let slot = &mut self.slots[slot_index];
+        let mut buffers = [self.empty_words.clone(), self.empty_words.clone()];
+        for (i, shader) in stages.iter().enumerate() {
+            if let Some(stage) = shader {
+                buffers[i] = slot.uploads[i].write(
                     device,
+                    queue,
                     "Ika mesh arguments",
                     stage.words,
                     BufferUsages::STORAGE,
-                )
-            })
+                )?;
+            }
+        }
+        let views = std::array::from_fn::<_, { TEXTURE_BINDINGS.len() }, _>(|i| {
+            images[i]
+                .as_ref()
+                .map_or_else(|| self.fallback.clone(), |img| img.view.clone())
         });
-        let word_buf = |i: usize| owned_buffers[i].as_ref().unwrap_or(&self.empty_words);
-        let tex = |i: usize| images[i].as_ref().map_or(&self.fallback, |img| &img.view);
-        let entries = [
-            gpu::bg_buf(0, word_buf(0)),
-            gpu::bg_buf(1, word_buf(1)),
-            gpu::bg_sampler(SAMPLER_BINDINGS[0], &self.linear_sampler),
-            gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.repeat_sampler),
-            gpu::bg_tex(TEXTURE_BINDINGS[0], tex(0)),
-            gpu::bg_tex(TEXTURE_BINDINGS[1], tex(1)),
-            gpu::bg_tex(TEXTURE_BINDINGS[2], tex(2)),
-            gpu::bg_tex(TEXTURE_BINDINGS[3], tex(3)),
-        ];
-        let inputs = gpu::bind_group(device, "Ika mesh arguments", &layout.inputs, &entries);
+        let inputs = if let Some((prev_bufs, prev_views, group)) = &slot.cached
+            && *prev_bufs == buffers
+            && *prev_views == views
+        {
+            group.clone()
+        } else {
+            let entries = [
+                gpu::bg_buf(0, &buffers[0]),
+                gpu::bg_buf(1, &buffers[1]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[0], &self.linear_sampler),
+                gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.repeat_sampler),
+                gpu::bg_tex(TEXTURE_BINDINGS[0], &views[0]),
+                gpu::bg_tex(TEXTURE_BINDINGS[1], &views[1]),
+                gpu::bg_tex(TEXTURE_BINDINGS[2], &views[2]),
+                gpu::bg_tex(TEXTURE_BINDINGS[3], &views[3]),
+            ];
+            let group = Arc::new(gpu::bind_group(
+                device,
+                "Ika mesh arguments",
+                &layout.inputs,
+                &entries,
+            ));
+            slot.cached = Some((buffers, views, group.clone()));
+            group
+        };
         Ok(Prepared {
             pipelines,
             inputs,
@@ -209,12 +268,16 @@ impl Renderer {
     ) -> Result<Arc<Generated>, String> {
         let key = GenerationKey {
             counts: generator.counts,
-            shaders: [&generator.vertices, &generator.triangles].map(|shader| {
+            shaders: [
                 (
-                    digest_bytes(shader.source.as_bytes()),
-                    digest_bytes(bytemuck::cast_slice(shader.words)),
-                )
-            }),
+                    self.hash_source(generator.vertices.source),
+                    digest_bytes(bytemuck::cast_slice(generator.vertices.words)),
+                ),
+                (
+                    self.hash_source(generator.triangles.source),
+                    digest_bytes(bytemuck::cast_slice(generator.triangles.words)),
+                ),
+            ],
         };
         // Vertices contain the paint index, so keep the latest geometry for each draw slot.
         if let Some(generated) = self.generated.get(&draw)
@@ -293,6 +356,7 @@ impl Renderer {
 
     pub(super) fn discard_generated(&mut self) {
         self.generated.clear();
+        self.slots.clear();
     }
 
     fn generator_pipeline(
@@ -300,7 +364,7 @@ impl Renderer {
         device: &wgpu::Device,
         source: &str,
     ) -> Result<Arc<wgpu::ComputePipeline>, String> {
-        let key = digest_bytes(source.as_bytes());
+        let key = self.hash_source(source);
         let generation_layout = &mut self.generation_layout;
         gpu::cache_try_get_or_insert(&mut self.generators, key, || {
             let stride = Vertex::LAYOUT.array_stride / 4;

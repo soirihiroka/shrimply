@@ -1,6 +1,6 @@
 use super::*;
 use panko_core::fraction_as_f64;
-use shrimply_components_core::number;
+use shrimply_components_nori::number;
 use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController};
 
 #[derive(Default)]

@@ -371,7 +371,7 @@ impl App {
             | Action::Code(CodeId::Expression(i))
             | Action::ExpandExpression(i)
             | Action::ExpressionText(i, _) => {
-                use shrimply_framegraph_nori::FrameGraphCommand::*;
+                use crate::framegraph::FrameGraphCommand::*;
                 let part = match action {
                     Action::Animation(_, toggle) => toggle.action(),
                     Action::GraphCommand(_, PreviousKey) => "previous",

@@ -73,7 +73,7 @@ impl Popup {
             self.choices.reset();
         } else {
             self.choices.filter(|choice| {
-                shrimply_components_core::selector::matches_query(&choice.label, query)
+                shrimply_components_nori::selector::matches_query(&choice.label, query)
             });
         }
         self.selected = self.choices.iter().position(|choice| choice.selected);
@@ -207,7 +207,7 @@ impl App {
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
         if !choices.is_empty() {
             let search =
-                shrimply_components_core::selector::searchable(choices.len()).then(|| Search {
+                shrimply_components_nori::selector::searchable(choices.len()).then(|| Search {
                     hint: shrimply_i18n::text("Search").into_owned(),
                     results: None,
                 });
@@ -223,7 +223,7 @@ impl App {
         mut state: nori_ui::DropdownState,
     ) {
         if !choices.is_empty() || search.is_some() {
-            state.bottom_sheet |= shrimply_components_core::layout::menu_uses_bottom_sheet(
+            state.bottom_sheet |= shrimply_components_nori::layout::menu_uses_bottom_sheet(
                 if self.ui.touch_pointer.is_some() {
                     "touch"
                 } else {

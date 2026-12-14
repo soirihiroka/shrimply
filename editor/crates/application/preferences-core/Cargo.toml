@@ -8,7 +8,7 @@ async-channel.workspace = true
 shrimply-compute-client.workspace=true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-shrimply-components-core.workspace = true
+shrimply-components-nori.workspace = true
 libc.workspace = true
 panko = { workspace = true }
 panko-core = { workspace = true }
@@ -30,7 +30,7 @@ tokio.workspace = true
 shrimply-trust-core.workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
-shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-components-nori = { workspace = true, features = ["copilot"] }
 shrimply-npm.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]

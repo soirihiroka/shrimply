@@ -1,5 +1,5 @@
 use shrimply_asset::Asset;
-use shrimply_components_core::presentation::format_bytes;
+use shrimply_components_nori::presentation::format_bytes;
 use shrimply_media_info::{ExactRatio, ExactTime, FileInfo, StreamInfo};
 use shrimply_project_document::project::{AudioSource, ItemRef, Project, VideoItemContent};
 

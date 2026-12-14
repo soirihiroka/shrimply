@@ -78,7 +78,7 @@ pub(super) fn stage(
                 ffmpeg::Packet::copy(&sample)
             } else {
                 ffmpeg::Packet::copy(
-                    shrimply_caption_export_core::escape_cue_text(&text).as_bytes(),
+                    crate::captions::escape_cue_text(&text).as_bytes(),
                 )
             };
             packet.set_pts(Some(start));

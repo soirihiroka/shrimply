@@ -62,7 +62,7 @@ float4 shade_image(float4 pixel, Paint paint, float opacity) {
         return color;
     }
     Mat3 matrix = {paint.projection[0].xyz, paint.projection[1].xyz, paint.projection[2].xyz};
-    return float4(saturate(mat3_mul(matrix, color.rgb)), color.a) * paint.projection[3].x;
+    return float4(clamp(mat3_mul(matrix, color.rgb), float3(0.0), float3(color.a)), color.a) * paint.projection[3].x;
 }
 
 float4 shade(Vertex input) {
@@ -158,7 +158,7 @@ float4 shade(Vertex input) {
         return float4(bg * (a - cov) + color.rgb * cov, a);
     }
     if (mode == 9u || mode == 10u) {
-        color.a *= pixel_area(input.position.xy, input.uv, mode == 10u);
+        color.a *= pixel_area(input.position.xy, input.uv, draw.projection[2].xy, mode == 10u);
     } else if (draw.image.x == 3u) {
         color.a *= image.SampleLevel(image_sampler, input.uv, 0.0).r;
     } else if (mode == 8u) {

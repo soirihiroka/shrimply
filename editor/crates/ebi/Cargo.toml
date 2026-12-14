@@ -23,7 +23,7 @@ ebi-editor = { path = "crates/ebi-editor" }
 ebi-lang = { path = "crates/ebi-lang", default-features = false }
 ebi-render = { path = "crates/ebi-render" }
 ebi-runtime = { path = "crates/ebi-runtime" }
-shrimply-cross-ui-theme = { path = "../ui/theme/cross-ui-theme" }
+nori-theme = { path = "../nori-theme" }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 pollster = "1"
 lyon_path = "1"

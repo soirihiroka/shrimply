@@ -3,7 +3,7 @@ mod cache;
 pub mod draw;
 mod edit;
 mod image;
-mod pixels;
+pub(crate) mod pixels;
 mod raster;
 pub mod shader;
 use crate::args::Args;

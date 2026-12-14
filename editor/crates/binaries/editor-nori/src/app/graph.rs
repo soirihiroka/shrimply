@@ -6,7 +6,7 @@ use nori::input::TouchChange;
 use nori_ui::layout::RevealedList;
 use panko_core::Time;
 use panko_interpolation::Interpolation;
-use shrimply_framegraph_nori::{
+use crate::framegraph::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction as Event, FrameGraphCore as Core,
     FrameGraphInputResult as Input, FrameGraphKey as Key, FrameGraphModifiers,
     FrameGraphPointerButton as Button, FrameGraphScrollInput, view::position,
@@ -179,7 +179,7 @@ impl Editor {
                     row
                 } else {
                     Graph {
-                        core: Core::single(shrimply_framegraph_nori::FrameGraphState::new(
+                        core: Core::single(crate::framegraph::FrameGraphState::new(
                             model,
                             source.range,
                             source.frame_step,

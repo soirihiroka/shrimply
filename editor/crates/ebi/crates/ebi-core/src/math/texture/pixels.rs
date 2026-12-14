@@ -1,7 +1,7 @@
 use half::f16;
 use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::sync::{Arc, atomic::AtomicU64};
+use std::sync::{Arc, OnceLock, atomic::AtomicU64};
 
 pub const MAX_TEXTURE_DIMENSION: u32 = 4096;
 
@@ -12,7 +12,8 @@ pub struct Texture {
     height: u32,
     pixels: Arc<[u8]>,
     linear: Option<Arc<[u8]>>,
-    has_partial_alpha: bool,
+    has_partial_alpha: OnceLock<bool>,
+    fingerprint: OnceLock<String>,
     revision: u64,
 }
 
@@ -29,11 +30,8 @@ impl Texture {
         Ok(Self {
             width,
             height,
-            has_partial_alpha: pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[3] != 0 && p[3] != 255),
+            has_partial_alpha: OnceLock::new(),
+            fingerprint: OnceLock::new(),
             revision: crate::next_revision(&NEXT_REVISION),
             pixels,
             linear: None,
@@ -82,7 +80,29 @@ impl Texture {
         self.pixels.len() + self.linear.as_deref().map_or(0, <[u8]>::len)
     }
     pub fn has_partial_alpha(&self) -> bool {
-        self.has_partial_alpha
+        *self.has_partial_alpha.get_or_init(|| {
+            self.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] != 0 && p[3] != 255)
+        })
+    }
+    pub fn fingerprint(&self) -> &str {
+        self.fingerprint.get_or_init(|| {
+            use std::io::Write;
+            let mut hasher = shrimply_resource_pipeline::fingerprint::Writer::default();
+            let _ = hasher.write_all(&self.width.to_le_bytes());
+            let _ = hasher.write_all(&self.height.to_le_bytes());
+            let _ = hasher.write_all(&self.pixels);
+            if let Some(linear) = &self.linear {
+                let _ = hasher.write_all(&[1u8]);
+                let _ = hasher.write_all(linear);
+            } else {
+                let _ = hasher.write_all(&[0u8]);
+            }
+            hasher.finish()
+        })
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -100,8 +120,27 @@ impl PartialEq for Texture {
 }
 impl Eq for Texture {}
 
+std::thread_local! {
+    static FINGERPRINT_SERIALIZE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn with_fingerprint_serialization<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FINGERPRINT_SERIALIZE.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = FINGERPRINT_SERIALIZE.with(|flag| flag.replace(true));
+    let _reset = Reset(previous);
+    f()
+}
+
 impl Serialize for Texture {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if FINGERPRINT_SERIALIZE.with(std::cell::Cell::get) {
+            return (&self.width, &self.height, self.fingerprint()).serialize(serializer);
+        }
         if let Some(linear) = &self.linear {
             (&self.width, &self.height, &self.pixels, linear).serialize(serializer)
         } else {

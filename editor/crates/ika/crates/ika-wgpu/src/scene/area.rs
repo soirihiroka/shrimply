@@ -3,9 +3,13 @@
 use super::{FrameData, Geometry, Region, Vertex, gpu};
 use crate::canvas::PreparedFill;
 use panko::Vec2;
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
-const WIDTH: usize = 32;
+const WIDTH: usize = 64;
 const ROWS: usize = 4;
 const MAX_EDGES: usize = 32 * 1024 * 1024 / size_of::<[f32; 4]>();
 const HAS_EDGE: u32 = 1;
@@ -14,7 +18,9 @@ const HAS_DELTA: u32 = 2;
 const AREA_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(not(target_os = "android"))]
 const AREA_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
-const AREA_CACHE_MAX_ENTRIES: usize = 1024;
+const AREA_CACHE_MAX_ENTRIES: usize = 2048;
+const LOCAL_CACHE_MAX_ENTRIES: usize = 4096;
+const SEEN_CAP: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct AreaCacheKey {
@@ -27,11 +33,25 @@ struct AreaCacheKey {
     even_odd: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LocalAreaKey {
+    edges_ptr: usize,
+    edges_len: usize,
+    matrix: [u32; 4],
+}
+
 #[derive(Clone, Copy)]
 struct AreaStrip {
     row: u16,
     x0: u16,
     x1: u16,
+    rel_base: u32,
+    edge_count: u32,
+}
+
+#[derive(Clone, Copy)]
+struct LocalStrip {
+    row: u16,
     rel_base: u32,
     edge_count: u32,
 }
@@ -44,20 +64,102 @@ struct CachedArea {
     stamp: u64,
 }
 
+struct LocalCachedArea {
+    _keepalive: Arc<Vec<[f32; 4]>>,
+    local_min: Vec2,
+    local_w: f32,
+    edges: Vec<[f32; 4]>,
+    strips: Vec<LocalStrip>,
+    bytes: usize,
+    stamp: u64,
+}
+
 #[derive(Default)]
 struct AreaCache {
     entries: HashMap<AreaCacheKey, CachedArea>,
+    local: HashMap<LocalAreaKey, LocalCachedArea>,
+    /// Intra-frame edge deduplication for translation-invariant local outlines:
+    /// repeated identical glyphs/shapes share one copy of their edges in `FrameData::edges`.
+    frame_bases: HashMap<LocalAreaKey, usize>,
+    last_edges_len: usize,
+    last_paints_len: usize,
+    /// 2-hit admission filter for tiled outlines: one-shot animating transforms
+    /// never allocate or evict static tiled outlines from `entries`.
+    seen: HashSet<AreaCacheKey>,
     bytes: usize,
     clock: u64,
 }
 
 impl AreaCache {
+    fn sync_frame(&mut self, edges_len: usize, paints_len: usize) {
+        if edges_len < self.last_edges_len || paints_len < self.last_paints_len {
+            self.frame_bases.clear();
+        }
+        self.last_edges_len = edges_len;
+        self.last_paints_len = paints_len;
+    }
+
     fn get(&mut self, key: &AreaCacheKey) -> Option<&CachedArea> {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
         let entry = self.entries.get_mut(key)?;
         entry.stamp = stamp;
         Some(entry)
+    }
+
+    fn get_local(&mut self, key: &LocalAreaKey) -> Option<&LocalCachedArea> {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        let entry = self.local.get_mut(key)?;
+        entry.stamp = stamp;
+        Some(entry)
+    }
+
+    /// Returns `true` if `key` has been seen before and should be cached.
+    fn should_admit(&mut self, key: AreaCacheKey) -> bool {
+        if self.seen.contains(&key) {
+            return true;
+        }
+        if self.seen.len() >= SEEN_CAP {
+            self.seen.clear();
+        }
+        self.seen.insert(key);
+        false
+    }
+
+    fn evict_to_fit(&mut self, incoming_bytes: usize) {
+        while self.bytes + incoming_bytes > AREA_CACHE_MAX_BYTES
+            && (!self.entries.is_empty() || !self.local.is_empty())
+        {
+            let oldest_tiled = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.stamp)
+                .map(|(&k, v)| (k, v.stamp));
+            let oldest_local = self
+                .local
+                .iter()
+                .min_by_key(|(_, v)| v.stamp)
+                .map(|(&k, v)| (k, v.stamp));
+            match (oldest_tiled, oldest_local) {
+                (Some((tk, ts)), Some((_, ls))) if ts <= ls => {
+                    if let Some(removed) = self.entries.remove(&tk) {
+                        self.bytes = self.bytes.saturating_sub(removed.bytes);
+                    }
+                }
+                (Some((tk, _)), None) => {
+                    if let Some(removed) = self.entries.remove(&tk) {
+                        self.bytes = self.bytes.saturating_sub(removed.bytes);
+                    }
+                }
+                (_, Some((lk, _))) => {
+                    if let Some(removed) = self.local.remove(&lk) {
+                        self.bytes = self.bytes.saturating_sub(removed.bytes);
+                    }
+                }
+                (None, None) => break,
+            }
+        }
     }
 
     fn insert(
@@ -76,10 +178,7 @@ impl AreaCache {
         if let Some(prev) = self.entries.remove(&key) {
             self.bytes = self.bytes.saturating_sub(prev.bytes);
         }
-        while (self.bytes + bytes > AREA_CACHE_MAX_BYTES
-            || self.entries.len() >= AREA_CACHE_MAX_ENTRIES)
-            && !self.entries.is_empty()
-        {
+        while self.entries.len() >= AREA_CACHE_MAX_ENTRIES {
             let Some(&oldest) = self
                 .entries
                 .iter()
@@ -92,6 +191,7 @@ impl AreaCache {
                 self.bytes = self.bytes.saturating_sub(removed.bytes);
             }
         }
+        self.evict_to_fit(bytes);
         self.clock = self.clock.wrapping_add(1);
         self.bytes += bytes;
         self.entries.insert(
@@ -105,6 +205,48 @@ impl AreaCache {
             },
         );
     }
+
+    fn insert_local(
+        &mut self,
+        key: LocalAreaKey,
+        keepalive: Arc<Vec<[f32; 4]>>,
+        local_min: Vec2,
+        local_w: f32,
+        edges: Vec<[f32; 4]>,
+        strips: Vec<LocalStrip>,
+    ) -> &LocalCachedArea {
+        let bytes = edges.len() * size_of::<[f32; 4]>()
+            + strips.len() * size_of::<LocalStrip>()
+            + size_of::<LocalCachedArea>();
+        if let Some(prev) = self.local.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(prev.bytes);
+        }
+        while self.local.len() >= LOCAL_CACHE_MAX_ENTRIES {
+            let Some(&oldest) = self
+                .local
+                .iter()
+                .min_by_key(|(_, v)| v.stamp)
+                .map(|(k, _)| k)
+            else {
+                break;
+            };
+            if let Some(removed) = self.local.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.evict_to_fit(bytes);
+        self.clock = self.clock.wrapping_add(1);
+        self.bytes += bytes;
+        self.local.entry(key).or_insert(LocalCachedArea {
+            _keepalive: keepalive,
+            local_min,
+            local_w,
+            edges,
+            strips,
+            bytes,
+            stamp: self.clock,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -115,6 +257,7 @@ pub(super) struct AreaScratch {
     row_counts: Vec<u32>,
     row_offsets: Vec<u32>,
     row_first_col: Vec<u32>,
+    strips: Vec<AreaStrip>,
     cache: AreaCache,
 }
 
@@ -126,6 +269,7 @@ impl AreaScratch {
         self.row_counts.clear();
         self.row_offsets.clear();
         self.row_first_col.clear();
+        self.strips.clear();
     }
 }
 
@@ -176,6 +320,65 @@ struct QuadEmitter {
 }
 
 impl QuadEmitter {
+    #[inline(always)]
+    fn push_quad(
+        &self,
+        frame: &mut FrameData,
+        v_base: &mut u32,
+        x0: f32,
+        x1: f32,
+        y0: f32,
+        y1: f32,
+        uv: [f32; 2],
+    ) {
+        let nx0 = x0 * self.inv_w2 - 1.;
+        let nx1 = x1 * self.inv_w2 - 1.;
+        let ny0 = 1. - y0 * self.inv_h2;
+        let ny1 = 1. - y1 * self.inv_h2;
+
+        let lx0 = self.step_x * x0;
+        let lx1 = self.step_x * x1;
+        let ly0 = self.origin_local + self.step_y * y0;
+        let ly1 = self.origin_local + self.step_y * y1;
+        let draw = self.draw;
+        let vb = *v_base;
+
+        frame.vertices.extend_from_slice(&[
+            Vertex {
+                position: [nx0, ny0, 0.],
+                local: (lx0 + ly0).to_array(),
+                uv,
+                draw,
+                normal: [0; 4],
+            },
+            Vertex {
+                position: [nx1, ny0, 0.],
+                local: (lx1 + ly0).to_array(),
+                uv,
+                draw,
+                normal: [0; 4],
+            },
+            Vertex {
+                position: [nx1, ny1, 0.],
+                local: (lx1 + ly1).to_array(),
+                uv,
+                draw,
+                normal: [0; 4],
+            },
+            Vertex {
+                position: [nx0, ny1, 0.],
+                local: (lx0 + ly1).to_array(),
+                uv,
+                draw,
+                normal: [0; 4],
+            },
+        ]);
+        frame
+            .indices
+            .extend_from_slice(&[vb, vb + 1, vb + 2, vb, vb + 2, vb + 3]);
+        *v_base = vb + 4;
+    }
+
     fn emit_strips(
         &self,
         frame: &mut FrameData,
@@ -200,73 +403,132 @@ impl QuadEmitter {
         }
         frame.vertices.reserve(v_add);
         frame.indices.reserve(i_add);
-        let draw = self.draw;
         let rows = self.rows;
-        let inv_w2 = self.inv_w2;
-        let inv_h2 = self.inv_h2;
-        let origin_local = self.origin_local;
-        let step_x = self.step_x;
-        let step_y = self.step_y;
         let mut v_base = frame.vertices.len() as u32;
         for s in strips {
             let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
-            let x0 = s.x0 as f32;
-            let x1 = s.x1 as f32;
             let y0 = s.row as f32 * rows;
-            let y1 = y0 + rows;
-
-            let nx0 = x0 * inv_w2 - 1.;
-            let nx1 = x1 * inv_w2 - 1.;
-            let ny0 = 1. - y0 * inv_h2;
-            let ny1 = 1. - y1 * inv_h2;
-
-            let lx0 = step_x * x0;
-            let lx1 = step_x * x1;
-            let ly0 = origin_local + step_y * y0;
-            let ly1 = origin_local + step_y * y1;
-
-            frame.vertices.extend_from_slice(&[
-                Vertex {
-                    position: [nx0, ny0, 0.],
-                    local: (lx0 + ly0).to_array(),
-                    uv,
-                    draw,
-                    normal: [0; 4],
-                },
-                Vertex {
-                    position: [nx1, ny0, 0.],
-                    local: (lx1 + ly0).to_array(),
-                    uv,
-                    draw,
-                    normal: [0; 4],
-                },
-                Vertex {
-                    position: [nx1, ny1, 0.],
-                    local: (lx1 + ly1).to_array(),
-                    uv,
-                    draw,
-                    normal: [0; 4],
-                },
-                Vertex {
-                    position: [nx0, ny1, 0.],
-                    local: (lx0 + ly1).to_array(),
-                    uv,
-                    draw,
-                    normal: [0; 4],
-                },
-            ]);
-            frame.indices.extend_from_slice(&[
-                v_base,
-                v_base + 1,
-                v_base + 2,
-                v_base,
-                v_base + 2,
-                v_base + 3,
-            ]);
-            v_base += 4;
+            self.push_quad(
+                frame,
+                &mut v_base,
+                s.x0 as f32,
+                s.x1 as f32,
+                y0,
+                y0 + rows,
+                uv,
+            );
         }
         Ok(())
     }
+
+    fn emit_local_strips(
+        &self,
+        frame: &mut FrameData,
+        base_edge: usize,
+        strips: &[LocalStrip],
+        sx0: f32,
+        sx1: f32,
+        sy_base: f32,
+        size_y: f32,
+    ) -> Result<(), String> {
+        let strip_count = strips.len();
+        if strip_count == 0 {
+            return Ok(());
+        }
+        let v_add = strip_count
+            .checked_mul(4)
+            .ok_or("too many WebGPU vertices")?;
+        let i_add = strip_count
+            .checked_mul(6)
+            .ok_or("too many WebGPU indices")?;
+        if frame.vertices.len().saturating_add(v_add) > u32::MAX as usize {
+            return Err("too many WebGPU vertices".into());
+        }
+        if frame.indices.len().saturating_add(i_add) > u32::MAX as usize {
+            return Err("too many WebGPU indices".into());
+        }
+        frame.vertices.reserve(v_add);
+        frame.indices.reserve(i_add);
+        let rows = self.rows;
+        let mut v_base = frame.vertices.len() as u32;
+        for s in strips {
+            let y0 = (sy_base + s.row as f32 * rows).clamp(0., size_y);
+            let y1 = (sy_base + (s.row as f32 + 1.) * rows).clamp(0., size_y);
+            if y0 >= y1 {
+                continue;
+            }
+            let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
+            self.push_quad(frame, &mut v_base, sx0, sx1, y0, y1, uv);
+        }
+        Ok(())
+    }
+}
+
+fn build_local_area(
+    fill: &PreparedFill,
+    m: panko::Mat2,
+    local_min: Vec2,
+    local_h: f32,
+    scratch: &mut AreaScratch,
+) -> (Vec<[f32; 4]>, Vec<LocalStrip>) {
+    let num_rows = (ceil_nonneg((local_h + 1e-3).max(0.)) + 1).div_ceil(ROWS);
+    if num_rows == 0 || num_rows > u16::MAX as usize {
+        return (Vec::new(), Vec::new());
+    }
+    scratch.row_counts.resize(num_rows, 0);
+    for &[ax, ay, bx, by] in fill.edges.iter() {
+        let a = m.x_axis * ax + m.y_axis * ay - local_min;
+        let b = m.x_axis * bx + m.y_axis * by - local_min;
+        if a.y == b.y {
+            continue;
+        }
+        let ey_min = a.y.min(b.y);
+        let ey_max = a.y.max(b.y);
+        let first = (ey_min.floor().max(0.) as usize / ROWS).min(num_rows);
+        let end = ceil_nonneg((ey_max + 1.).max(0.))
+            .div_ceil(ROWS)
+            .min(num_rows);
+        if first >= end {
+            continue;
+        }
+        let edge_idx = scratch.edges.len() as u32;
+        scratch.edges.push([a.x, a.y, b.x, b.y]);
+        for row in first..end {
+            scratch.row_counts[row] += 1;
+            scratch
+                .entries
+                .push(((row as u64) << 32) | u64::from(edge_idx));
+        }
+    }
+    if scratch.entries.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    scratch.row_offsets.resize(num_rows, 0);
+    let mut strips = Vec::new();
+    let mut total_edges = 0usize;
+    for (row, &cnt) in scratch.row_counts.iter().enumerate() {
+        if cnt == 0 {
+            continue;
+        }
+        let rel_base = total_edges as u32;
+        strips.push(LocalStrip {
+            row: row as u16,
+            rel_base,
+            edge_count: cnt,
+        });
+        // Slot 0 of each strip holds the zero winding header; edges start at rel_base + 1.
+        scratch.row_offsets[row] = rel_base + 1;
+        total_edges += cnt as usize + 1;
+    }
+    let mut packed_edges = vec![[0.; 4]; total_edges];
+    for &entry in &scratch.entries {
+        let row = (entry >> 32) as usize;
+        let edge_idx = entry as u32 as usize;
+        let dst = scratch.row_offsets[row] as usize;
+        scratch.row_offsets[row] = (dst + 1) as u32;
+        packed_edges[dst] = scratch.edges[edge_idx];
+    }
+    (packed_edges, strips)
 }
 
 impl FrameData {
@@ -298,6 +560,9 @@ impl FrameData {
         if !inverse.is_finite() {
             return Ok(start..start);
         }
+        scratch
+            .cache
+            .sync_frame(self.edges.len(), self.paints.len());
         let subpixel = fill.subpixel;
         let vertical = subpixel.is_some_and(|s| s.axis.y != 0.);
         let rows = if vertical { 1 } else { ROWS };
@@ -314,15 +579,119 @@ impl FrameData {
             (true, false) => 11,
             (true, true) => 12,
         };
+        let matrix_bits = [
+            f32_bits(m.x_axis.x),
+            f32_bits(m.x_axis.y),
+            f32_bits(m.y_axis.x),
+            f32_bits(m.y_axis.y),
+        ];
+
+        // Quick O(1) bounds reject before touching any cache or edge.
+        let b = fill.bounds();
+        let u0 = m.x_axis * b.min.x + m.y_axis * b.min.y;
+        let u1 = m.x_axis * b.max.x + m.y_axis * b.min.y;
+        let u2 = m.x_axis * b.max.x + m.y_axis * b.max.y;
+        let u3 = m.x_axis * b.min.x + m.y_axis * b.max.y;
+        let local_min = u0.min(u1).min(u2).min(u3);
+        let local_max = u0.max(u1).max(u2).max(u3);
+        let min_y = local_min.y + t.y;
+        let max_y = local_max.y + t.y;
+        let max_x = local_max.x + t.x;
+        if max_x + pad_x <= 0. || max_y + pad_y <= 0. || min_y - pad_y >= size.y {
+            return Ok(start..start);
+        }
+
+        // Translation-invariant single-column fast path: every glyph and compact
+        // shape bins once per (outline, linear matrix) and reuses its edges across
+        // arbitrary fractional translations and repeated glyphs in the same frame.
+        let local_w = local_max.x - local_min.x;
+        let local_h = local_max.y - local_min.y;
+        if subpixel.is_none()
+            && local_w.is_finite()
+            && local_h.is_finite()
+            && local_w > 0.
+            && local_h > 0.
+            && local_w <= 2048.
+            && local_h <= 1024.
+            && (local_w <= WIDTH as f32 || (fill.edges.len() <= 48 && local_h <= 512.))
+        {
+            let shift = t + local_min;
+            let sx0 = shift.x.floor().clamp(0., size.x);
+            let sx1 = (shift.x + local_w + 1e-3).ceil().clamp(0., size.x);
+            if sx0 >= sx1 {
+                return Ok(start..start);
+            }
+            let local_key = LocalAreaKey {
+                edges_ptr: Arc::as_ptr(&fill.edges) as usize,
+                edges_len: fill.edges.len(),
+                matrix: matrix_bits,
+            };
+            if scratch.cache.get_local(&local_key).is_none() {
+                let (packed_edges, strips) =
+                    build_local_area(fill, m, local_min, local_h, scratch);
+                scratch.cache.insert_local(
+                    local_key,
+                    Arc::clone(&fill.edges),
+                    local_min,
+                    local_w,
+                    packed_edges,
+                    strips,
+                );
+            }
+            let existing_base = scratch.cache.frame_bases.get(&local_key).copied();
+            let cached = scratch
+                .cache
+                .local
+                .get(&local_key)
+                .expect("local area cached");
+            if cached.strips.is_empty() {
+                return Ok(start..start);
+            }
+            let base_edge = if let Some(base) = existing_base
+                && base + cached.edges.len() <= self.edges.len()
+            {
+                base
+            } else {
+                if self.edges.len() + cached.edges.len() > MAX_EDGES {
+                    return Err("Ika outline exceeds frame edge budget".into());
+                }
+                let base = self.edges.len();
+                self.edges.extend_from_slice(&cached.edges);
+                base
+            };
+            let draw = self.push_paint(shape, None, region, mode);
+            self.paints[draw as usize].projection[2] = [shift.x, shift.y, 0., 0.];
+            let emitter = QuadEmitter {
+                draw,
+                rows: ROWS as f32,
+                inv_w2: 2.0 / size.x,
+                inv_h2: 2.0 / size.y,
+                origin_local: inverse.transform_point2(origin),
+                step_x: inverse.matrix2.x_axis,
+                step_y: inverse.matrix2.y_axis,
+            };
+            let sy_base = shift.y.floor();
+            let sx1_cached = (shift.x + cached.local_w + 1e-3).ceil().clamp(0., size.x);
+            let _ = cached.local_min;
+            emitter.emit_local_strips(
+                self,
+                base_edge,
+                &cached.strips,
+                sx0,
+                sx1_cached,
+                sy_base,
+                size.y,
+            )?;
+            scratch.cache.frame_bases.insert(local_key, base_edge);
+            scratch.cache.last_edges_len = self.edges.len();
+            scratch.cache.last_paints_len = self.paints.len();
+            return Ok(start..self.indices.len() as u32);
+        }
+
         let key = AreaCacheKey {
             edges_ptr: Arc::as_ptr(&fill.edges) as usize,
             edges_len: fill.edges.len(),
-            matrix: [
-                f32_bits(m.x_axis.x),
-                f32_bits(m.x_axis.y),
-                f32_bits(m.y_axis.x),
-                f32_bits(m.y_axis.y),
-            ],
+            matrix: matrix_bits,
             translation: [f32_bits(t.x), f32_bits(t.y)],
             region_size: region.size,
             subpixel: subpixel.map_or([0, 0], |s| [f32_bits(s.axis.x), f32_bits(s.axis.y)]),
@@ -358,20 +727,9 @@ impl FrameData {
                 step_y: inverse.matrix2.y_axis,
             };
             emitter.emit_strips(self, base_edge, &cached.strips)?;
+            scratch.cache.last_edges_len = self.edges.len();
+            scratch.cache.last_paints_len = self.paints.len();
             return Ok(start..self.indices.len() as u32);
-        }
-
-        // Quick O(1) bounds reject before touching any edge.
-        let b = fill.bounds();
-        let c0 = m.x_axis * b.min.x + m.y_axis * b.min.y + t;
-        let c1 = m.x_axis * b.max.x + m.y_axis * b.min.y + t;
-        let c2 = m.x_axis * b.max.x + m.y_axis * b.max.y + t;
-        let c3 = m.x_axis * b.min.x + m.y_axis * b.max.y + t;
-        let min_y = c0.y.min(c1.y).min(c2.y).min(c3.y);
-        let max_y = c0.y.max(c1.y).max(c2.y).max(c3.y);
-        let max_x = c0.x.max(c1.x).max(c2.x).max(c3.x);
-        if max_x + pad_x <= 0. || max_y + pad_y <= 0. || min_y - pad_y >= size.y {
-            return Ok(start..start);
         }
 
         let max_row_limit = (region.size[1] as usize).div_ceil(rows);
@@ -414,7 +772,6 @@ impl FrameData {
             scratch.edges.push([a.x, a.y, b.x, b.y]);
             let packed_base = edge_idx << 2;
             if first + 1 == end {
-                // Fast path for single-strip edges (>80% of glyph edges): skip 1/(by-ay).
                 let row = first;
                 let left = (a.x.min(b.x) - pad_x).clamp(0., size.x) as usize / WIDTH;
                 let right = ceil_nonneg((a.x.max(b.x) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
@@ -530,11 +887,11 @@ impl FrameData {
             }
         }
 
+        // Write packed edges directly into `self.edges` and strips into reusable
+        // `scratch.strips` (zero heap allocation on one-shot animating shapes!).
+        let base_edge = self.edges.len();
         let entries = scratch.sorted.as_slice();
         let edges = scratch.edges.as_slice();
-        let mut packed_edges = Vec::with_capacity(entries.len() + num_rows * 2);
-        let mut strips = Vec::with_capacity(num_rows * 2);
-        let max_edges_for_shape = MAX_EDGES - self.edges.len();
         let mut i = 0;
         while i < entries.len() {
             let row = entry_row(entries[i]);
@@ -558,12 +915,13 @@ impl FrameData {
                         .count();
                     if edge_count == 0 {
                         if winding.iter().any(|&v| v != 0.) {
-                            if packed_edges.len() + 1 > max_edges_for_shape {
+                            if self.edges.len() + 1 > MAX_EDGES {
+                                self.edges.truncate(base_edge);
                                 return Err("Ika outline exceeds frame edge budget".into());
                             }
-                            let rel_base = packed_edges.len() as u32;
-                            packed_edges.push(winding);
-                            strips.push(AreaStrip {
+                            let rel_base = (self.edges.len() - base_edge) as u32;
+                            self.edges.push(winding);
+                            scratch.strips.push(AreaStrip {
                                 row: row as u16,
                                 x0: left as u16,
                                 x1: right as u16,
@@ -574,12 +932,13 @@ impl FrameData {
                     } else {
                         let gap = (left + WIDTH).min(right);
                         if gap < right && winding.iter().any(|&v| v != 0.) {
-                            if packed_edges.len() + 1 > max_edges_for_shape {
+                            if self.edges.len() + 1 > MAX_EDGES {
+                                self.edges.truncate(base_edge);
                                 return Err("Ika outline exceeds frame edge budget".into());
                             }
-                            let rel_base = packed_edges.len() as u32;
-                            packed_edges.push(winding);
-                            strips.push(AreaStrip {
+                            let rel_base = (self.edges.len() - base_edge) as u32;
+                            self.edges.push(winding);
+                            scratch.strips.push(AreaStrip {
                                 row: row as u16,
                                 x0: gap as u16,
                                 x1: right as u16,
@@ -587,18 +946,19 @@ impl FrameData {
                                 edge_count: 0,
                             });
                         }
-                        if packed_edges.len() + edge_count + 1 > max_edges_for_shape {
+                        if self.edges.len() + edge_count + 1 > MAX_EDGES {
+                            self.edges.truncate(base_edge);
                             return Err("Ika outline exceeds frame edge budget".into());
                         }
-                        let rel_base = packed_edges.len() as u32;
-                        packed_edges.push(winding);
+                        let rel_base = (self.edges.len() - base_edge) as u32;
+                        self.edges.push(winding);
                         for &e in bin_entries {
                             let packed = entry_packed(e);
                             if packed & HAS_EDGE != 0 {
-                                packed_edges.push(edges[(packed >> 2) as usize]);
+                                self.edges.push(edges[(packed >> 2) as usize]);
                             }
                         }
-                        strips.push(AreaStrip {
+                        scratch.strips.push(AreaStrip {
                             row: row as u16,
                             x0: left as u16,
                             x1: gap as u16,
@@ -628,12 +988,13 @@ impl FrameData {
                 right = left;
             }
             if right > 0 && winding.iter().any(|&v| v.abs() > 0.001) {
-                if packed_edges.len() + 1 > max_edges_for_shape {
+                if self.edges.len() + 1 > MAX_EDGES {
+                    self.edges.truncate(base_edge);
                     return Err("Ika outline exceeds frame edge budget".into());
                 }
-                let rel_base = packed_edges.len() as u32;
-                packed_edges.push(winding);
-                strips.push(AreaStrip {
+                let rel_base = (self.edges.len() - base_edge) as u32;
+                self.edges.push(winding);
+                scratch.strips.push(AreaStrip {
                     row: row as u16,
                     x0: 0,
                     x1: right as u16,
@@ -642,10 +1003,12 @@ impl FrameData {
                 });
             }
         }
-        if strips.is_empty() {
-            scratch
-                .cache
-                .insert(key, Arc::clone(&fill.edges), Vec::new(), Vec::new());
+        if scratch.strips.is_empty() {
+            if scratch.cache.should_admit(key) {
+                scratch
+                    .cache
+                    .insert(key, Arc::clone(&fill.edges), Vec::new(), Vec::new());
+            }
             return Ok(start..start);
         }
 
@@ -660,8 +1023,6 @@ impl FrameData {
                 0.,
             ];
         }
-        let base_edge = self.edges.len();
-        self.edges.extend_from_slice(&packed_edges);
         let emitter = QuadEmitter {
             draw,
             rows: rows_f,
@@ -671,10 +1032,17 @@ impl FrameData {
             step_x: inverse.matrix2.x_axis,
             step_y: inverse.matrix2.y_axis,
         };
-        emitter.emit_strips(self, base_edge, &strips)?;
-        scratch
-            .cache
-            .insert(key, Arc::clone(&fill.edges), packed_edges, strips);
+        emitter.emit_strips(self, base_edge, &scratch.strips)?;
+        if scratch.cache.should_admit(key) {
+            scratch.cache.insert(
+                key,
+                Arc::clone(&fill.edges),
+                self.edges[base_edge..].to_vec(),
+                scratch.strips.clone(),
+            );
+        }
+        scratch.cache.last_edges_len = self.edges.len();
+        scratch.cache.last_paints_len = self.paints.len();
         Ok(start..self.indices.len() as u32)
     }
 }

@@ -125,7 +125,7 @@ impl Page {
                 } if control.kind == ControlKind::Number => {
                     let mut config = property::config(control);
                     config.fallback =
-                        shrimply_components_core::number::parse_fraction(&control.value)
+                        shrimply_components_nori::number::parse_fraction(&control.value)
                             .expect("model number");
                     rows.push(Row::spin(
                         choices,

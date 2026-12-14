@@ -15,7 +15,7 @@ use nori_ui::{
     layout::{Item, column, row, row_content},
 };
 use panko::Vec2;
-use shrimply_components_core::layout::category_dialog as category;
+use shrimply_components_nori::layout::category_dialog as category;
 use shrimply_components_nori::theme::{Style, Theme};
 use std::ops::Range;
 
@@ -745,7 +745,7 @@ fn measure_page(
                     if folder.is_some() {
                         0
                     } else {
-                        shrimply_components_core::presentation::INLINE_VALUE_MAX_CHARS
+                        shrimply_components_nori::presentation::INLINE_VALUE_MAX_CHARS
                     },
                 );
             }

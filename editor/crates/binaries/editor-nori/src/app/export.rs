@@ -129,12 +129,12 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
             let range = &field["range"];
             let frac =
                 |v: &Value| panko_core::fraction_from_integer(v.as_i64().expect("export number"));
-            let config = shrimply_components_core::number::NumberConfig {
+            let config = shrimply_components_nori::number::NumberConfig {
                 minimum: frac(&range[0]),
                 maximum: frac(&range[1]),
                 drag_step: frac(&range[2]),
                 digits: 0,
-                ..shrimply_components_core::number::NumberConfig::new(frac(value))
+                ..shrimply_components_nori::number::NumberConfig::new(frac(value))
             };
             Row::spin(
                 choices,

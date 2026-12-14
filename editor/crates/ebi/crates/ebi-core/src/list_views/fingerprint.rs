@@ -300,36 +300,40 @@ impl Animation {
             flow_controlled,
             code_views: _,
         } = self;
-        serde_json::to_vec(&(
-            crate::SEMANTICS_VERSION,
-            dpi,
-            width,
-            height,
-            rate,
-            duration,
-            indefinite,
-            background,
-            layers
-                .iter()
-                .map(|l| {
-                    (
-                        &l.birth,
-                        &l.cycle,
-                        ElementKey::<true>(&l.element, &signatures),
-                    )
-                })
-                .collect::<Vec<_>>(),
-            tracks,
-            reactive,
-            (
-                &views,
-                serialize_catalog(list_views, &cells, &signatures),
-                serialize_channels(list_views, &cells)?,
-            ),
-            element_index,
-            flow_controlled,
-            serialize_code_events(self, &signatures)?,
-        ))
+        let channels = serialize_channels(list_views, &cells)?;
+        let code_events = serialize_code_events(self, &signatures)?;
+        crate::math::texture::pixels::with_fingerprint_serialization(|| {
+            serde_json::to_vec(&(
+                crate::SEMANTICS_VERSION,
+                dpi,
+                width,
+                height,
+                rate,
+                duration,
+                indefinite,
+                background,
+                layers
+                    .iter()
+                    .map(|l| {
+                        (
+                            &l.birth,
+                            &l.cycle,
+                            ElementKey::<true>(&l.element, &signatures),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                tracks,
+                reactive,
+                (
+                    &views,
+                    serialize_catalog(list_views, &cells, &signatures),
+                    channels,
+                ),
+                element_index,
+                flow_controlled,
+                code_events,
+            ))
+        })
         .map_err(|e| e.to_string())
     }
 }

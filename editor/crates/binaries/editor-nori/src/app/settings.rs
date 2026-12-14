@@ -8,7 +8,7 @@ pub(crate) use properties::ProjectSetting;
 use super::*;
 use preferences::{
     PreferenceId, PreferencePage,
-    remote::{FormTarget, SettingsCommand, SettingsDocument},
+    remote::{FormTarget, ServerCommand, SettingsCommand, SettingsDocument, ShortcutCommand},
     shortcuts::{Platform, ShortcutSettings},
 };
 use std::borrow::Cow;
@@ -34,10 +34,10 @@ pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
         FormTarget::Shortcut(prompt) => {
             let apply = Choice::new(
                 &prompt.confirm_label,
-                Command::SettingsApply(SettingsCommand::ShortcutSet {
+                Command::SettingsApply(SettingsCommand::Shortcut(ShortcutCommand::Set {
                     key: prompt.command_key.clone(),
                     chord: None,
-                }),
+                })),
             )
             .enabled(false)
             .primary();
@@ -115,7 +115,7 @@ impl Choice {
                 };
                 let label = appearance.accent_override.map_or_else(
                     || fallback.into(),
-                    |color| shrimply_components_core::color::color_label(color, false),
+                    |color| shrimply_components_nori::color::color_label(color, false),
                 );
                 (label, Some(appearance.effective_accent()))
             }
@@ -256,22 +256,46 @@ impl Settings {
             .then(|| self.snapshot(store))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn snapshot_page(
+        &mut self,
+        store: &preferences::SharedPreferences,
+        page: PreferencePage,
+    ) -> SettingsDocument {
+        self.bridge.snapshot_for(store, Some(page), |_, _| {})
+    }
+
     pub(super) fn snapshot(&mut self, store: &preferences::SharedPreferences) -> SettingsDocument {
+        preferences::refresh(store);
+        self.snapshot_refreshed(store)
+    }
+
+    fn snapshot_refreshed(&mut self, store: &preferences::SharedPreferences) -> SettingsDocument {
+        let active = self.page;
+        let need_cache = active == Some(PreferencePage::Cache) || self.bridge.is_searching();
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if need_cache {
             self.bridge.extra_cache_bytes = shrimply_project_service::MediaCache::shared()
                 .and_then(|cache| cache.cached_bytes().map_err(|e| e.to_string()))
                 .unwrap_or_default();
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = need_cache;
         self.last_store_refresh = Some(Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
         let servers = &mut self.servers;
         #[cfg(not(target_arch = "wasm32"))]
         let project_config = &mut self.project_config;
-        self.bridge.snapshot_with(store, |document| {
+        self.bridge.snapshot_for(store, active, |document, full| {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                servers.decorate(store, document, project_config.as_mut());
+                if full
+                    || active == Some(PreferencePage::Servers)
+                    || project_config.is_some()
+                    || servers.pending()
+                {
+                    servers.decorate(store, document, project_config.as_mut());
+                }
                 if let Some(config) = project_config {
                     if preferences::snapshot(store)
                         .project_server_urls
@@ -287,7 +311,7 @@ impl Settings {
                 }
             }
             #[cfg(target_arch = "wasm32")]
-            let _ = document;
+            let _ = (document, full);
         })
     }
 
@@ -314,7 +338,7 @@ impl Settings {
                     .clear()
                     .map_err(|error| error.to_string())?;
             }
-            SettingsCommand::PreferencesClose | SettingsCommand::ServerConfigClose => {
+            SettingsCommand::Close | SettingsCommand::Server(ServerCommand::CloseConfig) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     self.project_config = None;
@@ -322,10 +346,10 @@ impl Settings {
                 self.bridge.apply_with_path(store, command, path)?;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            SettingsCommand::ServerConfig {
+            SettingsCommand::Server(ServerCommand::Config {
                 kind: preferences::remote::ServerKind::Project,
                 url,
-            } => {
+            }) => {
                 if !preferences::snapshot(store)
                     .project_server_urls
                     .iter()
@@ -333,13 +357,16 @@ impl Settings {
                 {
                     return Err("Server selection is no longer available".into());
                 }
-                self.bridge
-                    .apply_with_path(store, SettingsCommand::ServerConfigClose, None)?;
+                self.bridge.apply_with_path(
+                    store,
+                    SettingsCommand::Server(ServerCommand::CloseConfig),
+                    None,
+                )?;
                 self.servers.refresh(&url);
                 self.project_config = Some(project_servers::Config::new(url));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            SettingsCommand::ProjectServerCheck { url } => {
+            SettingsCommand::Server(ServerCommand::ProjectCheck(url)) => {
                 let Some(config) = &mut self.project_config else {
                     return Err("Project server configuration is closed".into());
                 };
@@ -353,26 +380,28 @@ impl Settings {
                 *config = project_servers::Config::new(config.url.clone());
             }
             #[cfg(not(target_arch = "wasm32"))]
-            command @ (SettingsCommand::ServerDiscover { .. }
-            | SettingsCommand::ProjectServerRemove { .. }
-            | SettingsCommand::ProjectServerSignIn { .. }) => {
-                self.servers.apply(store, command)?;
+            SettingsCommand::Server(
+                server @ (ServerCommand::Discover(_)
+                | ServerCommand::ProjectRemove(_)
+                | ServerCommand::ProjectSignIn { .. }),
+            ) => {
+                self.servers.apply(store, server)?;
             }
             command => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if matches!(
                     command,
-                    SettingsCommand::ServerConfig {
+                    SettingsCommand::Server(ServerCommand::Config {
                         kind: preferences::remote::ServerKind::Inference,
                         ..
-                    }
+                    })
                 ) {
                     self.project_config = None;
                 }
                 self.bridge.apply_with_path(store, command, path)?;
             }
         }
-        Ok(self.snapshot(store))
+        Ok(self.snapshot_refreshed(store))
     }
 }
 
@@ -448,7 +477,7 @@ impl App {
                 if self.ui.panel().is_some_and(|panel| panel.server_config)
                     && let Err(error) = self
                         .settings
-                        .apply(&store, SettingsCommand::ServerConfigClose)
+                        .apply(&store, SettingsCommand::Server(ServerCommand::CloseConfig))
                 {
                     self.report(error);
                     return;
@@ -461,12 +490,7 @@ impl App {
                 {
                     self.settings.bridge.extra_cache_bytes = self.video_cache_bytes() as u64;
                 }
-                let document = if category == PreferencePage::Appearance {
-                    self.settings.last_store_refresh = Some(Instant::now());
-                    preferences::remote::appearance_document(&store)
-                } else {
-                    self.settings.snapshot(&store)
-                };
+                let document = self.settings.snapshot(&store);
                 model::panel_dialog(Page::Category(category), &document)
             }
             Page::Theme => {
@@ -570,7 +594,7 @@ impl App {
     }
 
     pub(crate) fn finish_number_edit(&mut self, step: i64) {
-        use shrimply_components_core::number::{accepted_value, parse_fraction};
+        use shrimply_components_nori::number::{accepted_value, parse_fraction};
         let Some(dialog) = self.ui.dialog.as_mut() else {
             return;
         };
@@ -675,9 +699,7 @@ impl App {
             let store = self.preferences.clone();
             let Ok(document) = self.settings.apply(
                 &store,
-                SettingsCommand::CategorySearch {
-                    query: query.clone(),
-                },
+                SettingsCommand::CategorySearch(query.clone()),
             ) else {
                 return;
             };
@@ -787,15 +809,15 @@ impl App {
             return Ok(());
         }
         let document = match command {
-            SettingsCommand::CopyCode { code } => {
+            SettingsCommand::CopyCode(code) => {
                 self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
                     code,
                 )));
-                self.settings.snapshot(&store)
+                return Ok(());
             }
-            SettingsCommand::OpenBrowserLink { url } => {
+            SettingsCommand::OpenBrowserLink(url) => {
                 commands::open_external(&url)?;
-                self.settings.snapshot(&store)
+                return Ok(());
             }
             command => self.settings.apply_with_path(&store, command, path)?,
         };
@@ -896,13 +918,18 @@ impl App {
             return false;
         }
         let document = self.settings.snapshot(&store);
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         if let Some(login) = &document.copilot_login
             && let Some(url) = &login.browser
         {
-            let reply = SettingsCommand::DesktopCopilotBrowserOpened {
-                login: login.login,
-                success: commands::open_external(url).is_ok(),
-            };
+            let reply = SettingsCommand::Desktop(
+                preferences::remote::DesktopCommand::Copilot(
+                    preferences::remote::CopilotCommand::BrowserOpened {
+                        login: login.login,
+                        success: commands::open_external(url).is_ok(),
+                    },
+                ),
+            );
             let res = self.apply_settings_command(reply, None);
             self.report_err(res);
             return true;
@@ -965,12 +992,12 @@ impl App {
             let store = self.preferences.clone();
             if panel.server_config {
                 self.settings
-                    .apply(&store, SettingsCommand::ServerConfigClose)?;
+                    .apply(&store, SettingsCommand::Server(ServerCommand::CloseConfig))?;
                 self.pop_modal();
                 return Ok(true);
             }
             self.settings
-                .apply(&store, SettingsCommand::PreferencesClose)?;
+                .apply(&store, SettingsCommand::Close)?;
             self.settings.page = None;
             self.settings.offset = 0.0;
         }

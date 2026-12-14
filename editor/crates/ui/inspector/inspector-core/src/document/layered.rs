@@ -75,7 +75,7 @@ impl InspectorController {
             }
             ControlKind::LayeredText => eval_fmt!(String, |v| v),
             ControlKind::LayeredColor => {
-                eval_fmt!(Color<u8>, |v| shrimply_components_core::color::color_hex(
+                eval_fmt!(Color<u8>, |v| shrimply_components_nori::color::color_hex(
                     v, true
                 ))
             }

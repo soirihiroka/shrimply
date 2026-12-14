@@ -16,7 +16,7 @@ impl CopyText {
         match self {
             Self::Selection(text) => Ok(text),
             Self::Marker => Ok(timeline::TIMELINE_CLIPBOARD_MARKER.into()),
-            Self::Performance => Ok(shrimply_components_core::performance::report_json()),
+            Self::Performance => Ok(shrimply_components_nori::performance::report_json()),
             Self::Version => Ok(launcher::about_version().into()),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Self::Log(path) => std::fs::read_to_string(&path)

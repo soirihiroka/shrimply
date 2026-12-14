@@ -9,7 +9,7 @@ pub(super) fn number_row(
     buttons: usize,
 ) -> nori_ui::layout::FormRow {
     use nori_ui::layout::{FORM_GAP, FormRow};
-    use shrimply_components_core::number::PICKER_COLUMN_WIDTH;
+    use shrimply_components_nori::number::PICKER_COLUMN_WIDTH;
     let count = count.max(1);
     let axis = nori_ui::canvas::sp((width_characters * PICKER_COLUMN_WIDTH) as f32);
     let minimum = count as f32 * axis

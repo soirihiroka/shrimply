@@ -4,7 +4,7 @@ export const defaultLocale = "en" as const;
 
 export type LocaleCode =
   | "en" | "es" | "fr" | "de" | "ja" | "zh-CN" | "zh-TW"
-  | "ko" | "pt" | "ru" | "tr" | "it" | "id" | "pl" | "ar";
+  | "ko" | "pt" | "ru" | "tr" | "it" | "id" | "pl" | "ar" | "vi" | "hi";
 
 export type Locale = {
   code: LocaleCode;
@@ -50,7 +50,8 @@ export type UiMessages = {
     installPlatform: string;
     androidInstall: string;
     androidAdd: string;
-    comingSoon: string;
+    iosContribute: string;
+    contributing: string;
     platformGuide: string;
     projectLinks: string;
     viewSource: string;
@@ -60,6 +61,27 @@ export type UiMessages = {
     community: string;
     project: string;
     licenses: string;
+    openTitle: string;
+    openBody: string;
+    ebiTitle: string;
+    ebiBody: string;
+    ebiLink: string;
+    integrationsTitle: string;
+    integrationsBody: string;
+    integrationsLink: string;
+    importTitle: string;
+    importBody: string;
+    importLink: string;
+    collabTitle: string;
+    collabBody: string;
+    aiTitle: string;
+    aiBody: string;
+    aiSelfHosted: string;
+    aiVertex: string;
+    aiCopilot: string;
+    rawTitle: string;
+    rawBody: string;
+    rawLink: string;
   };
 };
 
@@ -77,8 +99,14 @@ const requiredSectionKeys = [
 const requiredLandingKeys = [
   "description", "tagline", "install", "documentation", "screenshotAlt",
   "installHeading", "preAlpha", "installPlatform", "androidInstall", "androidAdd",
-  "comingSoon", "platformGuide", "projectLinks", "viewSource", "discussion",
+  "iosContribute", "contributing", "platformGuide", "projectLinks", "viewSource", "discussion",
   "footerNav", "overview", "community", "project", "licenses",
+  "openTitle", "openBody", "ebiTitle", "ebiBody", "ebiLink",
+  "integrationsTitle", "integrationsBody", "integrationsLink",
+  "importTitle", "importBody", "importLink",
+  "collabTitle", "collabBody",
+  "aiTitle", "aiBody", "aiSelfHosted", "aiVertex", "aiCopilot",
+  "rawTitle", "rawBody", "rawLink",
 ] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

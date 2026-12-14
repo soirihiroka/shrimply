@@ -16,6 +16,8 @@ it = "%{count} effetti incollati"
 id = "%{count} efek ditempel"
 pl = "Wklejono efektów: %{count}"
 ar = "تم لصق %{count} من التأثيرات"
+vi = "Đã dán %{count} hiệu ứng"
+hi = "%{count} प्रभाव पेस्ट किए गए"
 
 ["1 effect pasted"]
 en = "1 effect pasted"
@@ -33,6 +35,8 @@ it = "1 effetto incollato"
 id = "1 efek ditempel"
 pl = "Wklejono 1 efekt"
 ar = "تم لصق تأثير واحد"
+vi = "Đã dán 1 hiệu ứng"
+hi = "1 प्रभाव पेस्ट किया गया"
 
 ["Alpha"]
 en = "Alpha"
@@ -50,6 +54,8 @@ it = "Alfa"
 id = "Alfa"
 pl = "Alfa"
 ar = "ألفا"
+vi = "Alpha"
+hi = "अल्फ़ा"
 
 ["Appearance"]
 en = "Appearance"
@@ -67,6 +73,8 @@ it = "Aspetto"
 id = "Tampilan"
 pl = "Wygląd"
 ar = "المظهر"
+vi = "Giao diện"
+hi = "स्वरूप"
 
 ["Apply"]
 en = "Apply"
@@ -84,6 +92,8 @@ it = "Applica"
 id = "Terapkan"
 pl = "Zastosuj"
 ar = "تطبيق"
+vi = "Áp dụng"
+hi = "लागू करें"
 
 ["Audio"]
 en = "Audio"
@@ -101,6 +111,8 @@ it = "Audio"
 id = "Audio"
 pl = "Dźwięk"
 ar = "الصوت"
+vi = "Âm thanh"
+hi = "ऑडियो"
 
 ["Audio Generator"]
 en = "Audio Generator"
@@ -118,6 +130,8 @@ it = "Generatore audio"
 id = "Generator Audio"
 pl = "Generator dźwięku"
 ar = "مولد الصوت"
+vi = "Trình tạo âm thanh"
+hi = "ऑडियो जनरेटर"
 
 ["Audio Track"]
 en = "Audio Track"
@@ -135,6 +149,8 @@ it = "Traccia audio"
 id = "Track Audio"
 pl = "Ścieżka dźwiękowa"
 ar = "مسار الصوت"
+vi = "Rãnh âm thanh"
+hi = "ऑडियो ट्रैक"
 
 ["Background"]
 en = "Background"
@@ -152,6 +168,8 @@ it = "Sfondo"
 id = "Latar Belakang"
 pl = "Tło"
 ar = "الخلفية"
+vi = "Nền"
+hi = "पृष्ठभूमि"
 
 ["Cancel"]
 en = "Cancel"
@@ -169,6 +187,8 @@ it = "Cancella"
 id = "Batal"
 pl = "Anuluj"
 ar = "إلغاء"
+vi = "Hủy"
+hi = "रद्द करें"
 
 ["Cancelled"]
 en = "Cancelled"
@@ -186,6 +206,8 @@ it = "Annullato"
 id = "Dibatalkan"
 pl = "Anulowano"
 ar = "تم الإلغاء"
+vi = "Đã hủy"
+hi = "रद्द किया गया"
 
 ["Cancelling…"]
 en = "Cancelling…"
@@ -203,6 +225,8 @@ it = "Annullando..."
 id = "Membatalkan…"
 pl = "Anulowanie…"
 ar = "جارٍ الإلغاء…"
+vi = "Đang hủy…"
+hi = "रद्द किया जा रहा है…"
 
 ["Caption"]
 en = "Caption"
@@ -220,6 +244,8 @@ it = "Sottotitolo"
 id = "Subtitel"
 pl = "Napisy"
 ar = "تسمية توضيحية"
+vi = "Phụ đề"
+hi = "कैप्शन"
 
 ["Caption Track"]
 en = "Caption Track"
@@ -237,6 +263,8 @@ it = "Traccia dei sottotitoli"
 id = "Track Subtitel"
 pl = "Ścieżka napisów"
 ar = "مسار التسميات التوضيحية"
+vi = "Rãnh phụ đề"
+hi = "कैप्शन ट्रैक"
 
 ["Choose…"]
 en = "Choose…"
@@ -254,6 +282,8 @@ it = "Scegli..."
 id = "Pilih…"
 pl = "Wybierz…"
 ar = "اختيار…"
+vi = "Chọn…"
+hi = "चुनें…"
 
 ["Clear"]
 en = "Clear"
@@ -271,6 +301,8 @@ it = "Pulisci"
 id = "Bersihkan"
 pl = "Wyczyść"
 ar = "مسح"
+vi = "Xóa bỏ"
+hi = "साफ़ करें"
 
 ["Close"]
 en = "Close"
@@ -288,6 +320,8 @@ it = "Chiudi"
 id = "Tutup"
 pl = "Zamknij"
 ar = "إغلاق"
+vi = "Đóng"
+hi = "बंद करें"
 
 ["Copy"]
 en = "Copy"
@@ -305,6 +339,8 @@ it = "Copia"
 id = "Salin"
 pl = "Kopiuj"
 ar = "نسخ"
+vi = "Sao chép"
+hi = "कॉपी करें"
 
 ["Custom"]
 en = "Custom"
@@ -322,6 +358,8 @@ it = "Personalizzato"
 id = "Kustom"
 pl = "Niestandardowe"
 ar = "مخصص"
+vi = "Tùy chỉnh"
+hi = "कस्टम"
 
 ["Delete"]
 en = "Delete"
@@ -339,6 +377,8 @@ it = "Elimina"
 id = "Hapus"
 pl = "Usuń"
 ar = "حذف"
+vi = "Xóa"
+hi = "हटाएँ"
 
 ["Discard"]
 en = "Discard"
@@ -356,6 +396,8 @@ it = "Scarta"
 id = "Buang"
 pl = "Odrzuć"
 ar = "تجاهل"
+vi = "Hủy bỏ"
+hi = "त्यागें"
 
 ["File"]
 en = "File"
@@ -373,6 +415,8 @@ it = "File"
 id = "Berkas"
 pl = "Plik"
 ar = "ملف"
+vi = "Tệp"
+hi = "फ़ाइल"
 
 ["Format"]
 en = "Format"
@@ -390,6 +434,8 @@ it = "Formato"
 id = "Format"
 pl = "Format"
 ar = "التنسيق"
+vi = "Định dạng"
+hi = "फ़ॉर्मेट"
 
 ["Frame Rate"]
 en = "Frame Rate"
@@ -407,6 +453,8 @@ it = "Frequenza fotogrammi"
 id = "Frame Rate"
 pl = "Klatki na sekundę"
 ar = "معدل الإطارات"
+vi = "Tốc độ khung hình"
+hi = "फ़्रेम दर"
 
 ["Frame rate"]
 en = "Frame rate"
@@ -424,6 +472,8 @@ it = "Frequenza fotogrammi"
 id = "Frame rate"
 pl = "Klatki na sekundę"
 ar = "معدل الإطارات"
+vi = "Tốc độ khung hình"
+hi = "फ़्रेम दर"
 
 ["Hue"]
 en = "Hue"
@@ -441,6 +491,8 @@ it = "Tonalità"
 id = "Hue"
 pl = "Odcień"
 ar = "تدرج اللون"
+vi = "Sắc độ"
+hi = "रंगत"
 
 ["Info"]
 en = "Info"
@@ -458,6 +510,8 @@ it = "Informazioni"
 id = "Info"
 pl = "Informacje"
 ar = "معلومات"
+vi = "Thông tin"
+hi = "जानकारी"
 
 ["Model"]
 en = "Model"
@@ -475,6 +529,8 @@ it = "Modello"
 id = "Model"
 pl = "Model"
 ar = "النموذج"
+vi = "Mô hình"
+hi = "मॉडल"
 
 ["New Track"]
 en = "New Track"
@@ -492,6 +548,8 @@ it = "Nuova traccia"
 id = "Track Baru"
 pl = "Nowa ścieżka"
 ar = "مسار جديد"
+vi = "Rãnh mới"
+hi = "नया ट्रैक"
 
 ["None"]
 en = "None"
@@ -509,6 +567,8 @@ it = "Nessuno"
 id = "Tidak Ada"
 pl = "Brak"
 ar = "بلا"
+vi = "Không có"
+hi = "कोई नहीं"
 
 ["Output"]
 en = "Output"
@@ -526,6 +586,8 @@ it = "Uscita"
 id = "Output"
 pl = "Wyjście"
 ar = "المخرجات"
+vi = "Đầu ra"
+hi = "आउटपुट"
 
 ["Padding"]
 en = "Padding"
@@ -543,6 +605,8 @@ it = "Spaziatura"
 id = "Padding"
 pl = "Odstęp"
 ar = "الهامش الداخلي"
+vi = "Khoảng đệm"
+hi = "पैडिंग"
 
 ["Paint"]
 en = "Paint"
@@ -560,6 +624,8 @@ it = "Pittura"
 id = "Lukis"
 pl = "Malowanie"
 ar = "رسم"
+vi = "Vẽ"
+hi = "पेंट"
 
 ["Performance"]
 en = "Performance"
@@ -577,6 +643,8 @@ it = "Prestazioni"
 id = "Performa"
 pl = "Wydajność"
 ar = "الأداء"
+vi = "Hiệu năng"
+hi = "प्रदर्शन"
 
 ["Preset"]
 en = "Preset"
@@ -594,6 +662,8 @@ it = "Preimpostato"
 id = "Preset"
 pl = "Preset"
 ar = "إعداد مسبق"
+vi = "Thiết lập sẵn"
+hi = "प्रीसेट"
 
 ["Sending request…"]
 en = "Sending request…"
@@ -611,6 +681,8 @@ it = "Inviando richiesta..."
 id = "Mengirim permintaan…"
 pl = "Wysyłanie żądania…"
 ar = "جارٍ إرسال الطلب…"
+vi = "Đang gửi yêu cầu…"
+hi = "अनुरोध भेजा जा रहा है…"
 
 ["Shape"]
 en = "Shape"
@@ -628,6 +700,8 @@ it = "Forma"
 id = "Bentuk"
 pl = "Kształt"
 ar = "الشكل"
+vi = "Hình dạng"
+hi = "आकृति"
 
 ["Speed"]
 en = "Speed"
@@ -645,6 +719,8 @@ it = "Velocità"
 id = "Kecepatan"
 pl = "Prędkość"
 ar = "السرعة"
+vi = "Tốc độ"
+hi = "गति"
 
 ["Text"]
 en = "Text"
@@ -662,6 +738,8 @@ it = "Testo"
 id = "Teks"
 pl = "Tekst"
 ar = "النص"
+vi = "Văn bản"
+hi = "टेक्स्ट"
 
 ["Text to Speech"]
 en = "Text to Speech"
@@ -679,6 +757,8 @@ it = "Sintesi vocale"
 id = "Teks ke Suara"
 pl = "Zamiana tekstu na mowę"
 ar = "تحويل النص إلى كلام"
+vi = "Chuyển văn bản thành giọng nói"
+hi = "टेक्स्ट-टू-स्पीच"
 
 ["Version"]
 en = "Version"
@@ -696,6 +776,8 @@ it = "Versione"
 id = "Versi"
 pl = "Wersja"
 ar = "الإصدار"
+vi = "Phiên bản"
+hi = "संस्करण"
 
 ["Video"]
 en = "Video"
@@ -713,6 +795,8 @@ it = "Video"
 id = "Video"
 pl = "Wideo"
 ar = "الفيديو"
+vi = "Video"
+hi = "वीडियो"
 
 ["Video Generation"]
 en = "Video Generation"
@@ -730,6 +814,8 @@ it = "Generazione video"
 id = "Pembuatan Video"
 pl = "Generowanie wideo"
 ar = "توليد الفيديو"
+vi = "Tạo video"
+hi = "वीडियो निर्माण"
 
 ["Video Track"]
 en = "Video Track"
@@ -747,6 +833,8 @@ it = "Traccia video"
 id = "Track Video"
 pl = "Ścieżka wideo"
 ar = "مسار الفيديو"
+vi = "Rãnh video"
+hi = "वीडियो ट्रैक"
 
 ["Width"]
 en = "Width"
@@ -764,6 +852,8 @@ it = "Larghezza"
 id = "Lebar"
 pl = "Szerokość"
 ar = "العرض"
+vi = "Chiều rộng"
+hi = "चौड़ाई"
 
 ["Comment"]
 en = "Comment"
@@ -781,6 +871,8 @@ it = "Commento"
 id = "Komentar"
 pl = "Komentarz"
 ar = "تعليق"
+vi = "Bình luận"
+hi = "टिप्पणी"
 
 ["Content"]
 en = "Content"
@@ -798,6 +890,8 @@ it = "Contenuto"
 id = "Konten"
 pl = "Treść"
 ar = "المحتوى"
+vi = "Nội dung"
+hi = "सामग्री"
 
 ["Comment Track"]
 en = "Comment Track"
@@ -815,6 +909,8 @@ it = "Traccia commenti"
 id = "Track Komentar"
 pl = "Ścieżka komentarzy"
 ar = "مسار التعليقات"
+vi = "Rãnh bình luận"
+hi = "टिप्पणी ट्रैक"
 
 ["Add Comment Track"]
 en = "Add Comment Track"
@@ -832,3 +928,5 @@ it = "Aggiungi traccia commenti"
 id = "Tambah Track Komentar"
 pl = "Dodaj ścieżkę komentarzy"
 ar = "إضافة مسار تعليقات"
+vi = "Thêm rãnh bình luận"
+hi = "टिप्पणी ट्रैक जोड़ें"

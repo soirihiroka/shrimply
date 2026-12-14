@@ -23,8 +23,18 @@ nori-winit.workspace = true
 winit.workspace = true
 ebi-editor = { workspace = true, features = ["surface"] }
 shrimply-inspector-core.workspace = true
-shrimply-cross-ui-core.workspace = true
-shrimply-framegraph-nori.workspace = true
+async-channel.workspace = true
+roxmltree.workspace = true
+shrimply-asset.workspace = true
+shrimply-audio-engine.workspace = true
+shrimply-editing-api.workspace = true
+shrimply-media-import.workspace = true
+shrimply-path-core.workspace = true
+shrimply-playback-performance.workspace = true
+shrimply-property-transfer.workspace = true
+shrimply-timeline-edit.workspace = true
+tempfile.workspace = true
+shrimply-keyframe-graph-nori.workspace = true
 shrimply-editor-state.workspace = true
 panko.workspace = true
 shrimply-preferences-core.workspace = true
@@ -37,7 +47,6 @@ shrimply-timeline-nori.workspace = true
 shrimply-tts.workspace = true
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
-shrimply-components-core.workspace = true
 shrimply-components-nori.workspace = true
 shrimply-i18n.workspace = true
 shrimply-process-reporting.workspace = true
@@ -49,7 +58,15 @@ shrimply-resource-pipeline.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika-video-render.workspace = true
+shrimply-blender-core.workspace = true
+shrimply-editing-runtime.workspace = true
+shrimply-editor-state = { workspace = true, features = ["audio"] }
+shrimply-fcpxml-parser.workspace = true
+shrimply-kdenlive-parser.workspace = true
+shrimply-otio-parser.workspace = true
+shrimply-premiere-parser.workspace = true
 shrimply-preview-render-vulkan.workspace = true
+shrimply-resolve-parser.workspace = true
 shrimply-rpc.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
@@ -76,17 +93,12 @@ windows = { workspace = true, features = ["Foundation", "UI", "UI_ViewManagement
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika = { workspace = true, features=["video"] }
 shrimply-project-evaluation.workspace = true
-shrimply-editing-api.workspace = true
-shrimply-timeline-edit.workspace = true
 shrimply-player-core.workspace = true
-shrimply-property-transfer.workspace = true
-shrimply-asset.workspace = true
 shrimply-background.workspace = true
 ebi-core.workspace = true
 shrimply-visual-core.workspace = true
 shrimply-visual-modifiers.workspace = true
 panko-media.workspace = true
-shrimply-media-import.workspace = true
 js-sys="0.3"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
@@ -95,15 +107,13 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "FilePropertyBag", "Url", "Storage", "Location", "AudioContext", "AnalyserNode", "ChannelSplitterNode", "HtmlAudioElement", "AudioBuffer","MediaStreamAudioDestinationNode","MediaElementAudioSourceNode", "AudioContextState", "AudioNode", "AudioDestinationNode", "AudioBufferSourceNode","AudioParam","GainNode","AudioScheduledSourceNode","ClipboardEvent","DataTransfer", "FileSystemFileHandle", "Clipboard", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", windows, target_os = "macos"))'.dependencies]
-async-channel.workspace = true
 shrimply-project-document = { workspace = true, features = ["preview"] }
 chrono.workspace = true
 pollster = "1"
 ffmpeg-next.workspace = true
 nori-sys.workspace = true
-shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-components-nori = { workspace = true, features = ["copilot"] }
 shrimply-project-evaluation.workspace = true
 shrimply-export-core.workspace = true
-shrimply-audio-engine.workspace = true
 shrimply-preview-provider-nori.workspace = true
 shrimply-trust-core.workspace = true

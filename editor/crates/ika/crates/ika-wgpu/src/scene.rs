@@ -6,11 +6,10 @@ use shrimply_resource_pipeline::cache::Cache;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp};
 
-#[cfg(target_os = "android")]
 const FLAT_SAMPLES: u32 = 1;
-#[cfg(not(target_os = "android"))]
-const FLAT_SAMPLES: u32 = 4;
 const SPATIAL_SAMPLES: u32 = 4;
+const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const IMAGE_CACHE_ENTRIES: usize = 256;
 const _: () = assert!(FLAT_SAMPLES == 1 || FLAT_SAMPLES == SPATIAL_SAMPLES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -219,6 +218,7 @@ struct RetainedLayer {
 struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, std::rc::Rc<CachedImage>>,
+    used_images: Vec<(u64, wgpu::TextureFormat)>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     texture_bindings: HashMap<(wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>>,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
@@ -241,6 +241,7 @@ impl FrameData {
     fn clear(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.video_images.clear();
+        self.used_images.clear();
         self.shader_images.clear();
         self.texture_bindings.clear();
         self.tiles.clear();
@@ -317,7 +318,7 @@ pub struct GpuRenderer {
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     retained_layers: Cache<TileKey, RetainedLayer>,
     prev_texture_bindings: HashMap<(wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>>,
-    input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
+    input_textures: HashMap<u64, (Arc<wgpu::BindGroup>, bool)>,
     #[cfg(target_arch = "wasm32")]
     external_pipeline: std::cell::OnceCell<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     #[cfg(target_arch = "wasm32")]
@@ -402,7 +403,7 @@ impl GpuRenderer {
             mip_sampler,
             repeat_sampler,
             white,
-            images: Cache::new(128 * 1024 * 1024, 256),
+            images: Cache::new(IMAGE_CACHE_BYTES, IMAGE_CACHE_ENTRIES),
             sampled_tiles: Cache::new(16 * 1024 * 1024, 256),
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
@@ -539,8 +540,12 @@ impl GpuRenderer {
         textures: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         for (id, view) in textures {
+            let normalized = matches!(
+                view.texture().format(),
+                RGBA | wgpu::TextureFormat::Bgra8Unorm
+            );
             let bind = Arc::new(self.bind_image(&self.linear_sampler, &view));
-            self.input_textures.insert(id, bind);
+            self.input_textures.insert(id, (bind, normalized));
         }
         let result = self.render(size, commands, target, clear);
         self.input_textures.clear();
@@ -605,6 +610,7 @@ impl GpuRenderer {
         let size = region.size;
         crate::check_dimensions(&self.device, size)?;
         self.materials.begin_frame();
+        self.meshes.begin_frame();
         // Child render passes resolve before the parent draws their textures.
         let mut root = Vec::with_capacity(commands.len());
         let mut encoder = self
@@ -630,6 +636,7 @@ impl GpuRenderer {
             target: target.clone(),
             filter: None,
         });
+        self.meshes.end_frame();
         self.materials.upload_inputs(&self.device, &self.queue)?;
         let [vertices, indices, paints, stops, clips, edges] = &mut self.uploads;
         let vertex = vertices.write(
@@ -872,11 +879,10 @@ impl GpuRenderer {
                 }),
             } = &command
                 && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
-                // These matrices commute with multisample resolve without clamping.
-                && [red, green, blue].into_iter().all(|row| {
-                    row.iter().all(|&value| value >= 0.)
-                        && row.iter().map(|&value| f64::from(value)).sum::<f64>() <= 1.
-                })
+                && [red, green, blue]
+                    .into_iter()
+                    .flatten()
+                    .all(|value| value.is_finite())
             {
                 let child = child.draw_command();
                 if let Command::Draw {
@@ -884,7 +890,7 @@ impl GpuRenderer {
                     projection: None,
                     image: Some(image),
                 } = &child
-                    && image.has_normalized_color()
+                    && self.image_has_normalized_color(image)
                     && geometry.depth.is_none()
                     && (0. ..=1.).contains(&geometry.opacity)
                     && quad_fits_layer(geometry, *child_region, region)
@@ -978,7 +984,7 @@ impl GpuRenderer {
                             sampling,
                             premultiplied,
                         }) => (
-                            self.image(revision, size, pixels, false, sampling)?,
+                            self.image(revision, size, pixels, false, sampling, &mut frame.used_images)?,
                             image_flags(sampling, premultiplied),
                             None,
                         ),
@@ -1009,7 +1015,7 @@ impl GpuRenderer {
                         Some(Image::Input(id)) => (
                             self.input_textures
                                 .get(&id)
-                                .cloned()
+                                .map(|(bind, _)| bind.clone())
                                 .ok_or("Ika render input was not imported")?,
                             image_flags(ImageSampling::Linear, true),
                             None,
@@ -1030,7 +1036,14 @@ impl GpuRenderer {
                             pixels,
                             uv,
                         }) => (
-                            self.image(revision, size, pixels, true, ImageSampling::Nearest)?,
+                            self.image(
+                                revision,
+                                size,
+                                pixels,
+                                true,
+                                ImageSampling::Nearest,
+                                &mut frame.used_images,
+                            )?,
                             3,
                             Some(uv),
                         ),
@@ -1091,10 +1104,12 @@ impl GpuRenderer {
                             texture.size,
                             pixels,
                             format,
+                            &mut frame.used_images,
                         )?);
                     }
                     let mut program = self.meshes.prepare(
                         &self.device,
+                        &self.queue,
                         &self.scene_layout,
                         self.format,
                         [mesh.vertex, mesh.fragment],
@@ -1303,10 +1318,10 @@ impl GpuRenderer {
                     let child_target = if inherited {
                         crate::check_dimensions(&self.device, child_region.size)?;
                         region
-                    } else if depth && effect.is_normal() {
+                    } else if effect.is_normal() {
                         crate::check_dimensions(&self.device, child_region.size)?;
-                        // Camera motion changes the tight crop constantly. Bucket the
-                        // attachments, then retain the exact crop for scissoring and UVs.
+                        // Animated crops change constantly. Bucket scratch attachments
+                        // and sample only the exact crop UVs (scissored when depth is active).
                         Region {
                             size: std::array::from_fn(|axis| {
                                 let side = child_region.size[axis];
@@ -1492,6 +1507,16 @@ impl GpuRenderer {
         Ok(self.image_binding(image, false, sampling))
     }
 
+    fn image_has_normalized_color(&self, image: &Image<'_>) -> bool {
+        match image {
+            Image::Input(id) => self
+                .input_textures
+                .get(id)
+                .is_some_and(|(_, normalized)| *normalized),
+            _ => image.has_normalized_color(),
+        }
+    }
+
     fn image(
         &mut self,
         revision: u64,
@@ -1499,13 +1524,14 @@ impl GpuRenderer {
         pixels: &[u8],
         repeat: bool,
         sampling: ImageSampling,
+        used: &mut Vec<(u64, wgpu::TextureFormat)>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
         let format = if repeat {
             wgpu::TextureFormat::R8Unorm
         } else {
             RGBA
         };
-        let image = self.cached_image(revision, size, pixels, format)?;
+        let image = self.cached_image(revision, size, pixels, format, used)?;
         Ok(self.image_binding(&image, repeat, sampling))
     }
 
@@ -1532,25 +1558,45 @@ impl GpuRenderer {
         size: [u32; 2],
         pixels: &[u8],
         format: wgpu::TextureFormat,
+        used: &mut Vec<(u64, wgpu::TextureFormat)>,
     ) -> Result<Arc<CachedImage>, String> {
-        let device = &self.device;
-        let queue = &self.queue;
-        gpu::cache_try_get_or_insert(&mut self.images, (revision, format), || {
-            crate::check_dimensions(device, size)?;
-            let pixel_bytes = (size[0] as usize)
-                .checked_mul(size[1] as usize)
-                .and_then(|count| count.checked_mul(image_block_size(format) as usize));
-            if pixel_bytes != Some(pixels.len()) {
-                return Err("image pixels do not match its dimensions".into());
-            }
-            Ok((
-                CachedImage {
-                    view: image_view(device, queue, size, pixels, format),
-                    bindings: Default::default(),
-                },
-                pixels.len(),
-            ))
-        })
+        let key = (revision, format);
+        if !used.contains(&key) {
+            used.push(key);
+        }
+        if let Some(image) = self.images.get(&key) {
+            return Ok(image);
+        }
+        crate::check_dimensions(&self.device, size)?;
+        let pixel_bytes = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|count| count.checked_mul(image_block_size(format) as usize));
+        if pixel_bytes != Some(pixels.len()) {
+            return Err("image pixels do not match its dimensions".into());
+        }
+        let (used_bytes, used_entries) = self.images.usage();
+        let reusable = (used_bytes.saturating_add(pixels.len()) > IMAGE_CACHE_BYTES
+            || used_entries >= IMAGE_CACHE_ENTRIES)
+            .then(|| {
+                self.images.take_oldest_matching(|candidate, image| {
+                    let texture = image.view.texture();
+                    !used.contains(candidate)
+                        && candidate.1 == format
+                        && [texture.width(), texture.height()] == size
+                })
+            })
+            .flatten();
+        let image = if let Some(image) = reusable {
+            write_image_pixels(&self.queue, image.view.texture(), size, pixels, format);
+            image
+        } else {
+            Arc::new(CachedImage {
+                view: image_view(&self.device, &self.queue, size, pixels, format),
+                bindings: Default::default(),
+            })
+        };
+        self.images.insert(key, image.clone(), pixels.len());
+        Ok(image)
     }
 
     fn stroke_buffer(&mut self, points: &Arc<Vec<[f64; 3]>>) -> Result<Arc<CachedStroke>, String> {
@@ -2192,6 +2238,25 @@ fn image_block_size(format: wgpu::TextureFormat) -> u32 {
         .expect("uncompressed image texture format")
 }
 
+fn write_image_pixels(
+    queue: &wgpu::Queue,
+    image: &wgpu::Texture,
+    size: [u32; 2],
+    pixels: &[u8],
+    format: wgpu::TextureFormat,
+) {
+    queue.write_texture(
+        image.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size[0] * image_block_size(format)),
+            rows_per_image: Some(size[1]),
+        },
+        image.size(),
+    );
+}
+
 fn image_view(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2207,16 +2272,7 @@ fn image_view(
         1,
         wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
     );
-    queue.write_texture(
-        image.as_image_copy(),
-        pixels,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size[0] * image_block_size(format)),
-            rows_per_image: Some(size[1]),
-        },
-        image.size(),
-    );
+    write_image_pixels(queue, &image, size, pixels, format);
     view
 }
 

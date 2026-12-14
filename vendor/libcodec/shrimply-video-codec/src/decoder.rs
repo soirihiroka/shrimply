@@ -217,10 +217,12 @@ impl DecoderOptions<'_> {
             let codec = ffmpeg::decoder::find(parameters.id())
                 .ok_or_else(|| format!("No software video decoder for {:?}", parameters.id()))?;
             let capabilities = codec.capabilities();
-            let (kind, count) = if capabilities.contains(Capabilities::SLICE_THREADS) {
-                (threading::Type::Slice, 4)
-            } else if capabilities.contains(Capabilities::FRAME_THREADS) {
-                (threading::Type::Frame, 2)
+            let threads = std::thread::available_parallelism()
+                .map_or(4, |n| n.get().clamp(2, 6));
+            let (kind, count) = if capabilities.contains(Capabilities::FRAME_THREADS) {
+                (threading::Type::Frame, threads)
+            } else if capabilities.contains(Capabilities::SLICE_THREADS) {
+                (threading::Type::Slice, threads.min(4))
             } else {
                 (threading::Type::None, 1)
             };

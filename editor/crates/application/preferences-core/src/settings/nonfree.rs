@@ -12,7 +12,7 @@ use shrimply_i18n::text;
 
 use super::desktop::AsyncTask;
 use crate::remote::{
-    ControlKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsNotice,
+    CodecCommand, ControlKind, DesktopCommand, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsNotice,
     SettingsRow,
 };
 
@@ -56,6 +56,10 @@ impl Settings {
         self.task.pending()
     }
 
+    pub(super) fn has_overlay(&self) -> bool {
+        self.task.pending() || self.offer.is_some()
+    }
+
     pub(super) fn decorate(&mut self, document: &mut SettingsDocument) {
         let Some(base) = packages::remote() else {
             return;
@@ -69,10 +73,10 @@ impl Settings {
                         body: offer.agreement.clone(),
                         close_label: text("Cancel").into_owned(),
                         document_layout: true,
-                        command: Some(SettingsCommand::DesktopCodecCancel),
+                        command: Some(SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Cancel))),
                         choices: vec![SettingsAction::command(
                             text("Agree and Download"),
-                            SettingsCommand::DesktopCodecAccept,
+                            SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Accept)),
                         )],
                     });
                     self.offer = Some(offer);
@@ -105,15 +109,15 @@ impl Settings {
                     let (vendor_label, vendor_cmd) = if installed {
                         (
                             "Blackmagic".to_owned(),
-                            SettingsCommand::DesktopCodecEnable {
+                            SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Enable {
                                 codec: ext.clone(),
                                 value: true,
-                            },
+                            })),
                         )
                     } else {
                         (
                             format!("Blackmagic ({})", text("Install")),
-                            SettingsCommand::DesktopCodecInstall { codec: ext.clone() },
+                            SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Install(ext.clone()))),
                         )
                     };
                     let selected = usize::from(installed && codec.enabled());
@@ -129,10 +133,10 @@ impl Settings {
                             choices: vec![
                                 SettingsAction::command(
                                     "libcodec",
-                                    SettingsCommand::DesktopCodecEnable {
+                                    SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Enable {
                                         codec: ext,
                                         value: false,
-                                    },
+                                    })),
                                 ),
                                 SettingsAction::command(vendor_label, vendor_cmd),
                             ],
@@ -145,10 +149,10 @@ impl Settings {
                         codec.title(),
                         ControlKind::Toggle {
                             selected: active,
-                            command: SettingsCommand::DesktopCodecEnable {
+                            command: SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Enable {
                                 codec: ext,
                                 value: !active,
-                            },
+                            })),
                         },
                     )
                     .enabled(enabled)
@@ -159,7 +163,7 @@ impl Settings {
                         vec![
                             SettingsAction::command(
                                 text("Install"),
-                                SettingsCommand::DesktopCodecInstall { codec: ext },
+                                SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Install(ext))),
                             )
                             .enabled(enabled),
                         ],
@@ -173,13 +177,11 @@ impl Settings {
         page.groups.push(SettingsGroup::new("Nonfree Codecs", rows));
     }
 
-    pub(super) fn apply(&mut self, command: &SettingsCommand) -> Result<(), String> {
+    pub(super) fn apply(&mut self, command: &CodecCommand) -> Result<(), String> {
         let base = packages::remote().ok_or("Codec downloads are unavailable")?;
         let lookup = |ext: &str| Codec::for_extension(ext).ok_or("Unknown vendor codec");
         match command {
-            SettingsCommand::DesktopCodecInstall { codec }
-                if !self.task.pending() && self.offer.is_none() =>
-            {
+            CodecCommand::Install(codec) if !self.task.pending() && self.offer.is_none() => {
                 let codec = lookup(codec)?;
                 self.fetching = true;
                 self.task.start_async(async move {
@@ -189,8 +191,8 @@ impl Settings {
                         .map_err(|e| e.to_string())
                 });
             }
-            SettingsCommand::DesktopCodecCancel => self.offer = None,
-            SettingsCommand::DesktopCodecAccept if !self.task.pending() => {
+            CodecCommand::Cancel => self.offer = None,
+            CodecCommand::Accept if !self.task.pending() => {
                 let offer = self.offer.take().ok_or("No codec agreement is open")?;
                 self.fetching = false;
                 self.task.start_async(async move {
@@ -200,7 +202,7 @@ impl Settings {
                         .map_err(|e| e.to_string())
                 });
             }
-            SettingsCommand::DesktopCodecEnable { codec, value } => {
+            CodecCommand::Enable { codec, value } => {
                 let codec = lookup(codec)?;
                 if *value && !codec.installed() {
                     return Err("Install the codec before enabling it".into());
@@ -209,7 +211,9 @@ impl Settings {
                     codec.set_enabled(*value).map_err(|e| e.to_string())?;
                 }
             }
-            _ => return Err("Codec action is unavailable".into()),
+            CodecCommand::Install(_) | CodecCommand::Accept => {
+                return Err("Codec action is unavailable".into());
+            }
         }
         Ok(())
     }

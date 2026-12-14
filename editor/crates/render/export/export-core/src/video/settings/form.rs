@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use shrimply_caption_export_core::CaptionFormat;
+use crate::captions::CaptionFormat;
 use shrimply_i18n::text;
 use shrimply_project_document::project::Project;
 
@@ -386,7 +386,7 @@ fn build_schema(
     } else if kind == EncoderKind::Vaapi && f.values["b_frames"].as_u64().is_some_and(|v| v > 2) {
         f.set("b_frames", 2);
     }
-    let subs = shrimply_caption_export_core::exportable_tracks(project)
+    let subs = crate::captions::exportable_tracks(project)
         .take(2)
         .count();
     if subs == 0 || container.subtitle_codec().is_none() {

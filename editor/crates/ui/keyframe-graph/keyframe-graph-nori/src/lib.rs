@@ -9,7 +9,7 @@ use shrimply_components_nori::{
     canvas::{Rect, Stroke, StrokeKind, TimelinePainter, Vec2, vec2},
     cursor,
 };
-use shrimply_discrete_keyframe_graph_nori as discrete;
+mod discrete;
 use uuid::Uuid;
 
 mod controller;
@@ -196,7 +196,7 @@ pub(crate) fn draw_state(
     scrollbar: Option<nori::scrollbar::Scrollbar>,
     overscroll: Option<(ui::Edge, f64)>,
 ) {
-    let theme = shrimply_cross_ui_theme::current();
+    let theme = nori_theme::ambient::current();
     let (w, ch, domain, step) = (plot.width, plot.height, plot.domain, plot.frame_step);
     let accent = state.accent_color;
     painter.rect_filled(rect(0.0, 0.0, w, height), 0, theme.view_bg);

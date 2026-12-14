@@ -841,8 +841,20 @@ fn decode_batch(
                 .discard_frames();
             return true;
         }
+        if !cfg!(target_os = "android")
+            && entry.source.kind == Kind::Video
+            && !entry.source.is_raw_video()
+            && let Some(decoder) = entry.decoder.as_mut()
+        {
+            entry.frame = None;
+            decoder.discard_frames();
+            return true;
+        }
         false
     });
+    if !cfg!(target_os = "android") {
+        trim_decoders(cache, decoder_limit);
+    }
 
     // Deduplicate independent uncached stills (excluding cached errors on the same key)
     // and decode >= 2 concurrently via Scheduler while temporal decodes run on caller.

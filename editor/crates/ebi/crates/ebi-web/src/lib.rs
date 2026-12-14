@@ -5,7 +5,13 @@ use ebi_core::{Animation, Fraction, math::to_f64};
 use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Recording, Renderer, Scene, TextureBake, VideoMode, wgpu};
 use panko_core::{Time, frame_count, nonnegative_frame_index};
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{
+    fmt::Display,
+    future::poll_fn,
+    sync::{Arc, Mutex},
+    task::{Poll, Waker},
+    time::Duration,
+};
 use wasm_bindgen::prelude::*;
 
 mod editor;
@@ -16,7 +22,7 @@ mod playback;
 
 use evaluation::Evaluation;
 
-const VIDEO_WAIT_ATTEMPTS: usize = 1800;
+const VIDEO_WAIT_TIMEOUT_MS: f64 = 30_000.0;
 const TEXTURE_BAKE_BUDGET: usize = 128;
 
 pub(crate) fn js_err(error: impl Display) -> JsError {
@@ -165,11 +171,31 @@ impl WebGpuSurface {
     }
 }
 
+#[derive(Default)]
+struct VideoWake {
+    ready: bool,
+    waker: Option<Waker>,
+}
+
+impl VideoWake {
+    fn notify(wake: &Arc<Mutex<Self>>) {
+        let waker = {
+            let mut state = wake.lock().expect("video wake");
+            state.ready = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
 #[wasm_bindgen]
 pub struct Player {
     surface: WebGpuSurface,
     graphics: Graphics,
     renderer: Renderer,
+    video_wake: Arc<Mutex<VideoWake>>,
     scene: Option<Scene>,
     presented: Option<Arc<Recording>>,
 }
@@ -190,6 +216,10 @@ impl Player {
             fonts::load_defaults().await?;
         }
         let mut renderer = Renderer::default();
+        *renderer.video_decoder_mut() = ika::video::BrowserDecoder::for_scene();
+        let video_wake = Arc::new(Mutex::new(VideoWake::default()));
+        let wake_state = video_wake.clone();
+        renderer.set_video_waker(Some(Arc::new(move || VideoWake::notify(&wake_state))));
         renderer.set_video_webgpu(
             graphics.device.clone(),
             graphics.queue.clone(),
@@ -199,6 +229,7 @@ impl Player {
             surface: surface.expect("player surface"),
             graphics,
             renderer,
+            video_wake,
             scene: None,
             presented: None,
         })
@@ -245,12 +276,14 @@ impl Player {
             return self.graphics.playback.ready();
         };
         let time = playback_time(scene.animation(), milliseconds)?;
-        for _ in 0..VIDEO_WAIT_ATTEMPTS {
+        let deadline = js_sys::Date::now() + VIDEO_WAIT_TIMEOUT_MS;
+        while js_sys::Date::now() < deadline {
             self.graphics.playback.ready()?;
+            self.video_wake.lock().expect("video wake").ready = false;
             if self.renderer.prepare_video_start(scene, time) {
                 return Ok(());
             }
-            wait_for_video_progress().await?;
+            wait_for_video_progress(&self.video_wake).await?;
         }
         Err(JsError::new("timed out preparing Ebi video"))
     }
@@ -305,12 +338,14 @@ impl Player {
         if !wait_for_frame {
             return self.draw_with_bakes(time, mode).await;
         }
-        for _ in 0..VIDEO_WAIT_ATTEMPTS {
+        let deadline = js_sys::Date::now() + VIDEO_WAIT_TIMEOUT_MS;
+        while js_sys::Date::now() < deadline {
+            self.video_wake.lock().expect("video wake").ready = false;
             if self.draw_with_bakes(time, mode).await? {
                 self.graphics.playback.wait_for_pending(0).await?;
                 return Ok(true);
             }
-            wait_for_video_progress().await?;
+            wait_for_video_progress(&self.video_wake).await?;
         }
         Err(JsError::new("timed out presenting an Ebi frame"))
     }
@@ -349,20 +384,44 @@ impl Player {
     }
 }
 
-async fn wait_for_video_progress() -> Result<(), JsError> {
-    let wait = js_sys::Promise::new(&mut |accept, _| {
-        if let Some(window) = web_sys::window()
-            && window
-                .set_timeout_with_callback_and_timeout_and_arguments_0(&accept, 16)
-                .is_ok()
-        {
-            return;
+struct TimeoutGuard {
+    window: web_sys::Window,
+    id: i32,
+    _cb: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        self.window.clear_timeout_with_handle(self.id);
+    }
+}
+
+async fn wait_for_video_progress(wake: &Arc<Mutex<VideoWake>>) -> Result<(), JsError> {
+    let wake_timeout = wake.clone();
+    let Some(_timer) = web_sys::window().and_then(|window| {
+        let cb = wasm_bindgen::closure::Closure::once(move || VideoWake::notify(&wake_timeout));
+        window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), 16)
+            .ok()
+            .map(|id| TimeoutGuard {
+                window,
+                id,
+                _cb: cb,
+            })
+    }) else {
+        return Ok(());
+    };
+    poll_fn(|cx| {
+        let mut state = wake.lock().expect("video wake");
+        if state.ready {
+            state.ready = false;
+            Poll::Ready(())
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
         }
-        let _ = accept.call0(&JsValue::UNDEFINED);
-    });
-    wasm_bindgen_futures::JsFuture::from(wait)
-        .await
-        .map_err(|_| JsError::new("video frame wait failed"))?;
+    })
+    .await;
     Ok(())
 }
 

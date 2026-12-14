@@ -47,7 +47,7 @@ impl Control {
                 Kind::Selector => Edit::Select(v.into()),
                 Kind::Boolean => Edit::Toggle(v.parse().map_err(|_| "Invalid toggle value")?),
                 Kind::Number => Edit::Number(
-                    shrimply_components_core::number::parse_fraction(v)
+                    shrimply_components_nori::number::parse_fraction(v)
                         .ok_or("Invalid speech parameter")?,
                 ),
                 _ => return Err("Unsupported speech input".into()),

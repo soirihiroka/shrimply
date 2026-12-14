@@ -6,7 +6,7 @@ use shrimply_i18n::text;
 use crate::{
     self as preferences, SharedPreferences,
     remote::{
-        SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsRow, SourcePicker,
+        DesktopCommand, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsRow, SourcePicker,
     },
 };
 
@@ -94,6 +94,14 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn has_overlay(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if self.nonfree.has_overlay() {
+            return true;
+        }
+        self.blender_picker || self.copilot_login.is_some()
+    }
+
     pub(super) fn close(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.nonfree.close();
@@ -132,8 +140,8 @@ impl Settings {
                 accept_label: String::new(),
                 folder: false,
                 mixed: false,
-                complete: SettingsCommand::DesktopBlenderSet,
-                cancel: SettingsCommand::DesktopBlenderCancel,
+                complete: SettingsCommand::Desktop(DesktopCommand::BlenderSet),
+                cancel: SettingsCommand::Desktop(DesktopCommand::BlenderCancel),
             });
         }
         super::copilot::poll();
@@ -159,9 +167,9 @@ impl Settings {
             );
             let ready = !self.blender.pending();
             let (label, command) = if binary.is_some() {
-                ("Clear", SettingsCommand::DesktopBlenderClear)
+                ("Clear", SettingsCommand::Desktop(DesktopCommand::BlenderClear))
             } else {
-                ("Choose…", SettingsCommand::DesktopBlenderPick)
+                ("Choose…", SettingsCommand::Desktop(DesktopCommand::BlenderPick))
             };
             let mut rows = vec![SettingsRow::actions(
                 text("Blender Binary"),
@@ -202,7 +210,7 @@ impl Settings {
                             } else {
                                 "Install"
                             }),
-                            SettingsCommand::DesktopCliInstall,
+                            SettingsCommand::Desktop(DesktopCommand::CliInstall),
                         )
                         .enabled(!self.cli.pending()),
                     ],
@@ -215,40 +223,33 @@ impl Settings {
     pub(super) fn apply(
         &mut self,
         store: &SharedPreferences,
-        command: &SettingsCommand,
+        command: &DesktopCommand,
         path: Option<&Path>,
     ) -> Result<(), String> {
-        use SettingsCommand as C;
+        use DesktopCommand as D;
         match command {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            C::DesktopCodecInstall { .. }
-            | C::DesktopCodecCancel
-            | C::DesktopCodecAccept
-            | C::DesktopCodecEnable { .. } => self.nonfree.apply(command)?,
-            C::DesktopCopilotInstall
-            | C::DesktopCopilotLogin
-            | C::DesktopCopilotBrowserOpened { .. }
-            | C::DesktopCopilotMessage { .. }
-            | C::DesktopCopilotCancel { .. }
-            | C::DesktopCopilotLogout
-            | C::DesktopCopilotSetInline { .. } => {
-                self.copilot.apply(command, &mut self.copilot_login)?
-            }
-            C::DesktopCliInstall if !self.cli.pending() => self.check_cli(true),
-            C::DesktopBlenderPick if !self.blender.pending() => self.blender_picker = true,
-            C::DesktopBlenderCancel => self.blender_picker = false,
-            C::DesktopBlenderClear if !self.blender.pending() => {
+            D::Codec(codec) => self.nonfree.apply(codec)?,
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+            D::Codec(_) => return Err("Codec downloads are unavailable".into()),
+            D::Copilot(copilot) => self.copilot.apply(copilot, &mut self.copilot_login)?,
+            D::CliInstall if !self.cli.pending() => self.check_cli(true),
+            D::BlenderPick if !self.blender.pending() => self.blender_picker = true,
+            D::BlenderCancel => self.blender_picker = false,
+            D::BlenderClear if !self.blender.pending() => {
                 self.error = None;
                 preferences::apply_blender_binary(store, None);
             }
-            C::DesktopBlenderSet if self.blender_picker && !self.blender.pending() => {
+            D::BlenderSet if self.blender_picker && !self.blender.pending() => {
                 self.blender_picker = false;
                 self.error = None;
                 let path = path.ok_or("Blender binary is required")?.to_owned();
                 self.blender
                     .start(move || preferences::validate_blender_binary(&path));
             }
-            _ => return Err("Settings action is unavailable".into()),
+            D::CliInstall | D::BlenderPick | D::BlenderClear | D::BlenderSet => {
+                return Err("Settings action is unavailable".into());
+            }
         }
         Ok(())
     }

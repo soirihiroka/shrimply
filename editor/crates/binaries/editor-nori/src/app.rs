@@ -15,7 +15,7 @@ use crate::inspect;
 #[cfg(not(target_arch = "wasm32"))]
 use nori_winit::accessibility as access;
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_cross_ui_core::editor::{LoadEvent, ProjectLoader, VersionChoice};
+use crate::cross_ui::editor::{LoadEvent, ProjectLoader, VersionChoice};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod caption;
@@ -55,7 +55,7 @@ use shrimply_components_nori::{
     Rect,
     theme::{Style, ThemeColors},
 };
-use shrimply_cross_ui_core::{
+use crate::cross_ui::{
     editor::{EditorSession, project_menu},
     launcher,
 };
@@ -135,7 +135,7 @@ pub enum Action {
     Property(usize, usize),
     Animation(usize, shrimply_inspector_core::control::TimelineToggle),
     Graph(usize),
-    GraphCommand(usize, shrimply_framegraph_nori::FrameGraphCommand),
+    GraphCommand(usize, crate::framegraph::FrameGraphCommand),
     InspectNode(usize),
     ExpandSection(usize),
     Section(usize, shrimply_inspector_core::HeaderCommand),
@@ -233,7 +233,7 @@ enum Command {
     ApplyColor(preferences::PreferenceId),
     Spin(
         String,
-        shrimply_components_core::number::NumberConfig,
+        shrimply_components_nori::number::NumberConfig,
         settings::NumberTarget,
     ),
     Caption(caption::Edit),
@@ -282,8 +282,8 @@ enum Command {
     DeleteFoldedTrack,
     ChooseExport,
     CancelExport,
-    DeleteProject(shrimply_cross_ui_core::launcher::ProjectEntry),
-    ConfirmDeleteProject(shrimply_cross_ui_core::launcher::ProjectEntry),
+    DeleteProject(crate::cross_ui::launcher::ProjectEntry),
+    ConfirmDeleteProject(crate::cross_ui::launcher::ProjectEntry),
 }
 
 #[derive(Clone)]
@@ -1970,7 +1970,7 @@ impl ApplicationHandler<Event> for App {
             let scale = self.window().scale_factor() as f32;
             let appearance = self.appearance();
             let theme = appearance.theme();
-            let document = preferences::remote::appearance_document(&self.preferences);
+            let document = self.settings.snapshot_page(&self.preferences, preferences::PreferencePage::Appearance);
             let text = self.text_options();
             self.settings_text = Some(self.reactive.resource_with(
                 move || wake.request_redraw(),
@@ -2547,7 +2547,7 @@ impl App {
                     let mut response = Choice::new(action.label(), Command::VersionMatch);
                     if matches!(
                         action,
-                        shrimply_cross_ui_core::editor::MatchVersion::RestartService(_)
+                        crate::cross_ui::editor::MatchVersion::RestartService(_)
                     ) {
                         response = response.primary();
                     }

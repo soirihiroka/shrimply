@@ -1,8 +1,0 @@
-[package]
-name = "shrimply-cross-ui-theme"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-nori-theme.workspace = true
-panko = { workspace = true }

@@ -437,12 +437,12 @@ impl ShortcutSettings {
                                 command_key: key.clone(),
                                 clear: SettingsAction::command(
                                     text("Clear Shortcut"),
-                                    SettingsCommand::ShortcutClear { key: key.clone() },
+                                    SettingsCommand::Shortcut(crate::remote::ShortcutCommand::Clear(key.clone())),
                                 )
                                 .enabled(!bindings.is_empty()),
                                 reset: SettingsAction::command(
                                     text("Restore Default"),
-                                    SettingsCommand::ShortcutReset { key },
+                                    SettingsCommand::Shortcut(crate::remote::ShortcutCommand::Reset(key)),
                                 )
                                 .enabled(keymap.0.contains_key(cmd.id())),
                             }),
@@ -476,7 +476,7 @@ impl ShortcutSettings {
                     body: text("Restore the default shortcuts for every command?").into_owned(),
                     choices: vec![SettingsAction::command(
                         text("Reset All"),
-                        SettingsCommand::ShortcutResetAll,
+                        SettingsCommand::Shortcut(crate::remote::ShortcutCommand::ResetAll),
                     )],
                 }),
             )
@@ -490,7 +490,10 @@ impl ShortcutSettings {
         next: &mut Keymap,
         command: &crate::remote::SettingsCommand,
     ) -> Result<(), String> {
-        use crate::remote::SettingsCommand as C;
+        use crate::remote::{SettingsCommand as C, ShortcutCommand as S};
+        let C::Shortcut(shortcut) = command else {
+            return Err(text("Unknown shortcut command").into_owned());
+        };
         let lookup = |key: &str| {
             Command::from_id(key)
                 .filter(|&cmd| cmd.available(self.platform))
@@ -502,8 +505,8 @@ impl ShortcutSettings {
                 &[("command", text(cmd.label()).into_owned())],
             )
         };
-        match command {
-            C::ShortcutSet { key, chord } => {
+        match shortcut {
+            S::Set { key, chord } => {
                 let cmd = lookup(key)?;
                 let chord: Chord = chord
                     .as_deref()
@@ -528,10 +531,10 @@ impl ShortcutSettings {
                 }
                 next.0.insert(cmd.id().into(), Some(chord.to_string()));
             }
-            C::ShortcutClear { key } => {
+            S::Clear(key) => {
                 next.0.insert(lookup(key)?.id().into(), None);
             }
-            C::ShortcutReset { key } => {
+            S::Reset(key) => {
                 let cmd = lookup(key)?;
                 next.0.remove(cmd.id());
                 for p in Platform::ALL {
@@ -542,8 +545,7 @@ impl ShortcutSettings {
                     }
                 }
             }
-            C::ShortcutResetAll => next.0.clear(),
-            _ => return Err(text("Unknown shortcut command").into_owned()),
+            S::ResetAll => next.0.clear(),
         }
         Ok(())
     }

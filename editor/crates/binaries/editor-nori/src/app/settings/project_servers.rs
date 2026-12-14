@@ -1,10 +1,10 @@
 use async_channel::{Receiver, TryRecvError};
-use shrimply_components_core::presentation::format_bytes;
+use shrimply_components_nori::presentation::format_bytes;
 use shrimply_editor_state::preferences::{
     self, SharedPreferences,
     remote::{
         ControlKind, DiscoveredServerInfo, DiscoveryState, FormField, FormSpec, FormSubmit,
-        FormTarget, ServerKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
+        FormTarget, ServerCommand, ServerKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
         SettingsListRow, SettingsRow, SignInState, server_connection, server_info_row,
         server_url_row,
     },
@@ -242,14 +242,14 @@ impl Settings {
                     actions: vec![
                         SettingsAction::command(
                             text("Config"),
-                            SettingsCommand::ServerConfig {
+                            SettingsCommand::Server(ServerCommand::Config {
                                 kind: ServerKind::Project,
                                 url: url.clone(),
-                            },
+                            }),
                         ),
                         SettingsAction::command(
                             text("Delete Server"),
-                            SettingsCommand::ProjectServerRemove { url: url.clone() },
+                            SettingsCommand::Server(ServerCommand::ProjectRemove(url.clone())),
                         )
                         .enabled(!pending),
                     ],
@@ -331,7 +331,7 @@ impl Settings {
             server_connection(
                 connection,
                 !config.storage_pending() && !self.pending(),
-                SettingsCommand::ProjectServerCheck { url: url.clone() },
+                SettingsCommand::Server(ServerCommand::ProjectCheck(url.clone())),
             ),
             SettingsGroup::new("Storage", storage),
         ]
@@ -340,14 +340,14 @@ impl Settings {
     pub(super) fn apply(
         &mut self,
         store: &SharedPreferences,
-        command: SettingsCommand,
+        command: ServerCommand,
     ) -> Result<(), String> {
         if self.pending() {
             return Err("Project server sign-in is already running".into());
         }
         self.error = None;
         match command {
-            SettingsCommand::ServerDiscover { kind } => {
+            ServerCommand::Discover(kind) => {
                 self.discovery_kind = Some(kind);
                 self.discovery = Query::spawn(move || match kind {
                     ServerKind::Project => service::discovery::discover(),
@@ -364,10 +364,10 @@ impl Settings {
                 });
                 Ok(())
             }
-            SettingsCommand::ProjectServerRemove { url } => {
+            ServerCommand::ProjectRemove(url) => {
                 service::update_server(store, Some(&url), None)
             }
-            SettingsCommand::ProjectServerSignIn {
+            ServerCommand::ProjectSignIn {
                 previous,
                 address,
                 username,

@@ -20,7 +20,7 @@ use crate::{
     PreviewDownsampleMethod, PreviewUpsampleMethod, SharedPreferences, VISUAL_DURATION_SCALE,
     remote::{
         ActionTarget, ControlKind, FormField, FormSpec, FormSubmit, FormTarget, SearchResult,
-        ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
+        ServerCommand, ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
         SettingsGroup, SettingsListRow, SettingsPage, SettingsRow, preference_pages,
         server_connection, server_info_row, server_url_row,
     },
@@ -267,22 +267,21 @@ impl Preferences {
                 SettingsListRow {
                     label: endpoint.clone(),
                     subtitle,
+                    icon: "network-server-symbolic".into(),
                     enabled: true,
                     selected: false,
                     select: None,
                     actions: vec![
                         SettingsAction::command(
                             text("Config"),
-                            SettingsCommand::ServerConfig {
+                            SettingsCommand::Server(ServerCommand::Config {
                                 kind: ServerKind::Inference,
                                 url: endpoint.clone(),
-                            },
+                            }),
                         ),
                         SettingsAction::command(
                             text("Delete Server"),
-                            SettingsCommand::ServerRemove {
-                                url: endpoint.clone(),
-                            },
+                            SettingsCommand::Server(ServerCommand::Remove(endpoint.clone())),
                         ),
                     ],
                     ..Default::default()
@@ -363,10 +362,10 @@ impl Preferences {
                     .map(|d| {
                         SettingsAction::command(
                             device_label(d),
-                            SettingsCommand::ServerDevice {
+                            SettingsCommand::Server(ServerCommand::Device {
                                 url: url.to_owned(),
                                 device: d.id.clone(),
-                            },
+                            }),
                         )
                     })
                     .collect();
@@ -448,42 +447,55 @@ impl Preferences {
             server_connection(
                 connection,
                 !checking,
-                SettingsCommand::ServerCheck {
-                    url: url.to_owned(),
-                },
+                SettingsCommand::Server(ServerCommand::Check(url.to_owned())),
             ),
         );
         sections
     }
 
-    pub fn snapshot_with(
+    pub fn is_searching(&self) -> bool {
+        !self.search_query.is_empty()
+    }
+
+    pub fn snapshot_for(
         &mut self,
         store: &SharedPreferences,
-        decorate: impl FnOnce(&mut SettingsDocument),
+        active_page: Option<PreferencePage>,
+        decorate: impl FnOnce(&mut SettingsDocument, bool),
     ) -> SettingsDocument {
-        preferences::refresh(store);
-        self.poll_servers();
+        let full = !self.search_query.is_empty() || active_page.is_none();
+        let need_page = |page: PreferencePage| full || active_page == Some(page);
+        let need_servers = need_page(PreferencePage::Servers) || self.inference_config.is_some();
         let snap = preferences::snapshot(store);
-        self.servers
-            .retain(|url, _| snap.compute_server_urls.contains(url));
-        self.requests
-            .retain(|url, _| snap.compute_server_urls.contains(url));
-        self.device_errors
-            .retain(|url, _| snap.compute_server_urls.contains(url));
-        for endpoint in &snap.compute_server_urls {
-            if !self.servers.contains_key(endpoint) && !self.requests.contains_key(endpoint) {
-                self.request_server(endpoint.clone(), None);
+        let compute_group = if need_servers {
+            self.poll_servers();
+            self.servers
+                .retain(|url, _| snap.compute_server_urls.contains(url));
+            self.requests
+                .retain(|url, _| snap.compute_server_urls.contains(url));
+            self.device_errors
+                .retain(|url, _| snap.compute_server_urls.contains(url));
+            for endpoint in &snap.compute_server_urls {
+                if !self.servers.contains_key(endpoint) && !self.requests.contains_key(endpoint) {
+                    self.request_server(endpoint.clone(), None);
+                }
             }
-        }
+            Some(self.compute_servers_group(store))
+        } else {
+            None
+        };
         let mut document = SettingsDocument::new(preference_pages(
             store,
             PreferencePage::ALL,
-            Some(self.compute_servers_group(store)),
+            (!full).then_some(active_page).flatten(),
+            compute_group,
         ));
-        if let Some(page) = document.page_mut("preferences:integrations") {
+        if need_page(PreferencePage::Integrations)
+            && let Some(page) = document.page_mut("preferences:integrations")
+        {
             page.groups.push(google_ai_group(&snap));
         }
-        decorate(&mut document);
+        decorate(&mut document, full);
         if let Some(url) = &self.inference_config {
             if snap.compute_server_urls.contains(url) {
                 document.server_config = Some(ServerConfigPanel {
@@ -494,43 +506,50 @@ impl Preferences {
                 self.inference_config = None;
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        let (label, bytes) = ("Video", self.extra_cache_bytes);
         #[cfg(not(target_arch = "wasm32"))]
-        let (label, bytes) = {
+        if need_page(PreferencePage::Trust) {
             *document
                 .page_mut("preferences:trust")
                 .expect("Trust settings page") = self.trust.page();
-            (
+        }
+        if need_page(PreferencePage::Cache) {
+            #[cfg(target_arch = "wasm32")]
+            let (label, bytes) = ("Video", self.extra_cache_bytes);
+            #[cfg(not(target_arch = "wasm32"))]
+            let (label, bytes) = (
                 "Downloaded assets",
                 shrimply_asset::remote::cached_bytes() as u64 + self.extra_cache_bytes,
-            )
-        };
-        let display = if bytes > 0 && bytes < 1024 * 1024 {
-            format!("{} KiB", bytes.div_ceil(1024))
-        } else {
-            format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-        };
-        *document
-            .page_mut("preferences:cache")
-            .expect("Cache settings page") = SettingsPage::for_preference(
-            PreferencePage::Cache,
-            vec![
-                SettingsGroup::new(label, vec![SettingsRow::text(text("Cached"), display)])
-                    .with_header_action(
-                        SettingsAction::command(
-                            text("Clear cache"),
-                            SettingsCommand::HttpCacheClear,
-                        )
-                        .icon("user-trash-symbolic")
-                        .enabled(bytes != 0),
-                    ),
-            ],
-        );
+            );
+            let display = if bytes > 0 && bytes < 1024 * 1024 {
+                format!("{} KiB", bytes.div_ceil(1024))
+            } else {
+                format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+            };
+            *document
+                .page_mut("preferences:cache")
+                .expect("Cache settings page") = SettingsPage::for_preference(
+                PreferencePage::Cache,
+                vec![
+                    SettingsGroup::new(label, vec![SettingsRow::text(text("Cached"), display)])
+                        .with_header_action(
+                            SettingsAction::command(
+                                text("Clear cache"),
+                                SettingsCommand::HttpCacheClear,
+                            )
+                            .icon("user-trash-symbolic")
+                            .enabled(bytes != 0),
+                        ),
+                ],
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        self.trust.decorate(&mut document);
+        if need_page(PreferencePage::Trust) || self.trust.has_overlay() {
+            self.trust.decorate(&mut document);
+        }
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-        self.desktop.decorate(store, &mut document);
+        if need_page(PreferencePage::Integrations) || self.desktop.has_overlay() {
+            self.desktop.decorate(store, &mut document);
+        }
         register_search(&mut document, &self.search_query);
         document
     }
@@ -542,7 +561,6 @@ impl Preferences {
         path: Option<&Path>,
     ) -> Result<(), String> {
         let _ = path;
-        preferences::refresh(store);
         use SettingsCommand as C;
         let require_server = |url: &str| {
             preferences::snapshot(store)
@@ -553,10 +571,12 @@ impl Preferences {
                 .ok_or_else(|| "Server selection is no longer available".to_owned())
         };
         match command {
-            C::CategorySearch { query } => self.search_query = query.trim().to_lowercase(),
+            C::CategorySearch(query) => self.search_query = query.trim().to_lowercase(),
             #[cfg(not(target_arch = "wasm32"))]
             C::HttpCacheClear => shrimply_asset::remote::clear_cache(),
-            C::PreferencesClose => {
+            #[cfg(target_arch = "wasm32")]
+            C::HttpCacheClear => {}
+            C::Close => {
                 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                 self.desktop.close();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -565,17 +585,10 @@ impl Preferences {
                 }
                 self.inference_config = None;
             }
-            C::ServerConfig {
-                kind: ServerKind::Inference,
-                url,
-            } => {
-                require_server(&url)?;
-                if !self.requests.contains_key(&url) {
-                    self.request_server(url.clone(), None);
-                }
-                self.inference_config = Some(url);
+            C::CloseDialog => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.trust.close_dialog();
             }
-            C::ServerConfigClose => self.inference_config = None,
             C::FontSelectNative { family } => {
                 if family.name().trim().is_empty() {
                     return Err("Font family is required".into());
@@ -629,82 +642,95 @@ impl Preferences {
                     _ => return Err("Preference value has the wrong type".into()),
                 }
             }
-            C::ServerAdd { url } => {
-                let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
-                preferences::update_server_urls(
-                    store,
-                    preferences::KEY_COMPUTE_SERVER_URLS,
-                    |s| &mut s.compute_server_urls,
-                    None,
-                    Some(updated),
-                )?;
+            C::GoogleAiApiKey(key) => {
+                preferences::set_google_ai_api_key(store, key.as_deref().unwrap_or("").trim());
             }
-            C::ServerEdit { previous, url } => {
-                let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
-                preferences::update_server_urls(
-                    store,
-                    preferences::KEY_COMPUTE_SERVER_URLS,
-                    |s| &mut s.compute_server_urls,
-                    Some(&previous),
-                    Some(updated.clone()),
-                )?;
-                self.forget_server(&previous);
-                if self.inference_config.as_deref() == Some(previous.as_str()) {
-                    self.inference_config = Some(updated);
+            C::Server(server) => match server {
+                ServerCommand::Config {
+                    kind: ServerKind::Inference,
+                    url,
+                } => {
+                    require_server(&url)?;
+                    if !self.requests.contains_key(&url) {
+                        self.request_server(url.clone(), None);
+                    }
+                    self.inference_config = Some(url);
                 }
-            }
-            C::ServerRemove { url } => {
-                preferences::update_server_urls(
-                    store,
-                    preferences::KEY_COMPUTE_SERVER_URLS,
-                    |s| &mut s.compute_server_urls,
-                    Some(&url),
-                    None,
-                )?;
-                self.forget_server(&url);
-            }
-            C::GoogleAiApiKeySet { key } => {
-                preferences::set_google_ai_api_key(store, key.trim());
-            }
-            C::GoogleAiApiKeyClear => {
-                preferences::set_google_ai_api_key(store, "");
-            }
-            C::ServerCheck { url } => {
-                require_server(&url)?;
-                if self.requests.contains_key(&url) {
-                    return Err("Server request is already running".into());
+                ServerCommand::CloseConfig => self.inference_config = None,
+                ServerCommand::Add(url) => {
+                    let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
+                    preferences::update_server_urls(
+                        store,
+                        preferences::KEY_COMPUTE_SERVER_URLS,
+                        |s| &mut s.compute_server_urls,
+                        None,
+                        Some(updated),
+                    )?;
                 }
-                self.request_server(url, None);
-            }
-            C::ServerDevice { url, device } => {
-                require_server(&url)?;
-                if self.requests.contains_key(&url) {
-                    return Err("Server request is already running".into());
+                ServerCommand::Edit { previous, url } => {
+                    let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
+                    preferences::update_server_urls(
+                        store,
+                        preferences::KEY_COMPUTE_SERVER_URLS,
+                        |s| &mut s.compute_server_urls,
+                        Some(&previous),
+                        Some(updated.clone()),
+                    )?;
+                    self.forget_server(&previous);
+                    if self.inference_config.as_deref() == Some(previous.as_str()) {
+                        self.inference_config = Some(updated);
+                    }
                 }
-                let available = self
-                    .servers
-                    .get(&url)
-                    .and_then(|r| r.as_ref().ok())
-                    .is_some_and(|s| s.torch.devices.iter().any(|d| d.id == device));
-                if !available {
-                    return Err("Compute device is no longer available".into());
+                ServerCommand::Remove(url) => {
+                    preferences::update_server_urls(
+                        store,
+                        preferences::KEY_COMPUTE_SERVER_URLS,
+                        |s| &mut s.compute_server_urls,
+                        Some(&url),
+                        None,
+                    )?;
+                    self.forget_server(&url);
                 }
-                self.request_server(url, Some(device));
-            }
+                ServerCommand::Check(url) => {
+                    require_server(&url)?;
+                    if self.requests.contains_key(&url) {
+                        return Err("Server request is already running".into());
+                    }
+                    self.request_server(url, None);
+                }
+                ServerCommand::Device { url, device } => {
+                    require_server(&url)?;
+                    if self.requests.contains_key(&url) {
+                        return Err("Server request is already running".into());
+                    }
+                    let available = self
+                        .servers
+                        .get(&url)
+                        .and_then(|r| r.as_ref().ok())
+                        .is_some_and(|s| s.torch.devices.iter().any(|d| d.id == device));
+                    if !available {
+                        return Err("Compute device is no longer available".into());
+                    }
+                    self.request_server(url, Some(device));
+                }
+                ServerCommand::Config {
+                    kind: ServerKind::Project,
+                    ..
+                }
+                | ServerCommand::Discover(_)
+                | ServerCommand::ProjectCheck(_)
+                | ServerCommand::ProjectRemove(_)
+                | ServerCommand::ProjectSignIn { .. } => {
+                    return Err("Unknown preference action".into());
+                }
+            },
             #[cfg(not(target_arch = "wasm32"))]
-            cmd @ (C::TrustPick { .. }
-            | C::TrustCancel { .. }
-            | C::TrustAdd { .. }
-            | C::TrustRemove { .. }
-            | C::TrustInfo { .. }
-            | C::TrustShow { .. }
-            | C::DialogClose) => {
-                self.trust.apply(&cmd, path)?;
-            }
+            C::Trust(cmd) => self.trust.apply(&cmd, path)?,
             #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-            cmd => self.desktop.apply(store, &cmd, path)?,
-            #[cfg(any(target_os = "android", target_arch = "wasm32"))]
-            _ => return Err("Unknown preference action".into()),
+            C::Desktop(cmd) => self.desktop.apply(store, &cmd, path)?,
+            C::Shortcut(_) | C::CopyCode(_) | C::OpenBrowserLink(_) => {
+                return Err("Unknown preference action".into());
+            }
         }
         Ok(())
     }
@@ -922,7 +948,7 @@ fn google_ai_group(snap: &preferences::PreferencesSnapshot) -> SettingsGroup {
     if !saved.is_empty() {
         actions.push(SettingsAction::command(
             text("Clear"),
-            SettingsCommand::GoogleAiApiKeyClear,
+            SettingsCommand::GoogleAiApiKey(None),
         ));
     }
     SettingsGroup::new(

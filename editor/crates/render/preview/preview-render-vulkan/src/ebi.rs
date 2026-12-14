@@ -50,18 +50,24 @@ pub(super) fn render_generated(
                 };
                 inputs.push((input.frame.id(), view));
             }
-            let view = state.ebi.render_premultiplied(
-                visual,
-                frame.render_size,
-                frame.canvas_size,
-                &frame.operations,
-                inputs,
-            )?;
+            let view = {
+                let _m = shrimply_profiling::measure("Vulkan rendering / Ebi render_premultiplied");
+                state.ebi.render_premultiplied(
+                    visual,
+                    frame.render_size,
+                    frame.canvas_size,
+                    &frame.operations,
+                    inputs,
+                )?
+            };
             let size = frame.render_size;
             (view, Region::full([size.width.max(1), size.height.max(1)]))
         }
     };
-    let (buffer, submission) = renderer.pack_texture_view(&view)?;
+    let (buffer, submission) = {
+        let _m = shrimply_profiling::measure("Vulkan rendering / Ebi pack_texture_view");
+        renderer.pack_texture_view(&view)?
+    };
     submissions.push(submission);
     let result = (buffer, region);
     state.canvases.insert(key, &result, result.0.len());

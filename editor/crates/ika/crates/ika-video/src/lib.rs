@@ -80,5 +80,5 @@ pub use shrimply_visual_frame::VideoFrame;
 mod browser;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
-    BrowserDecoder, BrowserFrame, BrowserSample, BrowserVideo, Source, configure_worker,
+    BrowserDecoder, BrowserFrame, BrowserSample, BrowserVideo, Source, Wake, configure_worker,
 };

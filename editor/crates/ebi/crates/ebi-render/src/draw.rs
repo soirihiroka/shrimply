@@ -536,8 +536,17 @@ impl Command {
         }
     }
 
-    pub fn bytes(&self) -> usize {
+    pub fn bytes_dedup(&self, seen_textures: &mut Vec<usize>) -> usize {
         use std::mem::{size_of, size_of_val};
+        let mut charge_texture = |texture: &Arc<math::texture::Texture>| -> usize {
+            let ptr = Arc::as_ptr(texture) as usize;
+            if seen_textures.contains(&ptr) {
+                0
+            } else {
+                seen_textures.push(ptr);
+                texture.retained_bytes()
+            }
+        };
         size_of::<Self>()
             + match self {
                 Self::Draw(draw) => {
@@ -552,7 +561,7 @@ impl Command {
                             Payload::Stroke(s, _) => {
                                 size_of_val(s.as_ref()) + size_of_val(s.points.as_slice())
                             }
-                            Payload::Image(Image::Bitmap(b)) => b.retained_bytes(),
+                            Payload::Image(Image::Bitmap(b)) => charge_texture(b),
                             Payload::Image(Image::Shader(s)) => s.kernel.bytes(),
                             Payload::Image(_) => 0,
                             Payload::Surface(Surface::Shader { source, .. }) => source.len(),
@@ -570,7 +579,12 @@ impl Command {
                         + [mesh.vertex.as_deref(), mesh.fragment.as_deref()]
                             .into_iter()
                             .flatten()
-                            .map(math::mesh_shader::Program::bytes)
+                            .map(|p| {
+                                p.source.len()
+                                    + p.varying.len()
+                                    + size_of_val(p.words.as_ref())
+                                    + p.textures.iter().map(&mut charge_texture).sum::<usize>()
+                            })
                             .sum::<usize>()
                         + mesh
                             .generator
@@ -578,7 +592,9 @@ impl Command {
                             .map_or(0, |g| g.vertices.bytes() + g.triangles.bytes())
                 }
                 Self::Canvas { list, hit } => list.bytes() + hit.bytes(),
-                Self::Layer { commands, .. } => commands.iter().map(Self::bytes).sum(),
+                Self::Layer { commands, .. } => {
+                    commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
+                }
                 Self::Replay(recording) => recording.bytes(),
             }
     }

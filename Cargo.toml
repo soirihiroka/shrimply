@@ -33,7 +33,6 @@ members = [
     "editor/crates/media/visual/blender/blender-core",
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
-    "editor/crates/render/export/caption-export-core",
     "editor/crates/media/visual/manim/manim-bridge",
     "editor/crates/media/visual/manim/manim-ir",
     "editor/crates/media/visual/manim/manim-state",
@@ -75,12 +74,7 @@ members = [
     "editor/crates/binaries/editor-android",
     "editor/crates/timeline-snap",
     "editor/crates/ui/keyframe-graph/keyframe-graph-nori",
-    "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori",
     "editor/crates/ui/inspector/inspector-core",
-    "editor/crates/ui/components/components-core",
-    "editor/crates/ui/framegraph/framegraph-nori",
-    "editor/crates/ui/application/cross-ui-core",
-    "editor/crates/ui/theme/cross-ui-theme",
     "editor/crates/ui/components/components-nori",
     "editor/crates/media/visual/visual-core",
     "editor/crates/media/visual/video/video-recording",
@@ -145,7 +139,6 @@ clap = { version = "4", default-features = false, features = ["std", "help", "us
 regex = "1"
 shrimply-cli = { path = "editor/crates/application/cli" }
 shrimply-trust-core = { path = "core/crates/trust-core" }
-shrimply-caption-export-core = { path = "editor/crates/render/export/caption-export-core" }
 kra-parser = { package = "shrimply-kra-parser", path = "editor/crates/media/visual/layered-image/parser/kra-parser" }
 psd-parser = { package = "shrimply-psd-parser", path = "editor/crates/media/visual/layered-image/parser/psd-parser" }
 shrimply-3dgs-core = { path = "core/crates/media/visual/3d/3dgs/3dgs-core" }
@@ -155,16 +148,11 @@ shrimply-audio-engine = { path = "editor/crates/media/audio/audio-engine" }
 shrimply-audio-modifiers = { path = "core/crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "core/crates/media/visual/background" }
 shrimply-blender-core = { path = "editor/crates/media/visual/blender/blender-core" }
-shrimply-components-core = { path = "editor/crates/ui/components/components-core" }
 shrimply-components-nori = { path = "editor/crates/ui/components/components-nori" }
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
-shrimply-cross-ui-core = { path = "editor/crates/ui/application/cross-ui-core" }
-shrimply-cross-ui-theme = { path = "editor/crates/ui/theme/cross-ui-theme" }
-shrimply-discrete-keyframe-graph-nori = { path = "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
 shrimply-player-core = { path = "editor/crates/application/player-core" }
 shrimply-export-core = { path = "editor/crates/render/export/export-core", default-features = false }
-shrimply-framegraph-nori = { path = "editor/crates/ui/framegraph/framegraph-nori" }
 shrimply-i18n = { path = "core/crates/i18n" }
 shrimply-inspector-core = { path = "editor/crates/ui/inspector/inspector-core", default-features = false }
 shrimply-fcpxml-parser = { path = "editor/crates/fcpxml-parser" }

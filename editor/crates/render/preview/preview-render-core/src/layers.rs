@@ -146,14 +146,17 @@ impl Scene {
                 } else {
                     VideoMode::Scrub
                 });
-                let status = source.poll_in_project(
-                    item,
-                    sample_time,
-                    project.canvas_size,
-                    project.fps,
-                    self.strict_sources,
-                    files.as_ref(),
-                )?;
+                let status = {
+                    let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
+                    source.poll_in_project(
+                        item,
+                        sample_time,
+                        project.canvas_size,
+                        project.fps,
+                        self.strict_sources,
+                        files.as_ref(),
+                    )?
+                };
                 if let Some(error) = source.take_error() {
                     self.ebi_errors.push(error);
                 }

@@ -6,8 +6,8 @@ use crate::{
 use ColorSelection::{Alpha, Hue, Plane};
 use ika::draw::{Corners, Path, Point};
 use nori_ui::{Frame, Icon, Label, Role, Theme};
-pub use shrimply_components_core::math::ColorSelection;
-use shrimply_components_core::{
+pub use crate::math::ColorSelection;
+use crate::{
     color::{Hsva, PALETTE, color_hex, color_label, picker::*},
     math::{color_selection, color_selection_key},
 };
@@ -52,7 +52,7 @@ impl ColorPicker {
         self.recent.clear();
         for mut color in colors
             .into_iter()
-            .take(shrimply_components_core::color::RECENT_LIMIT)
+            .take(crate::color::RECENT_LIMIT)
         {
             if !self.alpha {
                 color.a = u8::MAX;
@@ -75,7 +75,7 @@ impl ColorPicker {
         {
             panko::parse_css_color(trimmed)
         } else {
-            shrimply_components_core::color::parse_hex(trimmed, true)
+            crate::color::parse_hex(trimmed, true)
         };
         parsed.filter(|c| self.alpha || c.a == 255)
     }

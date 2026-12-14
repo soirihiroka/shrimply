@@ -35,7 +35,9 @@ export function freePlayer(canvas: HTMLCanvasElement, player: Player) {
   }
 }
 
+let cachedFrameRate: number | undefined;
 export async function displayFrameRate(signal: AbortSignal) {
+  if (cachedFrameRate !== undefined) return cachedFrameRate;
   if (document.hidden || signal.aborted) return defaultFrameRate;
   return new Promise<number>((resolve) => {
     const sampleCount = 7;
@@ -67,7 +69,9 @@ export async function displayFrameRate(signal: AbortSignal) {
       const interval = intervals[Math.floor(sampleCount / 2)];
       const rate = Math.round(1000 / interval);
       const stable = intervals.slice(1, -1).every((sample) => Math.abs(sample - interval) <= interval * 0.2);
-      finish(stable && rate >= 24 && rate <= 1000 ? rate : defaultFrameRate);
+      const detected = stable && rate >= 24 && rate <= 1000 ? rate : defaultFrameRate;
+      if (stable && rate >= 24 && rate <= 1000) cachedFrameRate = detected;
+      finish(detected);
     }
   });
 }

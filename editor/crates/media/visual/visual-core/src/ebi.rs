@@ -253,14 +253,14 @@ impl Source {
         self.poll_in_project(item, position, canvas, rate, strict, None)
     }
 
-    pub fn refresh_project(
+    fn refresh_project_inner(
         &mut self,
         item: &VideoItem,
         canvas: CanvasSize,
         rate: ebi_core::Fraction,
         strict: bool,
         files: Option<&ProjectSources>,
-    ) -> Result<Option<Arc<Prepared>>, String> {
+    ) -> Result<(Option<Arc<Prepared>>, Option<Snapshot>), String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
@@ -275,7 +275,7 @@ impl Source {
             self.set_waker(wake);
         }
         if let Some(prepared) = settings.prepared_export::<Prepared>()? {
-            return Ok(Some(prepared));
+            return Ok((Some(prepared), None));
         }
         if self.project_files.as_ref() != files {
             if let Some(files) = files {
@@ -310,8 +310,21 @@ impl Source {
             self.event_publication
                 .configure(item, canvas, state.requested_inputs);
             self.event_publication.update(&state);
+            return Ok((None, Some(state)));
         }
-        Ok(None)
+        Ok((None, None))
+    }
+
+    pub fn refresh_project(
+        &mut self,
+        item: &VideoItem,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        strict: bool,
+        files: Option<&ProjectSources>,
+    ) -> Result<Option<Arc<Prepared>>, String> {
+        self.refresh_project_inner(item, canvas, rate, strict, files)
+            .map(|(prepared, _)| prepared)
     }
 
     pub fn poll_in_project(
@@ -327,7 +340,9 @@ impl Source {
         if !strict {
             self.export = None;
         }
-        if let Some(prepared) = self.refresh_project(item, canvas, rate, strict, files)? {
+        let (prepared_export, refreshed_state) =
+            self.refresh_project_inner(item, canvas, rate, strict, files)?;
+        if let Some(prepared) = prepared_export {
             return self
                 .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
                 .map(Status::Ready);
@@ -345,7 +360,7 @@ impl Source {
                     "Ebi preparation",
                 )?
             } else {
-                self.runtime.snapshot()
+                refreshed_state.unwrap_or_else(|| self.runtime.snapshot())
             };
             if state.revision != self.warned_revision
                 && let Some(prepared) = &state.prepared
@@ -399,13 +414,14 @@ impl Source {
         } else {
             self.record_frame(&prepared, time, canvas, mode)?
         };
-        if !strict {
-            let state = self.runtime.snapshot();
-            if !state.preparing && state.diagnostic.is_some() {
-                return Ok(Status::Ready(
-                    self.feedback(canvas, &state, Some(frame), false)?,
-                ));
-            }
+        if !strict
+            && let Some(state) = latest_state.as_ref()
+            && !state.preparing
+            && state.diagnostic.is_some()
+        {
+            return Ok(Status::Ready(
+                self.feedback(canvas, state, Some(frame), false)?,
+            ));
         }
         self.inspection = Some(inspection::FrameSource::new(
             item,

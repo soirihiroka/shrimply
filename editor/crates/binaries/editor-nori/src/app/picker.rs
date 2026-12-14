@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_cross_ui_core::screen_color;
+use crate::cross_ui::screen_color;
 
 pub(crate) struct Session {
     pub picker: ColorPicker,

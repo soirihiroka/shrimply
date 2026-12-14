@@ -5,7 +5,7 @@ use super::{
     },
     *,
 };
-use shrimply_components_core::project_settings::ProjectSettings;
+use shrimply_components_nori::project_settings::ProjectSettings;
 use shrimply_i18n::text;
 use shrimply_project_types::{
     COMMON_FRAME_RATES, PROJECT_PRESETS,

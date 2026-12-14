@@ -1,9 +1,9 @@
 use super::desktop::AsyncTask;
 use crate::remote::{
-    ControlKind, CopilotLogin, CopilotNotice, SettingsAction, SettingsCommand, SettingsGroup,
+    ControlKind, CopilotCommand, CopilotLogin, CopilotNotice, DesktopCommand, SettingsAction, SettingsCommand, SettingsGroup,
     SettingsRow,
 };
-use shrimply_components_core::{
+use shrimply_components_nori::{
     copilot::{
         self,
         client::{Account, Client, with_client},
@@ -101,19 +101,23 @@ pub(super) fn state(login: u64) -> Option<CopilotLogin> {
                     .filter_map(|(index, item)| {
                         Some(SettingsAction::command(
                             item["title"].as_str()?,
-                            SettingsCommand::DesktopCopilotMessage {
-                                login,
-                                id: id.clone(),
-                                choice: Some(index),
-                            },
+                            SettingsCommand::Desktop(DesktopCommand::Copilot(
+                                CopilotCommand::Message {
+                                    login,
+                                    id: id.clone(),
+                                    choice: Some(index),
+                                },
+                            )),
                         ))
                     })
                     .collect(),
-                close_command: SettingsCommand::DesktopCopilotMessage {
-                    login,
-                    id: id.clone(),
-                    choice: None,
-                },
+                close_command: SettingsCommand::Desktop(DesktopCommand::Copilot(
+                    CopilotCommand::Message {
+                        login,
+                        id: id.clone(),
+                        choice: None,
+                    },
+                )),
             }),
         })
     })
@@ -151,12 +155,11 @@ impl Settings {
 
     pub(super) fn apply(
         &mut self,
-        command: &SettingsCommand,
+        command: &CopilotCommand,
         active_login: &mut Option<u64>,
     ) -> Result<(), String> {
-        use SettingsCommand as C;
         match command {
-            C::DesktopCopilotInstall => {
+            CopilotCommand::Install => {
                 let config = config_directory();
                 if !self.installing.pending() && copilot::executable(&config).is_none() {
                     let pkg = package().ok_or("Copilot is unavailable on this platform.")?;
@@ -167,17 +170,17 @@ impl Settings {
                     });
                 }
             }
-            C::DesktopCopilotLogin => {
+            CopilotCommand::Login => {
                 *active_login = with_client(|c| c.log_in(&config_directory()))?.or(*active_login);
             }
-            C::DesktopCopilotBrowserOpened { login, success } if *active_login == Some(*login) => {
+            CopilotCommand::BrowserOpened { login, success } if *active_login == Some(*login) => {
                 with_client(|c| {
                     if owns_login(c, *login) {
                         c.browser_opened(*success)
                     }
                 });
             }
-            C::DesktopCopilotMessage { login, id, choice } if *active_login == Some(*login) => {
+            CopilotCommand::Message { login, id, choice } if *active_login == Some(*login) => {
                 with_client(|c| {
                     if owns_login(c, *login) {
                         c.answer_message(id, *choice)
@@ -186,10 +189,10 @@ impl Settings {
                     }
                 })?;
             }
-            C::DesktopCopilotCancel { login } => cancel_login(*login),
-            C::DesktopCopilotLogout => with_client(Client::log_out)?,
-            C::DesktopCopilotSetInline { value } => with_client(|c| c.set_inline_enabled(*value))?,
-            _ => {}
+            CopilotCommand::Cancel(login) => cancel_login(*login),
+            CopilotCommand::Logout => with_client(Client::log_out)?,
+            CopilotCommand::SetInline(value) => with_client(|c| c.set_inline_enabled(*value))?,
+            CopilotCommand::BrowserOpened { .. } | CopilotCommand::Message { .. } => {}
         }
         Ok(())
     }
@@ -217,7 +220,7 @@ impl Settings {
                         ),
                         vec![SettingsAction::command(
                             text("Install"),
-                            SettingsCommand::DesktopCopilotInstall,
+                            SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Install)),
                         )],
                     ),
                     None => SettingsRow::text(
@@ -229,12 +232,10 @@ impl Settings {
                 self.error = None;
                 let account = client.account();
                 let command = match account {
-                    Account::LoggedOut | Account::Restoring => SettingsCommand::DesktopCopilotLogin,
-                    Account::LoggingIn => SettingsCommand::DesktopCopilotCancel {
-                        login: client.generation(),
-                    },
+                    Account::LoggedOut | Account::Restoring => SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Login)),
+                    Account::LoggingIn => SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Cancel(client.generation()))),
                     Account::LoggedIn | Account::LoggingOut => {
-                        SettingsCommand::DesktopCopilotLogout
+                        SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Logout))
                     }
                 };
                 SettingsRow::actions(
@@ -253,7 +254,7 @@ impl Settings {
                     text("Inline Suggestions"),
                     ControlKind::Toggle {
                         selected: enabled,
-                        command: SettingsCommand::DesktopCopilotSetInline { value: !enabled },
+                        command: SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::SetInline(!enabled))),
                     },
                 ));
             }

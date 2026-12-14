@@ -226,10 +226,10 @@ impl Row {
         subtitle: &str,
         key: Option<&str>,
         enabled: bool,
-        config: shrimply_components_core::number::NumberConfig,
+        config: shrimply_components_nori::number::NumberConfig,
         target: NumberTarget,
     ) -> Self {
-        use shrimply_components_core::number::{accepted_value, format_value};
+        use shrimply_components_nori::number::{accepted_value, format_value};
         let value = config.fallback;
         let edit = choices.len();
         let steps = [(-1, "Decrease", "decrease"), (1, "Increase", "increase")].map(
@@ -413,14 +413,12 @@ fn copilot_prompt(login: &CopilotLogin) -> Option<SettingsRow> {
         let code = login.code.as_deref()?;
         let mut actions = vec![SettingsAction::command(
             &login.copy_label,
-            SettingsCommand::CopyCode {
-                code: code.to_owned(),
-            },
+            SettingsCommand::CopyCode(code.to_owned()),
         )];
         if let Some(url) = &login.browser_link {
             actions.push(SettingsAction::command(
                 &login.browser_label,
-                SettingsCommand::OpenBrowserLink { url: url.clone() },
+                SettingsCommand::OpenBrowserLink(url.clone()),
             ));
         }
         (code.to_owned(), login.instruction.clone(), actions)
@@ -477,7 +475,7 @@ fn rows_for(row: &SettingsRow, choices: &mut Vec<Choice>) -> Vec<Row> {
         }
         ControlKind::Loading => return vec![Row::Loading(row.label.clone())],
         ControlKind::Number { id, value, range } => {
-            use shrimply_components_core::number::NumberConfig;
+            use shrimply_components_nori::number::NumberConfig;
             let scaled = |n| panko_core::fraction_new(n, range.scale);
             let config = NumberConfig {
                 minimum: scaled(range.minimum),
@@ -522,7 +520,7 @@ fn rows_for(row: &SettingsRow, choices: &mut Vec<Choice>) -> Vec<Row> {
         ControlKind::Color { id, color } => vec![push_button(
             choices,
             setting(
-                &shrimply_components_core::color::color_label(*color, true),
+                &shrimply_components_nori::color::color_label(*color, true),
                 Command::EditColor(row.label.clone(), *color, *id),
             ),
             "",

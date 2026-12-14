@@ -4,7 +4,8 @@ use crate::args::Args;
 use crate::{List, Type, Unit, Value};
 use imbl::OrdMap;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_WORDS: usize = 64 * 1024;
@@ -41,21 +42,47 @@ impl Stage {
         self.program_type(true)
     }
 
+    fn program_type_arc(self, textured: bool) -> &'static Arc<Type> {
+        static CACHE: OnceLock<[Arc<Type>; 8]> = OnceLock::new();
+        let types = CACHE.get_or_init(|| {
+            let build = |stage: Stage, with_textures: bool| {
+                let mut fields = vec![
+                    Type::String,
+                    Type::list(Type::number()),
+                    Type::number(),
+                    Type::String,
+                    Type::vec(Type::number(), 2),
+                ];
+                if with_textures {
+                    fields.push(Type::list(Type::Texture));
+                }
+                Arc::new(Type::Enum {
+                    name: stage.name().into(),
+                    variants: [("program".into(), fields)].into(),
+                })
+            };
+            [
+                build(Stage::Vertex, false),
+                build(Stage::Vertex, true),
+                build(Stage::Fragment, false),
+                build(Stage::Fragment, true),
+                build(Stage::GenerateVertices, false),
+                build(Stage::GenerateVertices, true),
+                build(Stage::GenerateTriangles, false),
+                build(Stage::GenerateTriangles, true),
+            ]
+        });
+        let index = match self {
+            Self::Vertex => 0,
+            Self::Fragment => 2,
+            Self::GenerateVertices => 4,
+            Self::GenerateTriangles => 6,
+        } + usize::from(textured);
+        &types[index]
+    }
+
     fn program_type(self, textured: bool) -> Type {
-        let mut fields = vec![
-            Type::String,
-            Type::list(Type::number()),
-            Type::number(),
-            Type::String,
-            Type::vec(Type::number(), 2),
-        ];
-        if textured {
-            fields.push(Type::list(Type::Texture));
-        }
-        Type::Enum {
-            name: self.name().into(),
-            variants: [("program".into(), fields)].into(),
-        }
+        (**self.program_type_arc(textured)).clone()
     }
 
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
@@ -77,8 +104,7 @@ impl Stage {
         let a = Args::named(args, "shader");
         let source = a.str("wgsl")?;
         validate_source(source)?;
-        let layout: Vec<(String, Input)> =
-            serde_json::from_str(a.str("layout")?).map_err(|e| e.to_string())?;
+        let layout = parse_layout(a.str("layout")?)?;
         if self != Self::Fragment && layout.iter().any(|(_, i)| i.has_texture()) {
             return Err("texture inputs require a mesh fragment function".into());
         }
@@ -98,9 +124,9 @@ impl Stage {
         };
         buffer.words[0] = buffer.text(a.str("literals")?)?;
         let mut offset = 1;
-        for (name, input) in layout {
+        for (name, input) in layout.iter() {
             let value = inputs
-                .get(&name)
+                .get(name)
                 .ok_or_else(|| format!("missing shader argument {name}"))?;
             input.pack(value, offset, &mut buffer)?;
             offset += input.width()?;
@@ -123,7 +149,7 @@ impl Stage {
 
     fn program_value(self, p: &Program) -> Value {
         Value::Variant {
-            ty: Arc::new(self.ty()),
+            ty: self.program_type_arc(true).clone(),
             tag: "program".into(),
             fields: vec![
                 Value::String(p.source.clone()),
@@ -175,6 +201,48 @@ impl Program {
                 .sum::<usize>()
     }
 
+    pub(crate) fn validate_reactive_budget(
+        value: &Value,
+        max_bytes: usize,
+        max_items: usize,
+    ) -> Result<(), String> {
+        let Value::Variant { fields, .. } = value else {
+            return Err("expected mesh shader program variant".into());
+        };
+        let [
+            Value::String(source),
+            Value::List(words),
+            _,
+            Value::String(varying),
+            Value::List(text),
+            resources @ ..,
+        ] = fields.as_ref()
+        else {
+            return Err("invalid mesh shader program".into());
+        };
+        let mut items = 1usize
+            .saturating_add(fields.len())
+            .saturating_add(words.len())
+            .saturating_add(text.len());
+        let mut bytes = std::mem::size_of::<Value>()
+            .saturating_mul(items)
+            .saturating_add(source.len())
+            .saturating_add(varying.len());
+        if let [Value::List(textures)] = resources {
+            items = items.saturating_add(textures.len());
+            for texture in textures.iter() {
+                let tex = texture.texture()?;
+                bytes = bytes
+                    .saturating_add(std::mem::size_of_val(tex.as_ref()))
+                    .saturating_add(tex.retained_bytes());
+            }
+        }
+        if items > max_items || bytes > max_bytes {
+            return Err("mesh shader program exceeds the retained value budget".into());
+        }
+        Ok(())
+    }
+
     pub fn read(stage: Stage, value: &Value) -> Result<Self, String> {
         let Value::Variant { ty, tag, fields } = value else {
             return Err(format!("expected {}", stage.name()));
@@ -192,7 +260,8 @@ impl Program {
         };
         validate_source(source)?;
         read_varying(varying)?;
-        if **ty != stage.program_type(!resources.is_empty())
+        let expected_ty = stage.program_type_arc(!resources.is_empty());
+        if (!Arc::ptr_eq(ty, expected_ty) && **ty != **expected_ty)
             || tag != "program"
             || !(1..=MAX_WORDS).contains(&words.len())
         {
@@ -230,15 +299,49 @@ impl Program {
     }
 }
 
+type LayoutEntries = Arc<[(String, Input)]>;
+
+fn parse_layout(source: &str) -> Result<LayoutEntries, String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, LayoutEntries>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(parsed) = cache
+        .lock()
+        .expect("mesh layout cache")
+        .get(source)
+        .cloned()
+    {
+        return Ok(parsed);
+    }
+    let parsed: Arc<[(String, Input)]> = serde_json::from_str::<Vec<(String, Input)>>(source)
+        .map_err(|e| e.to_string())?
+        .into();
+    let mut guard = cache.lock().expect("mesh layout cache");
+    if guard.len() >= 128 {
+        guard.clear();
+    }
+    guard.insert(source.to_owned(), parsed.clone());
+    Ok(parsed)
+}
+
 fn read_varying(source: &str) -> Result<(), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err("mesh shader varying layout exceeds the size limit".into());
+    }
+    static CACHE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashSet::new()));
+    if cache.lock().expect("mesh varying cache").contains(source) {
+        return Ok(());
     }
     let layout = serde_json::from_str::<Option<Input>>(source)
         .map_err(|e| format!("invalid mesh shader varying layout: {e}"))?;
     if layout.is_some_and(|i| i.has_texture()) {
         return Err("mesh shader varyings cannot carry textures".into());
     }
+    let mut guard = cache.lock().expect("mesh varying cache");
+    if guard.len() >= 128 {
+        guard.clear();
+    }
+    guard.insert(source.to_owned());
     Ok(())
 }
 

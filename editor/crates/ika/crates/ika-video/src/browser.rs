@@ -18,11 +18,21 @@ type Reply = Result<JsValue, String>;
 type Requests = Rc<RefCell<HashMap<u32, oneshot::Sender<Reply>>>>;
 const WORKER_LANES: usize = 2;
 
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
 thread_local! {
     static URL: RefCell<Option<String>> = const { RefCell::new(None) };
     static WORKERS: RefCell<[Option<Rc<Connection>>; WORKER_LANES]> = const { RefCell::new([None, None]) };
+    static WAKERS: RefCell<HashMap<u32, Wake>> = RefCell::new(HashMap::new());
     static NEXT_LANE: Cell<usize> = const { Cell::new(0) };
     static NEXT: Cell<u32> = const { Cell::new(1) };
+}
+
+fn notify_wakers() {
+    let wakers: Vec<Wake> = WAKERS.with_borrow(|wakers| wakers.values().cloned().collect());
+    for wake in wakers {
+        wake();
+    }
 }
 
 fn next_id() -> u32 {
@@ -94,6 +104,7 @@ fn connection(lane: usize) -> Result<Rc<Connection>, String> {
                     if let Err(Ok(reply)) = sender.send(reply) {
                         close_reply_frame(&reply);
                     }
+                    notify_wakers();
                 } else {
                     close_reply_frame(&reply);
                 }
@@ -109,6 +120,7 @@ fn connection(lane: usize) -> Result<Rc<Connection>, String> {
                 for (_, sender) in pending.borrow_mut().drain() {
                     let _ = sender.send(Err(message.clone()));
                 }
+                notify_wakers();
             })
         };
         worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
@@ -573,6 +585,7 @@ struct Cursor {
     playback_time: Option<f64>,
     last_error: Option<String>,
     prores_rejected: bool,
+    approximate_at: Option<f64>,
 }
 
 struct DecodedSample {
@@ -661,8 +674,23 @@ impl BrowserDecoder {
         self.scrub_cache = ScrubCache::default();
     }
 
+    pub fn set_waker(&mut self, wake: Option<Wake>) {
+        if self.id == 0 {
+            self.id = next_id();
+        }
+        WAKERS.with_borrow_mut(|wakers| {
+            if let Some(wake) = wake {
+                wakers.insert(self.id, wake);
+            } else {
+                wakers.remove(&self.id);
+            }
+        });
+    }
+
     pub fn pending(&self) -> bool {
-        self.slots.values().any(|slot| slot.queued.is_some())
+        self.slots
+            .values()
+            .any(|slot| slot.queued.is_some() || slot.approximate_at.is_some())
     }
 
     pub fn missing_frame(&self) -> bool {
@@ -759,6 +787,7 @@ impl BrowserDecoder {
         {
             cancel(&worker, &slot.worker_key, false);
             slot.target = None;
+            slot.approximate_at = None;
         }
         let advancing = playback && slot.playback_time.is_some_and(|time| time < micros);
         slot.playback_time = playback.then_some(micros);
@@ -773,8 +802,12 @@ impl BrowserDecoder {
                 Ok(Some(reply)) => {
                     slot.queued = None;
                     let requested_mode = slot.target.map(|(_, mode)| mode);
-                    let cache_frame = requested_mode == Some(Mode::Scrub)
-                        || !self.preview && requested_mode == Some(Mode::Export);
+                    let approximate = reply
+                        .as_ref()
+                        .is_ok_and(|value| flag(value, "approximate"));
+                    let cache_frame = !approximate
+                        && (requested_mode == Some(Mode::Scrub)
+                            || !self.preview && requested_mode == Some(Mode::Export));
                     let requested_at = slot.target.map(|(time, _)| time);
                     let speculative = playback
                         && requested_at != Some(micros)
@@ -782,6 +815,7 @@ impl BrowserDecoder {
                             .current
                             .as_ref()
                             .is_some_and(|frame| frame.covers(micros));
+                    slot.approximate_at = None;
                     slot.last_error = reply
                         .and_then(|reply| {
                             let mut decoded = DecodedSample::receive(
@@ -790,13 +824,18 @@ impl BrowserDecoder {
                                 self.gpu.as_mut(),
                                 cache_frame.then_some((&mut self.scrub_cache, self.preview)),
                                 slot.current.as_ref(),
-                                requested_at,
+                                if approximate { None } else { requested_at },
                             )?;
-                            // During catch-up the worker can return an intermediate picture.
-                            // Never reuse it as an exact match for the original target.
-                            if requested_at.is_some_and(|time| time >= decoded.next_timestamp) {
+                            // During catch-up or keyframe-first scrub the worker can return
+                            // an intermediate picture; never treat it as exact for target.
+                            if approximate
+                                || requested_at.is_some_and(|time| time >= decoded.next_timestamp)
+                            {
                                 decoded.requested_at = None;
                                 slot.target = None;
+                                if approximate && requested_at == Some(micros) {
+                                    slot.approximate_at = Some(micros);
+                                }
                             }
                             if speculative && !decoded.covers(micros) {
                                 slot.lookahead = Some(decoded);
@@ -883,6 +922,7 @@ impl BrowserDecoder {
                 if slot.queued.take().is_some() {
                     cancel(&worker, &slot.worker_key, false);
                 }
+                slot.approximate_at = None;
                 slot.target = Some((micros, mode));
                 return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
             }
@@ -912,6 +952,8 @@ impl BrowserDecoder {
         if slot.target != Some((request_time, mode))
             && (!playback || slot.queued.is_none() && (!exact || request_time != micros))
         {
+            let accurate = mode != Mode::Scrub || slot.approximate_at == Some(request_time);
+            slot.approximate_at = None;
             let sample = message("sample", slot.source)?;
             let mode_name = match mode {
                 Mode::Scrub => "scrub",
@@ -926,6 +968,7 @@ impl BrowserDecoder {
                     ("prores", JsValue::from_bool(use_prores)),
                     ("braw", JsValue::from_bool(use_braw)),
                     ("mode", mode_name.into()),
+                    ("accurate", JsValue::from_bool(accurate)),
                 ],
             )?;
             if !gpu_packet_codec {
@@ -989,6 +1032,9 @@ impl BrowserDecoder {
 
 impl Drop for BrowserDecoder {
     fn drop(&mut self) {
+        if self.id != 0 {
+            let _ = WAKERS.try_with(|wakers| wakers.borrow_mut().remove(&self.id));
+        }
         self.clear();
     }
 }
