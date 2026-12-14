@@ -77,16 +77,22 @@ export type UiMessages = {
     aiTitle: string;
     aiBody: string;
     aiCamera: string;
+    aiStt: string;
     aiTts: string;
-    aiVoice: string;
+    aiOcr: string;
     aiVideo: string;
     aiAudio: string;
     aiAutocomplete: string;
+    aiCli: string;
     rawTitle: string;
     rawBody: string;
     rawLink: string;
     moreTitle: string;
     moreBody: string;
+    moreModifiers: string;
+    moreCaptions: string;
+    moreEffects: string;
+    moreRecording: string;
   };
 };
 
@@ -110,8 +116,8 @@ const requiredLandingKeys = [
   "integrationsTitle", "integrationsBody", "integrationsLink",
   "importTitle", "importBody", "importLink",
   "collabTitle", "collabBody",
-  "aiTitle", "aiBody", "aiCamera", "aiTts", "aiVoice", "aiVideo", "aiAudio", "aiAutocomplete",
-  "rawTitle", "rawBody", "rawLink", "moreTitle", "moreBody",
+  "aiTitle", "aiBody", "aiCamera", "aiStt", "aiTts", "aiOcr", "aiVideo", "aiAudio", "aiAutocomplete", "aiCli",
+  "rawTitle", "rawBody", "rawLink", "moreTitle", "moreBody", "moreModifiers", "moreCaptions", "moreEffects", "moreRecording",
 ] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

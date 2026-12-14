@@ -233,6 +233,7 @@ button { border: 0; cursor: pointer; }
   height: 1rem;
 }
 .icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.icon g { color: inherit; }
 .icon path:not([fill="none"]) { fill: currentColor; }
 .icon path[stroke]:not([stroke="none"]) { stroke: currentColor; }
 .site-nav summary .icon { rotate: 90deg; }
@@ -597,7 +598,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-ai, .bento-raw { position: relative; isolation: isolate; overflow: hidden; }
 .bento-ai { grid-column: span 8; --bento-accent: light-dark(#1c71d8, #78e0dc); }
 .bento-more { grid-column: span 4; --bento-accent: light-dark(#c64600, #ffa348); }
-.bento-more .bento-links { grid-row: 3; }
+.bento-more .bento-pillars { grid-template-columns: minmax(0, 1fr); }
 .bento-ai-bg {
   position: absolute;
   inset: 0;
@@ -964,8 +965,6 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 @media (width < 42rem) {
   .bento-grid, .landing-links { grid-template-columns: minmax(0, 1fr); }
-  .bento-more { grid-row: auto; grid-template-rows: auto; }
-  .bento-more .bento-links { grid-row: auto; }
 }
 
 .action-icon { width: 1em; height: 1em; vertical-align: -.12em; }
