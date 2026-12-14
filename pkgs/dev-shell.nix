@@ -4,7 +4,6 @@
   clang,
   cmake,
   ffmpeg,
-  fontconfig,
   gcc,
   gnumake,
   lib,
@@ -36,7 +35,6 @@ mkShell {
     clang
     cmake
     ffmpeg
-    fontconfig
     gcc
     gnumake
     libglvnd

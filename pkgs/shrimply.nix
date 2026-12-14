@@ -5,7 +5,6 @@
   cmake,
   expat,
   ffmpeg,
-  fontconfig,
   gcc,
   gnumake,
   icu,
@@ -62,7 +61,6 @@ rustPlatform.buildRustPackage {
     boost
     expat
     ffmpeg
-    fontconfig
     icu
     libglvnd
     libjpeg

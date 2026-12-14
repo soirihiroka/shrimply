@@ -368,8 +368,6 @@ pub enum TileSampling {
     /// Immutable premultiplied display list, linearly sampled when scaled.
     RetainedLinear,
     Repeat,
-    Resolve2x,
-    Resolve4x,
     CachedMask4x,
 }
 
@@ -380,8 +378,7 @@ impl TileSampling {
     pub const fn scale(self) -> u32 {
         match self {
             Self::Retained | Self::RetainedMask | Self::RetainedLinear | Self::Repeat => 1,
-            Self::Resolve2x => 2,
-            Self::Resolve4x | Self::CachedMask4x => 4,
+            Self::CachedMask4x => 4,
         }
     }
 }

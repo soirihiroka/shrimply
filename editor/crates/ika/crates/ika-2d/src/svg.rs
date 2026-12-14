@@ -74,7 +74,17 @@ pub fn paints(node: &usvg::Path) -> impl Iterator<Item = Paint<'_>> {
             })
         } else {
             let stroke = node.stroke()?;
-            let path = node.data().stroke(&stroke.to_tiny_skia(), 1.)?;
+            let style = stroke.to_tiny_skia();
+            // The stroker only expands geometry. Split the centerline before
+            // expansion so each dash receives its own caps and joins.
+            let dashed;
+            let centerline = if let Some(dash) = &style.dash {
+                dashed = node.data().dash(dash, 4.)?;
+                &dashed
+            } else {
+                node.data()
+            };
+            let path = centerline.stroke(&style, 4.)?;
             Some(Paint {
                 path: Cow::Owned(path),
                 fill_rule: FillRule::NonZero,

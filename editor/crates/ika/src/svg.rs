@@ -263,30 +263,11 @@ impl Svg {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn rasterize(&self, size: [u32; 2]) -> Result<crate::image::Raster, String> {
-        use crate::gpu::canvas::TileSampling;
-
         codecs::validate_size(size, codecs::MAX_PIXELS)?;
         let canvas = Canvas::new(size);
         let [w, h] = size.map(|s| s as f32);
         let bounds = draw::rect([0., 0., w, h]);
-        let pixels = u64::from(size[0]) * u64::from(size[1]);
-        let sampling = [TileSampling::Resolve4x, TileSampling::Resolve2x]
-            .into_iter()
-            .find(|s| {
-                let k = s.scale();
-                self.patterns.is_empty()
-                    && pixels * u64::from(k * k) <= 4_194_304
-                    && size.iter().all(|side| *side <= 4096 / k)
-            });
-        if let Some(sampling) = sampling {
-            let k = sampling.scale();
-            let hi = Canvas::new(size.map(|s| s * k));
-            hi.transform(Affine2::from_scale(Vec2::splat(k as f32)));
-            self.draw(&hi, bounds, 1.)?;
-            canvas.image_tile(bounds, &hi.into_tile(), sampling, 1.);
-        } else {
-            self.draw(&canvas, bounds, 1.)?;
-        }
+        self.draw(&canvas, bounds, 1.)?;
         crate::image::Raster::from_rgba8(size, canvas.read_straight_rgba(Color::TRANSPARENT)?)
     }
 

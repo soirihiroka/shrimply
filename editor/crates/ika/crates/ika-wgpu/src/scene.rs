@@ -1195,8 +1195,7 @@ impl GpuRenderer {
                         TileSampling::RetainedLinear => image_flags(ImageSampling::Linear, true),
                         TileSampling::CachedMask4x => 7,
                         TileSampling::RetainedMask => 8,
-                        TileSampling::Resolve4x => 6,
-                        TileSampling::Repeat | TileSampling::Resolve2x => 2,
+                        TileSampling::Repeat => 2,
                     };
                     let indices = frame.push(geometry, None, region, mode, uv)?;
                     append_draw(draws, indices, image, Coverage::Translucent);

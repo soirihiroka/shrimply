@@ -20,8 +20,77 @@ static DEFAULTS: OnceLock<(String, String)> = OnceLock::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
-static SYSTEM_FONTS: std::sync::LazyLock<Collection> =
-    std::sync::LazyLock::new(Collection::default);
+static SYSTEM_FONTS: std::sync::LazyLock<Collection> = std::sync::LazyLock::new(|| {
+    #[cfg(target_os = "linux")]
+    {
+        linux_fonts()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Collection::default()
+    }
+});
+
+#[cfg(all(feature = "system", target_os = "linux"))]
+fn linux_fonts() -> Collection {
+    use std::{env, path::PathBuf};
+    // Read the host's font directories and preferred families without linking
+    // libfontconfig, FreeType or a desktop toolkit into the renderer.
+    let mut config = fontconfig_parser::FontConfig::default();
+    let file = env::var_os("FONTCONFIG_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/etc/fonts/fonts.conf".into());
+    let _ = config.merge_config(&file);
+    let mut dirs = config
+        .dirs
+        .into_iter()
+        .map(|dir| dir.path)
+        .collect::<std::collections::BTreeSet<_>>();
+    if dirs.is_empty() {
+        dirs.extend([
+            PathBuf::from("/usr/share/fonts"),
+            PathBuf::from("/usr/local/share/fonts"),
+        ]);
+        if let Some(home) = env::home_dir() {
+            dirs.insert(home.join(".fonts"));
+            dirs.insert(
+                env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".local/share"))
+                    .join("fonts"),
+            );
+        }
+    }
+    let mut collection = Collection::default();
+    collection.load_fonts_from_paths(dirs);
+    let sans = ["Noto Sans", "DejaVu Sans", "Liberation Sans"];
+    for (generic, name, fallback) in [
+        (GenericFamily::SystemUi, "system-ui", sans.as_slice()),
+        (GenericFamily::SansSerif, "sans-serif", &sans),
+        (
+            GenericFamily::Serif,
+            "serif",
+            &["Noto Serif", "DejaVu Serif", "Liberation Serif"],
+        ),
+        (
+            GenericFamily::Monospace,
+            "monospace",
+            &["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"],
+        ),
+        (GenericFamily::Emoji, "emoji", &["Noto Color Emoji"]),
+    ] {
+        let mut names: Vec<_> = config
+            .aliases
+            .iter()
+            .filter(|a| a.alias == name)
+            .flat_map(|a| a.prefer.iter().chain(&a.accept))
+            .map(String::as_str)
+            .collect();
+        names.extend_from_slice(fallback);
+        set_generic(&mut collection, generic, &names, &[]);
+    }
+    collection
+}
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
 pub fn preload_system_fonts() {
@@ -219,7 +288,10 @@ impl Context {
         if let Some((fallback, _)) = defaults {
             sans.push(fallback.as_str());
         }
-        set_generic(collection, GenericFamily::SansSerif, &sans, &[]);
+        let existing_sans: Vec<_> = collection
+            .generic_families(GenericFamily::SansSerif)
+            .collect();
+        set_generic(collection, GenericFamily::SansSerif, &sans, &existing_sans);
         let mut mono = vec![Font::DEFAULT_MONOSPACE_FAMILY];
         if let Some((_, fallback)) = defaults {
             mono.push(fallback.as_str());

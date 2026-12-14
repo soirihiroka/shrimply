@@ -819,18 +819,20 @@ impl Canvas {
         if !self.record_tile(tile) {
             return;
         }
-        self.draw(
-            path,
-            rule,
-            None,
-            Brush::solid(Color::WHITE),
-            |mut geometry| {
-                geometry.opacity = opacity;
-                Item::Draw(
-                    geometry,
-                    DrawKind::Tile(tile.clone(), Some(uv), TileSampling::Repeat),
-                )
+        // Let the outline determine coverage at the pattern boundary.
+        let bounds = draw::bounds(path);
+        let pixel = self.pixel_scale().recip();
+        self.mask_with(
+            false,
+            || {
+                self.image_quad(bounds.inflate(pixel.x, pixel.y), opacity, |geometry| {
+                    Item::Draw(
+                        geometry,
+                        DrawKind::Tile(tile.clone(), Some(uv), TileSampling::Repeat),
+                    )
+                });
             },
+            || self.fill(path, Color::WHITE, rule),
         );
     }
 

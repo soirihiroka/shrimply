@@ -2113,6 +2113,7 @@ name = "ika-fonts"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "fontconfig-parser",
  "parley",
  "serde",
  "shrimply-resource-pipeline",

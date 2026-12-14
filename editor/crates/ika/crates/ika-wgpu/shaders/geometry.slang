@@ -86,7 +86,7 @@ float4 shade(Vertex input) {
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
-    if (mode == 6u || mode == 7u) {
+    if (mode == 7u) {
         uint width, height;
         image.GetDimensions(width, height);
         let texel = 1.0 / float2(width, height);
@@ -95,17 +95,14 @@ float4 shade(Vertex input) {
         // weights, down to just four contributing samples at half a texel.
         // Snap the footprint to the mask grid, preserving quarter-pixel
         // positioning and equal weight for all sixteen coverage samples.
-        let uv = mode == 7u ? floor(input.uv * float2(width, height) + 0.5) * texel : input.uv;
+        let uv = floor(input.uv * float2(width, height) + 0.5) * texel;
         let color = (
             image.SampleLevel(image_sampler, uv + texel * float2(-1.0, -1.0), 0.0)
             + image.SampleLevel(image_sampler, uv + texel * float2(1.0, -1.0), 0.0)
             + image.SampleLevel(image_sampler, uv + texel * float2(-1.0, 1.0), 0.0)
             + image.SampleLevel(image_sampler, uv + texel * float2(1.0, 1.0), 0.0)
         ) * 0.25;
-        if (mode == 7u) {
-            return premultiply_rgba(stops[draw.stops.x].color) * color.a * opacity;
-        }
-        return shade_image(color, draw, opacity);
+        return premultiply_rgba(stops[draw.stops.x].color) * color.a * opacity;
     }
     if (mode == 5u) {
         return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
