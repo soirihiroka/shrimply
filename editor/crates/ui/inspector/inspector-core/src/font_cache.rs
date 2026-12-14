@@ -305,9 +305,9 @@ mod installed {
 
     fn google_family_row(r: &Row) -> Result<FontFamily, String> {
         Ok(FontFamily {
-            name: r.get(0).map_err(database_error)?,
+            name: r.get(0).map_err(|e| e.to_string())?,
             source: FontSource::Google,
-            revision: r.get(1).map_err(database_error)?,
+            revision: r.get(1).map_err(|e| e.to_string())?,
         })
     }
 
@@ -335,7 +335,7 @@ mod installed {
             )
             .await
             .map_err(database_error)?
-            .map(|row| google_family_row(&row))
+            .map(|row| google_family_row(&row).map_err(database_error))
             .transpose()
         })
     }
@@ -348,7 +348,7 @@ mod installed {
                 "SELECT data FROM font_files WHERE family = ?1 COLLATE NOCASE \
                  ORDER BY CASE style WHEN 'normal' THEN 0 ELSE 1 END, ABS(weight - 400), filename",
                 [name],
-                |r| r.get::<Vec<u8>>(0).map_err(database_error),
+                |r| r.get::<Vec<u8>>(0).map_err(|e| e.to_string()),
             )
             .await
             .map_err(database_error)
@@ -387,10 +387,10 @@ mod installed {
                 [name],
                 |r| {
                     Ok(FontAxis {
-                        tag: r.get(0).map_err(database_error)?,
-                        minimum: r.get::<f64>(1).map_err(database_error)? as f32,
-                        default: r.get::<f64>(2).map_err(database_error)? as f32,
-                        maximum: r.get::<f64>(3).map_err(database_error)? as f32,
+                        tag: r.get(0).map_err(|e| e.to_string())?,
+                        minimum: r.get::<f64>(1).map_err(|e| e.to_string())? as f32,
+                        default: r.get::<f64>(2).map_err(|e| e.to_string())? as f32,
+                        maximum: r.get::<f64>(3).map_err(|e| e.to_string())? as f32,
                     })
                 },
             )
@@ -440,8 +440,8 @@ mod installed {
                 [canonical.as_str()],
                 |r| {
                     Ok((
-                        r.get::<String>(0).map_err(database_error)?,
-                        r.get::<Vec<u8>>(1).map_err(database_error)?,
+                        r.get::<String>(0).map_err(|e| e.to_string())?,
+                        r.get::<Vec<u8>>(1).map_err(|e| e.to_string())?,
                     ))
                 },
             )

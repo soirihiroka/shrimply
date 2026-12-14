@@ -707,7 +707,7 @@ fn validate_sample(sample: TrackSample) -> Result<TrackSample, String> {
 }
 
 fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
-    let conn = open_cache_db("camera-reconstruction.sqlite", true, SCHEMA)?;
+    let conn = open_cache_db("camera-reconstruction.sqlite", SCHEMA)?;
     let rows = db::run(db::query_all(
         &conn,
         "SELECT camera_item_id, source_track_id, settings_json, cache_version, samples_json
@@ -715,16 +715,11 @@ fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
         (),
         |row| {
             Ok((
-                row.get::<String>(0)
-                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
-                row.get::<String>(1)
-                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
-                row.get::<String>(2)
-                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
-                row.get::<i64>(3)
-                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
-                row.get::<String>(4)
-                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
+                row.get::<String>(0).map_err(|e| e.to_string())?,
+                row.get::<String>(1).map_err(|e| e.to_string())?,
+                row.get::<String>(2).map_err(|e| e.to_string())?,
+                row.get::<i64>(3).map_err(|e| e.to_string())?,
+                row.get::<String>(4).map_err(|e| e.to_string())?,
             ))
         },
     ))
@@ -771,7 +766,7 @@ fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
 }
 
 fn store_track(camera_item_id: Uuid, track: &CachedTrack) -> Result<(), String> {
-    let conn = open_cache_db("camera-reconstruction.sqlite", true, SCHEMA)?;
+    let conn = open_cache_db("camera-reconstruction.sqlite", SCHEMA)?;
     let settings = serde_json::to_string(&track.source.settings)
         .map_err(|e| format!("could not encode camera settings: {e}"))?;
     let stored: Vec<_> = track

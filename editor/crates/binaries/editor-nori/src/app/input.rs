@@ -494,12 +494,20 @@ impl App {
                     *divider.value(editor) = divider.original;
                 }
             }
-            Gesture::Pinch {
-                target: PinchTarget::Timeline,
+            Gesture::Trackpad {
+                target: TrackpadTarget::Timeline,
+                anchor,
                 ..
             } => {
                 if let Screen::Editor(editor) = &mut self.screen {
-                    editor.timeline.event(TimelineEvent::FinishZoom);
+                    editor
+                        .timeline
+                        .event(TimelineEvent::Trackpad(nori::input::TrackpadGesture {
+                            phase: nori::input::TouchPhase::Cancel,
+                            pointer: anchor,
+                            pan: Vec2::ZERO,
+                            scale: 1.0,
+                        }));
                 }
             }
             _ => {}
@@ -524,7 +532,7 @@ impl App {
         native: bool,
     ) {
         if press {
-            self.finish_pinch(None);
+            self.finish_trackpad(true);
             self.cancel_touch_scroll();
             self.ui.trackpad = None;
         }
@@ -1181,20 +1189,18 @@ impl App {
                 .timeline
                 .event(TimelineEvent::Scroll(TimelineScrollEvent {
                     delta: -delta,
-                    ctrl,
+                    ctrl: ctrl && wheel,
                     pointer: Some(position - tracks.min),
                     input,
                 }));
         } else if layout.preview_contains(position) {
             let event: PreviewInput = if matches!(input, TimelineScrollInput::Surface) {
-                if ctrl {
-                    PreviewInput::Magnify {
-                        delta: f64::from(delta.y) / 200.0,
-                        pointer: position - layout.preview.min,
-                    }
-                } else {
-                    PreviewInput::Pan { delta }
-                }
+                PreviewInput::Trackpad(nori::input::TrackpadGesture {
+                    phase: nori::input::TouchPhase::Move,
+                    pointer: position - layout.preview.min,
+                    pan: delta,
+                    scale: 1.0,
+                })
             } else {
                 PointerEvent::Scroll {
                     input: sample,
@@ -1208,55 +1214,57 @@ impl App {
         }
     }
 
-    fn pinch_target(&self, point: Vec2) -> Option<PinchTarget> {
+    fn trackpad_target(&self, point: Vec2) -> Option<TrackpadTarget> {
         if let Some(i) = self.graph_at(point) {
-            return Some(PinchTarget::Graph(i));
+            return Some(TrackpadTarget::Graph(i));
         }
         let layout = self.layout()?;
         if layout.tracks.is_some_and(|tracks| tracks.contains(point))
             || layout.timeline.is_some_and(|t| t.trailing.contains(point))
         {
-            Some(PinchTarget::Timeline)
+            Some(TrackpadTarget::Timeline)
         } else if layout.preview_contains(point) {
-            Some(PinchTarget::Preview)
+            Some(TrackpadTarget::Preview)
         } else {
             None
         }
     }
 
-    fn apply_pinch(&mut self, target: PinchTarget, point: Vec2, delta: f64) {
-        if !delta.is_finite() || delta == 0.0 {
-            return;
+    fn apply_trackpad(
+        &mut self,
+        target: TrackpadTarget,
+        mut gesture: nori::input::TrackpadGesture,
+    ) {
+        if !gesture.scale.is_finite() || gesture.scale <= 0.0 {
+            gesture.scale = 1.0;
+        }
+        if !gesture.pan.is_finite() {
+            gesture.pan = Vec2::ZERO;
         }
         match target {
-            PinchTarget::Graph(i) => {
-                self.graph_magnify_at(i, point, delta);
+            TrackpadTarget::Graph(i) => {
+                self.graph_trackpad_at(i, gesture);
             }
-            PinchTarget::Timeline => {
+            TrackpadTarget::Timeline => {
                 let Some(tracks) = self.layout().and_then(|l| l.tracks) else {
                     return;
                 };
-                let clamped = point.clamp(tracks.min, tracks.max);
+                gesture.pointer = gesture.pointer.clamp(tracks.min, tracks.max) - tracks.min;
                 if let Screen::Editor(editor) = &mut self.screen {
-                    editor.timeline.event(TimelineEvent::Magnify {
-                        delta,
-                        pointer: clamped - tracks.min,
-                    });
+                    editor.timeline.event(TimelineEvent::Trackpad(gesture));
                 }
             }
-            PinchTarget::Preview => {
+            TrackpadTarget::Preview => {
                 let Some(layout) = self.layout() else {
                     return;
                 };
-                let clamped = point.clamp(layout.preview.min, layout.preview.max);
+                gesture.pointer = gesture
+                    .pointer
+                    .clamp(layout.preview.min, layout.preview.max)
+                    - layout.preview.min;
                 if let Screen::Editor(editor) = &mut self.screen
-                    && let Err(error) = editor.preview_event(
-                        layout.preview.size(),
-                        PreviewInput::Magnify {
-                            delta,
-                            pointer: clamped - layout.preview.min,
-                        },
-                    )
+                    && let Err(error) =
+                        editor.preview_event(layout.preview.size(), PreviewInput::Trackpad(gesture))
                 {
                     self.status = error;
                 }
@@ -1264,68 +1272,124 @@ impl App {
         }
     }
 
-    fn start_pinch(&mut self, delta: f64) {
-        if !self.ui.gesture.is_none() {
+    fn finish_trackpad(&mut self, cancelled: bool) {
+        if !matches!(self.ui.gesture, Gesture::Trackpad { .. }) {
             return;
         }
-        self.ui.trackpad = None;
-        self.ui.trackpad_momentum = false;
-        self.ui.last_trackpad_end = None;
-        self.end_pull(true);
-        self.cancel_touch_scroll();
-        let Some(point) = self.ui.pointer.position else {
+        let Gesture::Trackpad { target, anchor, .. } = std::mem::take(&mut self.ui.gesture) else {
             return;
         };
-        let Some(target) = self.pinch_target(point) else {
-            return;
-        };
-        self.ui.gesture = Gesture::Pinch {
+        let point = self.ui.pointer.position.unwrap_or(anchor);
+        self.apply_trackpad(
             target,
-            anchor: point,
-        };
-        self.apply_pinch(target, point, delta);
-    }
-
-    fn finish_pinch(&mut self, delta: Option<f64>) {
-        if !matches!(self.ui.gesture, Gesture::Pinch { .. }) {
-            return;
-        }
-        let Gesture::Pinch { target, anchor } = std::mem::take(&mut self.ui.gesture) else {
-            return;
-        };
-        if let Some(delta) = delta {
-            let point = self.ui.pointer.position.unwrap_or(anchor);
-            self.apply_pinch(target, point, delta);
-        }
-        if matches!(target, PinchTarget::Timeline)
-            && let Screen::Editor(editor) = &mut self.screen
-        {
-            editor.timeline.event(TimelineEvent::FinishZoom);
-        }
-    }
-
-    pub(super) fn magnify(&mut self, delta: f64, phase: TouchPhase) {
-        if !self.ui.no_overlay() {
-            self.finish_pinch(None);
-            return;
-        }
-        match phase {
-            TouchPhase::Started => self.start_pinch(delta),
-            TouchPhase::Moved => match self.ui.gesture {
-                Gesture::Pinch { target, anchor } => {
-                    let point = self.ui.pointer.position.unwrap_or(anchor);
-                    self.ui.gesture = Gesture::Pinch {
-                        target,
-                        anchor: point,
-                    };
-                    self.apply_pinch(target, point, delta);
-                }
-                Gesture::None => self.start_pinch(delta),
-                _ => {}
+            nori::input::TrackpadGesture {
+                phase: if cancelled {
+                    nori::input::TouchPhase::Cancel
+                } else {
+                    nori::input::TouchPhase::End
+                },
+                pointer: point,
+                pan: Vec2::ZERO,
+                scale: 1.0,
             },
-            TouchPhase::Ended => self.finish_pinch(Some(delta)),
-            TouchPhase::Cancelled => self.finish_pinch(None),
+        );
+    }
+
+    /// Unified native trackpad entry point supporting simultaneous pinch-zoom and two-finger pan.
+    fn trackpad_update(&mut self, phase: TouchPhase, pan: Vec2, scale: f64, is_pinch: bool) {
+        use nori::input::{TouchPhase as Phase, TrackpadGesture};
+        if !self.ui.no_overlay() {
+            self.finish_trackpad(true);
+            return;
         }
+        if matches!(phase, TouchPhase::Cancelled) {
+            if is_pinch {
+                self.finish_trackpad(true);
+            }
+            return;
+        }
+        let (target, anchor) = match self.ui.gesture {
+            Gesture::Trackpad { target, anchor } => {
+                (target, self.ui.pointer.position.unwrap_or(anchor))
+            }
+            Gesture::None if is_pinch && !matches!(phase, TouchPhase::Ended) => {
+                self.ui.trackpad = None;
+                self.ui.trackpad_momentum = false;
+                self.end_pull(true);
+                self.cancel_touch_scroll();
+                let Some(point) = self.ui.pointer.position else {
+                    return;
+                };
+                let Some(target) = self.trackpad_target(point) else {
+                    return;
+                };
+                (target, point)
+            }
+            _ => return,
+        };
+        let finishing = is_pinch && matches!(phase, TouchPhase::Ended);
+        self.ui.gesture = if finishing {
+            Gesture::None
+        } else {
+            Gesture::Trackpad { target, anchor }
+        };
+        let gesture_phase = match phase {
+            TouchPhase::Started if is_pinch => Phase::Begin,
+            TouchPhase::Ended if finishing => Phase::End,
+            _ => Phase::Move,
+        };
+        self.apply_trackpad(
+            target,
+            TrackpadGesture {
+                phase: gesture_phase,
+                pointer: anchor,
+                pan,
+                scale,
+            },
+        );
+    }
+
+    pub(super) fn trackpad_pinch(&mut self, delta: f64, phase: TouchPhase) {
+        let scale = if delta.is_finite() { delta.exp() } else { 1.0 };
+        self.trackpad_update(phase, Vec2::ZERO, scale, true);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn poll_wayland_trackpad(&mut self) {
+        let mut events = Vec::new();
+        if let Some(trackpad) = &mut self.ui.wayland_trackpad {
+            trackpad.poll(|event| events.push(event));
+        }
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            self.trackpad_update(event.phase, event.pan, event.scale, true);
+        }
+        self.window().request_redraw();
+    }
+
+    /// Separate browser-only fallback: browsers lack a native trackpad pinch API
+    /// and synthesize pinch gestures as Ctrl + wheel events.
+    #[cfg(target_arch = "wasm32")]
+    fn browser_wheel_zoom(&mut self, position: Vec2, delta_y: f32) -> bool {
+        if !self.primary() || !self.ui.no_overlay() {
+            return false;
+        }
+        let Some(target) = self.trackpad_target(position) else {
+            return false;
+        };
+        let scale = (f64::from(delta_y) / 200.0).exp();
+        self.apply_trackpad(
+            target,
+            nori::input::TrackpadGesture {
+                phase: nori::input::TouchPhase::End,
+                pointer: position,
+                pan: Vec2::ZERO,
+                scale,
+            },
+        );
+        true
     }
 
     fn projects_at(&self, point: Vec2) -> bool {
@@ -1356,15 +1420,22 @@ impl App {
     }
 
     pub(super) fn scroll_gesture(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        if matches!(self.ui.gesture, Gesture::Pinch { .. }) {
-            if matches!(delta, MouseScrollDelta::LineDelta(..)) {
-                self.finish_pinch(None);
-            } else {
-                return;
-            }
-        }
         self.cancel_touch_scroll();
         if let MouseScrollDelta::PixelDelta(pixels) = delta {
+            let logical = pixels.to_logical::<f32>(self.window().scale_factor());
+            let pan = Vec2::new(logical.x, logical.y);
+            // Browser fallback path: kept separate from native trackpad pan+pinch.
+            #[cfg(target_arch = "wasm32")]
+            if let Some(position) = self.ui.pointer.position
+                && self.browser_wheel_zoom(position, pan.y)
+            {
+                return;
+            }
+            // Simultaneous trackpad pan while a pinch gesture is active.
+            if matches!(self.ui.gesture, Gesture::Trackpad { .. }) {
+                self.trackpad_update(phase, pan, 1.0, false);
+                return;
+            }
             if phase == TouchPhase::Started {
                 // macOS AppKit emits a second Started..Ended pair immediately (~8-16ms)
                 // after finger lift for trackpad momentum. Treat that continuation as
@@ -1389,15 +1460,13 @@ impl App {
                     .as_ref()
                     .map(|g| g.origin)
                     .or(self.ui.pointer.position)
+                && (pan.x != 0. || pan.y != 0.)
             {
-                let delta = pixels.to_logical::<f32>(self.window().scale_factor());
-                if delta.x != 0. || delta.y != 0. {
-                    self.pan(
-                        origin,
-                        Vec2::new(delta.x, delta.y),
-                        self.ui.trackpad.is_some() && !self.ui.trackpad_momentum,
-                    );
-                }
+                self.pan(
+                    origin,
+                    pan,
+                    self.ui.trackpad.is_some() && !self.ui.trackpad_momentum,
+                );
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                 let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
@@ -1409,13 +1478,14 @@ impl App {
                 );
             }
         } else {
+            self.finish_trackpad(false);
             self.ui.trackpad = None;
             self.ui.trackpad_momentum = false;
             self.scroll(delta);
         }
     }
 
-    pub(super) fn touch(&mut self, touch: Touch, event_loop: &ActiveEventLoop) {
+    pub(super) fn touch(&mut self, touch: Touch, event_loop: &ActiveEventLoop) -> bool {
         use nori::input::{TouchChange, TouchPhase as Phase};
         let point = self.window_host().content_position(touch.location);
         let phase = match touch.phase {
@@ -1433,12 +1503,12 @@ impl App {
                 phase,
             })
         {
-            return;
+            return true;
         }
         let now = Instant::now();
         if let Some(id) = self.ui.touch_scroll.owner() {
             if touch.id != id {
-                return;
+                return false;
             }
             match touch.phase {
                 TouchPhase::Moved => {
@@ -1465,9 +1535,11 @@ impl App {
                             && let Some(bounds) = popup.state.bounds
                             && popup.state.swipe.drag(point - origin, bounds.height())
                         {
-                            return;
+                            return true;
                         }
                         self.pan(origin, delta, true);
+                    } else {
+                        return false;
                     }
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -1507,13 +1579,13 @@ impl App {
                         self.leave();
                     }
                 }
-                TouchPhase::Started => {}
+                TouchPhase::Started => return false,
             }
-            return;
+            return true;
         }
         if touch.phase == TouchPhase::Started {
             if self.ui.touch_pointer.is_some() {
-                return;
+                return false;
             }
             self.cancel_touch_scroll();
             let canvas = self.layout().and_then(|layout| {
@@ -1548,7 +1620,7 @@ impl App {
                 self.ui.canvas_contacts.push((touch.id, pane));
                 self.pane_focus = Some(pane);
             } else if !self.ui.canvas_contacts.is_empty() {
-                return;
+                return false;
             } else if (self.projects_at(point)
                 || self.scroll_axes(point).is_some()
                 // A short sheet has no scrollbar. Its surface still owns a downward drag.
@@ -1577,7 +1649,7 @@ impl App {
                         .begin(popup.state.bottom_sheet && popup.state.list.offset == 0.);
                 }
                 self.ui.touch_scroll.begin(touch.id, point, now);
-                return;
+                return false;
             } else {
                 self.ui.touch_pointer = Some(touch.id);
             }
@@ -1625,10 +1697,10 @@ impl App {
                         .event(TimelineEvent::Touch(vec![local(bounds)]));
                 }
             }
-            return;
+            return true;
         }
         if self.ui.touch_pointer != Some(touch.id) {
-            return;
+            return false;
         }
         self.motion(point);
         match touch.phase {
@@ -1641,6 +1713,7 @@ impl App {
             TouchPhase::Cancelled => self.cancel_input(),
             TouchPhase::Moved => {}
         }
+        true
     }
 
     fn end_pull(&mut self, cancelled: bool) {

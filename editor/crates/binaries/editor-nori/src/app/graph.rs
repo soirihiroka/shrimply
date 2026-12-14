@@ -549,8 +549,24 @@ impl App {
         })
     }
 
-    pub(super) fn graph_magnify_at(&mut self, i: usize, point: Vec2, delta: f64) {
-        self.graph_input(i, |core, plot| core.magnify(delta, position(plot, point)));
+    pub(super) fn graph_trackpad_at(&mut self, i: usize, gesture: nori::input::TrackpadGesture) {
+        self.graph_input(i, |core, plot| {
+            let pos = position(plot, gesture.pointer);
+            let mut handled = false;
+            if (gesture.scale - 1.0).abs() > f64::EPSILON && gesture.scale > 0.0 {
+                handled |= core.magnify(gesture.scale.ln(), pos);
+            }
+            if gesture.pan.x.abs() > f32::EPSILON {
+                handled |= core.scroll(
+                    -f64::from(gesture.pan.x),
+                    0.0,
+                    pos,
+                    false,
+                    FrameGraphScrollInput::Surface,
+                );
+            }
+            handled
+        });
     }
 
     pub(super) fn graph_touch(&mut self, mut change: TouchChange) -> bool {

@@ -5203,6 +5203,7 @@ dependencies = [
  "rfd",
  "rustix 1.1.6",
  "serde_json",
+ "wayland-client",
  "winit",
  "x11rb",
 ]

@@ -1,55 +1,54 @@
+use raw_window_handle::HasDisplayHandle;
 use std::{
     io::Write,
     process::{Command, Stdio},
 };
 
-fn commands() -> (Command, Command) {
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+mod x11;
+
+#[cfg(target_os = "linux")]
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn attach(display: &impl HasDisplayHandle) {
     #[cfg(target_os = "linux")]
+    if let Ok(handle) = display.display_handle()
+        && let raw_window_handle::RawDisplayHandle::Wayland(handle) = handle.as_raw()
     {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            let mut copy = Command::new("wl-copy");
-            copy.args(["--type", "text/plain;charset=utf-8"]);
-            let mut paste = Command::new("wl-paste");
-            paste.args(["--no-newline", "--type", "text"]);
-            (copy, paste)
-        } else {
-            let mut copy = Command::new("xsel");
-            copy.args(["--clipboard", "--input"]);
-            let mut paste = Command::new("xsel");
-            paste.args(["--clipboard", "--output"]);
-            (copy, paste)
-        }
+        wayland::attach(handle.display.as_ptr());
     }
-    #[cfg(target_os = "macos")]
-    {
-        (Command::new("pbcopy"), Command::new("pbpaste"))
-    }
-    #[cfg(windows)]
-    {
-        let copy = Command::new("clip.exe");
-        let mut paste = Command::new("powershell.exe");
-        paste.args([
-            "-NoProfile",
-            "-Command",
-            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw",
-        ]);
-        (copy, paste)
-    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = display;
 }
 
 pub fn copy(text: &str) -> Result<(), String> {
-    let (copy, _) = commands();
+    #[cfg(target_os = "linux")]
+    {
+        if wayland::is_attached() {
+            return wayland::copy_text(text);
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut copy = Command::new("wl-copy");
+            copy.args(["--type", "text/plain;charset=utf-8"]);
+            return pipe(copy, text.as_bytes());
+        }
+        x11::publish(x11::Payload::Text(text.as_bytes().to_vec())).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        pipe(Command::new("pbcopy"), text.as_bytes())
+    }
     #[cfg(windows)]
-    let unicode: Vec<u8> = [0xfeff_u16]
-        .into_iter()
-        .chain(text.encode_utf16())
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    #[cfg(windows)]
-    let bytes = &unicode;
-    #[cfg(not(windows))]
-    let bytes = text.as_bytes();
-    pipe(copy, bytes)
+    {
+        let unicode: Vec<u8> = [0xfeff_u16]
+            .into_iter()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        pipe(Command::new("clip.exe"), &unicode)
+    }
 }
 
 fn pipe(mut copy: Command, bytes: &[u8]) -> Result<(), String> {
@@ -71,8 +70,7 @@ fn pipe(mut copy: Command, bytes: &[u8]) -> Result<(), String> {
         .ok_or_else(|| "Clipboard copy failed".into())
 }
 
-pub fn paste() -> Result<String, String> {
-    let (_, mut paste) = commands();
+fn output_text(mut paste: Command) -> Result<String, String> {
     let result = paste.output().map_err(|error| error.to_string())?;
     if !result.status.success() {
         return Err("Clipboard paste failed".into());
@@ -80,19 +78,49 @@ pub fn paste() -> Result<String, String> {
     String::from_utf8(result.stdout).map_err(|error| error.to_string())
 }
 
-#[cfg(target_os = "linux")]
-mod x11;
+pub fn paste() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if wayland::is_attached() {
+            return wayland::paste_text();
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut paste = Command::new("wl-paste");
+            paste.args(["--no-newline", "--type", "text"]);
+            return output_text(paste);
+        }
+        let (mime, bytes) = x11::read(MAX_TEXT_BYTES, true).map_err(|e| e.to_string())?;
+        decode_text(&mime, bytes)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        output_text(Command::new("pbpaste"))
+    }
+    #[cfg(windows)]
+    {
+        let mut paste = Command::new("powershell.exe");
+        paste.args([
+            "-NoProfile",
+            "-Command",
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw",
+        ]);
+        output_text(paste)
+    }
+}
 
 /// Transfer an encoded image to the native clipboard. May block on the host.
 pub fn copy_png(png: Vec<u8>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            return x11::publish(png).map_err(|e| e.to_string());
+        if wayland::is_attached() {
+            return wayland::copy_png(png);
         }
-        let mut copy = Command::new("wl-copy");
-        copy.args(["--type", "image/png"]);
-        pipe(copy, &png)
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut copy = Command::new("wl-copy");
+            copy.args(["--type", "image/png"]);
+            return pipe(copy, &png);
+        }
+        x11::publish(x11::Payload::Png(png)).map_err(|e| e.to_string())
     }
     #[cfg(target_os = "macos")]
     {
@@ -139,17 +167,31 @@ const TOO_LARGE: &str = "Clipboard content exceeds the size limit";
 const EMPTY: &str = "No supported clipboard content";
 
 #[cfg(target_os = "linux")]
-fn preferred<'a>(formats: impl Iterator<Item = &'a str>) -> Result<&'a str, &'static str> {
+fn text_rank(mime: &str) -> Option<u8> {
+    match mime {
+        "text/plain;charset=utf-8" | "UTF8_STRING" => Some(3),
+        "text/plain" | "TEXT" => Some(4),
+        "STRING" => Some(5),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn preferred<'a>(
+    formats: impl Iterator<Item = &'a str>,
+    text_only: bool,
+) -> Result<&'a str, &'static str> {
     formats
         .filter_map(|mime| {
-            let rank = match mime {
-                "x-special/gnome-copied-files" | "text/uri-list" => 0,
-                "image/png" => 1,
-                other if other.starts_with("image/") => 2,
-                "text/plain;charset=utf-8" | "UTF8_STRING" => 3,
-                "text/plain" | "TEXT" => 4,
-                "STRING" => 5,
-                _ => return None,
+            let rank = if text_only {
+                text_rank(mime)?
+            } else {
+                match mime {
+                    "x-special/gnome-copied-files" | "text/uri-list" => 0,
+                    "image/png" => 1,
+                    other if other.starts_with("image/") => 2,
+                    _ => text_rank(mime)?,
+                }
             };
             Some((rank, mime))
         })
@@ -159,14 +201,19 @@ fn preferred<'a>(formats: impl Iterator<Item = &'a str>) -> Result<&'a str, &'st
 }
 
 #[cfg(target_os = "linux")]
+fn decode_text(mime: &str, bytes: Vec<u8>) -> Result<String, String> {
+    if mime == "STRING" {
+        return Ok(bytes.into_iter().map(char::from).collect());
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
 fn decode(mime: &str, bytes: Vec<u8>) -> Result<Content, String> {
     if mime.starts_with("image/") {
         return Ok(Content::Image(bytes));
     }
-    if mime == "STRING" {
-        return Ok(Content::Text(bytes.into_iter().map(char::from).collect()));
-    }
-    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let text = decode_text(mime, bytes)?;
     Ok(match mime {
         "text/uri-list" | "x-special/gnome-copied-files" => Content::FileUrls(text),
         _ => Content::Text(text),
@@ -205,18 +252,21 @@ fn read_command(command: &mut Command, limit: usize) -> Result<Vec<u8>, String> 
 /// Read a file list, image or text on a worker. The limit is in bytes.
 #[cfg(target_os = "linux")]
 pub fn read(limit: usize) -> Result<Content, String> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        let (mime, bytes) = x11::read(limit).map_err(|e| e.to_string())?;
-        return decode(&mime, bytes);
+    if wayland::is_attached() {
+        return wayland::read(limit);
     }
-    let offered = read_command(Command::new("wl-paste").arg("--list-types"), 64 * 1024)?;
-    let offered = std::str::from_utf8(&offered).map_err(|e| e.to_string())?;
-    let mime = preferred(offered.lines())?;
-    let bytes = read_command(
-        Command::new("wl-paste").args(["--no-newline", "--type", mime]),
-        limit,
-    )?;
-    decode(mime, bytes)
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let offered = read_command(Command::new("wl-paste").arg("--list-types"), 64 * 1024)?;
+        let offered = std::str::from_utf8(&offered).map_err(|e| e.to_string())?;
+        let mime = preferred(offered.lines(), false)?;
+        let bytes = read_command(
+            Command::new("wl-paste").args(["--no-newline", "--type", mime]),
+            limit,
+        )?;
+        return decode(mime, bytes);
+    }
+    let (mime, bytes) = x11::read(limit, false).map_err(|e| e.to_string())?;
+    decode(&mime, bytes)
 }
 
 #[cfg(target_os = "macos")]

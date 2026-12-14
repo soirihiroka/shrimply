@@ -350,5 +350,23 @@ opt-level = 3
 [profile.dev.package.realfft]
 opt-level = 3
 
+[profile.dev.package.ika-wgpu]
+opt-level = 2
+
+[profile.dev.package.ika-2d]
+opt-level = 2
+
+[profile.dev.package.lyon_tessellation]
+opt-level = 2
+
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2
+
 [patch.crates-io]
 winit = { path = "target/winit" }

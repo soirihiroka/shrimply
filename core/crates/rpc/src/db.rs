@@ -1,9 +1,12 @@
 //! Shared pure-Rust async Turso database opener and query helpers.
 //! Uses Linux `io_uring` automatically when available, falling back to syscall I/O.
 
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
     future::Future,
+    io,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -40,13 +43,28 @@ impl DerefMut for DbConnection {
 }
 
 static SHARED_DBS: OnceLock<Mutex<HashMap<PathBuf, Weak<Database>>>> = OnceLock::new();
+static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+#[cfg(target_os = "linux")]
+static IO_URING_DISABLED: AtomicBool = AtomicBool::new(false);
 
 fn shared_registry() -> &'static Mutex<HashMap<PathBuf, Weak<Database>>> {
     SHARED_DBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn open_lock() -> &'static tokio::sync::Mutex<()> {
+    OPEN_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 fn cache_key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = parent.canonicalize()
+    {
+        return parent.join(name);
+    }
+    path.to_path_buf()
 }
 
 /// Run an async database future on the canonical shared Tokio runtime.
@@ -60,7 +78,7 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
         .to_str()
         .ok_or_else(|| "database path must be UTF-8".to_string())?;
     #[cfg(target_os = "linux")]
-    if raw != ":memory:" {
+    if raw != ":memory:" && !IO_URING_DISABLED.load(Ordering::Relaxed) {
         match Builder::new_local(raw)
             .with_io(turso::IoBackend::IoUring)
             .build()
@@ -68,7 +86,15 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
         {
             Ok(db) => return Ok(db),
             Err(error) => {
-                eprintln!("Turso io_uring unavailable ({error}); falling back to syscall I/O");
+                if let Ok(db) = Builder::new_local(raw).build().await {
+                    if !IO_URING_DISABLED.swap(true, Ordering::Relaxed) {
+                        eprintln!(
+                            "Turso io_uring unavailable ({error}); falling back to syscall I/O"
+                        );
+                    }
+                    return Ok(db);
+                }
+                return Err(error.to_string());
             }
         }
     }
@@ -78,7 +104,32 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
         .map_err(|error| error.to_string())
 }
 
+async fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if path != Path::new(":memory:")
+        && let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    Ok(())
+}
+
 async fn shared_database(path: &Path) -> Result<Arc<Database>, String> {
+    if path == Path::new(":memory:") {
+        return Ok(Arc::new(open_database(path).await?));
+    }
+    let key = cache_key(path);
+    if let Some(existing) = shared_registry()
+        .lock()
+        .expect("turso registry lock poisoned")
+        .get(&key)
+        .and_then(Weak::upgrade)
+    {
+        return Ok(existing);
+    }
+    let _guard = open_lock().lock().await;
     let key = cache_key(path);
     if let Some(existing) = shared_registry()
         .lock()
@@ -89,68 +140,91 @@ async fn shared_database(path: &Path) -> Result<Arc<Database>, String> {
         return Ok(existing);
     }
     let opened = Arc::new(open_database(path).await?);
+    let final_key = cache_key(path);
     let mut registry = shared_registry()
         .lock()
         .expect("turso registry lock poisoned");
     registry.retain(|_, weak| weak.strong_count() > 0);
-    if let Some(existing) = registry.get(&key).and_then(Weak::upgrade) {
-        return Ok(existing);
-    }
-    registry.insert(key, Arc::downgrade(&opened));
+    registry.insert(final_key, Arc::downgrade(&opened));
     Ok(opened)
 }
 
-/// Open a shared Turso connection at `path`, creating parent directories and configuring
-/// busy timeout and WAL mode.
-pub async fn open(path: &Path) -> Result<DbConnection, String> {
-    if path != Path::new(":memory:")
-        && let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    }
-    let db = shared_database(path).await?;
+async fn connect_configured(db: Arc<Database>, is_memory: bool) -> Result<DbConnection, String> {
     let conn = db.connect().map_err(|error| error.to_string())?;
     conn.busy_timeout(DEFAULT_BUSY_TIMEOUT)
         .map_err(|error| error.to_string())?;
-    if path != Path::new(":memory:") {
+    if !is_memory {
         let _ = conn.pragma_update("journal_mode", "WAL").await;
         let _ = conn.pragma_update("synchronous", "NORMAL").await;
     }
     Ok(DbConnection { _db: db, conn })
 }
 
-/// Open a disposable cache database. If a legacy `rusqlite`-created cache file contains
-/// `WITHOUT ROWID` tables unsupported by Turso 0.8, the cache file is recreated cleanly.
-pub async fn open_cache(path: &Path, wal: bool, schema: &str) -> Result<DbConnection, String> {
-    let mut conn = open(path).await?;
-    let has_without_rowid = query_optional(
-        &conn,
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND UPPER(sql) LIKE '%WITHOUT ROWID%' LIMIT 1",
+/// Open a shared Turso connection at `path`, creating parent directories and configuring
+/// busy timeout and WAL mode.
+pub async fn open(path: &Path) -> Result<DbConnection, String> {
+    ensure_parent_dir(path).await?;
+    let db = shared_database(path).await?;
+    connect_configured(db, path == Path::new(":memory:")).await
+}
+
+/// Return the name of any legacy `WITHOUT ROWID` table unsupported by Turso 0.8.
+pub async fn without_rowid_table(conn: &Connection) -> Result<Option<String>, Error> {
+    query_optional(
+        conn,
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND UPPER(sql) LIKE '%WITHOUT ROWID%' LIMIT 1",
         (),
     )
-    .await
-    .map_err(|error| error.to_string())?
-    .is_some();
-    if has_without_rowid {
+    .await?
+    .map(|row| row.get::<String>(0))
+    .transpose()
+}
+
+/// Open a disposable cache database. If a legacy cache file contains `WITHOUT ROWID`
+/// tables unsupported by Turso 0.8, the cache file is recreated cleanly.
+pub async fn open_cache(path: &Path, schema: &str) -> Result<DbConnection, String> {
+    let mut conn = open(path).await?;
+    if without_rowid_table(&conn)
+        .await
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
         drop(conn);
+        let _guard = open_lock().lock().await;
         let key = cache_key(path);
+        let still_live = {
+            let mut registry = shared_registry()
+                .lock()
+                .expect("turso registry lock poisoned");
+            if registry.get(&key).is_some_and(|w| w.strong_count() > 0) {
+                true
+            } else {
+                registry.remove(&key);
+                false
+            }
+        };
+        if !still_live {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut candidate = path.as_os_str().to_os_string();
+                candidate.push(suffix);
+                let target = PathBuf::from(candidate);
+                if let Err(error) = tokio::fs::remove_file(&target).await
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(format!(
+                        "could not remove legacy cache {}: {error}",
+                        target.display()
+                    ));
+                }
+            }
+        }
+        let opened = Arc::new(open_database(path).await?);
+        let final_key = cache_key(path);
         shared_registry()
             .lock()
             .expect("turso registry lock poisoned")
-            .remove(&key);
-        for suffix in ["", "-wal", "-shm"] {
-            let mut candidate = path.as_os_str().to_os_string();
-            candidate.push(suffix);
-            let _ = tokio::fs::remove_file(PathBuf::from(candidate)).await;
-        }
-        conn = open(path).await?;
-    }
-    if wal {
-        let _ = conn.pragma_update("journal_mode", "WAL").await;
-        let _ = conn.pragma_update("synchronous", "NORMAL").await;
+            .insert(final_key, Arc::downgrade(&opened));
+        conn = connect_configured(opened, path == Path::new(":memory:")).await?;
     }
     if !schema.is_empty() {
         conn.execute_batch(schema)
@@ -192,7 +266,7 @@ pub async fn query_all<T>(
     Ok(out)
 }
 
-/// Run an `IMMEDIATE` write transaction with `dangling_tx`-safe rollback on error.
+/// Run an `IMMEDIATE` write transaction with `dangling_tx`-safe cleanup on error.
 pub async fn write_tx<T, E>(
     conn: &mut Connection,
     map_err: impl Fn(Error) -> E,
@@ -202,15 +276,19 @@ pub async fn write_tx<T, E>(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await
         .map_err(&map_err)?;
+    tx.set_drop_behavior(DropBehavior::Ignore);
     match f(&tx).await {
-        Ok(value) => {
-            tx.commit().await.map_err(&map_err)?;
-            Ok(value)
-        }
+        Ok(value) => match tx.commit().await {
+            Ok(()) => Ok(value),
+            Err(error) => {
+                if !conn.is_autocommit().unwrap_or(true) {
+                    let _ = conn.execute("ROLLBACK", ()).await;
+                }
+                Err(map_err(error))
+            }
+        },
         Err(error) => {
-            if tx.is_autocommit().unwrap_or(false) {
-                tx.set_drop_behavior(DropBehavior::Ignore);
-            } else {
+            if !tx.is_autocommit().unwrap_or(false) {
                 let _ = tx.rollback().await;
             }
             Err(error)

@@ -365,3 +365,169 @@ impl Drop for AppMenu {
         let _ = self.connection.flush();
     }
 }
+
+use wayland_client::protocol::{wl_pointer, wl_seat};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct TrackpadEvent {
+    pub phase: winit::event::TouchPhase,
+    pub pan: panko_geometry::Vec2,
+    pub scale: f64,
+}
+
+struct TrackpadState {
+    surface_id: wayland_client::backend::ObjectId,
+    gestures: ZwpPointerGesturesV1,
+    pointers: Vec<wl_pointer::WlPointer>,
+    pinches: Vec<ZwpPointerGesturePinchV1>,
+    active: bool,
+    last_scale: f64,
+    pending: Vec<TrackpadEvent>,
+}
+
+delegate_noop!(TrackpadState: ignore ZwpPointerGesturesV1);
+delegate_noop!(TrackpadState: ignore wl_pointer::WlPointer);
+
+impl Dispatch<wl_seat::WlSeat, ()> for TrackpadState {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: wayland_client::WEnum::Value(caps),
+        } = event
+            && caps.contains(wl_seat::Capability::Pointer)
+            && state.pointers.is_empty()
+        {
+            let pointer = seat.get_pointer(qh, ());
+            let pinch = state.gestures.get_pinch_gesture(&pointer, qh, ());
+            state.pointers.push(pointer);
+            state.pinches.push(pinch);
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for TrackpadState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::Event as PinchEvent;
+        use winit::event::TouchPhase;
+        match event {
+            PinchEvent::Begin { surface, .. } => {
+                state.active = surface.id() == state.surface_id;
+                state.last_scale = 1.0;
+                if state.active {
+                    state.pending.push(TrackpadEvent {
+                        phase: TouchPhase::Started,
+                        pan: panko_geometry::Vec2::ZERO,
+                        scale: 1.0,
+                    });
+                }
+            }
+            PinchEvent::Update { dx, dy, scale, .. } if state.active => {
+                let ratio = if state.last_scale > 0.0 && scale > 0.0 && scale.is_finite() {
+                    scale / state.last_scale
+                } else {
+                    1.0
+                };
+                if scale > 0.0 && scale.is_finite() {
+                    state.last_scale = scale;
+                }
+                state.pending.push(TrackpadEvent {
+                    phase: TouchPhase::Moved,
+                    pan: panko_geometry::Vec2::new(dx as f32, dy as f32),
+                    scale: ratio,
+                });
+            }
+            PinchEvent::End { cancelled, .. } if state.active => {
+                state.active = false;
+                state.last_scale = 1.0;
+                state.pending.push(TrackpadEvent {
+                    phase: if cancelled != 0 {
+                        TouchPhase::Cancelled
+                    } else {
+                        TouchPhase::Ended
+                    },
+                    pan: panko_geometry::Vec2::ZERO,
+                    scale: 1.0,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Native Wayland trackpad pinch+pan listener (`zwp_pointer_gestures_v1`).
+pub struct Trackpad {
+    queue: EventQueue<TrackpadState>,
+    state: TrackpadState,
+    seats: Vec<wl_seat::WlSeat>,
+}
+
+impl Trackpad {
+    pub fn attach(window: &Window) -> Option<Self> {
+        let objects = window.xdg_surface()?;
+        let mut queue = objects.connection.new_event_queue::<TrackpadState>();
+        let qh = queue.handle();
+        let gestures: ZwpPointerGesturesV1 = objects.globals.bind(&qh, 1..=3, ()).ok()?;
+        let seat: wl_seat::WlSeat = objects.globals.bind(&qh, 1..=9, ()).ok()?;
+        let mut state = TrackpadState {
+            surface_id: objects.surface.id(),
+            gestures,
+            pointers: Vec::new(),
+            pinches: Vec::new(),
+            active: false,
+            last_scale: 1.0,
+            pending: Vec::new(),
+        };
+        let _ = queue.roundtrip(&mut state);
+        let _ = objects.connection.flush();
+        Some(Self {
+            queue,
+            state,
+            seats: vec![seat],
+        })
+    }
+
+    pub fn poll(&mut self, mut on_event: impl FnMut(TrackpadEvent)) {
+        if self.queue.dispatch_pending(&mut self.state).is_err() {
+            return;
+        }
+        for event in self.state.pending.drain(..) {
+            on_event(event);
+        }
+    }
+}
+
+impl Drop for Trackpad {
+    fn drop(&mut self) {
+        for pinch in self.state.pinches.drain(..) {
+            pinch.destroy();
+        }
+        for pointer in self.state.pointers.drain(..) {
+            if pointer.version() >= 3 {
+                pointer.release();
+            }
+        }
+        for seat in self.seats.drain(..) {
+            if seat.version() >= 5 {
+                seat.release();
+            }
+        }
+        self.state.gestures.release();
+    }
+}

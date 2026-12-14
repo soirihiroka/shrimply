@@ -6,13 +6,13 @@ use nori::{
 use shrimply_components_core::layout::{
     self, INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH, PANEL_ANIMATION_DURATION_MS,
 };
+use nori_ui::ToolRail;
 use shrimply_components_nori::audio_meter;
-use shrimply_preview_render_core::playback::toolbar::SideRail;
 use std::time::Duration;
 
-const TIMELINE_MIN: f32 = 6.0 * 34.0 + 7.0 * 4.0 + 2.0 + 8.0;
+const TIMELINE_MIN: f32 = shrimply_timeline_nori::tools::MIN_HEIGHT;
 const PREVIEW_MIN: f32 = 140.0;
-pub use shrimply_timeline_nori::tools::{BUTTON, WIDTH as TOOL_WIDTH};
+pub const BUTTON: f32 = 34.0;
 pub const GAP: f32 = 8.0;
 
 pub struct Panels {
@@ -141,7 +141,7 @@ pub fn rail_bounds(host: Rect) -> Rect {
     Rect::from_xywh(
         host.left(),
         host.top(),
-        SideRail::GTK.width as f32,
+        ToolRail::WIDTH,
         host.height(),
     )
 }
@@ -220,7 +220,7 @@ impl Editor {
                 Rect::from_xywh(
                     bounds.left(),
                     bounds.top(),
-                    (TOOL_WIDTH * self.timeline.tools_progress() as f32).round(),
+                    (ToolRail::WIDTH * self.timeline.tools_progress() as f32).round(),
                     bounds.height(),
                 )
             });

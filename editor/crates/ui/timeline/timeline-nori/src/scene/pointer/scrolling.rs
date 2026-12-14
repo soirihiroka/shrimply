@@ -21,7 +21,7 @@ pub(super) fn handle_scroll(
     let pointer_x = pointer
         .map(|p| f64::from(p.x))
         .unwrap_or_else(|| tx + viewport.timeline_width / 2.0);
-    if ctrl {
+    if ctrl && input == TimelineScrollInput::Wheel {
         if pointer_x < tx {
             return None;
         }

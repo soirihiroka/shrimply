@@ -29,6 +29,22 @@ pub struct TouchChange {
     pub phase: TouchPhase,
 }
 
+/// Native trackpad gesture carrying simultaneous zoom (`scale`, multiplicative)
+/// and two-finger pan (`pan`, logical pixels) anchored at `pointer`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackpadGesture {
+    pub phase: TouchPhase,
+    pub pointer: Vec2,
+    pub pan: Vec2,
+    pub scale: f64,
+}
+
+impl TrackpadGesture {
+    pub fn is_noop(self) -> bool {
+        self.pan == Vec2::ZERO && (self.scale - 1.0).abs() <= f64::EPSILON
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TouchCancelReason {
     Native,

@@ -29,11 +29,7 @@ pub enum Event {
     },
     Leave,
     Scroll(TimelineScrollEvent),
-    Magnify {
-        delta: f64,
-        pointer: Vec2,
-    },
-    FinishZoom,
+    Trackpad(nori::input::TrackpadGesture),
     Cancel,
 }
 
@@ -181,13 +177,25 @@ impl Scene {
                 self.pointer_exited();
             }
             Event::Scroll(scroll) => pointer::on_scroll(self, scroll),
-            Event::Magnify { delta, pointer } => {
-                let factor = crate::math::pinch_zoom_factor(delta);
-                self.apply_gesture_zoom_live(|view, min| {
-                    crate::math::zoom_at_x(view, f64::from(pointer.x), factor, min);
-                });
+            Event::Trackpad(gesture) => {
+                if !gesture.is_noop() {
+                    self.apply_gesture_zoom_live(|view, min| {
+                        crate::math::touch_transform(
+                            view,
+                            gesture.pointer,
+                            gesture.pointer + gesture.pan,
+                            gesture.scale as f32,
+                            min,
+                        );
+                    });
+                }
+                if matches!(
+                    gesture.phase,
+                    nori::input::TouchPhase::End | nori::input::TouchPhase::Cancel
+                ) {
+                    self.save_zoom();
+                }
             }
-            Event::FinishZoom => self.save_zoom(),
             Event::Cancel => {
                 self.touch.input.cancel();
                 self.cancel_touch_drag();

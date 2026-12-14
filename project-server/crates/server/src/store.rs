@@ -26,7 +26,7 @@ use crate::{
 const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 const PRESENCE_TTL: Duration = Duration::from_secs(5);
 const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
-pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const DB_BUSY_TIMEOUT: Duration = db::DEFAULT_BUSY_TIMEOUT;
 
 pub(super) type Document = BTreeMap<String, Value>;
 
@@ -70,10 +70,6 @@ impl From<turso::Error> for Failure {
     fn from(error: turso::Error) -> Self {
         Self::storage(error)
     }
-}
-
-async fn open_database(path: &Path) -> Result<Database, Failure> {
-    db::open_database(path).await.map_err(Failure::Storage)
 }
 
 pub(super) async fn write_tx<T>(
@@ -253,19 +249,12 @@ impl Store {
         path: &Path,
         blobs: Arc<BlobStore>,
     ) -> Result<(Database, Self), Failure> {
-        let database = open_database(path).await?;
+        let database = db::open_database(path).await.map_err(Failure::Storage)?;
         let mut connection = database.connect()?;
         connection.busy_timeout(DB_BUSY_TIMEOUT)?;
         connection.pragma_update("journal_mode", "WAL").await?;
         connection.pragma_update("foreign_keys", "ON").await?;
-        if let Some(row) = query_optional(
-            &connection,
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND UPPER(sql) LIKE '%WITHOUT ROWID%' LIMIT 1",
-            (),
-        )
-        .await?
-        {
-            let table: String = row.get(0)?;
+        if let Some(table) = db::without_rowid_table(&connection).await? {
             return Err(Failure::Storage(format!(
                 "legacy WITHOUT ROWID table '{table}' must be migrated to a rowid table before opening with Turso"
             )));

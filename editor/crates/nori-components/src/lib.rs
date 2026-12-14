@@ -44,6 +44,8 @@ pub mod text_field;
 pub mod toggle;
 mod toggle_group;
 pub use toggle_group::ToggleGroup;
+mod tool_rail;
+pub use tool_rail::ToolRail;
 pub mod tree;
 mod value_row;
 pub use value_row::ValueRow;

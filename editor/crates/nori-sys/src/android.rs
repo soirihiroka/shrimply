@@ -110,6 +110,8 @@ pub async fn choose_file(
 pub mod clipboard {
     use super::call;
 
+    pub fn attach(_display: &impl raw_window_handle::HasDisplayHandle) {}
+
     pub fn copy(text: &str) -> Result<(), String> {
         call("copy", text).map(drop)
     }

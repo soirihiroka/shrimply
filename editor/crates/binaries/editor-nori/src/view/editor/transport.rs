@@ -1,8 +1,9 @@
 use super::*;
 use crate::editor::{Layout, Player, layout::GAP};
+use nori_ui::ToolRail;
 use shrimply_components_core::layout::TRANSPORT_TIME_COLUMNS;
 use shrimply_preview_interaction_nori::surface::{paint_toolbar, selected_paint};
-use toolbar::{RailSlot, SideRail};
+use toolbar::{RAIL_SLOTS, RailSlot};
 
 pub(crate) struct PlaybackControls {
     pub(super) inspect: Playbar,
@@ -44,10 +45,12 @@ impl PlaybackControls {
                     Rect::from_xywh(bounds.left(), bounds.top() - offset, bounds.width(), height);
                 // The live FPS changes on almost every rendered frame.
                 if let (Some(tools), Some(y)) = (&props.tools, fps_y) {
-                    let side = SideRail::GTK.slot_size as f32;
-                    let rect =
-                        Rect::from_xywh(area.center().x - side / 2., area.top() + y, side, side);
-                    frame_rate(ui, rect, &bar.frame_rate, tools.performance);
+                    frame_rate(
+                        ui,
+                        ToolRail::slot_at(area, y),
+                        &bar.frame_rate,
+                        tools.performance,
+                    );
                 }
                 self.rail.draw(ui, area, &props);
             },
@@ -151,20 +154,8 @@ enum Slot<'a> {
 }
 
 impl Rail {
-    fn layout(&self, bounds: Rect) -> impl Iterator<Item = (Slot<'_>, Rect)> {
-        let metrics = SideRail::GTK;
-        let side = metrics.slot_size as f32;
-        let mut y = bounds.top() + metrics.padding as f32;
-        self.slots().map(move |(slot, height)| {
-            let rect = Rect::from_xywh(bounds.center().x - side / 2., y, side, height);
-            y += height + metrics.spacing as f32;
-            (slot, rect)
-        })
-    }
-
-    fn slots(&self) -> impl Iterator<Item = (Slot<'_>, f32)> {
-        let metrics = SideRail::GTK;
-        let main = metrics.slots.into_iter().filter_map(|slot| match slot {
+    fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
+        let main = RAIL_SLOTS.into_iter().filter_map(|slot| match slot {
             RailSlot::TextSelection if !self.tools.as_ref().is_some_and(|t| t.ocr.available) => {
                 None
             }
@@ -185,40 +176,36 @@ impl Rail {
                     .into_iter()
                     .chain([Slot::Paint(button)])
             });
-        main.chain(paint).map(move |slot| {
-            let height = if matches!(slot, Slot::Divider) {
-                1.
-            } else {
-                metrics.slot_size as f32
-            };
-            (slot, height)
-        })
+        main.chain(paint)
     }
 
     fn metrics(&self) -> (f32, Option<f32>) {
-        let metrics = SideRail::GTK;
-        let mut y = metrics.padding as f32;
+        let mut rail = ToolRail::new(Rect::ZERO);
         let mut fps_y = None;
-        for (slot, height) in self.slots() {
-            if matches!(slot, Slot::Main(RailSlot::FrameRate)) {
-                fps_y = Some(y);
+        for slot in self.slots() {
+            match slot {
+                Slot::Divider => {
+                    rail.divider_rect();
+                }
+                Slot::Main(RailSlot::FrameRate) => fps_y = Some(rail.slot().top()),
+                _ => {
+                    rail.slot();
+                }
             }
-            y += height + metrics.spacing as f32;
         }
-        (y + (metrics.padding - metrics.spacing) as f32, fps_y)
+        (rail.height(), fps_y)
     }
 }
 
 fn frame_rate(ui: &mut Ui<'_>, rect: Rect, rate: &str, selected: bool) {
-    Button::new("Performance", Action::Performance)
-        .style(ButtonStyle::TEXT)
+    ToolRail::button("Performance", Action::Performance)
         .selected(selected)
         .draw_with(ui, rect, |p, r, color| {
             p.text(
                 r.center(),
                 Align2::CENTER_CENTER,
                 rate,
-                FontId::proportional(SideRail::GTK.fps_font_size as f32).semibold(),
+                FontId::proportional(10.).semibold(),
                 color,
             )
         });
@@ -232,39 +219,30 @@ fn rail(
     mount.component(move |_| {
         move |ui: &mut Ui<'_>, bounds: Rect, props: &Rail| {
             let ocr = props.tools.as_ref().map(|t| t.ocr).unwrap_or_default();
-            let metrics = SideRail::GTK;
-            for (slot, rect) in props.layout(bounds) {
-                let foreground = ui.theme.colors.window_fg;
-                let busy = |ui: &mut Ui<'_>| {
-                    ui.draw(
-                        nori_ui::Spinner::default(),
-                        Rect::from_center_size(
-                            rect.center(),
-                            Vec2::splat(metrics.spinner_size as f32),
-                        ),
-                    );
-                };
+            let mut rail = ToolRail::new(bounds);
+            for slot in props.slots() {
                 let slot = match slot {
+                    Slot::Divider => {
+                        rail.divider(ui);
+                        continue;
+                    }
                     Slot::Paint(tool) => {
-                        let button = Button::new(&tool.label, Action::Paint(tool.action))
-                            .tooltip(&tool.label)
-                            .style(ButtonStyle::TEXT);
+                        let rect = rail.slot();
+                        let button = ToolRail::button(&tool.label, Action::Paint(tool.action))
+                            .tooltip(&tool.label);
                         let button = if tool.action == paint_toolbar::Action::Size {
                             button
                         } else {
                             button.selected(tool.active)
                         };
                         if let Some(name) = tool.icon {
-                            ui.draw(
-                                button.child(Icon::new(name).size(metrics.icon_size as f32)),
-                                rect,
-                            );
+                            ui.draw(button.child(Icon::new(name)), rect);
                         } else {
                             button.draw_with(ui, rect, |p, r, fg| {
                                 if let Some(color) = tool.color {
                                     p.circle_filled(
                                         r.center(),
-                                        metrics.content_size() as f32 * 0.5,
+                                        (ToolRail::BUTTON - 8.) * 0.5,
                                         color.into(),
                                     );
                                 } else if let Some(text) = &tool.text {
@@ -280,18 +258,22 @@ fn rail(
                         }
                         continue;
                     }
-                    Slot::Divider => RailSlot::Divider,
                     Slot::Main(slot) => slot,
+                };
+                let rect = rail.slot();
+                let foreground = ui.theme.colors.window_fg;
+                let busy = |ui: &mut Ui<'_>| {
+                    ui.draw(
+                        nori_ui::Spinner::default(),
+                        Rect::from_center_size(rect.center(), Vec2::splat(Icon::SIZE)),
+                    );
                 };
                 match slot {
                     RailSlot::Status if props.loading => busy(ui),
                     RailSlot::Status => nori_ui::icon(
                         &ui.painter,
                         toolbar::READY_ICON,
-                        Rect::from_center_size(
-                            rect.center(),
-                            Vec2::splat(metrics.icon_size as f32),
-                        ),
+                        Rect::from_center_size(rect.center(), Vec2::splat(Icon::SIZE)),
                         foreground,
                     ),
                     RailSlot::FrameRate => continue,
@@ -302,16 +284,12 @@ fn rail(
                         FontId::label().semibold(),
                         foreground.alpha_multiply(0.55),
                     ),
-                    RailSlot::Divider => {
-                        ui.painter
-                            .rect_filled(rect, 0.0, foreground.alpha_multiply(0.15))
-                    }
+                    RailSlot::Divider => unreachable!(),
                     RailSlot::Guides => {
                         let prefs = prefs.clone();
                         let enabled = guides.get();
-                        let toggle = Button::new(&props.guides, Action::Guides)
+                        let toggle = ToolRail::button(&props.guides, Action::Guides)
                             .tooltip(&props.guides)
-                            .style(ButtonStyle::TEXT)
                             .selected(enabled)
                             .on_click(move || {
                                 shrimply_editor_state::preferences::set_preview_guides_visible(
@@ -322,9 +300,8 @@ fn rail(
                     }
                     RailSlot::TextSelection => {
                         let button =
-                            Button::new(toolbar::TEXT_SELECTION_LABEL, Action::TextSelection)
+                            ToolRail::button(toolbar::TEXT_SELECTION_LABEL, Action::TextSelection)
                                 .tooltip(toolbar::TEXT_SELECTION_LABEL)
-                                .style(ButtonStyle::TEXT)
                                 .selected(ocr.enabled);
                         if ocr.recognizing {
                             ui.draw(

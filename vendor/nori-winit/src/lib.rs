@@ -17,6 +17,8 @@ pub use window::{
 
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(target_os = "linux")]
+pub use wayland::{Trackpad, TrackpadEvent};
 
 /// Blur only the translucent client content. Returns false when the
 /// compositor cannot supply the backdrop so the caller can use its own.

@@ -17,7 +17,7 @@ objc2-foundation.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["shape"] }
 wayland-client = { workspace = true, features = ["system"] }
-wayland-protocols = { workspace = true, features = ["client", "staging"] }
+wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

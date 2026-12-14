@@ -137,20 +137,12 @@ pub(crate) fn render_input_hash(
     hasher.finish()
 }
 
-pub(crate) fn open_cache_db(
-    filename: &str,
-    wal: bool,
-    schema: &str,
-) -> Result<DbConnection, String> {
-    open_cache_db_at(&project_cache_directory().join(filename), wal, schema)
+pub(crate) fn open_cache_db(filename: &str, schema: &str) -> Result<DbConnection, String> {
+    open_cache_db_at(&project_cache_directory().join(filename), schema)
 }
 
-pub(crate) fn open_cache_db_at(
-    path: &Path,
-    wal: bool,
-    schema: &str,
-) -> Result<DbConnection, String> {
-    db::run(db::open_cache(path, wal, schema))
+pub(crate) fn open_cache_db_at(path: &Path, schema: &str) -> Result<DbConnection, String> {
+    db::run(db::open_cache(path, schema))
 }
 
 pub(crate) fn rgba_byte_len(width: u32, height: u32) -> Result<usize, String> {
@@ -300,7 +292,7 @@ impl<T> MaskCache<T> {
                     .max_size(memory_frames)
                     .build()
                     .expect("valid mask memory cache size"),
-                connection: open_cache_db_at(path, true, schema)?,
+                connection: open_cache_db_at(path, schema)?,
             })),
         })
     }

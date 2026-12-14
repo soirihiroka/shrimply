@@ -18,7 +18,8 @@ winit = { workspace = true, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "pipe"] }
+wayland-client = { workspace = true, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit.workspace = true

@@ -88,9 +88,7 @@ impl BackPreview {
         let avail_x = ((w - MIN_SCALE * w) * 0.5 - MIN_EDGE_GAP).max(0.0);
         let dir = if self.swipe_edge == 0 { 1.0 } else { -1.0 };
         let tx = avail_x * p * dir;
-        let avail_y = ((h - scale * h) * 0.5 - MIN_EDGE_GAP)
-            .max(0.0)
-            .min(MAX_TRANSLATION_Y);
+        let avail_y = ((h - scale * h) * 0.5 - MIN_EDGE_GAP).clamp(0.0, MAX_TRANSLATION_Y);
         let y_progress = (self.delta_y.abs() / h).min(1.0);
         let ty = avail_y * y_progress * self.delta_y.signum();
         Affine2::from_scale_angle_translation(

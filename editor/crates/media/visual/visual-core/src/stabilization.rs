@@ -441,7 +441,7 @@ fn with_db<R>(f: impl FnOnce(&Connection) -> Result<R, String>) -> Result<R, Str
     let conn = match dbs.entry(path) {
         hashbrown::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         hashbrown::hash_map::Entry::Vacant(entry) => {
-            let conn = open_cache_db_at(entry.key(), true, SCHEMA)?;
+            let conn = open_cache_db_at(entry.key(), SCHEMA)?;
             entry.insert(conn)
         }
     };

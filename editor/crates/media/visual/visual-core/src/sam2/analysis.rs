@@ -523,70 +523,88 @@ fn analyze_clip<S: ProxyFrameSource>(
     let mut received = vec![false; job.frames.len()];
     let mut received_count = 0_u64;
     let mut pending_masks = Vec::with_capacity(MASK_FLUSH_BATCH);
-    shrimply_rpc::block_on(shrimply_compute_client::analyze_sam2(
-        &job.server_url,
-        &cancellation,
-        archive.path(),
-        |event| {
-            if !is_current(&job.target, job.run_id) {
-                return false;
+    let (batch_tx, batch_rx) = std::sync::mpsc::sync_channel::<Vec<(i64, Vec<u8>)>>(2);
+    let write_result = std::thread::scope(|scope| -> Result<(), String> {
+        let writer = scope.spawn(|| -> Result<(), String> {
+            for batch in batch_rx {
+                mask_cache.insert_batch(&job.cache_key, &batch)?;
             }
-            match event {
-                Sam2Event::Queued { position } => update_progress(
-                    job,
-                    &shrimply_compute_client::queued_status(position),
-                    total_frames,
-                    progress_total,
-                ),
-                Sam2Event::Progress {
-                    message,
-                    completed_frames,
-                    ..
-                } => update_progress(
-                    job,
-                    &message,
-                    total_frames.saturating_add(completed_frames.min(total_frames)),
-                    progress_total,
-                ),
-                Sam2Event::Mask { frame_index, mask } => {
-                    let Some(idx) = usize::try_from(frame_index)
-                        .ok()
-                        .filter(|&i| i < job.frames.len())
-                    else {
-                        server_error = Some(format!(
-                            "SAM2 server returned out-of-range frame {frame_index}"
-                        ));
-                        return false;
-                    };
-                    if std::mem::replace(&mut received[idx], true) {
-                        server_error = Some(format!(
-                            "SAM2 server returned duplicate frame {frame_index}"
-                        ));
-                        return false;
-                    }
-                    received_count += 1;
-                    pending_masks.push((job.frames[idx].2, mask));
-                    if pending_masks.len() >= MASK_FLUSH_BATCH {
-                        if let Err(e) = mask_cache.insert_batch(&job.cache_key, &pending_masks) {
-                            server_error = Some(e);
+            Ok(())
+        });
+        let stream_result = shrimply_rpc::block_on(shrimply_compute_client::analyze_sam2(
+            &job.server_url,
+            &cancellation,
+            archive.path(),
+            |event| {
+                if !is_current(&job.target, job.run_id) {
+                    return false;
+                }
+                match event {
+                    Sam2Event::Queued { position } => update_progress(
+                        job,
+                        &shrimply_compute_client::queued_status(position),
+                        total_frames,
+                        progress_total,
+                    ),
+                    Sam2Event::Progress {
+                        message,
+                        completed_frames,
+                        ..
+                    } => update_progress(
+                        job,
+                        &message,
+                        total_frames.saturating_add(completed_frames.min(total_frames)),
+                        progress_total,
+                    ),
+                    Sam2Event::Mask { frame_index, mask } => {
+                        let Some(idx) = usize::try_from(frame_index)
+                            .ok()
+                            .filter(|&i| i < job.frames.len())
+                        else {
+                            server_error = Some(format!(
+                                "SAM2 server returned out-of-range frame {frame_index}"
+                            ));
+                            return false;
+                        };
+                        if std::mem::replace(&mut received[idx], true) {
+                            server_error = Some(format!(
+                                "SAM2 server returned duplicate frame {frame_index}"
+                            ));
                             return false;
                         }
-                        pending_masks.clear();
+                        received_count += 1;
+                        pending_masks.push((job.frames[idx].2, mask));
+                        if pending_masks.len() >= MASK_FLUSH_BATCH {
+                            let batch = std::mem::replace(
+                                &mut pending_masks,
+                                Vec::with_capacity(MASK_FLUSH_BATCH),
+                            );
+                            if batch_tx.send(batch).is_err() {
+                                return false;
+                            }
+                        }
+                        true
                     }
-                    true
+                    Sam2Event::Result { completed_frames } => {
+                        result_frames = Some(completed_frames);
+                        true
+                    }
+                    Sam2Event::Error { code, message } => {
+                        server_error = Some(format!("SAM2 server error {code}: {message}"));
+                        false
+                    }
                 }
-                Sam2Event::Result { completed_frames } => {
-                    result_frames = Some(completed_frames);
-                    true
-                }
-                Sam2Event::Error { code, message } => {
-                    server_error = Some(format!("SAM2 server error {code}: {message}"));
-                    false
-                }
-            }
-        },
-    ))
-    .map_err(|e| e.to_string())??;
+            },
+        ))
+        .map_err(|e| e.to_string())?;
+        drop(batch_tx);
+        let written = writer
+            .join()
+            .map_err(|_| "SAM2 mask cache writer panicked".to_string())?;
+        written?;
+        stream_result
+    });
+    write_result?;
     if let Some(error) = server_error {
         return Err(error);
     }

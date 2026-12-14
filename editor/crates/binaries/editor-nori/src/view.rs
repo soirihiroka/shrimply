@@ -64,7 +64,7 @@ pub fn draw(
         physical_size[0] as f32 / scale,
         physical_size[1] as f32 / scale,
     ));
-    if safe.iter().any(|&v| v > 0.0) {
+    if gpu.transparent_surface && safe.iter().any(|&v| v > 0.0) {
         canvas.rect(
             ika_rect(Rect::from_xywh(
                 0.0,
@@ -260,7 +260,9 @@ pub fn draw(
                 },
             );
         }
-        ui.painter.rect_filled(base, 0., ui.colors().background);
+        if gpu.transparent_surface || ui.colors().background != theme.colors.window_bg {
+            ui.painter.rect_filled(base, 0., ui.colors().background);
+        }
         let (leading_reserved, trailing_reserved) =
             if editing { (120.0, 130.0) } else { (0.0, 0.0) };
         let title_bounds = header_controls.title_bounds(

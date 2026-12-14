@@ -174,11 +174,11 @@ pub struct Player {
     presented: Option<Arc<Recording>>,
 }
 
-#[wasm_bindgen]
 fn loaded_scene<'a>(scene: &'a Option<Scene>, message: &str) -> Result<&'a Scene, JsError> {
     scene.as_ref().ok_or_else(|| JsError::new(message))
 }
 
+#[wasm_bindgen]
 impl Player {
     /// Pass false to skip default fonts.
     pub async fn create(

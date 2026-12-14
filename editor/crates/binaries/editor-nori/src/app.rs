@@ -631,7 +631,7 @@ pub struct Property {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum PinchTarget {
+pub(crate) enum TrackpadTarget {
     Graph(usize),
     Timeline,
     Preview,
@@ -641,8 +641,8 @@ pub(crate) enum PinchTarget {
 pub(crate) enum Gesture {
     #[default]
     None,
-    Pinch {
-        target: PinchTarget,
+    Trackpad {
+        target: TrackpadTarget,
         anchor: Vec2,
     },
     Seek(crate::editor::inspect::SeekDrag),
@@ -759,9 +759,12 @@ pub(crate) struct WindowState {
     pending_menu_command: Option<Command>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     menu_bar: Option<menu_bar::SystemMenuBar>,
+    #[cfg(target_os = "linux")]
+    wayland_trackpad: Option<nori_winit::Trackpad>,
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<Canvas>,
     modifiers: ModifiersState,
+    last_frame: Option<Instant>,
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
     #[cfg(target_os = "android")]
@@ -1289,12 +1292,17 @@ impl App {
                     .and_then(|prefs| prefs.wallpaper.as_ref()),
             );
         }
-        let canvas = reaction.track(|| {
+        let (canvas, clear) = reaction.track(|| {
             let theme = self
                 .appearance()
                 .theme()
                 .window_active(self.window_host().active());
-            self.text_options().scope(|| {
+            let clear = if gpu.transparent_surface {
+                Color::TRANSPARENT
+            } else {
+                theme.colors.window_bg
+            };
+            let canvas = self.text_options().scope(|| {
                 nori_ui::canvas::with_typography(nori_ui::Theme::typography(&theme), || {
                     arena.frame(|scratch| {
                         view::draw(
@@ -1308,7 +1316,8 @@ impl App {
                         )
                     })
                 })
-            })
+            });
+            (canvas, clear)
         });
         self.frame_arena = arena;
         if let Gesture::Seek(seek) = &self.ui.gesture
@@ -1344,11 +1353,12 @@ impl App {
         let native = self.window_host().surface_handle();
         let notify = || native.pre_present_notify();
         let presented = if let Some(presenter) = &mut self.ui.presenter {
-            presenter.present_with(&mut gpu.renderer, &canvas, Color::TRANSPARENT, notify)
+            presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
-            gpu.present(&canvas, Color::TRANSPARENT, notify)
+            gpu.present(&canvas, clear, notify)
         };
         self.gpu = Some(gpu);
+        self.ui.last_frame = Some(Instant::now());
         self.ui.retry_present = matches!(presented, Ok(false));
         tracing::trace!(
             width = size.width,
@@ -1625,7 +1635,23 @@ impl App {
                 }
             });
         }
-        if redraw && !self.ui.occluded {
+        let frame_interval = self
+            .window()
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .filter(|&mhz| mhz >= 30_000)
+            .map_or(FRAME, |mhz| {
+                Duration::from_nanos(1_000_000_000_000 / u64::from(mhz))
+            });
+        // On Android, winit's NativeActivity overrides ControlFlow::WaitUntil to
+        // Duration::ZERO whenever pending_redraw is set. Pace continuous redraws
+        // to the display refresh interval so we never spin-loop or overfill the swapchain.
+        let frame_due = self
+            .ui
+            .last_frame
+            .map_or(now, |last| last + frame_interval);
+        let pace_redraw = cfg!(target_os = "android") && now < frame_due;
+        if redraw && !self.ui.occluded && !pace_redraw {
             self.window().request_redraw();
         }
         #[cfg(target_arch = "wasm32")]
@@ -1636,7 +1662,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let playback = (!self.ui.occluded
             && matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing))
-            .then_some(now + FRAME);
+            .then_some(frame_due.max(now + Duration::from_millis(1)));
         // Browser timer callbacks also run after input and redraw. Preserve the
         // project's frame deadline across those wakeups instead of drifting by
         // another display interval every time the event queue goes idle.
@@ -1664,8 +1690,9 @@ impl App {
         .flatten()
         .filter(|at| *at > now)
         .min();
-        let next = if animating {
-            Some(scheduled.map_or(now + FRAME, |at| at.min(now + FRAME)))
+        let next = if animating || (redraw && pace_redraw) {
+            let target = frame_due.max(now + Duration::from_millis(1));
+            Some(scheduled.map_or(target, |at| at.min(target)))
         } else if let Some(poll) = self.idle_poll_interval(redraw) {
             Some(scheduled.map_or(now + poll, |at| at.min(now + poll)))
         } else {
@@ -1840,6 +1867,8 @@ impl ApplicationHandler<Event> for App {
                 self.ui.dropdown = None;
                 self.window().request_redraw();
             }
+            #[cfg(target_os = "linux")]
+            self.poll_wayland_trackpad();
             self.tick(event_loop);
         }
     }
@@ -2153,8 +2182,8 @@ impl App {
                 self.mouse(event_loop, button, state == ElementState::Pressed, true);
             }
             WindowEvent::MouseWheel { delta, phase, .. } => self.scroll_gesture(delta, phase),
-            WindowEvent::PinchGesture { delta, phase, .. } => self.magnify(delta, phase),
-            WindowEvent::Touch(touch) => self.touch(touch, event_loop),
+            WindowEvent::PinchGesture { delta, phase, .. } => self.trackpad_pinch(delta, phase),
+            WindowEvent::Touch(touch) if !self.touch(touch, event_loop) => return,
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(
                     event_loop,

@@ -1,12 +1,24 @@
 //! Mounted timeline toolbar. Each section observes only its own selected tool.
 use super::{TimelineTool, TimelineTools, ToolState};
-use nori_ui::{Button, ButtonStyle, Frame, Icon, Mount, View, signals::ReadSignal};
+use nori_ui::{Frame, Icon, Mount, ToolRail, View, signals::ReadSignal};
 use shrimply_components_nori::{Rect, theme::Theme};
 use std::hash::Hash;
 
-pub const BUTTON: f32 = 34.;
-const GAP: f32 = 4.;
-pub const WIDTH: f32 = BUTTON + 2. * GAP;
+pub const MIN_HEIGHT: f32 = {
+    let mut height = ToolRail::GAP;
+    let mut i = 0;
+    while i < TimelineTool::ALL.len() {
+        if i > 0
+            && TimelineTool::ALL[i].description().section
+                != TimelineTool::ALL[i - 1].description().section
+        {
+            height += ToolRail::DIVIDER + ToolRail::GAP;
+        }
+        height += ToolRail::BUTTON + ToolRail::GAP;
+        i += 1;
+    }
+    height
+};
 
 pub fn toolbar<A: Copy + Hash + Eq + 'static>(
     mount: &Mount,
@@ -23,7 +35,7 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static>(
         let divider = start != 0;
         let section_start = start;
         start += section.len();
-        heights.push((BUTTON + GAP) * section.len() as f32 + if divider { 1. + GAP } else { GAP });
+        heights.push(ToolRail::section_height(section.len(), divider));
         let state = state.clone();
         let tools = tools.clone();
         sections.push(mount.component(move |scope| {
@@ -37,28 +49,16 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static>(
                 .collect();
             move |ui: &mut Frame<'_, A, Theme>, bounds: Rect, _: &()| {
                 let selected = active.get();
-                let x = bounds.right() - WIDTH + GAP;
-                let mut y = bounds.top();
+                let mut rail = ToolRail::section(bounds, divider);
                 if divider {
-                    ui.painter.rect_filled(
-                        Rect::from_xywh(x, y, BUTTON, 1.),
-                        0.,
-                        ui.colors().border,
-                    );
-                    y += 1.;
+                    rail.divider(ui);
                 }
-                y += GAP;
                 for (index, &tool) in section.iter().enumerate() {
                     let tools = tools.clone();
-                    let button = Button::new(&labels[index], action(section_start + index))
-                        .style(ButtonStyle::TOOL)
+                    let button = ToolRail::button(&labels[index], action(section_start + index))
                         .selected(selected == Some(index))
                         .on_click(move || tool.activate(&tools));
-                    ui.draw(
-                        button.child(Icon::new(tool.description().icon)),
-                        Rect::from_xywh(x, y, BUTTON, BUTTON),
-                    );
-                    y += BUTTON + GAP;
+                    ui.draw(button.child(Icon::new(tool.description().icon)), rail.slot());
                 }
             }
         }));

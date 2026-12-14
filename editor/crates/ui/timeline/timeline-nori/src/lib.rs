@@ -125,7 +125,7 @@ impl TimelineTool {
         Self::NewTrack,
     ];
 
-    pub fn description(self) -> ToolDescription {
+    pub const fn description(self) -> ToolDescription {
         let (id, icon, label, section) = match self {
             Self::Magnet => ("magnet", "magnet-45-symbolic", "Magnet", 0),
             Self::Pointer => ("pointer", "pointer-left-symbolic", "Pointer", 1),

@@ -94,8 +94,7 @@ pub enum Event<'a> {
     Pointer(PointerEvent<'a>),
     Keyboard(KeyboardEvent),
     Touch(&'a [TouchChange]),
-    Magnify { delta: f64, pointer: Vec2 },
-    Pan { delta: Vec2 },
+    Trackpad(nori::input::TrackpadGesture),
 }
 
 impl<'a> From<PointerEvent<'a>> for Event<'a> {
@@ -651,10 +650,9 @@ impl Surface {
             Event::Pointer(e) => self.pointer(project, selected, clock, cfg, e)?,
             Event::Keyboard(e) => self.keyboard(project, selected, clock, cfg, e)?,
             Event::Touch(changes) => return self.touch(project, selected, clock, cfg, changes),
-            Event::Magnify { delta, pointer } => {
-                self.navigate(project, cfg, pointer, pointer, (delta as f32).exp())
+            Event::Trackpad(g) => {
+                self.navigate(project, cfg, g.pointer, g.pointer + g.pan, g.scale as f32)
             }
-            Event::Pan { delta } => self.navigate(project, cfg, Vec2::ZERO, delta, 1.0),
         };
         Ok(InteractionResponse {
             response,

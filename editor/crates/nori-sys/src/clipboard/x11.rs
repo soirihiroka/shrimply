@@ -1,10 +1,11 @@
 //! X11 keeps the bytes with the selection owner. Serve requests until another
-//! application takes ownership, including INCR for images over the request limit.
+//! application takes ownership, including INCR for payloads over the request limit.
 use std::{collections::HashMap, error::Error};
 use x11rb::{
     CURRENT_TIME, NONE,
     connection::Connection,
     protocol::{Event, xproto::*},
+    rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
 
@@ -14,10 +15,17 @@ x11rb::atom_manager! {
         TARGETS,
         INCR,
         PNG: b"image/png",
+        UTF8_STRING,
+        TEXT_PLAIN_UTF8: b"text/plain;charset=utf-8",
+        TEXT,
+        STRING,
     }
 }
 
-use x11rb::rust_connection::RustConnection;
+pub(super) enum Payload {
+    Png(Vec<u8>),
+    Text(Vec<u8>),
+}
 
 fn endpoint() -> Result<(RustConnection, Atoms, Window), Box<dyn Error>> {
     let (connection, screen) = x11rb::connect(None)?;
@@ -41,7 +49,7 @@ fn endpoint() -> Result<(RustConnection, Atoms, Window), Box<dyn Error>> {
     Ok((connection, atoms, owner))
 }
 
-pub(super) fn publish(png: Vec<u8>) -> Result<(), Box<dyn Error>> {
+pub(super) fn publish(payload: Payload) -> Result<(), Box<dyn Error>> {
     let (connection, atoms, owner) = endpoint()?;
     connection
         .set_selection_owner(owner, atoms.CLIPBOARD, CURRENT_TIME)?
@@ -57,15 +65,28 @@ pub(super) fn publish(png: Vec<u8>) -> Result<(), Box<dyn Error>> {
     std::thread::Builder::new()
         .name("nori-clipboard".into())
         .spawn(move || {
-            if let Err(error) = serve(&connection, atoms, &png) {
+            if let Err(error) = serve(&connection, atoms, payload) {
                 eprintln!("X11 clipboard: {error}");
             }
         })?;
     Ok(())
 }
 
-fn serve(c: &impl Connection, atoms: Atoms, png: &[u8]) -> Result<(), Box<dyn Error>> {
-    let mut transfers = HashMap::new();
+fn serve(c: &impl Connection, atoms: Atoms, payload: Payload) -> Result<(), Box<dyn Error>> {
+    let (targets, data): (Vec<Atom>, Vec<u8>) = match payload {
+        Payload::Png(bytes) => (vec![atoms.TARGETS, atoms.PNG], bytes),
+        Payload::Text(bytes) => (
+            vec![
+                atoms.TARGETS,
+                atoms.UTF8_STRING,
+                atoms.TEXT_PLAIN_UTF8,
+                atoms.TEXT,
+                atoms.STRING,
+            ],
+            bytes,
+        ),
+    };
+    let mut transfers: HashMap<(Window, Atom), (Atom, &[u8])> = HashMap::new();
     // ChangeProperty header including the extended request length.
     let chunk = c.maximum_request_bytes() - 28;
     loop {
@@ -79,30 +100,24 @@ fn serve(c: &impl Connection, atoms: Atoms, png: &[u8]) -> Result<(), Box<dyn Er
                     r.property
                 };
                 if r.target == atoms.TARGETS {
-                    c.change_property32(
-                        PropMode::REPLACE,
-                        w,
-                        p,
-                        AtomEnum::ATOM,
-                        &[atoms.TARGETS, atoms.PNG],
-                    )?;
-                } else if r.target != atoms.PNG {
+                    c.change_property32(PropMode::REPLACE, w, p, AtomEnum::ATOM, &targets)?;
+                } else if !targets[1..].contains(&r.target) {
                     p = NONE;
-                } else if png.len() <= chunk {
-                    c.change_property8(PropMode::REPLACE, w, p, atoms.PNG, png)?;
+                } else if data.len() <= chunk {
+                    c.change_property8(PropMode::REPLACE, w, p, r.target, &data)?;
                 } else {
                     let mask = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
                     c.change_window_attributes(
                         w,
                         &ChangeWindowAttributesAux::new().event_mask(mask),
                     )?;
-                    transfers.insert((w, p), png);
+                    transfers.insert((w, p), (r.target, data.as_slice()));
                     c.change_property32(
                         PropMode::REPLACE,
                         w,
                         p,
                         atoms.INCR,
-                        &[png.len().try_into()?],
+                        &[data.len().try_into()?],
                     )?;
                 }
                 c.send_event(
@@ -122,12 +137,12 @@ fn serve(c: &impl Connection, atoms: Atoms, png: &[u8]) -> Result<(), Box<dyn Er
             }
             Event::PropertyNotify(e) if e.state == Property::DELETE => {
                 let key = (e.window, e.atom);
-                if let Some(left) = transfers.remove(&key) {
+                if let Some((target, left)) = transfers.remove(&key) {
                     let (bytes, rest) = left.split_at(chunk.min(left.len()));
-                    c.change_property8(PropMode::REPLACE, e.window, e.atom, atoms.PNG, bytes)?;
+                    c.change_property8(PropMode::REPLACE, e.window, e.atom, target, bytes)?;
                     // An empty property terminates the transfer.
                     if !bytes.is_empty() {
-                        transfers.insert(key, rest);
+                        transfers.insert(key, (target, rest));
                     }
                 }
             }
@@ -165,7 +180,7 @@ fn wait(
     }
 }
 
-pub(super) fn read(limit: usize) -> Result<(String, Vec<u8>), Box<dyn Error>> {
+pub(super) fn read(limit: usize, text_only: bool) -> Result<(String, Vec<u8>), Box<dyn Error>> {
     let (c, atoms, window) = endpoint()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let convert = |target: Atom, bytes: usize| -> Result<GetPropertyReply, Box<dyn Error>> {
@@ -182,7 +197,7 @@ pub(super) fn read(limit: usize) -> Result<(String, Vec<u8>), Box<dyn Error>> {
                 target,
                 AtomEnum::ANY,
                 0,
-                bytes.div_ceil(4).try_into()?,
+                bytes.div_ceil(4).min(u32::MAX as usize) as u32,
             )?
             .reply()?;
         if data.type_ == NONE {
@@ -205,7 +220,7 @@ pub(super) fn read(limit: usize) -> Result<(String, Vec<u8>), Box<dyn Error>> {
             Some((atom, String::from_utf8(cookie.reply().ok()?.name).ok()?))
         })
         .collect();
-    let mime = super::preferred(formats.iter().map(|(_, name)| name.as_str()))?;
+    let mime = super::preferred(formats.iter().map(|(_, name)| name.as_str()), text_only)?;
     let target = formats
         .iter()
         .find(|(_, name)| name == mime)
@@ -228,7 +243,7 @@ pub(super) fn read(limit: usize) -> Result<(String, Vec<u8>), Box<dyn Error>> {
                     target,
                     AtomEnum::ANY,
                     0,
-                    remaining.div_ceil(4).max(1).try_into()?,
+                    remaining.div_ceil(4).max(1).min(u32::MAX as usize) as u32,
                 )?
                 .reply()?;
             if part.bytes_after != 0 || part.value.len() > remaining {
