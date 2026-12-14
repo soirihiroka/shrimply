@@ -506,15 +506,20 @@ mod pipeline_cache_store {
             if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
                 return Some(PathBuf::from(xdg).join("shrimply").join("wgpu-pipelines"));
             }
-            return std::env::var_os("HOME")
+            std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".cache").join("shrimply").join("wgpu-pipelines"));
+                .map(|home| {
+                    PathBuf::from(home)
+                        .join(".cache")
+                        .join("shrimply")
+                        .join("wgpu-pipelines")
+                })
         }
         #[cfg(windows)]
         {
-            return std::env::var_os("LOCALAPPDATA")
+            std::env::var_os("LOCALAPPDATA")
                 .filter(|v| !v.is_empty())
-                .map(|dir| PathBuf::from(dir).join("shrimply").join("wgpu-pipelines"));
+                .map(|dir| PathBuf::from(dir).join("shrimply").join("wgpu-pipelines"))
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
@@ -615,11 +620,7 @@ pub fn pipeline_cache_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn init_pipeline_cache(
-    adapter: &wgpu::Adapter,
-    device: &wgpu::Device,
-    dir: &std::path::Path,
-) {
+pub fn init_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &std::path::Path) {
     pipeline_cache_store::init(adapter, device, dir);
 }
 

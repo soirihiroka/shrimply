@@ -17,6 +17,8 @@ impl InspectorController {
         target: &InspectorTarget,
         servers: &[String],
         google_ai_key: Option<String>,
+        recent_items: &[String],
+        recent_servers: &[String],
     ) -> Result<Option<InspectorItem>, String> {
         let InspectorTarget::Item(address) = target else {
             return Ok(None);
@@ -38,7 +40,7 @@ impl InspectorController {
         }
         let (kind, mut settings, generated) = self.generation_settings(target)?;
         let mut runtime = self.video_generation_runtime.borrow_mut();
-        runtime.configure(servers, google_ai_key);
+        runtime.configure(servers, google_ai_key, recent_items, recent_servers);
         runtime
             .jobs
             .retain(|owner, job| owner == target || job.task.is_some());
@@ -49,7 +51,7 @@ impl InspectorController {
             .is_some_and(|job| job.task.is_some());
         let commit_name = kind.commit_name();
         let mut controls = Vec::new();
-        if catalog.models.is_empty() {
+        if catalog.entries.is_empty() {
             if catalog.loading {
                 controls.push(C::new(
                     K::InfoLoading,
@@ -79,20 +81,32 @@ impl InspectorController {
                 controls.push(C::new(K::ReadOnly, "generation-empty", "Status").value(msg));
             }
         } else {
-            let model = find_model(&catalog.models, settings.model.as_deref())
+            let model = find_model(&catalog.entries, settings.model.as_deref())
                 .expect("non-empty generation catalog");
             shrimply_video_generation::sync_settings(&mut settings, model);
             let model_id = signature(model);
+            let option_icons = catalog
+                .entries
+                .iter()
+                .map(|e| {
+                    if e.installed {
+                        String::new()
+                    } else {
+                        CLOUD_DOWNLOAD_ICON.to_owned()
+                    }
+                })
+                .collect();
             controls.push(
                 crate::selector::selector(
                     MODEL_PATH,
                     "Model",
                     &model.id,
                     catalog
-                        .models
+                        .entries
                         .iter()
-                        .map(|m| (m.id.clone(), m.label.clone())),
+                        .map(|e| (e.model.id.clone(), e.model.label.clone())),
                 )
+                .option_icons(option_icons)
                 .sensitive(!active)
                 .immediate_commit(commit_name),
             );

@@ -19,8 +19,14 @@ use shrimply_tts::{Fraction, InputDefinition, TtsModel, TtsSettings, TtsValue, i
 
 use crate::{InspectorController, InspectorTarget};
 
+#[derive(Clone, Debug)]
+pub(crate) struct TtsCatalogEntry {
+    pub model: TtsModel,
+    pub installed: bool,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsModel>>>> = OnceLock::new();
+static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsCatalogEntry>>>> = OnceLock::new();
 
 pub(crate) struct TtsGeneration {
     pub(crate) audio: GeneratedAudio,
@@ -47,7 +53,7 @@ pub enum TtsInputEdit {
     RemoveTableRow(usize),
 }
 
-pub(crate) async fn available_models(server_url: String) -> Result<Vec<TtsModel>, String> {
+pub(crate) async fn available_models(server_url: String) -> Result<Vec<TtsCatalogEntry>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let catalogs = MODEL_CATALOGS.get_or_init(Default::default);
@@ -75,15 +81,25 @@ pub(crate) async fn available_models(server_url: String) -> Result<Vec<TtsModel>
 
 fn advertised_models(
     status: shrimply_compute_client::ServerStatus,
-    mut models: Vec<TtsModel>,
-) -> Result<Vec<TtsModel>, String> {
+    models: Vec<TtsModel>,
+) -> Result<Vec<TtsCatalogEntry>, String> {
+    let installed_caps = status.installed_capabilities.clone();
     let advertised = crate::model_catalog::advertised_capabilities(
         status,
         "tts:",
         "Server does not advertise text-to-speech support",
     )?;
-    models.retain(|m| advertised.contains(&m.id));
-    Ok(models)
+    Ok(models
+        .into_iter()
+        .filter(|m| advertised.contains(&m.id))
+        .map(|model| {
+            let installed = installed_caps.as_ref().is_none_or(|caps| {
+                let cap = format!("tts:{}", model.id);
+                caps.iter().any(|c| c == &cap)
+            });
+            TtsCatalogEntry { model, installed }
+        })
+        .collect())
 }
 
 fn matches_tts_id(candidate: &str, query: &str) -> bool {

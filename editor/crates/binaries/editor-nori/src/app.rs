@@ -321,6 +321,7 @@ pub struct Choice {
     pub primary: bool,
     pub selected: bool,
     pub enabled: bool,
+    pub trailing_icon: Option<String>,
     selector: Option<String>,
     action: Command,
 }
@@ -346,6 +347,7 @@ impl Choice {
             primary: false,
             selected: false,
             enabled: true,
+            trailing_icon: None,
             selector: None,
         }
     }
@@ -372,6 +374,11 @@ impl Choice {
 
     fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub(super) fn trailing_icon(mut self, icon: Option<String>) -> Self {
+        self.trailing_icon = icon;
         self
     }
 

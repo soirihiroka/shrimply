@@ -123,9 +123,8 @@ fn all_tts_models(server_urls: &[String]) -> Result<Vec<shrimply_tts::TtsModel>,
             Ok(list) => {
                 let host = shrimply_compute_client::server_display_name(server_url);
                 for mut model in list {
-                    model.id = shrimply_compute_client::qualified_compute_model(
-                        server_url, &model.id,
-                    );
+                    model.id =
+                        shrimply_compute_client::qualified_compute_model(server_url, &model.id);
                     model.label = shrimply_compute_client::qualified_label(&model.label, host);
                     models.push(model);
                 }

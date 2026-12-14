@@ -23,13 +23,18 @@ pub fn set_server_urls(urls: &[String]) {
         .filter(|u| !u.is_empty())
         .map(str::to_owned)
         .collect();
-    let mut current = SERVER_URLS.write().expect("Pneuma server URLs lock poisoned");
+    let mut current = SERVER_URLS
+        .write()
+        .expect("Pneuma server URLs lock poisoned");
     if *current != next {
         *current = next;
     }
 }
 
-fn resolve_server_and_model(model: &str, configured: &[String]) -> Result<(String, String), String> {
+fn resolve_server_and_model(
+    model: &str,
+    configured: &[String],
+) -> Result<(String, String), String> {
     if let Some((server, raw_model)) = shrimply_compute_client::parse_compute_model(model) {
         return Ok((server.to_owned(), raw_model.to_owned()));
     }
@@ -76,7 +81,8 @@ pub(crate) fn source(
         .clone();
     let mut input = original.path().to_path_buf();
     for (i, voice_change) in voice_changes.iter().enumerate() {
-        let (server_url, raw_model) = resolve_server_and_model(&voice_change.model, &configured_urls)?;
+        let (server_url, raw_model) =
+            resolve_server_and_model(&voice_change.model, &configured_urls)?;
         let hash = super::json_hash(&(
             CACHE_VERSION,
             original.cache_key(),

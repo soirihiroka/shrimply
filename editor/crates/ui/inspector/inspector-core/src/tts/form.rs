@@ -112,13 +112,27 @@ impl EditorPresentation {
         let sensitive = !self.running;
         let servers = self.servers;
         let has_models = !self.models.is_empty();
+        let option_icons = self
+            .models
+            .iter()
+            .map(|(_, _, installed)| {
+                if *installed {
+                    String::new()
+                } else {
+                    shrimply_compute_client::CLOUD_DOWNLOAD_ICON.to_owned()
+                }
+            })
+            .collect();
         let mut controls = vec![
             selector(
                 "/source/model",
                 super::MODEL_LABEL,
                 self.model.as_ref().map_or("", |m| &m.id),
-                self.models,
+                self.models
+                    .into_iter()
+                    .map(|(id, label, _)| (id, label)),
             )
+            .option_icons(option_icons)
             .sensitive(!self.running && has_models)
             .bound(Binding::Model(servers.clone())),
         ];
@@ -314,10 +328,12 @@ impl InspectorController {
                 self.finish_live_edit();
                 self.toggle_tts_generation(target, server, model)?;
                 preferences::set_last_tts_model(self.preferences(), &model.id);
+                preferences::record_compute_usage(self.preferences(), &model.id);
             }
             (Binding::Model(servers), Change::Value(value)) => {
                 self.select_tts_model(target, servers, value)?;
                 preferences::set_last_tts_model(self.preferences(), value);
+                preferences::record_compute_usage(self.preferences(), value);
             }
             (Binding::Input { model, key, part }, change) => {
                 let edit = control.speech_input_edit(part, change)?;

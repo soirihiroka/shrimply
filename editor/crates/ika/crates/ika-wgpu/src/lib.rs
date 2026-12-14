@@ -1,9 +1,9 @@
 //! WebGPU scene rendering and transfers for desktop and the browser.
 #![recursion_limit = "256"]
 
-pub use wgpu;
 #[cfg(feature = "scene")]
 pub use ika_compositing::wgpu_util;
+pub use wgpu;
 #[cfg(feature = "scene")]
 pub mod audio_scope;
 

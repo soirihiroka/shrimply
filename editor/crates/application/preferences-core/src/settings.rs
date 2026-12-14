@@ -899,7 +899,11 @@ fn google_ai_group(snap: &preferences::PreferencesSnapshot) -> SettingsGroup {
     };
     let title = text("Google AI API Key").into_owned();
     let mut actions = vec![SettingsAction::form(
-        text(if saved.is_empty() { "Set API Key…" } else { "Edit…" }),
+        text(if saved.is_empty() {
+            "Set API Key…"
+        } else {
+            "Edit…"
+        }),
         FormTarget::Editor(FormSpec {
             title,
             fields: vec![FormField {

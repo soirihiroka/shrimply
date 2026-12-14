@@ -163,9 +163,10 @@ pub fn stroke_edges(
             if y == 0. { 0 } else { y.to_bits() },
         ]
     };
-    let mut half_edges: Vec<(([u32; 2], [u32; 2]), i32)> = Vec::with_capacity(mesh.indices.len());
+    type HalfEdgeKey = ([u32; 2], [u32; 2]);
+    let mut half_edges: Vec<(HalfEdgeKey, i32)> = Vec::with_capacity(mesh.indices.len());
     for triangle in mesh.indices.as_chunks::<3>().0 {
-        let mut p0 = mesh.vertices[triangle[0] as usize];
+        let p0 = mesh.vertices[triangle[0] as usize];
         let mut p1 = mesh.vertices[triangle[1] as usize];
         let mut p2 = mesh.vertices[triangle[2] as usize];
         let cross = (f64::from(p1[0]) - f64::from(p0[0])) * (f64::from(p2[1]) - f64::from(p0[1]))

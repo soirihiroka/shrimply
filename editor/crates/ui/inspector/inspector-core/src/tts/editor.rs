@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use shrimply_compute_client::{
-    parse_compute_model, qualified_compute_model, qualified_label, raw_model_id,
-    server_display_name,
+    ModelSortKey, parse_compute_model, provider_key, qualified_compute_model, qualified_label,
+    raw_model_id, server_display_name, sort_model_options,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project;
@@ -21,7 +21,7 @@ pub struct EditorPresentation {
     pub(super) running: bool,
     pub(super) cancelling: bool,
     pub(super) status: String,
-    pub(super) models: Vec<(String, String)>,
+    pub(super) models: Vec<(String, String, bool)>,
     pub model: Option<TtsModel>,
     pub(super) settings: TtsSettings,
     pub(super) kind: ConfigurationKind,
@@ -33,7 +33,7 @@ pub struct EditorPresentation {
 
 #[derive(Default)]
 pub struct Runtime {
-    pub(super) catalog: ModelCatalog<TtsModel>,
+    pub(super) catalog: ModelCatalog<super::TtsCatalogEntry>,
     jobs: HashMap<InspectorTarget, GenerationJob<TtsGeneration, TtsModel>>,
 }
 
@@ -69,6 +69,8 @@ impl InspectorController {
         target: &InspectorTarget,
         servers: &[String],
         remembered: &str,
+        recent_items: &[String],
+        recent_servers: &[String],
     ) -> Result<EditorPresentation, String> {
         let (settings, generated) = self.tts_settings(target)?;
         let mut runtime = self.tts_runtime.borrow_mut();
@@ -80,6 +82,8 @@ impl InspectorController {
             &mut configured,
             servers,
             remembered,
+            recent_items,
+            recent_servers,
             ConfigurationKind::Regular,
         );
         presentation.generated = generated;
@@ -88,7 +92,7 @@ impl InspectorController {
             presentation.cancelling = job.cancelling;
             presentation.status.clone_from(&job.status);
             if job.running() {
-                presentation.models = vec![(job.meta.id.clone(), job.meta.label.clone())];
+                presentation.models = vec![(job.meta.id.clone(), job.meta.label.clone(), true)];
                 presentation.settings = super::synchronized_settings(&settings, &job.meta);
                 presentation.model = Some(job.meta.clone());
                 presentation.loading = false;
@@ -245,9 +249,11 @@ impl Runtime {
     fn collect_models(
         &mut self,
         servers: &[String],
+        recent_items: &[String],
+        recent_servers: &[String],
         kind: ConfigurationKind,
-    ) -> (Vec<TtsModel>, bool, Vec<(String, String)>) {
-        let mut models = Vec::new();
+    ) -> (Vec<super::TtsCatalogEntry>, bool, Vec<(String, String)>) {
+        let mut entries = Vec::new();
         let mut loading = false;
         let mut errors = Vec::new();
         for server in servers {
@@ -256,20 +262,25 @@ impl Runtime {
                 Some(Err(error)) => errors.push((server_display_name(server).to_owned(), error)),
                 Some(Ok(list)) => {
                     let host = server_display_name(server);
-                    for mut model in list {
+                    for mut entry in list {
                         if kind == ConfigurationKind::Caption
-                            && !shrimply_tts::is_caption_model(&model)
+                            && !shrimply_tts::is_caption_model(&entry.model)
                         {
                             continue;
                         }
-                        model.id = qualified_compute_model(server, &model.id);
-                        model.label = qualified_label(&model.label, host);
-                        models.push(model);
+                        entry.model.id = qualified_compute_model(server, &entry.model.id);
+                        entry.model.label = qualified_label(&entry.model.label, host);
+                        entries.push(entry);
                     }
                 }
             }
         }
-        (models, loading, errors)
+        sort_model_options(&mut entries, recent_items, recent_servers, |e| ModelSortKey {
+            qualified_id: &e.model.id,
+            server_key: provider_key(&e.model.id),
+            installed: e.installed,
+        });
+        (entries, loading, errors)
     }
 
     pub fn configuration(
@@ -277,9 +288,13 @@ impl Runtime {
         settings: &mut TtsSettings,
         servers: &[String],
         remembered: &str,
+        recent_items: &[String],
+        recent_servers: &[String],
         kind: ConfigurationKind,
     ) -> EditorPresentation {
-        let (models, loading, errors) = self.collect_models(servers, kind);
+        let (entries, loading, errors) =
+            self.collect_models(servers, recent_items, recent_servers, kind);
+        let models: Vec<TtsModel> = entries.iter().map(|e| e.model.clone()).collect();
         let can_retry = !errors.is_empty();
         let mut catalog_status = if servers.is_empty() {
             "Configure an Inference Server in Preferences".into()
@@ -319,9 +334,9 @@ impl Runtime {
             running: false,
             cancelling: false,
             status: String::new(),
-            models: models
+            models: entries
                 .iter()
-                .map(|m| (m.id.clone(), m.label.clone()))
+                .map(|e| (e.model.id.clone(), e.model.label.clone(), e.installed))
                 .collect(),
             model,
             settings: settings.clone(),
@@ -340,12 +355,13 @@ impl Runtime {
         id: &str,
         kind: ConfigurationKind,
     ) -> Result<(), String> {
-        let (models, loading, _) = self.collect_models(servers, kind);
-        if models.is_empty() && loading {
+        let (entries, loading, _) = self.collect_models(servers, &[], &[], kind);
+        if entries.is_empty() && loading {
             return Err("Text-to-speech models are still loading".into());
         }
-        let model = models
+        let model = entries
             .iter()
+            .map(|e| &e.model)
             .find(|m| {
                 (m.id == id || raw_model_id(&m.id) == id)
                     && (kind == ConfigurationKind::Regular || shrimply_tts::is_caption_model(m))

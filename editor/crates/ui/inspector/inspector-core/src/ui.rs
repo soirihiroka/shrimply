@@ -644,12 +644,13 @@ impl InspectorController {
                     self.project.borrow().audio_item(address),
                     Some(audio) if matches!(audio.source, AudioSource::Tts(_))
                 );
-                let tts = is_tts.then(|| {
-                    match self.tts_editor(&target, servers, remembered_tts_model) {
-                        Ok(p) => p.into_controls(),
-                        Err(e) => vec![InspectorControl::speech_status(&e, false)],
-                    }
-                });
+                let tts =
+                    is_tts.then(
+                        || match self.tts_editor(&target, servers, remembered_tts_model) {
+                            Ok(p) => p.into_controls(),
+                            Err(e) => vec![InspectorControl::speech_status(&e, false)],
+                        },
+                    );
                 #[cfg(not(target_arch = "wasm32"))]
                 let audio_gen = self
                     .video_generation_card(&target, servers, google_ai_key.clone())

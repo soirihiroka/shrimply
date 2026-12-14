@@ -533,8 +533,8 @@ pub(super) async fn generate_audio(
 
     let (b64, mime) = extract_interaction_audio(&response)
         .ok_or("Google AI response did not contain generated audio")?;
-    let bytes = base64_decode(b64)
-        .map_err(|e| format!("Invalid base64 audio data from Google AI: {e}"))?;
+    let bytes =
+        base64_decode(b64).map_err(|e| format!("Invalid base64 audio data from Google AI: {e}"))?;
     if bytes.is_empty() {
         return Err("Google AI returned empty audio".into());
     }

@@ -12,12 +12,19 @@
   --button-radius: 9px;
   --control-motion: 160ms;
   --drawer-motion: 220ms;
-  font-family: Inter, system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, ui-monospace, monospace;
+  font-family: var(--font-sans);
   font-size: 16px;
   line-height: 1.5;
   background: var(--page);
   color: var(--text);
 }
+:lang(ja) { --font-sans: "Inter", "Noto Sans JP", system-ui, sans-serif; }
+:lang(zh-CN) { --font-sans: "Inter", "Noto Sans SC", system-ui, sans-serif; }
+:lang(zh-TW) { --font-sans: "Inter", "Noto Sans TC", system-ui, sans-serif; }
+:lang(ko) { --font-sans: "Inter", "Noto Sans KR", system-ui, sans-serif; }
+:lang(ar) { --font-sans: "Inter", "Noto Sans Arabic", system-ui, sans-serif; }
 
 @media (min-width: 700px) { :root { font-size: 18px; } }
 @media (prefers-reduced-motion: reduce) {
@@ -93,8 +100,8 @@ button { border: 0; cursor: pointer; }
   --gutter: 1rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "header" "sidebar" "toolbar" "toc" "main";
-  grid-template-rows: auto auto auto auto 1fr;
+  grid-template-areas: "header" "sidebar" "toolbar" "main";
+  grid-template-rows: auto auto auto 1fr;
   min-height: 100dvh;
 }
 #page-content { display: contents; }
@@ -309,6 +316,7 @@ button { border: 0; cursor: pointer; }
 
 .toolbar {
   grid-area: toolbar;
+  align-self: start;
   display: flex;
   justify-content: end;
   align-items: center;
@@ -319,13 +327,15 @@ button { border: 0; cursor: pointer; }
   margin-block-start: .6rem;
   padding-inline: var(--gutter);
   color: var(--muted);
+  pointer-events: none;
+  z-index: 2;
 }
+.toolbar > * { pointer-events: auto; }
 .edit-link, .language-toggle {
   display: grid;
   place-items: center;
   width: 2rem;
   height: 2rem;
-  padding: 0;
   color: var(--text);
 }
 .edit-link .icon, .language-toggle .icon { width: 1.12rem; height: 1.12rem; }
@@ -359,17 +369,32 @@ button { border: 0; cursor: pointer; }
 }
 .language-menu [aria-current] { font-weight: 700; }
 .toc {
-  grid-area: toc;
-  padding: .25rem var(--gutter) 0;
+  grid-area: toolbar;
+  align-self: start;
+  justify-self: start;
+  width: 100%;
+  max-width: var(--content-width);
+  margin-block-start: .6rem;
+  padding-inline: var(--gutter);
   font-size: .8rem;
 }
 .toc summary {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: .35rem;
+  min-height: 2rem;
+  max-width: calc(100% - 4.75rem);
+  margin-inline-start: -.5rem;
+  padding: .25rem .5rem;
   list-style: none;
   font-weight: 700;
   cursor: pointer;
+}
+.toc nav {
+  margin-block: .35rem .5rem;
+  padding-block: .15rem;
+  padding-inline-start: .85rem;
+  border-inline-start: 2px solid var(--border);
 }
 .site-nav summary::-webkit-details-marker,
 .toc summary::-webkit-details-marker,
@@ -424,7 +449,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   display: grid;
   gap: clamp(1.5rem, 3vw, 2.5rem);
   padding-block: clamp(1.25rem, 3vw, 2.5rem) 4rem;
-  font-family: "Adwaita Sans", Cantarell, system-ui, sans-serif;
+  font-family: var(--font-sans);
 }
 .landing-hero {
   --hero-inset: clamp(1.4rem, 3.2vw, 3rem);
@@ -674,7 +699,7 @@ pre {
   color: var(--muted);
   user-select: none;
 }
-code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
+code, .ebi-editor-fallback, .ebi-hover, .ebi-completions { font-family: var(--font-mono); }
 :not(pre) > code, kbd, .guilabel {
   border-radius: 6px;
   padding: .1em .35em;
@@ -727,8 +752,8 @@ td img:not(.action-icon) { max-width: none; }
 @media (min-width: 63rem) {
   .site {
     grid-template-columns: max(var(--sidebar-width), calc(50% - 18.5rem)) minmax(0, 1fr);
-    grid-template-areas: "header header" "sidebar toolbar" "sidebar toc" "sidebar main";
-    grid-template-rows: auto auto auto 1fr;
+    grid-template-areas: "header header" "sidebar toolbar" "sidebar main";
+    grid-template-rows: auto auto 1fr;
   }
   #nav-toggle { display: none; }
   .sidebar {
@@ -754,20 +779,29 @@ td img:not(.action-icon) { max-width: none; }
   }
   main { padding-block-start: 1.55rem; }
   h1 { padding-inline-end: 4.75rem; }
-  .toolbar { grid-area: main; align-self: start; margin-block-start: .8rem; pointer-events: none; z-index: 2; }
-  .toolbar > * { pointer-events: auto; }
+  .toolbar { grid-area: main; margin-block-start: .8rem; }
   .toc {
+    grid-area: toc;
     position: sticky;
     top: calc(var(--header-visible) + 1rem);
+    width: auto;
     max-height: calc(100dvh - var(--header-visible) - 1rem);
     overflow: auto;
-    align-self: start;
     margin: 1.7rem 0 0;
     padding: 0;
     max-width: var(--sidebar-width);
   }
-  .toc summary { padding-inline-start: 1.5rem; font-size: .65rem; color: var(--muted); text-transform: uppercase; font-weight: 500; }
-  .toc nav { margin-block-start: .45rem; padding-inline-start: 1.5rem; border-inline-start: 1px solid var(--border); }
+  .toc summary {
+    min-height: 0;
+    max-width: none;
+    margin-inline-start: 1.05rem;
+    padding: .25rem .45rem;
+    font-size: .65rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    font-weight: 500;
+  }
+  .toc nav { margin-block: .45rem 0; padding-block: 0; padding-inline-start: 1.5rem; border-inline-start-width: 1px; }
 }
 
 :dir(rtl) .toc details:not([open]) > summary .icon { rotate: 180deg; }

@@ -433,6 +433,7 @@ pub struct InspectorControl {
     pub values: Vec<String>,
     pub labels: Vec<String>,
     pub icons: Vec<String>,
+    pub option_icons: Vec<String>,
     pub search_terms: Vec<String>,
     pub layered: LayeredState,
     pub automatic: Option<bool>,
@@ -608,6 +609,16 @@ impl InspectorControl {
             "selector values must have icon entries"
         );
         self.icons = icons;
+        self
+    }
+
+    pub fn option_icons(mut self, icons: Vec<String>) -> Self {
+        assert_eq!(
+            self.values.len(),
+            icons.len(),
+            "selector values must have option icon entries"
+        );
+        self.option_icons = icons;
         self
     }
 

@@ -62,6 +62,7 @@ pub struct DropdownOption<'a, A> {
     pub label: &'a str,
     pub selected: bool,
     pub disabled: bool,
+    pub trailing_icon: Option<&'a str>,
 }
 
 /// Indexed menu data. Filtering changes the visible indices only, leaving
@@ -781,7 +782,10 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let unseen =
             (start..end.min(state.measured.start)).chain(start.max(state.measured.end)..end);
         state.label_width = unseen
-            .map(|index| metrics.row_width(state, index, (self.options)(index).label))
+            .map(|index| {
+                let opt = (self.options)(index);
+                metrics.row_width(state, index, opt.label, opt.trailing_icon.is_some())
+            })
             .fold(state.label_width, f32::max);
         state.measured = start..end;
         if let Some(slide) = self.slide {
@@ -901,9 +905,20 @@ impl<'a> MenuMetrics<'a> {
         }
     }
 
-    fn row_width(&self, state: &DropdownState, index: usize, label: &str) -> f32 {
+    fn row_width(
+        &self,
+        state: &DropdownState,
+        index: usize,
+        label: &str,
+        has_trailing_icon: bool,
+    ) -> f32 {
         let meta = self.row_meta(state, index);
-        meta.start + self.font.width(label).ceil() + meta.end
+        let badge = if has_trailing_icon {
+            self.indicator
+        } else {
+            0.
+        };
+        meta.start + self.font.width(label).ceil() + meta.end + badge
     }
 
     fn draw_row<A: Copy + Eq + Hash, T: Theme>(
@@ -918,9 +933,14 @@ impl<'a> MenuMetrics<'a> {
         let meta = self.row_meta(state, index);
         let back = self.back && index == 0;
         let content = inset_x(slot, style.row_padding);
+        let badge_space = if item.trailing_icon.is_some() {
+            self.indicator
+        } else {
+            0.
+        };
         let mut label = content;
         label.min.x = (label.left() + meta.start).min(content.right());
-        label.max.x = (label.right() - meta.end).max(label.left());
+        label.max.x = (label.right() - meta.end - badge_space).max(label.left());
         if state.sections.binary_search(&index).is_ok() {
             let (left, right) = if style.separator_align_label {
                 (label.left(), content.right())
@@ -991,6 +1011,15 @@ impl<'a> MenuMetrics<'a> {
             );
         }
         let size = style.indicator_size;
+        if let Some(badge) = item.trailing_icon {
+            let badge_x = (content.right() - meta.end - size).max(content.left());
+            icon(
+                painter,
+                badge,
+                Rect::from_xywh(badge_x, slot.center().y - size / 2., size, size),
+                foreground.alpha_multiply(0.75),
+            );
+        }
         let (symbol, x) = if back {
             ("go-previous-symbolic", content.left())
         } else if meta.submenu {

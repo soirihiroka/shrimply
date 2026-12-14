@@ -15,11 +15,9 @@ from transformers import (
 
 from api.media import load_image
 from api.model_progress import stream_model_progress
-from api.ocr import CPU_THREADS, Error, Line, Progress, Result, Token
+from api.ocr import CPU_THREADS, DETECTOR, DETECTOR_REVISION, RECOGNIZER, RECOGNIZER_REVISION, Error, Line, Progress, Result, Token
 from api.resource import run_worker_loop
 
-DETECTOR, DETECTOR_REVISION = "PaddlePaddle/PP-OCRv6_small_det_safetensors", "eae2ee920a39fb3087637d3dbb58df1896ec1f24"
-RECOGNIZER, RECOGNIZER_REVISION = "PaddlePaddle/PP-OCRv6_small_rec_safetensors", "fe049fb103f57443fe8840c54ed06b702f3c1de5"
 MAX_IMAGE_PIXELS, DETECTION_SIDE, MAX_DETECTIONS, MIN_RECOGNITION_SCORE = 8192 * 4320, 1536, 256, 0.6
 logger = getLogger("shrimply.ocr")
 UNIT_QUAD = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)

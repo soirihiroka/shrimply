@@ -53,9 +53,12 @@ impl Page {
         store: &preferences::SharedPreferences,
         choices: &mut Vec<Choice>,
     ) -> Panel {
-        let presentation =
-            self.runtime
-                .configuration(&mut self.settings, &self.servers, &self.remembered, Caption);
+        let presentation = self.runtime.configuration(
+            &mut self.settings,
+            &self.servers,
+            &self.remembered,
+            Caption,
+        );
         if let Some(model) = &presentation.model
             && model.id != self.remembered
         {

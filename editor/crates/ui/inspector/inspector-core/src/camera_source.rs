@@ -100,9 +100,8 @@ pub fn presentation(
             list.iter()
                 .find(|m| *m == &source.settings.model)
                 .or_else(|| {
-                    list.iter().find(|m| {
-                        shrimply_compute_client::raw_model_id(m) == source.settings.model
-                    })
+                    list.iter()
+                        .find(|m| shrimply_compute_client::raw_model_id(m) == source.settings.model)
                 })
                 .cloned()
         })
@@ -183,8 +182,10 @@ pub fn presentation(
             .as_ref()
             .expect("tracked camera must have analysis status");
         let is_available = available.is_some_and(|m| {
-            m.iter()
-                .any(|c| c == &selected_model || shrimply_compute_client::raw_model_id(c) == source.settings.model)
+            m.iter().any(|c| {
+                c == &selected_model
+                    || shrimply_compute_client::raw_model_id(c) == source.settings.model
+            })
         });
         let status_text = match models {
             None => "Checking compute servers…".into(),

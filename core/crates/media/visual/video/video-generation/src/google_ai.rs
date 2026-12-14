@@ -83,11 +83,7 @@ fn veo_inputs(supports_references: bool) -> Vec<InputDefinition> {
         sel(
             "duration",
             "Duration",
-            &[
-                ("4", "4 seconds"),
-                ("6", "6 seconds"),
-                ("8", "8 seconds"),
-            ],
+            &[("4", "4 seconds"), ("6", "6 seconds"), ("8", "8 seconds")],
             "8",
             None,
         ),

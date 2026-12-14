@@ -446,6 +446,7 @@ pub fn draw(
                             label: &choice.label,
                             selected: choice.selected,
                             disabled: !choice.enabled,
+                            trailing_icon: choice.trailing_icon.as_deref(),
                         }
                     }
                 }

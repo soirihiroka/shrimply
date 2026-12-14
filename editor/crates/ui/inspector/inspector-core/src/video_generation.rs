@@ -9,8 +9,9 @@ use crate::{
 };
 use output::Generated;
 use shrimply_compute_client::{
-    parse_compute_model, parse_google_ai_model, qualified_compute_model,
-    qualified_google_ai_model, qualified_label, raw_model_id, server_display_name,
+    CLOUD_DOWNLOAD_ICON, ModelSortKey, parse_compute_model, parse_google_ai_model, provider_key,
+    qualified_compute_model, qualified_google_ai_model, qualified_label, raw_model_id,
+    server_display_name, sort_model_options,
 };
 use shrimply_project_document::project::ItemAddress;
 use shrimply_video_generation::{
@@ -24,6 +25,12 @@ use std::{
 
 pub const MODEL_PATH: &str = "/@video-generation/model";
 const INPUT_PREFIX: &str = "/@video-generation/input/";
+
+#[derive(Clone, Debug)]
+pub(super) struct CatalogEntry {
+    pub model: VideoGenerationModel,
+    pub installed: bool,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GenerationKind {
@@ -64,9 +71,11 @@ impl GenerationKind {
 
 #[derive(Default)]
 pub(crate) struct Runtime {
-    catalog: ModelCatalog<VideoGenerationModel>,
+    catalog: ModelCatalog<CatalogEntry>,
     servers: Vec<String>,
     google_ai_key: Option<String>,
+    recent_items: Vec<String>,
+    recent_servers: Vec<String>,
     jobs: HashMap<InspectorTarget, GenerationJob<Generated, JobMeta>>,
 }
 
@@ -76,7 +85,7 @@ struct JobMeta {
 }
 
 pub(super) struct AggregatedModels {
-    pub models: Vec<VideoGenerationModel>,
+    pub entries: Vec<CatalogEntry>,
     pub loading: bool,
     pub errors: Vec<(String, String)>,
 }
@@ -87,7 +96,7 @@ fn signature(value: impl std::fmt::Debug) -> u64 {
     hash.finish()
 }
 
-async fn server_models(server: String) -> Result<Vec<VideoGenerationModel>, String> {
+async fn server_models(server: String) -> Result<Vec<CatalogEntry>, String> {
     let status = shrimply_compute_client::server_status(&server).await?;
     let mut advertised = Vec::new();
     for cap in &status.capabilities {
@@ -101,36 +110,54 @@ async fn server_models(server: String) -> Result<Vec<VideoGenerationModel>, Stri
     if advertised.is_empty() {
         return Ok(Vec::new());
     }
-    let models = shrimply_video_generation::models(&server)
+    let installed_caps = status.installed_capabilities;
+    let entries = shrimply_video_generation::models(&server)
         .await?
         .into_iter()
         .filter(|m| advertised.contains(&m.id))
+        .map(|model| {
+            let installed = installed_caps.as_ref().is_none_or(|caps| {
+                let video_cap = format!("video-generation:{}", model.id);
+                let audio_cap = format!("audio-generation:{}", model.id);
+                caps.iter().any(|c| c == &video_cap || c == &audio_cap)
+            });
+            CatalogEntry { model, installed }
+        })
         .collect();
-    Ok(models)
+    Ok(entries)
 }
 
 fn find_model<'a>(
-    models: &'a [VideoGenerationModel],
+    entries: &'a [CatalogEntry],
     saved: Option<&str>,
 ) -> Option<&'a VideoGenerationModel> {
     saved
         .and_then(|id| {
-            models
+            entries
                 .iter()
-                .find(|m| m.id == id)
-                .or_else(|| models.iter().find(|m| raw_model_id(&m.id) == id))
+                .find(|e| e.model.id == id)
+                .or_else(|| entries.iter().find(|e| raw_model_id(&e.model.id) == id))
         })
-        .or_else(|| models.first())
+        .or_else(|| entries.first())
+        .map(|e| &e.model)
 }
 
 impl Runtime {
-    pub(super) fn configure(&mut self, servers: &[String], google_ai_key: Option<String>) {
+    pub(super) fn configure(
+        &mut self,
+        servers: &[String],
+        google_ai_key: Option<String>,
+        recent_items: &[String],
+        recent_servers: &[String],
+    ) {
         self.servers = servers.to_vec();
         self.google_ai_key = google_ai_key;
+        self.recent_items = recent_items.to_vec();
+        self.recent_servers = recent_servers.to_vec();
     }
 
     pub(super) fn aggregated(&mut self, kind: GenerationKind) -> AggregatedModels {
-        let mut models = Vec::new();
+        let mut entries = Vec::new();
         let mut loading = false;
         let mut errors = Vec::new();
         let servers = self.servers.clone();
@@ -140,11 +167,11 @@ impl Runtime {
                 Some(Err(error)) => errors.push((server_display_name(server).to_owned(), error)),
                 Some(Ok(server_list)) => {
                     let host = server_display_name(server);
-                    for mut model in server_list {
-                        if kind.matches(&model) {
-                            model.id = qualified_compute_model(server, &model.id);
-                            model.label = qualified_label(&model.label, host);
-                            models.push(model);
+                    for mut entry in server_list {
+                        if kind.matches(&entry.model) {
+                            entry.model.id = qualified_compute_model(server, &entry.model.id);
+                            entry.model.label = qualified_label(&entry.model.label, host);
+                            entries.push(entry);
                         }
                     }
                 }
@@ -158,11 +185,21 @@ impl Runtime {
             for mut model in google_models {
                 model.id = qualified_google_ai_model(&model.id);
                 model.label = qualified_label(&model.label, "Google AI");
-                models.push(model);
+                entries.push(CatalogEntry {
+                    model,
+                    installed: true,
+                });
             }
         }
+        sort_model_options(&mut entries, &self.recent_items, &self.recent_servers, |e| {
+            ModelSortKey {
+                qualified_id: &e.model.id,
+                server_key: provider_key(&e.model.id),
+                installed: e.installed,
+            }
+        });
         AggregatedModels {
-            models,
+            entries,
             loading,
             errors,
         }
@@ -170,6 +207,12 @@ impl Runtime {
 }
 
 impl InspectorController {
+    fn record_generation_usage(&self, qualified_id: &str) {
+        if let Some(store) = &self.preferences {
+            shrimply_editor_state::preferences::record_compute_usage(store, qualified_id);
+        }
+    }
+
     fn generation_settings(
         &self,
         target: &InspectorTarget,
@@ -220,13 +263,13 @@ impl InspectorController {
             return Err("Generation is running".into());
         }
         let catalog = runtime.aggregated(kind);
-        if catalog.models.is_empty() {
+        if catalog.entries.is_empty() {
             if catalog.loading {
                 return Err("Generation models are still loading".into());
             }
             return Err("No generation models are available".into());
         }
-        let model = find_model(&catalog.models, settings.model.as_deref())
+        let model = find_model(&catalog.entries, settings.model.as_deref())
             .ok_or("Select a generation model")?
             .clone();
         if expected.is_some_and(|e| e != signature(&model)) {
@@ -300,12 +343,14 @@ impl InspectorController {
                 let mut runtime = self.video_generation_runtime.borrow_mut();
                 let catalog = runtime.aggregated(kind);
                 let selected = catalog
-                    .models
+                    .entries
                     .iter()
-                    .find(|m| m.id == value)
+                    .find(|e| e.model.id == value)
                     .ok_or("Generation model is unavailable")?;
-                shrimply_video_generation::sync_settings(&mut settings, selected);
+                let selected_id = selected.model.id.clone();
+                shrimply_video_generation::sync_settings(&mut settings, &selected.model);
                 drop(runtime);
+                self.record_generation_usage(&selected_id);
                 return self.set_generation_settings(target, kind, settings, false);
             }
             let (model_id, index) = path
@@ -404,6 +449,7 @@ impl InspectorController {
                 let (kind, model, settings) = self.generation_model(target, Some(model))?;
                 self.finish_live_edit();
                 self.set_generation_settings(target, kind, settings.clone(), false)?;
+                self.record_generation_usage(&model.id);
                 let mut runtime = self.video_generation_runtime.borrow_mut();
                 let inputs = model
                     .inputs
@@ -429,16 +475,15 @@ impl InspectorController {
                                 .join("media/video-generation")
                                 .join(format!("{}.mp4", uuid::Uuid::new_v4()));
                             GenerationTask::spawn_local(move |token, progress| async move {
-                                let metadata =
-                                    google_ai::generate_video(
-                                        &api_key,
-                                        &google_model,
-                                        &task_settings,
-                                        &token,
-                                        &destination,
-                                        |m| progress(m),
-                                    )
-                                    .await?;
+                                let metadata = google_ai::generate_video(
+                                    &api_key,
+                                    &google_model,
+                                    &task_settings,
+                                    &token,
+                                    &destination,
+                                    |m| progress(m),
+                                )
+                                .await?;
                                 Ok(Generated::new(destination, metadata))
                             })?
                         }
@@ -447,17 +492,16 @@ impl InspectorController {
                                 .join("media/audio-generation");
                             let stem = uuid::Uuid::new_v4().to_string();
                             GenerationTask::spawn_local(move |token, progress| async move {
-                                let (path, metadata) =
-                                    google_ai::generate_audio(
-                                        &api_key,
-                                        &google_model,
-                                        &task_settings,
-                                        &token,
-                                        &directory,
-                                        &stem,
-                                        |m| progress(m),
-                                    )
-                                    .await?;
+                                let (path, metadata) = google_ai::generate_audio(
+                                    &api_key,
+                                    &google_model,
+                                    &task_settings,
+                                    &token,
+                                    &directory,
+                                    &stem,
+                                    |m| progress(m),
+                                )
+                                .await?;
                                 Ok(Generated::new(path, metadata))
                             })?
                         }

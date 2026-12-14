@@ -19,6 +19,20 @@ type Page = {
 };
 
 const origin = "https://shrimply.pages.dev";
+const localeFont: Partial<Record<LocaleCode, string>> = {
+  ja: "Noto+Sans+JP:wght@400..800",
+  "zh-CN": "Noto+Sans+SC:wght@400..800",
+  "zh-TW": "Noto+Sans+TC:wght@400..800",
+  ko: "Noto+Sans+KR:wght@400..800",
+  ar: "Noto+Sans+Arabic:wght@400..800",
+};
+
+function webfontStylesheet(locale: LocaleCode) {
+  const families = ["Inter:wght@400..800", "JetBrains+Mono:wght@400..700"];
+  const scriptFont = localeFont[locale];
+  if (scriptFont) families.push(scriptFont);
+  return "https://fonts.googleapis.com/css2?" + families.map((f) => "family=" + f).join("&") + "&display=swap";
+}
 const repository = "https://github.com/soirihiroka/shrimply";
 const discussion = "https://yapioca.com/thread/oxB4ibobSf-GU8BdisXgIg/";
 const hostedDocsUrl = (path: string) => "/docs/" + path;
@@ -29,15 +43,15 @@ async function icon(path: string) {
   let svg = (await Bun.file(new URL(path, import.meta.url)).text())
     .replace(/^<\?xml[^>]*>\s*/, "")
     .replace(/<metadata[\s\S]*?<\/metadata>\s*/g, "")
-    .replace(/<defs\b[^>]*>\s*<\/defs>\s*/g, "")
-    .replace(/\s+id="[^"]*"/g, "");
-  if (!/\bviewBox=/.test(svg)) {
-    const width = svg.match(/\bwidth="([\d.]+)/)?.[1];
-    const height = svg.match(/\bheight="([\d.]+)/)?.[1];
-    if (width && height) {
-      svg = svg.replace("<svg ", `<svg viewBox="0 0 ${width} ${height}" `);
-    }
-  }
+    .replace(/<defs\b[^>]*>\s*<\/defs>\s*/g, "");
+  svg = svg
+    .replace(/\s+id="([^"]*)"/g, (match, id: string) => (id && svg.includes(`#${id}`) ? match : ""))
+    .replace(/<svg\b([^>]*)>/, (tag, attrs: string) => {
+      if (/(?:^|\s)viewBox=/.test(attrs)) return tag;
+      const width = attrs.match(/(?:^|\s)width="([\d.]+)(?:px)?"/)?.[1];
+      const height = attrs.match(/(?:^|\s)height="([\d.]+)(?:px)?"/)?.[1];
+      return width && height ? `<svg viewBox="0 0 ${width} ${height}"${attrs}>` : tag;
+    });
   return ssr(`<span class="icon" aria-hidden="true">${svg}</span>`);
 }
 
@@ -115,6 +129,9 @@ function SiteDocument({ locale, title, assetUrl = hostedDocsUrl, head, children 
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escape(title)}</title>
   <link rel="icon" href="${attr(assetUrl("_static/shrimply-symbolic.svg"))}" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="${attr(webfontStylesheet(locale))}">
   <link rel="stylesheet" href="${attr(assetUrl("_static/docs.css"))}">
   ${head}
 </head>

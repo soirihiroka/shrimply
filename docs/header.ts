@@ -4,6 +4,7 @@ function normalizeLocale(tag: string) {
   const parts = tag.replaceAll("_", "-").toLowerCase().split(/[-@]/);
   const language = parts[0];
   if (language === "zh") {
+    if (parts.includes("hans")) return "zh-CN";
     return parts.some((part) => part === "hant" || part === "tw" || part === "hk" || part === "mo")
       ? "zh-TW" : "zh-CN";
   }
@@ -21,14 +22,22 @@ function readStoredLocale() {
 function writeStoredLocale(locale: string) {
   try {
     localStorage.setItem(localeStorageKey, locale);
-    return true;
   } catch {
-    return false;
+    // Storage may be unavailable in restricted contexts.
   }
+}
+
+function localeDestination(link: HTMLAnchorElement) {
+  const destination = new URL(link.href);
+  if (location.search && !destination.search) destination.search = location.search;
+  if (location.hash && !destination.hash) destination.hash = location.hash;
+  return destination;
 }
 
 function maybeRedirectLocale() {
   if ((location.protocol !== "http:" && location.protocol !== "https:") || document.documentElement.dataset.locale) return;
+  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (navigation?.type === "back_forward") return;
   const saved = readStoredLocale();
   if (saved === "en") return;
   const links = new Map<string, HTMLAnchorElement>();
@@ -36,15 +45,9 @@ function maybeRedirectLocale() {
     links.set(link.getAttribute("hreflang")!, link);
   }
   let target = saved && links.has(saved) ? saved : undefined;
-  if (!target && !saved) {
-    // Only auto-redirect from browser preferences when storage can persist a switch back to English.
-    try {
-      localStorage.setItem(localeStorageKey, "");
-      localStorage.removeItem(localeStorageKey);
-    } catch {
-      return;
-    }
-    for (const candidate of navigator.languages ?? [navigator.language]) {
+  if (!saved) {
+    const preferred = navigator.languages?.length ? navigator.languages : navigator.language ? [navigator.language] : [];
+    for (const candidate of preferred) {
       const normalized = normalizeLocale(candidate);
       if (links.has(normalized)) {
         target = normalized;
@@ -53,11 +56,16 @@ function maybeRedirectLocale() {
     }
   }
   if (!target || target === "en") return;
-  const link = links.get(target);
-  if (!link) return;
-  const destination = new URL(link.href);
-  if (location.search && !destination.search) destination.search = location.search;
-  if (location.hash && !destination.hash) destination.hash = location.hash;
+  if (!saved) {
+    // Only auto-redirect from browser preferences when storage can persist a switch back to English.
+    try {
+      localStorage.setItem(localeStorageKey, "");
+      localStorage.removeItem(localeStorageKey);
+    } catch {
+      return;
+    }
+  }
+  const destination = localeDestination(links.get(target)!);
   if (destination.href !== location.href) location.replace(destination.href);
 }
 
@@ -121,9 +129,7 @@ document.addEventListener("click", (event) => {
   const chosen = link.getAttribute("hreflang");
   if (chosen) writeStoredLocale(chosen);
   if (!location.search && !location.hash) return;
-  const destination = new URL(link.href);
-  if (location.search && !destination.search) destination.search = location.search;
-  if (location.hash && !destination.hash) destination.hash = location.hash;
+  const destination = localeDestination(link);
   if (destination.href !== link.href) {
     event.preventDefault();
     location.assign(destination.href);

@@ -184,7 +184,7 @@ fn fill_scale_bucket(scale: f32) -> (i32, f32) {
     (bucket, (bucket as f32 * 0.25).exp2().max(scale))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 struct StrokeKey {
     bucket: i32,
     width: u32,

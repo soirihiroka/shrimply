@@ -13,6 +13,8 @@ from api import gpu, handle_upload_job, resource, respond_error
 from api.protocol import ErrorEvent as Error, decode_event
 
 MODEL = "PP-OCRv6-small"
+DETECTOR, DETECTOR_REVISION = "PaddlePaddle/PP-OCRv6_small_det_safetensors", "eae2ee920a39fb3087637d3dbb58df1896ec1f24"
+RECOGNIZER, RECOGNIZER_REVISION = "PaddlePaddle/PP-OCRv6_small_rec_safetensors", "fe049fb103f57443fe8840c54ed06b702f3c1de5"
 MIB = 1024**2
 MAXIMUM_PNG_BYTES = 64 * MIB
 CPU_THREADS = min(2, os.process_cpu_count() or 1)

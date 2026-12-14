@@ -64,7 +64,8 @@ impl InspectorController {
                 labels.push(shrimply_compute_client::server_display_name(server).to_owned());
             }
             if !control.value.is_empty() && !values.contains(&control.value) {
-                let display = shrimply_compute_client::server_display_name(&control.value).to_owned();
+                let display =
+                    shrimply_compute_client::server_display_name(&control.value).to_owned();
                 values.push(control.value.clone());
                 labels.push(shrimply_i18n::text_args(
                     "%{label} (Unavailable)",

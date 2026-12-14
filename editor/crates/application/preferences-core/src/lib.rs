@@ -20,13 +20,17 @@ pub mod remote;
 pub mod settings;
 pub mod shortcuts;
 pub use editor_layout::{EditorLayout, update_editor_layout};
+pub use shrimply_compute_client::server_status as compute_server_status;
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_path_core::cache_directory;
-pub use shrimply_compute_client::server_status as compute_server_status;
 
 const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "text_font_family";
 pub(crate) const KEY_COMPUTE_SERVER_URLS: &str = "compute_server_urls";
 const KEY_PROJECT_SERVER_URLS: &str = "project_server_urls";
+const KEY_RECENT_COMPUTE_ITEMS: &str = "recent_compute_items";
+const KEY_RECENT_COMPUTE_SERVERS: &str = "recent_compute_servers";
+const MAX_RECENT_COMPUTE_ITEMS: usize = 64;
+const MAX_RECENT_COMPUTE_SERVERS: usize = 32;
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
 pub const DEFAULT_COMPUTE_SERVER_PORT: u16 = 8787;
 
@@ -111,6 +115,8 @@ macro_rules! define_preferences {
             pub editor_layout: EditorLayout,
             pub compute_server_urls: Vec<String>,
             pub project_server_urls: Vec<String>,
+            pub recent_compute_items: Vec<String>,
+            pub recent_compute_servers: Vec<String>,
             $( pub $b_field: bool, )*
             $( pub $u_field: u32, )*
             $( pub $c_field: Color<u8>, )*
@@ -127,6 +133,8 @@ macro_rules! define_preferences {
                     editor_layout: editor_layout::load(conn),
                     compute_server_urls: Vec::new(),
                     project_server_urls: Vec::new(),
+                    recent_compute_items: Vec::new(),
+                    recent_compute_servers: Vec::new(),
                     $( $b_field: read_bool(conn, $b_key, $b_def), )*
                     $( $u_field: read_u32(conn, $u_key, $u_def, $u_min, $u_max), )*
                     $( $c_field: read_color(conn, $c_key, $c_def), )*
@@ -140,6 +148,8 @@ macro_rules! define_preferences {
                 snapshot.compute_server_urls =
                     read_urls(conn, KEY_COMPUTE_SERVER_URLS, &legacy_compute_url);
                 snapshot.project_server_urls = read_urls(conn, KEY_PROJECT_SERVER_URLS, "");
+                snapshot.recent_compute_items = read_urls(conn, KEY_RECENT_COMPUTE_ITEMS, "");
+                snapshot.recent_compute_servers = read_urls(conn, KEY_RECENT_COMPUTE_SERVERS, "");
                 snapshot
             }
         }
@@ -262,8 +272,6 @@ define_preferences! {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-
 impl PreferencesSnapshot {
     pub fn effective_google_ai_api_key(&self) -> Option<String> {
         let trimmed = self.google_ai_api_key.trim();
@@ -285,6 +293,7 @@ impl PreferencesSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreferencePage {
     Appearance,
     Performance,
@@ -1202,4 +1211,60 @@ fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String>
 #[cfg(not(target_arch = "wasm32"))]
 fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     db::run(write_string_async(conn, key, value))
+}
+
+fn push_mru(list: &mut Vec<String>, entry: &str, max_len: usize) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if list.first().map(String::as_str) == Some(trimmed) {
+        return false;
+    }
+    list.retain(|item| item != trimmed);
+    list.insert(0, trimmed.to_owned());
+    list.truncate(max_len);
+    true
+}
+
+pub fn record_compute_usage(store: &SharedPreferences, qualified_id: &str) {
+    let item = qualified_id.trim();
+    if item.is_empty() {
+        return;
+    }
+    let server = shrimply_compute_client::provider_key(item);
+    let mut state = store.borrow_mut();
+    let synced = sync_from_db(&mut state);
+    let mut changed = false;
+    if push_mru(&mut state.snapshot.recent_compute_items, item, MAX_RECENT_COMPUTE_ITEMS) {
+        let encoded = state.snapshot.recent_compute_items.join("\n");
+        if let Some(conn) = &state.conn
+            && let Err(error) = write_string(conn, KEY_RECENT_COMPUTE_ITEMS, &encoded)
+        {
+            tracing::warn!(%error, "Could not write recent compute items");
+        } else {
+            record_raw_row(&mut state, KEY_RECENT_COMPUTE_ITEMS, encoded);
+        }
+        changed = true;
+    }
+    if !server.is_empty()
+        && push_mru(
+            &mut state.snapshot.recent_compute_servers,
+            server,
+            MAX_RECENT_COMPUTE_SERVERS,
+        )
+    {
+        let encoded = state.snapshot.recent_compute_servers.join("\n");
+        if let Some(conn) = &state.conn
+            && let Err(error) = write_string(conn, KEY_RECENT_COMPUTE_SERVERS, &encoded)
+        {
+            tracing::warn!(%error, "Could not write recent compute servers");
+        } else {
+            record_raw_row(&mut state, KEY_RECENT_COMPUTE_SERVERS, encoded);
+        }
+        changed = true;
+    }
+    if changed || synced {
+        notify_listeners(state);
+    }
 }

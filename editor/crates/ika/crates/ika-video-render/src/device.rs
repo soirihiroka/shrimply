@@ -238,13 +238,14 @@ impl Device {
                     ..Default::default()
                 }))
                 .map_err(|error| format!("No wgpu adapter for video renderer: {error}"))?;
-            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("Ika video renderer"),
-                required_features: wgpu_util::pipeline_cache_features(&adapter),
-                required_limits: adapter.limits(),
-                ..Default::default()
-            }))
-            .map_err(|error| format!("Could not create wgpu device: {error}"))?;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("Ika video renderer"),
+                    required_features: wgpu_util::pipeline_cache_features(&adapter),
+                    required_limits: adapter.limits(),
+                    ..Default::default()
+                }))
+                .map_err(|error| format!("Could not create wgpu device: {error}"))?;
             wgpu_util::init_default_pipeline_cache(&adapter, &device);
             (device, queue)
         };

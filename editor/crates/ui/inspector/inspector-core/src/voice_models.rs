@@ -36,7 +36,9 @@ impl VoiceModels {
                     }
                 }
                 None => loading = true,
-                Some(Err(error)) => errors.push(format!("{}: {error}", server_display_name(server))),
+                Some(Err(error)) => {
+                    errors.push(format!("{}: {error}", server_display_name(server)))
+                }
             }
         }
         if values.len() == 1 {

@@ -298,9 +298,17 @@ pub(super) fn options(
     command: impl Fn(String) -> Command,
 ) -> Vec<Choice> {
     shrimply_inspector_core::control::choices(control)
-        .map(|choice| {
+        .enumerate()
+        .map(|(index, choice)| {
             let selected = choice.value == control.value;
-            Choice::new(choice.label, command(choice.value)).selected(selected)
+            let icon = control
+                .option_icons
+                .get(index)
+                .filter(|icon| !icon.is_empty())
+                .cloned();
+            Choice::new(choice.label, command(choice.value))
+                .selected(selected)
+                .trailing_icon(icon)
         })
         .collect()
 }

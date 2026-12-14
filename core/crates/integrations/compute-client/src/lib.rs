@@ -35,6 +35,8 @@ pub struct ServerStatus {
     pub server: Server,
     pub status: String,
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub installed_capabilities: Option<Vec<String>>,
     pub torch: Torch,
     pub compute: ComputeStatus,
 }
@@ -780,4 +782,47 @@ pub fn raw_model_id(value: &str) -> &str {
     } else {
         value
     }
+}
+
+pub const CLOUD_DOWNLOAD_ICON: &str = "cloud-symbolic";
+
+pub fn provider_key(qualified_id: &str) -> &str {
+    if let Some((server, _)) = parse_compute_model(qualified_id) {
+        server
+    } else if parse_google_ai_model(qualified_id).is_some() {
+        "google_ai"
+    } else {
+        ""
+    }
+}
+
+pub struct ModelSortKey<'a> {
+    pub qualified_id: &'a str,
+    pub server_key: &'a str,
+    pub installed: bool,
+}
+
+/// Orders model options by:
+/// 1. Most recently used item
+/// 2. Most recently used server/provider
+/// 3. Server that already has the model installed (no download needed)
+/// 4. Server that needs to download the model
+pub fn sort_model_options<T>(
+    items: &mut [T],
+    recent_items: &[String],
+    recent_servers: &[String],
+    key: impl Fn(&T) -> ModelSortKey<'_>,
+) {
+    items.sort_by_key(|item| {
+        let k = key(item);
+        let item_rank = recent_items
+            .iter()
+            .position(|r| r == k.qualified_id)
+            .unwrap_or(usize::MAX);
+        let server_rank = recent_servers
+            .iter()
+            .position(|s| s == k.server_key)
+            .unwrap_or(usize::MAX);
+        (item_rank, server_rank, !k.installed)
+    });
 }

@@ -551,7 +551,8 @@ impl crate::InspectorController {
     ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(r) = self.set_video_generation_field(target, &control.path, &value.to_string()) {
+        if let Some(r) = self.set_video_generation_field(target, &control.path, &value.to_string())
+        {
             return r;
         }
         if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
