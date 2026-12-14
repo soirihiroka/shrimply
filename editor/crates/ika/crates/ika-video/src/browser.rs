@@ -621,7 +621,7 @@ impl BrowserDecoder {
             for worker in workers.iter().flatten() {
                 worker
                     .worker
-                    .post_message(&message("clearCache", 0)?)
+                    .post_message(message("clearCache", 0)?.as_ref())
                     .map_err(js_error)?;
             }
             Ok(())
