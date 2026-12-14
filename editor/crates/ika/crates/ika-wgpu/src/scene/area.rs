@@ -146,7 +146,8 @@ impl FrameData {
                 let x0 = x_at(top - pad_y);
                 let x1 = x_at(top + rows as f32 + pad_y);
                 let left = (x0.min(x1) - pad_x).clamp(0., size.x) as usize / WIDTH;
-                let right = ((x0.max(x1) + pad_x).clamp(0., size.x).ceil() as usize).div_ceil(WIDTH);
+                let right =
+                    ((x0.max(x1) + pad_x).clamp(0., size.x).ceil() as usize).div_ceil(WIDTH);
                 remaining = remaining
                     .checked_sub(right.saturating_sub(left) + 1)
                     .ok_or("Ika outline exceeds frame edge budget")?;

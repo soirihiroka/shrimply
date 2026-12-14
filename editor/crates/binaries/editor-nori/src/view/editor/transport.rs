@@ -1,7 +1,6 @@
 use super::*;
 use crate::editor::{Layout, Player, layout::GAP};
 use nori_ui::ToolRail;
-use shrimply_components_core::layout::TRANSPORT_TIME_COLUMNS;
 use shrimply_preview_interaction_nori::surface::{paint_toolbar, selected_paint};
 use toolbar::{RAIL_SLOTS, RailSlot};
 
@@ -525,29 +524,33 @@ impl Playbar {
         } else {
             shrimply_preview_render_core::playback::visible_times(player, range)
         };
-        let (width, cell) = if stacked {
+        let (max_width, cell) = if stacked {
             (row.right() - start, 0.0)
         } else {
             // Keep one button of travel on each side of the midpoint, even
             // when text scaling consumes the time label's spare columns.
             let min_seek = 2. * (BUTTON + ui.theme.scale_style(0., 0.).inset);
             let cell = Self::mono_cell_width(&mut self.mono_cell, ui.theme.style);
-            let width = (TRANSPORT_TIME_COLUMNS as f32 * cell).min(end - start - GAP - min_seek);
-            (width, cell)
+            ((end - start - GAP - min_seek).max(0.0), cell)
         };
-        let readout_key = (position, duration, stacked, width.to_bits());
+        let readout_key = (position, duration, stacked, max_width.to_bits());
         if self
             .readout
             .as_ref()
             .is_none_or(|(cached, _)| *cached != readout_key)
         {
             let mut text = time_format::playback_readout(position, duration, stacked);
-            if !stacked && text.len() as f32 * cell > width {
+            if !stacked && text.len() as f32 * cell > max_width {
                 text = time_format::playback_readout(position, duration, true);
             }
             self.readout = Some((readout_key, text));
         }
         let readout = self.readout.as_ref().unwrap().1.as_str();
+        let width = if stacked {
+            max_width
+        } else {
+            (readout.len() as f32 * cell).ceil().min(max_width)
+        };
         let time = Rect::from_xywh(if stacked { start } else { end - width }, y, width, BUTTON);
         let seek_start = if stacked { row.left() } else { start };
         let seek_end = if stacked { end } else { time.left() - GAP };

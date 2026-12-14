@@ -12,7 +12,6 @@ pub mod category_dialog {
 pub const PANEL_ANIMATION_DURATION_MS: u32 = 250;
 pub const INSPECTOR_MIN_WIDTH: f32 = 320.0;
 pub const MIN_PREVIEW_WIDTH: f32 = 360.0;
-pub const TRANSPORT_TIME_COLUMNS: i32 = 34;
 
 const TRANSPORT_ROW_MIN_WIDTH: f32 = 520.0;
 const SCOPES_WIDTH: f32 = 320.0;

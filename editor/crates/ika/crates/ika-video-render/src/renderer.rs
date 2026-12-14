@@ -28,7 +28,7 @@ use ika_compositing::{
     Region,
     wgpu_util::{self, Stage},
 };
-use shrimply_render_core::{LayerKind, Nv12LayerParams};
+use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -357,12 +357,16 @@ impl FrameBatch {
         }
     }
 
-    fn encoder(&mut self, device: &wgpu::Device) -> &mut wgpu::CommandEncoder {
-        self.encoder.get_or_insert_with(|| {
+    fn encoder_and_keepalive(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> (&mut wgpu::CommandEncoder, &mut Vec<Buffer>) {
+        let encoder = self.encoder.get_or_insert_with(|| {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Ika frame batch"),
             })
-        })
+        });
+        (encoder, &mut self.keepalive)
     }
 
     fn finish(mut self, device: &Arc<Device>) -> Option<Submission> {
@@ -563,8 +567,8 @@ impl Renderer {
     ) -> Result<Submission, String> {
         let mut guard = self.batch.lock().expect("frame batch poisoned");
         if let Some(batch) = guard.as_mut() {
-            let encoder = batch.encoder(&self.device.device);
-            encode(encoder, Some(&mut batch.keepalive))?;
+            let (encoder, keepalive) = batch.encoder_and_keepalive(&self.device.device);
+            encode(encoder, Some(keepalive))?;
             return Ok(Submission::from_state(
                 self.device.clone(),
                 batch.submission_state.clone(),
@@ -696,7 +700,7 @@ impl Renderer {
 
         let mut guard = self.batch.lock().expect("frame batch poisoned");
         if let Some(batch) = guard.as_mut() {
-            encode_unpack(batch.encoder(&self.device.device));
+            encode_unpack(batch.encoder_and_keepalive(&self.device.device).0);
             batch.keepalive.push(buffer.clone());
             drop(guard);
             let _ = self.flush_frame_encoder();
@@ -1095,6 +1099,15 @@ impl Renderer {
         };
         let mut stages = Vec::with_capacity(visible.len());
         for (index, (params, buffer)) in visible.iter().enumerate() {
+            let [dst_x, dst_y, dst_w, dst_h] = if index == 0 {
+                [0, 0, width, height]
+            } else {
+                let bounds = layer_output_bounds(params, transforms, region);
+                if bounds[2] == 0 || bounds[3] == 0 {
+                    continue;
+                }
+                bounds
+            };
             let mut args = self.arguments("composite_layer")?;
             if params.kind == LayerKind::Nv12 {
                 args.set_buffer("y_plane", buffer)?
@@ -1109,15 +1122,19 @@ impl Renderer {
                 .set_buffer("output", &output)?;
             set_layer_params(&mut args, params)?;
             args.set_val("transform_count", transform_count)?
-                .set_val("width", width)?
-                .set_val("height", height)?
+                .set_val("width", dst_w)?
+                .set_val("height", dst_h)?
+                .set_val("output_stride", width)?
+                .set_val("dst_x", dst_x)?
+                .set_val("dst_y", dst_y)?
                 .set_val("origin_x", region.origin[0])?
                 .set_val("origin_y", region.origin[1])?
                 .set_val("clear_first", u32::from(index == 0))?
                 .set_val("background", background)?;
-            stages.push(args);
+            stages.push((args, [dst_w as usize, dst_h as usize, 1]));
         }
-        let submission = self.dispatch_batch(&stages, [width as usize, height as usize, 1])?;
+        let submission =
+            self.dispatch_batch_extents(stages.iter().map(|(args, extent)| (args, *extent)))?;
         Ok(Frame {
             buffer: output,
             submission,
@@ -1144,4 +1161,85 @@ fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), Str
         .set_val("p.address_mode", p.address_mode as u32)?
         .set_val("p.kind", p.kind as u32)?;
     Ok(())
+}
+
+fn layer_output_bounds(
+    p: &Nv12LayerParams,
+    transforms: &[panko::Mat3],
+    region: Region,
+) -> [u32; 4] {
+    let [width, height] = region.size;
+    let full = [0, 0, width, height];
+    let left = p.source_width as f32 * p.crop[3];
+    let right = p.source_width as f32 * (1.0 - p.crop[1]);
+    let top = p.source_height as f32 * p.crop[0];
+    let bottom = p.source_height as f32 * (1.0 - p.crop[2]);
+    let (min_sx, max_sx, min_sy, max_sy) = if p.address_mode == TextureAddressMode::Transparent {
+        (left, right, top, bottom)
+    } else {
+        (
+            left - p.padding[3],
+            right + p.padding[1],
+            top - p.padding[0],
+            bottom + p.padding[2],
+        )
+    };
+    if min_sx >= max_sx || min_sy >= max_sy {
+        return [0, 0, 0, 0];
+    }
+    let corners = [
+        [min_sx, min_sy],
+        [max_sx, min_sy],
+        [min_sx, max_sy],
+        [max_sx, max_sy],
+    ];
+    let motion = p.motion_sample_count != 0;
+    let slice: &[panko::Mat3] = if motion {
+        let start = p.motion_transform_offset as usize;
+        let end = start.saturating_add(p.motion_transform_count as usize);
+        if end > transforms.len() || start == end {
+            return full;
+        }
+        &transforms[start..end]
+    } else {
+        std::slice::from_ref(&p.inverse)
+    };
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for t in slice {
+        let a = t.x_axis.x;
+        let b = t.y_axis.x;
+        let c = t.x_axis.y;
+        let d = t.y_axis.y;
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() < 1e-8 {
+            return full;
+        }
+        let inv_det = 1.0 / det;
+        for [sx, sy] in corners {
+            let rx = sx - t.z_axis.x;
+            let ry = sy - t.z_axis.y;
+            let cx = (d * rx - b * ry) * inv_det;
+            let cy = (-c * rx + a * ry) * inv_det;
+            if !cx.is_finite() || !cy.is_finite() {
+                return full;
+            }
+            min_x = min_x.min(cx);
+            max_x = max_x.max(cx);
+            min_y = min_y.min(cy);
+            max_y = max_y.max(cy);
+        }
+    }
+    let ox = region.origin[0] as f32;
+    let oy = region.origin[1] as f32;
+    let x0 = ((min_x - ox - 0.5).floor() - 1.0).clamp(0.0, width as f32) as u32;
+    let x1 = ((max_x - ox - 0.5).ceil() + 1.0).clamp(0.0, width as f32) as u32;
+    let y0 = ((min_y - oy - 0.5).floor() - 1.0).clamp(0.0, height as f32) as u32;
+    let y1 = ((max_y - oy - 0.5).ceil() + 1.0).clamp(0.0, height as f32) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return [0, 0, 0, 0];
+    }
+    [x0, y0, x1 - x0, y1 - y0]
 }

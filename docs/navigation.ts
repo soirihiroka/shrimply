@@ -1,3 +1,5 @@
+import type { SectionKey } from "./locales";
+
 const platformPages = ["editor/linux", "editor/macos", "editor/windows", "editor/android"];
 const legacyComputeFeatures = [
   "transcription", "text-to-speech", "video-segmentation",
@@ -6,11 +8,11 @@ const legacyComputeFeatures = [
 
 export const sections = [
   {
-    title: "Editor",
+    key: "editor" as SectionKey,
     pages: ["editor/install", "editor/index", "editor/import", "editor/integrations", "editor/development"],
   },
   {
-    title: "Ebi",
+    key: "ebi" as SectionKey,
     pages: [
       "ebi/quickstart", "ebi/syntax", "ebi/variables", "ebi/functions", "ebi/types",
       "ebi/elements", "ebi/animation", "ebi/expressions",
@@ -18,15 +20,15 @@ export const sections = [
     ],
   },
   {
-    title: "Compute Server",
+    key: "computeServer" as SectionKey,
     pages: ["compute-server/install", "compute-server/index", "compute-server/licenses", "compute-server/development"],
   },
   {
-    title: "Project Server",
+    key: "projectServer" as SectionKey,
     pages: ["project-server/install", "project-server/index", "project-server/development"],
   },
   {
-    title: "Project",
+    key: "project" as SectionKey,
     pages: ["contributing", "licenses"],
   },
 ];

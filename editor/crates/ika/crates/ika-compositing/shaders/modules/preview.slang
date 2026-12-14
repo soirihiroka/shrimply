@@ -86,6 +86,12 @@ int sample_radius(VideoSampleMethod method) {
 float sample_scalar_weighted(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                              Nv12LayerParams p, float x, float y,
                              VideoSampleMethod method, bool chroma, uint component) {
+  if (method != VideoSampleMethod::Mitchell) {
+    float rx = floor_f32(x + 0.5f), ry = floor_f32(y + 0.5f);
+    if (abs(x - rx) < 1e-4f && abs(y - ry) < 1e-4f)
+      return chroma ? load_chroma(uv_plane, p, int(rx), int(ry), component)
+                    : load_luma(y_plane, p, int(rx), int(ry));
+  }
   int radius = sample_radius(method), bx = int(floor_f32(x)),
       by = int(floor_f32(y));
   float value = 0.0f, total = 0.0f;
@@ -105,6 +111,9 @@ float sample_scalar_bilinear(StructuredBuffer<uint> y_plane, StructuredBuffer<ui
                              Nv12LayerParams p, float x, float y, bool chroma, uint component) {
   int x0 = int(floor_f32(x)), y0 = int(floor_f32(y));
   float tx = x - float(x0), ty = y - float(y0);
+  if (abs(tx) < 1e-4f && abs(ty) < 1e-4f)
+    return chroma ? load_chroma(uv_plane, p, x0, y0, component)
+                  : load_luma(y_plane, p, x0, y0);
   float a = chroma ? load_chroma(uv_plane, p, x0, y0, component) : load_luma(y_plane, p, x0, y0),
         b = chroma ? load_chroma(uv_plane, p, x0 + 1, y0, component) : load_luma(y_plane, p, x0 + 1, y0),
         c = chroma ? load_chroma(uv_plane, p, x0, y0 + 1, component) : load_luma(y_plane, p, x0, y0 + 1),
@@ -114,6 +123,8 @@ float sample_scalar_bilinear(StructuredBuffer<uint> y_plane, StructuredBuffer<ui
 Color sample_rgba_bilinear_p(StructuredBuffer<uint> rgba, Nv12LayerParams p, float x, float y) {
   int x0 = int(floor_f32(x)), y0 = int(floor_f32(y));
   float tx = x - float(x0), ty = y - float(y0);
+  if (abs(tx) < 1e-4f && abs(ty) < 1e-4f)
+    return load_rgba(rgba, p, x0, y0);
   return color_lerp(
       color_lerp(load_rgba(rgba, p, x0, y0), load_rgba(rgba, p, x0 + 1, y0), tx),
       color_lerp(load_rgba(rgba, p, x0, y0 + 1), load_rgba(rgba, p, x0 + 1, y0 + 1), tx),
@@ -121,6 +132,11 @@ Color sample_rgba_bilinear_p(StructuredBuffer<uint> rgba, Nv12LayerParams p, flo
 }
 Color sample_rgba_weighted_p(StructuredBuffer<uint> rgba, Nv12LayerParams p, float x, float y,
                              VideoSampleMethod method) {
+  if (method != VideoSampleMethod::Mitchell) {
+    float rx = floor_f32(x + 0.5f), ry = floor_f32(y + 0.5f);
+    if (abs(x - rx) < 1e-4f && abs(y - ry) < 1e-4f)
+      return load_rgba(rgba, p, int(rx), int(ry));
+  }
   int radius = sample_radius(method), bx = int(floor_f32(x)),
       by = int(floor_f32(y));
   float4 value = float4(0.0f);
@@ -842,14 +858,17 @@ void composite_layer(uint3 id : SV_DispatchThreadID,
                      uniform Nv12LayerParams p,
                      uniform uint transform_count,
                      uniform uint width, uniform uint height,
+                     uniform uint output_stride,
+                     uniform uint dst_x, uniform uint dst_y,
                      uniform uint origin_x, uniform uint origin_y,
                      uniform uint clear_first, uniform uint background) {
   if (id.x >= width || id.y >= height)
     return;
-  uint idx = id.y * width + id.x;
-  uint pixel = clear_first != 0u ? background : output[idx];
-  float canvas_x = float(id.x + origin_x) + 0.5f;
-  float canvas_y = float(id.y + origin_y) + 0.5f;
+  uint ox = id.x + dst_x;
+  uint oy = id.y + dst_y;
+  uint idx = oy * output_stride + ox;
+  float canvas_x = float(ox + origin_x) + 0.5f;
+  float canvas_y = float(oy + origin_y) + 0.5f;
   bool motion = p.motion_sample_count != 0u;
   uint start = p.motion_transform_offset;
   uint end = min(start + p.motion_transform_count, transform_count);
@@ -870,14 +889,34 @@ void composite_layer(uint3 id : SV_DispatchThreadID,
       }
     }
     if (!motion) {
-      if (sampled)
-        pixel = color_to_rgba(blend_over(single, color_from_rgba(pixel),
-                                         p.blend_mode, single.a * p.opacity, true));
+      if (sampled) {
+        float alpha = single.a * p.opacity;
+        if (p.blend_mode == LayerBlendMode::Normal && alpha >= 1.0f) {
+          output[idx] = color_to_rgba(color(single.r, single.g, single.b, 1.0f));
+          return;
+        }
+        if (clear_first != 0u || alpha > 0.0f) {
+          uint dst = clear_first != 0u ? background : output[idx];
+          output[idx] = color_to_rgba(blend_over(single, color_from_rgba(dst),
+                                                 p.blend_mode, alpha, true));
+        }
+        return;
+      }
     } else if (sum.w > 0.0f) {
       Color source = color(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, sum.w);
-      pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel), p.blend_mode,
-                                       sum.w / float(p.motion_sample_count) * p.opacity, true));
+      float alpha = sum.w / float(p.motion_sample_count) * p.opacity;
+      if (p.blend_mode == LayerBlendMode::Normal && alpha >= 1.0f) {
+        output[idx] = color_to_rgba(color(source.r, source.g, source.b, 1.0f));
+        return;
+      }
+      if (clear_first != 0u || alpha > 0.0f) {
+        uint dst = clear_first != 0u ? background : output[idx];
+        output[idx] = color_to_rgba(blend_over(source, color_from_rgba(dst),
+                                               p.blend_mode, alpha, true));
+      }
+      return;
     }
   }
-  output[idx] = pixel;
+  if (clear_first != 0u)
+    output[idx] = background;
 }

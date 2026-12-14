@@ -1,0 +1,68 @@
+# 變數
+
+```ebi-demo-open
+mut level = 0.25
+let track_width = 252pt
+sig bar_width = track_width * level
+sig diameter = 32pt + 88pt * level
+sig angle = 180deg * level
+
+<Box flex-col items-center gap-12 x_align={Align.Center} y_align={Align.Center}>
+    <Box width={track_width} h-120>
+        <Box absolute width={diameter} height={diameter} rounded-full bg-green3
+            position={[-25%, 0%]} x_align={Align.Center} y_align={Align.Center} />
+        <Box absolute w-84 h-54 rounded-6 bg-orange2 rotation={angle}
+            position={[25%, 0%]} x_align={Align.Center} y_align={Align.Center} />
+    </Box>
+    <Text font_size={36pt} font_weight={650} fill="light1">{level:.0%}</Text>
+    <Box width={track_width} h-8 rounded-full bg-dark3>
+        <Box absolute width={bar_width} h-full rounded-full bg-blue3
+            x_align={Align.Start} y_align={Align.Center} />
+    </Box>
+</Box>
+
+animate(level, to=0.9, duration=1.4s, ease="smootherstep")
+animate(level, to=0.25, duration=1.4s, ease="smootherstep")
+```
+
+變更目標數值，即可看到圓形縮放、矩形旋轉與進度條同步更新。
+
+## 繫結與反應式更新
+
+Ebi 提供三種繫結形式：
+
+- `let` 會擷取當下數值的不可變快照。
+- `mut` 會建立可變輸入，你可以重新指派或使用 `animate(...)` 來驅動它。
+- `sig` 會定義衍生自其他輸入的反應式訊號，每當這些輸入變更時就會自動更新。
+
+標準名稱受到保護，若遮蔽外層繫結將會產生錯誤。
+
+元素屬性會保留即時運算式。當你需要快照而非即時相依性時，請使用 `let saved = level`。訊號運算式必須是純函式，且兩個動畫不能同時寫入同一個 `mut` 輸入。
+
+關於在函式中傳遞與回傳即時訊號，請參閱[訊號參數與回傳值](functions.md#signal-parameters-and-returns)。關於關鍵影格訊號動畫，請參閱[曲線](types/curves.md)。
+
+## 反射輸入
+
+`reflect(default, key=..., label=...)` 會在模組作用域公開具型別的執行期輸入，讓使用者可以在 Shrimply 的檢查器、瀏覽器遊樂場或 [CLI](cli.md#reflected-input-overrides) 中調整數值：
+
+```ebi-demo
+let title = reflect("Opening titles")
+let accent = reflect(Color("blue3"), key="palette.accent", label="Accent Color")
+let max_lines: Option<Number> = reflect(None)
+let opacity: Percent<0%, 100%, 5%> = reflect(50%)
+let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
+{title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
+```
+
+變更上方的標題、強調色或不透明度，即可看到紀錄隨之更新。**重設**可恢復預設值。
+
+### 有界數值與單位型別
+
+`Percent<0%, 100%, 5%>` 依序宣告包含端點的最小值、包含端點的最大值以及檢查器控制項的步進值。三個引數皆使用基礎型別的單位——例如播放速度使用 `Number<0.25, 3, 0.05>`，延遲時間使用 `Duration<0s, 2s, 50ms>`。在邊界範圍內的明確數值（例如 `53%`）仍然有效，且 Ebi 會對預設值與覆寫值進行邊界檢查。
+
+你可以指定任一引數名稱來單獨設定。例如，`Length<step=1pt>` 會保留長度的無邊界設定，並將其檢查器控制項的增量設為 1 pt；`Length<12pt, step=1pt>` 則同時設定最小值。省略的邊界與增量會沿用基礎型別的設定。
+
+### 反射規則
+
+- 預設鍵值為 `relative/file.ebi::variable_name`（加上巢狀欄位路徑，例如 `style.fill`）。請設定明確的 `key="..."` 以便在變數重新命名時仍能維持已儲存覆寫值的穩定性；重複的鍵值將會失敗。
+- `reflect` 必須在模組作用域執行一次——絕不可放在輔助函式、迴圈、分支或訊號初始化運算式內。

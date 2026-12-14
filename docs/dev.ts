@@ -1,10 +1,11 @@
 import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, normalizePath } from "vite";
-import { ebiWeb, renderSite, source } from "./build";
+import { ebiWeb, localesDir, renderSite, source } from "./build";
 
 const ebiStyles = "/@fs/" + normalizePath(ebiWeb).replace(/^\//, "") + "/playground.css";
 const docsSource = normalizePath(source) + "/";
+const docsLocales = normalizePath(localesDir) + "/";
 const htmlAssets = new HTMLRewriter()
   .on("script[src]", {
     element(script) {
@@ -42,7 +43,7 @@ const server = await createServer({
     configureServer(vite) {
       vite.watcher.on("all", (event, file) => {
         const path = normalizePath(file);
-        if (!path.startsWith(docsSource) || !["add", "change", "unlink"].includes(event)) return;
+        if ((!path.startsWith(docsSource) && !path.startsWith(docsLocales)) || !["add", "change", "unlink"].includes(event)) return;
         if (event !== "change" || path.endsWith(".md")) site = undefined;
         if (!path.endsWith(".css")) vite.ws.send({ type: "full-reload" });
       });

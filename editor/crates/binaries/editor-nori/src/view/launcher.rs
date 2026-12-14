@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{LauncherScreen, ProjectRow, SourceRow, TextField};
 use nori::virtual_list::VirtualList;
 use nori_ui::{
-    Label, ListItem, Theme as _,
+    Label, ListItem, Style, Theme as _,
     layout::{Item, row},
 };
 use shrimply_cross_ui_core::launcher;

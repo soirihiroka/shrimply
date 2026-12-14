@@ -7,9 +7,16 @@ export const searchForm = header.querySelector<HTMLFormElement>("#header-search"
 export const searchInput = searchForm.querySelector<HTMLInputElement>('input[type="search"]')!;
 let expanded: HTMLButtonElement | undefined;
 
+function closeLanguagePickers() {
+  for (const picker of document.querySelectorAll<HTMLDetailsElement>(".language-picker[open]")) {
+    picker.open = false;
+  }
+}
+
 export function closeHeaderControls() {
   if (expanded) expanded.ariaExpanded = "false";
   expanded = undefined;
+  closeLanguagePickers();
 }
 
 for (const toggle of [menu, searchToggle]) {
@@ -27,15 +34,36 @@ for (const toggle of [menu, searchToggle]) {
 }
 
 function dismissOutside(event: Event) {
-  if (!expanded) return;
   const target = event.target as Node;
-  if (!header.contains(target) && !(expanded === menu && sidebar?.contains(target))) closeHeaderControls();
+  if (expanded && !header.contains(target) && !(expanded === menu && sidebar?.contains(target))) {
+    expanded.ariaExpanded = "false";
+    expanded = undefined;
+  }
+  for (const picker of document.querySelectorAll<HTMLDetailsElement>(".language-picker[open]")) {
+    if (!picker.contains(target)) picker.open = false;
+  }
 }
 
 document.addEventListener("focusin", dismissOutside);
 document.addEventListener("pointerdown", dismissOutside);
+document.addEventListener("click", (event) => {
+  const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(".language-menu a");
+  if (!link) return;
+  const suffix = (location.search && !link.search ? location.search : "") + (location.hash && !link.hash ? location.hash : "");
+  if (suffix) {
+    event.preventDefault();
+    location.assign(link.href + suffix);
+  }
+});
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !expanded) return;
+  if (event.key !== "Escape") return;
+  const openPicker = document.querySelector<HTMLDetailsElement>(".language-picker[open]");
+  if (openPicker) {
+    openPicker.open = false;
+    openPicker.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+    return;
+  }
+  if (!expanded) return;
   const toggle = expanded;
   closeHeaderControls();
   toggle.focus({ preventScroll: true });

@@ -265,7 +265,7 @@ impl Device {
             #[cfg(feature = "renderer")]
             max_storage_binding_size: limits
                 .max_buffer_size
-                .min(u64::from(limits.max_storage_buffer_binding_size)),
+                .min(limits.max_storage_buffer_binding_size),
             #[cfg(feature = "renderer")]
             buffer_pool: Mutex::new(BufferPool::default()),
             #[cfg(feature = "renderer")]

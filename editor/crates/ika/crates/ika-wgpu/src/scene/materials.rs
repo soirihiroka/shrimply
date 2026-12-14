@@ -54,16 +54,8 @@ struct BlurPlan {
 fn screen_rect(points: [Vec2; 4], pad: f32, region_size: [u32; 2]) -> [u32; 4] {
     let limit = gpu::u32_vec2(region_size);
     let pad = Vec2::splat(pad.max(0.));
-    let min = points
-        .into_iter()
-        .reduce(Vec2::min)
-        .unwrap_or(Vec2::ZERO)
-        - pad;
-    let max = points
-        .into_iter()
-        .reduce(Vec2::max)
-        .unwrap_or(Vec2::ZERO)
-        + pad;
+    let min = points.into_iter().reduce(Vec2::min).unwrap_or(Vec2::ZERO) - pad;
+    let max = points.into_iter().reduce(Vec2::max).unwrap_or(Vec2::ZERO) + pad;
     let lo = min.floor().clamp(Vec2::ZERO, limit);
     let hi = max.ceil().clamp(Vec2::ZERO, limit);
     [
@@ -465,7 +457,8 @@ impl Renderer {
         region: Region,
     ) -> Result<Prepared, String> {
         let origin = gpu::u32_vec2(region.origin);
-        let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
+        let points =
+            gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
         let (blur_sigma, area, bounds, copy_bounds) = match material.backdrop {
             Some(Backdrop::Gaussian {
                 sigma,
@@ -957,8 +950,8 @@ impl<'a> FlatFrame<'a> {
             && target_tex.depth_or_array_layers() == 1
             && target_tex.sample_count() == 1
             && [target_tex.width(), target_tex.height()] == pass.size;
-        let canvas = (!direct)
-            .then(|| gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2));
+        let canvas =
+            (!direct).then(|| gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2));
         let main_view = canvas.as_ref().map_or(&pass.target, |t| &t.view);
         let main_tex = canvas.as_ref().map_or(target_tex, |t| &t.texture);
         {
@@ -1106,13 +1099,7 @@ impl<'a> FlatFrame<'a> {
                 (&pass.target, wgpu::StoreOp::Discard)
             };
             {
-                let mut rp = begin(
-                    encoder,
-                    msaa,
-                    Some(resolve),
-                    wgpu::LoadOp::Load,
-                    store,
-                );
+                let mut rp = begin(encoder, msaa, Some(resolve), wgpu::LoadOp::Load, store);
                 self.draw_backdrop_batch(
                     &mut rp,
                     batch,

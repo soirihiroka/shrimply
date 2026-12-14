@@ -7,8 +7,10 @@ import { loadEbiRuntime, mountPlaygrounds } from "../editor/crates/ebi/web/playg
 import { closeHeaderControls, searchForm, searchInput } from "./header";
 
 const script = document.currentScript as HTMLScriptElement | null;
-const root = script ? new URL("../", script.src) : new URL("/docs/", location.href);
-const playground = new URL("_ebi/", root);
+const docsRoot = script ? new URL("../", script.src) : new URL("/docs/", location.href);
+const locale = document.documentElement.dataset.locale ?? "";
+const root = new URL(locale ? locale + "/" : "", docsRoot);
+const playground = new URL("_ebi/", docsRoot);
 
 function initToc(content: HTMLElement, signal: AbortSignal) {
   const toc = content.querySelector<HTMLDetailsElement>(".toc details");
@@ -68,7 +70,7 @@ function prepareLinks(area: ParentNode, base: URL) {
     }
     const url = new URL(href, base);
     link.href = url.href;
-    if (pageId(url)) link.setAttribute("link", "");
+    if (!link.hasAttribute("hreflang") && pageId(url)) link.setAttribute("link", "");
   }
   for (const asset of area.querySelectorAll("[src]")) {
     const url = new URL(asset.getAttribute("src")!, base).href;
@@ -241,8 +243,11 @@ function renderSearchResults(query: string, results: HTMLOListElement, status: H
       item.append(link, preview);
       results.append(item);
     }
-    status.textContent = matches.length ? matches.length + (matches.length === 1 ? " result" : " results") : "No results found.";
+    const countLabel = matches.length === 1 ? status.dataset.one : status.dataset.many;
+    status.textContent = matches.length
+      ? (countLabel ?? "{count} results").replace("{count}", String(matches.length))
+      : (status.dataset.empty ?? "No results found.");
   } catch {
-    status.textContent = "Search is unavailable.";
+    status.textContent = status.dataset.unavailable ?? "Search is unavailable.";
   }
 }
