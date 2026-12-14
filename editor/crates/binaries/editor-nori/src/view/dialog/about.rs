@@ -107,10 +107,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
     let viewport = sheet.content;
     let width = panel.width() - 24.;
     let left = panel.left() + 12.;
-    let behavior = ui.theme.scroll_behavior();
-    dialog.scroll.set_scroll_behavior(behavior);
-    ui.controls.animating |= dialog.scroll.advance_overscroll();
-    let origin = viewport.top() - dialog.scroll.displaced_offset(behavior);
+    let origin = viewport.top() - super::super::scroll_offset(ui, &mut dialog.scroll);
     let mut y = origin + if main { TOP } else { GROUP_SPACING };
     let group = RowGroup::new(&ui.theme);
     let row_height = ui.theme.about_style().row_height;

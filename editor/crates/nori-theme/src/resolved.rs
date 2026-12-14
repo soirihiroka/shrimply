@@ -177,7 +177,6 @@ impl crate::Theme for ResolvedTheme {
                 gap: 2.,
                 separator: None,
                 separator_inset: 0.,
-                border: None,
                 card_shadow: false,
             };
         }
@@ -196,7 +195,6 @@ impl crate::Theme for ResolvedTheme {
                 self.colors.card_shade
             }),
             separator_inset: if mac { 12. } else { 0. },
-            border: None,
             card_shadow: self.style == Style::Adwaita,
         }
     }

@@ -512,9 +512,8 @@ fn draw_sidebar(
     };
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
-    let behavior = theme.scroll_behavior();
-    search_scroll.set_scroll_behavior(behavior);
-    ui.controls.animating |= search_scroll.advance_overscroll();
+    search_scroll.set_extent(extent, nav.height());
+    let search_offset = super::scroll_offset(ui, search_scroll);
     let cells = search_scroll.cells(nav, count, stride, gap, 0.);
     if ui.is_interactive() {
         header_focus(&mut dialog.focus_order, ui);
@@ -533,7 +532,7 @@ fn draw_sidebar(
     }
     let list = Rect::from_xywh(
         nav.left(),
-        nav.top() - search_scroll.displaced_offset(behavior),
+        nav.top() - search_offset,
         nav.width(),
         extent,
     );
@@ -1008,11 +1007,8 @@ fn draw_page(
         group_heights.push((group_height, title, gap));
         height += group_height;
     }
-    let behavior = theme.scroll_behavior();
-    scroll.set_scroll_behavior(behavior);
     scroll.set_extent(height, viewport.height());
-    ui.controls.animating |= scroll.advance_overscroll();
-    let scroll_offset = scroll.displaced_offset(behavior);
+    let scroll_offset = super::scroll_offset(ui, scroll);
     let list = Rect::from_min_size(
         viewport.min + vec2(0.0, page_padding - scroll_offset),
         vec2(viewport.width(), height - page_padding - bottom_padding),

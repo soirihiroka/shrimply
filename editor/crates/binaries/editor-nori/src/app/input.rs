@@ -481,10 +481,9 @@ impl App {
         }
         self.ui.cancel_controls();
         self.end_pull(true);
-        self.end_momentum();
+        self.clear_momentum();
         self.cancel_touch_scroll();
         self.ui.trackpad = None;
-        self.ui.trackpad_momentum = false;
         self.ui.canvas_contacts.clear();
         self.ui.touch_pointer = None;
         self.text_release();
@@ -1308,7 +1307,7 @@ impl App {
             }
             Gesture::None if is_pinch && !matches!(phase, TouchPhase::Ended) => {
                 self.ui.trackpad = None;
-                self.ui.trackpad_momentum = false;
+                self.clear_momentum();
                 self.end_pull(true);
                 self.cancel_touch_scroll();
                 let Some(point) = self.ui.pointer.position else {
@@ -1445,9 +1444,7 @@ impl App {
                         }
                     }
                     nori_winit::MacScrollPhase::Touch => {
-                        if std::mem::take(&mut self.ui.trackpad_momentum) {
-                            self.end_momentum();
-                        }
+                        self.clear_momentum();
                         if !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
                             && (phase == TouchPhase::Started || self.ui.trackpad.is_none())
                         {
@@ -1459,9 +1456,7 @@ impl App {
                         }
                     }
                     nori_winit::MacScrollPhase::Wheel => {
-                        if std::mem::take(&mut self.ui.trackpad_momentum) {
-                            self.end_momentum();
-                        }
+                        self.clear_momentum();
                         if self.ui.trackpad.take().is_some() {
                             self.end_pull(true);
                         }
@@ -1470,15 +1465,15 @@ impl App {
             }
             #[cfg(not(target_os = "macos"))]
             if phase == TouchPhase::Started {
-                let was_momentum = self.ui.trackpad_momentum;
-                self.ui.trackpad_momentum = self
+                let is_momentum = self
                     .ui
                     .last_trackpad_end
                     .is_some_and(|ended| ended.elapsed() <= Duration::from_millis(40));
-                if was_momentum && !self.ui.trackpad_momentum {
-                    self.end_momentum();
+                if !is_momentum {
+                    self.clear_momentum();
                 }
-                self.ui.trackpad = (!self.ui.trackpad_momentum)
+                self.ui.trackpad_momentum = is_momentum;
+                self.ui.trackpad = (!is_momentum)
                     .then(|| {
                         self.ui
                             .pointer
@@ -1496,17 +1491,11 @@ impl App {
                     .or(self.ui.pointer.position)
                 && (pan.x != 0. || pan.y != 0.)
             {
-                let input = if self.ui.trackpad.is_some() && !self.ui.trackpad_momentum {
-                    nori_ui::ScrollInput::Gesture
-                } else if self.ui.trackpad_momentum {
-                    nori_ui::ScrollInput::Momentum
-                } else {
-                    nori_ui::ScrollInput::Wheel
-                };
+                let input = self.scroll_input();
                 self.pan(origin, pan, input);
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
+                let was_momentum = self.ui.trackpad_momentum;
                 #[cfg(not(target_os = "macos"))]
                 {
                     self.ui.last_trackpad_end =
@@ -1514,17 +1503,17 @@ impl App {
                 }
                 self.ui.trackpad = None;
                 if was_momentum {
-                    self.end_momentum();
+                    self.clear_momentum();
                 } else {
                     self.end_pull(phase == TouchPhase::Cancelled || self.ui.dialog.is_some());
                 }
             }
         } else {
             self.finish_trackpad(false);
-            self.ui.trackpad = None;
-            if std::mem::take(&mut self.ui.trackpad_momentum) {
-                self.end_momentum();
+            if self.ui.trackpad.take().is_some() {
+                self.end_pull(true);
             }
+            self.clear_momentum();
             self.scroll(delta);
         }
     }
@@ -1581,7 +1570,7 @@ impl App {
                         {
                             return true;
                         }
-                        self.pan(origin, delta, true);
+                        self.pan(origin, delta, nori_ui::ScrollInput::Gesture);
                     } else {
                         return false;
                     }
@@ -1776,9 +1765,23 @@ impl App {
         }
     }
 
-    fn end_momentum(&mut self) {
-        for (_, list) in self.scroll_lists() {
-            list.end_momentum();
+    fn clear_momentum(&mut self) {
+        if std::mem::take(&mut self.ui.trackpad_momentum) {
+            for (_, list) in self.scroll_lists() {
+                list.end_momentum();
+            }
+        }
+    }
+
+    fn scroll_input(&self) -> nori_ui::ScrollInput {
+        if self.ui.touch_scroll.owner().is_some()
+            || (self.ui.trackpad.is_some() && !self.ui.trackpad_momentum)
+        {
+            nori_ui::ScrollInput::Gesture
+        } else if self.ui.trackpad_momentum || self.ui.touch_scroll.animating() {
+            nori_ui::ScrollInput::Momentum
+        } else {
+            nori_ui::ScrollInput::Wheel
         }
     }
 
@@ -2543,13 +2546,7 @@ impl App {
 
     fn scroll_panel(&mut self, position: Vec2, delta: f32, reveal: bool) -> bool {
         let behavior = self.appearance().style.scroll_behavior();
-        let input = if self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some() {
-            nori_ui::ScrollInput::Gesture
-        } else if self.ui.trackpad_momentum {
-            nori_ui::ScrollInput::Momentum
-        } else {
-            nori_ui::ScrollInput::Wheel
-        };
+        let input = self.scroll_input();
         let programmatic = reveal || self.ui.gesture.auto_scroll().is_some();
         let Some(list) = self.scroll_target(Some(position)) else {
             return false;

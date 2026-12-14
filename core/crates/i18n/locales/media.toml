@@ -18,6 +18,7 @@ pl = "Łączenie z serwerem…"
 ar = "جارٍ الاتصال بالخادم…"
 vi = "Đang kết nối với máy chủ…"
 hi = "सर्वर से कनेक्ट हो रहा है…"
+he = "מתחבר לשרת…"
 
 ["Generate"]
 en = "Generate"
@@ -37,6 +38,7 @@ pl = "Wygeneruj"
 ar = "توليد"
 vi = "Tạo"
 hi = "जेनरेट करें"
+he = "צור"
 
 ["Regenerate"]
 en = "Regenerate"
@@ -56,6 +58,7 @@ pl = "Wygeneruj ponownie"
 ar = "إعادة التوليد"
 vi = "Tạo lại"
 hi = "पुनः जेनरेट करें"
+he = "צור מחדש"
 
 ["Ready"]
 en = "Ready"
@@ -75,6 +78,7 @@ pl = "Gotowe"
 ar = "جاهز"
 vi = "Sẵn sàng"
 hi = "तैयार"
+he = "מוכן"
 
 ["Select a model"]
 en = "Select a model"
@@ -94,6 +98,7 @@ pl = "Wybierz model"
 ar = "تحديد نموذج"
 vi = "Chọn mô hình"
 hi = "मॉडल चुनें"
+he = "בחר מודל"
 
 ["Generated"]
 en = "Generated"
@@ -113,6 +118,7 @@ pl = "Wygenerowano"
 ar = "تم التوليد"
 vi = "Đã tạo"
 hi = "जेनरेट किया गया"
+he = "נוצר"
 
 ["Add…"]
 en = "Add…"
@@ -132,6 +138,7 @@ pl = "Dodaj…"
 ar = "إضافة…"
 vi = "Thêm…"
 hi = "जोड़ें…"
+he = "הוסף…"
 
 ["Show in Folder"]
 en = "Show in Folder"
@@ -151,6 +158,7 @@ pl = "Pokaż w folderze"
 ar = "عرض في المجلد"
 vi = "Hiển thị trong thư mục"
 hi = "फ़ोल्डर में दिखाएं"
+he = "הצג בתיקייה"
 
 ["Choose an audio file"]
 en = "Choose an audio file"
@@ -170,6 +178,7 @@ pl = "Wybierz plik audio"
 ar = "اختر ملف صوتي"
 vi = "Chọn tệp âm thanh"
 hi = "एक ऑडियो फ़ाइल चुनें"
+he = "בחר קובץ שמע"
 
 ["Reference audio actions"]
 en = "Reference audio actions"
@@ -189,6 +198,7 @@ pl = "Akcje dźwięku referencyjnego"
 ar = "إجراءات الصوت المرجعي"
 vi = "Thao tác âm thanh tham chiếu"
 hi = "संदर्भ ऑडियो क्रियाएं"
+he = "פעולות שמע ייחוס"
 
 ["Add row"]
 en = "Add row"
@@ -208,6 +218,7 @@ pl = "Dodaj wiersz"
 ar = "إضافة صف"
 vi = "Thêm hàng"
 hi = "पंक्ति जोड़ें"
+he = "הוסף שורה"
 
 ["Remove row"]
 en = "Remove row"
@@ -227,6 +238,7 @@ pl = "Usuń wiersz"
 ar = "إزالة صف"
 vi = "Xóa hàng"
 hi = "पंक्ति हटाएं"
+he = "הסר שורה"
 
 ["Export"]
 en = "Export"
@@ -246,6 +258,7 @@ pl = "Eksportuj"
 ar = "تصدير"
 vi = "Xuất"
 hi = "एक्सपोर्ट करें"
+he = "ייצוא"
 
 ["Export video"]
 en = "Export video"
@@ -265,6 +278,7 @@ pl = "Eksportuj wideo"
 ar = "تصدير الفيديو"
 vi = "Xuất video"
 hi = "वीडियो एक्सपोर्ट करें"
+he = "ייצוא וידאו"
 
 ["Export captions (YTT)"]
 en = "Export captions (YTT)"
@@ -284,6 +298,7 @@ pl = "Eksportuj napisy (YTT)"
 ar = "تصدير التسميات التوضيحية (YTT)"
 vi = "Xuất phụ đề (YTT)"
 hi = "कैप्शन एक्सपोर्ट करें (YTT)"
+he = "ייצוא כתוביות (YTT)"
 
 ["Merge into one file"]
 en = "Merge into one file"
@@ -303,6 +318,7 @@ pl = "Połącz w jeden plik"
 ar = "دمج في ملف واحد"
 vi = "Gộp thành một tệp"
 hi = "एक फ़ाइल में मर्ज करें"
+he = "מזג לקובץ אחד"
 
 ["Export each track separately"]
 en = "Export each track separately"
@@ -322,6 +338,7 @@ pl = "Eksportuj każdą ścieżkę osobno"
 ar = "تصدير كل مسار على حدة"
 vi = "Xuất riêng từng rãnh"
 hi = "प्रत्येक ट्रैक अलग से एक्सपोर्ट करें"
+he = "ייצא כל רצועה בנפרד"
 
 ["Export YTT"]
 en = "Export YTT"
@@ -341,6 +358,7 @@ pl = "Eksportuj YTT"
 ar = "تصدير YTT"
 vi = "Xuất YTT"
 hi = "YTT एक्सपोर्ट करें"
+he = "ייצוא YTT"
 
 ["Export Captions"]
 en = "Export Captions"
@@ -360,6 +378,7 @@ pl = "Eksportuj napisy"
 ar = "تصدير التسميات التوضيحية"
 vi = "Xuất phụ đề"
 hi = "कैप्शन एक्सपोर्ट करें"
+he = "ייצוא כתוביות"
 
 ["Export YouTube Captions"]
 en = "Export YouTube Captions"
@@ -379,6 +398,7 @@ pl = "Eksportuj napisy YouTube"
 ar = "تصدير ترجمات YouTube"
 vi = "Xuất phụ đề YouTube"
 hi = "YouTube कैप्शन एक्सपोर्ट करें"
+he = "ייצוא כתוביות YouTube"
 
 ["Captions exported"]
 en = "Captions exported"
@@ -398,6 +418,7 @@ pl = "Napisy wyeksportowane"
 ar = "تم تصدير التسميات التوضيحية"
 vi = "Đã xuất phụ đề"
 hi = "कैप्शन एक्सपोर्ट हो गए"
+he = "הכתוביות יוצאו"
 
 ["%{count} caption files exported"]
 en = "%{count} caption files exported"
@@ -417,6 +438,7 @@ pl = "Wyeksportowano %{count} plików z napisami"
 ar = "تم تصدير %{count} من ملفات التسميات التوضيحية"
 vi = "Đã xuất %{count} tệp phụ đề"
 hi = "%{count} कैप्शन फ़ाइलें एक्सपोर्ट हो गईं"
+he = "יוצאו %{count} קובצי כתוביות"
 
 ["Export format"]
 en = "Export format"
@@ -436,6 +458,7 @@ pl = "Format eksportu"
 ar = "تنسيق التصدير"
 vi = "Định dạng xuất"
 hi = "एक्सपोर्ट फ़ॉर्मैट"
+he = "פורמט ייצוא"
 
 ["Container"]
 en = "Container"
@@ -455,6 +478,7 @@ pl = "Kontener"
 ar = "الحاوية"
 vi = "Định dạng đóng gói"
 hi = "कंटेनर"
+he = "מכל"
 
 ["Background Alpha"]
 en = "Background Alpha"
@@ -474,6 +498,7 @@ pl = "Alfa tła"
 ar = "شفافية الخلفية (Alpha)"
 vi = "Alpha nền"
 hi = "पृष्ठभूमि अल्फ़ा"
+he = "אלפא רקע"
 
 ["Values below 128 are transparent in GIF output"]
 en = "Values below 128 are transparent in GIF output"
@@ -493,6 +518,7 @@ pl = "Wartości poniżej 128 są przezroczyste w wyjściowym GIF"
 ar = "القيم الأقل من 128 تكون شفافة في مخرجات GIF"
 vi = "Các giá trị dưới 128 sẽ trong suốt khi xuất GIF"
 hi = "GIF आउटपुट में 128 से कम मान पारदर्शी होते हैं"
+he = "ערכים מתחת ל-128 שקופים בפלט GIF"
 
 ["Rate Control"]
 en = "Rate Control"
@@ -512,6 +538,7 @@ pl = "Kontrola bitrate"
 ar = "التحكم في معدل البت"
 vi = "Kiểm soát tốc độ bit"
 hi = "रेट नियंत्रण"
+he = "בקרת קצב"
 
 ["Constant QP"]
 en = "Constant QP"
@@ -531,6 +558,7 @@ pl = "Stałe QP"
 ar = "معامل التكميم الثابت (Constant QP)"
 vi = "QP cố định"
 hi = "स्थिर QP"
+he = "QP קבוע"
 
 ["Constant Bitrate"]
 en = "Constant Bitrate"
@@ -550,6 +578,7 @@ pl = "Stały bitrate"
 ar = "معدل بت ثابت (CBR)"
 vi = "Tốc độ bit cố định"
 hi = "स्थिर बिटरेट"
+he = "קצב סיביות קבוע"
 
 ["Variable Bitrate"]
 en = "Variable Bitrate"
@@ -569,6 +598,7 @@ pl = "Zmienny bitrate"
 ar = "معدل بت متغير (VBR)"
 vi = "Tốc độ bit biến thiên"
 hi = "परिवर्तनीय बिटरेट"
+he = "קצב סיביות משתנה"
 
 ["Variable Bitrate with Target Quality"]
 en = "Variable Bitrate with Target Quality"
@@ -588,6 +618,7 @@ pl = "Zmienny bitrate z docelową jakością"
 ar = "معدل بت متغير مع جودة مستهدفة"
 vi = "Tốc độ bit biến thiên theo chất lượng mục tiêu"
 hi = "लक्ष्य गुणवत्ता के साथ परिवर्तनीय बिटरेट"
+he = "קצב סיביות משתנה עם איכות יעד"
 
 ["Lossless"]
 en = "Lossless"
@@ -607,6 +638,7 @@ pl = "Bez utraty danych"
 ar = "بدون فقدان"
 vi = "Không mất dữ liệu"
 hi = "लॉसलेस"
+he = "ללא אובדן איכות"
 
 ["Video Bitrate"]
 en = "Video Bitrate"
@@ -626,6 +658,7 @@ pl = "Bitrate wideo"
 ar = "معدل بت الفيديو"
 vi = "Tốc độ bit video"
 hi = "वीडियो बिटरेट"
+he = "קצב סיביות וידאו"
 
 ["Kbps for CBR/VBR"]
 en = "Kbps for CBR/VBR"
@@ -645,6 +678,7 @@ pl = "Kbps dla CBR/VBR"
 ar = "كيلوبت/ثانية لـ CBR/VBR"
 vi = "Kbps cho CBR/VBR"
 hi = "CBR/VBR के लिए Kbps"
+he = "Kbps עבור CBR/VBR"
 
 ["Max Video Bitrate"]
 en = "Max Video Bitrate"
@@ -664,6 +698,7 @@ pl = "Maksymalny bitrate wideo"
 ar = "أقصى معدل بت للفيديو"
 vi = "Tốc độ bit video tối đa"
 hi = "अधिकतम वीडियो बिटरेट"
+he = "קצב סיביות וידאו מרבי"
 
 ["Kbps for VBR"]
 en = "Kbps for VBR"
@@ -683,6 +718,7 @@ pl = "Kbps dla VBR"
 ar = "كيلوبت/ثانية لـ VBR"
 vi = "Kbps cho VBR"
 hi = "VBR के लिए Kbps"
+he = "Kbps עבור VBR"
 
 ["Target Quality"]
 en = "Target Quality"
@@ -702,6 +738,7 @@ pl = "Jakość docelowa"
 ar = "الجودة المستهدفة"
 vi = "Chất lượng mục tiêu"
 hi = "लक्ष्य गुणवत्ता"
+he = "איכות יעד"
 
 ["Lower values are higher quality"]
 en = "Lower values are higher quality"
@@ -721,6 +758,7 @@ pl = "Niższe wartości oznaczają wyższą jakość"
 ar = "القيم الأقل تعني جودة أعلى"
 vi = "Giá trị thấp hơn cho chất lượng cao hơn"
 hi = "कम मान का अर्थ उच्च गुणवत्ता है"
+he = "ערכים נמוכים יותר מעניקים איכות גבוהה יותר"
 
 ["Keyframe Interval"]
 en = "Keyframe Interval"
@@ -739,6 +777,7 @@ pl = "Odstęp między klatkami kluczowymi"
 ar = "الفاصل الزمني للإطارات الرئيسية"
 vi = "Khoảng cách khung hình chính"
 hi = "कीफ़्रेम अंतराल"
+he = "מרווח פריים מפתח"
 
 ["Seconds; 0 lets NVENC choose"]
 en = "Seconds; 0 lets NVENC choose"
@@ -757,6 +796,7 @@ pl = "Sekundy; 0 pozwala NVENC wybrać automatycznie"
 ar = "بالثواني؛ 0 يترك الاختيار لـ NVENC"
 vi = "Giây; đặt 0 để NVENC tự chọn"
 hi = "सेकंड; 0 रखने पर NVENC स्वतः चुनता है"
+he = "שניות; 0 מאפשר ל-NVENC לבחור"
 
 ["P1: Fastest (Lowest Quality)"]
 en = "P1: Fastest (Lowest Quality)"
@@ -775,6 +815,7 @@ pl = "P1: Najszybsze (Najsłabsza jakość)"
 ar = "P1: الأسرع (أدنى جودة)"
 vi = "P1: Nhanh nhất (Chất lượng thấp nhất)"
 hi = "P1: सबसे तेज़ (न्यूनतम गुणवत्ता)"
+he = "P1: הכי מהיר (האיכות הנמוכה ביותר)"
 
 ["P2: Faster (Lower Quality)"]
 en = "P2: Faster (Lower Quality)"
@@ -793,6 +834,7 @@ pl = "P2: Szybsze (Słabsza jakość)"
 ar = "P2: أسرع (جودة أقل)"
 vi = "P2: Nhanh hơn (Chất lượng thấp hơn)"
 hi = "P2: अधिक तेज़ (कम गुणवत्ता)"
+he = "P2: מהיר יותר (איכות נמוכה יותר)"
 
 ["P3: Fast (Low Quality)"]
 en = "P3: Fast (Low Quality)"
@@ -811,6 +853,7 @@ pl = "P3: Szybkie (Słaba jakość)"
 ar = "P3: سريع (جودة منخفضة)"
 vi = "P3: Nhanh (Chất lượng thấp)"
 hi = "P3: तेज़ (निम्न गुणवत्ता)"
+he = "P3: מהיר (איכות נמוכה)"
 
 ["P4: Medium (Medium Quality)"]
 en = "P4: Medium (Medium Quality)"
@@ -829,6 +872,7 @@ pl = "P4: Średnie (Średnia jakość)"
 ar = "P4: متوسط (جودة متوسطة)"
 vi = "P4: Trung bình (Chất lượng trung bình)"
 hi = "P4: मध्यम (मध्यम गुणवत्ता)"
+he = "P4: בינוני (איכות בינונית)"
 
 ["P5: Slow (Good Quality)"]
 en = "P5: Slow (Good Quality)"
@@ -847,6 +891,7 @@ pl = "P5: Wolne (Dobra jakość)"
 ar = "P5: بطيء (جودة جيدة)"
 vi = "P5: Chậm (Chất lượng tốt)"
 hi = "P5: धीमा (अच्छी गुणवत्ता)"
+he = "P5: איטי (איכות טובה)"
 
 ["P6: Slower (Better Quality)"]
 en = "P6: Slower (Better Quality)"
@@ -865,6 +910,7 @@ pl = "P6: Wolniejsze (Lepsza jakość)"
 ar = "P6: أبطأ (جودة أفضل)"
 vi = "P6: Chậm hơn (Chất lượng tốt hơn)"
 hi = "P6: अधिक धीमा (बेहतर गुणवत्ता)"
+he = "P6: איטי יותר (איכות טובה יותר)"
 
 ["P7: Slowest (Best Quality)"]
 en = "P7: Slowest (Best Quality)"
@@ -883,6 +929,7 @@ pl = "P7: Najwolniejsze (Najlepsza jakość)"
 ar = "P7: الأبطأ (أفضل جودة)"
 vi = "P7: Chậm nhất (Chất lượng tốt nhất)"
 hi = "P7: सबसे धीमा (सर्वोत्तम गुणवत्ता)"
+he = "P7: הכי איטי (האיכות הטובה ביותר)"
 
 ["Tuning"]
 en = "Tuning"
@@ -901,6 +948,7 @@ pl = "Dostrajanie"
 ar = "الضبط الدقيق"
 vi = "Tinh chỉnh"
 hi = "ट्यूनिंग"
+he = "כוונון"
 
 ["Ultra High Quality"]
 en = "Ultra High Quality"
@@ -919,6 +967,7 @@ pl = "Ultra wysoka jakość"
 ar = "جودة فائقة الارتفاع"
 vi = "Chất lượng siêu cao"
 hi = "अति उच्च गुणवत्ता"
+he = "איכות גבוהה במיוחד"
 
 ["High Quality"]
 en = "High Quality"
@@ -937,6 +986,7 @@ pl = "Wysoka jakość"
 ar = "جودة عالية"
 vi = "Chất lượng cao"
 hi = "उच्च गुणवत्ता"
+he = "איכות גבוהה"
 
 ["Low Latency"]
 en = "Low Latency"
@@ -955,6 +1005,7 @@ pl = "Niskie opóźnienie"
 ar = "زمن انتقال منخفض"
 vi = "Độ trễ thấp"
 hi = "कम लेटेंसी"
+he = "השהיה נמוכה"
 
 ["Ultra Low Latency"]
 en = "Ultra Low Latency"
@@ -973,6 +1024,7 @@ pl = "Ultra niskie opóźnienie"
 ar = "زمن انتقال فائق الانخفاض"
 vi = "Độ trễ siêu thấp"
 hi = "अति कम लेटेंसी"
+he = "השהיה נמוכה במיוחד"
 
 ["Multi Pass"]
 en = "Multi Pass"
@@ -991,6 +1043,7 @@ pl = "Wieloprzebiegowe"
 ar = "متعدد التمريرات"
 vi = "Đa lượt"
 hi = "मल्टी-पास"
+he = "מעברים מרובים"
 
 ["Single Pass"]
 en = "Single Pass"
@@ -1009,6 +1062,7 @@ pl = "Jednoprzebiegowe"
 ar = "تمريرة واحدة"
 vi = "Một lượt"
 hi = "सिंगल-पास"
+he = "מעבר יחיד"
 
 ["Two Passes (Quarter Resolution)"]
 en = "Two Passes (Quarter Resolution)"
@@ -1027,6 +1081,7 @@ pl = "Dwa przebiegi (ćwierć rozdzielczości)"
 ar = "تمريرتان (ربع الدقة)"
 vi = "Hai lượt (1/4 độ phân giải)"
 hi = "दो पास (चौथाई रेज़ोल्यूशन)"
+he = "שני מעברים (רבע רזולוציה)"
 
 ["Two Passes (Full Resolution)"]
 en = "Two Passes (Full Resolution)"
@@ -1045,6 +1100,7 @@ pl = "Dwa przebiegi (pełna rozdzielczość)"
 ar = "تمريرتان (دقة كاملة)"
 vi = "Hai lượt (Độ phân giải đầy đủ)"
 hi = "दो पास (पूर्ण रेज़ोल्यूशन)"
+he = "שני מעברים (רזולוציה מלאה)"
 
 ["Profile"]
 en = "Profile"
@@ -1063,6 +1119,7 @@ pl = "Profil"
 ar = "الملف التعريفي"
 vi = "Hồ sơ"
 hi = "प्रोफ़ाइल"
+he = "פרופיל"
 
 ["Look-ahead"]
 en = "Look-ahead"
@@ -1081,6 +1138,7 @@ pl = "Look-ahead"
 ar = "استشراف مسبق (Look-ahead)"
 vi = "Dự đoán trước"
 hi = "लुक-अहेड"
+he = "חיזוי קדימה"
 
 ["Adaptive Quantization"]
 en = "Adaptive Quantization"
@@ -1099,6 +1157,7 @@ pl = "Adaptacyjna kwantyzacja"
 ar = "تكميم تكيفي"
 vi = "Lượng tử hóa thích ứng"
 hi = "अनुकूली क्वांटाइज़ेशन"
+he = "קוונטיזציה מסתגלת"
 
 ["B Frames"]
 en = "B Frames"
@@ -1117,6 +1176,7 @@ pl = "B-klatki"
 ar = "إطارات B"
 vi = "Khung hình B"
 hi = "B फ़्रेम"
+he = "פריימי B"
 
 ["B Frame as Reference"]
 en = "B Frame as Reference"
@@ -1135,6 +1195,7 @@ pl = "B-klatka jako odniesienie"
 ar = "استخدام إطار B كمرجع"
 vi = "Khung hình B làm tham chiếu"
 hi = "संदर्भ के रूप में B फ़्रेम"
+he = "פריים B כייחוס"
 
 ["Audio Encoder"]
 en = "Audio Encoder"
@@ -1153,6 +1214,7 @@ pl = "Enkoder audio"
 ar = "مرمز الصوت"
 vi = "Bộ mã hóa âm thanh"
 hi = "ऑडियो एनकोडर"
+he = "מקודד שמע"
 
 ["Audio Sample Rate"]
 en = "Audio Sample Rate"
@@ -1171,6 +1233,7 @@ pl = "Częstotliwość próbkowania dźwięku"
 ar = "معدل عينات الصوت"
 vi = "Tần số lấy mẫu âm thanh"
 hi = "ऑडियो सैंपल रेट"
+he = "קצב דגימת שמע"
 
 ["Audio Bitrate"]
 en = "Audio Bitrate"
@@ -1189,6 +1252,7 @@ pl = "Bitrate audio"
 ar = "معدل بت الصوت"
 vi = "Tốc độ bit âm thanh"
 hi = "ऑडियो बिटरेट"
+he = "קצב סיביות שמע"
 
 ["Kbps"]
 en = "Kbps"
@@ -1207,6 +1271,7 @@ pl = "Kbps"
 ar = "كيلوبت/ث"
 vi = "Kbps"
 hi = "Kbps"
+he = "Kbps"
 
 ["File type"]
 en = "File type"
@@ -1225,6 +1290,7 @@ pl = "Typ pliku"
 ar = "نوع الملف"
 vi = "Loại tệp"
 hi = "फ़ाइल प्रकार"
+he = "סוג קובץ"
 
 ["Encoder settings"]
 en = "Encoder settings"
@@ -1243,6 +1309,7 @@ pl = "Ustawienia enkodera"
 ar = "إعدادات المرمز"
 vi = "Cài đặt bộ mã hóa"
 hi = "एनकोडर सेटिंग्स"
+he = "הגדרות מקודד"
 
 ["Export Video"]
 en = "Export Video"
@@ -1261,6 +1328,7 @@ pl = "Eksportuj wideo"
 ar = "تصدير الفيديو"
 vi = "Xuất video"
 hi = "वीडियो एक्सपोर्ट करें"
+he = "ייצוא וידאו"
 
 ["Video exported in %{duration}"]
 en = "Video exported in %{duration}"
@@ -1279,6 +1347,7 @@ pl = "Wideo wyeksportowane w %{duration}"
 ar = "تم تصدير الفيديو في %{duration}"
 vi = "Đã xuất video trong %{duration}"
 hi = "वीडियो %{duration} में एक्सपोर्ट हुआ"
+he = "הווידאו יוצא בתוך %{duration}"
 
 ["Exporting Video"]
 en = "Exporting Video"
@@ -1297,6 +1366,7 @@ pl = "Eksportowanie wideo"
 ar = "جارٍ تصدير الفيديو"
 vi = "Đang xuất video"
 hi = "वीडियो एक्सपोर्ट हो रहा है"
+he = "מייצא וידאו"
 
 ["Preparing"]
 en = "Preparing"
@@ -1315,6 +1385,7 @@ pl = "Przygotowywanie"
 ar = "جارٍ التحضير"
 vi = "Đang chuẩn bị"
 hi = "तैयार हो रहा है"
+he = "מכין"
 
 ["Stabilizing source video"]
 en = "Stabilizing source video"
@@ -1333,6 +1404,7 @@ pl = "Stabilizowanie źródła wideo"
 ar = "جارٍ تثبيت الفيديو المصدري"
 vi = "Đang chống rung video nguồn"
 hi = "स्रोत वीडियो स्थिर किया जा रहा है"
+he = "מייצב את וידאו המקור"
 
 ["Opening output file"]
 en = "Opening output file"
@@ -1351,6 +1423,7 @@ pl = "Otwieranie pliku wyjściowego"
 ar = "جارٍ فتح ملف المخرجات"
 vi = "Đang mở tệp đầu ra"
 hi = "आउटपुट फ़ाइल खोली जा रही है"
+he = "פותח קובץ פלט"
 
 ["Preparing video renderer"]
 en = "Preparing video renderer"
@@ -1369,6 +1442,7 @@ pl = "Przygotowywanie renderera wideo"
 ar = "جارٍ تحضير مصير الفيديو"
 vi = "Đang chuẩn bị trình kết xuất video"
 hi = "वीडियो रेंडरर तैयार किया जा रहा है"
+he = "מכין את מנוע רינדור הווידאו"
 
 ["Preparing hardware frames"]
 en = "Preparing hardware frames"
@@ -1387,6 +1461,7 @@ pl = "Przygotowywanie klatek sprzętowych"
 ar = "جارٍ تحضير إطارات العتاد"
 vi = "Đang chuẩn bị khung hình phần cứng"
 hi = "हार्डवेयर फ़्रेम तैयार किए जा रहे हैं"
+he = "מכין פריימים בחומרה"
 
 ["Opening video encoder"]
 en = "Opening video encoder"
@@ -1405,6 +1480,7 @@ pl = "Otwieranie enkodera wideo"
 ar = "جارٍ فتح مرمز الفيديو"
 vi = "Đang mở bộ mã hóa video"
 hi = "वीडियो एनकोडर खोला जा रहा है"
+he = "פותח מקודד וידאו"
 
 ["Opening audio encoder"]
 en = "Opening audio encoder"
@@ -1423,6 +1499,7 @@ pl = "Otwieranie enkodera audio"
 ar = "جارٍ فتح مرمز الصوت"
 vi = "Đang mở bộ mã hóa âm thanh"
 hi = "ऑडियो एनकोडर खोला जा रहा है"
+he = "פותח מקודד שמע"
 
 ["Writing media header"]
 en = "Writing media header"
@@ -1441,6 +1518,7 @@ pl = "Zapisywanie nagłówka multimediów"
 ar = "جارٍ كتابة ترويسة الوسائط"
 vi = "Đang ghi phần đầu tệp đa phương tiện"
 hi = "मीडिया हेडर लिखा जा रहा है"
+he = "כותב כותרת מדיה"
 
 ["Preparing audio"]
 en = "Preparing audio"
@@ -1459,6 +1537,7 @@ pl = "Przygotowywanie audio"
 ar = "جارٍ تحضير الصوت"
 vi = "Đang chuẩn bị âm thanh"
 hi = "ऑडियो तैयार किया जा रहा है"
+he = "מכין שמע"
 
 ["Preparing audio (%{percent}%)"]
 en = "Preparing audio (%{percent}%)"
@@ -1477,6 +1556,7 @@ pl = "Przygotowywanie audio (%{percent}%)"
 ar = "جارٍ تحضير الصوت (%{percent}%)"
 vi = "Đang chuẩn bị âm thanh (%{percent}%)"
 hi = "ऑडियो तैयार किया जा रहा है (%{percent}%)"
+he = "מכין שמע (%{percent}%)"
 
 ["Encoding audio"]
 en = "Encoding audio"
@@ -1495,6 +1575,7 @@ pl = "Kodowanie audio"
 ar = "جارٍ ترميز الصوت"
 vi = "Đang mã hóa âm thanh"
 hi = "ऑडियो एनकोड हो रहा है"
+he = "מקודד שמע"
 
 ["Encoding audio (%{percent}%)"]
 en = "Encoding audio (%{percent}%)"
@@ -1513,6 +1594,7 @@ pl = "Kodowanie audio (%{percent}%)"
 ar = "جارٍ ترميز الصوت (%{percent}%)"
 vi = "Đang mã hóa âm thanh (%{percent}%)"
 hi = "ऑडियो एनकोड हो रहा है (%{percent}%)"
+he = "מקודד שמע (%{percent}%)"
 
 ["Rendering frames"]
 en = "Rendering frames"
@@ -1531,6 +1613,7 @@ pl = "Renderowanie klatek"
 ar = "جارٍ تصيير الإطارات"
 vi = "Đang kết xuất khung hình"
 hi = "फ़्रेम रेंडर हो रहे हैं"
+he = "מרנדר פריימים"
 
 ["%{current} of %{total} frames (%{percent}%)"]
 en = "%{current} of %{total} frames (%{percent}%)"
@@ -1549,6 +1632,7 @@ pl = "%{current} z %{total} klatek (%{percent}%)"
 ar = "%{current} من أصل %{total} إطار (%{percent}%)"
 vi = "%{current} / %{total} khung hình (%{percent}%)"
 hi = "%{total} में से %{current} फ़्रेम (%{percent}%)"
+he = "%{current} מתוך %{total} פריימים (%{percent}%)"
 
 ["%{current} of %{total} frames (%{percent}%) - %{fps} fps - %{eta} left"]
 en = "%{current} of %{total} frames (%{percent}%) - %{fps} fps - %{eta} left"
@@ -1567,6 +1651,7 @@ pl = "%{current} z %{total} klatek (%{percent}%) - %{fps} fps - %{eta} pozostał
 ar = "%{current} من أصل %{total} إطار (%{percent}%) - %{fps} إطار/ث - متبقي %{eta}"
 vi = "%{current} / %{total} khung hình (%{percent}%) - %{fps} fps - còn %{eta}"
 hi = "%{total} में से %{current} फ़्रेम (%{percent}%) - %{fps} fps - %{eta} शेष"
+he = "%{current} מתוך %{total} פריימים (%{percent}%) - %{fps} fps - נותרו %{eta}"
 
 ["Finishing file"]
 en = "Finishing file"
@@ -1585,6 +1670,7 @@ pl = "Finalizowanie pliku"
 ar = "جارٍ إنهاء الملف"
 vi = "Đang hoàn tất tệp"
 hi = "फ़ाइल पूरी की जा रही है"
+he = "מסיים את הקובץ"
 
 ["Finishing"]
 en = "Finishing"
@@ -1603,6 +1689,7 @@ pl = "Kończenie"
 ar = "جارٍ الإنهاء"
 vi = "Đang hoàn tất"
 hi = "पूरा हो रहा है"
+he = "מסיים"
 
 ["Step back one frame"]
 en = "Step back one frame"
@@ -1621,6 +1708,7 @@ pl = "Cofnij się o jedną klatkę"
 ar = "الرجوع إطاراً واحداً للخلف"
 vi = "Lùi một khung hình"
 hi = "एक फ़्रेम पीछे जाएं"
+he = "חזור פריים אחד אחורה"
 
 ["Play"]
 en = "Play"
@@ -1639,6 +1727,7 @@ pl = "Odtwórz"
 ar = "تشغيل"
 vi = "Phát"
 hi = "चलाएं"
+he = "נגן"
 
 ["Pause"]
 en = "Pause"
@@ -1657,6 +1746,7 @@ pl = "Wstrzymaj"
 ar = "إيقاف مؤقت"
 vi = "Tạm dừng"
 hi = "रोकें"
+he = "השהה"
 
 ["Step forward one frame"]
 en = "Step forward one frame"
@@ -1675,6 +1765,7 @@ pl = "Idź do przodu o jedną klatkę"
 ar = "التقدم إطاراً واحداً للأمام"
 vi = "Tiến một khung hình"
 hi = "एक फ़्रेम आगे जाएं"
+he = "התקדם פריים אחד קדימה"
 
 ["Fullscreen preview"]
 en = "Fullscreen preview"
@@ -1693,6 +1784,7 @@ pl = "Podgląd pełnoekranowy"
 ar = "معاينة بملء الشاشة"
 vi = "Xem trước toàn màn hình"
 hi = "फ़ुलस्क्रीन प्रीव्यू"
+he = "תצוגה מקדימה במסך מלא"
 
 ["Restore preview"]
 en = "Restore preview"
@@ -1711,6 +1803,7 @@ pl = "Przywróć podgląd"
 ar = "استعادة المعاينة"
 vi = "Khôi phục xem trước"
 hi = "प्रीव्यू पुनर्स्थापित करें"
+he = "שחזר תצוגה מקדימה"
 
 ["Guide"]
 en = "Guide"
@@ -1729,6 +1822,7 @@ pl = "Linie pomocnicze"
 ar = "الدليل"
 vi = "Đường gióng"
 hi = "गाइड"
+he = "קווי עזר"
 
 ["Playback speed"]
 en = "Playback speed"
@@ -1747,6 +1841,7 @@ pl = "Prędkość odtwarzania"
 ar = "سرعة التشغيل"
 vi = "Tốc độ phát"
 hi = "प्लेबैक गति"
+he = "מהירות ניגון"
 
 ["x1"]
 en = "x1"
@@ -1765,6 +1860,7 @@ pl = "x1"
 ar = "x1"
 vi = "x1"
 hi = "x1"
+he = "x1"
 
 ["--"]
 en = "--"
@@ -1783,6 +1879,7 @@ pl = "--"
 ar = "--"
 vi = "--"
 hi = "--"
+he = "--"
 
 ["Playback speed %{speed}"]
 en = "Playback speed %{speed}"
@@ -1801,6 +1898,7 @@ pl = "Prędkość odtwarzania %{speed}"
 ar = "سرعة التشغيل %{speed}"
 vi = "Tốc độ phát %{speed}"
 hi = "प्लेबैक गति %{speed}"
+he = "מהירות ניגון %{speed}"
 
 ["Pen (B)"]
 en = "Pen (B)"
@@ -1819,6 +1917,7 @@ pl = "Pióro (B)"
 ar = "قلم (B)"
 vi = "Bút (B)"
 hi = "पेन (B)"
+he = "עט (B)"
 
 ["Fill (F)"]
 en = "Fill (F)"
@@ -1837,6 +1936,7 @@ pl = "Wypełnienie (F)"
 ar = "تعبئة (F)"
 vi = "Tô màu (F)"
 hi = "फ़िल (F)"
+he = "מילוי (F)"
 
 ["Stroke Transform (T)"]
 en = "Stroke Transform (T)"
@@ -1855,6 +1955,7 @@ pl = "Transformacja obrysu (T)"
 ar = "تحويل الخط الخارجي (T)"
 vi = "Biến đổi nét vẽ (T)"
 hi = "स्ट्रोक रूपांतरण (T)"
+he = "התמרת משיכה (T)"
 
 ["Eraser (E)"]
 en = "Eraser (E)"
@@ -1873,6 +1974,7 @@ pl = "Gumka (E)"
 ar = "ممحاة (E)"
 vi = "Tẩy (E)"
 hi = "इरेज़र (E)"
+he = "מחק (E)"
 
 ["Adjust points (hold Ctrl for temporary adjustment)"]
 en = "Adjust points (hold Ctrl for temporary adjustment)"
@@ -1891,6 +1993,7 @@ pl = "Dostosuj punkty (przytrzymaj Ctrl, aby tymczasowo dostosować)"
 ar = "ضبط النقاط (اضغط مع الاستمرار على Ctrl للضبط المؤقت)"
 vi = "Chỉnh sửa điểm (giữ Ctrl để chỉnh tạm thời)"
 hi = "बिंदु समायोजित करें (अस्थायी समायोजन के लिए Ctrl दबाए रखें)"
+he = "התאמת נקודות (החזק Ctrl להתאמה זמנית)"
 
 ["Pen width scale"]
 en = "Pen width scale"
@@ -1909,6 +2012,7 @@ pl = "Skala szerokości pióra"
 ar = "مقياس عرض القلم"
 vi = "Tỷ lệ độ dày bút"
 hi = "पेन चौड़ाई स्केल"
+he = "קנה מידה לרוחב העט"
 
 ["Eraser width scale"]
 en = "Eraser width scale"
@@ -1927,6 +2031,7 @@ pl = "Skala szerokości gumki"
 ar = "مقياس عرض الممحاة"
 vi = "Tỷ lệ độ lớn tẩy"
 hi = "इरेज़र चौड़ाई स्केल"
+he = "קנה מידה לרוחב המחק"
 
 ["Fill gap tolerance"]
 en = "Fill gap tolerance"
@@ -1945,6 +2050,7 @@ pl = "Tolerancja szczeliny wypełnienia"
 ar = "تسامح فجوة التعبئة"
 vi = "Dung sai khe hở khi tô"
 hi = "फ़िल गैप सहनशीलता"
+he = "סבילות מרווחי מילוי"
 
 ["Previous drawing onion skin"]
 en = "Previous drawing onion skin"
@@ -1963,6 +2069,7 @@ pl = "Nakładka onion poprzedniego rysunku"
 ar = "شفافية الرسم السابق (Onion Skin)"
 vi = "Bóng mờ khung vẽ trước"
 hi = "पिछला ड्रॉइंग अनियन स्किन"
+he = "שכבת בצל לציור הקודם"
 
 ["Next drawing onion skin"]
 en = "Next drawing onion skin"
@@ -1981,6 +2088,7 @@ pl = "Nakładka onion następnego rysunku"
 ar = "شفافية الرسم التالي (Onion Skin)"
 vi = "Bóng mờ khung vẽ sau"
 hi = "अगला ड्रॉइंग अनियन स्किन"
+he = "שכבת בצל לציור הבא"
 
 ["Paint texture %{number}"]
 en = "Paint texture %{number}"
@@ -1999,6 +2107,7 @@ pl = "Tekstura farby %{number}"
 ar = "ملمس الرسم %{number}"
 vi = "Kết cấu cọ vẽ %{number}"
 hi = "पेंट टेक्सचर %{number}"
+he = "טקסטורת ציור %{number}"
 
 ["Video Player"]
 en = "Video Player"
@@ -2017,6 +2126,7 @@ pl = "Odtwarzacz wideo"
 ar = "مشغل الفيديو"
 vi = "Trình phát video"
 hi = "वीडियो प्लेयर"
+he = "נגן וידאו"
 
 ["Copy Preview Image"]
 en = "Copy Preview Image"
@@ -2035,6 +2145,7 @@ pl = "Kopiuj obraz podglądu"
 ar = "نسخ صورة المعاينة"
 vi = "Sao chép ảnh xem trước"
 hi = "प्रीव्यू छवि कॉपी करें"
+he = "העתק תמונת תצוגה מקדימה"
 
 ["Save Preview Image…"]
 en = "Save Preview Image…"
@@ -2053,6 +2164,7 @@ pl = "Zapisz obraz podglądu…"
 ar = "حفظ صورة المعاينة…"
 vi = "Lưu ảnh xem trước…"
 hi = "प्रीव्यू छवि सहेजें…"
+he = "שמור תמונת תצוגה מקדימה…"
 
 ["Save Preview Image"]
 en = "Save Preview Image"
@@ -2071,6 +2183,7 @@ pl = "Zapisz obraz podglądu"
 ar = "حفظ صورة المعاينة"
 vi = "Lưu ảnh xem trước"
 hi = "प्रीव्यू छवि सहेजें"
+he = "שמור תמונת תצוגה מקדימה"
 
 ["PNG image"]
 en = "PNG image"
@@ -2089,6 +2202,7 @@ pl = "Obraz PNG"
 ar = "صورة PNG"
 vi = "Ảnh PNG"
 hi = "PNG छवि"
+he = "תמונת PNG"
 
 ["Magnet"]
 en = "Magnet"
@@ -2107,6 +2221,7 @@ pl = "Magnes"
 ar = "مغناطيس"
 vi = "Nam châm"
 hi = "चुंबक"
+he = "מגנט"
 
 ["Beat Grid"]
 en = "Beat Grid"
@@ -2125,6 +2240,7 @@ pl = "Siatka rytmu"
 ar = "شبكة الإيقاع"
 vi = "Lưới nhịp"
 hi = "बीट ग्रिड"
+he = "רשת קצב"
 
 ["Analyzing beats…"]
 en = "Analyzing beats…"
@@ -2143,6 +2259,7 @@ pl = "Analizowanie rytmu…"
 ar = "جارٍ تحليل الإيقاعات…"
 vi = "Đang phân tích nhịp…"
 hi = "बीट का विश्लेषण हो रहा है…"
+he = "מנתח קצב…"
 
 ["No reliable beat detected"]
 en = "No reliable beat detected"
@@ -2161,6 +2278,7 @@ pl = "Nie znaleziono wiarygodnego rytmu"
 ar = "لم يتم اكتشاف إيقاع موثوق"
 vi = "Không phát hiện nhịp đáng tin cậy"
 hi = "कोई विश्वसनीय बीट नहीं मिला"
+he = "לא זוהה קצב מהימן"
 
 ["Pointer"]
 en = "Pointer"
@@ -2179,6 +2297,7 @@ pl = "Wskaźnik"
 ar = "مؤشر"
 vi = "Con trỏ"
 hi = "पॉइंटर"
+he = "מצביע"
 
 ["Cut"]
 en = "Cut"
@@ -2197,6 +2316,7 @@ pl = "Cięcie"
 ar = "قص"
 vi = "Cắt"
 hi = "काटें"
+he = "חיתוך"
 
 ["Overwrite/Insert"]
 en = "Overwrite/Insert"
@@ -2215,6 +2335,7 @@ pl = "Nadpisz/Wstaw"
 ar = "استبدال/إدراج"
 vi = "Ghi đè/Chèn"
 hi = "ओवरराइट/इन्सर्ट"
+he = "דריסה/הוספה"
 
 ["Block"]
 en = "Block"
@@ -2233,6 +2354,7 @@ pl = "Blok"
 ar = "كتلة"
 vi = "Khối"
 hi = "ब्लॉक"
+he = "בלוק"
 
 ["Import Captions…"]
 en = "Import Captions…"
@@ -2251,6 +2373,7 @@ pl = "Importuj napisy…"
 ar = "استيراد التسميات التوضيحية…"
 vi = "Nhập phụ đề…"
 hi = "कैप्शन इम्पोर्ट करें…"
+he = "ייבוא כתוביות…"
 
 ["Import Media…"]
 en = "Import Media…"
@@ -2269,6 +2392,7 @@ pl = "Importuj media…"
 ar = "استيراد وسائط…"
 vi = "Nhập phương tiện…"
 hi = "मीडिया इम्पोर्ट करें…"
+he = "ייבוא מדיה…"
 
 ["3D Scene"]
 en = "3D Scene"
@@ -2287,6 +2411,7 @@ pl = "Scena 3D"
 ar = "مشهد ثلاثي الأبعاد"
 vi = "Cảnh 3D"
 hi = "3D दृश्य"
+he = "סצנת תלת-ממד"
 
 ["New %{kind}"]
 en = "New %{kind}"
@@ -2305,6 +2430,7 @@ pl = "Nowe: %{kind}"
 ar = "%{kind} جديد"
 vi = "%{kind} mới"
 hi = "नया %{kind}"
+he = "%{kind} חדש"
 
 ["Paste"]
 en = "Paste"
@@ -2323,6 +2449,7 @@ pl = "Wklej"
 ar = "لصق"
 vi = "Dán"
 hi = "पेस्ट करें"
+he = "הדבק"
 
 ["Replace Properties"]
 en = "Replace Properties"
@@ -2341,6 +2468,7 @@ pl = "Zamień właściwości"
 ar = "استبدال الخصائص"
 vi = "Thay thế thuộc tính"
 hi = "गुण बदलें"
+he = "החלף מאפיינים"
 
 ["Paste Modifiers"]
 en = "Paste Modifiers"
@@ -2359,6 +2487,7 @@ pl = "Wklej modyfikatory"
 ar = "لصق المعدِّلات"
 vi = "Dán bộ hiệu chỉnh"
 hi = "मॉडिफ़ायर पेस्ट करें"
+he = "הדבק מודיפיירים"
 
 ["Fold Sequence"]
 en = "Fold Sequence"
@@ -2377,6 +2506,7 @@ pl = "Złóż sekwencję"
 ar = "طي التسلسل"
 vi = "Thu gọn chuỗi"
 hi = "सीक्वेंस फ़ोल्ड करें"
+he = "קפל רצף"
 
 ["Unlink Folder"]
 en = "Unlink Folder"
@@ -2395,6 +2525,7 @@ pl = "Odłącz folder"
 ar = "إلغاء ربط المجلد"
 vi = "Hủy liên kết thư mục"
 hi = "फ़ोल्डर अनलिंक करें"
+he = "בטל קישור תיקייה"
 
 ["Add Track at Top"]
 en = "Add Track at Top"
@@ -2413,6 +2544,7 @@ pl = "Dodaj ścieżkę u góry"
 ar = "إضافة مسار في الأعلى"
 vi = "Thêm rãnh ở trên cùng"
 hi = "शीर्ष पर ट्रैक जोड़ें"
+he = "הוסף רצועה למעלה"
 
 ["Add Track at Bottom"]
 en = "Add Track at Bottom"
@@ -2431,6 +2563,7 @@ pl = "Dodaj ścieżkę na dole"
 ar = "إضافة مسار في الأسفل"
 vi = "Thêm rãnh ở dưới cùng"
 hi = "नीचे ट्रैक जोड़ें"
+he = "הוסף רצועה למטה"
 
 ["Copy Frame"]
 en = "Copy Frame"
@@ -2449,6 +2582,7 @@ pl = "Kopiuj klatkę"
 ar = "نسخ الإطار"
 vi = "Sao chép khung hình"
 hi = "फ़्रेम कॉपी करें"
+he = "העתק פריים"
 
 ["Save Frame…"]
 en = "Save Frame…"
@@ -2467,6 +2601,7 @@ pl = "Zapisz klatkę…"
 ar = "حفظ الإطار…"
 vi = "Lưu khung hình…"
 hi = "फ़्रेम सहेजें…"
+he = "שמור פריים…"
 
 ["Frame copied"]
 en = "Frame copied"
@@ -2485,6 +2620,7 @@ pl = "Klatka skopiowana"
 ar = "تم نسخ الإطار"
 vi = "Đã sao chép khung hình"
 hi = "फ़्रेम कॉपी हो गया"
+he = "הפריים הועתק"
 
 ["Save Selected Frame"]
 en = "Save Selected Frame"
@@ -2503,6 +2639,7 @@ pl = "Zapisz zaznaczoną klatkę"
 ar = "حفظ الإطار المحدد"
 vi = "Lưu khung hình đã chọn"
 hi = "चयनित फ़्रेम सहेजें"
+he = "שמור את הפריים הנבחר"
 
 ["Enable Beat Detection"]
 en = "Enable Beat Detection"
@@ -2521,6 +2658,7 @@ pl = "Włącz wykrywanie rytmu"
 ar = "تمكين اكتشاف الإيقاع"
 vi = "Bật phát hiện nhịp"
 hi = "बीट पहचान सक्षम करें"
+he = "הפעל זיהוי קצב"
 
 ["Disable Beat Detection"]
 en = "Disable Beat Detection"
@@ -2539,6 +2677,7 @@ pl = "Wyłącz wykrywanie rytmu"
 ar = "تعطيل اكتشاف الإيقاع"
 vi = "Tắt phát hiện nhịp"
 hi = "बीट पहचान अक्षम करें"
+he = "השבת זיהוי קצב"
 
 ["Export Audio…"]
 en = "Export Audio…"
@@ -2557,6 +2696,7 @@ pl = "Eksportuj audio…"
 ar = "تصدير الصوت…"
 vi = "Xuất âm thanh…"
 hi = "ऑडियो एक्सपोर्ट करें…"
+he = "ייצוא שמע…"
 
 ["Transcribe"]
 en = "Transcribe"
@@ -2575,6 +2715,7 @@ pl = "Transkrybuj"
 ar = "تفريغ صوتي"
 vi = "Chép lời"
 hi = "ट्रांसक्राइब करें"
+he = "תמלל"
 
 ["Remove Silences"]
 en = "Remove Silences"
@@ -2593,6 +2734,7 @@ pl = "Usuń ciszę"
 ar = "إزالة فترات الصمت"
 vi = "Xóa khoảng lặng"
 hi = "मौन भाग हटाएं"
+he = "הסר שקטים"
 
 ["Export Selected Audio"]
 en = "Export Selected Audio"
@@ -2611,6 +2753,7 @@ pl = "Eksportuj zaznaczone audio"
 ar = "تصدير الصوت المحدد"
 vi = "Xuất âm thanh đã chọn"
 hi = "चयनित ऑडियो एक्सपोर्ट करें"
+he = "ייצוא השמע הנבחר"
 
 ["Exporting Audio"]
 en = "Exporting Audio"
@@ -2629,6 +2772,7 @@ pl = "Eksportowanie audio"
 ar = "جارٍ تصدير الصوت"
 vi = "Đang xuất âm thanh"
 hi = "ऑडियो एक्सपोर्ट हो रहा है"
+he = "מייצא שמע"
 
 ["The selected items will be mixed into one audio file."]
 en = "The selected items will be mixed into one audio file."
@@ -2647,6 +2791,7 @@ pl = "Zaznaczone elementy zostaną połączone w jeden plik audio."
 ar = "سيتم مزج العناصر المحددة في ملف صوتي واحد."
 vi = "Các mục đã chọn sẽ được trộn thành một tệp âm thanh."
 hi = "चयनित आइटम एक ही ऑडियो फ़ाइल में मिक्स किए जाएंगे।"
+he = "הפריטים הנבחרים ימוזגו לקובץ שמע אחד."
 
 ["Choose File"]
 en = "Choose File"
@@ -2665,6 +2810,7 @@ pl = "Wybierz plik"
 ar = "اختيار ملف"
 vi = "Chọn tệp"
 hi = "फ़ाइल चुनें"
+he = "בחר קובץ"
 
 ["Audio exported"]
 en = "Audio exported"
@@ -2683,6 +2829,7 @@ pl = "Audio wyeksportowane"
 ar = "تم تصدير الصوت"
 vi = "Đã xuất âm thanh"
 hi = "ऑडियो एक्सपोर्ट हो गया"
+he = "השמע יוצא"
 
 ["Add Caption Track"]
 en = "Add Caption Track"
@@ -2701,6 +2848,7 @@ pl = "Dodaj ścieżkę z napisami"
 ar = "إضافة مسار تسميات توضيحية"
 vi = "Thêm rãnh phụ đề"
 hi = "कैप्शन ट्रैक जोड़ें"
+he = "הוסף רצועת כתוביות"
 
 ["Add Video Track"]
 en = "Add Video Track"
@@ -2719,6 +2867,7 @@ pl = "Dodaj ścieżkę wideo"
 ar = "إضافة مسار فيديو"
 vi = "Thêm rãnh video"
 hi = "वीडियो ट्रैक जोड़ें"
+he = "הוסף רצועת וידאו"
 
 ["Add Audio Track"]
 en = "Add Audio Track"
@@ -2737,6 +2886,7 @@ pl = "Dodaj ścieżkę audio"
 ar = "إضافة مسار صوت"
 vi = "Thêm rãnh âm thanh"
 hi = "ऑडियो ट्रैक जोड़ें"
+he = "הוסף רצועת שמע"
 
 ["Gain Offset"]
 en = "Gain Offset"
@@ -2755,6 +2905,7 @@ pl = "Przesunięcie wzmocnienia"
 ar = "إزاحة الكسب"
 vi = "Độ lệch khuếch đại"
 hi = "गेन ऑफ़सेट"
+he = "היסט הגבר"
 
 ["Track gain offset in decibels"]
 en = "Track gain offset in decibels"
@@ -2773,6 +2924,7 @@ pl = "Przesunięcie wzmocnienia ścieżki w decybelach"
 ar = "إزاحة كسب المسار بالديسيبل"
 vi = "Độ lệch mức khuếch đại rãnh tính bằng decibel"
 hi = "डेसिबल में ट्रैक गेन ऑफ़सेट"
+he = "היסט הגבר של הרצועה בדציבלים"
 
 ["Generate Speech"]
 en = "Generate Speech"
@@ -2791,6 +2943,7 @@ pl = "Wygeneruj mowę"
 ar = "توليد الكلام"
 vi = "Tạo giọng nói"
 hi = "स्पीच जेनरेट करें"
+he = "צור דיבור"
 
 ["Move Out"]
 en = "Move Out"
@@ -2809,6 +2962,7 @@ pl = "Przenieś poza"
 ar = "نقل للخارج"
 vi = "Chuyển ra ngoài"
 hi = "बाहर निकालें"
+he = "הוצא החוצה"
 
 ["Group"]
 en = "Group"
@@ -2827,6 +2981,7 @@ pl = "Grupuj"
 ar = "تجميع"
 vi = "Nhóm"
 hi = "समूहित करें"
+he = "קבץ"
 
 ["Ungroup"]
 en = "Ungroup"
@@ -2845,6 +3000,7 @@ pl = "Rozdziel"
 ar = "فك التجميع"
 vi = "Bỏ nhóm"
 hi = "समूह हटाएं"
+he = "פרק קבוצה"
 
 ["Delete Track"]
 en = "Delete Track"
@@ -2863,6 +3019,7 @@ pl = "Usuń ścieżkę"
 ar = "حذف المسار"
 vi = "Xóa rãnh"
 hi = "ट्रैक हटाएं"
+he = "מחק רצועה"
 
 ["Properties replaced on 1 item"]
 en = "Properties replaced on 1 item"
@@ -2881,6 +3038,7 @@ pl = "Zamieniono właściwości na 1 elemencie"
 ar = "تم استبدال الخصائص في عنصر واحد"
 vi = "Đã thay thế thuộc tính trên 1 mục"
 hi = "1 आइटम पर गुण बदले गए"
+he = "המאפיינים הוחלפו בפריט אחד"
 
 ["Properties replaced on %{count} items"]
 en = "Properties replaced on %{count} items"
@@ -2899,6 +3057,7 @@ pl = "Zamieniono właściwości na %{count} elementach"
 ar = "تم استبدال الخصائص في %{count} من العناصر"
 vi = "Đã thay thế thuộc tính trên %{count} mục"
 hi = "%{count} आइटम पर गुण बदले गए"
+he = "המאפיינים הוחלפו ב-%{count} פריטים"
 
 ["Delete Tracks?"]
 en = "Delete Tracks?"
@@ -2917,6 +3076,7 @@ pl = "Usunąć ścieżki?"
 ar = "هل تريد حذف المسارات؟"
 vi = "Xóa rãnh?"
 hi = "ट्रैक हटाएं?"
+he = "למחוק רצועות?"
 
 ["1 clip is about to be deleted, are you sure?"]
 en = "1 clip is about to be deleted, are you sure?"
@@ -2935,6 +3095,7 @@ pl = "1 klip zostanie usunięty, aby na pewno?"
 ar = "على وشك حذف مقطع واحد، هل أنت متأكد؟"
 vi = "1 clip sắp bị xóa, bạn có chắc không?"
 hi = "1 क्लिप हटने वाली है, क्या आप सुनिश्चित हैं?"
+he = "קליפ אחד עומד להימחק, האם להמשיך?"
 
 ["%{count} clips are about to be deleted, are you sure?"]
 en = "%{count} clips are about to be deleted, are you sure?"
@@ -2953,6 +3114,7 @@ pl = "%{count} klipów zostanie usuniętych, aby na pewno?"
 ar = "على وشك حذف %{count} مقاطع، هل أنت متأكد؟"
 vi = "%{count} clip sắp bị xóa, bạn có chắc không?"
 hi = "%{count} क्लिप हटने वाली हैं, क्या आप सुनिश्चित हैं?"
+he = "%{count} קליפים עומדים להימחק, האם להמשיך?"
 
 ["Silence threshold"]
 en = "Silence threshold"
@@ -2971,6 +3133,7 @@ pl = "Próg ciszy"
 ar = "عتبة الصمت"
 vi = "Ngưỡng im lặng"
 hi = "मौन थ्रेशहोल्ड"
+he = "סף שקט"
 
 ["Minimum silence"]
 en = "Minimum silence"
@@ -2989,6 +3152,7 @@ pl = "Minimalna cisza"
 ar = "الحد الأدنى للصمت"
 vi = "Khoảng lặng tối thiểu"
 hi = "न्यूनतम मौन अवधि"
+he = "משך שקט מינימלי"
 
 ["Gap tolerance"]
 en = "Gap tolerance"
@@ -3007,6 +3171,7 @@ pl = "Tolerancja przerw"
 ar = "تسامح الفجوة"
 vi = "Dung sai khoảng trống"
 hi = "गैप सहनशीलता"
+he = "סבילות מרווח"
 
 ["Min chunk"]
 en = "Min chunk"
@@ -3025,6 +3190,7 @@ pl = "Minimalny segment"
 ar = "الحد الأدنى للقطعة"
 vi = "Đoạn tối thiểu"
 hi = "न्यूनतम खंड"
+he = "מקטע מינימלי"
 
 ["No Silences Found"]
 en = "No Silences Found"
@@ -3043,6 +3209,7 @@ pl = "Nie znaleziono żadnej ciszy"
 ar = "لم يتم العثور على فترات صمت"
 vi = "Không tìm thấy khoảng lặng"
 hi = "कोई मौन भाग नहीं मिला"
+he = "לא נמצאו קטעי שקט"
 
 ["No selected-audio gaps matched the configured threshold and duration."]
 en = "No selected-audio gaps matched the configured threshold and duration."
@@ -3061,6 +3228,7 @@ pl = "Żadne przerwy zaznaczonego audio nie pasowały do skonfigurowanego progu 
 ar = "لا توجد فجوات في الصوت المحدد تطابق العتبة والمدة المحددة."
 vi = "Không có khoảng trống âm thanh đã chọn nào khớp với ngưỡng và thời lượng đã cấu hình."
 hi = "चयनित ऑडियो का कोई भी अंतराल कॉन्फ़िगर किए गए थ्रेशहोल्ड और अवधि से मेल नहीं खाया।"
+he = "לא נמצאו מרווחים בשמע הנבחר שתואמים לסף ולמשך שהוגדרו."
 
 ["No timeline ranges were removed."]
 en = "No timeline ranges were removed."
@@ -3079,6 +3247,7 @@ pl = "Żadne zakresy osi czasu nie zostały usunięte."
 ar = "لم تتم إزالة أي نطاقات من الخط الزمني."
 vi = "Không có vùng nào trên dòng thời gian bị xóa."
 hi = "टाइमलाइन की कोई भी सीमा नहीं हटाई गई।"
+he = "לא הוסרו טווחים מציר הזמן."
 
 ["Follow cuts"]
 en = "Follow cuts"
@@ -3097,6 +3266,7 @@ pl = "Podążaj za cięciami"
 ar = "متابعة القطوع"
 vi = "Bám theo điểm cắt"
 hi = "कट्स का अनुसरण करें"
+he = "עקוב אחר חיתוכים"
 
 ["Snap source"]
 en = "Snap source"
@@ -3115,6 +3285,7 @@ pl = "Źródło przyciągania"
 ar = "مصدر المحاذاة"
 vi = "Nguồn bám dính"
 hi = "स्नैप स्रोत"
+he = "מקור הצמדה"
 
 ["Snap tolerance"]
 en = "Snap tolerance"
@@ -3133,6 +3304,7 @@ pl = "Tolerancja przyciągania"
 ar = "تسامح المحاذاة"
 vi = "Dung sai bám dính"
 hi = "स्नैप सहनशीलता"
+he = "סבילות הצמדה"
 
 ["Snap generated caption boundaries to nearby cuts within this many seconds."]
 en = "Snap generated caption boundaries to nearby cuts within this many seconds."
@@ -3151,6 +3323,7 @@ pl = "Przyciągnij granice wygenerowanych napisów do bliskich cięć w ciągu t
 ar = "محاذاة حدود التسميات التوضيحية المنشأة مع القطوع القريبة ضمن هذا العدد من الثواني."
 vi = "Bám dính ranh giới phụ đề được tạo vào các điểm cắt lân cận trong khoảng số giây này."
 hi = "जेनरेट किए गए कैप्शन की सीमाओं को इतने सेकंड के भीतर पास के कट्स पर स्नैप करें।"
+he = "הצמד את גבולות הכתוביות שנוצרו לחיתוכים סמוכים בטווח של מספר שניות זה."
 
 ["Continue cut threshold"]
 en = "Continue cut threshold"
@@ -3169,6 +3342,7 @@ pl = "Próg kontynuowania cięcia"
 ar = "عتبة متابعة القطع"
 vi = "Ngưỡng nối tiếp điểm cắt"
 hi = "कट जारी रखने का थ्रेशहोल्ड"
+he = "סף המשך חיתוך"
 
 ["Absorb chunks shorter than this many seconds only when the merged chunk stays under this threshold."]
 en = "Absorb chunks shorter than this many seconds only when the merged chunk stays under this threshold."
@@ -3187,6 +3361,7 @@ pl = "Dołączaj fragmenty krótsze od podanej liczby sekund tylko wtedy, gdy po
 ar = "استيعاب القطع الأقصر من هذا العدد من الثواني فقط عندما تبقى القطعة المدمجة أقل من هذه العتبة."
 vi = "Chỉ gộp các đoạn ngắn hơn số giây này khi đoạn sau khi gộp vẫn nằm dưới ngưỡng này."
 hi = "इतने सेकंड से छोटे खंडों को तभी मर्ज करें जब संयुक्त खंड इस थ्रेशहोल्ड से कम रहे।"
+he = "מזג מקטעים קצרים ממספר שניות זה רק כאשר המקטע הממוזג נשאר מתחת לסף זה."
 
 ["%{count} chunk will be transcribed."]
 en = "%{count} chunk will be transcribed."
@@ -3205,6 +3380,7 @@ pl = "Transkrypcja obejmie %{count} fragment."
 ar = "سيتم تفريغ %{count} قطعة صوتياً."
 vi = "%{count} đoạn sẽ được chép lời."
 hi = "%{count} खंड ट्रांसक्राइब किया जाएगा।"
+he = "%{count} מקטע יתומלל."
 
 ["%{count} chunks will be transcribed."]
 en = "%{count} chunks will be transcribed."
@@ -3223,6 +3399,7 @@ pl = "Transkrypcja obejmie %{count} fragmentów."
 ar = "سيتم تفريغ %{count} قطع صوتياً."
 vi = "%{count} đoạn sẽ được chép lời."
 hi = "%{count} खंड ट्रांसक्राइब किए जाएंगे।"
+he = "%{count} מקטעים יתומללו."
 
 ["Transcribing..."]
 en = "Transcribing..."
@@ -3241,6 +3418,7 @@ pl = "Transkrybowanie..."
 ar = "جارٍ التفريغ الصوتي..."
 vi = "Đang chép lời..."
 hi = "ट्रांसक्राइब हो रहा है..."
+he = "מתמלל..."
 
 ["Audio cuts"]
 en = "Audio cuts"
@@ -3259,6 +3437,7 @@ pl = "Cięcia audio"
 ar = "قطوع الصوت"
 vi = "Điểm cắt âm thanh"
 hi = "ऑडियो कट्स"
+he = "חיתוכי שמע"
 
 ["Video cuts"]
 en = "Video cuts"
@@ -3277,6 +3456,7 @@ pl = "Cięcia wideo"
 ar = "قطوع الفيديو"
 vi = "Điểm cắt video"
 hi = "वीडियो कट्स"
+he = "חיתוכי וידאו"
 
 ["Audio and video cuts"]
 en = "Audio and video cuts"
@@ -3295,6 +3475,7 @@ pl = "Cięcia audio i wideo"
 ar = "قطوع الصوت والفيديو"
 vi = "Điểm cắt âm thanh và video"
 hi = "ऑडियो और वीडियो कट्स"
+he = "חיתוכי שמע ווידאו"
 
 ["%{current}/%{total} · %{message}"]
 en = "%{current}/%{total} · %{message}"
@@ -3313,6 +3494,7 @@ pl = "%{current}/%{total} · %{message}"
 ar = "%{current}/%{total} · %{message}"
 vi = "%{current}/%{total} · %{message}"
 hi = "%{current}/%{total} · %{message}"
+he = "%{current}/%{total} · %{message}"
 
 ["%{current}/%{total} · Complete"]
 en = "%{current}/%{total} · Complete"
@@ -3331,6 +3513,7 @@ pl = "%{current}/%{total} · Zakończono"
 ar = "%{current}/%{total} · اكتمل"
 vi = "%{current}/%{total} · Hoàn tất"
 hi = "%{current}/%{total} · पूर्ण"
+he = "%{current}/%{total} · הושלם"
 
 ["%{count} caption chunk will be generated with each caption's exact duration."]
 en = "%{count} caption chunk will be generated with each caption's exact duration."
@@ -3349,6 +3532,7 @@ pl = "Zostanie wygenerowany %{count} fragment napisów z dokładnym czasem trwan
 ar = "سيتم إنشاء %{count} قطعة تسميات توضيحية بالمدة الدقيقة لكل تسمية."
 vi = "%{count} đoạn phụ đề sẽ được tạo theo đúng thời lượng của từng phụ đề."
 hi = "%{count} कैप्शन खंड प्रत्येक कैप्शन की सटीक अवधि के साथ जेनरेट किया जाएगा।"
+he = "%{count} מקטע כתוביות ייווצר במשך המדויק של כל כתובית."
 
 ["%{count} caption chunks will be generated with each caption's exact duration."]
 en = "%{count} caption chunks will be generated with each caption's exact duration."
@@ -3367,6 +3551,7 @@ pl = "Zostaną wygenerowane %{count} fragmenty napisów z dokładnym czasem trwa
 ar = "سيتم إنشاء %{count} قطع تسميات توضيحية بالمدة الدقيقة لكل تسمية."
 vi = "%{count} đoạn phụ đề sẽ được tạo theo đúng thời lượng của từng phụ đề."
 hi = "%{count} कैप्शन खंड प्रत्येक कैप्शन की सटीक अवधि के साथ जेनरेट किए जाएंगे।"
+he = "%{count} מקטעי כתוביות ייווצרו במשך המדויק של כל כתובית."
 
 ["%{count} empty or invalid chunk will be skipped."]
 en = "%{count} empty or invalid chunk will be skipped."
@@ -3385,6 +3570,7 @@ pl = "Pusty lub nieprawidłowy fragment %{count} zostanie pominięty."
 ar = "سيتم تخطي %{count} قطعة فارغة أو غير صالحة."
 vi = "%{count} đoạn trống hoặc không hợp lệ sẽ bị bỏ qua."
 hi = "%{count} खाली या अमान्य खंड छोड़ दिया जाएगा।"
+he = "יתבצע דילוג על %{count} מקטע ריק או לא תקין."
 
 ["%{count} empty or invalid chunks will be skipped."]
 en = "%{count} empty or invalid chunks will be skipped."
@@ -3403,6 +3589,7 @@ pl = "Puste lub nieprawidłowe fragmenty (%{count}) zostaną pominięte."
 ar = "سيتم تخطي %{count} قطع فارغة أو غير صالحة."
 vi = "%{count} đoạn trống hoặc không hợp lệ sẽ bị bỏ qua."
 hi = "%{count} खाली या अमान्य खंड छोड़ दिए जाएंगे।"
+he = "יתבצע דילוג על %{count} מקטעים ריקים או לא תקינים."
 
 ["Chunk %{current}/%{total}"]
 en = "Chunk %{current}/%{total}"
@@ -3421,6 +3608,7 @@ pl = "Fragment %{current}/%{total}"
 ar = "القطعة %{current}/%{total}"
 vi = "Đoạn %{current}/%{total}"
 hi = "खंड %{current}/%{total}"
+he = "מקטע %{current}/%{total}"
 
 ["Generating Speech…"]
 en = "Generating Speech…"
@@ -3439,6 +3627,7 @@ pl = "Generowanie mowy…"
 ar = "جارٍ توليد الكلام…"
 vi = "Đang tạo giọng nói…"
 hi = "स्पीच जेनरेट हो रही है…"
+he = "יוצר דיבור…"
 
 ["Match Project to Video?"]
 en = "Match Project to Video?"
@@ -3457,6 +3646,7 @@ pl = "Dostosować projekt do wideo?"
 ar = "هل تريد مطابقة المشروع مع الفيديو؟"
 vi = "Khớp dự án với video?"
 hi = "प्रोजेक्ट को वीडियो से मिलाएं?"
+he = "להתאים את הפרויקט לווידאו?"
 
 ["This is the first video in the project. Match the project to its %{width}×%{height} resolution and %{fps} FPS?"]
 en = "This is the first video in the project. Match the project to its %{width}×%{height} resolution and %{fps} FPS?"
@@ -3475,6 +3665,7 @@ pl = "To jest pierwsze wideo tego projektu. Czy dostosować projekt do jego rozd
 ar = "هذا هو أول فيديو في المشروع. هل تريد مطابقة المشروع مع دقته %{width}×%{height} ومعدل إطاراته %{fps} إطار/ثانية؟"
 vi = "Đây là video đầu tiên trong dự án. Bạn có muốn khớp dự án với độ phân giải %{width}×%{height} và %{fps} FPS của video không?"
 hi = "यह प्रोजेक्ट का पहला वीडियो है। क्या प्रोजेक्ट को इसके %{width}×%{height} रेज़ोल्यूशन और %{fps} FPS से मिलाएं?"
+he = "זהו הווידאו הראשון בפרויקט. להתאים את הפרויקט לרזולוציה %{width}×%{height} ולקצב %{fps} FPS שלו?"
 
 ["This is the first video in the project. Match the project to its %{width}×%{height} resolution?"]
 en = "This is the first video in the project. Match the project to its %{width}×%{height} resolution?"
@@ -3493,6 +3684,7 @@ pl = "To jest pierwsze wideo tego projektu. Czy dostosować projekt do jego rozd
 ar = "هذا هو أول فيديو في المشروع. هل تريد مطابقة المشروع مع دقته %{width}×%{height}؟"
 vi = "Đây là video đầu tiên trong dự án. Bạn có muốn khớp dự án với độ phân giải %{width}×%{height} của video không?"
 hi = "यह प्रोजेक्ट का पहला वीडियो है। क्या प्रोजेक्ट को इसके %{width}×%{height} रेज़ोल्यूशन से मिलाएं?"
+he = "זהו הווידאו הראשון בפרויקט. להתאים את הפרויקט לרזולוציה %{width}×%{height} שלו?"
 
 ["This is the first video in the project. Match the project to its %{fps} FPS?"]
 en = "This is the first video in the project. Match the project to its %{fps} FPS?"
@@ -3511,6 +3703,7 @@ pl = "To jest pierwsze wideo tego projektu. Czy dostosować projekt do jego %{fp
 ar = "هذا هو أول فيديو في المشروع. هل تريد مطابقة المشروع مع معدل إطاراته %{fps} إطار/ثانية؟"
 vi = "Đây là video đầu tiên trong dự án. Bạn có muốn khớp dự án với tốc độ %{fps} FPS của video không?"
 hi = "यह प्रोजेक्ट का पहला वीडियो है। क्या प्रोजेक्ट को इसके %{fps} FPS से मिलाएं?"
+he = "זהו הווידאו הראשון בפרויקט. להתאים את הפרויקט לקצב %{fps} FPS שלו?"
 
 ["Keep Project Settings"]
 en = "Keep Project Settings"
@@ -3529,6 +3722,7 @@ pl = "Zachowaj ustawienia projektu"
 ar = "الاحتفاظ بإعدادات المشروع"
 vi = "Giữ cài đặt dự án"
 hi = "प्रोजेक्ट सेटिंग्स रखें"
+he = "שמור על הגדרות הפרויקט"
 
 ["Match Video"]
 en = "Match Video"
@@ -3547,6 +3741,7 @@ pl = "Dopasuj do wideo"
 ar = "مطابقة الفيديو"
 vi = "Khớp với video"
 hi = "वीडियो से मिलाएं"
+he = "התאם לווידאו"
 
 ["Import to Track"]
 en = "Import to Track"
@@ -3565,6 +3760,7 @@ pl = "Importuj do ścieżki"
 ar = "استيراد إلى المسار"
 vi = "Nhập vào rãnh"
 hi = "ट्रैक में इम्पोर्ट करें"
+he = "ייבוא לרצועה"
 
 ["Remux MKV/WebM to MP4?"]
 en = "Remux MKV/WebM to MP4?"
@@ -3583,6 +3779,7 @@ pl = "Remuksować MKV/WebM do MP4?"
 ar = "هل تريد إعادة تجميع MKV/WebM إلى MP4؟"
 vi = "Đóng gói lại MKV/WebM sang MP4?"
 hi = "MKV/WebM को MP4 में रीमक्स करें?"
+he = "לארוז מחדש MKV/WebM ל-MP4?"
 
 ["MP4 is the supported timeline import format. The file can be remuxed losslessly first."]
 en = "MP4 is the supported timeline import format. The file can be remuxed losslessly first."
@@ -3602,6 +3799,7 @@ pl = "MP4 jest obsługiwanym formatem importowania do osi czasu. Plik można naj
 ar = "MP4 هو التنسيق المدعوم للاستيراد في الخط الزمني. يمكن إعادة تجميع الملف بدون فقدان أولاً."
 vi = "MP4 là định dạng nhập vào dòng thời gian được hỗ trợ. Tệp có thể được đóng gói lại (remux) không mất chất lượng trước."
 hi = "MP4 समर्थित टाइमलाइन इम्पोर्ट फ़ॉर्मैट है। फ़ाइल को पहले बिना गुणवत्ता खोए रीमक्स किया जा सकता है।"
+he = "MP4 הוא פורמט הייבוא הנתמך בציר הזמן. ניתן לארוז מחדש את הקובץ ללא אובדן איכות תחילה."
 
 ["Remux"]
 en = "Remux"
@@ -3621,6 +3819,7 @@ pl = "Remuksuj"
 ar = "إعادة تجميع (Remux)"
 vi = "Đóng gói lại"
 hi = "रीमक्स करें"
+he = "אריזה מחדש"
 
 ["Waiting for encoders"]
 en = "Waiting for encoders"
@@ -3640,6 +3839,7 @@ pl = "Oczekiwanie na kodowanie"
 ar = "في انتظار اكتمال الترميز"
 vi = "Đang chờ bộ mã hóa"
 hi = "एनकोडर की प्रतीक्षा हो रही है"
+he = "ממתין למקודדים"
 
 ["Complete"]
 en = "Complete"
@@ -3659,6 +3859,7 @@ pl = "Ukończono"
 ar = "اكتمل"
 vi = "Hoàn tất"
 hi = "पूर्ण"
+he = "הושלם"
 
 ["Delete original file?"]
 en = "Delete original file?"
@@ -3678,6 +3879,7 @@ pl = "Usunąć oryginalny plik?"
 ar = "هل تريد حذف الملف الأصلي؟"
 vi = "Xóa tệp gốc?"
 hi = "मूल फ़ाइल हटाएं?"
+he = "למחוק את הקובץ המקורי?"
 
 ["The file was remuxed. Delete the original to keep only the MP4 copy?"]
 en = "The file was remuxed. Delete the original to keep only the MP4 copy?"
@@ -3697,6 +3899,7 @@ pl = "Plik został zremuksowany. Czy usunąć oryginał, w celu zachowania tylko
 ar = "تمت إعادة تجميع الملف. هل تريد حذف الملف الأصلي للاحتفاظ بنسخة MP4 فقط؟"
 vi = "Tệp đã được đóng gói lại. Xóa tệp gốc để chỉ giữ bản sao MP4?"
 hi = "फ़ाइल रीमक्स हो गई है। क्या केवल MP4 कॉपी रखने के लिए मूल फ़ाइल हटा दें?"
+he = "הקובץ נארז מחדש. למחוק את הקובץ המקורי ולהשאיר רק את עותק ה-MP4?"
 
 ["Keep"]
 en = "Keep"
@@ -3716,6 +3919,7 @@ pl = "Zachowaj"
 ar = "احتفاظ"
 vi = "Giữ lại"
 hi = "रखें"
+he = "השאר"
 
 ["Starting Blender…"]
 en = "Starting Blender…"
@@ -3735,6 +3939,7 @@ pl = "Uruchamianie Blender…"
 ar = "جارٍ بدء تشغيل Blender…"
 vi = "Đang khởi động Blender…"
 hi = "Blender शुरू हो रहा है…"
+he = "מפעיל את Blender…"
 
 ["Starting Manim…"]
 en = "Starting Manim…"
@@ -3754,6 +3959,7 @@ pl = "Uruchamianie Manim…"
 ar = "جارٍ بدء تشغيل Manim…"
 vi = "Đang khởi động Manim…"
 hi = "Manim शुरू हो रहा है…"
+he = "מפעיל את Manim…"
 
 ["Loading scene…"]
 en = "Loading scene…"
@@ -3773,6 +3979,7 @@ pl = "Ładowanie sceny…"
 ar = "جارٍ تحميل المشهد…"
 vi = "Đang tải cảnh…"
 hi = "दृश्य लोड हो रहा है…"
+he = "טוען סצנה…"
 
 ["Frame %{completed}"]
 en = "Frame %{completed}"
@@ -3792,6 +3999,7 @@ pl = "Klatka %{completed}"
 ar = "الإطار %{completed}"
 vi = "Khung hình %{completed}"
 hi = "फ़्रेम %{completed}"
+he = "פריים %{completed}"
 
 ["Frame %{completed} / %{total}"]
 en = "Frame %{completed} / %{total}"
@@ -3811,6 +4019,7 @@ pl = "Klatka %{completed} / %{total}"
 ar = "الإطار %{completed} / %{total}"
 vi = "Khung hình %{completed} / %{total}"
 hi = "फ़्रेम %{completed} / %{total}"
+he = "פריים %{completed} / %{total}"
 
 ["Blender is not supported on Android"]
 en = "Blender is not supported on Android"
@@ -3830,3 +4039,4 @@ pl = "Blender nie jest obsługiwany na Androidzie"
 ar = "Blender غير مدعوم على Android"
 vi = "Blender không được hỗ trợ trên Android"
 hi = "Android पर Blender समर्थित नहीं है"
+he = "Blender אינו נתמך ב-Android"

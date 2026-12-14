@@ -19,6 +19,7 @@ use std::{
 const WORKER_LANES: usize = 2;
 // Budgets are per lane so total memory and warm sessions stay bounded across all lanes.
 const MAX_WARM_SESSIONS: usize = 4;
+const MAX_WARM_HW_SESSIONS: usize = 2;
 const MAX_PIXELS: i64 = 4096 * 2160;
 const SCRUB_HISTORY_FRAMES: usize = 24;
 const SCRUB_HISTORY_BYTES: usize = 64 * 1024 * 1024;
@@ -106,6 +107,7 @@ struct Cursor {
 
 struct CachedFrame {
     source: Arc<str>,
+    queried: Time,
     start: Time,
     end: Option<Time>,
     sample: Sample,
@@ -122,7 +124,9 @@ impl ScrubHistory {
     fn get(&mut self, source: &str, target: Time) -> Option<Sample> {
         let index = self.entries.iter().rposition(|e| {
             e.source.as_ref() == source
-                && (e.start == target || (e.start <= target && e.end.is_some_and(|end| target < end)))
+                && (e.queried == target
+                    || e.start == target
+                    || (e.start <= target && e.end.is_some_and(|end| target < end)))
         })?;
         let entry = self.entries.remove(index)?;
         let sample = entry.sample.clone();
@@ -130,7 +134,14 @@ impl ScrubHistory {
         Some(sample)
     }
 
-    fn insert(&mut self, source: Arc<str>, start: Time, end: Option<Time>, sample: Sample) {
+    fn insert(
+        &mut self,
+        source: Arc<str>,
+        queried: Time,
+        start: Time,
+        end: Option<Time>,
+        sample: Sample,
+    ) {
         // Never pin hardware decoder surfaces in scrub history; hardware pools are small.
         let Some(rgba) = sample.rgba.as_ref() else {
             return;
@@ -150,6 +161,7 @@ impl ScrubHistory {
         self.bytes += bytes;
         self.entries.push_back(CachedFrame {
             source,
+            queried,
             start,
             end,
             sample,
@@ -341,7 +353,7 @@ impl Decoder {
         let mut router = self.router.lock().expect("Ika video router");
         let epoch = router.epoch;
         if let Some(&(lane, seen)) = router.lanes.get(&lookup as &dyn CursorKeyRef) {
-            if seen != epoch || epoch == 0 {
+            if seen != epoch {
                 super::reserve_frame(&mut router.pixels, source.metadata)?;
                 if let Some(entry) = router.lanes.get_mut(&lookup as &dyn CursorKeyRef) {
                     entry.1 = epoch;
@@ -542,6 +554,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
             {
                 work.history.insert(
                     request.source.key.clone(),
+                    request.target.time,
                     sample.position,
                     next_time,
                     sample.clone(),
@@ -567,7 +580,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                         slot.approximate = false;
                         slot.result = Some(Ok(sample));
                         wake_for_hit = work.wake.clone();
-                    } else {
+                    } else if slot.pending.is_none() {
                         slot.lookahead = Some((sample.position, next_time, sample));
                     }
                 }
@@ -710,6 +723,15 @@ fn sample(
     let next_time = session.decoder.next_frame_time();
     if result.is_ok() || request.control.superseded() {
         sessions.insert(0, (key, session));
+        let mut hw_count = 0usize;
+        sessions.retain(|(_, s)| {
+            if s.software {
+                true
+            } else {
+                hw_count += 1;
+                hw_count <= MAX_WARM_HW_SESSIONS
+            }
+        });
     }
     (result, approximate, next_time)
 }

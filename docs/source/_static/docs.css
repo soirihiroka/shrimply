@@ -607,10 +607,15 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   z-index: -1;
   width: 100%;
   height: 100%;
+  contain: strict;
   color: color-mix(in srgb, var(--text) 6.5%, transparent);
   pointer-events: none;
 }
 .bento-import .bento-bg { color: color-mix(in srgb, var(--text) 3.2%, transparent); }
+@media (hover: hover) {
+  .bento-bg { opacity: .4; transition: opacity calc(var(--control-motion) * 1.75) ease; }
+  .bento-card:hover > .bento-bg { opacity: 1; }
+}
 .bento-raw {
   grid-column: span 5;
   --bento-accent: #ffa348;
@@ -690,6 +695,13 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   width: 100%;
   height: 100%;
 }
+.bento-open-shrimp {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bento-open-shrimp { cursor: pointer; }
+}
 .bento-ebi-shape {
   width: 4.5rem;
   height: 4.5rem;
@@ -697,14 +709,20 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   background: var(--bento-accent);
 }
 .bento-pills, .bento-pillars { margin: 0; padding: 0; list-style: none; }
-.bento-timeline { display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+.bento-timeline { display: grid; grid-template-rows: auto 1fr; overflow: hidden; user-select: none; }
 .bento-integrations-stage { display: grid; place-items: center; min-height: 10.5rem; }
 .bento-icon-cluster { position: relative; width: min(100%, 17.5rem); aspect-ratio: 5 / 3; }
 .cluster-icon {
   position: absolute;
   display: block;
   object-fit: contain;
-  filter: drop-shadow(0 4px 10px rgb(0 0 6 / 32%));
+  filter: drop-shadow(0 4px 10px rgb(0 0 6 / 30%));
+}
+@media (hover: hover) {
+  .bento-ebi-shape { transition: background-color calc(var(--control-motion) * 1.6) ease; }
+  .bento-ebi:hover .bento-ebi-shape { background: light-dark(#e66100, #ffbe6f); }
+  .cluster-icon { transition: filter calc(var(--control-motion) * 1.5) ease; }
+  .bento-integrations:hover .cluster-icon { filter: drop-shadow(0 7px 14px rgb(0 0 6 / 42%)); }
 }
 .cluster-shrimply { top: 25%; left: 34.3%; width: 30%; height: 50%; }
 .cluster-krita { top: 7%; left: 5%; width: 23.7%; height: 39.5%; }
@@ -822,13 +840,16 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-peer.peer-a { left: calc(var(--lane-start) + var(--lane-span) * 0.25); background: var(--peer-a); }
 .bento-peer.peer-b { left: calc(var(--lane-start) + var(--lane-span) * 0.74); background: var(--peer-b); }
 .bento-playhead {
+  --playhead: 0.58;
   position: absolute;
   inset-block: .6rem .55rem;
   z-index: 5;
-  left: calc(var(--lane-start) + var(--lane-span) * 0.58);
+  left: calc(var(--lane-start) + var(--lane-span) * var(--playhead));
   width: 2px;
   border-radius: 1px;
   background: light-dark(#1a5fb4, #3584e4);
+  cursor: ew-resize;
+  touch-action: none;
 }
 .bento-playhead::before {
   content: "";
@@ -839,6 +860,16 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   height: 7px;
   border-radius: 2px 2px 50% 50%;
   background: inherit;
+  transition: transform var(--control-motion) ease;
+}
+.bento-playhead::after {
+  content: "";
+  position: absolute;
+  inset: -6px -10px;
+}
+.bento-playhead[data-dragging]::before { transform: scale(1.2); }
+@media (hover: hover) {
+  .bento-playhead:hover::before { transform: scale(1.2); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .bento-ebi-shape { animation: ebi-morph-spin 3.6s cubic-bezier(.34, 1.56, .64, 1) infinite; }

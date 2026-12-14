@@ -565,3 +565,10 @@ pub fn draw(
     canvas.restore();
     canvas
 }
+
+pub(super) fn scroll_offset(ui: &mut Ui<'_>, list: &mut nori_ui::VirtualList) -> f32 {
+    let behavior = ui.theme.scroll_behavior();
+    list.set_scroll_behavior(behavior);
+    ui.controls.animating |= list.advance_overscroll();
+    list.displaced_offset(behavior)
+}

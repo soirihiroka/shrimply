@@ -15,27 +15,47 @@ thread_local! {
     static HALF_EDGES: RefCell<Vec<((u64, u64), i32)>> = const { RefCell::new(Vec::new()) };
 }
 
+const THREAD_SCRATCH_CAP: usize = 8192;
+
 struct BudgetFlattened<'a, I> {
     iter: I,
     count: &'a mut usize,
     limit: usize,
     exceeded: &'a mut bool,
+    subpath: Option<(Point, Point)>,
 }
 
 impl<I: Iterator<Item = lyon_path::Event<Point, Point>>> Iterator for BudgetFlattened<'_, I> {
     type Item = lyon_path::PathEvent;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if *self.exceeded {
+            return None;
+        }
         let event = self.iter.next()?;
         *self.count += 1;
         if *self.count > self.limit {
             *self.exceeded = true;
-            return None;
+            // Close any open subpath cleanly so Lyon's debug validator never panics.
+            return self.subpath.take().map(|(first, last)| lyon_path::PathEvent::End {
+                last,
+                first,
+                close: false,
+            });
         }
         Some(match event {
-            lyon_path::Event::Begin { at } => lyon_path::PathEvent::Begin { at },
-            lyon_path::Event::Line { from, to } => lyon_path::PathEvent::Line { from, to },
+            lyon_path::Event::Begin { at } => {
+                self.subpath = Some((at, at));
+                lyon_path::PathEvent::Begin { at }
+            }
+            lyon_path::Event::Line { from, to } => {
+                if let Some((_, last)) = &mut self.subpath {
+                    *last = to;
+                }
+                lyon_path::PathEvent::Line { from, to }
+            }
             lyon_path::Event::End { last, first, close } => {
+                self.subpath = None;
                 lyon_path::PathEvent::End { last, first, close }
             }
             lyon_path::Event::Quadratic { .. } | lyon_path::Event::Cubic { .. } => {
@@ -43,6 +63,36 @@ impl<I: Iterator<Item = lyon_path::Event<Point, Point>>> Iterator for BudgetFlat
             }
         })
     }
+}
+
+fn flattened_cost(path: &Path, tolerance: f32, limit: usize) -> Result<usize, ()> {
+    let mut count = 0usize;
+    let mut has_curves = false;
+    for event in path.iter() {
+        match event {
+            lyon_path::PathEvent::Quadratic { .. } | lyon_path::PathEvent::Cubic { .. } => {
+                has_curves = true;
+                break;
+            }
+            _ => {
+                count += 1;
+                if count > limit {
+                    return Err(());
+                }
+            }
+        }
+    }
+    if !has_curves {
+        return Ok(count);
+    }
+    count = 0;
+    for _ in path.iter().flattened(tolerance) {
+        count += 1;
+        if count > limit {
+            return Err(());
+        }
+    }
+    Ok(count)
 }
 
 mod circular_arc;
@@ -167,29 +217,21 @@ pub fn stroke_edges(
         return Ok(Vec::new());
     }
     let tolerance = (FILL_TOLERANCE_PX / scale).max(0.001);
+    if flattened_cost(path, tolerance, limit).is_err() {
+        return Err("outline exceeds path rendering budget".into());
+    }
     STROKE_MESH.with_borrow_mut(|mesh| {
         mesh.vertices.clear();
         mesh.indices.clear();
-        let mut flattened_count = 0usize;
-        let mut exceeded = false;
-        let events = BudgetFlattened {
-            iter: path.iter().flattened(tolerance),
-            count: &mut flattened_count,
-            limit,
-            exceeded: &mut exceeded,
-        };
         let result = STROKE_TESSELLATOR.with_borrow_mut(|tessellator| {
-            tessellator.tessellate(
-                events,
+            tessellator.tessellate_path(
+                path,
                 &stroke.with_tolerance(tolerance),
                 &mut BuffersBuilder::new(mesh, |vertex: StrokeVertex| {
                     vertex.position().to_array()
                 }),
             )
         });
-        if exceeded {
-            return Err("outline exceeds path rendering budget".into());
-        }
         result.map_err(|error| format!("path tessellation: {error:?}"))?;
         if mesh
             .vertices
@@ -258,6 +300,18 @@ pub fn stroke_edges(
                 for _ in 0..repeat {
                     edges.push(edge);
                 }
+            }
+            if half_edges.capacity() > THREAD_SCRATCH_CAP {
+                half_edges.clear();
+                half_edges.shrink_to(THREAD_SCRATCH_CAP);
+            }
+            if mesh.vertices.capacity() > THREAD_SCRATCH_CAP {
+                mesh.vertices.clear();
+                mesh.vertices.shrink_to(THREAD_SCRATCH_CAP);
+            }
+            if mesh.indices.capacity() > THREAD_SCRATCH_CAP {
+                mesh.indices.clear();
+                mesh.indices.shrink_to(THREAD_SCRATCH_CAP);
             }
             Ok(edges)
         })
@@ -329,23 +383,26 @@ fn tessellate_vertices<T>(
     let mut mesh = VertexBuffers::new();
     // Refuse unbounded subdivision before admitting a tessellated path to the frame.
     let mut path_cost = 0usize;
-    let mut exceeded = false;
-    let events = BudgetFlattened {
-        iter: path.iter().flattened(tolerance),
-        count: &mut path_cost,
-        limit: *work,
-        exceeded: &mut exceeded,
-    };
     let result = if let Some(stroke) = stroke {
+        path_cost = flattened_cost(path, tolerance, *work)
+            .map_err(|()| "path rendering exceeds render work budget")?;
         STROKE_TESSELLATOR.with_borrow_mut(|tessellator| {
-            tessellator.tessellate(
-                events,
+            tessellator.tessellate_path(
+                path,
                 &stroke.with_tolerance(tolerance),
                 &mut BuffersBuilder::new(&mut mesh, stroke_vertex),
             )
         })
     } else {
-        FILL_TESSELLATOR.with_borrow_mut(|tessellator| {
+        let mut exceeded = false;
+        let events = BudgetFlattened {
+            iter: path.iter().flattened(tolerance),
+            count: &mut path_cost,
+            limit: *work,
+            exceeded: &mut exceeded,
+            subpath: None,
+        };
+        let res = FILL_TESSELLATOR.with_borrow_mut(|tessellator| {
             tessellator.tessellate(
                 events,
                 &FillOptions::default()
@@ -353,11 +410,12 @@ fn tessellate_vertices<T>(
                     .with_tolerance(tolerance),
                 &mut BuffersBuilder::new(&mut mesh, fill_vertex),
             )
-        })
+        });
+        if exceeded {
+            return Err("path rendering exceeds render work budget".into());
+        }
+        res
     };
-    if exceeded {
-        return Err("path rendering exceeds render work budget".into());
-    }
     *work = work
         .checked_sub(path_cost)
         .ok_or("path rendering exceeds render work budget")?;

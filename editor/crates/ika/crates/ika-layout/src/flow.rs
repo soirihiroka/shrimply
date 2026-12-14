@@ -70,9 +70,15 @@ pub struct Plan {
     pub size: [f64; 2],
 }
 
+struct CacheEntry {
+    stamp: u64,
+    key: Arc<[u64]>,
+    plan: Arc<Plan>,
+}
+
 struct FlowCache {
-    entries: HashMap<Box<[u64]>, (u64, Arc<Plan>)>,
-    lru: VecDeque<(u64, Box<[u64]>)>,
+    entries: HashMap<Arc<[u64]>, CacheEntry>,
+    lru: VecDeque<(u64, Arc<[u64]>)>,
     clock: u64,
     cached_items: usize,
     scratch: Vec<u64>,
@@ -194,12 +200,17 @@ impl Flow {
                 tag | u64::from(c.absolute),
             ]);
         }
-        if let Some((stamp, plan)) = cache.entries.get_mut(cache.scratch.as_slice()) {
+        if let Some(entry) = cache.entries.get_mut(cache.scratch.as_slice()) {
             cache.clock = cache.clock.wrapping_add(1);
-            *stamp = cache.clock;
-            let plan = plan.clone();
-            if cache.lru.len() <= MAX_CACHED_LAYOUTS * 4 {
-                cache.lru.push_back((cache.clock, cache.scratch.as_slice().into()));
+            entry.stamp = cache.clock;
+            let key = entry.key.clone();
+            let plan = entry.plan.clone();
+            cache.lru.push_back((cache.clock, key));
+            if cache.lru.len() > MAX_CACHED_LAYOUTS * 2 {
+                let entries = &cache.entries;
+                cache
+                    .lru
+                    .retain(|(s, k)| entries.get(k).is_some_and(|e| e.stamp == *s));
             }
             return Ok(plan);
         }
@@ -317,17 +328,25 @@ impl Flow {
                 if cache
                     .entries
                     .get(&oldest)
-                    .is_some_and(|(cur, _)| *cur == stamp)
-                    && let Some((_, evicted)) = cache.entries.remove(&oldest)
+                    .is_some_and(|e| e.stamp == stamp)
+                    && let Some(evicted) = cache.entries.remove(&oldest)
                 {
-                    cache.cached_items = cache.cached_items.saturating_sub(evicted.items.len());
+                    cache.cached_items =
+                        cache.cached_items.saturating_sub(evicted.plan.items.len());
                 }
             }
             cache.clock = cache.clock.wrapping_add(1);
-            let key: Box<[u64]> = cache.scratch.as_slice().into();
+            let key: Arc<[u64]> = Arc::from(cache.scratch.as_slice());
             cache.cached_items += children.len();
             cache.lru.push_back((cache.clock, key.clone()));
-            cache.entries.insert(key, (cache.clock, plan.clone()));
+            cache.entries.insert(
+                key.clone(),
+                CacheEntry {
+                    stamp: cache.clock,
+                    key,
+                    plan: plan.clone(),
+                },
+            );
         }
         Ok(plan)
     }

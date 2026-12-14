@@ -630,7 +630,7 @@ impl Canvas {
         if let Some(region) = region {
             self.push_scope(Some((1., LayerEffect::Mask { luminance }, Some(region))));
             // Content already carries inherited clip coverage.
-            self.recording.borrow_mut().state.clips = Arc::default();
+            self.recording.borrow_mut().state.clips = empty_clips();
             draw_mask();
             self.restore();
         }
@@ -1113,27 +1113,17 @@ impl Canvas {
             backdrop: None,
         };
         let mut recording = self.recording.borrow_mut();
-        let transform = recording.state.transform;
-        let determinant = transform.matrix2.determinant();
-        if !determinant.is_finite() || determinant == 0.0 {
+        let Some((_inverse, mesh)) =
+            charge_hollow_frame(&mut recording, outer, bounds, radius, false)
+        else {
             return;
-        }
-        let inverse = transform.inverse();
-        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
-        let hole = bounds.inflate(-(radius + 2.0 * local_pixel.x), -(radius + 2.0 * local_pixel.y));
-        let (mesh, cost) = if !hole.is_empty() {
-            (hollow_frame_mesh(outer, hole), 24)
-        } else {
-            (quad_mesh(crate::gpu::rect_corners(outer)), 6)
         };
-        if !recording.charge(cost) {
-            return;
-        }
-        let geometry = recording.state.geometry(mesh, outer, Brush::solid(Color::WHITE), None);
-        recording.items.push(Item::Draw(
-            geometry,
-            DrawKind::Material(material, None),
-        ));
+        let geometry = recording
+            .state
+            .geometry(mesh, outer, Brush::solid(Color::WHITE), None);
+        recording
+            .items
+            .push(Item::Draw(geometry, DrawKind::Material(material, None)));
     }
 
     /// An inset stroke uses the same analytic edge coverage as filled shapes.
@@ -1151,31 +1141,12 @@ impl Canvas {
             return;
         }
         let mut recording = self.recording.borrow_mut();
-        let transform = recording.state.transform;
-        let determinant = transform.matrix2.determinant();
-        if !determinant.is_finite() || determinant == 0.0 {
-            return;
-        }
-        let inverse = transform.inverse();
-        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
         let inner_radius = (radius - width).max(f32::EPSILON);
-        let hole = inner.inflate(
-            -(inner_radius + 2.0 * local_pixel.x),
-            -(inner_radius + 2.0 * local_pixel.y),
-        );
-        let outer = if radius > 0.0 {
-            bounds.inflate(local_pixel.x, local_pixel.y)
-        } else {
-            bounds
-        };
-        let (mesh, cost) = if !hole.is_empty() {
-            (hollow_frame_mesh(outer, hole), 24)
-        } else {
-            (quad_mesh(crate::gpu::rect_corners(outer)), 6)
-        };
-        if !recording.charge(cost) {
+        let Some((inverse, mesh)) =
+            charge_hollow_frame(&mut recording, bounds, inner, inner_radius, radius > 0.0)
+        else {
             return;
-        }
+        };
         let mut clips = Arc::clone(&recording.state.clips);
         let clip_list = Arc::make_mut(&mut clips);
         clip_list.push(Clip {
@@ -1548,6 +1519,40 @@ fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
 }
 
 /// 8-triangle (4-strip) hollow frame covering `outer - hole` with zero interior overdraw.
+fn charge_hollow_frame(
+    recording: &mut Recording,
+    outer: Rect,
+    inner: Rect,
+    inner_radius: f32,
+    inflate_outer: bool,
+) -> Option<(Affine2, Arc<Mesh>)> {
+    let transform = recording.state.transform;
+    let determinant = transform.matrix2.determinant();
+    if !determinant.is_finite() || determinant == 0.0 {
+        return None;
+    }
+    let inverse = transform.inverse();
+    let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+    if !local_pixel.is_finite() {
+        return None;
+    }
+    let outer = if inflate_outer {
+        outer.inflate(local_pixel.x, local_pixel.y)
+    } else {
+        outer
+    };
+    let hole = inner.inflate(
+        -(inner_radius + 2.0 * local_pixel.x),
+        -(inner_radius + 2.0 * local_pixel.y),
+    );
+    let (mesh, cost) = if !hole.is_empty() {
+        (hollow_frame_mesh(outer, hole), 24)
+    } else {
+        (quad_mesh(crate::gpu::rect_corners(outer)), 6)
+    };
+    recording.charge(cost).then_some((inverse, mesh))
+}
+
 fn hollow_frame_mesh(outer: Rect, hole: Rect) -> Arc<Mesh> {
     let vertices = vec![
         [outer.min.x, outer.min.y], // 0: outer TL

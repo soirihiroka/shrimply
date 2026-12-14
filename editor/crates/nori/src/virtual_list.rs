@@ -101,7 +101,8 @@ impl ScrollVelocity {
     }
 
     fn impact(&self, overflow: f32) -> f32 {
-        let speed = self.rate.abs().max((overflow.abs() * 60.0).min(1200.0));
+        let carried = (self.rate * overflow.signum()).max(0.0);
+        let speed = carried.max((overflow.abs() * 60.0).min(1200.0));
         speed.copysign(-overflow)
     }
 }
@@ -502,21 +503,19 @@ impl VirtualList {
             self.velocity.record(Instant::now(), delta);
         }
         let old = self.offset;
-        if gesture {
-            self.momentum_absorbed = false;
-            if self.pull == 0.0 {
-                let current = self.overscroll();
-                if (current - self.refresh_rest).abs() > 0.05 {
-                    self.pull = if self.behavior.displace_content {
-                        nori_theme::rubber_band_inverse(
-                            current,
-                            self.rubber_band_limit(),
-                            self.behavior.pull_multiplier,
-                        )
-                    } else {
-                        -current / self.behavior.pull_multiplier.max(0.01)
-                    };
-                }
+        self.momentum_absorbed = false;
+        if gesture && self.pull == 0.0 {
+            let current = self.overscroll();
+            if (current - self.refresh_rest).abs() > 0.05 {
+                self.pull = if self.behavior.displace_content {
+                    nori_theme::rubber_band_inverse(
+                        current,
+                        self.rubber_band_limit(),
+                        self.behavior.pull_multiplier,
+                    )
+                } else {
+                    -current / self.behavior.pull_multiplier.max(0.01)
+                };
             }
         }
         self.bounce = None;

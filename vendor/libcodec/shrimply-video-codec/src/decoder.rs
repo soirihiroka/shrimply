@@ -145,15 +145,26 @@ impl HardwareDevice {
             if hardware_codec(parameters, kind).is_none() {
                 continue;
             }
-            if let Some(device) = cache.lock().expect("hw device cache").get(&kind).cloned() {
+            // Only share thread-safe device handles globally; VAAPI's VADisplay is not
+            // thread-safe across concurrent decoder lanes, and D3D11VA can experience
+            // device-loss/reset.
+            let shareable = matches!(
+                kind,
+                AV_HWDEVICE_TYPE_CUDA | AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+            );
+            if shareable
+                && let Some(device) = cache.lock().expect("hw device cache").get(&kind).cloned()
+            {
                 return Ok(device);
             }
             match Self::create(kind, None) {
                 Ok(device) => {
-                    cache
-                        .lock()
-                        .expect("hw device cache")
-                        .insert(kind, device.clone());
+                    if shareable {
+                        cache
+                            .lock()
+                            .expect("hw device cache")
+                            .insert(kind, device.clone());
+                    }
                     return Ok(device);
                 }
                 Err(error) => reasons.push(error),
@@ -252,7 +263,7 @@ impl DecoderOptions<'_> {
             let (kind, count) = if capabilities.contains(Capabilities::FRAME_THREADS) {
                 (threading::Type::Frame, threads)
             } else if capabilities.contains(Capabilities::SLICE_THREADS) {
-                (threading::Type::Slice, threads.min(4))
+                (threading::Type::Slice, threads)
             } else {
                 (threading::Type::None, 1)
             };
@@ -276,7 +287,7 @@ impl DecoderOptions<'_> {
             let reference = device.ffmpeg_reference()?;
             unsafe {
                 (*context.as_mut_ptr()).hw_device_ctx = reference;
-                (*context.as_mut_ptr()).extra_hw_frames = 8;
+                (*context.as_mut_ptr()).extra_hw_frames = 4;
                 (*context.as_mut_ptr()).get_format = Some(if prefer_hardware {
                     preferred_format
                 } else {

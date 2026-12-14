@@ -38,12 +38,11 @@ pub(super) fn draw(
         ..
     } = screen;
     let behavior = ui.theme.scroll_behavior();
-    sources.set_scroll_behavior(behavior);
-    ui.controls.animating |= sources.advance_overscroll();
+    let sources_offset = super::scroll_offset(ui, sources);
     sidebar_layer.draw(
         ui,
         layout.sidebar,
-        &(layout.logo, sources.displaced_offset(behavior)),
+        &(layout.logo, sources_offset),
         |ui, _| source_rows.with(|rows| sidebar(ui, layout, sources, rows)),
     );
     let mut source_viewport = layout.sources;

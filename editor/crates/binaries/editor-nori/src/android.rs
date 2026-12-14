@@ -42,9 +42,74 @@ pub fn theme_changed() {
     send(app::Event::WindowPreferences);
 }
 
+fn run_android_benchmark(spec: &str) {
+    let log = |msg: &str| {
+        let _ = nori_sys::android::call("benchLog", msg);
+    };
+    let out_dir = nori_sys::android::call("benchDir", "")
+        .ok()
+        .flatten()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/sdcard/Android/data/dev.shrimply.app/files"));
+    let result_path = out_dir.join("bench_result.json");
+    let _ = std::fs::remove_file(&result_path);
+    log(&format!("START spec={spec} out={}", result_path.display()));
+    let outcome: Result<serde_json::Value, String> = (|| {
+        let (frames_str, project_str) = spec
+            .split_once(':')
+            .ok_or_else(|| format!("expected <frames>:<project>, got {spec}"))?;
+        let requested = if frames_str.is_empty() {
+            None
+        } else {
+            Some(
+                frames_str
+                    .parse::<u64>()
+                    .map_err(|e| format!("bad frames {frames_str}: {e}"))?,
+            )
+        };
+        let _ = ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
+        let project =
+            shrimply_editing_runtime::attached::load_saved_snapshot(std::path::Path::new(project_str))?;
+        let frames = shrimply_preview_render_core::benchmark::frame_count(&project, requested)?;
+        log(&format!("LOADED project frames={frames}"));
+        let report = shrimply_preview_render_core::benchmark::run(
+            project,
+            frames,
+            |project, observer| {
+                shrimply_preview_render_vulkan::worker::spawn_worker(
+                    project,
+                    Default::default(),
+                    Some(observer),
+                    None,
+                )
+            },
+        )?;
+        Ok(serde_json::json!({"success": true, "passes": report.passes}))
+    })();
+    match outcome {
+        Ok(val) => {
+            let text = serde_json::to_string_pretty(&val).unwrap_or_default();
+            let _ = std::fs::write(&result_path, &text);
+            log(&format!("DONE ok bytes={}", text.len()));
+        }
+        Err(err) => {
+            let text = serde_json::json!({"success": false, "error": err}).to_string();
+            let _ = std::fs::write(&result_path, &text);
+            log(&format!("DONE err={err}"));
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub fn android_main(activity: winit::platform::android::activity::AndroidApp) {
     nori_sys::android::attach(activity.clone());
+    if let Ok(Some(spec)) = nori_sys::android::call("project", "")
+        && let Some(rest) = spec.strip_prefix("benchmark:")
+    {
+        run_android_benchmark(rest);
+        nori_sys::android::detach();
+        return;
+    }
     if let Err(error) = app::run(activity) {
         eprintln!("Shrimply Nori: {error}");
         let _ = nori_sys::android::call("error", &error);

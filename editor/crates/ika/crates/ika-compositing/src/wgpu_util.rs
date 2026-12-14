@@ -41,16 +41,6 @@ impl Stage<wgpu::RenderPipeline> {
         target: &wgpu::TextureView,
     ) {
         let input = bind_group(device, "Ika compositor input", &self.layout, entries);
-        self.draw_bound(encoder, group, &input, target);
-    }
-
-    pub fn draw_bound(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        group: u32,
-        input: &wgpu::BindGroup,
-        target: &wgpu::TextureView,
-    ) {
         let mut pass = render_pass(
             encoder,
             "Ika texture compositor",
@@ -65,7 +55,7 @@ impl Stage<wgpu::RenderPipeline> {
             None,
         );
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(group, input, &[]);
+        pass.set_bind_group(group, &input, &[]);
         pass.draw(0..3, 0..1);
     }
 }

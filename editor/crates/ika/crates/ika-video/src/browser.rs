@@ -925,6 +925,7 @@ impl BrowserDecoder {
                 if slot.queued.take().is_some() {
                     cancel(&worker, &slot.worker_key, false);
                 }
+                slot.refining = false;
                 slot.approximate_at = None;
                 slot.target = Some((micros, mode));
                 return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
@@ -940,6 +941,7 @@ impl BrowserDecoder {
                 {
                     return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
                 }
+                slot.refining = false;
                 cancel(&worker, &slot.worker_key, false);
             }
             if mode == Mode::Scrub
@@ -1128,14 +1130,12 @@ impl DecodedSample {
             let decoded_tex = if let Ok(data) = get(&reply, "av1")?.dyn_into::<Uint8Array>() {
                 let gpu = gpu.ok_or("AV1 WebGPU device is missing")?;
                 let size = source.metadata().coded_size;
-                let recycled = cache.and_then(|(cache, preview)| {
-                    preview.then(|| {
-                        cache.recycle(
-                            size,
-                            wgpu::TextureUsages::STORAGE_BINDING
-                                | wgpu::TextureUsages::TEXTURE_BINDING,
-                        )
-                    })?
+                let recycled = cache.and_then(|(cache, _preview)| {
+                    cache.recycle(
+                        size,
+                        wgpu::TextureUsages::STORAGE_BINDING
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                    )
                 });
                 Some((
                     av1::Grain::decode(

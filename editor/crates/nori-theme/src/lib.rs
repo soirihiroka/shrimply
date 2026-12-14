@@ -452,7 +452,6 @@ pub struct RowGroupStyle {
     pub gap: f32,
     pub separator: Option<Color>,
     pub separator_inset: f32,
-    pub border: Option<Color>,
     pub card_shadow: bool,
 }
 
@@ -465,7 +464,6 @@ impl RowGroupStyle {
             gap: 0.,
             separator: Some(palette.border),
             separator_inset: 0.,
-            border: None,
             card_shadow: false,
         }
     }

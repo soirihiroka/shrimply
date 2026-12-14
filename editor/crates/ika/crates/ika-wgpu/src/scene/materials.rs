@@ -1094,12 +1094,15 @@ impl<'a> FlatFrame<'a> {
             // A dependent layer reads a resolved snapshot, then blends its
             // complete result back into the preserved parent's samples.
             let filtered = self.prepare_backdrop_batch(encoder, level, &backdrop, batch);
-            let next_target = next_backdrop.map(|_| {
+            let next = next_backdrop.map(|next| {
                 slot = 1 - slot;
-                gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2 + slot)
+                (
+                    next,
+                    gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2 + slot),
+                )
             });
-            let (resolve, store) = match &next_target {
-                Some(target) => (&target.view, wgpu::StoreOp::Store),
+            let (resolve, store) = match &next {
+                Some((_, target)) => (&target.view, wgpu::StoreOp::Store),
                 None => (&pass.target, wgpu::StoreOp::Discard),
             };
             {
@@ -1112,12 +1115,12 @@ impl<'a> FlatFrame<'a> {
                     &pass.draws[batch_end..segment_end],
                 );
             }
-            match (next_backdrop, next_target) {
-                (Some(next), Some(target)) => {
+            match next {
+                Some((next_index, target)) => {
                     backdrop = target;
-                    index = next;
+                    index = next_index;
                 }
-                _ => break,
+                None => break,
             }
         }
         gpu.apply_filter(encoder, pass);
@@ -1238,9 +1241,6 @@ impl<'a> FlatFrame<'a> {
         draw: &Draw,
     ) -> Option<Arc<scratch::Target>> {
         match &draw.kind {
-            DrawKind::Material(material) => {
-                self.blur_backdrop(encoder, level, &backdrop.view, material)
-            }
             DrawKind::BackdropLayer { pass, seed, .. } => {
                 let gpu = self.renderer;
                 let seed = Draw {
@@ -1262,8 +1262,11 @@ impl<'a> FlatFrame<'a> {
             }
             #[cfg(target_arch = "wasm32")]
             DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
-            DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
-                unreachable!("only backdrop readers split the render pass")
+            DrawKind::Material(_)
+            | DrawKind::Geometry { .. }
+            | DrawKind::Stroke { .. }
+            | DrawKind::Mesh(_) => {
+                unreachable!("materials are batched before prepare_backdrop")
             }
         }
     }
@@ -1287,24 +1290,6 @@ impl<'a> FlatFrame<'a> {
             }
             _ => unreachable!("only backdrop readers split the render pass"),
         }
-    }
-
-    fn blur_backdrop(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        level: usize,
-        backdrop: &wgpu::TextureView,
-        material: &Prepared,
-    ) -> Option<Arc<scratch::Target>> {
-        let plan = material.blur.as_ref()?;
-        Some(self.blur_backdrop_group(
-            encoder,
-            level,
-            backdrop,
-            plan.size,
-            &[(0, material, plan)],
-            false,
-        ))
     }
 
     fn blur_backdrop_group(

@@ -240,7 +240,10 @@ impl Renderer {
         encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, &staging, y_copy, uv_copy);
         let submission = self.device.queue.submit(Some(encoder.finish()));
         self.reset_uniform_cursor();
-        wgpu_util::map_buffer_sync(&self.device.device, &staging, submission)?;
+        if let Err(error) = wgpu_util::map_buffer_sync(&self.device.device, &staging, submission) {
+            self.export_staging = None;
+            return Err(error);
+        }
         let result = (|| -> Result<(), String> {
             let mapped = staging
                 .slice(..total)

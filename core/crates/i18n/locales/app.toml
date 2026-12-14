@@ -18,6 +18,7 @@ pl = "Prosty edytor wideo"
 ar = "محرر فيديو بسيط"
 vi = "Trình chỉnh sửa video đơn giản"
 hi = "एक सरल वीडियो संपादक"
+he = "עורך וידאו פשוט"
 
 ["About Shrimply"]
 en = "About Shrimply"
@@ -37,6 +38,7 @@ pl = "O Shrimply"
 ar = "حول Shrimply"
 vi = "Giới thiệu về Shrimply"
 hi = "Shrimply के बारे में"
+he = "אודות Shrimply"
 
 ["Add Server"]
 en = "Add Server"
@@ -56,6 +58,7 @@ pl = "Dodaj serwer"
 ar = "إضافة خادم"
 vi = "Thêm máy chủ"
 hi = "सर्वर जोड़ें"
+he = "הוסף שרת"
 
 ["Available"]
 en = "Available"
@@ -75,6 +78,7 @@ pl = "Dostępne"
 ar = "متاح"
 vi = "Khả dụng"
 hi = "उपलब्ध"
+he = "זמין"
 
 ["Background Color"]
 en = "Background Color"
@@ -94,6 +98,7 @@ pl = "Kolor tła"
 ar = "لون الخلفية"
 vi = "Màu nền"
 hi = "पृष्ठभूमि का रंग"
+he = "צבע רקע"
 
 ["Black"]
 en = "Black"
@@ -113,6 +118,7 @@ pl = "Czarny"
 ar = "أسود"
 vi = "Đen"
 hi = "काला"
+he = "שחור"
 
 ["Blender Binary"]
 en = "Blender Binary"
@@ -132,6 +138,7 @@ pl = "Plik wykonywalny Blender"
 ar = "الملف التنفيذي لـ Blender"
 vi = "Tệp thực thi Blender"
 hi = "Blender बाइनरी"
+he = "קובץ הפעלה של Blender"
 
 ["Blender"]
 en = "Blender"
@@ -151,6 +158,7 @@ pl = "Blender"
 ar = "Blender"
 vi = "Blender"
 hi = "Blender"
+he = "Blender"
 
 ["Blue"]
 en = "Blue"
@@ -170,6 +178,7 @@ pl = "Niebieski"
 ar = "أزرق"
 vi = "Xanh dương"
 hi = "नीला"
+he = "כחול"
 
 ["Brown"]
 en = "Brown"
@@ -189,6 +198,7 @@ pl = "Brązowy"
 ar = "بني"
 vi = "Nâu"
 hi = "भूरा"
+he = "חום"
 
 ["Credits"]
 en = "Credits"
@@ -208,6 +218,7 @@ pl = "Twórcy"
 ar = "المساهمون"
 vi = "Ghi công"
 hi = "श्रेय"
+he = "קרדיטים"
 
 ["Maintainers"]
 en = "Maintainers"
@@ -227,6 +238,7 @@ pl = "Opiekunowie projektu"
 ar = "مشرفو الصيانة"
 vi = "Người duy trì"
 hi = "अनुरक्षक"
+he = "מתחזקים"
 
 ["Agents"]
 en = "Agents"
@@ -246,6 +258,7 @@ pl = "Agenci"
 ar = "الوكلاء"
 vi = "Tác nhân"
 hi = "एजेंट"
+he = "סוכנים"
 
 ["Artwork"]
 en = "Artwork"
@@ -265,6 +278,7 @@ pl = "Grafika"
 ar = "الأعمال الفنية"
 vi = "Đồ họa"
 hi = "कलाकृति"
+he = "גרפיקה"
 
 ["Documentation"]
 en = "Documentation"
@@ -284,6 +298,7 @@ pl = "Dokumentacja"
 ar = "الوثائق"
 vi = "Tài liệu"
 hi = "दस्तावेज़"
+he = "תיעוד"
 
 ["Discussion"]
 en = "Discussion"
@@ -303,6 +318,7 @@ pl = "Dyskusja"
 ar = "النقاش"
 vi = "Thảo luận"
 hi = "चर्चा"
+he = "דיון"
 
 ["Caption background color"]
 en = "Caption background color"
@@ -322,6 +338,7 @@ pl = "Kolor tła napisów"
 ar = "لون خلفية التسميات التوضيحية"
 vi = "Màu nền phụ đề"
 hi = "कैप्शन की पृष्ठभूमि का रंग"
+he = "צבע רקע לכתוביות"
 
 ["Captions"]
 en = "Captions"
@@ -341,6 +358,7 @@ pl = "Napisy"
 ar = "التسميات التوضيحية"
 vi = "Phụ đề"
 hi = "कैप्शन"
+he = "כתוביות"
 
 ["CUDA"]
 en = "CUDA"
@@ -360,6 +378,7 @@ pl = "CUDA"
 ar = "CUDA"
 vi = "CUDA"
 hi = "CUDA"
+he = "CUDA"
 
 ["Checking server URL"]
 en = "Checking server URL"
@@ -379,6 +398,7 @@ pl = "Sprawdzanie URL serwera"
 ar = "جارٍ التحقق من عنوان URL للخادم"
 vi = "Đang kiểm tra URL máy chủ"
 hi = "सर्वर URL की जाँच की जा रही है"
+he = "בודק את כתובת השרת"
 
 ["Checking…"]
 en = "Checking…"
@@ -398,6 +418,7 @@ pl = "Sprawdzanie…"
 ar = "جارٍ التحقق…"
 vi = "Đang kiểm tra…"
 hi = "जाँच की जा रही है…"
+he = "בודק…"
 
 ["Choose Blender Binary"]
 en = "Choose Blender Binary"
@@ -417,6 +438,7 @@ pl = "Wybierz plik wykonywalny Blender"
 ar = "اختر الملف التنفيذي لـ Blender"
 vi = "Chọn tệp thực thi Blender"
 hi = "Blender बाइनरी चुनें"
+he = "בחר קובץ הפעלה של Blender"
 
 ["Clear Blender binary"]
 en = "Clear Blender binary"
@@ -436,6 +458,7 @@ pl = "Wyczyść plik wykonywalny Blender"
 ar = "مسح الملف التنفيذي لـ Blender"
 vi = "Xóa tệp thực thi Blender"
 hi = "Blender बाइनरी साफ़ करें"
+he = "נקה קובץ הפעלה של Blender"
 
 ["Click to type, drag horizontally to adjust"]
 en = "Click to type, drag horizontally to adjust"
@@ -455,6 +478,7 @@ pl = "Kliknij, aby pisać, przeciągnij poziomo, aby dopasować"
 ar = "انقر للكتابة، واسحب أفقياً للضبط"
 vi = "Nhấp để nhập, kéo ngang để điều chỉnh"
 hi = "टाइप करने के लिए क्लिक करें, समायोजित करने के लिए क्षैतिज रूप से खींचें"
+he = "לחץ להקלדה, גרור אופקית להתאמה"
 
 ["Close project?"]
 en = "Close project?"
@@ -474,6 +498,7 @@ pl = "Zamknąć projekt?"
 ar = "هل تريد إغلاق المشروع؟"
 vi = "Đóng dự án?"
 hi = "प्रोजेक्ट बंद करें?"
+he = "לסגור את הפרויקט?"
 
 ["Compatibility Notice"]
 en = "Compatibility Notice"
@@ -493,6 +518,7 @@ pl = "Uwaga dotycząca kompatybilności"
 ar = "إشعار التوافق"
 vi = "Thông báo tương thích"
 hi = "संगतता सूचना"
+he = "הודעת תאימות"
 
 ["Abort"]
 en = "Abort"
@@ -512,6 +538,7 @@ pl = "Przerwij"
 ar = "إلغاء"
 vi = "Ngừng"
 hi = "निरस्त करें"
+he = "הפסק"
 
 ["Convert"]
 en = "Convert"
@@ -531,6 +558,7 @@ pl = "Konwertuj"
 ar = "تحويل"
 vi = "Chuyển đổi"
 hi = "रूपांतरित करें"
+he = "המר"
 
 ["Convert Kdenlive Project?"]
 en = "Convert Kdenlive Project?"
@@ -550,6 +578,7 @@ pl = "Przekonwertować projekt Kdenlive?"
 ar = "هل تريد تحويل مشروع Kdenlive؟"
 vi = "Chuyển đổi dự án Kdenlive?"
 hi = "Kdenlive प्रोजेक्ट रूपांतरित करें?"
+he = "להמיר פרויקט Kdenlive?"
 
 ["Fix"]
 en = "Fix"
@@ -569,6 +598,7 @@ pl = "Napraw"
 ar = "إصلاح"
 vi = "Sửa"
 hi = "ठीक करें"
+he = "תקן"
 
 ["Project Timing Needs Repair"]
 en = "Project Timing Needs Repair"
@@ -588,6 +618,7 @@ pl = "Synchronizacja projektu wymaga naprawy"
 ar = "توقيت المشروع يحتاج إلى إصلاح"
 vi = "Thời gian dự án cần được sửa"
 hi = "प्रोजेक्ट टाइमिंग की मरम्मत आवश्यक है"
+he = "תזמון הפרויקט דורש תיקון"
 
 ["Save Fixed Project"]
 en = "Save Fixed Project"
@@ -607,6 +638,7 @@ pl = "Zapisz naprawiony projekt"
 ar = "حفظ المشروع المُصلح"
 vi = "Lưu dự án đã sửa"
 hi = "ठीक किया गया प्रोजेक्ट सहेजें"
+he = "שמור פרויקט מתוקן"
 
 ["Some clips are not aligned to the project frame grid. Fixing them will snap and minimally shift clip boundaries, then save a new project without changing the original."]
 en = "Some clips are not aligned to the project frame grid. Fixing them will snap and minimally shift clip boundaries, then save a new project without changing the original."
@@ -626,6 +658,7 @@ pl = "Niektóre klipy nie są wyrównane z siatką klatek projektu. Naprawienie 
 ar = "بعض المقاطع غير محاذاة لشبكة إطارات المشروع. سيؤدي إصلاحها إلى محاذاة حدود المقاطع وإزاحتها بأقل قدر ممكن، ثم حفظ مشروع جديد دون تغيير المشروع الأصلي."
 vi = "Một số clip chưa căn khớp với lưới khung hình của dự án. Việc sửa chữa sẽ bám khớp và dịch chuyển tối thiểu biên của clip, sau đó lưu thành dự án mới mà không làm thay đổi tệp gốc."
 hi = "कुछ क्लिप प्रोजेक्ट के फ़्रेम ग्रिड से संरेखित नहीं हैं। इन्हें ठीक करने से क्लिप की सीमाएँ ग्रिड पर स्नैप होकर न्यूनतम रूप से खिसकेंगी, और मूल प्रोजेक्ट को बदले बिना एक नया प्रोजेक्ट सहेजा जाएगा।"
+he = "חלק מהקליפים אינם מיושרים לרשת הפריימים של הפרויקט. תיקון שלהם יצמיד ויזיז באופן מזערי את גבולות הקליפים, ולאחר מכן ישמור פרויקט חדש מבלי לשנות את המקור."
 
 ["Compute"]
 en = "Compute"
@@ -645,6 +678,7 @@ pl = "Obliczenia"
 ar = "حوسبة"
 vi = "Tính toán"
 hi = "कम्प्यूट"
+he = "מחשוב"
 
 ["Confirm color"]
 en = "Confirm color"
@@ -664,6 +698,7 @@ pl = "Zatwierdź kolor"
 ar = "تأكيد اللون"
 vi = "Xác nhận màu"
 hi = "रंग की पुष्टि करें"
+he = "אשר צבע"
 
 ["Create Project"]
 en = "Create Project"
@@ -683,6 +718,7 @@ pl = "Stwórz projekt"
 ar = "إنشاء مشروع"
 vi = "Tạo dự án"
 hi = "प्रोजेक्ट बनाएँ"
+he = "צור פרויקט"
 
 ["Cut selection"]
 en = "Cut selection"
@@ -702,6 +738,7 @@ pl = "Wytnij zaznaczenie"
 ar = "قص المحدد"
 vi = "Cắt vùng chọn"
 hi = "चयन कट करें"
+he = "גזור בחירה"
 
 ["Dark Blue"]
 en = "Dark Blue"
@@ -721,6 +758,7 @@ pl = "Ciemny niebieski"
 ar = "أزرق داكن"
 vi = "Xanh dương đậm"
 hi = "गहरा नीला"
+he = "כחול כהה"
 
 ["Dark Brown"]
 en = "Dark Brown"
@@ -740,6 +778,7 @@ pl = "Ciemny brązowy"
 ar = "بني داكن"
 vi = "Nâu đậm"
 hi = "गहरा भूरा"
+he = "חום כהה"
 
 ["Dark Gray 1"]
 en = "Dark Gray 1"
@@ -759,6 +798,7 @@ pl = "Ciemny szary 1"
 ar = "رمادي داكن 1"
 vi = "Xám đậm 1"
 hi = "गहरा धूसर 1"
+he = "אפור כהה 1"
 
 ["Dark Gray 2"]
 en = "Dark Gray 2"
@@ -778,6 +818,7 @@ pl = "Ciemny szary 2"
 ar = "رمادي داكن 2"
 vi = "Xám đậm 2"
 hi = "गहरा धूसर 2"
+he = "אפור כהה 2"
 
 ["Dark Gray 3"]
 en = "Dark Gray 3"
@@ -797,6 +838,7 @@ pl = "Ciemny szary 3"
 ar = "رمادي داكن 3"
 vi = "Xám đậm 3"
 hi = "गहरा धूसर 3"
+he = "אפור כהה 3"
 
 ["Dark Gray 4"]
 en = "Dark Gray 4"
@@ -816,6 +858,7 @@ pl = "Ciemny szary 4"
 ar = "رمادي داكن 4"
 vi = "Xám đậm 4"
 hi = "गहरा धूसर 4"
+he = "אפור כהה 4"
 
 ["Dark Green"]
 en = "Dark Green"
@@ -835,6 +878,7 @@ pl = "Ciemny zielony"
 ar = "أخضر داكن"
 vi = "Xanh lá đậm"
 hi = "गहरा हरा"
+he = "ירוק כהה"
 
 ["Dark Orange"]
 en = "Dark Orange"
@@ -854,6 +898,7 @@ pl = "Ciemny pomarańczowy"
 ar = "برتقالي داكن"
 vi = "Cam đậm"
 hi = "गहरा नारंगी"
+he = "כתום כהה"
 
 ["Dark Purple"]
 en = "Dark Purple"
@@ -873,6 +918,7 @@ pl = "Ciemny fioletowy"
 ar = "أرجواني داكن"
 vi = "Tím đậm"
 hi = "गहरा बैंगनी"
+he = "סגול כהה"
 
 ["Dark Red"]
 en = "Dark Red"
@@ -892,6 +938,7 @@ pl = "Ciemny czerwony"
 ar = "أحمر داكن"
 vi = "Đỏ đậm"
 hi = "गहरा लाल"
+he = "אדום כהה"
 
 ["Dark Yellow"]
 en = "Dark Yellow"
@@ -911,6 +958,7 @@ pl = "Ciemny żółty"
 ar = "أصفر داكن"
 vi = "Vàng đậm"
 hi = "गहरा पीला"
+he = "צהוב כהה"
 
 ["Default Text Font"]
 en = "Default Text Font"
@@ -930,6 +978,7 @@ pl = "Domyślna czcionka tekstu"
 ar = "خط النص الافتراضي"
 vi = "Phông chữ văn bản mặc định"
 hi = "डिफ़ॉल्ट टेक्स्ट फ़ॉन्ट"
+he = "גופן טקסט ברירת מחדל"
 
 ["Default Visual Duration"]
 en = "Default Visual Duration"
@@ -949,6 +998,7 @@ pl = "Domyślny czas trwania elementu wizualnego"
 ar = "المدة الافتراضية للعنصر المرئي"
 vi = "Thời lượng hình ảnh mặc định"
 hi = "डिफ़ॉल्ट दृश्य अवधि"
+he = "משך חזותי ברירת מחדל"
 
 ["Delete Server"]
 en = "Delete Server"
@@ -968,6 +1018,7 @@ pl = "Usuń serwer"
 ar = "حذف الخادم"
 vi = "Xóa máy chủ"
 hi = "सर्वर हटाएँ"
+he = "מחק שרת"
 
 ["Delete selection"]
 en = "Delete selection"
@@ -987,6 +1038,7 @@ pl = "Usuń zaznaczenie"
 ar = "حذف المحدد"
 vi = "Xóa vùng chọn"
 hi = "चयन हटाएँ"
+he = "מחק בחירה"
 
 ["Device"]
 en = "Device"
@@ -1006,6 +1058,7 @@ pl = "Urządzenie"
 ar = "الجهاز"
 vi = "Thiết bị"
 hi = "डिवाइस"
+he = "התקן"
 
 ["Distance in pixels for timeline, beat, and preview snapping"]
 en = "Distance in pixels for timeline, beat, and preview snapping"
@@ -1025,6 +1078,7 @@ pl = "Odległość przyciągania dla osi czasu, rytmu i podglądu (w pikselach)"
 ar = "المسافة بالبكسل للمحاذاة التلقائية على الخط الزمني والإيقاع والمعاينة"
 vi = "Khoảng cách tính bằng pixel để bám dính trên dòng thời gian, nhịp và khung xem trước"
 hi = "टाइमलाइन, बीट और पूर्वावलोकन स्नैपिंग के लिए पिक्सेल में दूरी"
+he = "מרחק בפיקסלים להצמדה בציר הזמן, בפעימות ובתצוגה המקדימה"
 
 ["Drop shadow extent around the video frame in pixels"]
 en = "Drop shadow extent around the video frame in pixels"
@@ -1044,6 +1098,7 @@ pl = "Zasięg cienia wokół klatki wideo (w pikselach)"
 ar = "نطاق الظل الساقط حول إطار الفيديو بالبكسل"
 vi = "Độ rộng bóng đổ xung quanh khung video tính bằng pixel"
 hi = "वीडियो फ़्रेम के चारों ओर ड्रॉप शैडो का विस्तार (पिक्सेल में)"
+he = "גודל ההצללה סביב מסגרת הווידאו בפיקסלים"
 
 ["Edit Server"]
 en = "Edit Server"
@@ -1063,6 +1118,7 @@ pl = "Edytuj serwer"
 ar = "تعديل الخادم"
 vi = "Chỉnh sửa máy chủ"
 hi = "सर्वर संपादित करें"
+he = "ערוך שרת"
 
 ["External"]
 en = "External"
@@ -1082,6 +1138,7 @@ pl = "Zewnętrzne"
 ar = "خارجي"
 vi = "Bên ngoài"
 hi = "बाहरी"
+he = "חיצוני"
 
 ["Features"]
 en = "Features"
@@ -1101,6 +1158,7 @@ pl = "Funkcje"
 ar = "الميزات"
 vi = "Tính năng"
 hi = "सुविधाएँ"
+he = "תכונות"
 
 ["Fix typo: %{correction}"]
 en = "Fix typo: %{correction}"
@@ -1120,6 +1178,7 @@ pl = "Napraw literówkę: %{correction}"
 ar = "تصحيح الخطأ الإملائي: %{correction}"
 vi = "Sửa lỗi chính tả: %{correction}"
 hi = "टाइपो ठीक करें: %{correction}"
+he = "תקן שגיאת הקלדה: %{correction}"
 
 ["Font Size"]
 en = "Font Size"
@@ -1139,6 +1198,7 @@ pl = "Rozmiar czcionki"
 ar = "حجم الخط"
 vi = "Cỡ chữ"
 hi = "फ़ॉन्ट आकार"
+he = "גודל גופן"
 
 ["General"]
 en = "General"
@@ -1158,6 +1218,7 @@ pl = "Ogólne"
 ar = "عام"
 vi = "Chung"
 hi = "सामान्य"
+he = "כללי"
 
 ["Green"]
 en = "Green"
@@ -1177,6 +1238,7 @@ pl = "Zielony"
 ar = "أخضر"
 vi = "Xanh lá"
 hi = "हरा"
+he = "ירוק"
 
 ["Height"]
 en = "Height"
@@ -1196,6 +1258,7 @@ pl = "Wysokość"
 ar = "الارتفاع"
 vi = "Chiều cao"
 hi = "ऊँचाई"
+he = "גובה"
 
 ["Hexadecimal color"]
 en = "Hexadecimal color"
@@ -1215,6 +1278,7 @@ pl = "Kolor szesnastkowy"
 ar = "لون سداسي عشري"
 vi = "Mã màu thập lục phân"
 hi = "हेक्साडेसिमल रंग"
+he = "צבע הקסדצימלי"
 
 ["History"]
 en = "History"
@@ -1234,6 +1298,7 @@ pl = "Historia"
 ar = "السجل"
 vi = "Lịch sử"
 hi = "इतिहास"
+he = "היסטוריה"
 
 ["GPU Host Memory Budget"]
 en = "GPU Host Memory Budget"
@@ -1253,6 +1318,7 @@ pl = "Limit pamięci hosta dla GPU"
 ar = "ميزانية ذاكرة المضيف لوحدة معالجة الرسوميات (GPU)"
 vi = "Hạn mức bộ nhớ hệ thống cho GPU"
 hi = "GPU होस्ट मेमोरी बजट"
+he = "תקציב זיכרון מארח ל-GPU"
 
 ["Import Kdenlive as Shrimply Project"]
 en = "Import Kdenlive as Shrimply Project"
@@ -1272,6 +1338,7 @@ pl = "Importuj Kdenlive jako projekt Shrimply"
 ar = "استيراد Kdenlive كمشروع Shrimply"
 vi = "Nhập dự án Kdenlive thành dự án Shrimply"
 hi = "Kdenlive को Shrimply प्रोजेक्ट के रूप में आयात करें"
+he = "ייבא Kdenlive כפרויקט Shrimply"
 
 ["Import OTIO as Shrimply Project"]
 en = "Import OTIO as Shrimply Project"
@@ -1291,6 +1358,7 @@ pl = "Importuj OTIO jako projekt Shrimply"
 ar = "استيراد OTIO كمشروع Shrimply"
 vi = "Nhập OTIO thành dự án Shrimply"
 hi = "OTIO को Shrimply प्रोजेक्ट के रूप में आयात करें"
+he = "ייבא OTIO כפרויקט Shrimply"
 
 ["Import"]
 en = "Import"
@@ -1310,6 +1378,7 @@ pl = "Importuj"
 ar = "استيراد"
 vi = "Nhập"
 hi = "आयात करें"
+he = "ייבא"
 
 ["Inference Servers"]
 en = "Inference Servers"
@@ -1329,6 +1398,7 @@ pl = "Serwery inferencji"
 ar = "خوادم الاستدلال"
 vi = "Máy chủ suy luận"
 hi = "इन्फ़रेंस सर्वर"
+he = "שרתי הסקה"
 
 ["Jobs"]
 en = "Jobs"
@@ -1348,6 +1418,7 @@ pl = "Prace"
 ar = "المهام"
 vi = "Tác vụ"
 hi = "कार्य"
+he = "משימות"
 
 ["Shortcuts"]
 en = "Shortcuts"
@@ -1367,6 +1438,7 @@ pl = "Skróty"
 ar = "الاختصارات"
 vi = "Phím tắt"
 hi = "शॉर्टकट"
+he = "קיצורי דרך"
 
 ["Search settings"]
 en = "Search settings"
@@ -1386,6 +1458,7 @@ pl = "Szukaj ustawień"
 ar = "البحث في الإعدادات"
 vi = "Tìm kiếm cài đặt"
 hi = "सेटिंग्स खोजें"
+he = "חפש בהגדרות"
 
 ["All Shortcuts"]
 en = "All Shortcuts"
@@ -1405,6 +1478,7 @@ pl = "Wszystkie skróty"
 ar = "جميع الاختصارات"
 vi = "Tất cả phím tắt"
 hi = "सभी शॉर्टकट"
+he = "כל קיצורי הדרך"
 
 ["Reset All Shortcuts"]
 en = "Reset All Shortcuts"
@@ -1424,6 +1498,7 @@ pl = "Zresetuj wszystkie skróty"
 ar = "إعادة ضبط جميع الاختصارات"
 vi = "Đặt lại tất cả phím tắt"
 hi = "सभी शॉर्टकट रीसेट करें"
+he = "אפס את כל קיצורי הדרך"
 
 ["Reset All"]
 en = "Reset All"
@@ -1443,6 +1518,7 @@ pl = "Zresetuj wszystko"
 ar = "إعادة ضبط الكل"
 vi = "Đặt lại tất cả"
 hi = "सभी रीसेट करें"
+he = "אפס הכול"
 
 ["Restore the default shortcuts for every command?"]
 en = "Restore the default shortcuts for every command?"
@@ -1462,6 +1538,7 @@ pl = "Przywrócić domyślne skróty wszystkich poleceń?"
 ar = "هل تريد استعادة الاختصارات الافتراضية لجميع الأوامر؟"
 vi = "Khôi phục phím tắt mặc định cho mọi lệnh?"
 hi = "क्या प्रत्येक कमांड के लिए डिफ़ॉल्ट शॉर्टकट पुनर्स्थापित करें?"
+he = "לשחזר את קיצורי הדרך ברירת המחדל עבור כל הפקודות?"
 
 ["Search shortcuts"]
 en = "Search shortcuts"
@@ -1481,6 +1558,7 @@ pl = "Szukaj skrótów"
 ar = "البحث في الاختصارات"
 vi = "Tìm kiếm phím tắt"
 hi = "शॉर्टकट खोजें"
+he = "חפש קיצורי דרך"
 
 ["No results found"]
 en = "No results found"
@@ -1500,6 +1578,7 @@ pl = "Brak wyników"
 ar = "لم يتم العثور على نتائج"
 vi = "Không tìm thấy kết quả"
 hi = "कोई परिणाम नहीं मिला"
+he = "לא נמצאו תוצאות"
 
 ["Last edited %{date}"]
 en = "Last edited %{date}"
@@ -1519,6 +1598,7 @@ pl = "Ostatnio edytowano: %{date}"
 ar = "آخر تعديل %{date}"
 vi = "Chỉnh sửa lần cuối %{date}"
 hi = "अंतिम संपादन %{date}"
+he = "נערך לאחרונה: %{date}"
 
 ["Last Edited"]
 en = "Last Edited"
@@ -1538,6 +1618,7 @@ pl = "Ostatnia modyfikacja"
 ar = "آخر تعديل"
 vi = "Chỉnh sửa lần cuối"
 hi = "अंतिम संपादन"
+he = "נערך לאחרונה"
 
 ["Last edited time unavailable"]
 en = "Last edited time unavailable"
@@ -1557,6 +1638,7 @@ pl = "Data ostatniej modyfikacji niedostępna"
 ar = "وقت آخر تعديل غير متاح"
 vi = "Không có thời gian chỉnh sửa lần cuối"
 hi = "अंतिम संपादन का समय अनुपलब्ध"
+he = "זמן העריכה האחרונה אינו זמין"
 
 ["Learn more"]
 en = "Learn more"
@@ -1576,6 +1658,7 @@ pl = "Dowiedz się więcej"
 ar = "معرفة المزيد"
 vi = "Tìm hiểu thêm"
 hi = "अधिक जानें"
+he = "מידע נוסף"
 
 ["Light Blue"]
 en = "Light Blue"
@@ -1595,6 +1678,7 @@ pl = "Jasny niebieski"
 ar = "أزرق فاتح"
 vi = "Xanh dương nhạt"
 hi = "हल्का नीला"
+he = "כחול בהיר"
 
 ["Light Brown"]
 en = "Light Brown"
@@ -1614,6 +1698,7 @@ pl = "Jasny brązowy"
 ar = "بني فاتح"
 vi = "Nâu nhạt"
 hi = "हल्का भूरा"
+he = "חום בהיר"
 
 ["Light Gray 1"]
 en = "Light Gray 1"
@@ -1633,6 +1718,7 @@ pl = "Jasny szary 1"
 ar = "رمادي فاتح 1"
 vi = "Xám nhạt 1"
 hi = "हल्का धूसर 1"
+he = "אפור בהיר 1"
 
 ["Light Gray 2"]
 en = "Light Gray 2"
@@ -1652,6 +1738,7 @@ pl = "Jasny szary 2"
 ar = "رمادي فاتح 2"
 vi = "Xám nhạt 2"
 hi = "हल्का धूसर 2"
+he = "אפור בהיר 2"
 
 ["Light Gray 3"]
 en = "Light Gray 3"
@@ -1671,6 +1758,7 @@ pl = "Jasny szary 3"
 ar = "رمادي فاتح 3"
 vi = "Xám nhạt 3"
 hi = "हल्का धूसर 3"
+he = "אפור בהיר 3"
 
 ["Light Gray 4"]
 en = "Light Gray 4"
@@ -1690,6 +1778,7 @@ pl = "Jasny szary 4"
 ar = "رمادي فاتح 4"
 vi = "Xám nhạt 4"
 hi = "हल्का धूसर 4"
+he = "אפור בהיר 4"
 
 ["Light Green"]
 en = "Light Green"
@@ -1709,6 +1798,7 @@ pl = "Jasny zielony"
 ar = "أخضر فاتح"
 vi = "Xanh lá nhạt"
 hi = "हल्का हरा"
+he = "ירוק בהיר"
 
 ["Light Orange"]
 en = "Light Orange"
@@ -1728,6 +1818,7 @@ pl = "Jasny pomarańczowy"
 ar = "برتقالي فاتح"
 vi = "Cam nhạt"
 hi = "हल्का नारंगी"
+he = "כתום בהיר"
 
 ["Light Purple"]
 en = "Light Purple"
@@ -1747,6 +1838,7 @@ pl = "Jasny fioletowy"
 ar = "أرجواني فاتح"
 vi = "Tím nhạt"
 hi = "हल्का बैंगनी"
+he = "סגול בהיר"
 
 ["Light Red"]
 en = "Light Red"
@@ -1766,6 +1858,7 @@ pl = "Jasny czerwony"
 ar = "أحمر فاتح"
 vi = "Đỏ nhạt"
 hi = "हल्का लाल"
+he = "אדום בהיר"
 
 ["Light Yellow"]
 en = "Light Yellow"
@@ -1785,6 +1878,7 @@ pl = "Jasny żółty"
 ar = "أصفر فاتح"
 vi = "Vàng nhạt"
 hi = "हल्का पीला"
+he = "צהוב בהיר"
 
 ["Loading project…"]
 en = "Loading project…"
@@ -1804,6 +1898,7 @@ pl = "Ładowanie projektu…"
 ar = "جارٍ تحميل المشروع…"
 vi = "Đang tải dự án…"
 hi = "प्रोजेक्ट लोड हो रहा है…"
+he = "טוען פרויקט…"
 
 ["Lock ratio"]
 en = "Lock ratio"
@@ -1823,6 +1918,7 @@ pl = "Zablokuj proporcje"
 ar = "قفل نسبة العرض إلى الارتفاع"
 vi = "Khóa tỷ lệ"
 hi = "अनुपात लॉक करें"
+he = "נעל יחס"
 
 ["Maximum number of active video decoder sessions"]
 en = "Maximum number of active video decoder sessions"
@@ -1842,6 +1938,7 @@ pl = "Maksymalna liczba aktywnych sesji dekodera wideo"
 ar = "أقصى عدد لجلسات فك ترميز الفيديو النشطة"
 vi = "Số phiên giải mã video hoạt động tối đa"
 hi = "सक्रिय वीडियो डिकोडर सत्रों की अधिकतम संख्या"
+he = "מספר מרבי של הפעלות פעילות של מפענח וידאו"
 
 ["New Project"]
 en = "New Project"
@@ -1861,6 +1958,7 @@ pl = "Nowy projekt"
 ar = "مشروع جديد"
 vi = "Dự án mới"
 hi = "नया प्रोजेक्ट"
+he = "פרויקט חדש"
 
 ["No Matching Projects"]
 en = "No Matching Projects"
@@ -1880,6 +1978,7 @@ pl = "Brak pasujących projektów"
 ar = "لا توجد مشاريع مطابقة"
 vi = "Không có dự án phù hợp"
 hi = "कोई मेल खाने वाला प्रोजेक्ट नहीं"
+he = "אין פרויקטים תואמים"
 
 ["Not configured"]
 en = "Not configured"
@@ -1899,6 +1998,7 @@ pl = "Nie skonfigurowano"
 ar = "غير مهيأ"
 vi = "Chưa cấu hình"
 hi = "कॉन्फ़िगर नहीं किया गया"
+he = "לא מוגדר"
 
 ["OTIO Project Settings"]
 en = "OTIO Project Settings"
@@ -1918,6 +2018,7 @@ pl = "Ustawienia projektu OTIO"
 ar = "إعدادات مشروع OTIO"
 vi = "Cài đặt dự án OTIO"
 hi = "OTIO प्रोजेक्ट सेटिंग्स"
+he = "הגדרות פרויקט OTIO"
 
 ["OTIO does not include the Kdenlive project profile."]
 en = "OTIO does not include the Kdenlive project profile."
@@ -1937,6 +2038,7 @@ pl = "OTIO nie zawiera profilu projektu Kdenlive."
 ar = "لا يتضمن OTIO ملف تعريف مشروع Kdenlive."
 vi = "OTIO không bao gồm hồ sơ dự án Kdenlive."
 hi = "OTIO में Kdenlive प्रोजेक्ट प्रोफ़ाइल शामिल नहीं है।"
+he = "OTIO אינו כולל את פרופיל הפרויקט של Kdenlive."
 
 ["OTIO imported with limitations"]
 en = "OTIO imported with limitations"
@@ -1956,6 +2058,7 @@ pl = "OTIO zimportowane z ograniczeniami"
 ar = "تم استيراد OTIO مع وجود قيود"
 vi = "Đã nhập OTIO với một số giới hạn"
 hi = "OTIO सीमाओं के साथ आयात किया गया"
+he = "OTIO יובא עם מגבלות"
 
 ["Open Project"]
 en = "Open Project"
@@ -1975,6 +2078,7 @@ pl = "Otwórz projekt"
 ar = "فتح مشروع"
 vi = "Mở dự án"
 hi = "प्रोजेक्ट खोलें"
+he = "פתח פרויקט"
 
 ["Open Project…"]
 en = "Open Project…"
@@ -1994,6 +2098,7 @@ pl = "Otwórz projekt…"
 ar = "فتح مشروع…"
 vi = "Mở dự án…"
 hi = "प्रोजेक्ट खोलें…"
+he = "פתח פרויקט…"
 
 ["Open the GTK color picker"]
 en = "Open the GTK color picker"
@@ -2013,6 +2118,7 @@ pl = "Otwórz okno wyboru koloru GTK"
 ar = "فتح منتقي الألوان لـ GTK"
 vi = "Mở bộ chọn màu GTK"
 hi = "GTK रंग चयनकर्ता खोलें"
+he = "פתח את בורר הצבעים של GTK"
 
 ["Orange"]
 en = "Orange"
@@ -2032,6 +2138,7 @@ pl = "Pomarańczowy"
 ar = "برتقالي"
 vi = "Cam"
 hi = "नारंगी"
+he = "כתום"
 
 ["Pick a color from the screen"]
 en = "Pick a color from the screen"
@@ -2051,6 +2158,7 @@ pl = "Wybierz kolor z ekranu"
 ar = "التقاط لون من الشاشة"
 vi = "Lấy màu từ màn hình"
 hi = "स्क्रीन से रंग चुनें"
+he = "דגום צבע מהמסך"
 
 ["Play / Pause"]
 en = "Play / Pause"
@@ -2070,6 +2178,7 @@ pl = "Odtwórz / Wstrzymaj"
 ar = "تشغيل / إيقاف مؤقت"
 vi = "Phát / Tạm dừng"
 hi = "चलाएँ / रोकें"
+he = "נגן / השהה"
 
 ["Preferences"]
 en = "Preferences"
@@ -2089,6 +2198,7 @@ pl = "Preferencje"
 ar = "التفضيلات"
 vi = "Tùy chọn"
 hi = "प्राथमिकताएँ"
+he = "העדפות"
 
 ["Properties"]
 en = "Properties"
@@ -2108,6 +2218,7 @@ pl = "Właściwości"
 ar = "الخصائص"
 vi = "Thuộc tính"
 hi = "गुण"
+he = "מאפיינים"
 
 ["Inspect"]
 en = "Inspect"
@@ -2127,6 +2238,7 @@ pl = "Sprawdź"
 ar = "فحص"
 vi = "Kiểm tra"
 hi = "निरीक्षण करें"
+he = "בדיקה"
 
 ["Preview"]
 en = "Preview"
@@ -2146,6 +2258,7 @@ pl = "Podgląd"
 ar = "معاينة"
 vi = "Xem trước"
 hi = "पूर्वावलोकन"
+he = "תצוגה מקדימה"
 
 ["No preview available"]
 en = "No preview available"
@@ -2165,6 +2278,7 @@ pl = "Podgląd niedostępny"
 ar = "المعاينة غير متاحة"
 vi = "Không có bản xem trước"
 hi = "कोई पूर्वावलोकन उपलब्ध नहीं"
+he = "אין תצוגה מקדימה זמינה"
 
 ["Project Name"]
 en = "Project Name"
@@ -2184,6 +2298,7 @@ pl = "Nazwa projektu"
 ar = "اسم المشروع"
 vi = "Tên dự án"
 hi = "प्रोजेक्ट का नाम"
+he = "שם הפרויקט"
 
 ["Project Settings"]
 en = "Project Settings"
@@ -2203,6 +2318,7 @@ pl = "Ustawienia projektu"
 ar = "إعدادات المشروع"
 vi = "Cài đặt dự án"
 hi = "प्रोजेक्ट सेटिंग्स"
+he = "הגדרות פרויקט"
 
 ["Project options"]
 en = "Project options"
@@ -2222,6 +2338,7 @@ pl = "Opcje projektu"
 ar = "خيارات المشروع"
 vi = "Tùy chọn dự án"
 hi = "प्रोजेक्ट विकल्प"
+he = "אפשרויות פרויקט"
 
 ["Project saved to the new location"]
 en = "Project saved to the new location"
@@ -2241,6 +2358,7 @@ pl = "Zapisano projekt w nowym miejscu"
 ar = "تم حفظ المشروع في الموقع الجديد"
 vi = "Đã lưu dự án vào vị trí mới"
 hi = "प्रोजेक्ट नए स्थान पर सहेजा गया"
+he = "הפרויקט נשמר במיקום החדש"
 
 ["Protocol"]
 en = "Protocol"
@@ -2260,6 +2378,7 @@ pl = "Protokół"
 ar = "البروتوكول"
 vi = "Giao thức"
 hi = "प्रोटोकॉल"
+he = "פרוטוקול"
 
 ["Purple"]
 en = "Purple"
@@ -2279,6 +2398,7 @@ pl = "Fioletowy"
 ar = "أرجواني"
 vi = "Tím"
 hi = "बैंगनी"
+he = "סגול"
 
 ["Reading and converting Kdenlive timeline…"]
 en = "Reading and converting Kdenlive timeline…"
@@ -2298,6 +2418,7 @@ pl = "Odczytywanie i konwertowanie osi czasu Kdenlive…"
 ar = "جارٍ قراءة المخطط الزمني لـ Kdenlive وتحويله…"
 vi = "Đang đọc và chuyển đổi dòng thời gian Kdenlive…"
 hi = "Kdenlive टाइमलाइन पढ़ी और रूपांतरित की जा रही है…"
+he = "קורא וממיר את ציר הזמן של Kdenlive…"
 
 ["Recent"]
 en = "Recent"
@@ -2317,6 +2438,7 @@ pl = "Ostatnie"
 ar = "الأخيرة"
 vi = "Gần đây"
 hi = "हाल के"
+he = "אחרונים"
 
 ["Red"]
 en = "Red"
@@ -2336,6 +2458,7 @@ pl = "Czerwony"
 ar = "أحمر"
 vi = "Đỏ"
 hi = "लाल"
+he = "אדום"
 
 ["Redo"]
 en = "Redo"
@@ -2355,6 +2478,7 @@ pl = "Ponów"
 ar = "إعادة"
 vi = "Làm lại"
 hi = "पुनः करें"
+he = "בצע שוב"
 
 ["Replace selected item properties"]
 en = "Replace selected item properties"
@@ -2374,6 +2498,7 @@ pl = "Zastąp właściwości zaznaczonego elementu"
 ar = "استبدال خصائص العنصر المحدد"
 vi = "Thay thế thuộc tính mục đã chọn"
 hi = "चयनित आइटम के गुण बदलें"
+he = "החלף מאפיינים של הפריט הנבחר"
 
 ["Reserved memory"]
 en = "Reserved memory"
@@ -2393,6 +2518,7 @@ pl = "Pamięć zarezerwowana"
 ar = "الذاكرة المحجوزة"
 vi = "Bộ nhớ dự trữ"
 hi = "आरक्षित मेमोरी"
+he = "זיכרון שמור"
 
 ["Retry"]
 en = "Retry"
@@ -2412,6 +2538,7 @@ pl = "Spróbuj ponownie"
 ar = "إعادة المحاولة"
 vi = "Thử lại"
 hi = "पुनः प्रयास करें"
+he = "נסה שוב"
 
 ["Ripple cut"]
 en = "Ripple cut"
@@ -2431,6 +2558,7 @@ pl = "Cięcie z przesunięciem"
 ar = "قص متموج"
 vi = "Cắt dồn"
 hi = "रिपल कट"
+he = "גזירת אדוות"
 
 ["Ripple trim selected clip to playhead"]
 en = "Ripple trim selected clip to playhead"
@@ -2450,6 +2578,7 @@ pl = "Przytnij wybrany klip z przesunięciem do głowicy odtwarzania"
 ar = "تقليم متموج للمقطع المحدد إلى رأس التشغيل"
 vi = "Cắt gọt dồn clip đã chọn đến đầu phát"
 hi = "चयनित क्लिप को प्लेहेड तक रिपल ट्रिम करें"
+he = "קיצוץ אדוות של הקליפ הנבחר לראש ההשמעה"
 
 ["Saturation and value"]
 en = "Saturation and value"
@@ -2469,6 +2598,7 @@ pl = "Nasycenie i wartość"
 ar = "التشبع والقيمة"
 vi = "Độ bão hòa và độ sáng"
 hi = "संतृप्ति और मान"
+he = "רוויה ובהירות"
 
 ["Save As"]
 en = "Save As"
@@ -2488,6 +2618,7 @@ pl = "Zapisz jako"
 ar = "حفظ باسم"
 vi = "Lưu thành"
 hi = "इस रूप में सहेजें"
+he = "שמור בשם"
 
 ["Save As…"]
 en = "Save As…"
@@ -2507,6 +2638,7 @@ pl = "Zapisz jako…"
 ar = "حفظ باسم…"
 vi = "Lưu thành…"
 hi = "इस रूप में सहेजें…"
+he = "שמור בשם…"
 
 ["Save Project As"]
 en = "Save Project As"
@@ -2526,6 +2658,7 @@ pl = "Zapisz projekt jako"
 ar = "حفظ المشروع باسم"
 vi = "Lưu dự án thành"
 hi = "प्रोजेक्ट को इस रूप में सहेजें"
+he = "שמור פרויקט בשם"
 
 ["Save"]
 en = "Save"
@@ -2545,6 +2678,7 @@ pl = "Zapisz"
 ar = "حفظ"
 vi = "Lưu"
 hi = "सहेजें"
+he = "שמור"
 
 ["Select color"]
 en = "Select color"
@@ -2564,6 +2698,7 @@ pl = "Wybierz kolor"
 ar = "تحديد اللون"
 vi = "Chọn màu"
 hi = "रंग चुनें"
+he = "בחר צבע"
 
 ["Selected Server"]
 en = "Selected Server"
@@ -2583,6 +2718,7 @@ pl = "Zaznaczony serwer"
 ar = "الخادم المحدد"
 vi = "Máy chủ đã chọn"
 hi = "चयनित सर्वर"
+he = "שרת נבחר"
 
 ["Server URL"]
 en = "Server URL"
@@ -2602,6 +2738,7 @@ pl = "URL serwera"
 ar = "عنوان URL للخادم"
 vi = "URL máy chủ"
 hi = "सर्वर URL"
+he = "כתובת URL של השרת"
 
 ["Server does not support device selection"]
 en = "Server does not support device selection"
@@ -2621,6 +2758,7 @@ pl = "Serwer nie obsługuje wyboru urządzenia"
 ar = "الخادم لا يدعم اختيار الجهاز"
 vi = "Máy chủ không hỗ trợ chọn thiết bị"
 hi = "सर्वर डिवाइस चयन का समर्थन नहीं करता"
+he = "השרת אינו תומך בבחירת התקן"
 
 ["Server menu"]
 en = "Server menu"
@@ -2640,6 +2778,7 @@ pl = "Menu serwera"
 ar = "قائمة الخادم"
 vi = "Menu máy chủ"
 hi = "सर्वर मेनू"
+he = "תפריט שרת"
 
 ["Shadow Size"]
 en = "Shadow Size"
@@ -2659,6 +2798,7 @@ pl = "Rozmiar cienia"
 ar = "حجم الظل"
 vi = "Kích thước bóng đổ"
 hi = "छाया का आकार"
+he = "גודל צל"
 
 ["Show Keyboard Shortcuts"]
 en = "Show Keyboard Shortcuts"
@@ -2678,6 +2818,7 @@ pl = "Pokaż skróty klawiszowe"
 ar = "عرض اختصارات لوحة المفاتيح"
 vi = "Hiện phím tắt"
 hi = "कीबोर्ड शॉर्टकट दिखाएँ"
+he = "הצג קיצורי מקלדת"
 
 ["Show in Files"]
 en = "Show in Files"
@@ -2697,6 +2838,7 @@ pl = "Pokaż w plikach"
 ar = "عرض في الملفات"
 vi = "Hiện trong Tệp"
 hi = "फ़ाइलों में दिखाएँ"
+he = "הצג בקבצים"
 
 ["Shrimply projects"]
 en = "Shrimply projects"
@@ -2716,6 +2858,7 @@ pl = "Projekty Shrimply"
 ar = "مشاريع Shrimply"
 vi = "Dự án Shrimply"
 hi = "Shrimply प्रोजेक्ट"
+he = "פרויקטים של Shrimply"
 
 ["Shrimply supports only some Kdenlive features. Unsupported content may be changed or omitted."]
 en = "Shrimply supports only some Kdenlive features. Unsupported content may be changed or omitted."
@@ -2735,6 +2878,7 @@ pl = "Shrimply obsługuje tylko niektóre funkcje Kdenlive. Nieobsługiwana zawa
 ar = "يدعم Shrimply بعض ميزات Kdenlive فقط. قد يتم تغيير المحتوى غير المدعوم أو حذفه."
 vi = "Shrimply chỉ hỗ trợ một số tính năng của Kdenlive. Nội dung không được hỗ trợ có thể bị thay đổi hoặc bỏ qua."
 hi = "Shrimply केवल कुछ Kdenlive सुविधाओं का समर्थन करता है। असमर्थित सामग्री बदली या छोड़ी जा सकती है।"
+he = "Shrimply תומך רק בחלק מתכונות Kdenlive. תוכן שאינו נתמך עשוי להשתנות או להישמט."
 
 ["Snap Attraction Radius"]
 en = "Snap Attraction Radius"
@@ -2754,6 +2898,7 @@ pl = "Promień przyciągania"
 ar = "نصف قطر الجذب للمحاذاة التلقائية"
 vi = "Bán kính bám dính"
 hi = "स्नैप आकर्षण त्रिज्या"
+he = "רדיוס משיכה להצמדה"
 
 ["Space around the video frame in pixels"]
 en = "Space around the video frame in pixels"
@@ -2773,6 +2918,7 @@ pl = "Przestrzeń dookoła klatki wideo (w pikselach)"
 ar = "المساحة حول إطار الفيديو بالبكسل"
 vi = "Khoảng trống xung quanh khung video tính bằng pixel"
 hi = "वीडियो फ़्रेम के चारों ओर रिक्त स्थान (पिक्सेल में)"
+he = "מרווח סביב מסגרת הווידאו בפיקסלים"
 
 ["Split all clips and select left"]
 en = "Split all clips and select left"
@@ -2792,6 +2938,7 @@ pl = "Podziel wszystkie klipy i zaznacz lewą stronę"
 ar = "تقسيم جميع المقاطع وتحديد الجزء الأيسر"
 vi = "Tách tất cả clip và chọn phần bên trái"
 hi = "सभी क्लिप विभाजित करें और बायाँ चुनें"
+he = "פצל את כל הקליפים ובחר משמאל"
 
 ["Split all clips at playhead"]
 en = "Split all clips at playhead"
@@ -2811,6 +2958,7 @@ pl = "Podziel wszystkie klipy w miejscu głowicy odtwarzania"
 ar = "تقسيم جميع المقاطع عند رأس التشغيل"
 vi = "Tách tất cả clip tại đầu phát"
 hi = "प्लेहेड पर सभी क्लिप विभाजित करें"
+he = "פצל את כל הקליפים בראש ההשמעה"
 
 ["Maximum system RAM available for CUDA spill and reconstructible GPU resources"]
 en = "Maximum system RAM available for CUDA spill and reconstructible GPU resources"
@@ -2830,6 +2978,7 @@ pl = "Maksymalna ilość pamięci RAM dostępnej na potrzeby CUDA spill i zasob�
 ar = "أقصى ذاكرة وصول عشوائي (RAM) للنظام متاحة لفيض CUDA وموارد GPU القابلة لإعادة البناء"
 vi = "Dung lượng RAM hệ thống tối đa dành cho tràn bộ nhớ CUDA và tài nguyên GPU có thể tái tạo"
 hi = "CUDA स्पिल और पुनर्निर्माण योग्य GPU संसाधनों के लिए उपलब्ध अधिकतम सिस्टम RAM"
+he = "זיכרון RAM מרבי של המערכת הזמין לגלישת CUDA ולמשאבי GPU הניתנים לשחזור"
 
 ["Step playback"]
 en = "Step playback"
@@ -2849,6 +2998,7 @@ pl = "Odtwarzanie klatka po klatce"
 ar = "تشغيل خطوة بخطوة"
 vi = "Phát từng khung hình"
 hi = "चरणबद्ध प्लेबैक"
+he = "השמעה בצעדים"
 
 ["Stop Other Editor"]
 en = "Stop Other Editor"
@@ -2868,6 +3018,7 @@ pl = "Zatrzymaj inny edytor"
 ar = "إيقاف المحرر الآخر"
 vi = "Dừng trình chỉnh sửa khác"
 hi = "अन्य संपादक बंद करें"
+he = "עצור עורך אחר"
 
 ["Temporal Decoder Pool Size"]
 en = "Temporal Decoder Pool Size"
@@ -2887,6 +3038,7 @@ pl = "Rozmiar puli dekoderów temporalnych"
 ar = "حجم مجمع أجهزة فك الترميز الزمنية"
 vi = "Kích thước nhóm giải mã theo thời gian"
 hi = "टेम्पोरल डिकोडर पूल आकार"
+he = "גודל מאגר מפענחים טמפורלי"
 
 ["Timeline"]
 en = "Timeline"
@@ -2906,6 +3058,7 @@ pl = "Oś czasu"
 ar = "الخط الزمني"
 vi = "Dòng thời gian"
 hi = "टाइमलाइन"
+he = "ציר זמן"
 
 ["Toggle Inspector"]
 en = "Toggle Inspector"
@@ -2925,6 +3078,7 @@ pl = "Pokaż/ukryj inspektor"
 ar = "تبديل إظهار الفاحص"
 vi = "Bật/tắt trình kiểm tra"
 hi = "इंस्पेक्टर टॉगल करें"
+he = "הצג/הסתר מפקח"
 
 ["Toggle Timeline"]
 en = "Toggle Timeline"
@@ -2944,6 +3098,7 @@ pl = "Pokaż/ukryj oś czasu"
 ar = "تبديل إظهار الخط الزمني"
 vi = "Bật/tắt dòng thời gian"
 hi = "टाइमलाइन टॉगल करें"
+he = "הצג/הסתר ציר זמן"
 
 ["Toggle timeline zoom"]
 en = "Toggle timeline zoom"
@@ -2963,6 +3118,7 @@ pl = "Przełącz powiększenie osi czasu"
 ar = "تبديل تكبير الخط الزمني"
 vi = "Bật/tắt thu phóng dòng thời gian"
 hi = "टाइमलाइन ज़ूम टॉगल करें"
+he = "החלף זום בציר הזמן"
 
 ["Torch"]
 en = "Torch"
@@ -2982,6 +3138,7 @@ pl = "Torch"
 ar = "Torch"
 vi = "Torch"
 hi = "Torch"
+he = "Torch"
 
 ["Unavailable"]
 en = "Unavailable"
@@ -3001,6 +3158,7 @@ pl = "Niedostępne"
 ar = "غير متاح"
 vi = "Không khả dụng"
 hi = "अनुपलब्ध"
+he = "לא זמין"
 
 ["Undo"]
 en = "Undo"
@@ -3020,6 +3178,7 @@ pl = "Cofnij"
 ar = "تراجع"
 vi = "Hoàn tác"
 hi = "पूर्ववत करें"
+he = "בטל"
 
 ["Untitled Project"]
 en = "Untitled Project"
@@ -3039,6 +3198,7 @@ pl = "Projekt bez tytułu"
 ar = "مشروع بدون عنوان"
 vi = "Dự án chưa đặt tên"
 hi = "शीर्षकहीन प्रोजेक्ट"
+he = "פרויקט ללא שם"
 
 ["Use this server"]
 en = "Use this server"
@@ -3058,6 +3218,7 @@ pl = "Użyj tego serwera"
 ar = "استخدام هذا الخادم"
 vi = "Dùng máy chủ này"
 hi = "इस सर्वर का उपयोग करें"
+he = "השתמש בשרת זה"
 
 ["Validating imported project…"]
 en = "Validating imported project…"
@@ -3077,6 +3238,7 @@ pl = "Weryfikowanie importowanego projektu…"
 ar = "جارٍ التحقق من صحة المشروع المستورد…"
 vi = "Đang xác thực dự án đã nhập…"
 hi = "आयातित प्रोजेक्ट सत्यापित किया जा रहा है…"
+he = "מאמת פרויקט מיובא…"
 
 ["Version %{version}"]
 en = "Version %{version}"
@@ -3096,6 +3258,7 @@ pl = "Wersja %{version}"
 ar = "الإصدار %{version}"
 vi = "Phiên bản %{version}"
 hi = "संस्करण %{version}"
+he = "גרסה %{version}"
 
 ["Very Dark Blue"]
 en = "Very Dark Blue"
@@ -3115,6 +3278,7 @@ pl = "Bardzo ciemny niebieski"
 ar = "أزرق داكن جداً"
 vi = "Xanh dương rất đậm"
 hi = "बहुत गहरा नीला"
+he = "כחול כהה מאוד"
 
 ["Very Dark Brown"]
 en = "Very Dark Brown"
@@ -3134,6 +3298,7 @@ pl = "Bardzo ciemny brązowy"
 ar = "بني داكن جداً"
 vi = "Nâu rất đậm"
 hi = "बहुत गहरा भूरा"
+he = "חום כהה מאוד"
 
 ["Very Dark Green"]
 en = "Very Dark Green"
@@ -3153,6 +3318,7 @@ pl = "Bardzo ciemny zielony"
 ar = "أخضر داكن جداً"
 vi = "Xanh lá rất đậm"
 hi = "बहुत गहरा हरा"
+he = "ירוק כהה מאוד"
 
 ["Very Dark Orange"]
 en = "Very Dark Orange"
@@ -3172,6 +3338,7 @@ pl = "Bardzo ciemny pomarańczowy"
 ar = "برتقالي داكن جداً"
 vi = "Cam rất đậm"
 hi = "बहुत गहरा नारंगी"
+he = "כתום כהה מאוד"
 
 ["Very Dark Purple"]
 en = "Very Dark Purple"
@@ -3191,6 +3358,7 @@ pl = "Bardzo ciemny fioletowy"
 ar = "أرجواني داكن جداً"
 vi = "Tím rất đậm"
 hi = "बहुत गहरा बैंगनी"
+he = "סגול כהה מאוד"
 
 ["Very Dark Red"]
 en = "Very Dark Red"
@@ -3210,6 +3378,7 @@ pl = "Bardzo ciemny czerwony"
 ar = "أحمر داكن جداً"
 vi = "Đỏ rất đậm"
 hi = "बहुत गहरा लाल"
+he = "אדום כהה מאוד"
 
 ["Very Dark Yellow"]
 en = "Very Dark Yellow"
@@ -3229,6 +3398,7 @@ pl = "Bardzo ciemny żółty"
 ar = "أصفر داكن جداً"
 vi = "Vàng rất đậm"
 hi = "बहुत गहरा पीला"
+he = "צהוב כהה מאוד"
 
 ["Very Light Blue"]
 en = "Very Light Blue"
@@ -3248,6 +3418,7 @@ pl = "Bardzo jasny niebieski"
 ar = "أزرق فاتح جداً"
 vi = "Xanh dương rất nhạt"
 hi = "बहुत हल्का नीला"
+he = "כחול בהיר מאוד"
 
 ["Very Light Brown"]
 en = "Very Light Brown"
@@ -3267,6 +3438,7 @@ pl = "Bardzo jasny brązowy"
 ar = "بني فاتح جداً"
 vi = "Nâu rất nhạt"
 hi = "बहुत हल्का भूरा"
+he = "חום בהיר מאוד"
 
 ["Very Light Green"]
 en = "Very Light Green"
@@ -3286,6 +3458,7 @@ pl = "Bardzo jasny zielony"
 ar = "أخضر فاتح جداً"
 vi = "Xanh lá rất nhạt"
 hi = "बहुत हल्का हरा"
+he = "ירוק בהיר מאוד"
 
 ["Very Light Orange"]
 en = "Very Light Orange"
@@ -3305,6 +3478,7 @@ pl = "Bardzo jasny pomarańczowy"
 ar = "برتقالي فاتح جداً"
 vi = "Cam rất nhạt"
 hi = "बहुत हल्का नारंगी"
+he = "כתום בהיר מאוד"
 
 ["Very Light Purple"]
 en = "Very Light Purple"
@@ -3324,6 +3498,7 @@ pl = "Bardzo jasny fioletowy"
 ar = "أرجواني فاتح جداً"
 vi = "Tím rất nhạt"
 hi = "बहुत हल्का बैंगनी"
+he = "סגול בהיר מאוד"
 
 ["Very Light Red"]
 en = "Very Light Red"
@@ -3343,6 +3518,7 @@ pl = "Bardzo jasny czerwony"
 ar = "أحمر فاتح جداً"
 vi = "Đỏ rất nhạt"
 hi = "बहुत हल्का लाल"
+he = "אדום בהיר מאוד"
 
 ["Very Light Yellow"]
 en = "Very Light Yellow"
@@ -3362,6 +3538,7 @@ pl = "Bardzo jasny żółty"
 ar = "أصفر فاتح جداً"
 vi = "Vàng rất nhạt"
 hi = "बहुत हल्का पीला"
+he = "צהוב בהיר מאוד"
 
 ["White"]
 en = "White"
@@ -3381,6 +3558,7 @@ pl = "Biały"
 ar = "أبيض"
 vi = "Trắng"
 hi = "सफ़ेद"
+he = "לבן"
 
 ["Workers"]
 en = "Workers"
@@ -3400,6 +3578,7 @@ pl = "Procesy robocze"
 ar = "عمليات المعالجة"
 vi = "Luồng xử lý"
 hi = "वर्कर"
+he = "תהליכי עבודה"
 
 ["Writing Shrimply project…"]
 en = "Writing Shrimply project…"
@@ -3419,6 +3598,7 @@ pl = "Zapisywanie projektu Shrimply…"
 ar = "جارٍ كتابة مشروع Shrimply…"
 vi = "Đang ghi dự án Shrimply…"
 hi = "Shrimply प्रोजेक्ट लिखा जा रहा है…"
+he = "כותב פרויקט Shrimply…"
 
 ["Yellow"]
 en = "Yellow"
@@ -3438,6 +3618,7 @@ pl = "Żółty"
 ar = "أصفر"
 vi = "Vàng"
 hi = "पीला"
+he = "צהוב"
 
 ["%{project} — %{action}"]
 en = "%{project} — %{action}"
@@ -3457,6 +3638,7 @@ pl = "%{project} — %{action}"
 ar = "%{project} — %{action}"
 vi = "%{project} — %{action}"
 hi = "%{project} — %{action}"
+he = "%{project} — %{action}"
 
 ["%{project} — Saving"]
 en = "%{project} — Saving"
@@ -3476,6 +3658,7 @@ pl = "%{project} — Zapisywanie"
 ar = "%{project} — جارٍ الحفظ"
 vi = "%{project} — Đang lưu"
 hi = "%{project} — सहेजा जा रहा है"
+he = "%{project} — שומר"
 
 ["%{project} — Unsaved"]
 en = "%{project} — Unsaved"
@@ -3495,6 +3678,7 @@ pl = "%{project} — Nie zapisano"
 ar = "%{project} — غير محفوظ"
 vi = "%{project} — Chưa lưu"
 hi = "%{project} — सहेजा नहीं गया"
+he = "%{project} — לא נשמר"
 
 ["%{project} — Unsaved — Save failed"]
 en = "%{project} — Unsaved — Save failed"
@@ -3514,6 +3698,7 @@ pl = "%{project} — Nie zapisano — Zapis nieudany"
 ar = "%{project} — غير محفوظ — فشل الحفظ"
 vi = "%{project} — Chưa lưu — Lưu thất bại"
 hi = "%{project} — सहेजा नहीं गया — सहेजना विफल"
+he = "%{project} — לא נשמר — השמירה נכשלה"
 
 ["%{runtime} · Available"]
 en = "%{runtime} · Available"
@@ -3533,6 +3718,7 @@ pl = "%{runtime} · Dostępne"
 ar = "%{runtime} · متاح"
 vi = "%{runtime} · Khả dụng"
 hi = "%{runtime} · उपलब्ध"
+he = "%{runtime} · זמין"
 
 ["%{queued} queued · %{active} active"]
 en = "%{queued} queued · %{active} active"
@@ -3552,6 +3738,7 @@ pl = "%{queued} w kolejce · %{active} aktywne"
 ar = "%{queued} في قائمة الانتظار · %{active} نشطة"
 vi = "%{queued} đang chờ · %{active} đang chạy"
 hi = "%{queued} कतार में · %{active} सक्रिय"
+he = "%{queued} בתור · %{active} פעילים"
 
 ["Project is in use"]
 en = "Project is in use"
@@ -3571,6 +3758,7 @@ pl = "Projekt jest w użyciu"
 ar = "المشروع قيد الاستخدام"
 vi = "Dự án đang được sử dụng"
 hi = "प्रोजेक्ट उपयोग में है"
+he = "הפרויקט בשימוש"
 
 ["Shrimply"]
 en = "Shrimply"
@@ -3590,6 +3778,7 @@ pl = "Shrimply"
 ar = "Shrimply"
 vi = "Shrimply"
 hi = "Shrimply"
+he = "Shrimply"
 
 ["—"]
 en = "—"
@@ -3609,6 +3798,7 @@ pl = "—"
 ar = "—"
 vi = "—"
 hi = "—"
+he = "—"
 
 ["Bilinear"]
 en = "Bilinear"
@@ -3628,6 +3818,7 @@ pl = "Dwuliniowe"
 ar = "ثنائي الخطي"
 vi = "Song tuyến tính"
 hi = "बाइलीनियर"
+he = "דו-ליניארי"
 
 ["Filter used when the preview is larger than the video"]
 en = "Filter used when the preview is larger than the video"
@@ -3647,6 +3838,7 @@ pl = "Filtr używany, gdy podgląd jest większy niż wideo"
 ar = "المرشح المستخدم عندما تكون المعاينة أكبر من الفيديو"
 vi = "Bộ lọc dùng khi khung xem trước lớn hơn video"
 hi = "पूर्वावलोकन वीडियो से बड़ा होने पर प्रयुक्त फ़िल्टर"
+he = "מסנן בשימוש כאשר התצוגה המקדימה גדולה מהווידאו"
 
 ["Filter used when the preview is smaller than the video"]
 en = "Filter used when the preview is smaller than the video"
@@ -3666,6 +3858,7 @@ pl = "Filtr używany, gdy podgląd jest mniejszy niż wideo"
 ar = "المرشح المستخدم عندما تكون المعاينة أصغر من الفيديو"
 vi = "Bộ lọc dùng khi khung xem trước nhỏ hơn video"
 hi = "पूर्वावलोकन वीडियो से छोटा होने पर प्रयुक्त फ़िल्टर"
+he = "מסנן בשימוש כאשר התצוגה המקדימה קטנה מהווידאו"
 
 ["Nearest"]
 en = "Nearest"
@@ -3685,6 +3878,7 @@ pl = "Najbliższy sąsiad"
 ar = "الأقرب"
 vi = "Gần nhất"
 hi = "निकटतम"
+he = "הקרוב ביותר"
 
 ["Preview Downsample Method"]
 en = "Preview Downsample Method"
@@ -3704,6 +3898,7 @@ pl = "Metoda downsamplowania podglądu"
 ar = "طريقة تقليل دقة المعاينة"
 vi = "Phương pháp giảm mẫu xem trước"
 hi = "पूर्वावलोकन डाउनसैंपल विधि"
+he = "שיטת דגימה להקטנת תצוגה מקדימה"
 
 ["Preview Upsample Method"]
 en = "Preview Upsample Method"
@@ -3723,6 +3918,7 @@ pl = "Metoda upsamplowania podglądu"
 ar = "طريقة رفع دقة المعاينة"
 vi = "Phương pháp tăng mẫu xem trước"
 hi = "पूर्वावलोकन अपसैंपल विधि"
+he = "שיטת דגימה להגדלת תצוגה מקדימה"
 
 ["Trilinear"]
 en = "Trilinear"
@@ -3742,6 +3938,7 @@ pl = "Trzyliniowe"
 ar = "ثلاثي الخطي"
 vi = "Tam tuyến tính"
 hi = "ट्राइलीनियर"
+he = "תלת-ליניארי"
 
 ["Invalid color"]
 en = "Invalid color"
@@ -3761,6 +3958,7 @@ pl = "Nieprawidłowy kolor"
 ar = "لون غير صالح"
 vi = "Màu không hợp lệ"
 hi = "अमान्य रंग"
+he = "צבע לא תקין"
 
 ["Could not capture the screen."]
 en = "Could not capture the screen."
@@ -3780,6 +3978,7 @@ pl = "Nie udało się przechwycić ekranu."
 ar = "تعذر التقاط الشاشة."
 vi = "Không thể chụp màn hình."
 hi = "स्क्रीन कैप्चर नहीं की जा सकी।"
+he = "לא ניתן היה ללכוד את המסך."
 
 ["Spectrogram"]
 en = "Spectrogram"
@@ -3799,6 +3998,7 @@ pl = "Spektrogram"
 ar = "المخطط الطيفي"
 vi = "Phổ đồ"
 hi = "स्पेक्ट्रोग्राम"
+he = "ספקטרוגרמה"
 
 ["Ebi Element Tree"]
 en = "Ebi Element Tree"
@@ -3818,6 +4018,7 @@ pl = "Drzewo elementów Ebi"
 ar = "شجرة عناصر Ebi"
 vi = "Cây phần tử Ebi"
 hi = "Ebi तत्व ट्री"
+he = "עץ רכיבי Ebi"
 
 ["No visible Ebi elements"]
 en = "No visible Ebi elements"
@@ -3837,6 +4038,7 @@ pl = "Brak widocznych elementów Ebi"
 ar = "لا توجد عناصر Ebi مرئية"
 vi = "Không có phần tử Ebi nào hiển thị"
 hi = "कोई दृश्यमान Ebi तत्व नहीं"
+he = "אין רכיבי Ebi גלויים"
 
 ["Frequency Spectrum"]
 en = "Frequency Spectrum"
@@ -3856,6 +4058,7 @@ pl = "Widmo częstotliwości"
 ar = "الطيف الترددي"
 vi = "Phổ tần số"
 hi = "आवृत्ति स्पेक्ट्रम"
+he = "ספקטרום תדרים"
 
 ["Stereo Waveform"]
 en = "Stereo Waveform"
@@ -3875,6 +4078,7 @@ pl = "Przebieg stereo"
 ar = "شكل موجة الاستريو"
 vi = "Dạng sóng âm thanh nổi"
 hi = "स्टीरियो वेवफ़ॉर्म"
+he = "צורת גל סטריאו"
 
 ["Preparing audio…"]
 en = "Preparing audio…"
@@ -3894,3 +4098,4 @@ pl = "Przygotowywanie dźwięku…"
 ar = "جارٍ تحضير الصوت…"
 vi = "Đang chuẩn bị âm thanh…"
 hi = "ऑडियो तैयार किया जा रहा है…"
+he = "מכין שמע…"

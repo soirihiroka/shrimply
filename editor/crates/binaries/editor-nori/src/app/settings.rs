@@ -234,7 +234,7 @@ impl Settings {
         }
     }
 
-    fn has_pending_changes(&self) -> bool {
+    pub(super) fn has_pending_changes(&self) -> bool {
         let pending = self.bridge.has_pending_changes();
         #[cfg(target_arch = "wasm32")]
         return pending;

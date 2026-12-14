@@ -910,6 +910,7 @@ impl FfmpegSession {
         self.last_decoded_frame = Weak::new();
         self.lookahead = None;
         self.pending_packet = false;
+        self.unref_scratch_packet();
         self.clear_preroll();
         self.input_eof = false;
         self.eof_sent = false;
@@ -1109,13 +1110,21 @@ impl FfmpegSession {
             }
         }
 
-        // Skip non-reference B-frames far ahead of `position` during long-GOP preroll;
-        // reference pictures remain bit-identical and normal decode resumes before the reorder window.
+        // Skip non-reference B-frames far ahead of `position` during long-GOP preroll on CFR
+        // streams; reference pictures remain bit-identical and normal decode resumes before the
+        // reorder window. Skip for VFR streams where a held non-ref frame could span across cutoff.
+        let stream = self.stream();
+        let avg_rate = stream.avg_frame_rate();
+        let real_rate = stream.rate();
+        let is_cfr = crate::math::usable_metadata_frame_rate(avg_rate)
+            && crate::math::usable_metadata_frame_rate(real_rate)
+            && i64::from(avg_rate.numerator()) * i64::from(real_rate.denominator())
+                == i64::from(real_rate.numerator()) * i64::from(avg_rate.denominator());
         let margin = self
             .frame_duration
             .scaled(panko_core::fraction_from_integer(16))
             .max(Time::from_fraction(1, 2));
-        if position > margin {
+        if is_cfr && position > margin {
             let cutoff = position.saturating_sub(margin);
             self.preroll_cutoff_ts = Some(source_time_to_stream_timestamp(
                 cutoff,
@@ -1247,6 +1256,12 @@ impl FfmpegSession {
         Ok(())
     }
 
+    fn unref_scratch_packet(&mut self) {
+        unsafe {
+            sys::av_packet_unref(ffmpeg::packet::Mut::as_mut_ptr(&mut self.scratch_packet));
+        }
+    }
+
     fn clear_preroll(&mut self) {
         self.preroll_cutoff_ts = None;
         if self.skipping_nonref {
@@ -1282,8 +1297,10 @@ impl FfmpegSession {
                 self.stream_time_base,
                 self.stream_start_time,
             );
-            return indexed_keyframe_timestamp(&self.stream(), target_ts)
-                .is_some_and(|keyframe_ts| keyframe_ts <= last_ts);
+            let stream = self.stream();
+            return index_covers_timestamp(&stream, target_ts)
+                && indexed_keyframe_timestamp(&stream, target_ts)
+                    .is_some_and(|keyframe_ts| keyframe_ts <= last_ts);
         }
         true
     }
@@ -1352,6 +1369,7 @@ impl FfmpegSession {
                 match self.decoder.submit(Some(&self.scratch_packet)) {
                     Ok(()) => {
                         self.pending_packet = false;
+                        self.unref_scratch_packet();
                         shrimply_profiling::increment("Video decode / Video packets accepted");
                         if self.cancel_if_superseded(controls) {
                             return Ok(NextFrame::Superseded);
@@ -1461,9 +1479,7 @@ impl FfmpegSession {
 
     fn read_video_packet(&mut self) -> Result<bool, String> {
         loop {
-            unsafe {
-                sys::av_packet_unref(ffmpeg::packet::Mut::as_mut_ptr(&mut self.scratch_packet));
-            }
+            self.unref_scratch_packet();
             match self.scratch_packet.read(&mut self.input) {
                 Ok(()) => {}
                 Err(ffmpeg::Error::Eof) => return Ok(false),
@@ -1607,6 +1623,18 @@ enum ReceiveState {
 
 fn startup_pressure(error: &str) -> bool {
     error.to_ascii_lowercase().contains("out of memory")
+}
+
+fn index_covers_timestamp(stream: &ffmpeg::Stream<'_>, target: i64) -> bool {
+    unsafe {
+        let count = sys::avformat_index_get_entries_count(stream.as_ptr());
+        if count <= 0 {
+            return false;
+        }
+        sys::avformat_index_get_entry(stream.as_ptr().cast_mut(), count - 1)
+            .as_ref()
+            .is_some_and(|entry| entry.timestamp >= target)
+    }
 }
 
 fn indexed_keyframe_timestamp(stream: &ffmpeg::Stream<'_>, target: i64) -> Option<i64> {

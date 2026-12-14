@@ -1553,9 +1553,32 @@ impl App {
         Ok(())
     }
 
-    fn idle_poll_interval(&self, just_updated: bool) -> Option<Duration> {
-        let active_job =
-            self.export.is_some() || !self.children.is_empty() || self.ui.dialog.is_some();
+    fn idle_poll_interval(&self) -> Option<Duration> {
+        let dialog_active = self.ui.dialog.as_ref().is_some_and(|dialog| {
+            let location_pending = {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    dialog.location.as_ref().is_some_and(|l| l.pending.is_some())
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    false
+                }
+            };
+            dialog.busy
+                || dialog.speech_job.is_some()
+                || dialog.caption.is_some()
+                || dialog.fonts.is_some()
+                || location_pending
+                || dialog.form.as_ref().is_some_and(|f| f.pending)
+                || (dialog.panel.is_some() && self.settings.has_pending_changes())
+        });
+        let dialog_settings = self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.panel.is_some());
+        let active_job = self.export.is_some() || !self.children.is_empty() || dialog_active;
         #[cfg(not(target_arch = "wasm32"))]
         let loading_project = matches!(
             &self.screen,
@@ -1567,8 +1590,11 @@ impl App {
         if self.ui.occluded {
             return active_job.then_some(EDITOR_IDLE_POLL);
         }
-        if active_job || just_updated {
+        if active_job {
             return Some(ACTIVE_POLL);
+        }
+        if dialog_settings {
+            return Some(EDITOR_IDLE_POLL);
         }
         match &self.screen {
             Screen::Launcher(launcher) => launcher.refreshing().then_some(ACTIVE_POLL),
@@ -1634,7 +1660,8 @@ impl App {
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
-        let mut redraw = std::mem::take(&mut self.ui.deferred_redraw);
+        let mut paced = std::mem::take(&mut self.ui.deferred_redraw);
+        let mut redraw = false;
         #[cfg(target_os = "macos")]
         if let Some(command) = self.ui.pending_menu_command.take() {
             let res = self.command(command, None, event_loop);
@@ -1659,10 +1686,8 @@ impl App {
         let back_animating = self.ui.back_gesture.is_some_and(|g| g.animating());
         #[cfg(not(target_os = "android"))]
         let back_animating = false;
-        redraw |= self.repeat_step(event_loop)
-            || self.ui.controls.animating
-            || self.ui.retry_present
-            || back_animating;
+        redraw |= self.repeat_step(event_loop);
+        paced |= self.ui.controls.animating || self.ui.retry_present || back_animating;
         if let Screen::Launcher(launcher) = &mut self.screen {
             redraw |= launcher.poll_refresh_hold();
             if launcher.poll_search() {
@@ -1765,7 +1790,7 @@ impl App {
                 deadline = deadline.into_iter().chain(Some(*at)).min();
             }
         }
-        redraw |= deadline.is_some_and(|at| now >= at);
+        paced |= deadline.is_some_and(|at| now >= at);
         let mut child_deadline = None;
         let mut child_active = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -1794,15 +1819,18 @@ impl App {
         } else {
             self.ui.refresh_interval
         };
-        // On Android, winit's NativeActivity overrides ControlFlow::WaitUntil to
-        // Duration::ZERO whenever pending_redraw is set. Pace continuous redraws
-        // to the display refresh interval so we never spin-loop or overfill the swapchain.
+        // Pace animation/deadline redraws to the display refresh interval on all
+        // platforms so cursor fades, spinners, and transitions never spin-loop or
+        // overfill the swapchain. Immediate state changes still redraw right away
+        // (paced on Android where pending_redraw overrides WaitUntil).
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
-        let pace_redraw = cfg!(target_os = "android") && now < frame_due;
-        if redraw && !self.ui.occluded {
-            if pace_redraw {
+        if !self.ui.occluded {
+            let defer_immediate = cfg!(target_os = "android") && now < frame_due;
+            if redraw && !defer_immediate {
+                self.window().request_redraw();
+            } else if (redraw || paced) && now < frame_due {
                 self.ui.deferred_redraw = true;
-            } else {
+            } else if paced {
                 self.window().request_redraw();
             }
         }
@@ -1842,10 +1870,10 @@ impl App {
         .flatten()
         .filter(|at| *at > now)
         .min();
-        let next = if animating || (redraw && pace_redraw) {
+        let next = if animating || self.ui.deferred_redraw {
             let target = frame_due.max(now + Duration::from_millis(1));
             Some(scheduled.map_or(target, |at| at.min(target)))
-        } else if let Some(poll) = self.idle_poll_interval(redraw) {
+        } else if let Some(poll) = self.idle_poll_interval() {
             Some(scheduled.map_or(now + poll, |at| at.min(now + poll)))
         } else {
             scheduled
@@ -1942,14 +1970,16 @@ impl ApplicationHandler<Event> for App {
                     self.ui.wayland_trackpad = nori_winit::Trackpad::attach(self.window());
                 }
                 self.gpu = Some(gpu);
-                let (warmup_tx, warmup_rx) = async_channel::bounded(1);
-                let warmup_proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let result = ika_video_render::Renderer::new().and_then(|mut r| r.warmup());
-                    let _ = warmup_tx.send_blocking(result);
-                    let _ = warmup_proxy.send_event(Event::Wake);
-                });
-                self.gpu_warmup = GpuWarmup::Pending(warmup_rx);
+                if editing {
+                    let (warmup_tx, warmup_rx) = async_channel::bounded(1);
+                    let warmup_proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let result = ika_video_render::Renderer::new().and_then(|mut r| r.warmup());
+                        let _ = warmup_tx.send_blocking(result);
+                        let _ = warmup_proxy.send_event(Event::Wake);
+                    });
+                    self.gpu_warmup = GpuWarmup::Pending(warmup_rx);
+                }
             }
             Err(error) => {
                 self.error = Some(format!("Initialize Nori GPU: {error}"));
@@ -2326,10 +2356,17 @@ impl App {
                             && launcher.sources.hit(previous.unwrap_or(point))
                                 == launcher.sources.hit(point)
                     }
-                    (_, Some(dialog)) if dialog.panel.is_none() && dialog.fonts.is_none() => {
+                    (_, Some(dialog))
+                        if dialog.expression.is_none()
+                            && dialog.picker.is_none()
+                            && dialog.fonts.is_none() =>
+                    {
                         !dialog.scroll.dragging()
+                            && !dialog.search_scroll.dragging()
                             && dialog.scroll.hit(previous.unwrap_or(point))
                                 == dialog.scroll.hit(point)
+                            && dialog.search_scroll.hit(previous.unwrap_or(point))
+                                == dialog.search_scroll.hit(point)
                     }
                     _ => false,
                 };

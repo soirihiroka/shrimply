@@ -108,14 +108,9 @@ pub(super) fn draw(
     let dismiss = dismiss.to_owned();
     modal_timing(dialog, alert.modal()).show(ui, body, pointer, |ui, viewport| {
         dialog.modal_bounds = Some(ui.surface_bounds(viewport));
-        let behavior = ui.theme.scroll_behavior();
-        dialog.scroll.set_scroll_behavior(behavior);
         dialog.scroll.set_extent(alert.size.y, viewport.height());
-        ui.controls.animating |= dialog.scroll.advance_overscroll();
-        let panel = Rect::from_min_size(
-            viewport.min - vec2(0., dialog.scroll.displaced_offset(behavior)),
-            alert.size,
-        );
+        let scroll_offset = super::scroll_offset(ui, &mut dialog.scroll);
+        let panel = Rect::from_min_size(viewport.min - vec2(0., scroll_offset), alert.size);
         dialog.focus_order.clear();
         ui.with_vertical_scroll(viewport, |ui| {
             let (message, extra) = alert.draw(ui, panel, |ui, rect| {
@@ -287,12 +282,10 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     } else {
         left
     };
-    let behavior = ui.theme.scroll_behavior();
-    dialog.scroll.set_scroll_behavior(behavior);
     dialog.scroll.set_extent(height, viewport.height());
-    ui.controls.animating |= dialog.scroll.advance_overscroll();
+    let scroll_offset = super::scroll_offset(ui, &mut dialog.scroll);
     let area = Rect::from_min_size(
-        viewport.min - vec2(0., dialog.scroll.displaced_offset(behavior)),
+        viewport.min - vec2(0., scroll_offset),
         vec2(viewport.width(), height),
     );
     ui.with_clip(viewport, |ui| {

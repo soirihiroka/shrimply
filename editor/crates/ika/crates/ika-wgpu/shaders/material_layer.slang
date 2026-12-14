@@ -14,9 +14,12 @@ float4 outline_layer(float2 uv, float4 source, float sigma, float alpha_gain, fl
     let size = int2(texture_size(ika_surface_layer));
     let center = int2(uv * float2(size));
     let radius = int(ceil(3.0 * sigma));
-    // Separable Gaussian weight product w(x, y) = w(x) * w(y) using 1 exp() per pixel.
+    // Separable Gaussian weight product w(x, y) = w(x) * w(y). Use 1-exp() multiplicative
+    // recurrence for bounded radii (<= 24) and direct exp() for huge radii to prevent drift.
     let inv_sigma = 1.0 / sigma;
-    let g = exp(-0.5 * inv_sigma * inv_sigma);
+    let inv_2s2 = -0.5 * inv_sigma * inv_sigma;
+    let use_recurrence = radius <= 24;
+    let g = use_recurrence ? exp(inv_2s2) : 0.0;
     let d = g * g;
     float alpha = 0.0;
     float weight_1d = 1.0;
@@ -24,8 +27,13 @@ float4 outline_layer(float2 uv, float4 source, float sigma, float alpha_gain, fl
     float my = g;
     for (int y = 0; y <= radius; y += 1) {
         if (y > 0) {
-            wy *= my;
-            my *= d;
+            if (use_recurrence) {
+                wy *= my;
+                my *= d;
+            } else {
+                let fy = float(y);
+                wy = exp(inv_2s2 * fy * fy);
+            }
             weight_1d += 2.0 * wy;
         }
         let y_pos = center.y + y;
@@ -40,8 +48,13 @@ float4 outline_layer(float2 uv, float4 source, float sigma, float alpha_gain, fl
         float mx = g;
         for (int x = 0; x <= radius; x += 1) {
             if (x > 0) {
-                wx *= mx;
-                mx *= d;
+                if (use_recurrence) {
+                    wx *= mx;
+                    mx *= d;
+                } else {
+                    let fx = float(x);
+                    wx = exp(inv_2s2 * fx * fx);
+                }
             }
             let x_pos = center.x + x;
             let x_neg = center.x - x;

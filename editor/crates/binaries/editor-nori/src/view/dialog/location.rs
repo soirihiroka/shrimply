@@ -45,10 +45,10 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         );
         viewport.min.y = (top + 44.).min(viewport.bottom());
         let height = ui.theme.sheet_style().row_height.min(40.);
-        let behavior = ui.theme.scroll_behavior();
-        dialog.scroll.set_scroll_behavior(behavior);
-        ui.controls.animating |= dialog.scroll.advance_overscroll();
-        let scroll_offset = dialog.scroll.displaced_offset(behavior);
+        dialog
+            .scroll
+            .set_extent(browser.entries.len() as f32 * height, viewport.height());
+        let scroll_offset = super::super::scroll_offset(ui, &mut dialog.scroll);
         let visible = dialog
             .scroll
             .visible(browser.entries.len(), height, viewport.height());

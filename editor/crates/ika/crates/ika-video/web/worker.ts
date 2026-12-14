@@ -685,15 +685,14 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   const seek = !continuingRefine && (session.needsSeek || modeChanged || rewind ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     (behind ? call(ffmpeg, "ika_video_can_advance", session.context, previous, request.time) !== 0
-      : advance > forwardThreshold &&
-        call(ffmpeg, "ika_video_can_advance", session.context, Math.max(0, session.target), request.time) !== 0));
+      : advance > forwardThreshold));
   session.target = request.time;
   session.needsSeek = false;
   session.pendingRefine = undefined;
   try {
     const fastSeek = request.mode === "scrub" && !accurate && seek && !session.prores && !session.braw;
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
-    if (seek) reset(ffmpeg, session);
+    if (seek) reset(ffmpeg, session, session.prores || session.braw);
     else trimHistory(ffmpeg, session);
     if (configureDecoder && !session.prores && !session.braw) {
       if (source.decoderConfig === undefined) {
@@ -721,7 +720,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       abortIfSuperseded();
       if (!session.codec) throw error;
       const retryOriginal = !!session.grain;
-      reset(ffmpeg, session);
+      reset(ffmpeg, session, !retryOriginal);
       if (retryOriginal) {
         source.grainRejected = true;
         configure(ffmpeg, session, source.decoderConfig!);
