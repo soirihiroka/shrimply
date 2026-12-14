@@ -30,7 +30,7 @@ impl App {
 
     pub(super) fn attach_window(
         &self,
-        event_loop: &ActiveEventLoop,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] event_loop: &ActiveEventLoop,
         mut window: WindowHost,
         transparent: bool,
     ) -> Box<WindowState> {
@@ -39,12 +39,10 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let adapter =
             access::Adapter::with_event_loop_proxy(event_loop, window.native(), self.proxy.clone());
-        #[cfg(target_os = "linux")]
-        let wayland_trackpad = nori_winit::Trackpad::attach(window.native());
+        #[cfg(not(target_arch = "wasm32"))]
+        nori_sys::clipboard::attach(window.native());
         window.show(transparent);
         Box::new(WindowState {
-            #[cfg(target_os = "linux")]
-            wayland_trackpad,
             controls: Controls::mounted(nori_ui::Mount::new(&self.reactive, move || {
                 host.request_redraw()
             })),

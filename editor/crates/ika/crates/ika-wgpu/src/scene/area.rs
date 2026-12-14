@@ -58,7 +58,10 @@ impl QuadEmitter {
             let pos = point / self.viewport;
             Vertex {
                 position: [pos.x * 2. - 1., 1. - pos.y * 2., 0.],
-                local: self.inverse.transform_point2(point + self.origin).to_array(),
+                local: self
+                    .inverse
+                    .transform_point2(point + self.origin)
+                    .to_array(),
                 uv,
                 draw: self.draw,
                 normal: [0; 4],

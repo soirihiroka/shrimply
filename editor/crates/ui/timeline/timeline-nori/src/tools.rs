@@ -5,19 +5,17 @@ use shrimply_components_nori::{Rect, theme::Theme};
 use std::hash::Hash;
 
 pub const MIN_HEIGHT: f32 = {
-    let mut height = ToolRail::GAP;
-    let mut i = 0;
+    let mut dividers = 0;
+    let mut i = 1;
     while i < TimelineTool::ALL.len() {
-        if i > 0
-            && TimelineTool::ALL[i].description().section
-                != TimelineTool::ALL[i - 1].description().section
+        if TimelineTool::ALL[i].description().section
+            != TimelineTool::ALL[i - 1].description().section
         {
-            height += ToolRail::DIVIDER + ToolRail::GAP;
+            dividers += 1;
         }
-        height += ToolRail::BUTTON + ToolRail::GAP;
         i += 1;
     }
-    height
+    ToolRail::height_for(TimelineTool::ALL.len(), dividers)
 };
 
 pub fn toolbar<A: Copy + Hash + Eq + 'static>(

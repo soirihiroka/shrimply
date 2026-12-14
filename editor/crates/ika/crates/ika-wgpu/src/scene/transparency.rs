@@ -1,7 +1,7 @@
 //! Weighted blended transparency for spatial layers. Its GPU accumulation is
 //! order-independent and shares the opaque pass's depth attachment.
 use super::{
-    SAMPLES,
+    SPATIAL_SAMPLES,
     scratch::{Kind, Scratch, Target},
 };
 use crate::gpu;
@@ -82,7 +82,7 @@ impl Composite {
             None,
             None,
             &[Some(super::color_target(format))],
-            SAMPLES,
+            SPATIAL_SAMPLES,
         );
         Self { layout, pipeline }
     }

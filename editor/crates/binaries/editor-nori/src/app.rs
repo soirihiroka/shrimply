@@ -762,9 +762,10 @@ pub(crate) struct WindowState {
     #[cfg(target_os = "linux")]
     wayland_trackpad: Option<nori_winit::Trackpad>,
     #[cfg(not(target_arch = "wasm32"))]
-    last_canvas: Option<Canvas>,
+    last_canvas: Option<(Canvas, Color)>,
     modifiers: ModifiersState,
     last_frame: Option<Instant>,
+    deferred_redraw: bool,
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
     #[cfg(target_os = "android")]
@@ -1358,7 +1359,8 @@ impl App {
             gpu.present(&canvas, clear, notify)
         };
         self.gpu = Some(gpu);
-        self.ui.last_frame = Some(Instant::now());
+        self.ui.last_frame = Some(frame_start);
+        self.ui.deferred_redraw = false;
         self.ui.retry_present = matches!(presented, Ok(false));
         tracing::trace!(
             width = size.width,
@@ -1372,7 +1374,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.inspector_backend {
-            self.ui.last_canvas = Some(canvas);
+            self.ui.last_canvas = Some((canvas, clear));
         }
         if self.ui.presenter.is_none() && self.take_timeline_requests() {
             self.window().request_redraw();
@@ -1485,7 +1487,7 @@ impl App {
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
-        let mut redraw = false;
+        let mut redraw = std::mem::take(&mut self.ui.deferred_redraw);
         #[cfg(target_os = "macos")]
         if let Some(command) = self.ui.pending_menu_command.take() {
             let res = self.command(command, None, event_loop);
@@ -1648,8 +1650,12 @@ impl App {
         // to the display refresh interval so we never spin-loop or overfill the swapchain.
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
         let pace_redraw = cfg!(target_os = "android") && now < frame_due;
-        if redraw && !self.ui.occluded && !pace_redraw {
-            self.window().request_redraw();
+        if redraw && !self.ui.occluded {
+            if pace_redraw {
+                self.ui.deferred_redraw = true;
+            } else {
+                self.window().request_redraw();
+            }
         }
         #[cfg(target_arch = "wasm32")]
         if self.export.is_some() {
@@ -1781,6 +1787,10 @@ impl ApplicationHandler<Event> for App {
                     gpu.renderer.prepare_layer_pipeline(),
                 ));
                 self.ui = self.attach_window(event_loop, window, gpu.transparent_surface);
+                #[cfg(target_os = "linux")]
+                {
+                    self.ui.wayland_trackpad = nori_winit::Trackpad::attach(self.window());
+                }
                 self.gpu = Some(gpu);
             }
             Err(error) => {
@@ -2180,7 +2190,11 @@ impl App {
             }
             WindowEvent::MouseWheel { delta, phase, .. } => self.scroll_gesture(delta, phase),
             WindowEvent::PinchGesture { delta, phase, .. } => self.trackpad_pinch(delta, phase),
-            WindowEvent::Touch(touch) if !self.touch(touch, event_loop) => return,
+            WindowEvent::Touch(touch) => {
+                if !self.touch(touch, event_loop) {
+                    return;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(
                     event_loop,

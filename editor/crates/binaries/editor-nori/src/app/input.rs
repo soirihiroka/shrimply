@@ -487,27 +487,12 @@ impl App {
         if let Some(list) = self.scroll_target(None) {
             list.end_drag();
         }
+        self.finish_trackpad(true);
         match std::mem::take(&mut self.ui.gesture) {
             Gesture::Seek(mut seek) => seek.flush(),
             Gesture::Divider(divider) => {
                 if let Screen::Editor(editor) = &mut self.screen {
                     *divider.value(editor) = divider.original;
-                }
-            }
-            Gesture::Trackpad {
-                target: TrackpadTarget::Timeline,
-                anchor,
-                ..
-            } => {
-                if let Screen::Editor(editor) = &mut self.screen {
-                    editor
-                        .timeline
-                        .event(TimelineEvent::Trackpad(nori::input::TrackpadGesture {
-                            phase: nori::input::TouchPhase::Cancel,
-                            pointer: anchor,
-                            pan: Vec2::ZERO,
-                            scale: 1.0,
-                        }));
                 }
             }
             _ => {}
@@ -1360,20 +1345,25 @@ impl App {
         if let Some(trackpad) = &mut self.ui.wayland_trackpad {
             trackpad.poll(|event| events.push(event));
         }
-        if events.is_empty() {
+        if events.is_empty() || self.ui.file_picker.is_some() {
             return;
         }
         for event in events {
             self.trackpad_update(event.phase, event.pan, event.scale, true);
         }
-        self.window().request_redraw();
+        if !self.ui.occluded {
+            self.window().request_redraw();
+        }
     }
 
     /// Separate browser-only fallback: browsers lack a native trackpad pinch API
     /// and synthesize pinch gestures as Ctrl + wheel events.
     #[cfg(target_arch = "wasm32")]
     fn browser_wheel_zoom(&mut self, position: Vec2, delta_y: f32) -> bool {
-        if !self.primary() || !self.ui.no_overlay() {
+        if !self.ui.modifiers.control_key()
+            || !self.ui.no_overlay()
+            || delta_y.abs() <= f32::EPSILON
+        {
             return false;
         }
         let Some(target) = self.trackpad_target(position) else {

@@ -382,8 +382,7 @@ pub struct TrackpadEvent {
 struct TrackpadState {
     surface_id: wayland_client::backend::ObjectId,
     gestures: ZwpPointerGesturesV1,
-    pointers: Vec<wl_pointer::WlPointer>,
-    pinches: Vec<ZwpPointerGesturePinchV1>,
+    pointer: Option<(wl_pointer::WlPointer, ZwpPointerGesturePinchV1)>,
     active: bool,
     last_scale: f64,
     pending: Vec<TrackpadEvent>,
@@ -404,13 +403,28 @@ impl Dispatch<wl_seat::WlSeat, ()> for TrackpadState {
         if let wl_seat::Event::Capabilities {
             capabilities: wayland_client::WEnum::Value(caps),
         } = event
-            && caps.contains(wl_seat::Capability::Pointer)
-            && state.pointers.is_empty()
         {
-            let pointer = seat.get_pointer(qh, ());
-            let pinch = state.gestures.get_pinch_gesture(&pointer, qh, ());
-            state.pointers.push(pointer);
-            state.pinches.push(pinch);
+            if caps.contains(wl_seat::Capability::Pointer) {
+                if state.pointer.is_none() {
+                    let pointer = seat.get_pointer(qh, ());
+                    let pinch = state.gestures.get_pinch_gesture(&pointer, qh, ());
+                    state.pointer = Some((pointer, pinch));
+                }
+            } else if let Some((pointer, pinch)) = state.pointer.take() {
+                if state.active {
+                    state.active = false;
+                    state.last_scale = 1.0;
+                    state.pending.push(TrackpadEvent {
+                        phase: winit::event::TouchPhase::Cancelled,
+                        pan: panko_geometry::Vec2::ZERO,
+                        scale: 1.0,
+                    });
+                }
+                pinch.destroy();
+                if pointer.version() >= 3 {
+                    pointer.release();
+                }
+            }
         }
     }
 }
@@ -473,9 +487,10 @@ impl Dispatch<ZwpPointerGesturePinchV1, ()> for TrackpadState {
 
 /// Native Wayland trackpad pinch+pan listener (`zwp_pointer_gestures_v1`).
 pub struct Trackpad {
+    connection: Connection,
     queue: EventQueue<TrackpadState>,
     state: TrackpadState,
-    seats: Vec<wl_seat::WlSeat>,
+    seat: wl_seat::WlSeat,
 }
 
 impl Trackpad {
@@ -488,18 +503,18 @@ impl Trackpad {
         let mut state = TrackpadState {
             surface_id: objects.surface.id(),
             gestures,
-            pointers: Vec::new(),
-            pinches: Vec::new(),
+            pointer: None,
             active: false,
             last_scale: 1.0,
             pending: Vec::new(),
         };
-        let _ = queue.roundtrip(&mut state);
+        queue.roundtrip(&mut state).ok()?;
         let _ = objects.connection.flush();
         Some(Self {
+            connection: objects.connection,
             queue,
             state,
-            seats: vec![seat],
+            seat,
         })
     }
 
@@ -515,19 +530,18 @@ impl Trackpad {
 
 impl Drop for Trackpad {
     fn drop(&mut self) {
-        for pinch in self.state.pinches.drain(..) {
+        if let Some((pointer, pinch)) = self.state.pointer.take() {
             pinch.destroy();
-        }
-        for pointer in self.state.pointers.drain(..) {
             if pointer.version() >= 3 {
                 pointer.release();
             }
         }
-        for seat in self.seats.drain(..) {
-            if seat.version() >= 5 {
-                seat.release();
-            }
+        if self.seat.version() >= 5 {
+            self.seat.release();
         }
-        self.state.gestures.release();
+        if self.state.gestures.version() >= 2 {
+            self.state.gestures.release();
+        }
+        let _ = self.connection.flush();
     }
 }

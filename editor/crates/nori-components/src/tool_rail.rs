@@ -29,17 +29,24 @@ impl ToolRail {
         }
     }
 
+    pub const fn height_for(slots: usize, dividers: usize) -> f32 {
+        Self::GAP
+            + (Self::BUTTON + Self::GAP) * slots as f32
+            + (Self::DIVIDER + Self::GAP) * dividers as f32
+    }
+
     pub const fn section_height(count: usize, divider: bool) -> f32 {
-        (Self::BUTTON + Self::GAP) * count as f32
-            + if divider {
-                Self::DIVIDER + Self::GAP
-            } else {
-                Self::GAP
-            }
+        if divider {
+            Self::height_for(count, 1) - Self::GAP
+        } else {
+            Self::height_for(count, 0)
+        }
     }
 
     pub fn button<'a, A>(label: &'a str, action: A) -> Button<'a, A> {
-        Button::new(label, action).style(ButtonStyle::TOOL)
+        Button::new(label, action)
+            .tooltip(label)
+            .style(ButtonStyle::TOOL)
     }
 
     pub fn slot_at(bounds: Rect, y: f32) -> Rect {
@@ -64,8 +71,7 @@ impl ToolRail {
     }
 
     pub fn divider<A: Copy + Eq + Hash, T: Theme>(&mut self, ui: &Frame<'_, A, T>) {
-        let rect = self.divider_rect();
-        ui.painter.rect_filled(rect, 0.0, ui.theme.palette().border);
+        ui.divider(self.divider_rect(), false);
     }
 
     pub fn height(&self) -> f32 {

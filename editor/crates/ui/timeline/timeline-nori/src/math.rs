@@ -104,31 +104,19 @@ fn zoom_and_pan_x(
         return;
     }
     let origin = view.timeline_x();
-    let anchor = time_at_x(*view, anchor_x.max(origin));
+    let anchor_px = (anchor_x - origin).max(0.0);
+    let pan_x = target_x - anchor_x;
+    let anchor = time_at_x(*view, origin + anchor_px);
     view.seconds_per_pixel = (view.seconds_per_pixel / factor).clamp(
         minimum_seconds_per_pixel,
         crate::metrics::MAX_SECONDS_PER_PIXEL,
     );
     view.scroll_seconds = Time::from_big_fraction(
         BigFraction::from_fraction(anchor.seconds)
-            - bf(target_x.max(origin) - origin) * bf(view.seconds_per_pixel),
+            - bf(anchor_px + pan_x) * bf(view.seconds_per_pixel),
     )
     .max(Time::ZERO)
     .as_secs_f64();
-}
-
-/// Keep the time under the pointer fixed as the scale changes.
-pub fn zoom_at_x(
-    view: &mut crate::view::TimelineViewState,
-    x: f64,
-    factor: f64,
-    minimum_seconds_per_pixel: f64,
-) {
-    zoom_and_pan_x(view, x, x, factor, minimum_seconds_per_pixel);
-}
-
-pub fn pinch_zoom_factor(magnification: f64) -> f64 {
-    magnification.exp()
 }
 
 pub(crate) fn max_horizontal_scroll_seconds(

@@ -180,7 +180,7 @@ impl Rail {
     }
 
     fn metrics(&self) -> (f32, Option<f32>) {
-        let mut rail = ToolRail::new(Rect::ZERO);
+        let mut rail = ToolRail::new(Rect::default());
         let mut fps_y = None;
         for slot in self.slots() {
             match slot {
@@ -228,8 +228,7 @@ fn rail(
                     }
                     Slot::Paint(tool) => {
                         let rect = rail.slot();
-                        let button = ToolRail::button(&tool.label, Action::Paint(tool.action))
-                            .tooltip(&tool.label);
+                        let button = ToolRail::button(&tool.label, Action::Paint(tool.action));
                         let button = if tool.action == paint_toolbar::Action::Size {
                             button
                         } else {
@@ -289,7 +288,6 @@ fn rail(
                         let prefs = prefs.clone();
                         let enabled = guides.get();
                         let toggle = ToolRail::button(&props.guides, Action::Guides)
-                            .tooltip(&props.guides)
                             .selected(enabled)
                             .on_click(move || {
                                 shrimply_editor_state::preferences::set_preview_guides_visible(
@@ -301,7 +299,6 @@ fn rail(
                     RailSlot::TextSelection => {
                         let button =
                             ToolRail::button(toolbar::TEXT_SELECTION_LABEL, Action::TextSelection)
-                                .tooltip(toolbar::TEXT_SELECTION_LABEL)
                                 .selected(ocr.enabled);
                         if ocr.recognizing {
                             ui.draw(

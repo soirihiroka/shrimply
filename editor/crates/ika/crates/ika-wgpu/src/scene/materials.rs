@@ -45,21 +45,41 @@ const _: () = assert!(
             == std::mem::offset_of!(SurfaceUniforms, viewport)
 );
 
-fn blur_scissors(
+struct BlurPlan {
+    size: [u32; 2],
+    scissors: [[u32; 4]; 2],
+}
+
+fn blur_plan(
     geometry: &Geometry,
     region: Region,
     sigma: f32,
     displacement: f32,
-) -> Option<[[u32; 4]; 2]> {
+) -> Option<BlurPlan> {
     let origin = gpu::u32_vec2(region.origin);
     let size = gpu::u32_vec2(region.size);
     let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
     let pad = Vec2::splat(displacement.max(0.) + 2.);
     let min = points.into_iter().reduce(Vec2::min)? - pad;
     let max = points.into_iter().reduce(Vec2::max)? + pad;
+    // At sigma >= 4 full-res pixels, half-res has sigma >= 2 texels (alias-free
+    // under Nyquist while cutting blur pixel count 4x and vertical taps 2x).
+    let downsample = sigma >= 4. && region.size[0] >= 2 && region.size[1] >= 2;
+    let blur_size = if downsample {
+        [region.size[0].div_ceil(2), region.size[1].div_ceil(2)]
+    } else {
+        region.size
+    };
+    let blur_bounds = gpu::u32_vec2(blur_size);
+    let scale = blur_bounds / size;
+    let extra = if downsample { Vec2::ONE } else { Vec2::ZERO };
     let scissor = |pad: Vec2| {
-        let lo = (min - pad).floor().clamp(Vec2::ZERO, size);
-        let hi = (max + pad).ceil().clamp(Vec2::ZERO, size);
+        let lo = ((min - pad) * scale - extra)
+            .floor()
+            .clamp(Vec2::ZERO, blur_bounds);
+        let hi = ((max + pad) * scale + extra)
+            .ceil()
+            .clamp(Vec2::ZERO, blur_bounds);
         [
             lo.x as u32,
             lo.y as u32,
@@ -73,7 +93,10 @@ fn blur_scissors(
     }
     let support = (3. * sigma).ceil();
     let horizontal = scissor(Vec2::new(0., support + (support / 24.).max(1.) + 1.));
-    Some([horizontal, vertical])
+    Some(BlurPlan {
+        size: blur_size,
+        scissors: [horizontal, vertical],
+    })
 }
 
 fn flag(value: bool) -> f32 {
@@ -145,7 +168,7 @@ pub(super) struct Prepared {
     pipeline: Arc<wgpu::RenderPipeline>,
     offset: u32,
     pub(super) backdrop: bool,
-    blur: Option<[[u32; 4]; 2]>,
+    blur: Option<BlurPlan>,
     layer: Option<wgpu::TextureView>,
     values: Option<wgpu::Buffer>,
 }
@@ -217,6 +240,7 @@ pub(super) struct Renderer {
     input_buffer: upload::Upload,
     common_binding: std::cell::OnceCell<Arc<wgpu::BindGroup>>,
     gaussian: std::cell::OnceCell<wgpu::RenderPipeline>,
+    blit: std::cell::OnceCell<wgpu::RenderPipeline>,
     bound_inputs: Option<wgpu::Buffer>,
 }
 
@@ -273,6 +297,7 @@ impl Renderer {
             input_buffer: upload::Upload::default(),
             common_binding: Default::default(),
             gaussian: Default::default(),
+            blit: Default::default(),
             bound_inputs: None,
         }
     }
@@ -332,7 +357,7 @@ impl Renderer {
                 displacement,
             }) if sigma > 0. => {
                 let sigma = sigma.clamp(0., 128.);
-                (sigma, blur_scissors(geometry, region, sigma, displacement))
+                (sigma, blur_plan(geometry, region, sigma, displacement))
             }
             _ => (0., None),
         };
@@ -734,13 +759,154 @@ impl<'a> FlatFrame<'a> {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         index_pass: usize,
-        msaa: &wgpu::TextureView,
+        clear: wgpu::Color,
+        seed: Option<Draw>,
+        level: usize,
+    ) {
+        if FLAT_SAMPLES == 1 {
+            self.render_1x(encoder, index_pass, clear, seed, level);
+        } else {
+            self.render_msaa(encoder, index_pass, clear, seed, level);
+        }
+    }
+
+    fn render_1x(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        index_pass: usize,
         clear: wgpu::Color,
         mut seed: Option<Draw>,
         level: usize,
     ) {
         let pass = &self.passes[index_pass];
         let gpu = self.renderer;
+        let Some(first_backdrop) = pass.draws.iter().position(Draw::reads_backdrop) else {
+            // Render directly to the 1x target without any transient MSAA texture or resolve.
+            let mut rp = begin(
+                encoder,
+                &pass.target,
+                None,
+                wgpu::LoadOp::Clear(clear),
+                wgpu::StoreOp::Store,
+            );
+            self.draw_segment(&mut rp, seed.as_ref(), &pass.draws);
+            drop(rp);
+            gpu.apply_filter(encoder, pass);
+            return;
+        };
+        let mut slot = 0usize;
+        let mut cur = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2);
+        {
+            let mut before = begin(
+                encoder,
+                &cur.view,
+                None,
+                wgpu::LoadOp::Clear(clear),
+                wgpu::StoreOp::Store,
+            );
+            self.draw_segment(
+                &mut before,
+                seed.take().as_ref(),
+                &pass.draws[..first_backdrop],
+            );
+        }
+        let mut index = first_backdrop;
+        loop {
+            let next_backdrop = pass.draws[index + 1..]
+                .iter()
+                .position(Draw::reads_backdrop)
+                .map(|offset| index + 1 + offset);
+            let segment_end = next_backdrop.unwrap_or(pass.draws.len());
+            let draw = &pass.draws[index];
+            let filtered = match &draw.kind {
+                DrawKind::Material(material) => {
+                    self.blur_backdrop(encoder, level, &cur.view, material)
+                }
+                DrawKind::BackdropLayer {
+                    pass: child_pass,
+                    seed: child_seed,
+                    ..
+                } => {
+                    let child_seed = Draw {
+                        indices: child_seed.clone(),
+                        kind: DrawKind::Geometry {
+                            texture: cur.image_bind(|| gpu.bind_image(&gpu.sampler, &cur.view)),
+                            coverage: Coverage::Opaque,
+                        },
+                    };
+                    self.render(
+                        encoder,
+                        *child_pass,
+                        wgpu::Color::TRANSPARENT,
+                        Some(child_seed),
+                        level + 1,
+                    );
+                    None
+                }
+                #[cfg(target_arch = "wasm32")]
+                DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
+                DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
+                    unreachable!("only backdrop readers split the render pass")
+                }
+            };
+            let next_target = next_backdrop.map(|_| {
+                slot = 1 - slot;
+                gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2 + slot)
+            });
+            let dst = next_target.as_ref().map_or(&pass.target, |t| &t.view);
+            {
+                let mut rp = begin(
+                    encoder,
+                    dst,
+                    None,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    wgpu::StoreOp::Store,
+                );
+                self.blit_backdrop(&mut rp, &cur);
+                let mut state = self.buffers.begin(&mut rp);
+                match &draw.kind {
+                    DrawKind::Material(material) => {
+                        self.draw_material(
+                            &mut rp,
+                            &mut state,
+                            draw,
+                            material,
+                            Some(&cur.view),
+                            filtered.as_ref().map(|target| &target.view),
+                        );
+                    }
+                    DrawKind::BackdropLayer {
+                        texture, opacity, ..
+                    } => {
+                        self.draw_backdrop_composite(&mut rp, &mut state, draw, texture, *opacity);
+                    }
+                    _ => unreachable!("only backdrop readers split the render pass"),
+                }
+                self.draw_draws(&mut rp, &mut state, &pass.draws[index + 1..segment_end]);
+            }
+            match (next_backdrop, next_target) {
+                (Some(next), Some(target)) => {
+                    cur = target;
+                    index = next;
+                }
+                _ => break,
+            }
+        }
+        gpu.apply_filter(encoder, pass);
+    }
+
+    fn render_msaa(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        index_pass: usize,
+        clear: wgpu::Color,
+        mut seed: Option<Draw>,
+        level: usize,
+    ) {
+        let pass = &self.passes[index_pass];
+        let gpu = self.renderer;
+        let msaa_target = gpu.scratch_target(msaa_kind(&pass.draws), pass.size, level);
+        let msaa = &msaa_target.view;
         let mut load = wgpu::LoadOp::Clear(clear);
         let mut start = 0;
         for (index, draw) in pass.draws.iter().enumerate() {
@@ -763,66 +929,7 @@ impl<'a> FlatFrame<'a> {
             load = wgpu::LoadOp::Load;
             match &draw.kind {
                 DrawKind::Material(material) => {
-                    let filtered = material.blur.map(|scissors| {
-                        let [horizontal, result] = [
-                            scratch::Kind::BackdropHorizontal,
-                            scratch::Kind::BackdropGaussian,
-                        ]
-                        .map(|kind| gpu.scratch_target(kind, pass.size, level));
-                        let [from_backdrop, from_horizontal] = [&backdrop.view, &horizontal.view]
-                            .map(|source| {
-                                gpu.materials
-                                    .bind(&gpu.device, Some(source), None, material)
-                            });
-                        let blur = gpu.materials.gaussian.get_or_init(|| {
-                            let layout = gpu::pipeline_layout(
-                                &gpu.device,
-                                "Ika backdrop blur layout",
-                                &[Some(&gpu.materials.bindings)],
-                            );
-                            let shader = gpu::wgsl_module(
-                                &gpu.device,
-                                "Ika separable Gaussian backdrop",
-                                blur_bindings::WGSL,
-                            );
-                            gpu::render_pipeline(
-                                &gpu.device,
-                                "Ika Gaussian backdrop",
-                                Some(&layout),
-                                &shader,
-                                (blur_bindings::VERTEX_ENTRY, blur_bindings::FRAGMENT_ENTRY),
-                                None,
-                                None,
-                                &[Some(gpu::color_target(gpu.format, None))],
-                                1,
-                            )
-                        });
-                        for (axis, ((target, bindings), [x, y, w, h])) in (0..2).zip(
-                            [
-                                (&horizontal.view, &from_backdrop),
-                                (&result.view, &from_horizontal),
-                            ]
-                            .into_iter()
-                            .zip(scissors),
-                        ) {
-                            let mut p = begin(
-                                encoder,
-                                target,
-                                None,
-                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                wgpu::StoreOp::Store,
-                            );
-                            p.set_pipeline(blur);
-                            p.set_scissor_rect(x, y, w, h);
-                            p.set_bind_group(
-                                blur_bindings::SOURCE_GROUP,
-                                bindings.as_ref(),
-                                &[material.offset],
-                            );
-                            p.draw(0..3, axis..axis + 1);
-                        }
-                        result
-                    });
+                    let filtered = self.blur_backdrop(encoder, level, &backdrop.view, material);
                     let mut effect = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
                     let mut state = self.buffers.begin(&mut effect);
                     self.draw_material(
@@ -840,9 +947,6 @@ impl<'a> FlatFrame<'a> {
                     texture,
                     opacity,
                 } => {
-                    let size = self.passes[*pass].size;
-                    let kind = msaa_kind(&self.passes[*pass].draws);
-                    let multisample = gpu.scratch_target(kind, size, level + 1);
                     let seed = Draw {
                         indices: seed.clone(),
                         kind: DrawKind::Geometry {
@@ -854,23 +958,19 @@ impl<'a> FlatFrame<'a> {
                     self.render(
                         encoder,
                         *pass,
-                        &multisample.view,
                         wgpu::Color::TRANSPARENT,
                         Some(seed),
                         level + 1,
                     );
                     let mut composite = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
-                    let opacity = f64::from(*opacity);
                     let mut state = self.buffers.begin(&mut composite);
-                    state.set_pipeline(&mut composite, gpu.backdrop_composite_pipeline());
-                    composite.set_blend_constant(wgpu::Color {
-                        r: opacity,
-                        g: opacity,
-                        b: opacity,
-                        a: opacity,
-                    });
-                    composite.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
-                    composite.draw_indexed(draw.indices.clone(), 0, 0..1);
+                    self.draw_backdrop_composite(
+                        &mut composite,
+                        &mut state,
+                        draw,
+                        texture,
+                        *opacity,
+                    );
                 }
                 #[cfg(target_arch = "wasm32")]
                 DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
@@ -892,14 +992,148 @@ impl<'a> FlatFrame<'a> {
         gpu.apply_filter(encoder, pass);
     }
 
+    fn blur_backdrop(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        level: usize,
+        backdrop: &wgpu::TextureView,
+        material: &Prepared,
+    ) -> Option<Arc<scratch::Target>> {
+        let plan = material.blur.as_ref()?;
+        let gpu = self.renderer;
+        let [horizontal, result] = [
+            scratch::Kind::BackdropHorizontal,
+            scratch::Kind::BackdropGaussian,
+        ]
+        .map(|kind| gpu.scratch_target(kind, plan.size, level));
+        let [from_backdrop, from_horizontal] = [backdrop, &horizontal.view].map(|source| {
+            gpu.materials
+                .bind(&gpu.device, Some(source), None, material)
+        });
+        let blur = gpu.materials.gaussian.get_or_init(|| {
+            let layout = gpu::pipeline_layout(
+                &gpu.device,
+                "Ika backdrop blur layout",
+                &[Some(&gpu.materials.bindings)],
+            );
+            let shader = gpu::wgsl_module(
+                &gpu.device,
+                "Ika separable Gaussian backdrop",
+                blur_bindings::WGSL,
+            );
+            gpu::render_pipeline(
+                &gpu.device,
+                "Ika Gaussian backdrop",
+                Some(&layout),
+                &shader,
+                (blur_bindings::VERTEX_ENTRY, blur_bindings::FRAGMENT_ENTRY),
+                None,
+                None,
+                &[Some(gpu::color_target(gpu.format, None))],
+                1,
+            )
+        });
+        for (axis, ((target, bindings), [x, y, w, h])) in (0..2).zip(
+            [
+                (&horizontal.view, &from_backdrop),
+                (&result.view, &from_horizontal),
+            ]
+            .into_iter()
+            .zip(plan.scissors),
+        ) {
+            let mut p = begin(
+                encoder,
+                target,
+                None,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                wgpu::StoreOp::Store,
+            );
+            p.set_pipeline(blur);
+            p.set_scissor_rect(x, y, w, h);
+            p.set_bind_group(
+                blur_bindings::SOURCE_GROUP,
+                bindings.as_ref(),
+                &[material.offset],
+            );
+            p.draw(0..3, axis..axis + 1);
+        }
+        Some(result)
+    }
+
+    fn blit_backdrop(&self, pass: &mut wgpu::RenderPass<'_>, source: &scratch::Target) {
+        const BLIT_WGSL: &str = "
+            @group(0) @binding(0) var src: texture_2d<f32>;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                let x = f32((i << 1u) & 2u);
+                let y = f32(i & 2u);
+                return vec4f(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+            }
+            @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+                return textureLoad(src, vec2i(pos.xy), 0);
+            }
+        ";
+        let gpu = self.renderer;
+        let pipeline = gpu.materials.blit.get_or_init(|| {
+            let layout = gpu::pipeline_layout(
+                &gpu.device,
+                "Ika backdrop copy layout",
+                &[Some(&gpu.image_layout)],
+            );
+            let shader = gpu::wgsl_module(&gpu.device, "Ika backdrop copy", BLIT_WGSL);
+            gpu::render_pipeline(
+                &gpu.device,
+                "Ika backdrop copy",
+                Some(&layout),
+                &shader,
+                ("vs", "fs"),
+                None,
+                None,
+                &[Some(gpu::color_target(gpu.format, None))],
+                1,
+            )
+        });
+        let bg = source.image_bind(|| gpu.bind_image(&gpu.sampler, &source.view));
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bg.as_ref(), &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    fn draw_backdrop_composite(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        state: &mut PassState,
+        draw: &Draw,
+        texture: &Arc<wgpu::BindGroup>,
+        opacity: f32,
+    ) {
+        let opacity = f64::from(opacity);
+        state.set_pipeline(pass, self.renderer.backdrop_composite_pipeline());
+        pass.set_blend_constant(wgpu::Color {
+            r: opacity,
+            g: opacity,
+            b: opacity,
+            a: opacity,
+        });
+        state.clear_group1();
+        pass.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
+        pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+    }
+
     fn draw_segment(&self, pass: &mut wgpu::RenderPass<'_>, seed: Option<&Draw>, draws: &[Draw]) {
         let mut state = self.buffers.begin(pass);
-        for draw in seed.into_iter().chain(draws) {
+        if let Some(seed) = seed {
+            self.draw_draws(pass, &mut state, std::slice::from_ref(seed));
+        }
+        self.draw_draws(pass, &mut state, draws);
+    }
+
+    fn draw_draws(&self, pass: &mut wgpu::RenderPass<'_>, state: &mut PassState, draws: &[Draw]) {
+        for draw in draws {
             if let Some(material) = draw.material() {
-                self.draw_material(pass, &mut state, draw, material, None, None);
+                self.draw_material(pass, state, draw, material, None, None);
             } else {
                 self.buffers
-                    .draw_one(pass, &mut state, &self.renderer.pipeline, draw, None, false);
+                    .draw_one(pass, state, &self.renderer.pipeline, draw, None, false);
             }
         }
     }

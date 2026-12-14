@@ -138,7 +138,7 @@ impl App {
                     "pointer_locked":self.ui.gesture.pointer_lock().is_some(),
                     "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.pointer_state().software_position.map(|p|p.to_array()), _=>None},
                     "window_inset": self.window_host().inset(),
-                    "frame_size": self.ui.last_canvas.as_ref().map(ika::gpu::canvas::Canvas::size),
+                    "frame_size": self.ui.last_canvas.as_ref().map(|(canvas, _)| canvas.size()),
                     "dialog": self.ui.dialog.as_ref().map(Dialog::visible_title), "dialog_message": dialog_message, "status": self.status,
                     "player": player, "preview_focus":preview_focus, "nodes": nodes, "text_entry": text_entry,
                 }))
@@ -255,12 +255,12 @@ impl App {
                 Ok(Value::Null)
             }
             Request::Screenshot { path } => {
-                let canvas = self
+                let (canvas, clear) = self
                     .ui
                     .last_canvas
                     .as_ref()
                     .ok_or("No frame has been rendered")?;
-                let rgba = canvas.read_straight_rgba(panko::Color::TRANSPARENT)?;
+                let rgba = canvas.read_straight_rgba(*clear)?;
                 let [width, height] = canvas.size();
                 let image = shrimply_preview_render_core::capture::RgbaFrame::from_dimensions(
                     width, height, rgba,

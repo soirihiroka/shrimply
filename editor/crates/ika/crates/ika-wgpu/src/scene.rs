@@ -6,7 +6,12 @@ use shrimply_resource_pipeline::cache::Cache;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp};
 
-const SAMPLES: u32 = 4;
+#[cfg(target_os = "android")]
+const FLAT_SAMPLES: u32 = 1;
+#[cfg(not(target_os = "android"))]
+const FLAT_SAMPLES: u32 = 4;
+const SPATIAL_SAMPLES: u32 = 4;
+const _: () = assert!(FLAT_SAMPLES == 1 || FLAT_SAMPLES == SPATIAL_SAMPLES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -198,6 +203,7 @@ struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, std::rc::Rc<CachedImage>>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
+    texture_bindings: HashMap<(wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>>,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
     tile_pixels: usize,
     retained_pixels: usize,
@@ -207,6 +213,7 @@ struct FrameData {
     stops: Vec<Stop>,
     clips: Vec<PackedClip>,
     edges: Vec<[f32; 4]>,
+    area: area::AreaScratch,
     last_clips: Option<(usize, [u32; 2], [u32; 2])>,
     passes: Vec<Pass>,
 }
@@ -218,6 +225,7 @@ impl FrameData {
         #[cfg(target_arch = "wasm32")]
         self.video_images.clear();
         self.shader_images.clear();
+        self.texture_bindings.clear();
         self.tiles.clear();
         self.tile_pixels = 0;
         self.retained_pixels = 0;
@@ -227,6 +235,7 @@ impl FrameData {
         self.stops.clear();
         self.clips.clear();
         self.edges.clear();
+        self.area.clear();
         self.last_clips = None;
         self.passes.clear();
     }
@@ -291,6 +300,7 @@ pub struct GpuRenderer {
     images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     retained_layers: Cache<TileKey, RetainedLayer>,
+    prev_texture_bindings: HashMap<(wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     external_pipeline: std::cell::OnceCell<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
@@ -377,10 +387,11 @@ impl GpuRenderer {
             repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
-            sampled_tiles: Cache::new(16 * 1024 * 1024, 128),
+            sampled_tiles: Cache::new(16 * 1024 * 1024, 256),
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
-            retained_layers: Cache::new(64 * 1024 * 1024, 512),
+            retained_layers: Cache::new(128 * 1024 * 1024, 512),
+            prev_texture_bindings: HashMap::new(),
             input_textures: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             external_pipeline: Default::default(),
@@ -540,6 +551,7 @@ impl GpuRenderer {
         self.shader_targets.clear();
         self.sampled_tiles.clear();
         self.retained_layers.clear();
+        self.prev_texture_bindings.clear();
         self.meshes.discard_generated();
     }
 
@@ -552,6 +564,9 @@ impl GpuRenderer {
     ) -> Result<wgpu::CommandEncoder, String> {
         let mut frame = std::mem::take(&mut self.frame);
         let result = self.encode_frame(region, commands, target, clear, &mut frame);
+        // Keep only TextureView bind groups referenced in this frame so transient
+        // views drop promptly while steady textures reuse their BindGroup.
+        self.prev_texture_bindings = std::mem::take(&mut frame.texture_bindings);
         frame.clear();
         self.frame = frame;
         if result.is_err() {
@@ -678,8 +693,7 @@ impl GpuRenderer {
                 wgpu::Color::TRANSPARENT
             };
             let Some([width, height]) = pass.depth else {
-                let msaa = self.scratch_target(msaa_kind(&pass.draws), pass.size, 0);
-                flat.render(&mut encoder, index_pass, &msaa.view, clear, None, 0);
+                flat.render(&mut encoder, index_pass, clear, None, 0);
                 continue;
             };
             let translucent = pass
@@ -945,11 +959,22 @@ impl GpuRenderer {
                             view,
                             sampling,
                             premultiplied,
-                        }) => (
-                            Arc::new(self.bind_image(self.image_sampler(sampling), view)),
-                            image_flags(sampling, premultiplied),
-                            None,
-                        ),
+                        }) => {
+                            let key = (view.clone(), sampling);
+                            let group = if let Some(group) = frame.texture_bindings.get(&key) {
+                                group.clone()
+                            } else {
+                                let group =
+                                    self.prev_texture_bindings.remove(&key).unwrap_or_else(|| {
+                                        Arc::new(
+                                            self.bind_image(self.image_sampler(sampling), view),
+                                        )
+                                    });
+                                frame.texture_bindings.insert(key, group.clone());
+                                group
+                            };
+                            (group, image_flags(sampling, premultiplied), None)
+                        }
                         Some(Image::Input(id)) => (
                             self.input_textures
                                 .get(&id)
@@ -1126,8 +1151,10 @@ impl GpuRenderer {
                             size,
                         };
                         let retain = retained
-                            || sampling == TileSampling::CachedMask4x
-                                && area <= TileSampling::CACHE_PIXEL_LIMIT;
+                            || matches!(
+                                sampling,
+                                TileSampling::CachedMask | TileSampling::CachedMask4x
+                            ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
                         // A prior submission is ordered before this one by the queue.
                         // Within one submission all child passes precede their parent:
                         // never repaint a texture already referenced by a sibling.
@@ -1194,7 +1221,7 @@ impl GpuRenderer {
                         TileSampling::Retained => image_flags(ImageSampling::Nearest, true),
                         TileSampling::RetainedLinear => image_flags(ImageSampling::Linear, true),
                         TileSampling::CachedMask4x => 7,
-                        TileSampling::RetainedMask => 8,
+                        TileSampling::RetainedMask | TileSampling::CachedMask => 8,
                         TileSampling::Repeat => 2,
                     };
                     let indices = frame.push(geometry, None, region, mode, uv)?;
@@ -1811,6 +1838,11 @@ fn geometry_pipeline(
     depth: Option<wgpu::DepthStencilState>,
     targets: &[Option<wgpu::ColorTargetState>],
 ) -> wgpu::RenderPipeline {
+    let samples = if depth.is_some() {
+        SPATIAL_SAMPLES
+    } else {
+        FLAT_SAMPLES
+    };
     gpu::render_pipeline(
         device,
         entries.1,
@@ -1820,7 +1852,7 @@ fn geometry_pipeline(
         Some(vertex_layout),
         depth,
         targets,
-        SAMPLES,
+        samples,
     )
 }
 
