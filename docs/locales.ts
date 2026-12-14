@@ -76,9 +76,12 @@ export type UiMessages = {
     collabBody: string;
     aiTitle: string;
     aiBody: string;
-    aiSelfHosted: string;
-    aiVertex: string;
-    aiCopilot: string;
+    aiCamera: string;
+    aiTts: string;
+    aiVoice: string;
+    aiVideo: string;
+    aiAudio: string;
+    aiAutocomplete: string;
     rawTitle: string;
     rawBody: string;
     rawLink: string;
