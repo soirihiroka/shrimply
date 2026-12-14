@@ -138,6 +138,7 @@ impl App {
         };
 
         use project_menu::Action as Project;
+        #[cfg(target_os = "macos")]
         let app_items = vec![
             action(
                 "About Shrimply",
@@ -198,7 +199,7 @@ impl App {
             ],
         };
 
-        let mut file_items = vec![
+        let file_items = vec![
             action(
                 "New Project",
                 MenuCommand::Project(Project::NewProject),
@@ -245,18 +246,17 @@ impl App {
                 false,
                 Some(Shortcut::Close),
             ),
-        ];
-        #[cfg(target_os = "linux")]
-        {
-            file_items.push(NativeMenuItem::Separator);
-            file_items.push(action(
+            #[cfg(target_os = "linux")]
+            NativeMenuItem::Separator,
+            #[cfg(target_os = "linux")]
+            action(
                 "Settings…",
                 MenuCommand::Project(Project::Preferences),
                 true,
                 false,
                 Some(Shortcut::Preferences),
-            ));
-        }
+            ),
+        ];
 
         let edit_items = vec![
             action(
@@ -313,7 +313,7 @@ impl App {
             ),
         ];
 
-        let mut view_items = vec![
+        let view_items = vec![
             action(
                 "Inspector",
                 MenuCommand::Inspector,
@@ -344,25 +344,25 @@ impl App {
                 false,
                 None,
             ),
-        ];
-        #[cfg(target_os = "linux")]
-        {
-            view_items.push(NativeMenuItem::Separator);
-            view_items.push(action(
+            #[cfg(target_os = "linux")]
+            NativeMenuItem::Separator,
+            #[cfg(target_os = "linux")]
+            action(
                 "Keyboard Shortcuts",
                 MenuCommand::Project(Project::Shortcuts),
                 true,
                 false,
                 Some(Shortcut::Shortcuts),
-            ));
-            view_items.push(action(
+            ),
+            #[cfg(target_os = "linux")]
+            action(
                 "About Shrimply",
                 MenuCommand::Project(Project::About),
                 true,
                 false,
                 None,
-            ));
-        }
+            ),
+        ];
 
         let menus = vec![
             NativeMenuItem::Submenu {
@@ -388,11 +388,8 @@ impl App {
         #[cfg(target_os = "macos")]
         bar.native.update("Shrimply", &app_items, &menus);
         #[cfg(target_os = "linux")]
-        {
-            let _ = app_items;
-            if let Some(linux) = &bar.linux {
-                linux.update(menus);
-            }
+        if let Some(linux) = &bar.linux {
+            linux.update(menus);
         }
     }
 

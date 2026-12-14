@@ -680,7 +680,6 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool) {
         return;
     };
     let toolbar = NSToolbar::init(mtm.alloc());
-    toolbar.setShowsBaselineSeparator(false);
     ns_window.setToolbar(Some(&toolbar));
     ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
 }

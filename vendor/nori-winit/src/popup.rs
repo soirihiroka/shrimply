@@ -256,14 +256,15 @@ impl PopupWindow {
     /// Show the popup window without stealing key focus from its parent on macOS.
     pub fn show(&self) {
         #[cfg(target_os = "macos")]
-        if let Kind::Window(window, parent) = &self.kind {
+        {
+            let Kind::Window(window, parent) = &self.kind;
             if let Some(parent) = parent {
                 macos_popup::attach_above(parent, window);
             } else {
                 macos_popup::order_front(window);
             }
-            return;
         }
+        #[cfg(not(target_os = "macos"))]
         if let Some(window) = self.native() {
             window.set_visible(true);
         }
@@ -271,9 +272,11 @@ impl PopupWindow {
 
     pub fn has_focus(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if let Some(window) = self.native() {
-            return window.has_focus() || macos_popup::pointer_inside_active(window);
+        {
+            let Kind::Window(window, ..) = &self.kind;
+            window.has_focus() || macos_popup::pointer_inside_active(window)
         }
+        #[cfg(not(target_os = "macos"))]
         self.native().is_some_and(Window::has_focus)
     }
 

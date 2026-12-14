@@ -1,6 +1,7 @@
 //! Native system menu bar (macOS `NSApp.mainMenu` & Linux KDE/DBusMenu global menu)
 //! and shared native menu item model.
 
+#[cfg(target_os = "linux")]
 use crate::WindowHost;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
