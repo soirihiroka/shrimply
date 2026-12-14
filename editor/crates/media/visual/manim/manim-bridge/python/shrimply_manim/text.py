@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from functools import lru_cache
 from typing import Protocol
 import xml.etree.ElementTree as xml
 
@@ -37,6 +38,7 @@ class Alignment(Protocol):
     value: int
 
 
+@lru_cache(maxsize=1)
 def _spans(markup: str) -> list[dict[str, object]]:
     spans: list[dict[str, object]] = []
 
@@ -48,11 +50,20 @@ def _spans(markup: str) -> list[dict[str, object]]:
             key = _aliases.get(key, key)
             if key == "font_weight":
                 style["weight"] = int(value) if value.isdigit() else _weights[value.lower()]
-            elif key == "font_size":
-                scale = {"larger": 1.2, "smaller": 1 / 1.2}.get(value)
+            elif key in ("font_size", "font_scale"):
                 size = parent["size"]
                 assert isinstance(size, float)
+                if key == "font_scale":
+                    scale = {"subscript": 2 / 3, "superscript": 2 / 3}[value]
+                else:
+                    scale = {"larger": 1.2, "smaller": 1 / 1.2}.get(value)
                 style["size"] = size * scale if scale else float(value) / 1024
+            elif key == "baseline_shift" and value in ("subscript", "superscript"):
+                style["shift"] = value
+            elif key == "underline" and value in ("single", "none"):
+                style["underline"] = value == "single"
+            elif key == "strikethrough" and value in ("true", "false"):
+                style["strike"] = value == "true"
             elif key == "font_features":
                 features = []
                 for feature in value.split(","):
@@ -79,7 +90,8 @@ def _spans(markup: str) -> list[dict[str, object]]:
                 spans.append(dict(style, text=child.tail))
 
     visit(xml.fromstring(f"<span>{markup}</span>"), dict(
-        family="", size=48.0, weight=400, style="normal", color="#000000", features="", spacing=0,
+        family="", size=48.0, weight=400, style="normal", color="#000000", features="",
+        spacing=0, strike=False, underline=False,
     ))
     return spans
 

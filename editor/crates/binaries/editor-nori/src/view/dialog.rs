@@ -212,19 +212,22 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     let side = if panel.width() <= 430. { 12. } else { 24. };
     let left = panel.left() + side;
     let right = panel.right() - side;
-    let start = Rect::from_center_size(
-        vec2(panel.left() + 26., header.center().y),
-        Vec2::splat(34.),
-    );
-    if session.sampling() {
-        ui.draw(nori_ui::Spinner::default(), start);
-    } else {
-        ui.draw(
-            Button::new("Pick a color from the screen", Action::SampleScreen)
-                .radius(Radius::Full)
-                .child(Icon::new("color-select-symbolic")),
-            start,
+    #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
+    {
+        let start = Rect::from_center_size(
+            vec2(panel.left() + 26., header.center().y),
+            Vec2::splat(34.),
         );
+        if session.sampling() {
+            ui.draw(nori_ui::Spinner::default(), start);
+        } else {
+            ui.draw(
+                Button::new("Pick a color from the screen", Action::SampleScreen)
+                    .radius(Radius::Full)
+                    .child(Icon::new("color-select-symbolic")),
+                start,
+            );
+        }
     }
     let font = FontId::heading(HeadingLevel::H6);
     ui.draw(

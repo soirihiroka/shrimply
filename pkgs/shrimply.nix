@@ -6,7 +6,6 @@
   expat,
   ffmpeg,
   fontconfig,
-  glib,
   gcc,
   gnumake,
   icu,
@@ -64,7 +63,6 @@ rustPlatform.buildRustPackage {
     expat
     ffmpeg
     fontconfig
-    glib
     icu
     libglvnd
     libjpeg

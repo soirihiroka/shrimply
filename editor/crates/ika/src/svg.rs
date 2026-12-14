@@ -162,6 +162,11 @@ impl Svg {
         Self::prepare(Arc::new(tree), viewport, natural_size, MAX_IMAGE_PIXELS)
     }
 
+    /// Parse and outline text before a caller applies its own scene and image budgets.
+    pub fn parse_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
+        tree(bytes, 0).map(|(tree, ..)| tree)
+    }
+
     /// Prepare a validated SVG tree for Ika drawing, stretching it to the supplied bounds.
     pub fn from_tree(tree: Arc<usvg::Tree>, max_image_pixels: usize) -> Result<Self, String> {
         let size = Vec2::new(tree.size().width(), tree.size().height());

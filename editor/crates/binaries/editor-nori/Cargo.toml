@@ -58,7 +58,9 @@ shrimply-cli.workspace = true
 winit = { workspace = true, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gio.workspace = true
+zbus.workspace = true
+futures-lite.workspace = true
+shrimply-local-ipc = { workspace = true, features = ["portal"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika = { workspace = true, features=["video"] }
@@ -84,7 +86,7 @@ web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "FilePr
 [target.'cfg(any(target_os = "linux", target_os = "android", windows, target_os = "macos"))'.dependencies]
 async-channel.workspace = true
 shrimply-project-document = { workspace = true, features = ["preview"] }
-chrono = "0.4"
+chrono.workspace = true
 pollster = "1"
 ffmpeg-next.workspace = true
 nori-sys.workspace = true

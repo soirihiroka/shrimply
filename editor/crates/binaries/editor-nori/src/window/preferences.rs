@@ -1,16 +1,16 @@
 use crate::app::Event;
 #[cfg(target_os = "linux")]
-use gio::prelude::*;
-#[cfg(target_os = "linux")]
 use ika::fonts::typography::SubpixelOrder;
 use nori_ui::{WindowButtons, canvas::TextOptions};
 use panko::Color;
 use winit::event_loop::EventLoopProxy;
+#[cfg(target_os = "linux")]
+use zbus::zvariant::OwnedValue;
 
 #[cfg(target_os = "linux")]
-type AppearanceSettings = std::collections::HashMap<String, gio::glib::Variant>;
+type Settings = std::collections::HashMap<String, std::collections::HashMap<String, OwnedValue>>;
 #[cfg(target_os = "linux")]
-type PortalSettings = std::sync::Arc<std::sync::Mutex<AppearanceSettings>>;
+type PortalSettings = std::sync::Arc<std::sync::Mutex<Settings>>;
 
 pub struct Preferences {
     pub buttons: WindowButtons,
@@ -23,7 +23,8 @@ pub struct Preferences {
     pub accent: Option<Color<u8>>,
     pub text: TextOptions,
     #[cfg(target_os = "linux")]
-    monitor: gio::Cancellable,
+    // Dropping the last sender stops the settings subscription.
+    _monitor: async_channel::Sender<()>,
     #[cfg(target_os = "linux")]
     portal: PortalSettings,
 }
@@ -39,6 +40,8 @@ impl Preferences {
         } else {
             ":close"
         };
+        #[cfg(target_os = "linux")]
+        let (monitor, cancelled) = async_channel::bounded(1);
         let preferences = Self {
             buttons: WindowButtons::from_layout(layout),
             #[cfg(not(target_arch = "wasm32"))]
@@ -50,45 +53,27 @@ impl Preferences {
             accent: None,
             text: TextOptions::default(),
             #[cfg(target_os = "linux")]
-            monitor: gio::Cancellable::new(),
+            _monitor: monitor,
             #[cfg(target_os = "linux")]
             portal: Default::default(),
         };
         #[cfg(target_os = "linux")]
         {
-            // GSettings delivers notifications on the creating thread's
-            // GLib context. Keep one cancellable context alongside winit.
-            let mut preferences = preferences;
-            let cancel = preferences.monitor.clone();
             let portal = preferences.portal.clone();
             let proxy = proxy.clone();
             std::thread::spawn(move || {
-                // The file-backed GSettings backend also dispatches file
-                // notifications on GLib's default context.
-                let context = gio::glib::MainContext::default();
-                context.block_on(async move {
-                    let settings = schemas();
-                    for schema in settings.iter().flatten() {
-                        let proxy = proxy.clone();
-                        schema.connect_changed(None, move |_, _| {
-                            let _ = proxy.send_event(Event::WindowPreferences);
-                        });
-                        // GSettings subscribes to changes only for keys read
-                        // after the handler was attached.
-                        if let Some(keys) = schema.settings_schema() {
-                            for key in keys.list_keys() {
-                                let _ = schema.value(&key);
-                            }
+                use futures_lite::future;
+                future::block_on(future::or(
+                    async {
+                        if let Err(error) = watch_settings(portal, proxy).await {
+                            tracing::warn!(%error, "desktop settings unavailable");
                         }
-                    }
-                    let _subscription = watch_appearance(portal, proxy.clone(), &cancel);
-                    // Read once after subscribing in case the first snapshot
-                    // raced a change while the worker was starting.
-                    let _ = proxy.send_event(Event::WindowPreferences);
-                    cancel.future().await;
-                });
+                    },
+                    async {
+                        let _ = cancelled.recv().await;
+                    },
+                ));
             });
-            preferences.reload();
             preferences
         }
         #[cfg(not(target_os = "linux"))]
@@ -101,42 +86,35 @@ impl Preferences {
     #[cfg(target_os = "linux")]
     pub fn reload(&mut self) {
         use std::time::Duration;
-        let [wm, mouse, ui, background] = schemas();
-        let get = |schema: &Option<gio::Settings>, key: &str| {
-            let settings = schema.as_ref()?;
-            settings
-                .settings_schema()?
-                .has_key(key)
-                .then(|| settings.value(key))
-        };
-        let string = |schema: &Option<gio::Settings>, key: &str| get(schema, key)?.get::<String>();
-        let number = |schema: &Option<gio::Settings>, key: &str| {
-            get(schema, key)?.get::<i32>()?.try_into().ok()
-        };
-        let interface = |key| string(&ui, key);
-        let layout = string(&wm, "button-layout");
-        self.cursor_size = number(&ui, "cursor-size")
+        let settings = self.portal.lock().expect("desktop settings poisoned");
+        let [portal, wm, mouse, ui, background] = GROUPS;
+        let get = |group: &str, key: &str| settings.get(group)?.get(key);
+        let string = |group: &str, key: &str| <&str>::try_from(get(group, key)?).ok();
+        let number = |group, key| u64::try_from(i32::try_from(get(group, key)?).ok()?).ok();
+        let interface = |key| string(ui, key);
+        let layout = string(wm, "button-layout");
+        self.cursor_size = number(ui, "cursor-size")
             .filter(|&size| size > 0)
             .unwrap_or(24) as f32;
         self.blink = Default::default();
-        if let Some(ms) = number(&ui, "cursor-blink-time") {
+        if let Some(ms) = number(ui, "cursor-blink-time") {
             self.blink.period = Duration::from_millis(ms);
         }
-        if get(&ui, "cursor-blink").and_then(|v| v.get::<bool>()) == Some(false) {
+        if get(ui, "cursor-blink").and_then(|v| bool::try_from(v).ok()) == Some(false) {
             self.blink.period = Duration::ZERO;
         }
-        if let Some(seconds) = number(&ui, "cursor-blink-timeout") {
+        if let Some(seconds) = number(ui, "cursor-blink-timeout") {
             self.blink.timeout = Duration::from_secs(seconds);
         }
         self.titlebar = Default::default();
-        if let Some(ms) = number(&mouse, "double-click") {
+        if let Some(ms) = number(mouse, "double-click") {
             self.titlebar.double_click = Duration::from_millis(ms);
         }
-        if let Some(px) = number(&mouse, "drag-threshold") {
+        if let Some(px) = number(mouse, "drag-threshold") {
             self.titlebar.drag_threshold = px as f32;
         }
         use nori_winit::TitleAction;
-        let action = |key, fallback| match string(&wm, key).as_deref() {
+        let action = |key, fallback| match string(wm, key) {
             None => fallback,
             Some(s) if s.starts_with("toggle-maximize") => TitleAction::Maximize,
             Some("minimize") => TitleAction::Minimize,
@@ -147,25 +125,22 @@ impl Preferences {
         self.titlebar.action = action("action-double-click-titlebar", self.titlebar.action);
         self.titlebar.middle = action("action-middle-click-titlebar", self.titlebar.middle);
         self.titlebar.right = action("action-right-click-titlebar", self.titlebar.right);
-        self.buttons = WindowButtons::from_layout(layout.as_deref().unwrap_or(":close"));
-        // Flatpak's GSettings backend can report defaults instead of the host theme.
-        let portal = self.portal.lock().expect("appearance settings poisoned");
-        self.dark = match portal.get("color-scheme").and_then(|v| v.get::<u32>()) {
+        self.buttons = WindowButtons::from_layout(layout.unwrap_or(":close"));
+        self.dark = match get(portal, "color-scheme").and_then(|v| u32::try_from(v).ok()) {
             Some(1) => Some(true),
             Some(2) => Some(false),
-            _ => match interface("color-scheme").as_deref() {
+            _ => match interface("color-scheme") {
                 Some("prefer-dark") => Some(true),
                 Some("prefer-light") => Some(false),
                 _ => None,
             },
         };
         self.wallpaper = super::wallpaper::Source::gnome(
-            |key| string(&background, key),
+            |key| string(background, key).map(str::to_owned),
             self.dark.unwrap_or(false),
         );
-        self.accent = portal
-            .get("accent-color")
-            .and_then(|v| v.get::<(f64, f64, f64)>())
+        self.accent = get(portal, "accent-color")
+            .and_then(|v| <(f64, f64, f64)>::try_from(v.clone()).ok())
             .map(|(r, g, b)| [r as f32, g as f32, b as f32])
             .filter(|rgb| rgb.iter().all(|c| (0.0..=1.0).contains(c)))
             .map(Color::from_srgb)
@@ -185,17 +160,14 @@ impl Preferences {
                         })
                     })
             });
-        let scale = portal
-            .get(TEXT_SCALE)
-            .cloned()
-            .or_else(|| get(&ui, TEXT_SCALE))
-            .and_then(|v| v.get::<f64>())
+        let scale = get(ui, "text-scaling-factor")
+            .and_then(|v| f64::try_from(v).ok())
             .map(|v| v as f32)
             .filter(|scale| scale.is_finite() && *scale > 0.)
             .unwrap_or(1.);
         self.text = TextOptions::new(scale);
-        self.text.subpixel = if interface("font-antialiasing").as_deref() == Some("rgba") {
-            match interface("font-rgba-order").as_deref() {
+        self.text.subpixel = if interface("font-antialiasing") == Some("rgba") {
+            match interface("font-rgba-order") {
                 Some("rgb") => Some(SubpixelOrder::Rgb),
                 Some("bgr") => Some(SubpixelOrder::Bgr),
                 Some("vrgb") => Some(SubpixelOrder::VerticalRgb),
@@ -209,93 +181,35 @@ impl Preferences {
 }
 
 #[cfg(target_os = "linux")]
-impl Drop for Preferences {
-    fn drop(&mut self) {
-        self.monitor.cancel();
-    }
-}
+const GROUPS: [&str; 5] = [
+    "org.freedesktop.appearance",
+    "org.gnome.desktop.wm.preferences",
+    "org.gnome.desktop.peripherals.mouse",
+    "org.gnome.desktop.interface",
+    "org.gnome.desktop.background",
+];
 
 #[cfg(target_os = "linux")]
-const INTERFACE: &str = "org.gnome.desktop.interface";
-#[cfg(target_os = "linux")]
-const TEXT_SCALE: &str = "text-scaling-factor";
-
-#[cfg(target_os = "linux")]
-fn watch_appearance(
-    portal: PortalSettings,
-    proxy: EventLoopProxy<Event>,
-    cancel: &gio::Cancellable,
-) -> Option<gio::SignalSubscription> {
-    const BUS: &str = "org.freedesktop.portal.Desktop";
-    const PATH: &str = "/org/freedesktop/portal/desktop";
-    const SETTINGS: &str = "org.freedesktop.portal.Settings";
-    const APPEARANCE: &str = "org.freedesktop.appearance";
-
-    let bus = gio::bus_get_sync(gio::BusType::Session, Some(cancel)).ok()?;
-    let changes = portal.clone();
-    let subscription = bus.subscribe_to_signal(
-        Some(BUS),
-        Some(SETTINGS),
-        Some("SettingChanged"),
-        Some(PATH),
-        None,
-        gio::DBusSignalFlags::NONE,
-        move |signal| {
-            if let Some((group, key, value)) = signal
-                .parameters
-                .get::<(String, String, gio::glib::Variant)>()
-                && (group == APPEARANCE || (group == INTERFACE && key == TEXT_SCALE))
-            {
-                changes
-                    .lock()
-                    .expect("appearance settings poisoned")
-                    .insert(key, value);
-                let _ = proxy.send_event(Event::WindowPreferences);
+async fn watch_settings(portal: PortalSettings, proxy: EventLoopProxy<Event>) -> zbus::Result<()> {
+    use futures_lite::StreamExt;
+    let settings = shrimply_local_ipc::portal::desktop("org.freedesktop.portal.Settings").await?;
+    let mut changes = settings.receive_signal("SettingChanged").await?;
+    let initial: Settings = settings.call("ReadAll", &(GROUPS.as_slice(),)).await?;
+    *portal.lock().expect("desktop settings poisoned") = initial;
+    let _ = proxy.send_event(Event::WindowPreferences);
+    while let Some(signal) = changes.next().await {
+        let (group, key, value): (String, String, OwnedValue) = signal.body().deserialize()?;
+        if GROUPS.contains(&group.as_str()) {
+            portal
+                .lock()
+                .expect("desktop settings poisoned")
+                .entry(group)
+                .or_default()
+                .insert(key, value);
+            if proxy.send_event(Event::WindowPreferences).is_err() {
+                break;
             }
-        },
-    );
-    // The watcher owns the GLib context, so changes queued during ReadAll run
-    // after this snapshot and never block the window thread.
-    if let Ok(reply) = bus.call_sync(
-        Some(BUS),
-        PATH,
-        SETTINGS,
-        "ReadAll",
-        Some(&(&[APPEARANCE, INTERFACE][..],).to_variant()),
-        None,
-        gio::DBusCallFlags::NONE,
-        -1,
-        Some(cancel),
-    ) && let Some((mut groups,)) =
-        reply.get::<(std::collections::HashMap<String, AppearanceSettings>,)>()
-    {
-        let mut values = groups.remove(APPEARANCE).unwrap_or_default();
-        if let Some(scale) = groups
-            .get_mut(INTERFACE)
-            .and_then(|ui| ui.remove(TEXT_SCALE))
-        {
-            values.insert(TEXT_SCALE.into(), scale);
         }
-        *portal.lock().expect("appearance settings poisoned") = values;
     }
-    Some(subscription)
-}
-
-#[cfg(target_os = "linux")]
-fn schemas() -> [Option<gio::Settings>; 4] {
-    let source = gio::SettingsSchemaSource::default();
-    [
-        "org.gnome.desktop.wm.preferences",
-        "org.gnome.desktop.peripherals.mouse",
-        INTERFACE,
-        "org.gnome.desktop.background",
-    ]
-    .map(|name| {
-        let schema = source.as_ref()?.lookup(name, true)?;
-        Some(gio::Settings::new_full(
-            &schema,
-            None::<&gio::SettingsBackend>,
-            None,
-        ))
-    })
+    Ok(())
 }

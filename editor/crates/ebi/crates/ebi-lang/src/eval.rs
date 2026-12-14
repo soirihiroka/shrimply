@@ -2061,7 +2061,7 @@ fn order_values<S: AsRef<str>>(
 fn cacheable(expr: &Expr) -> bool {
     let mut ok = true;
     expr.visit_while(&mut |node| {
-        ok = match &node.kind {
+        ok &= match &node.kind {
             ExprKind::Call { callee, .. } => matches!(
                 &callee.kind,
                 ExprKind::Name(name) if prelude::builtin(name).is_some_and(|v| {

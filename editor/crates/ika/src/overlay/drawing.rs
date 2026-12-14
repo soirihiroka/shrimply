@@ -150,7 +150,7 @@ fn draw_text(canvas: &Canvas, position: Vec2, text: &str, size: f32, color: Colo
         let shaped = system_outlines(text, size, 1024 * 1024).expect("shape preview control label");
         let [_, top, _, bottom] = shaped.bounds;
         let fill = PreparedFill::new(&draw::outline(&shaped.outline), FillRule::NonZero, scale)
-            .expect("tessellate preview control label");
+            .expect("prepare preview control outline");
         let bytes =
             size_of::<(Box<str>, PreparedFill, [Vec2; 2])>() + text.len() + fill.retained_bytes();
         let entry = Arc::new((

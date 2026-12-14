@@ -38,7 +38,7 @@ pub(super) async fn analyze_transparent_fill(
         }
         match transparent_fill_jobs::status_for_run(run_id) {
             TransparentFillStatus::Running { .. } => {
-                glib::timeout_future(CANCELLATION_POLL_INTERVAL).await;
+                tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
             }
             TransparentFillStatus::Complete => break,
             TransparentFillStatus::Failed(error) => {

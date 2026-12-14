@@ -26,25 +26,19 @@ runs:
         sudo apt-get update
         sudo apt-get install --yes --no-install-recommends \
           autoconf automake build-essential clang cmake curl gettext \
-          libclang-dev libglib2.0-dev-bin libtool nasm ninja-build patch pkg-config ripgrep spirv-tools zip
+          libclang-dev libtool nasm ninja-build patch pkg-config ripgrep spirv-tools zip
 
     - name: Cache uv distributions
       uses: ./.github/actions/release-cache
       with:
         scope: android-uv
         paths: .ci/uv-cache
-        key: 0.12.12-meson-1.11.2
+        key: 0.12.12
 
     - uses: astral-sh/setup-uv@v7
       with:
         version: 0.12.12
         enable-cache: false
-
-    - name: Install Meson
-      shell: bash
-      run: |
-        uv tool install meson==1.11.2
-        echo "$(uv tool dir --bin)" >> "${GITHUB_PATH}"
 
     - name: Install Rust and Android SDK components
       shell: bash
@@ -85,8 +79,8 @@ runs:
         paths: |
           target/android-native/arm64-v8a/release/install
           target/android-native/arm64-v8a/release/*.sha256
-        key: android-native-v3-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-${{ steps.ffmpeg.outputs.revision }}-${{ hashFiles('Cargo.lock', 'Makefile', 'packaging/android-*.py', 'packaging/native_sources.py', 'packaging/*.patch') }}
-        restore-prefix: android-native-v3-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-
+        key: android-native-v4-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-${{ steps.ffmpeg.outputs.revision }}-${{ hashFiles('Cargo.lock', 'Makefile', 'packaging/android-*.py', 'packaging/native_sources.py', 'packaging/*.patch') }}
+        restore-prefix: android-native-v4-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-
 
     - name: Build Android native dependencies
       shell: bash

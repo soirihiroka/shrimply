@@ -7,7 +7,7 @@ use crate::{
         portable::{self, BitmapData, BitmapGlyph, PositionedGlyph},
         typography::SubpixelOrder,
     },
-    gpu::canvas::{Bitmap, Canvas, CoverageBatch, ImageSampling, PreparedFill, VectorTile},
+    gpu::canvas::{Bitmap, Canvas, CoverageBatch, ImageSampling, PreparedFill},
 };
 use panko::{Color, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
@@ -20,15 +20,8 @@ thread_local! {
 }
 
 enum TextRun {
-    Outline {
-        fill: PreparedFill,
-        coverage: Option<(Rect, VectorTile)>,
-    },
-    ColorLayer {
-        fill: PreparedFill,
-        coverage: Option<(Rect, VectorTile)>,
-        color: Color,
-    },
+    Outline(PreparedFill),
+    ColorLayer { fill: PreparedFill, color: Color },
     Bitmap(Bitmap, Rect),
 }
 
@@ -53,7 +46,7 @@ fn push_glyph(
 ) -> Result<CachedGlyph, String> {
     let bytes = size_of_val(path);
     charge(remaining, bytes)?;
-    let fill = PreparedFill::for_coverage(&draw::outline(path), FillRule::NonZero, scale)?;
+    let fill = PreparedFill::new(&draw::outline(path), FillRule::NonZero, scale)?;
     batch.push(&fill, pos)?;
     Ok((fill, bytes))
 }
@@ -136,15 +129,9 @@ impl PreparedParagraph {
     }
 
     fn paint(&self, canvas: &Canvas, color: Color, paint: TextPaint) {
-        // A cached 4x4 mask assumes a square footprint. Let MSAA handle anisotropic transforms.
-        let scale = canvas.pixel_scale();
-        let tint = |(bounds, tile): &(Rect, VectorTile), ink| {
-            (scale.x - scale.y).abs() <= self.scale * f32::EPSILON
-                && canvas.tint_tile(*bounds, tile, ink)
-        };
         for run in &self.runs {
             match run {
-                TextRun::Outline { fill, coverage } => {
+                TextRun::Outline(fill) => {
                     if matches!(paint, TextPaint::ColorGlyphs) {
                         continue;
                     }
@@ -156,9 +143,8 @@ impl PreparedParagraph {
                             SubpixelOrder::VerticalBgr => -Vec2::Y,
                         };
                         canvas.fill_subpixel(fill, color, background, axis);
-                    } else if !coverage.as_ref().is_some_and(|tile| tint(tile, color)) {
-                        // Joining glyphs overlap. Apply translucent ink once,
-                        // even for runs too large to fit a cached coverage tile.
+                    } else {
+                        // Apply translucent ink once even where joining glyphs overlap.
                         if color.a == 1. {
                             canvas.fill_prepared(fill, color);
                         } else {
@@ -170,13 +156,10 @@ impl PreparedParagraph {
                 }
                 TextRun::ColorLayer {
                     fill,
-                    coverage,
                     color: layer_color,
                 } => {
                     let ink = layer_color.with_alpha(layer_color.a * color.a);
-                    if !coverage.as_ref().is_some_and(|tile| tint(tile, ink)) {
-                        canvas.fill_prepared(fill, ink);
-                    }
+                    canvas.fill_prepared(fill, ink);
                 }
                 TextRun::Bitmap(bitmap, bounds) => {
                     canvas.image_sampled(*bounds, bitmap, color.a, ImageSampling::Bicubic)
@@ -196,10 +179,7 @@ impl PreparedParagraph {
         let mut batch = CoverageBatch::default();
         let flush = |runs: &mut Vec<_>, batch: &mut CoverageBatch| {
             if let Some(fill) = std::mem::take(batch).finish() {
-                runs.push(TextRun::Outline {
-                    coverage: fill.coverage_tile(scale),
-                    fill,
-                });
+                runs.push(TextRun::Outline(fill));
             }
         };
         GLYPHS.with_borrow_mut(|cache| -> Result<(), String> {
@@ -237,13 +217,12 @@ impl PreparedParagraph {
                                 flush(&mut runs, &mut batch);
                                 for layer in layers {
                                     charge(remaining, size_of_val(layer.outline.as_slice()))?;
-                                    let fill = PreparedFill::for_coverage(
+                                    let fill = PreparedFill::new(
                                         &draw::outline(&layer.outline),
                                         FillRule::NonZero,
                                         scale,
                                     )?;
                                     runs.push(TextRun::ColorLayer {
-                                        coverage: fill.coverage_tile(scale),
                                         fill,
                                         color: Color::from(layer.color),
                                     });

@@ -336,6 +336,7 @@ impl App {
             Action::Picker(PickerAction::Palette(i)) => format!("picker.palette.{i}"),
             Action::Picker(PickerAction::Recent(i)) => format!("picker.recent.{i}"),
             Action::Picker(PickerAction::Adjust(axis)) => format!("picker.{axis:?}").to_lowercase(),
+            #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
             Action::SampleScreen => "picker.screen".into(),
             Action::ResetColor => "picker.reset".into(),
             Action::Entry if self.ui.dialog.is_some() => "dialog.input".into(),

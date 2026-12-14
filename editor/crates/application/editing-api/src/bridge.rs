@@ -371,52 +371,41 @@ mod desktop {
 
     #[cfg(target_os = "linux")]
     fn spawn_flatpak(command: &Command) -> Result<u32, BridgeError> {
-        use gio::glib::{
-            VariantDict,
-            variant::{Handle, ToVariant},
-        };
-        use std::collections::BTreeMap;
+        use std::{collections::BTreeMap, os::unix::ffi::OsStrExt};
+        use zbus::zvariant::{Fd, Value};
 
-        let null = || {
-            fs::File::options()
-                .read(true)
-                .write(true)
-                .open("/dev/null")
-                .map_err(|e| BridgeError::Transport(format!("could not open /dev/null: {e}")))
-        };
-        let fds = gio::UnixFDList::from_array([null()?, null()?, null()?]);
+        let null = fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .map_err(|e| BridgeError::Transport(format!("could not open /dev/null: {e}")))?;
+        // Flatpak Spawn expects NUL-terminated byte arrays, including the working directory.
         let argv: Vec<_> = std::iter::once(command.get_program())
             .chain(command.get_args())
+            .map(|arg| [arg.as_bytes(), &[0]].concat())
             .collect();
+        let fds = BTreeMap::from([
+            (0u32, Fd::from(&null)),
+            (1, Fd::from(&null)),
+            (2, Fd::from(&null)),
+        ]);
         let params = (
-            Path::new("/"),
+            b"/\0".as_slice(),
             argv,
-            BTreeMap::from([(0_u32, Handle(0)), (1, Handle(1)), (2, Handle(2))]),
+            fds,
             BTreeMap::<String, String>::new(),
-            0_u32,
-            VariantDict::default(),
-        )
-            .to_variant();
-        let (reply, _) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-            .and_then(|bus| {
-                bus.call_with_unix_fd_list_sync(
-                    Some("org.freedesktop.portal.Flatpak"),
-                    "/org/freedesktop/portal/Flatpak",
-                    "org.freedesktop.portal.Flatpak",
-                    "Spawn",
-                    Some(&params),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    WRITE_TIMEOUT.as_millis() as i32,
-                    Some(&fds),
-                    gio::Cancellable::NONE,
-                )
-            })
-            .map_err(|e| BridgeError::Transport(format!("could not start Flatpak session: {e}")))?;
-        reply
-            .get::<(u32,)>()
-            .map(|(pid,)| pid)
-            .ok_or_else(|| BridgeError::Transport("Flatpak returned an invalid session PID".into()))
+            0u32,
+            BTreeMap::<String, Value<'_>>::new(),
+        );
+        let start = || -> zbus::Result<u32> {
+            const BUS: &str = "org.freedesktop.portal.Flatpak";
+            let bus = zbus::blocking::connection::Builder::session()?
+                .method_timeout(WRITE_TIMEOUT)
+                .build()?;
+            zbus::blocking::Proxy::new(&bus, BUS, "/org/freedesktop/portal/Flatpak", BUS)?
+                .call("Spawn", &params)
+        };
+        start().map_err(|e| BridgeError::Transport(format!("could not start Flatpak session: {e}")))
     }
 
     impl Bridge {

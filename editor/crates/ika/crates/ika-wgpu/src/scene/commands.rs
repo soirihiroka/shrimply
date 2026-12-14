@@ -192,6 +192,7 @@ impl Brush {
 /// Tessellated 2D geometry with optional depth and lighting.
 pub struct Geometry {
     pub mesh: Arc<Mesh>,
+    pub outline: Option<Box<crate::canvas::PreparedFill>>,
     pub depth: Option<[f32; 3]>,
     pub normal: Option<[f32; 3]>,
     pub transform: Affine2,
@@ -232,6 +233,21 @@ impl Geometry {
     }
 
     pub fn mesh_contains(&self, point: Vec2, local: Vec2, tolerance: f32) -> bool {
+        if let Some(fill) = &self.outline {
+            let mut winding = 0i32;
+            for &[ax, ay, bx, by] in fill.edges.iter() {
+                if (ay > local.y) != (by > local.y)
+                    && ax + (local.y - ay) * (bx - ax) / (by - ay) > local.x
+                {
+                    winding += if by > ay { 1 } else { -1 };
+                }
+            }
+            return if fill.even_odd {
+                winding % 2 != 0
+            } else {
+                winding != 0
+            };
+        }
         for triangle in self.mesh.indices.as_chunks::<3>().0 {
             let [a, b, c] =
                 triangle.map(|index| Vec2::from_array(self.mesh.vertices[index as usize]));
@@ -259,7 +275,10 @@ impl Geometry {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        ika_2d::mesh_bytes(&self.mesh)
+        self.outline
+            .as_ref()
+            .map_or(0, |fill| fill.retained_bytes())
+            + ika_2d::mesh_bytes(&self.mesh)
             + self.brush.stops.capacity_bytes()
             + self.clips.capacity() * size_of::<Clip>()
     }

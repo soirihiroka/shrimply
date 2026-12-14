@@ -60,110 +60,62 @@ impl Bitmap {
     }
 }
 
-/// Assemble one coverage mask from separately tessellated shapes. Overlaps
-/// form a union, so each shape must include all its winding contours.
+/// Combine hinted glyph contours without tessellating their interiors.
 #[derive(Default)]
 pub struct CoverageBatch {
-    mesh: Mesh,
-    work: usize,
+    edges: Vec<[f32; 4]>,
 }
 
 impl CoverageBatch {
     pub fn push(&mut self, fill: &PreparedFill, offset: Vec2) -> Result<(), String> {
-        if self.work + fill.work > MAX_PATH_WORK {
+        if self.edges.len() + fill.edges.len() > MAX_PATH_WORK {
             return Err("path rendering exceeds render work budget".into());
         }
-        self.work += fill.work;
-        let base = self.mesh.vertices.len() as u32;
-        self.mesh.vertices.extend(
-            fill.mesh
-                .vertices
-                .iter()
-                .map(|[x, y]| [x + offset.x, y + offset.y]),
+        self.edges.extend(
+            fill.edges.iter().map(|[ax, ay, bx, by]| {
+                [ax + offset.x, ay + offset.y, bx + offset.x, by + offset.y]
+            }),
         );
-        self.mesh
-            .indices
-            .extend(fill.mesh.indices.iter().map(|i| base + i));
         Ok(())
     }
 
     pub fn finish(self) -> Option<PreparedFill> {
-        (!self.mesh.indices.is_empty()).then(|| PreparedFill::from_mesh(self.mesh, self.work))
+        (!self.edges.is_empty()).then(|| PreparedFill::from_edges(self.edges, FillRule::NonZero))
     }
 }
 
-/// An immutable fill mesh at a given device scale. The canvas still rasterizes
-/// the triangles with GPU coverage and applies the current transform and clip.
+#[derive(Clone)]
 pub struct PreparedFill {
-    mesh: Arc<Mesh>,
+    pub(crate) edges: Arc<Vec<[f32; 4]>>,
+    pub(crate) even_odd: bool,
     bounds: Rect,
-    work: usize,
 }
 
 impl PreparedFill {
     pub fn new(path: &Path, rule: FillRule, scale: f32) -> Result<Self, String> {
-        if !scale.is_finite() || scale <= 0.0 {
+        if !scale.is_finite() || scale <= 0. {
             return Err("Ika fill scale must be finite and positive".into());
         }
-        let mut work = MAX_PATH_WORK;
-        let mesh = draw::tessellate_path(path, None, rule, PATH_TOLERANCE_PX / scale, &mut work)?;
-        Ok(Self::from_mesh(mesh, MAX_PATH_WORK - work))
+        Ok(Self::from_edges(
+            draw::fill_edges(path, scale, MAX_PATH_WORK)?,
+            rule,
+        ))
     }
 
-    fn from_mesh(mesh: Mesh, work: usize) -> Self {
+    fn from_edges(edges: Vec<[f32; 4]>, rule: FillRule) -> Self {
         Self {
-            bounds: mesh_bounds(&mesh),
-            mesh: Arc::new(mesh),
-            work,
+            bounds: Rect::from_points(edges.iter().map(|&[x, y, ..]| draw::Point::new(x, y))),
+            edges: Arc::new(edges),
+            even_odd: rule == FillRule::EvenOdd,
         }
+    }
+
+    pub fn work(&self) -> usize {
+        self.edges.len()
     }
 
     pub fn retained_bytes(&self) -> usize {
-        draw::mesh_bytes(&self.mesh)
-    }
-
-    /// Flatten at the mask's raster scale. Using the final display scale
-    /// here loses curvature before the coverage samples are generated.
-    pub fn for_coverage(path: &Path, rule: FillRule, scale: f32) -> Result<Self, String> {
-        Self::new(
-            path,
-            rule,
-            scale * TileSampling::CachedMask4x.scale() as f32,
-        )
-    }
-
-    /// Record a small fill for antialiased composition on the destination GPU.
-    pub fn coverage_tile(&self, scale: f32) -> Option<(Rect, VectorTile)> {
-        const SUBPIXELS: u32 = TileSampling::CachedMask4x.scale();
-        let min = Vec2::new(self.bounds.min.x, self.bounds.min.y) * scale;
-        let max = Vec2::new(self.bounds.max.x, self.bounds.max.y) * scale;
-        let origin = min.floor() - Vec2::ONE;
-        let extent = max.ceil() + Vec2::ONE - origin;
-        if self.mesh.indices.is_empty() || !scale.is_finite() || scale <= 0.0 {
-            return None;
-        }
-        let size = extent
-            .to_array()
-            .map(|side| (side as u32).saturating_mul(SUBPIXELS));
-        let max_axis = wgpu::Limits::downlevel_defaults().max_texture_dimension_2d;
-        if size.contains(&0)
-            || size[0].max(size[1]) > max_axis
-            || size[0] as usize * size[1] as usize > TileSampling::CACHE_PIXEL_LIMIT
-        {
-            return None;
-        }
-        let transform = Affine2::from_scale_angle_translation(
-            Vec2::splat(scale * SUBPIXELS as f32),
-            0.0,
-            -origin * SUBPIXELS as f32,
-        );
-        let tile = Canvas::for_scene(size, transform, Arc::default(), self.work);
-        tile.fill_prepared(self, Color::WHITE);
-        let bounds = Rect::new(
-            (origin / scale).to_array().into(),
-            ((origin + extent) / scale).to_array().into(),
-        );
-        Some((bounds, tile.into_tile()))
+        self.edges.capacity() * size_of::<[f32; 4]>()
     }
 }
 
@@ -423,6 +375,7 @@ impl DrawingState {
     ) -> Geometry {
         Geometry {
             mesh,
+            outline: None,
             bounds,
             transform: self.transform,
             clips: clips.unwrap_or_else(|| Arc::clone(&self.clips)),
@@ -720,19 +673,18 @@ impl Canvas {
     }
 
     pub fn fill_prepared(&self, fill: &PreparedFill, color: Color) {
-        if fill.mesh.indices.is_empty() {
-            return;
-        }
+        self.paint_outline(fill.clone(), Brush::solid(color));
+    }
+
+    fn paint_outline(&self, fill: PreparedFill, brush: Brush) {
         let mut recording = self.recording.borrow_mut();
-        if !recording.charge(fill.work) {
+        if fill.edges.is_empty() || !recording.charge(fill.work()) {
             return;
         }
-        let geometry = recording.state.geometry(
-            Arc::clone(&fill.mesh),
-            fill.bounds,
-            Brush::solid(color),
-            None,
-        );
+        let mut geometry = recording
+            .state
+            .geometry(Arc::default(), fill.bounds, brush, None);
+        geometry.outline = Some(Box::new(fill));
         recording.items.push(Item::Draw(geometry, DrawKind::Solid));
     }
 
@@ -781,12 +733,21 @@ impl Canvas {
         rule: FillRule,
         pattern: Option<AlphaPattern>,
     ) {
-        self.draw(path, rule, None, brush, |geometry| {
-            Item::Draw(
-                geometry,
-                pattern.map_or(DrawKind::Solid, DrawKind::AlphaPattern),
-            )
-        });
+        if let Some(pattern) = pattern {
+            self.draw(path, rule, None, brush, |geometry| {
+                Item::Draw(geometry, DrawKind::AlphaPattern(pattern))
+            });
+            return;
+        }
+        let scale = self.pixel_scale().max_element();
+        if scale > 0. {
+            match PreparedFill::new(path, rule, scale) {
+                Ok(fill) => self.paint_outline(fill, brush),
+                Err(error) => {
+                    self.recording.borrow_mut().error.get_or_insert(error);
+                }
+            }
+        }
     }
 
     /// Finish an independent recording. Tile pixels are produced on the destination device.
@@ -1285,7 +1246,8 @@ impl Canvas {
         }
         let limit = recording.work.unwrap_or(MAX_PATH_WORK).min(MAX_PATH_WORK);
         let mut work = limit;
-        let mesh = draw::tessellate_path(path, stroke, rule, PATH_TOLERANCE_PX / scale, &mut work);
+        let tolerance = PATH_TOLERANCE_PX;
+        let mesh = draw::tessellate_path(path, stroke, rule, tolerance / scale, &mut work);
         if let Some(remaining) = &mut recording.work {
             *remaining -= limit - work;
         }

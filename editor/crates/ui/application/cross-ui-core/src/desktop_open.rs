@@ -37,45 +37,48 @@ fn reveal_file(path: &Path, activation_token: Option<&str>) -> bool {
             .is_ok()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     {
-        use gio::prelude::DBusProxyExt;
-        use glib::variant::ToVariant;
+        let _ = activation_token;
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = (activation_token, path);
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use shrimply_local_ipc::portal;
+        use std::collections::HashMap;
+        use zbus::zvariant::{Fd, Value};
 
         let Ok(file) = std::fs::File::open(path).inspect_err(|error| {
             tracing::warn!(path = %path.display(), %error, "file reveal fd open failed");
         }) else {
             return false;
         };
-        let fd_list = gio::UnixFDList::from_array([file]);
-        let options = glib::VariantDict::default();
+        let mut options = HashMap::new();
         if let Some(token) = activation_token {
-            options.insert("activation_token", token);
+            options.insert("activation_token", Value::from(token));
         }
-        let parameters = ("", glib::variant::Handle::from(0), options).to_variant();
-        gio::DBusProxy::for_bus_sync(
-            gio::BusType::Session,
-            gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES
-                | gio::DBusProxyFlags::DO_NOT_CONNECT_SIGNALS,
-            None,
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.OpenURI",
-            gio::Cancellable::NONE,
+        futures_lite::future::block_on(async {
+            let proxy = portal::desktop("org.freedesktop.portal.OpenURI").await?;
+            portal::request(&proxy, &mut None, "OpenDirectory", |token| {
+                options.insert("handle_token", Value::from(token));
+                ("", Fd::from(&file), options)
+            })
+            .await
+        })
+        .inspect_err(
+            |error| tracing::warn!(path = %path.display(), %error, "file reveal portal failed"),
         )
-        .and_then(|proxy| {
-            proxy.call_with_unix_fd_list_sync(
-                "OpenDirectory",
-                Some(&parameters),
-                gio::DBusCallFlags::NONE,
-                -1,
-                Some(&fd_list),
-                gio::Cancellable::NONE,
-            )
-        })
-        .inspect_err(|error| {
-            tracing::warn!(path = %path.display(), %error, "file reveal portal failed");
-        })
         .is_ok()
     }
 }

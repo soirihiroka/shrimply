@@ -79,20 +79,7 @@ mod portable {
                 let retained = texture.retained_bytes();
                 return Ok((Prepared::Bitmap(texture), retained));
             }
-            let text = std::str::from_utf8(bytes)
-                .map_err(|_| "expected a supported bitmap or UTF-8 SVG")?;
-            let mut options = svg::Options::default();
-            options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-            let xml =
-                svg::roxmltree::Document::parse(text).map_err(|error| format!("SVG: {error}"))?;
-            if xml
-                .descendants()
-                .any(|node| node.has_tag_name(("http://www.w3.org/2000/svg", "text")))
-            {
-                return Err("SVG text must be converted to paths before loading".into());
-            }
-            let tree =
-                svg::Tree::from_xmltree(&xml, &options).map_err(|error| format!("SVG: {error}"))?;
+            let tree = ika::svg::Svg::parse_tree(bytes)?;
             prepare_svg(Arc::new(tree), bytes.len(), limits)
         })
     }
@@ -104,6 +91,7 @@ mod portable {
     ) -> Result<Arc<Prepared>, String> {
         let key = (
             fingerprint,
+            ika_fonts::portable::epoch(),
             limits.max_bytes,
             limits.max_values,
             limits.max_depth,
@@ -141,7 +129,7 @@ mod portable {
         }
     }
 
-    type MediaKey = (String, usize, usize, usize);
+    type MediaKey = (String, ika_fonts::FontEpoch, usize, usize, usize);
 
     fn prepare_svg(
         tree: Arc<svg::Tree>,

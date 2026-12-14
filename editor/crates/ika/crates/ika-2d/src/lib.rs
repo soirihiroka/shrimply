@@ -94,6 +94,31 @@ pub fn ellipse(center: panko::Vec2, radius: panko::Vec2) -> Path {
     path.build()
 }
 
+/// Maximum device-space curve error for analytic pixel coverage.
+const FILL_TOLERANCE_PX: f32 = 0.025;
+
+pub fn fill_edges(path: &Path, scale: f32, limit: usize) -> Result<Vec<[f32; 4]>, String> {
+    use lyon_path::PathEvent;
+    let mut edges = Vec::new();
+    for event in path
+        .iter()
+        .flattened((FILL_TOLERANCE_PX / scale).max(0.001))
+    {
+        let (a, b) = match event {
+            PathEvent::Line { from, to } => (from, to),
+            PathEvent::End { last, first, .. } => (last, first),
+            _ => continue,
+        };
+        if a != b {
+            if edges.len() >= limit || !a.is_finite() || !b.is_finite() {
+                return Err("outline exceeds path rendering budget".into());
+            }
+            edges.push([a.x, a.y, b.x, b.y]);
+        }
+    }
+    Ok(edges)
+}
+
 pub type Mesh = VertexBuffers<[f32; 2], u32>;
 
 pub fn mesh_bytes(mesh: &Mesh) -> usize {

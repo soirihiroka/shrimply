@@ -31,10 +31,14 @@ shrimply-editing-runtime.workspace = true
 shrimply-trust-core.workspace = true
 shrimply-blender-core.workspace = true
 shrimply-editor-state = { workspace = true, features = ["audio"] }
-gio.workspace = true
-glib.workspace = true
+chrono.workspace = true
 shrimply-fcpxml-parser.workspace = true
 shrimply-kdenlive-parser = { workspace = true }
 shrimply-otio-parser = { workspace = true }
 shrimply-premiere-parser.workspace = true
 shrimply-resolve-parser.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+futures-lite.workspace = true
+shrimply-local-ipc = { workspace = true, features = ["portal"] }

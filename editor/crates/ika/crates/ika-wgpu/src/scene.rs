@@ -10,6 +10,7 @@ const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+mod area;
 mod commands;
 pub use commands::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -164,15 +165,17 @@ struct Pass {
     filter: Option<(ika_compositing::PixelEffect, wgpu::TextureView)>,
 }
 
-const SCENE_BINDINGS: [u32; 3] = [
+const SCENE_BINDINGS: [u32; 4] = [
     geometry_bindings::DRAWS_BINDING,
     geometry_bindings::STOPS_BINDING,
     geometry_bindings::CLIPS_BINDING,
+    geometry_bindings::EDGES_BINDING,
 ];
 const _: () = assert!(
     geometry_bindings::DRAWS_GROUP == 0
         && geometry_bindings::STOPS_GROUP == 0
         && geometry_bindings::CLIPS_GROUP == 0
+        && geometry_bindings::EDGES_GROUP == 0
         && geometry_bindings::IMAGE_GROUP == 1
         && geometry_bindings::IMAGE_SAMPLER_GROUP == 1
 );
@@ -203,6 +206,7 @@ struct FrameData {
     paints: Vec<Paint>,
     stops: Vec<Stop>,
     clips: Vec<PackedClip>,
+    edges: Vec<[f32; 4]>,
     last_clips: Option<(usize, [u32; 2], [u32; 2])>,
     passes: Vec<Pass>,
 }
@@ -222,6 +226,7 @@ impl FrameData {
         self.paints.clear();
         self.stops.clear();
         self.clips.clear();
+        self.edges.clear();
         self.last_clips = None;
         self.passes.clear();
     }
@@ -260,7 +265,7 @@ impl Image<'_> {
 }
 
 pub struct GpuRenderer {
-    uploads: [upload::Upload; 5],
+    uploads: [upload::Upload; 6],
     frame: FrameData,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -276,7 +281,7 @@ pub struct GpuRenderer {
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    scene_bindings: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
+    scene_bindings: Option<([wgpu::Buffer; 4], wgpu::BindGroup)>,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
@@ -593,7 +598,7 @@ impl GpuRenderer {
             filter: None,
         });
         self.materials.upload_inputs(&self.device, &self.queue)?;
-        let [vertices, indices, paints, stops, clips] = &mut self.uploads;
+        let [vertices, indices, paints, stops, clips, edges] = &mut self.uploads;
         let vertex = vertices.write(
             &self.device,
             &self.queue,
@@ -629,14 +634,21 @@ impl GpuRenderer {
             &frame.clips,
             BufferUsages::STORAGE,
         )?;
-        let storage = [paint, stops, clips];
+        let edges = edges.write(
+            &self.device,
+            &self.queue,
+            "Ika coverage edges",
+            &frame.edges,
+            BufferUsages::STORAGE,
+        )?;
+        let storage = [paint, stops, clips, edges];
         if self
             .scene_bindings
             .as_ref()
             .is_none_or(|(previous, _)| *previous != storage)
         {
             let entries =
-                std::array::from_fn::<_, 3, _>(|i| gpu::bg_buf(SCENE_BINDINGS[i], &storage[i]));
+                std::array::from_fn::<_, 4, _>(|i| gpu::bg_buf(SCENE_BINDINGS[i], &storage[i]));
             let bindings = gpu::bind_group(
                 &self.device,
                 "Ika frame buffers",
@@ -862,6 +874,11 @@ impl GpuRenderer {
                     projection,
                     image,
                 } => {
+                    if let Some(outline) = &geometry.outline {
+                        let indices = frame.area_fill(geometry, outline, region)?;
+                        append_draw(draws, indices, self.white.clone(), Coverage::Translucent);
+                        continue;
+                    }
                     let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
                         let indices = frame.push(geometry, projection, region, mode, uv)?;
                         if let Some((red, green, blue, opacity)) = mixer {

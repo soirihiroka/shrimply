@@ -163,8 +163,8 @@ struct Server {
     transport: Option<tokio::task::JoinHandle<()>>,
     shutdown: CancellationToken,
     stop: Arc<AtomicBool>,
-    context: glib::MainContext,
-    tasks: [glib::JoinHandle<()>; 3],
+    context: tokio::task::LocalSet,
+    tasks: [tokio::task::JoinHandle<()>; 3],
     remote: Option<Rc<RefCell<remote::Session>>>,
     peers: Rc<RefCell<peers::Peers>>,
 }
@@ -202,7 +202,7 @@ fn start_session(
     preferences: SharedPreferences,
     remote: Option<remote::OpenProject>,
 ) -> Result<Server, String> {
-    let context = glib::MainContext::new();
+    let context = tokio::task::LocalSet::new();
     let raw_path = document::active_project_path();
     if let Err(error) = shrimply_project_service::catalog::register(&raw_path, &project.borrow()) {
         tracing::warn!(%error, "Could not register project");
@@ -428,21 +428,6 @@ fn start_session(
         remote,
         peers,
     })
-}
-
-impl Server {
-    fn poll(&self) {
-        if let Some(remote) = &self.remote {
-            remote.borrow_mut().poll(self.peers.borrow_mut().active());
-        }
-        self.context
-            .with_thread_default(|| {
-                while self.context.pending() {
-                    self.context.iteration(false);
-                }
-            })
-            .expect("editing context must remain on its owning thread");
-    }
 }
 
 struct EditingRpc {
@@ -905,7 +890,7 @@ async fn poll_task<T: Send + 'static>(
         if let Some(result) = task.try_take() {
             return result;
         }
-        glib::timeout_future(CANCELLATION_POLL_INTERVAL).await;
+        tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
     }
 }
 
@@ -1001,11 +986,19 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
             remote,
         )?;
         ready();
-        while !stop.load(Ordering::Acquire) && !server.stop.load(Ordering::Acquire) {
-            server.poll();
-            document::poll_commit_status();
-            thread::sleep(HEADLESS_POLL_INTERVAL);
-        }
+        // Local actors share Rc project state. Drive them on this session's thread
+        // while the existing RPC runtime handles transport and timers.
+        server
+            .context
+            .block_on(shrimply_rpc::client_runtime().map_err(text)?, async {
+                while !stop.load(Ordering::Acquire) && !server.stop.load(Ordering::Acquire) {
+                    if let Some(remote) = &server.remote {
+                        remote.borrow_mut().poll(server.peers.borrow_mut().active());
+                    }
+                    document::poll_commit_status();
+                    tokio::time::sleep(HEADLESS_POLL_INTERVAL).await;
+                }
+            });
         Ok(())
     })();
     let saved = document::shutdown_history();

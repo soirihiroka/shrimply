@@ -3,22 +3,18 @@ use crate::{
     writer::CaptureFormat,
 };
 use std::cell::RefCell;
-use std::future::{Future, poll_fn};
+use std::collections::HashMap;
+use std::future::Future;
 use std::os::fd::OwnedFd;
-use std::pin::pin;
+
 use std::rc::Rc;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU32, Ordering},
-    mpsc,
-};
-use std::task::Poll;
+use std::sync::{Arc, Mutex, mpsc};
+
 use std::thread;
 
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
-use gio::prelude::{DBusProxyExt, UnixFDListExtManual};
-use glib::variant::{FromVariant, Handle, ObjectPath, ToVariant};
+use futures_lite::{StreamExt, future};
 use panko_core::Fraction;
 use pipewire as pw;
 use pw::spa::{
@@ -27,20 +23,20 @@ use pw::spa::{
     param::format::{MediaSubtype, MediaType},
     pod::Pod,
 };
+use shrimply_local_ipc::portal;
+use zbus::{
+    Connection, Proxy,
+    zvariant::{ObjectPath, OwnedValue, Value},
+};
 
-const PORTAL_DESTINATION: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const SCREENCAST_INTERFACE: &str = "org.freedesktop.portal.ScreenCast";
-const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 const SESSION_INTERFACE: &str = "org.freedesktop.portal.Session";
 const RECORDING_SOURCES: u32 = 1 | 2; // MONITOR | WINDOW
 const CURSOR_HIDDEN: u32 = 1;
 const CURSOR_EMBEDDED: u32 = 2;
-static PORTAL_TOKEN: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Default)]
 struct PortalState {
-    connection: Option<gio::DBusConnection>,
+    connection: Option<Connection>,
     request_path: Option<String>,
     session_path: Option<String>,
 }
@@ -56,13 +52,9 @@ impl PortalError {
     }
 }
 
-impl From<glib::Error> for PortalError {
-    fn from(error: glib::Error) -> Self {
-        if error.matches(gio::IOErrorEnum::Cancelled) {
-            Self::Cancelled
-        } else {
-            Self::Failed(error.to_string())
-        }
+impl From<zbus::Error> for PortalError {
+    fn from(error: zbus::Error) -> Self {
+        Self::Failed(error.to_string())
     }
 }
 
@@ -71,268 +63,130 @@ struct PipeWireTarget {
     serial: Option<u64>,
 }
 
-struct PortalClient<'a> {
-    proxy: gio::DBusProxy,
-    state: Rc<RefCell<PortalState>>,
-    cancelled: &'a async_channel::Receiver<()>,
-}
-
-impl<'a> PortalClient<'a> {
-    async fn connect(
-        state: Rc<RefCell<PortalState>>,
-        cancelled: &'a async_channel::Receiver<()>,
-    ) -> Result<Self, PortalError> {
-        let proxy = until_cancelled(
-            gio::DBusProxy::for_bus_future(
-                gio::BusType::Session,
-                gio::DBusProxyFlags::NONE,
-                None,
-                PORTAL_DESTINATION,
-                PORTAL_PATH,
-                SCREENCAST_INTERFACE,
-            ),
-            cancelled,
-        )
-        .await??;
-        state.borrow_mut().connection = Some(proxy.connection());
-        Ok(Self {
-            proxy,
-            state,
-            cancelled,
-        })
-    }
-
-    fn cached_u32(&self, name: &str) -> u32 {
-        self.proxy
-            .cached_property(name)
-            .and_then(|value| value.get::<u32>())
-            .unwrap_or_default()
-    }
-
-    async fn request(
-        &self,
-        method: &str,
-        prefix_args: &[glib::Variant],
-        options: glib::VariantDict,
-    ) -> Result<glib::VariantDict, PortalError> {
-        let request_token = token("request");
-        options.insert_value("handle_token", &request_token.to_variant());
-        let parameters = glib::Variant::tuple_from_iter(
-            prefix_args
-                .iter()
-                .cloned()
-                .chain(std::iter::once(options.end())),
-        );
-        let connection = self.proxy.connection();
-        let sender = connection
-            .unique_name()
-            .ok_or_else(|| PortalError::err("The D-Bus connection has no unique name"))?
-            .trim_start_matches(':')
-            .replace('.', "_");
-        let path = format!("{PORTAL_PATH}/request/{sender}/{request_token}");
-        self.state.borrow_mut().request_path = Some(path.clone());
-        let (tx, rx) = async_channel::bounded(1);
-        let subscription = connection.subscribe_to_signal(
-            Some(PORTAL_DESTINATION),
-            Some(REQUEST_INTERFACE),
-            Some("Response"),
-            Some(&path),
-            None,
-            gio::DBusSignalFlags::NO_MATCH_RULE,
-            move |signal| {
-                let _ = tx.try_send(signal.parameters.clone());
-            },
-        );
-        let response = async {
-            until_cancelled(
-                self.proxy
-                    .call_future(method, Some(&parameters), gio::DBusCallFlags::NONE, -1),
-                self.cancelled,
-            )
-            .await??;
-            until_cancelled(rx.recv(), self.cancelled)
-                .await?
-                .map_err(|error| PortalError::err(error.to_string()))
-        }
-        .await;
-        drop(subscription);
-        let response = response?;
-        if self.state.borrow().request_path.as_deref() == Some(path.as_str()) {
-            self.state.borrow_mut().request_path = None;
-        }
-        match response
-            .child_value(0)
-            .get::<u32>()
-            .ok_or_else(|| PortalError::err("The portal returned an invalid response"))?
-        {
-            0 => variant_dict(&response.child_value(1))
-                .ok_or_else(|| PortalError::err("The portal returned invalid response data")),
-            1 => Err(PortalError::Cancelled),
-            _ => Err(PortalError::err(format!(
-                "The screen-cast portal rejected {method}"
-            ))),
-        }
-    }
-
-    async fn open_pipewire_fd(&self, session: ObjectPath) -> Result<OwnedFd, PortalError> {
-        let (result, fd_list) = until_cancelled(
-            self.proxy.call_with_unix_fd_list_future(
-                "OpenPipeWireRemote",
-                Some(&glib::Variant::tuple_from_iter([
-                    session.to_variant(),
-                    glib::VariantDict::new(None).end(),
-                ])),
-                gio::DBusCallFlags::NONE,
-                -1,
-                None::<&gio::UnixFDList>,
-            ),
-            self.cancelled,
-        )
-        .await??;
-        let (handle,) = result.get::<(Handle,)>().ok_or_else(|| {
-            PortalError::err("The portal returned an invalid PipeWire file descriptor")
-        })?;
-        Ok(fd_list
-            .ok_or_else(|| {
-                PortalError::err("The portal returned no PipeWire file descriptor list")
-            })?
-            .get(handle.0)?)
-    }
-}
-
-fn variant_dict(variant: &glib::Variant) -> Option<glib::VariantDict> {
-    variant
-        .is_type(glib::VariantTy::VARDICT)
-        .then(|| glib::VariantDict::new(Some(variant)))
-}
-
-fn dict_get<T: FromVariant>(dict: &glib::VariantDict, key: &str) -> Option<T> {
-    dict.lookup_value(key, None)?.get::<T>()
-}
-
 async fn open_portal_stream_with_cursor(
-    state: Rc<RefCell<PortalState>>,
-    cancelled: &async_channel::Receiver<()>,
+    state: &mut PortalState,
     show_cursor: bool,
     restore_token: Option<String>,
-) -> Result<(OwnedFd, PipeWireTarget, Option<String>), PortalError> {
-    let portal = PortalClient::connect(state.clone(), cancelled).await?;
-    let recording_sources = portal.cached_u32("AvailableSourceTypes") & RECORDING_SOURCES;
-    if recording_sources == 0 {
+) -> Result<
+    (
+        OwnedFd,
+        PipeWireTarget,
+        Option<String>,
+        zbus::proxy::SignalStream<'static>,
+    ),
+    PortalError,
+> {
+    let proxy = portal::desktop("org.freedesktop.portal.ScreenCast").await?;
+    state.connection = Some(proxy.connection().clone());
+    let sources = proxy.get_property::<u32>("AvailableSourceTypes").await? & RECORDING_SOURCES;
+    if sources == 0 {
         return Err(PortalError::err(
             "The desktop portal does not support screen or application capture",
         ));
     }
-
-    let create_options = glib::VariantDict::new(None);
-    create_options.insert_value("session_handle_token", &token("session").to_variant());
-    let create_results = portal.request("CreateSession", &[], create_options).await?;
-    let session_path = dict_get::<String>(&create_results, "session_handle")
+    let mut created = portal::request(&proxy, &mut state.request_path, "CreateSession", |token| {
+        (HashMap::from([
+            (
+                "session_handle_token",
+                Value::from(format!("shrimply_{}", uuid::Uuid::new_v4().simple())),
+            ),
+            ("handle_token", Value::from(token)),
+        ]),)
+    })
+    .await?
+    .ok_or(PortalError::Cancelled)?;
+    let session_path = created
+        .remove("session_handle")
+        .and_then(|v| String::try_from(v).ok())
         .ok_or_else(|| PortalError::err("The portal did not return a screen-cast session"))?;
-    state.borrow_mut().session_path = Some(session_path.clone());
-    let session = ObjectPath::try_from(session_path.as_str())
-        .map_err(|error| PortalError::err(error.to_string()))?;
-
-    let cursor_modes = portal.cached_u32("AvailableCursorModes");
-    let cursor_mode = if show_cursor && cursor_modes & CURSOR_EMBEDDED != 0 {
-        CURSOR_EMBEDDED
-    } else {
-        CURSOR_HIDDEN
-    };
-    let select_options = glib::VariantDict::new(None);
-    select_options.insert_value("types", &recording_sources.to_variant());
-    select_options.insert_value("multiple", &false.to_variant());
-    let version = portal.cached_u32("version");
-    if version >= 2 && cursor_modes & cursor_mode != 0 {
-        select_options.insert_value("cursor_mode", &cursor_mode.to_variant());
-    }
-    if version >= 4 {
-        select_options.insert_value("persist_mode", &1u32.to_variant());
-        if let Some(token) = restore_token {
-            select_options.insert_value("restore_token", &token.to_variant());
+    state.session_path = Some(session_path.clone());
+    let session =
+        ObjectPath::try_from(session_path.as_str()).map_err(|e| PortalError::err(e.to_string()))?;
+    let session_proxy = Proxy::new(
+        proxy.connection(),
+        portal::BUS,
+        &session_path[..],
+        SESSION_INTERFACE,
+    )
+    .await?;
+    let closed = session_proxy.receive_signal("Closed").await?;
+    let version = proxy.get_property::<u32>("version").await?;
+    let mut options = HashMap::from([
+        ("types", Value::from(sources)),
+        ("multiple", Value::from(false)),
+    ]);
+    if version >= 2 {
+        let modes = proxy.get_property::<u32>("AvailableCursorModes").await?;
+        let mode = if show_cursor && modes & CURSOR_EMBEDDED != 0 {
+            CURSOR_EMBEDDED
+        } else {
+            CURSOR_HIDDEN
+        };
+        if modes & mode != 0 {
+            options.insert("cursor_mode", Value::from(mode));
         }
     }
-    portal
-        .request(
-            "SelectSources",
-            &[session.clone().to_variant()],
-            select_options,
+    if version >= 4 {
+        options.insert("persist_mode", Value::from(1u32));
+        if let Some(token) = restore_token {
+            options.insert("restore_token", Value::from(token));
+        }
+    }
+    portal::request(&proxy, &mut state.request_path, "SelectSources", |token| {
+        options.insert("handle_token", Value::from(token));
+        (&session, options)
+    })
+    .await?
+    .ok_or(PortalError::Cancelled)?;
+    let mut started = portal::request(&proxy, &mut state.request_path, "Start", |token| {
+        (
+            &session,
+            "",
+            HashMap::from([("handle_token", Value::from(token))]),
+        )
+    })
+    .await?
+    .ok_or(PortalError::Cancelled)?;
+    type Stream = (u32, HashMap<String, OwnedValue>);
+    let (node_id, mut properties) = started
+        .remove("streams")
+        .and_then(|v| Vec::<Stream>::try_from(v).ok())
+        .and_then(|mut streams| streams.pop())
+        .ok_or_else(|| PortalError::err("The portal did not return a PipeWire stream"))?;
+    let serial = properties
+        .remove("pipewire-serial")
+        .and_then(|v| u64::try_from(v).ok());
+    let restore = started
+        .remove("restore_token")
+        .and_then(|v| String::try_from(v).ok());
+    let fd: zbus::zvariant::OwnedFd = proxy
+        .call(
+            "OpenPipeWireRemote",
+            &(session, HashMap::<&str, Value<'_>>::new()),
         )
         .await?;
-
-    let start_results = portal
-        .request(
-            "Start",
-            &[session.clone().to_variant(), "".to_variant()],
-            glib::VariantDict::new(None),
-        )
-        .await?;
-    let streams = start_results
-        .lookup_value("streams", None)
-        .filter(|variant| variant.is_container())
-        .ok_or_else(|| PortalError::err("The portal did not return a PipeWire stream"))?;
-    let count = streams.n_children();
-    if count == 0 {
-        return Err(PortalError::err(
-            "The portal returned an empty PipeWire stream list",
-        ));
-    }
-    if count != 1 {
-        tracing::warn!(
-            streams = count,
-            "portal returned multiple streams; using the last"
-        );
-    }
-    let last = streams.child_value(count - 1);
-    let node_id = last
-        .child_value(0)
-        .get::<u32>()
-        .ok_or_else(|| PortalError::err("The portal did not return a PipeWire stream"))?;
-    let serial = variant_dict(&last.child_value(1))
-        .and_then(|props| dict_get::<u64>(&props, "pipewire-serial"));
-    let target = PipeWireTarget { node_id, serial };
-    let fd = portal.open_pipewire_fd(session).await?;
-    let restore_token = dict_get::<String>(&start_results, "restore_token");
-    Ok((fd, target, restore_token))
+    Ok((
+        fd.into(),
+        PipeWireTarget { node_id, serial },
+        restore,
+        closed,
+    ))
 }
 
 async fn until_cancelled<F: Future>(
     future: F,
     cancelled: &async_channel::Receiver<()>,
 ) -> Result<F::Output, PortalError> {
-    let mut future = pin!(future);
-    let mut cancellation = pin!(cancelled.recv());
-    poll_fn(|context| {
-        if let Poll::Ready(value) = future.as_mut().poll(context) {
-            Poll::Ready(Ok(value))
-        } else if cancellation.as_mut().poll(context).is_ready() {
-            Poll::Ready(Err(PortalError::Cancelled))
-        } else {
-            Poll::Pending
-        }
+    future::or(async { Ok(future.await) }, async {
+        let _ = cancelled.recv().await;
+        Err(PortalError::Cancelled)
     })
     .await
 }
 
-fn token(prefix: &str) -> String {
-    format!(
-        "shrimply_{prefix}_{}",
-        PORTAL_TOKEN.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-async fn close_portal_object(connection: &gio::DBusConnection, path: &str, interface: &str) {
+async fn close_portal_object(connection: &Connection, path: &str, interface: &str) {
     let _ = connection
-        .call_future(
-            Some(PORTAL_DESTINATION),
-            path,
-            interface,
-            "Close",
-            None,
-            None,
-            gio::DBusCallFlags::NONE,
-            -1,
-        )
+        .call_method(Some(portal::BUS), path, Some(interface), "Close", &())
         .await;
 }
 
@@ -365,13 +219,13 @@ enum LiveScreenCommand {
 
 struct PortalCapture {
     commands: pw::channel::Sender<LiveScreenCommand>,
-    connection: gio::DBusConnection,
+    connection: Connection,
     restore_token: Option<String>,
 }
 
 struct ScreenRestore {
     closed: async_channel::Receiver<()>,
-    _connection: gio::DBusConnection,
+    _connection: Connection,
     token: Option<String>,
 }
 
@@ -396,7 +250,7 @@ impl LiveScreenSession {
         let worker_portal = portal.clone();
         let preview = live_preview::ItemCapture::start(config.item_id);
         thread::spawn(move || {
-            glib::MainContext::new().block_on(run_live_portal(
+            future::block_on(run_live_portal(
                 cancelled,
                 worker_portal,
                 event_tx,
@@ -475,37 +329,18 @@ async fn run_live_portal(
     } else {
         None
     };
-    let state = Rc::new(RefCell::new(PortalState::default()));
-    let result = open_portal_stream_with_cursor(
-        state.clone(),
+    let mut state = PortalState::default();
+    let result = until_cancelled(
+        open_portal_stream_with_cursor(&mut state, config.show_cursor, restore_token),
         &cancelled,
-        config.show_cursor,
-        restore_token,
     )
-    .await;
+    .await
+    .and_then(|result| result);
     drop(restore);
     match result {
-        Ok((fd, target, restore_token)) => {
+        Ok((fd, target, restore_token, mut closed)) => {
             let (command_tx, command_rx) = pw::channel::channel();
-            let (connection, session_path) = {
-                let s = state.borrow();
-                (
-                    s.connection.clone().expect("open portal connection"),
-                    s.session_path.clone().expect("open portal session"),
-                )
-            };
-            let on_closed = command_tx.clone();
-            let subscription = connection.subscribe_to_signal(
-                Some(PORTAL_DESTINATION),
-                Some(SESSION_INTERFACE),
-                Some("Closed"),
-                Some(&session_path),
-                None,
-                gio::DBusSignalFlags::NONE,
-                move |_| {
-                    let _ = on_closed.send(LiveScreenCommand::SourceClosed);
-                },
-            );
+            let connection = state.connection.clone().expect("open portal connection");
             if let Ok(mut portal) = portal.lock() {
                 *portal = Some(PortalCapture {
                     commands: command_tx.clone(),
@@ -520,9 +355,12 @@ async fn run_live_portal(
                     let _ = events.send(LiveSessionEvent::Error(error));
                 }
             });
-            let _ = cancelled.recv().await;
-            drop(subscription);
-            let _ = command_tx.send(LiveScreenCommand::Stop);
+            let command = if until_cancelled(closed.next(), &cancelled).await.is_ok() {
+                LiveScreenCommand::SourceClosed
+            } else {
+                LiveScreenCommand::Stop
+            };
+            let _ = command_tx.send(command);
         }
         Err(PortalError::Cancelled) => {
             let _ = events.send(LiveSessionEvent::Cancelled);
@@ -535,10 +373,10 @@ async fn run_live_portal(
         connection,
         request_path,
         session_path,
-    } = state.take();
+    } = state;
     if let Some(connection) = connection {
         if let Some(path) = request_path {
-            close_portal_object(&connection, &path, REQUEST_INTERFACE).await;
+            close_portal_object(&connection, &path, portal::REQUEST).await;
         }
         if let Some(path) = session_path {
             close_portal_object(&connection, &path, SESSION_INTERFACE).await;

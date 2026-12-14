@@ -112,13 +112,11 @@ impl Launcher {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn project_access_label(project: &ProjectEntry) -> Option<String> {
-    let date = glib::DateTime::from_unix_local(project.opened_at?)
-        .ok()?
-        .format("%x %X")
-        .ok()?;
+    let date =
+        chrono::DateTime::from_timestamp(project.opened_at?, 0)?.with_timezone(&chrono::Local);
     Some(shrimply_i18n::text_args(
         "Last opened %{date}",
-        &[("date", date.to_string())],
+        &[("date", date.format("%x %X").to_string())],
     ))
 }
 
@@ -231,10 +229,7 @@ mod native {
     }
 
     pub(crate) fn local_timestamp() -> String {
-        glib::DateTime::now_local()
-            .and_then(|time| time.format("%Y-%m-%d_%H-%M-%S"))
-            .map(|value| value.to_string())
-            .unwrap_or_else(|_| "unknown-time".to_string())
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()
     }
 
     pub fn default_project_filename(name: &str) -> String {

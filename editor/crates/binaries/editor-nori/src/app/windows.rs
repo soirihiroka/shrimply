@@ -54,7 +54,7 @@ impl App {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(super) fn open_picker_window(
         &mut self,
         event_loop: &ActiveEventLoop,

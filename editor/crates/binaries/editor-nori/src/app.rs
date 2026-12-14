@@ -89,6 +89,7 @@ pub enum Action {
     Field(usize),
     SubmitForm,
     Nearby,
+    #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     SampleScreen,
     ResetColor,
     Search,
@@ -185,7 +186,7 @@ pub enum Event {
     ReportError(String),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectCreated(Result<PathBuf, String>),
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     EditorClosed(Result<launcher::EditorExit, String>),
     #[cfg(not(target_arch = "wasm32"))]
     FileChosen(WindowId, Option<PathBuf>),
@@ -875,7 +876,6 @@ pub fn run(
     #[cfg(target_os = "android")]
     crate::EVENTS
         .set(proxy.clone())
-        .ok()
         .expect("one Android event loop");
     #[cfg(not(target_arch = "wasm32"))]
     if inspect {
@@ -1185,6 +1185,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dialog) = &mut self.ui.dialog {
+            #[cfg(target_os = "linux")]
             dialog.sync_picker();
             dialog.poll_location();
         }
@@ -1773,7 +1774,7 @@ impl ApplicationHandler<Event> for App {
                     Err(error) => self.report(error),
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Event::EditorClosed(result) => {
                 match result {
                     Ok(launcher::EditorExit::Stopped { message, dump }) => {

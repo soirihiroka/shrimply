@@ -79,8 +79,9 @@ impl Dialog {
 
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
-        let result = self.activate_checked(action, event_loop).and_then(|()| {
-            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let result = self.activate_checked(action, event_loop);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let result = result.and_then(|()| {
             if self.ui.presenter.is_none() && self.ui.is_picker() {
                 self.open_picker_window(event_loop)?;
             }
@@ -133,6 +134,7 @@ impl App {
                     dialog.update_color(|p| p.activate(action));
                 }
             }
+            #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
             Action::SampleScreen => self.sample_screen(),
             Action::ResetColor => {
                 if let Some(dialog) = &mut self.ui.dialog

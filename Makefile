@@ -102,7 +102,6 @@ FEDORA_PACKAGES := \
 	ninja-build \
 	openssl-devel \
 	pkgconf-pkg-config \
-	glib2-devel \
 	fontconfig-devel \
 	patchelf \
 	nasm \

@@ -184,12 +184,10 @@ fn run(
             match commands.recv_timeout(Duration::from_millis(250)) {
                 Ok(Command::Begin) => {
                     output.start_recording("mov", |url| {
-                        unsafe {
-                            file.startRecordingToOutputFileURL_recordingDelegate(
-                                url,
-                                ProtocolObject::from_ref(output),
-                            );
-                        }
+                        file.startRecordingToOutputFileURL_recordingDelegate(
+                            url,
+                            ProtocolObject::from_ref(output),
+                        );
                         Ok(())
                     });
                 }

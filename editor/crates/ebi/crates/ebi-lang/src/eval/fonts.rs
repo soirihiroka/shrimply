@@ -45,6 +45,7 @@ impl Runtime<'_, '_> {
                 Ok(bytes) => bytes,
                 Err(error) if error.contains("HTTP 404") || error.ends_with("does not exist") => {
                     self.snapshot.reads.remove(&metadata);
+                    self.snapshot.hashes.remove(&metadata);
                     continue;
                 }
                 Err(error) => return Err(self.error("S201", error, span)),

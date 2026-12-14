@@ -2681,79 +2681,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gio"
-version = "0.22.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536990682bab3b8bf68a78d298ccae69702a114290b096edf2bec6eb2e4013b3"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-io",
- "futures-util",
- "gio-sys",
- "glib",
- "libc",
- "pin-project-lite",
- "smallvec",
-]
-
-[[package]]
-name = "gio-sys"
-version = "0.22.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9c253490f9a475047f109bf6ccb68c407e9d186b7bfab01849188f4e669e669"
-dependencies = [
- "glib-sys",
- "gobject-sys",
- "libc",
- "system-deps 9.0.1",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "glib"
-version = "0.22.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9c4cbf1972a07741ae5ce9b23a582a90efc69745fc713f8b037b8d962f604da"
-dependencies = [
- "bitflags 2.13.2",
- "futures-channel",
- "futures-core",
- "futures-executor",
- "futures-task",
- "futures-util",
- "gio-sys",
- "glib-macros",
- "glib-sys",
- "gobject-sys",
- "libc",
- "memchr",
- "smallvec",
-]
-
-[[package]]
-name = "glib-macros"
-version = "0.22.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4014e54e2049108c93cf278b64e89f490849402e09b455a25dfa2098cc35093"
-dependencies = [
- "heck 0.5.0",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "glib-sys"
-version = "0.22.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b01e8b94529c2698b98f765b887f1e001b76195c1e25d1139aa9336019e745d"
-dependencies = [
- "libc",
- "system-deps 9.0.1",
-]
-
-[[package]]
 name = "glifo"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2837,17 +2764,6 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
-]
-
-[[package]]
-name = "gobject-sys"
-version = "0.22.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07595c9ba696bd9819cb6a8df39f08078f3dd679508fe052dd558492c2053834"
-dependencies = [
- "glib-sys",
- "libc",
- "system-deps 9.0.1",
 ]
 
 [[package]]
@@ -4583,7 +4499,7 @@ dependencies = [
  "libspa-sys",
  "nom 8.0.0",
  "rustix 1.1.6",
- "system-deps 7.0.8",
+ "system-deps",
 ]
 
 [[package]]
@@ -4594,7 +4510,7 @@ checksum = "3b6e17bdaf63ed0d5e4144022624032b41fd9733112e8c74ac26fc9bf1291924"
 dependencies = [
  "bindgen 0.72.1",
  "cc",
- "system-deps 7.0.8",
+ "system-deps",
 ]
 
 [[package]]
@@ -6467,7 +6383,7 @@ checksum = "9ce653f53e63e5b93853218092ee9a8906a5d082c92f3f1db26316955dd63ce0"
 dependencies = [
  "bindgen 0.72.1",
  "libspa-sys",
- "system-deps 7.0.8",
+ "system-deps",
 ]
 
 [[package]]
@@ -8293,8 +8209,8 @@ name = "shrimply-cross-ui-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "gio",
- "glib",
+ "chrono",
+ "futures-lite",
  "panko",
  "panko-core",
  "roxmltree 0.21.2",
@@ -8308,6 +8224,7 @@ dependencies = [
  "shrimply-fcpxml-parser",
  "shrimply-i18n",
  "shrimply-kdenlive-parser",
+ "shrimply-local-ipc",
  "shrimply-media-import",
  "shrimply-otio-parser",
  "shrimply-path-core",
@@ -8323,6 +8240,7 @@ dependencies = [
  "shrimply-trust-core",
  "tempfile",
  "tracing",
+ "zbus",
 ]
 
 [[package]]
@@ -8361,7 +8279,6 @@ dependencies = [
 name = "shrimply-editing-api"
 version = "0.2.1"
 dependencies = [
- "gio",
  "panko",
  "panko-core",
  "regex",
@@ -8387,6 +8304,7 @@ dependencies = [
  "tonic",
  "uuid",
  "windows 0.101.0",
+ "zbus",
 ]
 
 [[package]]
@@ -8396,7 +8314,6 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "ffmpeg-next",
- "glib",
  "ika",
  "panko-core",
  "serde",
@@ -8459,8 +8376,8 @@ dependencies = [
  "ebi-core",
  "ebi-editor",
  "ffmpeg-next",
+ "futures-lite",
  "getrandom 0.4.3",
- "gio",
  "ika",
  "ika-video-render",
  "js-sys",
@@ -8489,6 +8406,7 @@ dependencies = [
  "shrimply-framegraph-nori",
  "shrimply-i18n",
  "shrimply-inspector-core",
+ "shrimply-local-ipc",
  "shrimply-media-import",
  "shrimply-player-core",
  "shrimply-preferences-core",
@@ -8517,6 +8435,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "winit",
+ "zbus",
 ]
 
 [[package]]
@@ -8756,6 +8675,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows 0.101.0",
+ "zbus",
 ]
 
 [[package]]
@@ -9706,8 +9626,7 @@ dependencies = [
  "dispatch2",
  "ffmpeg-next",
  "flate2",
- "gio",
- "glib",
+ "futures-lite",
  "libc",
  "objc2 0.6.5",
  "objc2-av-foundation",
@@ -9723,6 +9642,7 @@ dependencies = [
  "pipewire",
  "rayon",
  "shrimply-asset",
+ "shrimply-local-ipc",
  "shrimply-media-info",
  "shrimply-path-core",
  "shrimply-project-types",
@@ -9730,6 +9650,7 @@ dependencies = [
  "uuid",
  "windows 0.101.0",
  "windows-future 0.101.0",
+ "zbus",
 ]
 
 [[package]]
@@ -10238,19 +10159,6 @@ name = "system-deps"
 version = "7.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "396a35feb67335377e0251fcbc1092fc85c484bd4e3a7a54319399da127796e7"
-dependencies = [
- "cfg-expr",
- "heck 0.5.0",
- "pkg-config",
- "toml 1.2.3+spec-1.1.0",
- "version-compare",
-]
-
-[[package]]
-name = "system-deps"
-version = "9.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db551ad38aac61d5e0343e0eeeb0163be3115c4e23b6a025959570ee0c03c67d"
 dependencies = [
  "cfg-expr",
  "heck 0.5.0",

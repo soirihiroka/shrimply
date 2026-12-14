@@ -115,7 +115,7 @@ impl<'a> Args<'a> {
     pub fn f64_in(&self, name: &str, min: f64, max: f64, default: f64) -> Result<f64, String> {
         let value = self.f64_unit_or(name, Unit::Number, default)?;
         if !value.is_finite() || !(min..=max).contains(&value) {
-            return Err(self.err(name, &format!("must be between {min} and {max}")));
+            return Err(self.err(name, &format!("must be in {min}..={max}")));
         }
         Ok(value)
     }

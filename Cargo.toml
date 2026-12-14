@@ -251,8 +251,9 @@ flate2 = "1"
 fraction = "0.17"
 imbl = "7"
 good_lp = { version = "1", default-features = false, features = ["highs"] }
-glib = "0.22"
-gio = "0.22"
+zbus = "5"
+futures-lite = "2"
+chrono = "0.4"
 half = "2"
 hashbrown = { version = "0.17", features = ["serde"] }
 itertools = "0.15"

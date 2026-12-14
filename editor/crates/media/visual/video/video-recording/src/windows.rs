@@ -55,7 +55,7 @@ struct CapturedFrame {
 struct Readback {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    capture_device: IDirect3DDevice,
+    capture_device: windows::core::AgileReference<IDirect3DDevice>,
     pool_size: SizeInt32,
     staging: Option<(D3D11_TEXTURE2D_DESC, ID3D11Texture2D)>,
 }
@@ -88,7 +88,8 @@ impl Readback {
         Ok(Self {
             device,
             context,
-            capture_device,
+            capture_device: windows::core::AgileReference::new(&capture_device)
+                .map_err(|e| e.to_string())?,
             pool_size,
             staging: None,
         })
@@ -197,7 +198,7 @@ fn read_frame_and_resize(
     let _ = frame.Close();
     if !same_size && content.Width > 0 && content.Height > 0 {
         pool.Recreate(
-            &rb.capture_device,
+            &rb.capture_device.resolve()?,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             WGC_FRAME_POOL_SIZE,
             content,
@@ -404,7 +405,10 @@ fn run_live_windows_inner(
     }
     let readback = Readback::new(size)?;
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &readback.capture_device,
+        &readback
+            .capture_device
+            .resolve()
+            .map_err(|e| e.to_string())?,
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
         WGC_FRAME_POOL_SIZE,
         size,

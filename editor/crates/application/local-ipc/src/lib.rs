@@ -8,3 +8,6 @@ pub use windows::{Listener, Stream};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod rpc;
+
+#[cfg(all(target_os = "linux", feature = "portal"))]
+pub mod portal;

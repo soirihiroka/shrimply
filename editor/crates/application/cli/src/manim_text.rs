@@ -5,7 +5,7 @@ use ika_fonts::{
 };
 use parley::{
     Alignment, FontFamily, FontFeatures, FontStyle, FontWeight, LayoutContext, LineHeight,
-    StyleProperty as Style,
+    StyleProperty as Style, style::VerticalAlign,
 };
 use serde::Deserialize;
 use std::{fmt::Write, io};
@@ -31,6 +31,9 @@ struct Span {
     features: String,
     spacing: f32,
     line_height: Option<f32>,
+    shift: Option<String>,
+    underline: bool,
+    strike: bool,
 }
 
 pub(super) fn render() -> Result<(), String> {
@@ -71,6 +74,13 @@ pub(super) fn render() -> Result<(), String> {
                     _ => FontStyle::Normal,
                 }));
                 push(Style::LetterSpacing(span.spacing));
+                if let Some(shift) = &span.shift {
+                    push(Style::VerticalAlign(if shift == "subscript" {
+                        VerticalAlign::SUB
+                    } else {
+                        VerticalAlign::SUPER
+                    }));
+                }
                 if let Some(height) = span.line_height {
                     push(Style::LineHeight(LineHeight::FontSizeRelative(height)));
                 }
@@ -100,28 +110,66 @@ pub(super) fn render() -> Result<(), String> {
     ));
     let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
     for run in portable::glyph_runs(&layout, None) {
-        let color = &request.spans[run.style().brush].color;
-        let panko::Color { r, g, b, a } =
-            panko::parse_css_color(color).ok_or_else(|| format!("invalid text color {color}"))?;
-        portable::visit_glyphs(&run, |glyph| {
-            let (segments, [x, y]) = match glyph {
-                PositionedGlyph::Outline(g) => (g.outline()?, g.position),
-                PositionedGlyph::Raster(g) => (g.fallback_outline()?, [0.; 2]),
+        let span = &request.spans[run.style().brush];
+        let panko::Color { r, g, b, a } = panko::parse_css_color(&span.color)
+            .ok_or_else(|| format!("invalid text color {}", span.color))?;
+        let ink = [r, g, b, a];
+        let mut path =
+            |segments: &[ika_fonts::TextSegment], [x, y]: [f32; 2], [r, g, b, a]: [u8; 4]| {
+                if !segments.is_empty() {
+                    write!(
+                        svg,
+                        r##"<path fill="#{r:02x}{g:02x}{b:02x}" fill-opacity="{}" d=""##,
+                        f32::from(a) / 255.
+                    )
+                    .unwrap();
+                    ika_fonts::write_svg_path(&mut svg, segments, |p| {
+                        [p[0] + f64::from(x), p[1] + f64::from(y)]
+                    });
+                    svg.push_str("\"/>");
+                }
             };
-            if !segments.is_empty() {
-                write!(
-                    svg,
-                    r##"<path fill="#{r:02x}{g:02x}{b:02x}" fill-opacity="{}" d=""##,
-                    f32::from(a) / 255.
-                )
-                .unwrap();
-                ika_fonts::write_svg_path(&mut svg, &segments, |p| {
-                    [p[0] + f64::from(x), p[1] + f64::from(y)]
-                });
-                svg.push_str("\"/>");
+        portable::visit_glyphs(&run, |glyph| {
+            match glyph {
+                PositionedGlyph::Outline(g) => path(&g.outline()?, g.position, ink),
+                PositionedGlyph::Raster(g) => {
+                    let layers = g.colr_layers(ink.map(|v| f32::from(v) / 255.))
+                        .ok_or("Manim requires vector glyphs. Choose an outline font for bitmap-only characters.")??;
+                    for layer in layers {
+                        path(
+                            &layer.outline,
+                            [0.; 2],
+                            layer.color.map(|v| (v * 255.).round() as u8),
+                        );
+                    }
+                }
             }
             Ok(())
         })?;
+        let metrics = run.run().font_metrics();
+        for (enabled, offset, thickness) in [
+            (
+                span.underline,
+                metrics.underline_offset,
+                metrics.underline_size,
+            ),
+            (
+                span.strike,
+                metrics.strikethrough_offset,
+                metrics.strikethrough_size,
+            ),
+        ] {
+            if enabled {
+                let x = run.offset();
+                let y = run.baseline() - offset;
+                let w = run.advance();
+                write!(
+                    svg,
+                    r##"<path fill="#{r:02x}{g:02x}{b:02x}" d="M{x},{y}h{w}v{thickness}h-{w}Z"/>"##
+                )
+                .unwrap();
+            }
+        }
     }
     println!("{svg}</svg>");
     Ok(())

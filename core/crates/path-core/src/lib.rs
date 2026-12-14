@@ -69,6 +69,25 @@ pub fn config_directory() -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn documents_directory() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::process::Command::new("xdg-user-dir")
+        .arg("DOCUMENTS")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|path| PathBuf::from(path.trim_end()))
+        .filter(|path| path.is_absolute())
+    {
+        return path;
+    }
+    let home = std::env::home_dir().unwrap_or_else(config_directory);
+    let documents = home.join("Documents");
+    if documents.is_dir() { documents } else { home }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[cached::proc_macro::cached]
 pub fn cache_directory() -> Result<PathBuf, String> {
     #[cfg(target_os = "android")]

@@ -512,7 +512,10 @@ impl Command {
     fn pixel_bounds(&self) -> Rect {
         match self {
             Self::Mesh(_, bounds, _) => *bounds,
-            Self::Draw(draw) if matches!(draw.payload, Payload::Stroke(..)) => {
+            Self::Draw(draw)
+                if draw.geometry.outline.is_some()
+                    || matches!(draw.payload, Payload::Stroke(..)) =>
+            {
                 transformed_rect(draw.geometry.transform, draw.geometry.bounds)
             }
             Self::Draw(draw) => bounds_of(draw.geometry.mesh.vertices.iter().map(|&p| {
@@ -639,14 +642,16 @@ impl Context {
                 .all(|c| overlaps(c.inverse * self.transform, c.bounds))
     }
 
-    fn tolerance(&self) -> f32 {
-        let scale = self
-            .transform
+    fn scale(&self) -> f32 {
+        self.transform
             .matrix2
             .x_axis
             .length()
-            .max(self.transform.matrix2.y_axis.length());
-        (0.25 / scale).clamp(0.001, 0.25)
+            .max(self.transform.matrix2.y_axis.length())
+    }
+
+    fn tolerance(&self) -> f32 {
+        (0.25 / self.scale()).clamp(0.001, 0.25)
     }
 
     fn hit(&self, element: &Element, bounds: Rect) -> Arc<crate::Hit> {
@@ -729,6 +734,7 @@ impl<'a> Drawing<'a> {
         Primitive {
             geometry: render::Geometry {
                 mesh: Arc::default(),
+                outline: None,
                 depth: context.depth,
                 normal: context.normal,
                 transform: context.transform,
@@ -803,6 +809,23 @@ impl<'a> Drawing<'a> {
             return Ok(());
         }
         draw.stroke_hit = stroke.is_some();
+        if stroke.is_none()
+            && context.depth.is_none()
+            && marker_radius.is_none()
+            && matches!(draw.payload, Payload::Plain)
+        {
+            let fill = ika::gpu::canvas::PreparedFill::new(
+                path,
+                draw::FillRule::NonZero,
+                context.scale(),
+            )?;
+            if fill.work() != 0 {
+                self.charge(fill.work())?;
+                draw.geometry.outline = Some(Box::new(fill));
+                self.commands.push(Command::Draw(Box::new(draw)));
+            }
+            return Ok(());
+        }
         let tolerance = context.tolerance();
         let mesh = if let Some(cached) = self.renderer.marker_mesh.as_ref().filter(|c| {
             marker_radius == Some(c.radius) && c.tolerance.to_bits() == tolerance.to_bits()

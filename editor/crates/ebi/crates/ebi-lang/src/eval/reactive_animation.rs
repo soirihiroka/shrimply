@@ -201,7 +201,7 @@ impl Runtime<'_, '_> {
         let mut visited = BTreeSet::new();
         let mut found = false;
         expr.visit_while(&mut |node| {
-            found = check_node(self, node, env, &mut visited);
+            found |= check_node(self, node, env, &mut visited);
             !found
         });
         found

@@ -507,8 +507,7 @@ mod native {
                 || "project".into(),
                 |project| project::creation::filename_stem(&project.name),
             );
-            let directory = glib::user_special_dir(glib::UserDirectory::Documents)
-                .unwrap_or_else(glib::home_dir);
+            let directory = shrimply_path_core::documents_directory();
             return directory.join(format!("{name} copy.shrimp"));
         }
         let stem = current

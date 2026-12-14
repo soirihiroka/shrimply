@@ -3,6 +3,13 @@ name = "shrimply-local-ipc"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+portal = ["dep:zbus", "dep:serde"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = "0.3"
 serde.workspace = true
