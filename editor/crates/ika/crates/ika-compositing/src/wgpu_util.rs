@@ -481,7 +481,7 @@ mod pipeline_cache_store {
     use std::{
         hash::{Hash, Hasher},
         path::{Path, PathBuf},
-        sync::{LazyLock, Mutex},
+        sync::{LazyLock, Mutex, OnceLock},
     };
 
     struct Entry {
@@ -492,6 +492,11 @@ mod pipeline_cache_store {
     }
 
     static CACHES: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+    static DEFAULT_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+    pub fn set_default_dir(dir: PathBuf) {
+        let _ = DEFAULT_DIR.set(dir);
+    }
 
     fn data_hash(data: &[u8]) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -501,30 +506,25 @@ mod pipeline_cache_store {
     }
 
     fn default_cache_dir() -> Option<PathBuf> {
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-                return Some(PathBuf::from(xdg).join("shrimply").join("wgpu-pipelines"));
-            }
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| {
-                    PathBuf::from(home)
-                        .join(".cache")
-                        .join("shrimply")
-                        .join("wgpu-pipelines")
-                })
+        if let Some(dir) = DEFAULT_DIR.get() {
+            return Some(dir.clone());
         }
-        #[cfg(windows)]
-        {
-            std::env::var_os("LOCALAPPDATA")
-                .filter(|v| !v.is_empty())
-                .map(|dir| PathBuf::from(dir).join("shrimply").join("wgpu-pipelines"))
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg).join("shrimply").join("wgpu-pipelines"));
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
-        {
-            None
+        if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(dir).join("shrimply").join("wgpu-pipelines"));
         }
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| {
+                let base = if cfg!(target_os = "macos") {
+                    PathBuf::from(home).join("Library").join("Caches")
+                } else {
+                    PathBuf::from(home).join(".cache")
+                };
+                base.join("shrimply").join("wgpu-pipelines")
+            })
     }
 
     pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -622,6 +622,11 @@ pub fn pipeline_cache_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn init_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &std::path::Path) {
     pipeline_cache_store::init(adapter, device, dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_default_pipeline_cache_dir(dir: std::path::PathBuf) {
+    pipeline_cache_store::set_default_dir(dir);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

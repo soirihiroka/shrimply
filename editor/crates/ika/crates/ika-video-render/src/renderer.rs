@@ -506,9 +506,11 @@ impl Renderer {
         if self.device.warmed.load(Ordering::Acquire) {
             return Ok(());
         }
+        // Pre-warm only the lean core kernels; compile the heavy fallback
+        // `composite_layer` uber-shader (FSR/NIS/xBRZ/motion blur) lazily on demand.
         for name in [
             "clear_canvas",
-            "composite_layer",
+            "composite_layer_rgba_normal",
             "composite_layer_rgba",
             "nv12_to_rgba",
         ] {
@@ -1160,7 +1162,13 @@ impl Renderer {
                         | shrimply_render_core::VideoSampleMethod::Mitchell
                 );
             let mut args = if use_fast_rgba {
-                let mut args = self.arguments("composite_layer_rgba")?;
+                let kernel_name =
+                    if params.blend_mode == shrimply_render_core::LayerBlendMode::Normal {
+                        "composite_layer_rgba_normal"
+                    } else {
+                        "composite_layer_rgba"
+                    };
+                let mut args = self.arguments(kernel_name)?;
                 args.set_buffer("rgba", buffer)?
                     .set_buffer("output", &output)?;
                 set_layer_params(&mut args, params)?;

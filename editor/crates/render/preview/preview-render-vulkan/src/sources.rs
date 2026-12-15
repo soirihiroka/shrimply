@@ -351,7 +351,6 @@ impl Sources {
                     submissions.push(submission);
                     self.sampled_images
                         .insert(Some(key), &(samples.clone(), region), bytes);
-                    #[cfg(not(target_os = "macos"))]
                     shrimply_profiling::increment("Preview / Filtered images cached");
                     samples
                 }

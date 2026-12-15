@@ -966,7 +966,7 @@ fn google_ai_group(snap: &preferences::PreferencesSnapshot) -> SettingsGroup {
         "Google AI",
         vec![
             SettingsRow::actions(text("API Key"), subtitle, actions).keywords(
-                ["Google AI", "Gemini", "Veo", "Lyria", "API Key"]
+                ["Google AI", "Gemini", "Omni", "Lyria", "API Key"]
                     .into_iter()
                     .map(str::to_owned)
                     .collect(),

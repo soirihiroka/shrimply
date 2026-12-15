@@ -34,8 +34,7 @@ impl SurfacePresenter {
         // (lossless compression + direct scanout) and Vulkan/DX12 keep DCC/AFBC.
         // Enable COPY_SRC on demand only while `snapshot_region` is active.
         configuration.usage.remove(wgpu::TextureUsages::COPY_SRC);
-        let supports_copy_src = cfg!(not(target_os = "android"))
-            && capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        let supports_copy_src = capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC);
         if capabilities.present_modes.contains(&present_mode) {
             configuration.present_mode = present_mode;
         }

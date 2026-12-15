@@ -43,24 +43,22 @@ fn create_renderer() -> Result<GpuRenderer, String> {
     let (device, queue) = if let Some((device, queue)) = SHARED_DEVICE.get() {
         (device.clone(), queue.clone())
     } else {
-        let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        // Android system drivers such as PanVK on Mali-G52 report a zero Vulkan
-        // conformance version even though they can render Ika's offscreen scenes.
-        #[cfg(target_os = "android")]
-        let descriptor = wgpu::InstanceDescriptor {
-            flags: descriptor.flags | wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
-            ..descriptor
-        };
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Drivers such as PanVK/Asahi can report a zero Vulkan conformance
+        // version even though they render Ika's offscreen scenes.
+        descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
         let instance = wgpu::Instance::new(descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Ika headless device"),
-            #[cfg(target_os = "android")]
+            required_features: ika_compositing::wgpu_util::pipeline_cache_features(&adapter),
             required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
             ..Default::default()
         }))
-        .map_err(|error| format!("create Ika WebGPU device: {error}"))?
+        .map_err(|error| format!("create Ika WebGPU device: {error}"))?;
+        ika_compositing::wgpu_util::init_default_pipeline_cache(&adapter, &device);
+        (device, queue)
     };
     let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let renderer = GpuRenderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm);

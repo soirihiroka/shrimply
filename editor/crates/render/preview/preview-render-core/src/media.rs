@@ -241,10 +241,8 @@ struct Slots {
     source_waker: Option<shrimply_visual_core::generated::SourceWake>,
 }
 
-#[cfg(target_os = "android")]
-const STILL_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
-#[cfg(not(target_os = "android"))]
-const STILL_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
+const STILL_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+const WARM_INACTIVE_DECODERS_MAX: usize = 4;
 const STILL_CACHE_MAX_ENTRIES: usize = 64;
 
 #[derive(Clone, PartialEq)]
@@ -840,8 +838,7 @@ fn decode_batch(
                 .discard_frames();
             return true;
         }
-        if !cfg!(target_os = "android")
-            && entry.source.kind == Kind::Video
+        if entry.source.kind == Kind::Video
             && !entry.source.is_raw_video()
             && let Some(decoder) = entry.decoder.as_mut()
         {
@@ -851,9 +848,8 @@ fn decode_batch(
         }
         false
     });
-    if !cfg!(target_os = "android") {
-        trim_decoders(cache, decoder_limit);
-    }
+    let warm_limit = decoder_limit.min(active.len().saturating_add(WARM_INACTIVE_DECODERS_MAX));
+    trim_decoders(cache, warm_limit);
 
     // Deduplicate independent uncached stills (excluding cached errors on the same key)
     // and decode >= 2 concurrently via Scheduler while temporal decodes run on caller.

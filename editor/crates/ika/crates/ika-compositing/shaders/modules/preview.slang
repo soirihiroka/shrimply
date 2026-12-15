@@ -937,6 +937,21 @@ float cubic_weight_fast(float x, bool mitchell) {
   return 0.0f;
 }
 
+float4 unpack_premul_fast(uint v) {
+  float a = float(v >> 24u) * (1.0f / 255.0f);
+  float3 rgb = float3(float(v & 255u), float((v >> 8u) & 255u), float((v >> 16u) & 255u))
+             * (1.0f / 255.0f);
+  return float4(rgb * a, a);
+}
+
+uint pack_rgba_fast(float3 rgb, float a) {
+  uint r = uint(clamp(rgb.x, 0.0f, 1.0f) * 255.0f + 0.5f);
+  uint g = uint(clamp(rgb.y, 0.0f, 1.0f) * 255.0f + 0.5f);
+  uint b = uint(clamp(rgb.z, 0.0f, 1.0f) * 255.0f + 0.5f);
+  uint au = uint(clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+  return r | (g << 8u) | (b << 16u) | (au << 24u);
+}
+
 float4 load_premul_fast(StructuredBuffer<uint> rgba, uint stride, int x, int y,
                         int first_x, int last_x, int first_y, int last_y,
                         bool clamp_edge) {
@@ -946,20 +961,15 @@ float4 load_premul_fast(StructuredBuffer<uint> rgba, uint stride, int x, int y,
   } else if (x < first_x || x > last_x || y < first_y || y > last_y) {
     return float4(0.0f);
   }
-  Color c = color_premultiply(color_from_rgba(rgba[uint(y) * stride + uint(x)]));
-  return float4(c.r, c.g, c.b, c.a);
+  return unpack_premul_fast(rgba[uint(y) * stride + uint(x)]);
 }
 
 float4 sample_cubic_row_interior(StructuredBuffer<uint> rgba, uint row_off,
                                  float wx0, float wx1, float wx2, float wx3) {
-  Color c0 = color_premultiply(color_from_rgba(rgba[row_off]));
-  Color c1 = color_premultiply(color_from_rgba(rgba[row_off + 1u]));
-  Color c2 = color_premultiply(color_from_rgba(rgba[row_off + 2u]));
-  Color c3 = color_premultiply(color_from_rgba(rgba[row_off + 3u]));
-  return float4(c0.r, c0.g, c0.b, c0.a) * wx0
-       + float4(c1.r, c1.g, c1.b, c1.a) * wx1
-       + float4(c2.r, c2.g, c2.b, c2.a) * wx2
-       + float4(c3.r, c3.g, c3.b, c3.a) * wx3;
+  return unpack_premul_fast(rgba[row_off]) * wx0
+       + unpack_premul_fast(rgba[row_off + 1u]) * wx1
+       + unpack_premul_fast(rgba[row_off + 2u]) * wx2
+       + unpack_premul_fast(rgba[row_off + 3u]) * wx3;
 }
 
 float4 sample_cubic_row_border(StructuredBuffer<uint> rgba, uint stride, int bx, int sy,
@@ -969,6 +979,58 @@ float4 sample_cubic_row_border(StructuredBuffer<uint> rgba, uint stride, int bx,
        + load_premul_fast(rgba, stride, bx, sy, first_x, last_x, first_y, last_y, clamp_edge) * wx1
        + load_premul_fast(rgba, stride, bx + 1, sy, first_x, last_x, first_y, last_y, clamp_edge) * wx2
        + load_premul_fast(rgba, stride, bx + 2, sy, first_x, last_x, first_y, last_y, clamp_edge) * wx3;
+}
+
+float4 sample_rgba_filtered_fast(StructuredBuffer<uint> rgba, uint stride,
+                                 float x, float y, uint sample_method,
+                                 int first_x, int last_x, int first_y, int last_y,
+                                 bool clamp_edge) {
+  if (sample_method == VideoSampleMethod::Bilinear) {
+    int x0 = int(floor_f32(x));
+    int y0 = int(floor_f32(y));
+    float tx = x - float(x0);
+    float ty = y - float(y0);
+    if (x0 >= first_x && x0 + 1 <= last_x && y0 >= first_y && y0 + 1 <= last_y) {
+      uint r0 = uint(y0) * stride + uint(x0);
+      uint r1 = r0 + stride;
+      float4 top_c = lerp(unpack_premul_fast(rgba[r0]), unpack_premul_fast(rgba[r0 + 1u]), tx);
+      float4 bot_c = lerp(unpack_premul_fast(rgba[r1]), unpack_premul_fast(rgba[r1 + 1u]), tx);
+      return lerp(top_c, bot_c, ty);
+    }
+    float4 c00 = load_premul_fast(rgba, stride, x0, y0, first_x, last_x, first_y, last_y, clamp_edge);
+    float4 c10 = load_premul_fast(rgba, stride, x0 + 1, y0, first_x, last_x, first_y, last_y, clamp_edge);
+    float4 c01 = load_premul_fast(rgba, stride, x0, y0 + 1, first_x, last_x, first_y, last_y, clamp_edge);
+    float4 c11 = load_premul_fast(rgba, stride, x0 + 1, y0 + 1, first_x, last_x, first_y, last_y, clamp_edge);
+    return lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty);
+  }
+  bool mitchell = sample_method == VideoSampleMethod::Mitchell;
+  int bx = int(floor_f32(x));
+  int by = int(floor_f32(y));
+  float fx = x - float(bx);
+  float fy = y - float(by);
+  float wx0 = cubic_weight_fast(fx + 1.0f, mitchell);
+  float wx1 = cubic_weight_fast(fx, mitchell);
+  float wx2 = cubic_weight_fast(fx - 1.0f, mitchell);
+  float wx3 = cubic_weight_fast(fx - 2.0f, mitchell);
+  float wy0 = cubic_weight_fast(fy + 1.0f, mitchell);
+  float wy1 = cubic_weight_fast(fy, mitchell);
+  float wy2 = cubic_weight_fast(fy - 1.0f, mitchell);
+  float wy3 = cubic_weight_fast(fy - 2.0f, mitchell);
+  float total = (wx0 + wx1 + wx2 + wx3) * (wy0 + wy1 + wy2 + wy3);
+  float4 acc;
+  if (bx - 1 >= first_x && bx + 2 <= last_x && by - 1 >= first_y && by + 2 <= last_y) {
+    uint base = uint(by - 1) * stride + uint(bx - 1);
+    acc = sample_cubic_row_interior(rgba, base, wx0, wx1, wx2, wx3) * wy0
+        + sample_cubic_row_interior(rgba, base + stride, wx0, wx1, wx2, wx3) * wy1
+        + sample_cubic_row_interior(rgba, base + stride * 2u, wx0, wx1, wx2, wx3) * wy2
+        + sample_cubic_row_interior(rgba, base + stride * 3u, wx0, wx1, wx2, wx3) * wy3;
+  } else {
+    acc = sample_cubic_row_border(rgba, stride, bx, by - 1, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy0
+        + sample_cubic_row_border(rgba, stride, bx, by, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy1
+        + sample_cubic_row_border(rgba, stride, bx, by + 1, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy2
+        + sample_cubic_row_border(rgba, stride, bx, by + 2, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy3;
+  }
+  return abs(total) > 0.000001f ? acc / total : float4(0.0f);
 }
 
 [shader("compute")][numthreads(16, 8, 1)]
@@ -1023,58 +1085,9 @@ void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
       (!mitchell && abs(x - rx) < 1e-4f && abs(y - ry) < 1e-4f)) {
     sum = load_premul_fast(rgba, stride, int(rx), int(ry),
                            first_x, last_x, first_y, last_y, clamp_edge);
-  } else if (p.sample_method == VideoSampleMethod::Bilinear) {
-    int x0 = int(floor_f32(x));
-    int y0 = int(floor_f32(y));
-    float tx = x - float(x0);
-    float ty = y - float(y0);
-    if (x0 >= first_x && x0 + 1 <= last_x && y0 >= first_y && y0 + 1 <= last_y) {
-      uint r0 = uint(y0) * stride + uint(x0);
-      uint r1 = r0 + stride;
-      Color c00 = color_premultiply(color_from_rgba(rgba[r0]));
-      Color c10 = color_premultiply(color_from_rgba(rgba[r0 + 1u]));
-      Color c01 = color_premultiply(color_from_rgba(rgba[r1]));
-      Color c11 = color_premultiply(color_from_rgba(rgba[r1 + 1u]));
-      float4 top_c = lerp(float4(c00.r, c00.g, c00.b, c00.a),
-                          float4(c10.r, c10.g, c10.b, c10.a), tx);
-      float4 bot_c = lerp(float4(c01.r, c01.g, c01.b, c01.a),
-                          float4(c11.r, c11.g, c11.b, c11.a), tx);
-      sum = lerp(top_c, bot_c, ty);
-    } else {
-      float4 c00 = load_premul_fast(rgba, stride, x0, y0, first_x, last_x, first_y, last_y, clamp_edge);
-      float4 c10 = load_premul_fast(rgba, stride, x0 + 1, y0, first_x, last_x, first_y, last_y, clamp_edge);
-      float4 c01 = load_premul_fast(rgba, stride, x0, y0 + 1, first_x, last_x, first_y, last_y, clamp_edge);
-      float4 c11 = load_premul_fast(rgba, stride, x0 + 1, y0 + 1, first_x, last_x, first_y, last_y, clamp_edge);
-      sum = lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty);
-    }
   } else {
-    int bx = int(floor_f32(x));
-    int by = int(floor_f32(y));
-    float fx = x - float(bx);
-    float fy = y - float(by);
-    float wx0 = cubic_weight_fast(fx + 1.0f, mitchell);
-    float wx1 = cubic_weight_fast(fx, mitchell);
-    float wx2 = cubic_weight_fast(fx - 1.0f, mitchell);
-    float wx3 = cubic_weight_fast(fx - 2.0f, mitchell);
-    float wy0 = cubic_weight_fast(fy + 1.0f, mitchell);
-    float wy1 = cubic_weight_fast(fy, mitchell);
-    float wy2 = cubic_weight_fast(fy - 1.0f, mitchell);
-    float wy3 = cubic_weight_fast(fy - 2.0f, mitchell);
-    float total = (wx0 + wx1 + wx2 + wx3) * (wy0 + wy1 + wy2 + wy3);
-    float4 acc;
-    if (bx - 1 >= first_x && bx + 2 <= last_x && by - 1 >= first_y && by + 2 <= last_y) {
-      uint base = uint(by - 1) * stride + uint(bx - 1);
-      acc = sample_cubic_row_interior(rgba, base, wx0, wx1, wx2, wx3) * wy0
-          + sample_cubic_row_interior(rgba, base + stride, wx0, wx1, wx2, wx3) * wy1
-          + sample_cubic_row_interior(rgba, base + stride * 2u, wx0, wx1, wx2, wx3) * wy2
-          + sample_cubic_row_interior(rgba, base + stride * 3u, wx0, wx1, wx2, wx3) * wy3;
-    } else {
-      acc = sample_cubic_row_border(rgba, stride, bx, by - 1, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy0
-          + sample_cubic_row_border(rgba, stride, bx, by, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy1
-          + sample_cubic_row_border(rgba, stride, bx, by + 1, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy2
-          + sample_cubic_row_border(rgba, stride, bx, by + 2, first_x, last_x, first_y, last_y, clamp_edge, wx0, wx1, wx2, wx3) * wy3;
-    }
-    sum = abs(total) > 0.000001f ? acc / total : float4(0.0f);
+    sum = sample_rgba_filtered_fast(rgba, stride, x, y, p.sample_method,
+                                    first_x, last_x, first_y, last_y, clamp_edge);
   }
 
   Color single = finish_rgba_sample(sum);
@@ -1088,4 +1101,109 @@ void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
     output[idx] = color_to_rgba(blend_over(single, color_from_rgba(dst),
                                            p.blend_mode, alpha, true));
   }
+}
+
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_layer_rgba_normal(uint3 id : SV_DispatchThreadID,
+                                 StructuredBuffer<uint> rgba,
+                                 RWStructuredBuffer<uint> output,
+                                 uniform Nv12LayerParams p,
+                                 uniform uint width, uniform uint height,
+                                 uniform uint output_stride,
+                                 uniform uint dst_x, uniform uint dst_y,
+                                 uniform uint origin_x, uniform uint origin_y,
+                                 uniform uint clear_first, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  uint ox = id.x + dst_x;
+  uint oy = id.y + dst_y;
+  uint idx = oy * output_stride + ox;
+  float canvas_x = float(ox + origin_x) + 0.5f;
+  float canvas_y = float(oy + origin_y) + 0.5f;
+  float2 source = float2(
+      p.inverse.x_axis.x * canvas_x + p.inverse.y_axis.x * canvas_y + p.inverse.z_axis.x,
+      p.inverse.x_axis.y * canvas_x + p.inverse.y_axis.y * canvas_y + p.inverse.z_axis.y);
+  float left = float(p.source_width) * p.crop.w,
+        right = float(p.source_width) * (1.0f - p.crop.y),
+        top = float(p.source_height) * p.crop.x,
+        bottom = float(p.source_height) * (1.0f - p.crop.z);
+  bool clamp_edge = p.address_mode == TextureAddressMode::ClampToEdge;
+  if (source.x < left - p.padding.w || source.y < top - p.padding.x ||
+      source.x >= right + p.padding.y || source.y >= bottom + p.padding.z ||
+      (!clamp_edge &&
+       (source.x < left || source.y < top || source.x >= right || source.y >= bottom))) {
+    if (clear_first != 0u)
+      output[idx] = background;
+    return;
+  }
+
+  int max_x = int(max(p.source_width, 1u)) - 1;
+  int max_y = int(max(p.source_height, 1u)) - 1;
+  int first_x = clamp(int(ceil_f32(left - 0.5f)), 0, max_x);
+  int last_x = clamp(int(floor_f32(right - 0.5f)), first_x, max_x);
+  int first_y = clamp(int(ceil_f32(top - 0.5f)), 0, max_y);
+  int last_y = clamp(int(floor_f32(bottom - 0.5f)), first_y, max_y);
+  uint stride = p.rgba_pitch >> 2u;
+
+  float x = source.x - 0.5f;
+  float y = source.y - 0.5f;
+  float rx = floor_f32(x + 0.5f);
+  float ry = floor_f32(y + 0.5f);
+  float4 sum;
+  if (p.sample_method == VideoSampleMethod::Nearest ||
+      (p.sample_method != VideoSampleMethod::Mitchell &&
+       abs(x - rx) < 1e-4f && abs(y - ry) < 1e-4f)) {
+    int ix = int(rx);
+    int iy = int(ry);
+    if (clamp_edge) {
+      ix = clamp(ix, first_x, last_x);
+      iy = clamp(iy, first_y, last_y);
+    } else if (ix < first_x || ix > last_x || iy < first_y || iy > last_y) {
+      if (clear_first != 0u)
+        output[idx] = background;
+      return;
+    }
+    uint raw = rgba[uint(iy) * stride + uint(ix)];
+    uint raw_a = raw >> 24u;
+    if (raw_a == 0u) {
+      if (clear_first != 0u)
+        output[idx] = background;
+      return;
+    }
+    if (raw_a == 255u && p.opacity >= 1.0f) {
+      output[idx] = raw;
+      return;
+    }
+    sum = unpack_premul_fast(raw);
+  } else {
+    sum = sample_rgba_filtered_fast(rgba, stride, x, y, p.sample_method,
+                                    first_x, last_x, first_y, last_y, clamp_edge);
+  }
+
+  float a = clamp(sum.w, 0.0f, 1.0f);
+  float src_a = clamp(a * p.opacity, 0.0f, 1.0f);
+  if (src_a <= 1.1920929e-7f) {
+    if (clear_first != 0u)
+      output[idx] = background;
+    return;
+  }
+  float3 src_premul = clamp(sum.xyz, 0.0f, a) * p.opacity;
+  if (src_a >= 1.0f) {
+    output[idx] = pack_rgba_fast(src_premul, 1.0f);
+    return;
+  }
+  uint dst_u = clear_first != 0u ? background : output[idx];
+  if (dst_u == 0u) {
+    output[idx] = pack_rgba_fast(src_premul / src_a, src_a);
+    return;
+  }
+  float4 dst_p = unpack_premul_fast(dst_u);
+  float inv_a = 1.0f - src_a;
+  float out_a = src_a + dst_p.w * inv_a;
+  if (out_a <= 1.1920929e-7f) {
+    output[idx] = 0u;
+    return;
+  }
+  output[idx] = pack_rgba_fast((src_premul + dst_p.xyz * inv_a) / out_a, out_a);
 }

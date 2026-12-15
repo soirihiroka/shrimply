@@ -1054,6 +1054,9 @@ pub fn run(
         let inspect = std::env::var_os("SHRIMPLY_NORI_INSPECT").is_some();
         let editing = path.is_some()
             && (cfg!(target_os = "android") || launcher::is_editor_child() || inspect);
+        if let Ok(cache_dir) = shrimply_path_core::cache_directory() {
+            ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
+        }
         shrimply_process_reporting::diagnostics::init();
         shrimply_i18n::init_system_locale();
         ika::fonts::portable::configure_locale(&shrimply_i18n::current_locale());

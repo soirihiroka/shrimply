@@ -317,7 +317,6 @@ fn render_layers(
     mut scope: Option<&mut Option<RasterLayer>>,
     viewport_canvases: Option<&[bool]>,
 ) -> Result<Vec<RasterLayer>, String> {
-    #[cfg(not(target_os = "macos"))]
     let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
     let mut result = Vec::with_capacity(source_layers.len());
     for (index, layer) in source_layers.iter().enumerate() {

@@ -68,6 +68,20 @@ fn run_android_benchmark(spec: &str) {
                     .map_err(|e| format!("bad frames {frames_str}: {e}"))?,
             )
         };
+        if let Ok(cache_dir) = shrimply_path_core::cache_directory() {
+            ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
+        }
+        let staged_token = out_dir.join("bench_server_token");
+        if let Ok(token_bytes) = std::fs::read(&staged_token)
+            && let Ok(cfg) = shrimply_path_core::config_directory()
+        {
+            let dir = cfg.join("project-server-sessions");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(
+                dir.join("9e9f01a1a4d7e17c80681a913d16d634ba8f699394ee572faef0feacbcf03ff9"),
+                token_bytes,
+            );
+        }
         ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
         let project = shrimply_editing_runtime::attached::load_saved_snapshot(
             std::path::Path::new(project_str),

@@ -96,6 +96,10 @@ fn signature(value: impl std::fmt::Debug) -> u64 {
     hash.finish()
 }
 
+fn google_ai_catalog_key(api_key: &str) -> String {
+    format!("google_ai:{:016x}", signature(api_key))
+}
+
 async fn server_models(server: String) -> Result<Vec<CatalogEntry>, String> {
     let status = shrimply_compute_client::server_status(&server).await?;
     let mut advertised = Vec::new();
@@ -168,18 +172,23 @@ impl Runtime {
                 }
             }
         }
-        if self.google_ai_key.is_some() {
-            let google_models = match kind {
-                GenerationKind::Video => shrimply_video_generation::google_ai::video_models(),
-                GenerationKind::Audio => shrimply_video_generation::google_ai::audio_models(),
-            };
-            for mut model in google_models {
-                model.id = qualified_google_ai_model(&model.id);
-                model.label = qualified_label(&model.label, "Google AI");
-                entries.push(CatalogEntry {
-                    model,
-                    installed: true,
-                });
+        if let Some(api_key) = self.google_ai_key.clone() {
+            let cache_key = google_ai_catalog_key(&api_key);
+            match self
+                .catalog
+                .request(&cache_key, None, move |_| google_ai::list_models(api_key))
+            {
+                None => loading = true,
+                Some(Err(error)) => errors.push(("Google AI".to_owned(), error)),
+                Some(Ok(google_list)) => {
+                    for mut entry in google_list {
+                        if kind.matches(&entry.model) {
+                            entry.model.id = qualified_google_ai_model(&entry.model.id);
+                            entry.model.label = qualified_label(&entry.model.label, "Google AI");
+                            entries.push(entry);
+                        }
+                    }
+                }
             }
         }
         sort_model_options(
@@ -425,6 +434,11 @@ impl InspectorController {
                 let servers = runtime.servers.clone();
                 for server in &servers {
                     runtime.catalog.retry_failed(server);
+                }
+                if let Some(api_key) = runtime.google_ai_key.clone() {
+                    runtime
+                        .catalog
+                        .retry_failed(&google_ai_catalog_key(&api_key));
                 }
             }
             A::CancelVideoGeneration => {

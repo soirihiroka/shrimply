@@ -1,4 +1,5 @@
 use super::*;
+use panko_core::fraction_from_integer;
 
 fn sel(
     key: &str,
@@ -41,31 +42,20 @@ fn prompt_input() -> InputDefinition {
     }
 }
 
-fn veo_inputs(supports_references: bool) -> Vec<InputDefinition> {
-    let workflows: &[(&str, &str)] = if supports_references {
-        &[
-            ("t2v", "Text to video"),
-            ("i2v", "First/last frame to video"),
-            ("ref2v", "Reference images to video"),
-        ]
-    } else {
-        &[
-            ("t2v", "Text to video"),
-            ("i2v", "First/last frame to video"),
-        ]
-    };
-    let mut inputs = vec![
-        sel("workflow", "Workflow", workflows, "t2v", None),
+fn video_inputs() -> Vec<InputDefinition> {
+    vec![
+        sel(
+            "workflow",
+            "Workflow",
+            &[
+                ("t2v", "Text to video"),
+                ("i2v", "First/last frame to video"),
+                ("ref2v", "Reference images to video"),
+            ],
+            "t2v",
+            None,
+        ),
         prompt_input(),
-        InputDefinition::Text {
-            key: "negative_prompt".into(),
-            label: "Negative prompt".into(),
-            default: String::new(),
-            required: false,
-            multiline: true,
-            max_length: 16_384,
-            visible_when: None,
-        },
         sel(
             "aspect_ratio",
             "Aspect ratio",
@@ -76,17 +66,25 @@ fn veo_inputs(supports_references: bool) -> Vec<InputDefinition> {
         sel(
             "resolution",
             "Resolution",
-            &[("720p", "720p"), ("1080p", "1080p"), ("4k", "4K")],
+            &[
+                ("360p", "360p"),
+                ("720p", "720p"),
+                ("1080p", "1080p"),
+                ("4k", "4K"),
+            ],
             "720p",
             None,
         ),
-        sel(
-            "duration",
-            "Duration",
-            &[("4", "4 seconds"), ("6", "6 seconds"), ("8", "8 seconds")],
-            "8",
-            None,
-        ),
+        InputDefinition::Number {
+            key: "duration".into(),
+            label: "Duration (seconds)".into(),
+            default: fraction_from_integer(10),
+            minimum: fraction_from_integer(3),
+            maximum: fraction_from_integer(15),
+            step: fraction_from_integer(1),
+            presentation: NumberPresentation::Number,
+            visible_when: None,
+        },
         InputDefinition::Media {
             key: "first_frame".into(),
             label: "First frame".into(),
@@ -105,54 +103,49 @@ fn veo_inputs(supports_references: bool) -> Vec<InputDefinition> {
             ordered: false,
             visible_when: vis("workflow", "i2v"),
         },
-    ];
-    if supports_references {
-        inputs.push(InputDefinition::Media {
+        InputDefinition::Media {
             key: "references".into(),
             label: "Reference images".into(),
             accepted: vec![MediaKind::Image],
             minimum_items: 1,
-            maximum_items: 3,
+            maximum_items: 6,
             ordered: false,
             visible_when: vis("workflow", "ref2v"),
-        });
-    }
-    inputs
+        },
+    ]
 }
 
-pub fn video_models() -> Vec<VideoGenerationModel> {
-    [
-        ("veo-3.1-generate-preview", "Veo 3.1", true),
-        ("veo-3.1-fast-generate-preview", "Veo 3.1 Fast", true),
-        ("veo-3.1-lite-generate-preview", "Veo 3.1 Lite", false),
-    ]
-    .into_iter()
-    .map(|(id, label, refs)| VideoGenerationModel {
-        id: id.into(),
-        label: label.into(),
-        inputs: veo_inputs(refs),
+pub fn video_model(id: String, label: String) -> VideoGenerationModel {
+    VideoGenerationModel {
+        id,
+        label,
+        inputs: video_inputs(),
         output: ModelOutput {
             video: true,
             audio: true,
         },
-    })
-    .collect()
+    }
 }
 
-pub fn audio_models() -> Vec<VideoGenerationModel> {
-    [
-        ("lyria-3.5", "Lyria 3.5"),
-        ("lyria-3-clip-preview", "Lyria 3 Clip"),
-    ]
-    .into_iter()
-    .map(|(id, label)| VideoGenerationModel {
-        id: id.into(),
-        label: label.into(),
-        inputs: vec![prompt_input()],
+pub fn audio_model(id: String, label: String) -> VideoGenerationModel {
+    VideoGenerationModel {
+        id,
+        label,
+        inputs: vec![
+            prompt_input(),
+            InputDefinition::Media {
+                key: "image".into(),
+                label: "Reference image".into(),
+                accepted: vec![MediaKind::Image],
+                minimum_items: 0,
+                maximum_items: 1,
+                ordered: false,
+                visible_when: None,
+            },
+        ],
         output: ModelOutput {
             video: false,
             audio: true,
         },
-    })
-    .collect()
+    }
 }

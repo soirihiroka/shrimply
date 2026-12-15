@@ -10,10 +10,7 @@ use wgpu::{TextureFormat, TextureUsages};
 
 // Retain enough scratch VRAM for UHD/Retina 4x color + backdrop + blur targets
 // without per-frame eviction thrashing.
-#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 const MAX_RETAINED_BYTES: usize = 256 * 1024 * 1024;
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-const MAX_RETAINED_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RETAINED_TEXTURES: usize = 96;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
