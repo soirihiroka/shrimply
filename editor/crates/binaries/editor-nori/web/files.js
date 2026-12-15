@@ -57,19 +57,95 @@ export async function remember(handle, entry, copyFrom) {
         }
         return store.put({handle, entry}, "project:" + entry.path)
     })
+    temporary.delete(handle)
     return entry.path
 }
 
 export async function access(handle, mode) {
-    if (await handle.requestPermission({mode}) !== "granted")
+    if (handle.requestPermission && await handle.requestPermission({mode}) !== "granted")
         throw new Error(mode === "read" ? "Read access is required for this media file."
             : "Read and write access is required to edit this project.")
 }
 
-export function pick(name, project, multiple) {
+export function canPickSave() {
+    return typeof window.showSaveFilePicker === "function" && window.top === window
+}
+
+const temporary = new WeakMap()
+
+// Separate directories allow identically named projects without overwriting a draft.
+export async function browserFile(name) {
+    if (!navigator.storage?.getDirectory || !globalThis.FileSystemFileHandle?.prototype.createWritable)
+        throw new Error("This browser does not support writable project storage.")
+    const root = await navigator.storage.getDirectory()
+    const directory = await root.getDirectoryHandle(crypto.randomUUID(), {create:true})
+    try {
+        const handle = await directory.getFileHandle(name, {create:true})
+        temporary.set(handle, () => root.removeEntry(directory.name, {recursive:true}))
+        return handle
+    } catch (error) {
+        await root.removeEntry(directory.name)
+        throw error
+    }
+}
+
+export async function projectHandle(file) {
+    if (!(file instanceof File)) return file
+    if (!file.name.toLowerCase().endsWith(".shrimp")) throw new Error("Choose a .shrimp project file")
+    const handle = await browserFile(file.name)
+    try {
+        await file.stream().pipeTo(await handle.createWritable())
+        return handle
+    } catch (error) {
+        await finishOutput(handle, false)
+        throw error
+    }
+}
+
+// Only discard files created here. A user-selected handle is never temporary.
+export async function finishOutput(handle, save) {
+    const remove = temporary.get(handle)
+    if (!remove) return
+    temporary.delete(handle)
+    if (save) {
+        try {
+            await download(handle, remove)
+            return
+        } catch (error) {
+            await remove()
+            throw error
+        }
+    }
+    await remove()
+}
+
+export async function download(handle, remove) {
+    const file = await handle.getFile()
+    const link = document.createElement("a")
+    link.download = file.name
+    link.href = URL.createObjectURL(file)
+    link.click()
+    // A file-backed object URL must survive until the browser reads the file.
+    setTimeout(() => {
+        URL.revokeObjectURL(link.href)
+        if (remove) remove().catch(console.error)
+    }, 60000)
+}
+
+export async function pick(name, project, multiple) {
     const types = project ? [{description: "Shrimply", accept: {"application/octet-stream": [".shrimp"]}}] : []
-    if (name) return window.showSaveFilePicker({suggestedName: name, types})
-    return window.showOpenFilePicker({multiple, types})
+    if (name) return canPickSave() ? window.showSaveFilePicker({suggestedName: name, types}) : browserFile(name)
+    if (window.showOpenFilePicker && window.top === window) return window.showOpenFilePicker({multiple, types})
+    return new Promise((resolve, reject) => {
+        const input = document.createElement("input")
+        input.type = "file"
+        input.multiple = multiple
+        if (project) input.accept = ".shrimp"
+        input.onchange = () => resolve(Array.from(input.files))
+        input.oncancel = () => reject(new DOMException("Cancelled", "AbortError"))
+        if (input.showPicker) input.showPicker()
+        else input.click()
+    })
 }
 
 // Keep child file handles for reopening. Only relative names enter the project.
@@ -134,7 +210,15 @@ export async function removeProject(key) {
     const row = "project:" + key
     const {handle} = await lookup(row)
     await access(handle, "readwrite")
-    await handle.remove()
+    const root = await navigator.storage.getDirectory()
+    const path = await root.resolve(handle)
+    if (path?.length === 2) {
+        const directory = await root.getDirectoryHandle(path[0])
+        await directory.removeEntry(path[1])
+        await root.removeEntry(path[0])
+    } else {
+        await handle.remove()
+    }
     await files("readwrite", store => {
         store.delete(mediaRange(key))
         return store.delete(row)
@@ -143,4 +227,14 @@ export async function removeProject(key) {
 
 export async function sampleColor() {
     return (await new EyeDropper().open()).sRGBHex
+}
+
+export async function readClipboard() {
+    if (!navigator.clipboard.read) return navigator.clipboard.readText()
+    const items = await navigator.clipboard.read()
+    const image = items.find(item => item.types.includes("image/png"))
+    if (image) return new File([await image.getType("image/png")], "Clipboard.png", {type:"image/png"})
+    const text = items.find(item => item.types.includes("text/plain"))
+    if (text) return (await text.getType("text/plain")).text()
+    throw new Error("The clipboard contains no image or text.")
 }

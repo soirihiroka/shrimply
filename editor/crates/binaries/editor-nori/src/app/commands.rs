@@ -108,10 +108,14 @@ impl App {
             }
             Action::NewProject => {
                 #[cfg(not(target_arch = "wasm32"))]
-                let servers = preferences::snapshot(&self.preferences).project_server_urls;
+                let locations = std::iter::once(shrimply_i18n::text("Local").into_owned())
+                    .chain(preferences::snapshot(&self.preferences).project_server_urls)
+                    .collect();
                 #[cfg(target_arch = "wasm32")]
-                let servers = Vec::new();
-                self.ui.push_modal(Dialog::create_project(servers));
+                let locations = std::iter::once("This browser".to_owned())
+                    .chain(browser::can_pick_save().then(|| "Local file".to_owned()))
+                    .collect();
+                self.ui.push_modal(Dialog::create_project(locations));
             }
             Action::OpenProject => self.open_path(PathAction::Open),
             Action::Nearby => self.nearby_menu(),

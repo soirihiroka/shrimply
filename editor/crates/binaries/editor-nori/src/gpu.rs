@@ -102,7 +102,12 @@ impl Gpu {
             .await
             .map_err(|e| e.to_string())?;
         ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
-        Self::with_surface(surface, &instance, &adapter, device, queue)
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let gpu = Self::with_surface(surface, &instance, &adapter, device, queue)?;
+        if let Some(error) = validation.pop().await {
+            return Err(error.to_string());
+        }
+        Ok(gpu)
     }
 
     fn with_surface(

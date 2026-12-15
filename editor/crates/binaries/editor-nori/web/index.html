@@ -7,11 +7,17 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:Canvas;color:CanvasText;color-scheme:light dark}
 canvas{display:block;width:100% !important;height:100% !important;touch-action:none;outline:none}
+#startup:not([hidden]){position:fixed;inset:0;display:grid;place-items:center;padding:2rem;font:1rem/1.5 system-ui;overflow:auto;overflow-wrap:anywhere}
 </style>
 <canvas id="shrimply" tabindex="0" aria-label="Shrimply"></canvas>
+<div id="startup" role="status">Loading Shrimply…</div>
 <script type="module">
-import init from "./shrimply-nori.js"
-const fail = error => { document.body.textContent = String(error) }
-await init().catch(fail)
+try {
+  if (!navigator.gpu) throw new Error("Shrimply requires WebGPU. Use a WebGPU-enabled browser with hardware acceleration over HTTPS or localhost.")
+  const {default: init} = await import("./shrimply-nori.js")
+  await init()
+} catch (error) {
+  document.getElementById("startup").textContent = String(error)
+}
 </script>
 </html>

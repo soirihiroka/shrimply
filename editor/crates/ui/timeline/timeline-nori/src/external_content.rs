@@ -243,9 +243,9 @@ impl crate::scene::Scene {
                 Ok(None)
             }
             ClipboardContent::Files { paths, owned } => {
-                self.check_paste(paste)?;
+                let placement = self.check_paste(paste)?;
                 let destination =
-                    crate::import_queue::destination(&self.project.borrow(), paste.placement)?;
+                    crate::import_queue::destination(&self.project.borrow(), placement)?;
                 self.enqueue_files(paths, owned, destination).map(Some)
             }
         }

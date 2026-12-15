@@ -74,7 +74,7 @@ async function buildEditor() {
 function renderHostedIndex(template: string, parts: readonly string[]) {
   const charset = '<meta charset="utf-8">';
   if (!template.includes(charset)) throw new Error("Editor web index.html is missing its charset tag");
-  const initCall = "await init().catch(fail)";
+  const initCall = "await init()";
   if (!template.includes(initCall)) throw new Error("Editor web index.html is missing its init call");
 
   const loader = `const parts = ${JSON.stringify(parts)}
@@ -113,7 +113,7 @@ const loadWasm = async () => {
   }).pipeThrough(new DecompressionStream("gzip"))
   return new Response(stream, { headers: { "Content-Type": "application/wasm" } })
 }
-await loadWasm().then(module_or_path => init({ module_or_path })).catch(fail)`;
+await init({ module_or_path: await loadWasm() })`;
 
   return template
     .replace(charset, `${charset}\n<base href="/editor/">`)

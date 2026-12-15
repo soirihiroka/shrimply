@@ -1,4 +1,6 @@
 // Browser-only capture and muxing. Nori owns the track, position and project edits.
+import {finishOutput} from "./files.js"
+
 let active
 let stopping=false
 let publish
@@ -181,9 +183,8 @@ async function mix(codec, tracks, decoded, duration, signal) {
 }
 
 export async function encode(handle, size, fps, bitrate, tracks, decoded, duration) {
-    const {default: load} = await import(new URL("ika-ffmpeg.js", document.baseURI))
-    const codec = await load()
-    const job = {codec, cursor:0, pending:0, frames:0, packets:0}
+    const job = {handle, cursor:0, pending:0, frames:0, packets:0}
+    let codec
     const fail = error => { job.error ??= error }
     const output = index => (chunk) => {
         if (job.error) return
@@ -198,6 +199,8 @@ export async function encode(handle, size, fps, bitrate, tracks, decoded, durati
         finally { codec._free(ptr) }
     }
     try {
+        const {default: load} = await import(new URL("ika-ffmpeg.js", document.baseURI))
+        codec = job.codec = await load()
         if (size) {
             const config = {codec:"vp8", width:size[0], height:size[1], framerate:fps, bitrate}
             if (!(await VideoEncoder.isConfigSupported(config)).supported)
@@ -273,10 +276,12 @@ export async function finish(job,save) {
         if (job.codec._ika_mux_finish(job.mux)<0) throw new Error("WebM finalization failed")
         await job.writer.close()
         job.writer=null
+        await finishOutput(job.handle, true)
     } finally {
         for (const encoder of [job.video,job.audio]) if (encoder && encoder.state!=="closed") encoder.close()
         if (job.mux) job.codec._ika_mux_close(job.mux)
         if (job.writer) await job.writer.abort().catch(()=>{})
+        await finishOutput(job.handle, false)
     }
 }
 
@@ -291,6 +296,7 @@ export function png_output(handle) {
 
 export async function save_png({handle, image, write}, canvas) {
     if (!canvas) {
+        if (handle) await finishOutput(handle, false)
         image?.reject(new DOMException("Capture cancelled", "AbortError"))
         return
     }
@@ -299,13 +305,11 @@ export async function save_png({handle, image, write}, canvas) {
         image.resolve(png)
         return write
     }
-    const data = await png
-    const stream = await handle.createWritable()
     try {
-        await stream.write(data)
-        await stream.close()
-    } catch (error) {
-        await stream.abort().catch(() => {})
-        throw error
+        const data = await png
+        await data.stream().pipeTo(await handle.createWritable())
+        await finishOutput(handle, true)
+    } finally {
+        await finishOutput(handle, false)
     }
 }

@@ -25,12 +25,14 @@ pub(super) enum OptionField {
 #[derive(Clone)]
 pub(super) struct Request {
     pub name: String,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) in_browser: bool,
     pub(super) settings: ProjectSettings,
     pub(super) tags: Vec<String>,
 }
 
 pub(crate) struct Draft {
-    servers: Vec<String>,
+    locations: Vec<String>,
     location: usize,
     pub(super) locked: bool,
     pub(super) settings: ProjectSettings,
@@ -44,10 +46,10 @@ impl Draft {
 }
 
 impl Dialog {
-    pub(super) fn create_project(servers: Vec<String>) -> Self {
+    pub(super) fn create_project(locations: Vec<String>) -> Self {
         let mut dialog = Self::new(text("Create Project"), Vec::new());
         dialog.creation = Some(Box::new(Draft {
-            servers,
+            locations,
             location: 0,
             locked: false,
             settings: ProjectSettings::default(),
@@ -100,9 +102,7 @@ impl Dialog {
             "Location",
             OptionField::Location,
             draft.location,
-            std::iter::once(text("Local").into_owned())
-                .chain(draft.servers.iter().cloned())
-                .collect(),
+            draft.locations.clone(),
             "location",
         );
         let preset = combo(
@@ -182,14 +182,14 @@ impl App {
         }
         let request = Box::new(Request {
             name: name.to_owned(),
+            #[cfg(target_arch = "wasm32")]
+            in_browser: draft.location == 0,
             settings: draft.settings,
             tags: edit_tags(&draft.tags, TagEdit::Add(fields[TAG].text())),
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let server = draft
-            .location
-            .checked_sub(1)
-            .map(|index| draft.servers[index].clone());
+        let server = (draft.location != 0).then(|| draft.locations[draft.location].clone());
+        #[cfg(not(target_arch = "wasm32"))]
         self.pop_modal();
         #[cfg(target_arch = "wasm32")]
         self.open_path(PathAction::New(request));
