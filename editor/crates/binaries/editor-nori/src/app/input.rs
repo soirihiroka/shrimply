@@ -1041,11 +1041,12 @@ impl App {
             && layout.preview_contains(position)
         {
             self.pane_focus = Some(Pane::Preview);
-            if primary && double && editor.begin_preview_text_edit(layout.preview, position, false)
-            {
-                self.focus_text_action(Action::PreviewText);
+            if primary && double && self.begin_preview_text_edit(layout.preview, position, false) {
                 return Dispatch::Handled;
             }
+            let Screen::Editor(editor) = &mut self.screen else {
+                return Dispatch::Ignored;
+            };
             match editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input)) {
                 Ok(result) if result.response.handled => {
                     self.ui.gesture = Gesture::Preview(preview_button);
@@ -1767,7 +1768,7 @@ impl App {
                         }
                     }
                 }
-                self.dispatch_preview_touch(&[change], event_loop);
+                self.dispatch_preview_touch(change, event_loop);
             } else if let Some(layout) = self.layout()
                 && let Screen::Editor(editor) = &mut self.screen
                 && let Some(bounds) = layout.tracks

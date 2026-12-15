@@ -693,11 +693,20 @@ fn walk_vertical_glyphs<'a>(
     require_outline: bool,
     mut visit: impl FnMut(std::ops::Range<usize>, PositionedGlyph<'a>) -> Result<(), String>,
 ) -> Result<(), String> {
+    let mut cached: Option<(u64, u32, FontRef<'a>)> = None;
     for glyph in &layout.glyphs {
-        let face = parse_face(&glyph.font)?;
+        let font_id = glyph.font.data.id();
+        let face_index = glyph.font.index;
+        let face = match &cached {
+            Some((id, idx, f)) if *id == font_id && *idx == face_index => f,
+            _ => {
+                let parsed = parse_face(&glyph.font)?;
+                &cached.insert((font_id, face_index, parsed)).2
+            }
+        };
         let mut key = GlyphKey {
-            font: glyph.font.data.id(),
-            face: glyph.font.index,
+            font: font_id,
+            face: face_index,
             id: glyph.id,
             size: glyph.size.to_bits(),
             skew: glyph.skew.to_bits(),
@@ -707,7 +716,7 @@ fn walk_vertical_glyphs<'a>(
         let cluster = glyph.cluster.clone();
         emit_positioned_glyph(
             &glyph.font,
-            &face,
+            face,
             glyph.id,
             glyph.position,
             glyph.size,

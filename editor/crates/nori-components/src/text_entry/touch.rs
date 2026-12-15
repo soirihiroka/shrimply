@@ -148,17 +148,6 @@ impl OverlaySnapshot {
         self.start_handle.is_some() || self.end_handle.is_some() || self.insertion_handle.is_some()
     }
 
-    pub fn translated(self, delta: Vec2) -> Self {
-        Self {
-            start_handle: self.start_handle.map(|a| a.translated(delta)),
-            end_handle: self.end_handle.map(|a| a.translated(delta)),
-            insertion_handle: self.insertion_handle.map(|a| a.translated(delta)),
-            magnifier: self.magnifier.map(|p| p + delta),
-            toolbar_anchor: self.toolbar_anchor.map(|r| r.translated(delta)),
-            accent: self.accent,
-        }
-    }
-
     pub fn hit_handle(&self, window_point: Vec2) -> Option<HandleKind> {
         let candidates = [
             self.start_handle.map(|a| (HandleKind::Start, a)),

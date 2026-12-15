@@ -487,6 +487,33 @@ pub(crate) fn item_source_bounds(project: &Project, item: &VideoItem) -> Rect {
     Rect::from_min_size(Vec2::ZERO, Vec2::new(w as f32, h as f32).max(Vec2::ONE))
 }
 
+fn resolve_text_layout(
+    text: &shrimply_project_document::project::TextItem,
+    eval: &VisualEvaluation,
+    cache: &RefCell<TransformExpressionCache>,
+    override_text: Option<&str>,
+) -> (
+    String,
+    std::rc::Rc<shrimply_visual_core::text_layout::TextLayout>,
+) {
+    let mut expr = cache.borrow_mut();
+    let resolved = shrimply_project_evaluation::resolve_text(&text.text, eval, &mut expr);
+    let content = override_text.unwrap_or(&resolved);
+    let s = |v: &TimelineValue<f32>, e: &mut TransformExpressionCache| {
+        shrimply_project_evaluation::resolve_scalar(v, eval, e)
+    };
+    let layout = shrimply_visual_core::text_layout::layout(
+        text,
+        content,
+        s(&text.font_size, &mut expr).max(1.0),
+        s(&text.font_weight, &mut expr),
+        s(&text.tracking, &mut expr),
+        s(&text.line_height, &mut expr).max(f32::EPSILON),
+        eval.local_time(),
+    );
+    (resolved, layout)
+}
+
 fn text_source_bounds(
     item: &VideoItem,
     eval: &VisualEvaluation,
@@ -495,22 +522,8 @@ fn text_source_bounds(
     let VideoItemContent::Text(text) = &item.content else {
         return None;
     };
-    let mut expr = cache.borrow_mut();
-    let content = shrimply_project_evaluation::resolve_text(&text.text, eval, &mut expr);
-    let s = |v: &TimelineValue<f32>, e: &mut TransformExpressionCache| {
-        shrimply_project_evaluation::resolve_scalar(v, eval, e)
-    };
-    let size = shrimply_visual_core::text_layout::layout(
-        text,
-        &content,
-        s(&text.font_size, &mut expr).max(1.0),
-        s(&text.font_weight, &mut expr),
-        s(&text.tracking, &mut expr),
-        s(&text.line_height, &mut expr).max(f32::EPSILON),
-        eval.local_time(),
-    )
-    .size;
-    Some(Rect::from_min_size(Vec2::ZERO, size.max(Vec2::ONE)))
+    let (_, layout) = resolve_text_layout(text, eval, cache, None);
+    Some(Rect::from_min_size(Vec2::ZERO, layout.size.max(Vec2::ONE)))
 }
 
 pub struct PreviewTextLayout {
@@ -544,22 +557,8 @@ pub(crate) fn text_item_layout(
         item.playback_sample_time(seq_pos),
         audio_analysis,
     );
-    let mut expr = expression_cache.borrow_mut();
-    let resolved = shrimply_project_evaluation::resolve_text(&text.text, &evaluation, &mut expr);
-    let content = override_text.unwrap_or(&resolved);
-    let s = |v: &TimelineValue<f32>, e: &mut TransformExpressionCache| {
-        shrimply_project_evaluation::resolve_scalar(v, &evaluation, e)
-    };
-    let layout = shrimply_visual_core::text_layout::layout(
-        text,
-        content,
-        s(&text.font_size, &mut expr).max(1.0),
-        s(&text.font_weight, &mut expr),
-        s(&text.tracking, &mut expr),
-        s(&text.line_height, &mut expr).max(f32::EPSILON),
-        evaluation.local_time(),
-    );
-    drop(expr);
+    let (resolved, layout) =
+        resolve_text_layout(text, &evaluation, expression_cache, override_text);
     let mut source_bounds = HashMap::with_capacity(1);
     source_bounds.insert(
         item.id,

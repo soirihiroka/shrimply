@@ -25,7 +25,6 @@ pub struct VerticalGlyph {
     pub embolden: bool,
     pub coords: Arc<[NormalizedCoord]>,
     pub cluster: Range<usize>,
-    pub advance: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -63,7 +62,6 @@ struct ResolvedRun {
 
 struct PendingCluster {
     range: Range<usize>,
-    glyph_range: Range<usize>,
     top_y: f32,
     bottom_y: f32,
 }
@@ -164,6 +162,8 @@ pub(crate) fn shape_vertical(
 
         let mut line_glyphs: Vec<VerticalGlyph> = Vec::new();
         let mut line_clusters: Vec<PendingCluster> = Vec::new();
+        let mut line_glyph_ranges: Vec<Range<usize>> = Vec::new();
+        let mut last_cluster_natural = 0.0f32;
         let mut pen_y = 0.0f32;
 
         for run in &resolved_runs {
@@ -227,6 +227,7 @@ pub(crate) fn shape_vertical(
 
                 let glyph_start = line_glyphs.len();
                 let cluster_top = pen_y;
+                let mut cluster_natural = 0.0f32;
                 for i in idx..group_end {
                     let info = infos[i];
                     let pos = positions[i];
@@ -242,16 +243,17 @@ pub(crate) fn shape_vertical(
                         embolden: run.embolden,
                         coords: run.coords.clone(),
                         cluster: cluster_start..cluster_end,
-                        advance: adv_y,
                     });
                     pen_y += adv_y;
+                    cluster_natural += adv_y;
                 }
+                last_cluster_natural = cluster_natural;
                 if tracking != 0.0 {
                     pen_y = (pen_y + tracking).max(cluster_top);
                 }
+                line_glyph_ranges.push(glyph_start..line_glyphs.len());
                 line_clusters.push(PendingCluster {
                     range: cluster_start..cluster_end,
-                    glyph_range: glyph_start..line_glyphs.len(),
                     top_y: cluster_top,
                     bottom_y: pen_y,
                 });
@@ -263,16 +265,13 @@ pub(crate) fn shape_vertical(
         if tracking != 0.0
             && let Some(last) = line_clusters.last_mut()
         {
-            let natural = last
-                .glyph_range
-                .clone()
-                .map(|g| line_glyphs[g].advance)
-                .sum::<f32>();
-            last.bottom_y = (last.top_y + natural).max(last.top_y);
+            last.bottom_y = (last.top_y + last_cluster_natural).max(last.top_y);
             pen_y = last.bottom_y;
         }
 
-        if let Some(limit) = max_col_height {
+        if let Some(limit) = max_col_height
+            && !line_clusters.is_empty()
+        {
             let mut col_start = 0usize;
             while col_start < line_clusters.len() {
                 let origin_y = line_clusters[col_start].top_y;
@@ -284,16 +283,15 @@ pub(crate) fn shape_vertical(
                 }
                 let mut glyphs = Vec::new();
                 let mut clusters = Vec::new();
-                for c in &line_clusters[col_start..col_end] {
-                    let g_start = glyphs.len();
-                    for g in &line_glyphs[c.glyph_range.clone()] {
+                for ci in col_start..col_end {
+                    let c = &line_clusters[ci];
+                    for g in &line_glyphs[line_glyph_ranges[ci].clone()] {
                         let mut shifted = g.clone();
                         shifted.position[1] -= origin_y;
                         glyphs.push(shifted);
                     }
                     clusters.push(PendingCluster {
                         range: c.range.clone(),
-                        glyph_range: g_start..glyphs.len(),
                         top_y: c.top_y - origin_y,
                         bottom_y: c.bottom_y - origin_y,
                     });

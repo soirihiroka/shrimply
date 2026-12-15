@@ -209,13 +209,13 @@ pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedTex
         return Err("text content exceeds its byte budget".into());
     }
     font.validate()?;
-    let (font_key, epoch) = match font {
-        Font::Asset(bytes) => (
-            FontKey::Asset(shrimply_resource_pipeline::fingerprint::digest_bytes(bytes)),
-            None,
-        ),
-        Font::Family(families) => (FontKey::Family(families.clone()), Some(epoch())),
+    let font_key = match font {
+        Font::Asset(bytes) => {
+            FontKey::Asset(shrimply_resource_pipeline::fingerprint::digest_bytes(bytes))
+        }
+        Font::Family(families) => FontKey::Family(families.clone()),
     };
+    let epoch = Some(epoch());
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     let key = Key {
@@ -345,10 +345,19 @@ fn extract_shaped(shaped: &ShapedParagraph) -> Result<ShapedText, String> {
                 bounds: [0., 0., f64::from(vlayout.width), advance],
                 ..Pen::default()
             };
+            let mut cached: Option<(u64, u32, skrifa::FontRef<'_>)> = None;
             for glyph in &vlayout.glyphs {
-                let face = parse_face(&glyph.font)?;
+                let font_id = glyph.font.data.id();
+                let face_index = glyph.font.index;
+                let face = match &cached {
+                    Some((id, idx, f)) if *id == font_id && *idx == face_index => f,
+                    _ => {
+                        let parsed = parse_face(&glyph.font)?;
+                        &cached.insert((font_id, face_index, parsed)).2
+                    }
+                };
                 draw_shaped_glyph(
-                    &face,
+                    face,
                     glyph.id,
                     [f64::from(glyph.position[0]), f64::from(glyph.position[1])],
                     glyph.size,
