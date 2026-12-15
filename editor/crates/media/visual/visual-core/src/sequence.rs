@@ -54,6 +54,10 @@ pub fn active_tracks<'a>(
         .flat_map(|(track_index, track)| {
             crate::clip_transition::active_items(&track.items, position, item_ids)
                 .into_iter()
+                .filter(|active| {
+                    active.item.video_generation.is_none()
+                        || !active.item.file.as_os_str().is_empty()
+                })
                 .map(move |active| ActiveVideoItem {
                     track_index,
                     track_id: track.id,

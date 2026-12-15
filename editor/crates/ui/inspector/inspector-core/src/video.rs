@@ -437,7 +437,7 @@ pub(crate) fn visual_cards(
     let mut items = Vec::new();
     items.extend(crate::live::video_card(address, item, runtime));
     #[cfg(not(target_arch = "wasm32"))]
-    if matches!(item.content, VideoItemContent::Media) {
+    if matches!(item.content, VideoItemContent::Media) && !item.file.as_os_str().is_empty() {
         items.push(stabilization_item(item));
     }
     if let Some(cards) =

@@ -186,7 +186,7 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
     let mut blobs = BTreeMap::<String, std::ffi::OsString>::new();
     let mut result = Ok(());
     project.visit_assets_mut(|asset| {
-        if result.is_err() {
+        if result.is_err() || asset.path().as_os_str().is_empty() {
             return;
         }
         result = (|| {

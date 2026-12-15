@@ -344,6 +344,7 @@ fn eligible(item: &VideoItem) -> bool {
     !matches!(item.stabilization_method(), VideoStabilizationMethod::Off)
         && item.alpha_mask_video.is_none()
         && matches!(item.content, VideoItemContent::Media)
+        && !item.file.as_os_str().is_empty()
 }
 
 fn initial_position(item: &VideoItem) -> Time {
