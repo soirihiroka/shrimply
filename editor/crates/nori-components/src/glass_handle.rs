@@ -35,52 +35,34 @@ impl GlassHandle {
         let radius = lens.size().min_element() * 0.5;
         let corners = ika::draw::Corners::Round(radius);
         let draw_shadows = || {
-            // Two-layer macOS elevation shadow (exterior cutout only, drawn after
-            // glass material so outward refraction never samples the drop shadow).
+            // The shadow separates from the lens as it rises.
             canvas.offset_shadow(
                 bounds,
                 radius,
-                vec2(0., (1.5 + 1.5 * lift) * scale),
+                vec2(0., (1. + 5. * lift) * scale),
                 0.,
-                (5. + 5. * lift) * scale,
-                Color::<f32>::BLACK.alpha_multiply(0.14 + 0.04 * lift),
-            );
-            canvas.offset_shadow(
-                bounds,
-                radius,
-                vec2(0., 0.5 * scale),
-                0.,
-                1.5 * scale,
-                Color::<f32>::BLACK.alpha_multiply(0.14),
+                (7. + lift) * scale,
+                Color::<f32>::BLACK.alpha_multiply(0.11 - 0.04 * lift),
             );
         };
-        if lift <= 0.001 || settings.reduce_transparency {
+        if lift <= 0.001 {
             draw_shadows();
             canvas.rect(bounds, corners, thumb);
-            if settings.reduce_transparency && lift > 0.001 {
-                canvas.border(
-                    bounds,
-                    corners,
-                    0.5 * scale,
-                    Color::<f32>::BLACK.alpha_multiply(0.14),
-                );
-            }
             return;
         }
-        // Apple LiftLayer (switches & sliders) stays crystal-clear regardless of
-        // NSGlassTintAmount (`inputBlurRadius = 0`, `inputBlurFillNormalOpacity = 0`);
-        // only Reduce Transparency turns it opaque.
+        // Unlike a floating panel the lifted control retains its colored
+        // track in both transparency modes. Seal any window alpha underneath.
         let pixel_scale = canvas.pixel_scale().x;
         let glass = ika::gpu::scene::materials::Glass {
             corners,
-            tint: thumb.alpha_multiply(1. - 0.96 * lift),
+            tint: thumb.alpha_multiply(1. - lift),
             blur: 0.,
-            refraction: radius * style.refraction * lift * pixel_scale,
+            refraction: radius * style.refraction * pixel_scale,
         };
         canvas.material(
             bounds,
             corners,
-            glass.lens_with_dispersion(lift, style.dispersion),
+            glass.handle(lift, style.dispersion, settings.reduce_transparency),
         );
         draw_shadows();
     }

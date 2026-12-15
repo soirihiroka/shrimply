@@ -54,10 +54,23 @@ fn row_height(theme: Theme, row: &SettingRow, form: bool) -> f32 {
         SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
-        SettingRow::Spin { subtitle, .. } | SettingRow::Setting { subtitle, .. }
-            if !form && subtitle.is_empty() =>
+        SettingRow::Item { .. } | SettingRow::Action { .. }
+            if theme.style != Style::MaterialExpressive =>
         {
-            theme.sheet_style().row_height
+            base
+        }
+        SettingRow::Item { subtitle, .. }
+        | SettingRow::Action { subtitle, .. }
+        | SettingRow::Spin { subtitle, .. }
+        | SettingRow::Setting { subtitle, .. }
+            if !form =>
+        {
+            let style = theme.sheet_style();
+            if subtitle.is_empty() {
+                style.row_height
+            } else {
+                style.two_line_height.max(base)
+            }
         }
         _ => base,
     }
@@ -349,7 +362,8 @@ fn navigation(
     if let Some(area) = sidebar {
         let color = ui.colors().sidebar;
         let background = if theme.glass_style().is_some() {
-            color.alpha_multiply(if theme.colors.dark { 0.28 } else { 0.22 })
+            // Native sheet sidebars pick up only a faint wash of parent color.
+            color.alpha_multiply(0.96)
         } else {
             color
         };
@@ -551,7 +565,9 @@ fn draw_sidebar(
         panel.pages.len()
     };
     let height = if searching {
-        ROW.max(FontId::body().line_height() + FontId::supporting().line_height() + 12.)
+        sheet_style
+            .two_line_height
+            .max(FontId::body().line_height() + FontId::supporting().line_height() + 12.)
     } else if grouped {
         sheet_style.row_height
     } else {
@@ -586,7 +602,8 @@ fn draw_sidebar(
         }
     }
     let list = Rect::from_xywh(nav.left(), nav.top() - search_offset, nav.width(), extent);
-    ui.with_clip(nav, |ui| {
+    let view = nori_ui::ScrollView::new(nav).scrolled(search_scroll);
+    view.clip(ui, |ui, _| {
         if searching {
             if results.is_empty() {
                 ui.draw(Label::new("No results found"), nav);
@@ -633,7 +650,7 @@ fn draw_sidebar(
         navigation.width(),
         nav.height(),
     );
-    nori_ui::ScrollView::new(viewport).overlay(ui, search_scroll);
+    nori_ui::ScrollView::new(viewport).paint_overlay(ui, search_scroll);
 }
 
 fn draw_sidebar_page(
@@ -663,7 +680,7 @@ fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
             .map(|t| FocusTarget {
                 action: t.action,
                 range: None,
-                tab_stop: true,
+                tab_stop: t.tab_stop,
             }),
     );
 }
@@ -740,8 +757,9 @@ fn measure_page(
             } => {
                 let width = row_width - if folder.is_some() { folder_space } else { 0. };
                 *layout = nori_ui::PropertyLayout::measure(
+                    &ui.theme,
                     label,
-                    fields[*field].text(),
+                    &fields[*field],
                     width,
                     if folder.is_some() {
                         0
@@ -1014,7 +1032,7 @@ fn draw_page(
         viewport.min + vec2(0.0, page_padding - scroll_offset),
         vec2(viewport.width(), height - page_padding - bottom_padding),
     );
-    view.clip(ui, |ui, _| {
+    view.scrolled(scroll).clip(ui, |ui, _| {
         // Keep only visible tiles. During entrance/exit the surface is
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
@@ -1112,16 +1130,11 @@ fn draw_page(
             }
         }
     });
-    if theme.sheet_style().undershoot && scroll_offset > 0. {
-        ui.draw(
-            nori_ui::scroll_effect::Undershoot(theme.colors.shade),
-            content,
-        );
-    }
+    ui.draw(nori_ui::scroll_effect::Undershoot(scroll), content);
     if !ui.is_interactive() {
         focus_order.truncate(retained);
     }
-    view.overlay(ui, scroll);
+    view.paint_overlay(ui, scroll);
 }
 
 fn form_label<'a>(ui: &Ui<'_>, title: &'a str, form: bool) -> Label<'a> {

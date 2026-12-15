@@ -125,7 +125,7 @@ pub struct Modal {
     size: Vec2,
     margin: f32,
     sheet_pull: Option<f64>,
-    alert_radius: Option<f32>,
+    alert: Option<(f32, Option<nori_theme::GlassStyle>)>,
     background: Option<Color>,
     opaque_surface: bool,
     elapsed: Option<Duration>,
@@ -139,7 +139,7 @@ impl Modal {
             size,
             margin: 0.0,
             sheet_pull: None,
-            alert_radius: None,
+            alert: None,
             background: None,
             opaque_surface: false,
             elapsed: None,
@@ -160,7 +160,7 @@ impl Modal {
 
     /// Alerts stay floating even when a navigation sheet would fill the window.
     pub fn alert(mut self, style: AlertStyle) -> Self {
-        self.alert_radius = Some(style.radius);
+        self.alert = Some((style.radius, style.glass));
         self.background = Some(style.surface);
         self
     }
@@ -199,7 +199,7 @@ impl Modal {
         pointer: Pointer,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> (Rect, bool) {
-        let is_alert = self.alert_radius.is_some();
+        let is_alert = self.alert.is_some();
         let style = if is_alert {
             frame.theme.alert_motion()
         } else {
@@ -243,11 +243,14 @@ impl Modal {
             self.sheet_pull.unwrap_or_default(),
         );
         let progress = progress as f32;
-        let slide_from_top = !compact && matches!(style.transition, ModalTransition::SlideFromTop);
-        let opacity = if slide_from_top {
-            // Native macOS sheets stay solid as they slide out from under the window edge;
-            // only the scrim fades, which also avoids an offscreen backdrop layer per frame.
-            1.0
+        let attached =
+            !is_alert && !compact && matches!(style.transition, ModalTransition::SlideFromTop);
+        frame.controls.sheet_visible |= attached && (self.exit_elapsed.is_none() || animating);
+        // Native sheets fade in over the first half of their descent, then
+        // fade out continuously on dismissal. The parent dims independently.
+        let opacity = if attached {
+            // Preserve the current opacity if dismissed before opening completes.
+            progress / (opened as f32).max(0.5)
         } else if self.exit_elapsed.is_some() || compact {
             progress.clamp(0.0, 1.0)
         } else {
@@ -259,24 +262,26 @@ impl Modal {
         let back_scrim = self
             .back_preview
             .map_or(1.0, |b| 1.0 - 0.15 * b.interpolated());
-        let scrim = if frame.theme.glass_style().is_some() && !frame.colors().dark {
-            style.scrim_opacity.min(0.14)
-        } else {
-            style.scrim_opacity
-        };
         frame.painter.rect_filled(
             parent,
             0.0,
-            Color::<f32>::BLACK.alpha_multiply(scrim * scrim_opacity * back_scrim),
+            style.scrim.alpha_multiply(scrim_opacity * back_scrim),
         );
         let palette = frame.colors();
-        let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
+        let radius = self.alert.map_or(palette.dialog_radius, |a| a.0);
         let (scale, slide) = if compact {
             (1., (1. - opacity) * surface.height())
         } else {
             match style.transition {
                 ModalTransition::SlideFromTop => {
-                    (1., (parent.top() - surface.bottom()) * (1. - progress))
+                    // AppKit translates sheets by 32 pt regardless of their height.
+                    // Keep the leading edge clear of the native window controls.
+                    let clearance = (surface.top() - parent.top() - frame.controls.modal_top_inset)
+                        .clamp(0., 32.);
+                    // Window movement is quantized to whole points. Opacity
+                    // and parent dimming keep the continuous linear clock.
+                    let position = nori::animation::ease_in_out_sine(progress);
+                    (1., (-clearance * (1. - position)).floor().max(-clearance))
                 }
                 ModalTransition::Zoom(from) => (lerp(from, 1., progress), 0.),
                 ModalTransition::ZoomIn(from) => (lerp(from, 1., opened as f32), 0.),
@@ -294,11 +299,13 @@ impl Modal {
                 b.main_container_transform(surface)
             }
         });
+        let mut visible_bounds = surface;
         frame.show_overlay_shell_transform(
             Some(parent),
             opacity,
             back_transform * base_transform,
             |frame| {
+                visible_bounds = frame.surface_bounds(surface);
                 let shell = if compact {
                     Rect::from_min_max(surface.min, surface.max + vec2(0.0, radius))
                 } else {
@@ -308,6 +315,10 @@ impl Modal {
                 let fill = self.background.unwrap_or(palette.dialog);
                 if self.opaque_surface {
                     frame.painter.rect_filled(shell, radius, fill);
+                } else if let Some((_, style)) = self.alert {
+                    frame.paint_surface(shell, radius, fill, style, |glass| {
+                        glass.alert(palette.dark)
+                    });
                 } else {
                     frame.overlay_surface(shell, radius, fill);
                 }
@@ -350,7 +361,7 @@ impl Modal {
                 }
             },
         );
-        (surface, animating)
+        (visible_bounds, animating)
     }
 }
 

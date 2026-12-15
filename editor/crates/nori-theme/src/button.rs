@@ -8,6 +8,8 @@ pub enum ButtonVariant {
     Contained,
     /// A standalone toolbar action such as play or export.
     Action,
+    /// A segment of a connected toggle button group.
+    Connected,
     /// A selectable tool in a palette.
     Tool,
     /// Navigation controls in a sheet header.

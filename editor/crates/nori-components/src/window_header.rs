@@ -180,30 +180,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             draw(self, Radius::Style);
             return;
         }
-        let surface_hit = self.surface_bounds(self.hit_bounds(bounds));
-        let owns_capture = self.controls.captured_bounds().is_some_and(|target| {
-            !crate::math::is_empty(crate::math::clipped(target, Some(surface_hit)))
-        });
-        let pressed = self.is_interactive()
-            && self.controls.is_top_modal()
-            && self.pointer.pressed
-            && owns_capture
-            && self
-                .pointer
-                .position
-                .is_some_and(|p| self.hit_bounds(bounds).contains(p));
-        let scale = self.group_press_scale(
-            bounds,
-            pressed,
-            self.theme.button_appearance().spatial_timing,
-            1.06,
-        );
+        let (scale, center, glow) = self.glass_light(bounds);
         self.with_scale_around(bounds.center(), scale, |ui| {
             let radius = bounds.size().min_element() * 0.5;
             let active = ui.theme.window_active();
-            ui.action_pill_surface(bounds, radius, 1.);
+            ui.toolbar_surface(bounds, radius, center, glow);
             ui.with_scope(
-                |s| s.action_group_inset = 3.5,
+                |s| s.action_group = Some(glow),
                 |ui| {
                     if active {
                         draw(ui, Radius::Full);

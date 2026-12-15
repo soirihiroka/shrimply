@@ -96,14 +96,19 @@ impl Sheet {
         let mut content = detail;
         let mut leading = Rect::from_min_size(header.min, Vec2::splat(h));
         let done = matches!(response, SheetResponse::Done(_));
+        let secondary_style = if style.dialog_chrome {
+            ui.theme.alert_style(false).normal
+        } else {
+            ButtonStyle::SURFACE
+        };
         let (dismiss, primary, secondary) = match response {
             SheetResponse::Actions { primary, secondary } => (
                 secondary.action,
                 Some(primary.style(ButtonStyle::PRIMARY)),
-                Some(secondary.style(ButtonStyle::SURFACE)),
+                Some(secondary.style(secondary_style)),
             ),
             SheetResponse::Secondary { dismiss, action } => {
-                (dismiss, None, Some(action.style(ButtonStyle::SURFACE)))
+                (dismiss, None, Some(action.style(secondary_style)))
             }
             SheetResponse::Close(d) | SheetResponse::About(d) | SheetResponse::Done(d) => {
                 (d, None, None)
@@ -173,7 +178,7 @@ impl Sheet {
                     );
                     secondary.map_or(h, |button| place(ui, button, false, h))
                 };
-                if style.grouped_sidebar {
+                if style.dialog_chrome {
                     header.min.x += 12.;
                     header.max.x = (header.right() - clearance).max(header.left());
                 } else {
@@ -189,9 +194,11 @@ impl Sheet {
                 } = style.footer;
                 if hide_title {
                     header.max.y = header.top();
+                } else if style.dialog_chrome {
+                    header = inset_x(header, inset);
                 }
                 let footer = hbar(detail, detail.bottom() - height, height);
-                if !ui.theme.header_style().glass_actions {
+                if !style.dialog_chrome && !ui.theme.header_style().glass_actions {
                     ui.painter.rect_filled(
                         hbar(footer, footer.top(), 1.),
                         0.,
@@ -257,7 +264,7 @@ impl Sheet {
             bounds,
             title,
             background,
-            ui.theme.sheet_style().grouped_sidebar,
+            ui.theme.sheet_style().dialog_chrome,
         );
     }
 
@@ -285,11 +292,14 @@ impl Sheet {
         } else {
             ui.painter.on_text_background(background)
         };
-        let font = FontId::heading(if leading {
-            HeadingLevel::H5
+        let font = if ui.theme.sheet_style().dialog_chrome {
+            let style = ui.theme.alert_style(false);
+            FontId::proportional(style.title_size).weight(style.title_weight)
+        } else if leading {
+            FontId::heading(HeadingLevel::H5)
         } else {
-            HeadingLevel::H6
-        });
+            FontId::heading(HeadingLevel::H6)
+        };
         let color = ui.colors().foreground;
         if leading {
             Label::new(title).font(font).paint(&painter, bounds, color);

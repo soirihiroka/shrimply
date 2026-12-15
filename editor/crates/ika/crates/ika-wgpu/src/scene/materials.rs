@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use wgpu::{BufferBindingType, ShaderStages};
 
 mod presets;
-pub use presets::{Eggshell, Glass, Hatches, Marble, Paper, Ripple};
+pub use presets::{Eggshell, Glass, Hatches, Marble, Paper, Popover, Ripple};
 
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<SurfaceUniforms>();
@@ -126,6 +126,7 @@ fn blur_plan(
     sigma: f32,
     displacement: f32,
     uv_bounds: [f32; 4],
+    variable: bool,
 ) -> Option<BlurPlan> {
     let size = gpu::u32_vec2(region_size);
     let pad = Vec2::splat(displacement.max(0.) + 2.);
@@ -133,7 +134,7 @@ fn blur_plan(
     let max = points.into_iter().reduce(Vec2::max)? + pad;
     // At sigma >= 4 full-res pixels, half-res has sigma >= 2 texels (alias-free
     // under Nyquist while cutting blur pixel count 4x and vertical taps 2x).
-    let downsample = sigma >= 4. && region_size[0] >= 2 && region_size[1] >= 2;
+    let downsample = !variable && sigma >= 4. && region_size[0] >= 2 && region_size[1] >= 2;
     let blur_size = if downsample {
         [region_size[0].div_ceil(2), region_size[1].div_ceil(2)]
     } else {
@@ -495,6 +496,11 @@ impl Renderer {
             inputs[3] = uv_bounds;
             has_uv_clip = true;
         }
+        let variable = has_uv_clip && inputs[2][1] > 0.;
+        if variable {
+            // Both passes sample the sidebar blur ramp in local points.
+            set_local_transform(&mut inputs, geometry.transform.inverse(), origin);
+        }
         let (blur_sigma, area, bounds, copy_bounds) = match material.backdrop {
             Some(Backdrop::Gaussian {
                 sigma,
@@ -503,7 +509,7 @@ impl Renderer {
                 let sigma = sigma.clamp(0., 128.);
                 let displacement = displacement.max(0.);
                 let padded_disp = displacement * 1.15;
-                let plan = blur_plan(points, region.size, sigma, padded_disp, uv_bounds);
+                let plan = blur_plan(points, region.size, sigma, padded_disp, uv_bounds, variable);
                 let support = (3. * sigma).ceil();
                 let step = (support / 24.).max(1.);
                 let taps = (support / step).ceil();

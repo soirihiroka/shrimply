@@ -249,15 +249,9 @@ fn draw_floating_toolbar<A: Copy + Eq + Hash, T: Theme>(
     };
     let size = vec2((total_w * scale_x).min(max_w), FLOATING_TOOLBAR_HEIGHT);
     let panel = floating_toolbar_bounds(viewport, anchor, size, handle_clearance);
-    let style = frame.theme.dropdown_style();
-    let radius = (size.y * 0.5).min(style.radius.max(12.0));
-    frame
-        .painter
-        .offset_shadows(panel, radius, Color::<f32>::BLACK, style.shadows);
-    frame.paint_surface(panel, radius, style.surface, style.glass, false);
-    frame
-        .painter
-        .stroke_inside(panel, radius, 1.0, style.border);
+    let mut style = frame.theme.dropdown_style();
+    style.radius = (size.y * 0.5).min(style.radius.max(12.0));
+    frame.menu_surface(panel, None, None, &style);
 
     let button_h = (size.y - 8.0).max(28.0);
     let button_y = panel.top() + (size.y - button_h) * 0.5;

@@ -2,7 +2,8 @@ use super::{Color, Rect, Vec2, surface::ika_rect};
 use crate::animation::{Instant, Transition};
 use nori_theme::{ButtonState, Radius};
 mod ripple;
-use ripple::{Ripple, RippleDraw};
+use ika::gpu::scene::materials::Ripple;
+use ripple::Press;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
@@ -26,7 +27,7 @@ pub struct Draw {
     pub radius: f32,
     pub animating: bool,
     background: Color,
-    ripple: Option<RippleDraw>,
+    ripple: Option<Ripple>,
     pub scale: f32,
 }
 
@@ -37,26 +38,26 @@ pub struct Button {
     background: Option<Transition>,
     scale: Option<Transition>,
     corner: Option<Transition>,
-    ripple: Option<Ripple>,
+    ripple: Option<Press>,
     ripple_enabled: bool,
 }
 
 impl Button {
     pub fn begin_ripple(&mut self, offset: Vec2) {
         if self.ripple_enabled {
-            self.ripple = Some(Ripple::new(offset));
+            self.ripple = Some(Press::new(offset));
         }
     }
 
     pub fn end_ripple(&mut self) {
         if let Some(ripple) = &mut self.ripple {
-            ripple.release(Instant::now());
+            ripple.end(Instant::now(), false);
         }
     }
 
     pub fn cancel_ripple(&mut self) {
         if let Some(ripple) = &mut self.ripple {
-            ripple.cancel(Instant::now());
+            ripple.end(Instant::now(), true);
         }
     }
 
@@ -122,7 +123,9 @@ impl Button {
         let mut now = None;
         let mut clock = || *now.get_or_insert_with(Instant::now);
         self.ripple_enabled = appearance.ripple;
-        let target = if appearance.ripple {
+        let target = if appearance.pressed_overlay.is_some() {
+            f64::from(pressed)
+        } else if appearance.ripple {
             if hovered && !pressed { 0.08 } else { 0.0 }
         } else {
             f64::from(background_alpha(raised, selected, hovered, pressed))
@@ -162,9 +165,7 @@ impl Button {
             };
             let normal = normal_radius.min(radius_limit);
             let target = f64::from(target_radius.unwrap_or(normal).min(radius_limit));
-            let corner = self
-                .corner
-                .get_or_insert_with(|| Transition::new(f64::from(normal)));
+            let corner = self.corner.get_or_insert_with(|| Transition::new(target));
             let rounding = !corner.is_settled(target)
                 && corner.advance(clock(), target, appearance.spatial_timing);
             ((corner.value() as f32).clamp(0.0, radius_limit), rounding)
@@ -174,26 +175,26 @@ impl Button {
         };
         if appearance.ripple {
             if !pressed && let Some(ripple) = &mut self.ripple {
-                ripple.release(clock());
+                ripple.end(clock(), false);
             }
         } else {
             self.ripple = None;
         }
         let ripple = self
             .ripple
-            .and_then(|ripple| ripple.draw(clock(), bounds, foreground));
+            .and_then(|ripple| ripple.sample(clock(), bounds, foreground));
         if ripple.is_none() {
             self.ripple = None;
         }
         Draw {
             bounds,
             radius,
-            background: foreground.alpha_multiply(background.value() as f32),
-            animating: animating
-                || scaling
-                || rounding
-                || ripple.is_some_and(|ripple| ripple.animating),
-            ripple,
+            background: appearance
+                .pressed_overlay
+                .unwrap_or(foreground)
+                .alpha_multiply(background.value() as f32),
+            animating: animating || scaling || rounding || ripple.is_some_and(|(_, active)| active),
+            ripple: ripple.map(|(wave, _)| wave),
             scale: scale_value,
         }
     }
@@ -208,15 +209,9 @@ impl Draw {
     ) {
         let bounds = ika_rect(self.bounds);
         canvas.rect(bounds, corners, self.background.alpha_multiply(opacity));
-        if let Some(ripple) = self.ripple {
-            canvas.save();
-            canvas.clip_rect(bounds, corners);
-            canvas.circle(
-                ripple.center,
-                ripple.radius,
-                ripple.color.alpha_multiply(opacity),
-            );
-            canvas.restore();
+        if let Some(mut ripple) = self.ripple {
+            ripple.tint = ripple.tint.alpha_multiply(opacity);
+            canvas.material(bounds, corners, ripple.material());
         }
     }
 }

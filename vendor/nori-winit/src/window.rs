@@ -229,6 +229,8 @@ impl WindowBuilder {
             #[cfg(target_os = "macos")]
             caption_inset: Cell::new(None),
             #[cfg(target_os = "macos")]
+            close_before_sheet: Cell::new(None),
+            #[cfg(target_os = "macos")]
             drag_event: std::cell::RefCell::new(None),
         })
     }
@@ -260,6 +262,8 @@ pub struct WindowHost {
     ime_rect: Cell<Option<(Vec2, Vec2)>>,
     #[cfg(target_os = "macos")]
     caption_inset: Cell<Option<f32>>,
+    #[cfg(target_os = "macos")]
+    close_before_sheet: Cell<Option<bool>>,
     #[cfg(target_os = "macos")]
     drag_event: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSEvent>>>,
 }
@@ -395,6 +399,27 @@ impl WindowHost {
         self.native.set_visible(true);
         #[cfg(target_os = "macos")]
         self.caption_inset.set(None);
+    }
+
+    /// AppKit disables only the parent close button during an attached sheet.
+    /// Preserve its prior state without modifying the window's style mask.
+    #[cfg(target_os = "macos")]
+    pub fn set_sheet_visible(&self, visible: bool) {
+        let previous = self.close_before_sheet.get();
+        if previous.is_some() == visible {
+            return;
+        }
+        let Some(close) = macos_view(&self.native)
+            .and_then(|view| view.window())
+            .and_then(|window| {
+                window.standardWindowButton(objc2_app_kit::NSWindowButton::CloseButton)
+            })
+        else {
+            return;
+        };
+        self.close_before_sheet
+            .set(visible.then(|| close.isEnabled()));
+        close.setEnabled(previous.unwrap_or(false));
     }
 
     /// Leading and trailing widths occupied by native titlebar controls over the content, in logical units.

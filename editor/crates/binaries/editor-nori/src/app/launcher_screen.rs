@@ -17,7 +17,7 @@ pub struct LauncherScreen {
     pub source_rows: ReadSignal<Vec<SourceRow>>,
     pub project_rows: ReadSignal<Vec<ProjectRow>>,
     pub toolbar_layer: Layer<Action, (Rect, u64)>,
-    pub sidebar_layer: Layer<Action, (Rect, f32)>,
+    pub sidebar_layer: Layer<Action, (Rect, f32, f32)>,
     pub project_list: nori_ui::RecycledList<Action, (usize, u64)>,
     pub projects_rev: u64,
     catalog_load: Option<nori_signals::Task<Result<launcher::ProjectCatalog, String>>>,
@@ -103,12 +103,9 @@ impl LauncherScreen {
         self.projects_rev = self.projects_rev.wrapping_add(1);
     }
 
-    pub fn start_pull_refresh(&mut self) {
-        self.refresh_hold_until = Some(Instant::now() + PULL_REFRESH_MIN_SPIN);
-    }
-
     pub fn refreshing(&self) -> bool {
-        self.catalog_load.is_some()
+        self.projects.refresh_held()
+            || self.catalog_load.is_some()
             || self
                 .refresh_hold_until
                 .is_some_and(|until| Instant::now() < until)
@@ -181,6 +178,13 @@ impl App {
             launcher.model.set_catalog(catalog);
             launcher.refresh_rows();
             self.cancel_pressed_project();
+        }
+    }
+
+    pub(super) fn start_pull_refresh(&mut self) {
+        if let Screen::Launcher(launcher) = &mut self.screen {
+            launcher.refresh_hold_until = Some(Instant::now() + PULL_REFRESH_MIN_SPIN);
+            self.refresh_catalog();
         }
     }
 

@@ -58,8 +58,11 @@ pub struct SheetStyle {
     pub margin: f32,
     pub sidebar_search: Option<f32>,
     pub grouped_sidebar: bool,
+    /// Use the dialog headline and text dismiss action for sheets.
+    pub dialog_chrome: bool,
     pub detail_opacity: f32,
     pub row_height: f32,
+    pub two_line_height: f32,
     pub control_height: f32,
     pub search_radius: Radius,
     pub undershoot: bool,
@@ -81,6 +84,8 @@ pub enum Responses {
     Equal,
     Trailing,
     Stacked,
+    /// One or two actions share a row, additional choices stack vertically.
+    Paired,
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +109,8 @@ pub struct AlertStyle {
     pub responses: Responses,
     pub normal: ButtonStyle,
     pub suggested: ButtonStyle,
+    pub destructive: ButtonStyle,
+    pub glass: Option<crate::GlassStyle>,
     pub surface: Color,
     pub body_color: Color,
 }
@@ -135,6 +142,8 @@ impl AlertStyle {
             responses: Responses::Equal,
             normal: ButtonStyle::SURFACE,
             suggested: ButtonStyle::PRIMARY,
+            destructive: ButtonStyle::ERROR,
+            glass: None,
             surface: palette.dialog,
             body_color: palette.on_dialog,
         };
@@ -145,14 +154,16 @@ impl AlertStyle {
                 alert.radius = palette.dialog_radius;
                 alert.centered = false;
                 alert.title_weight = FontWeight::Normal;
-                alert.title_size = 24.;
+                let sheet = style.sheet_style();
+                alert.title_size = if crate::MATERIAL_DESKTOP { 20. } else { 24. };
                 alert.title_gap = 16.;
                 alert.body_size = 14.;
                 alert.line_height = 20.;
-                alert.top = 24.;
+                alert.top = sheet.footer.inset;
+                alert.inset = alert.inset.min(alert.top);
                 alert.responses = Responses::Trailing;
-                alert.response_inset = 24.;
-                alert.response_height = 40.;
+                alert.response_inset = sheet.footer.inset;
+                alert.response_height = sheet.control_height;
                 alert.response_padding = 12.;
                 alert.response_gap = 8.;
                 alert.response_radius = Radius::Full;
@@ -163,21 +174,26 @@ impl AlertStyle {
                 alert.suggested = alert.normal;
             }
             Style::LiquidGlass => {
-                alert.width = [260., 320.];
-                alert.centered = false;
-                alert.icon = if short { 0. } else { 52. };
+                alert.width = [260., 260.];
                 alert.radius = 26.;
-                alert.inset = 20.;
+                alert.inset = 16.;
                 alert.top = 20.;
-                alert.title_size = 15.;
+                alert.title_size = 13.;
                 alert.title_weight = FontWeight::Bold;
-                alert.title_gap = 6.;
+                alert.title_gap = 10.;
                 alert.body_size = 13.;
-                alert.line_height = 17.;
-                alert.responses = Responses::Stacked;
-                alert.response_inset = 18.;
-                alert.response_height = 32.;
-                alert.response_gap = 10.;
+                alert.line_height = 16.;
+                alert.responses = Responses::Paired;
+                alert.response_inset = 16.;
+                alert.response_height = 28.;
+                alert.response_gap = 8.;
+                alert.response_padding = 12.;
+                alert.destructive = ButtonStyle {
+                    color: ButtonColor::Error,
+                    ..ButtonStyle::SURFACE
+                };
+                alert.surface = crate::rgb(if palette.dark { 0x151515 } else { 0xfefefe });
+                alert.body_color = palette.foreground;
                 alert.response_radius = Radius::Full;
             }
         }

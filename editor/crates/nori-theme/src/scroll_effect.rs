@@ -8,7 +8,18 @@ pub struct ScrollBehavior {
     pub refresh_threshold: f32,
     pub pull_multiplier: f32,
     pub displace_content: bool,
+    pub stretch_content: bool,
     pub rebound: Timing,
+    pub swipe_refresh: Option<SwipeRefresh>,
+}
+
+/// Classic circular refresh overlay. Its pull resistance and release timing
+/// are independent of the viewport's ordinary edge bounce.
+#[derive(Clone, Copy)]
+pub struct SwipeRefresh {
+    pub drag_rate: f32,
+    pub settle: Timing,
+    pub scale_down: Timing,
 }
 
 impl ScrollBehavior {
@@ -17,6 +28,8 @@ impl ScrollBehavior {
         refresh_threshold: 64.0,
         pull_multiplier: 1.0,
         displace_content: true,
+        stretch_content: false,
+        swipe_refresh: None,
         rebound: Timing {
             duration: Duration::from_millis(200),
             easing: panko_interpolation::ease_out_cubic,
@@ -48,6 +61,7 @@ pub struct ScrollVisual {
 pub enum RefreshGlyph {
     Circular,
     RadialBars,
+    Expressive,
 }
 
 #[derive(Clone, Copy)]
@@ -86,11 +100,26 @@ pub(crate) fn resolve(
         } else {
             (behavior.refresh_threshold, 40.0)
         });
-        let travel = if behavior.displace_content {
-            effect.overscroll.max(0.0)
-        } else {
-            base_travel * progress
-        };
+        let (travel, progress) =
+            if matches!(glyph, RefreshGlyph::Expressive) || behavior.swipe_refresh.is_some() {
+                let distance = if effect.overscroll > 0. {
+                    effect.overscroll
+                } else {
+                    progress * base_travel
+                };
+                let travel = crate::math::refresh_travel(distance, base_travel);
+                // The classic badge scales around its resting center on completion.
+                let position = if effect.refreshing && behavior.swipe_refresh.is_some() {
+                    travel.max(base_travel)
+                } else {
+                    travel
+                };
+                (position, travel / base_travel)
+            } else if behavior.displace_content {
+                (effect.overscroll.max(0.0), progress)
+            } else {
+                (base_travel * progress, progress)
+            };
         RefreshIndicator {
             travel,
             diameter,

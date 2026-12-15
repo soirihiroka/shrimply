@@ -1,33 +1,22 @@
-//! Bounded Material state layer matching AOSP RippleForeground.java.
+//! Press lifetime for Ika's patterned ripple. AOSP RippleAnimationSession
+//! completes the enter phase even for a quick tap, then exits linearly.
 use super::{Color, Instant, Rect, Vec2};
-use panko_interpolation::cubic_bezier;
+use ika::gpu::scene::materials::Ripple;
 use std::time::Duration;
 
-// AOSP graphics/java/android/graphics/drawable/RippleForeground.java
-const OPACITY_ENTER: Duration = Duration::from_millis(75);
-const RIPPLE_ENTER: Duration = Duration::from_millis(225);
-const OPACITY_HOLD: Duration = Duration::from_millis(75 + 150);
-const OPACITY_EXIT: Duration = Duration::from_millis(150);
-const PRESSED_ALPHA: f32 = 0.10;
+const ENTER: Duration = Duration::from_millis(450);
+const EXIT: Duration = Duration::from_millis(375);
+const CANCEL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
-pub(super) struct Ripple {
-    /// Offset from the control center so ripples stay anchored across layer/scroll transforms.
+pub(super) struct Press {
     offset: Vec2,
     start: Instant,
     release: Option<Instant>,
     cancelled: bool,
 }
 
-#[derive(Clone, Copy)]
-pub struct RippleDraw {
-    pub center: Vec2,
-    pub radius: f32,
-    pub color: Color,
-    pub(super) animating: bool,
-}
-
-impl Ripple {
+impl Press {
     pub(super) fn new(offset: Vec2) -> Self {
         Self {
             offset,
@@ -37,60 +26,51 @@ impl Ripple {
         }
     }
 
-    pub(super) fn release(&mut self, now: Instant) {
+    pub(super) fn end(&mut self, now: Instant, cancelled: bool) {
         if self.release.is_none() {
-            self.release = Some(now);
-        }
-    }
-
-    pub(super) fn cancel(&mut self, now: Instant) {
-        if self.release.is_none() {
-            self.release = Some(now);
-            self.cancelled = true;
-        }
-    }
-
-    pub(super) fn draw(self, now: Instant, bounds: Rect, color: Color) -> Option<RippleDraw> {
-        let elapsed = now.saturating_duration_since(self.start);
-        let fade_start = self.release.map(|release| {
-            if self.cancelled {
-                release
+            self.cancelled = cancelled;
+            self.release = Some(if cancelled {
+                now
             } else {
-                release.max(self.start + OPACITY_HOLD)
-            }
-        });
-        let fade = fade_start.map_or(0.0, |start| {
-            fraction(now.saturating_duration_since(start), OPACITY_EXIT)
-        });
-        if fade >= 1.0 {
-            return None;
+                now.max(self.start + ENTER)
+            });
         }
-        // Enter opacity ramps linearly over OPACITY_ENTER; a cancelled ripple fades
-        // smoothly from whatever alpha it reached instead of flashing to full opacity.
-        let enter_alpha = if let Some(release) = self.release.filter(|_| self.cancelled) {
-            fraction(release.saturating_duration_since(self.start), OPACITY_ENTER)
-        } else {
-            fraction(elapsed, OPACITY_ENTER)
-        };
-        if self.cancelled && enter_alpha <= 0.0 {
-            return None;
-        }
-        let progress = fraction(elapsed, RIPPLE_ENTER);
-        let eased = cubic_bezier(progress, 0.4, 0.0, 0.2, 1.0);
-        let size = bounds.size();
-        let half = size * 0.5;
-        let start_pos = bounds.center() + self.offset.clamp(-half, half);
-        let minimum = size.max_element() * 0.3;
-        let maximum = size.length() * 0.5 + 10.0;
-        Some(RippleDraw {
-            center: start_pos.lerp(bounds.center(), eased),
-            radius: minimum + (maximum - minimum) * eased,
-            color: color.alpha_multiply(PRESSED_ALPHA * enter_alpha * (1.0 - fade)),
-            animating: elapsed < RIPPLE_ENTER || self.release.is_some(),
-        })
     }
-}
 
-fn fraction(elapsed: Duration, duration: Duration) -> f32 {
-    elapsed.min(duration).div_duration_f64(duration) as f32
+    pub(super) fn sample(self, now: Instant, bounds: Rect, color: Color) -> Option<(Ripple, bool)> {
+        let elapsed = now.saturating_duration_since(self.start);
+        let exit = self
+            .release
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let duration = if self.cancelled { CANCEL } else { EXIT };
+        if exit >= duration {
+            return None;
+        }
+        // Scrolling cancels the press. Fade the current wave without completing the tap.
+        let (phase, opacity) = if self.cancelled {
+            (
+                elapsed.saturating_sub(exit),
+                1. - exit.div_duration_f32(CANCEL),
+            )
+        } else {
+            (elapsed, 1.)
+        };
+        let progress = crate::math::ripple_progress(
+            phase.min(ENTER).div_duration_f32(ENTER),
+            if self.cancelled {
+                0.
+            } else {
+                exit.div_duration_f32(EXIT)
+            },
+        );
+        let origin = Vec2::splat(0.5) + self.offset / bounds.size().max(Vec2::ONE);
+        let ripple = Ripple {
+            tint: color.alpha_multiply(0.10 * opacity),
+            origin: origin.to_array(),
+            progress,
+            elapsed_ms: elapsed.as_millis() as f32,
+            grain: 1.,
+        };
+        Some((ripple, elapsed < ENTER || self.release.is_some()))
+    }
 }

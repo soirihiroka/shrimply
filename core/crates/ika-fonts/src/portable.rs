@@ -114,7 +114,25 @@ pub fn ui_text_block(
     line_height: Option<f32>,
     centered: bool,
 ) -> Result<Paragraph, String> {
-    use parley::StyleProperty;
+    use parley::{
+        StyleProperty,
+        setting::{FontVariation, Tag},
+    };
+    // The SF system face defaults to display outlines at 28 pt. Match
+    // Core Text's optical size and its medium and semibold axis positions.
+    let sf = style.families.native_names().split(',').next() == Some(".SF NS")
+        && family_available(".SF NS")?;
+    let weight = match (sf, style.weight) {
+        (true, typography::FontWeight::Medium) => 510.,
+        (true, typography::FontWeight::Semibold) => 590.,
+        _ => style.weight as u16 as f32,
+    };
+    // Grade compensates for the lighter coverage of unhinted vector
+    // outlines at UI sizes without altering advances or line breaks.
+    let sf_axes = [
+        FontVariation::new(Tag::new(b"opsz"), style.size),
+        FontVariation::new(Tag::new(b"GRAD"), 495.),
+    ];
     let slant = parley_style(style.style);
     let mut paragraph = layout(
         &crate::Font::from(&style.families),
@@ -126,10 +144,13 @@ pub fn ui_text_block(
             max_bytes: 256 * 1024,
         },
         |builder| {
-            builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
-                style.weight as u16 as f32,
-            )));
+            builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
             builder.push_default(StyleProperty::FontStyle(slant));
+            if sf {
+                builder.push_default(StyleProperty::FontVariations(parley::FontVariations::List(
+                    std::borrow::Cow::Borrowed(&sf_axes),
+                )));
+            }
             builder.push_default(StyleProperty::LetterSpacing(style.tracking));
             if let Some(height) = line_height {
                 builder.push_default(StyleProperty::LineHeight(parley::LineHeight::Absolute(

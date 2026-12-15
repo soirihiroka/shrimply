@@ -1,7 +1,7 @@
 use super::chrome::MATERIAL_DIALOG_RADIUS;
 use super::math::{
-    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, MACOS_SHEET_CLOSE, MACOS_SHEET_OPEN,
-    NAVIGATION, OVERSHOOT_MAX_DISTANCE, REBOUND, SHEET,
+    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, MACOS_SHEET, NAVIGATION,
+    OVERSHOOT_MAX_DISTANCE, REBOUND, SHEET,
 };
 use super::{
     ButtonAppearance, ButtonStyle, CaptionStyle, DismissPlacement, DropdownIndicator,
@@ -16,6 +16,17 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
+
+const MATERIAL_REFRESH_THRESHOLD: f32 = 80.;
+
+/// Use compact Material sizing on desktop and retain larger touch controls on mobile.
+pub const MATERIAL_DESKTOP: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+));
+const MATERIAL_CONTROL_HEIGHT: f32 = if MATERIAL_DESKTOP { 36. } else { 40. };
+const MATERIAL_ROW_HEIGHT: f32 = if MATERIAL_DESKTOP { 52. } else { 56. };
 
 #[derive(Clone, Copy)]
 pub struct SurfaceShapes {
@@ -100,8 +111,10 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
         margin: 18.,
         sidebar_search: None,
         grouped_sidebar: false,
+        dialog_chrome: false,
         detail_opacity: 0.,
         row_height: 52.,
+        two_line_height: 52.,
         control_height: 34.,
         search_radius: Radius::Fixed(9.),
         undershoot: true,
@@ -119,7 +132,10 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
-        scrim_opacity: 0.38,
+        scrim: Color {
+            a: 0.38,
+            ..Color::BLACK
+        },
         outer_padding: |size| {
             let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
             let minimum = Vec2::new(30.0, 20.0);
@@ -130,6 +146,7 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
         overshoot_limit: Some(OVERSHOOT_MAX_DISTANCE as f32),
         displace_content: false,
         rebound: REBOUND,
+        swipe_refresh: Some(math::SWIPE_REFRESH),
         ..ScrollBehavior::DEFAULT
     },
     stepper: StepperStyle::STANDARD,
@@ -165,6 +182,7 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
         timing: FAST_EFFECTS,
         spatial_timing: FAST_SPATIAL,
         pressed_scale: 1.0,
+        pressed_overlay: None,
         pressed_radius: Some(8.0),
         selected_radius: Some(12.0),
         ripple: true,
@@ -192,13 +210,20 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
         back: MATERIAL_NAV,
         actions_in_header: false,
         form_max_height: Some(620.),
-        footer: STANDARD_FOOTER,
+        footer: SheetFooter {
+            height: if MATERIAL_DESKTOP { 68. } else { 80. },
+            inset: if MATERIAL_DESKTOP { 20. } else { 24. },
+            size: Vec2::new(80., MATERIAL_CONTROL_HEIGHT),
+            radius: Radius::Full,
+        },
         margin: 18.,
-        sidebar_search: Some(52.),
+        sidebar_search: Some(MATERIAL_ROW_HEIGHT),
         grouped_sidebar: true,
+        dialog_chrome: true,
         detail_opacity: 0.,
-        row_height: 52.,
-        control_height: 34.,
+        row_height: MATERIAL_ROW_HEIGHT,
+        two_line_height: if MATERIAL_DESKTOP { 60. } else { 72. },
+        control_height: MATERIAL_CONTROL_HEIGHT,
         search_radius: Radius::Style,
         undershoot: false,
         drag_backdrop: false,
@@ -219,10 +244,13 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
     },
     scroll_behavior: ScrollBehavior {
         // Material3 PullToRefreshDefaults.PositionalThreshold and DragMultiplier.
-        refresh_threshold: 80.0,
+        refresh_threshold: MATERIAL_REFRESH_THRESHOLD,
+        overshoot_limit: Some(3. * MATERIAL_REFRESH_THRESHOLD),
+        stretch_content: true,
+        rebound: math::STRETCH_REBOUND,
+        swipe_refresh: None,
         pull_multiplier: 0.5,
         displace_content: false,
-        ..ScrollBehavior::DEFAULT
     },
     stepper: StepperStyle::STANDARD,
     scrollbar_layout: ScrollbarLayout {
@@ -248,7 +276,7 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
         separator_height: 5.,
         separator_inset: 8.,
         shortcut_opacity: 0.86,
-        row_height: 40.0,
+        row_height: if MATERIAL_DESKTOP { 40. } else { 48. },
         gap: 0.0,
         placement: DropdownPlacement::BelowStart,
         match_trigger_width: true,
@@ -299,8 +327,10 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         margin: 32.,
         sidebar_search: Some(28.),
         grouped_sidebar: false,
+        dialog_chrome: false,
         detail_opacity: 1.0,
         row_height: 38.,
+        two_line_height: 52.,
         control_height: 34.,
         search_radius: Radius::Style,
         undershoot: false,
@@ -308,10 +338,13 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
     },
     modal: ModalStyle {
         transition: ModalTransition::SlideFromTop,
-        motion: MACOS_SHEET_OPEN,
-        exit: MACOS_SHEET_CLOSE,
+        motion: MACOS_SHEET,
+        exit: MACOS_SHEET,
         shadow: 12.,
-        scrim_opacity: 0.32,
+        scrim: Color {
+            a: 0.32,
+            ..Color::BLACK
+        },
         ..ModalStyle::DEFAULT
     },
     scroll_behavior: ScrollBehavior {
@@ -320,6 +353,8 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         pull_multiplier: 0.55,
         displace_content: true,
         rebound: APPLE_REBOUND,
+        swipe_refresh: None,
+        stretch_content: false,
     },
     stepper: StepperStyle::Vertical {
         size: Vec2::new(20., 24.),
@@ -338,8 +373,8 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         }),
     },
     dropdown: DropdownStyle {
-        radius: 14.,
-        shadows: &[(5., 0., 28., 0.18), (1., 0., 4., 0.08)],
+        radius: 12.,
+        shadows: &[(8., 0., 30., 0.21), (1., 0., 4., 0.06)],
         motion: ZERO_EASE_OUT,
         opening_scale: 1.,
         exit: Timing {
@@ -347,15 +382,17 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
             easing: panko_interpolation::ease_out_cubic,
         },
         trigger_padding: None,
-        row_radius: 8.0,
-        padding: 6.0,
+        row_radius: 7.0,
+        padding: 5.0,
         row_height: 24.0,
         placement: DropdownPlacement::OverSelected,
         indicator: DropdownIndicator::Leading,
-        minimum_width: 126.0,
+        minimum_width: 120.0,
         indicator_size: 12.,
-        indicator_gap: 4.,
+        indicator_gap: 5.,
         separator_align_label: true,
+        separator_height: 11.,
+        separator_inset: 11.,
         row_padding: 8.,
         search_minimum: Vec2::new(160., 0.),
         search_height: 28.,
@@ -406,7 +443,7 @@ pub(crate) fn palette(
         }
         Style::LiquidGlass => {
             let color = |light, dim| crate::rgb(if dark { dim } else { light });
-            let foreground = color(0x1e1e1e, 0xf3f3f3);
+            let foreground = color(0x272727, 0xf3f3f3);
             Some(PlatformPalette {
                 window_bg: color(0xffffff, 0x1e1e1e),
                 window_fg: foreground,
@@ -435,15 +472,21 @@ pub(crate) fn typography(style: Style) -> Arc<Typography> {
         }
         Style::MaterialExpressive => {
             static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
-                let body = interface_font("Roboto");
-                Arc::new(Typography::new(body.clone()).label(body))
+                let size = if MATERIAL_DESKTOP { 15. } else { 16. };
+                let body = interface_font("Roboto").size(size);
+                Arc::new(
+                    Typography::new(body.clone())
+                        .label(body.clone().size(size - 1.).weight(FontWeight::Medium))
+                        .supporting(body.size(size - 2.)),
+                )
             });
             STYLE.clone()
         }
         Style::LiquidGlass => {
             static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
                 // Apple HIG macOS text styles. The platform supplies SF Pro where available.
-                let body = interface_font("SF Pro Text").size(13.0);
+                let mut body = interface_font("SF Pro Text").size(13.0);
+                body.families = body.families.prefer(".SF NS");
                 Arc::new(
                     [
                         (HeadingLevel::H1, 26.0),

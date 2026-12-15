@@ -26,6 +26,7 @@ struct Layout<A> {
 #[derive(PartialEq)]
 struct Interaction<A> {
     active_modal: bool,
+    glass_contact: Option<(Instant, bool)>,
     hover: Option<(usize, bool)>,
     press: Option<(A, bool, Option<f32>)>,
     focus: Option<A>,
@@ -175,6 +176,7 @@ pub(super) struct Content<A> {
     targets: Rc<[Target<A>]>,
     translated: Option<(TranslatedKey, Rc<[Target<A>]>)>,
     modal_depth: usize,
+    sheet_visible: bool,
     animating: bool,
     deadline: Option<Instant>,
 }
@@ -190,12 +192,13 @@ impl<A: Copy + Eq + Hash> Content<A> {
             targets: Rc::default(),
             translated: None,
             modal_depth: 0,
+            sheet_visible: false,
             animating: false,
             deadline: None,
         }
     }
 
-    fn interaction_at<T>(
+    fn interaction_at<T: Theme>(
         &self,
         frame: &Frame<'_, A, T>,
         pointer: Option<Vec2>,
@@ -210,6 +213,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
         if !active || self.targets.is_empty() {
             return Interaction {
                 active_modal,
+                glass_contact: None,
                 hover: None,
                 press: None,
                 focus: None,
@@ -223,6 +227,17 @@ impl<A: Copy + Eq + Hash> Content<A> {
             // Only a modal recording can discard covered targets that used to
             // contribute hover or focus. Ordinary layers retain those targets.
             active_modal,
+            // A glass group lifts even when its disabled item cannot capture
+            // input. Key on the original contact so dragging off and releasing
+            // still invalidates the pressed layer.
+            glass_contact: controls
+                .glass_press
+                .filter(|p| {
+                    frame.theme.header_style().glass_actions
+                        && p.depth == controls.previous_depth
+                        && self.targets.iter().any(|t| t.contains(p.point))
+                })
+                .map(|p| (p.start, p.end.is_some())),
             hover: pointer.and_then(|point| {
                 let point = transform.transform_point2(point);
                 self.targets
@@ -254,7 +269,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
         }
     }
 
-    fn needs_record<T>(&self, frame: &Frame<'_, A, T>, plan: &RecordPlan<A>) -> bool {
+    fn needs_record<T: Theme>(&self, frame: &Frame<'_, A, T>, plan: &RecordPlan<A>) -> bool {
         self.subscription.dirty()
             || self.deadline.is_some_and(|at| Instant::now() >= at)
             || self.animating
@@ -284,6 +299,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
         });
         let handle = frame.controls.window_handle.take();
         let deadline = frame.controls.deadline.take();
+        let sheet_visible = std::mem::take(&mut frame.controls.sheet_visible);
         let animating = std::mem::take(&mut frame.controls.animating);
         let prev_scope = std::mem::replace(&mut frame.controls.scope, plan.scope);
         let prev_pointer = std::mem::replace(&mut frame.pointer.position, plan.pointer);
@@ -299,6 +315,8 @@ impl<A: Copy + Eq + Hash> Content<A> {
         self.modal_depth = controls.depth - plan.layout.depth;
         self.deadline = controls.deadline.take();
         controls.deadline = deadline;
+        self.sheet_visible = controls.sheet_visible;
+        controls.sheet_visible |= sheet_visible;
         self.animating = controls.animating;
         controls.animating |= animating;
         self.window_handle = controls.window_handle.take();
@@ -384,6 +402,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
         } else {
             frame.controls.layers.reused += 1;
             if replay_modals {
+                frame.controls.sheet_visible |= self.sheet_visible;
                 for _ in 0..self.modal_depth {
                     frame.controls.modal();
                 }
@@ -436,7 +455,20 @@ impl<A: Copy + Eq + Hash> Content<A> {
                 .map(|p| p - snapped),
             transform: Affine2::IDENTITY,
         };
+        // The recorded targets and the child draw use local coordinates.
+        let contact = frame.controls.glass_press;
+        let captured = frame.controls.captured_bounds;
+        if contact.is_some() || captured.is_some() {
+            let local = Affine2::from_translation(-snapped) * frame.surface_transform().inverse();
+            frame.controls.glass_press = contact.map(|p| GlassPress {
+                point: local.transform_point2(p.point),
+                ..p
+            });
+            frame.controls.captured_bounds = captured.map(|bounds| transform_rect(local, bounds));
+        }
         self.sync_tile(frame, plan, false, render);
+        frame.controls.glass_press = contact;
+        frame.controls.captured_bounds = captured;
         let parent_scope = frame.controls.scope;
         if !self.targets.is_empty()
             && (!is_empty(visible) || parent_scope.scroll_viewport.is_some())

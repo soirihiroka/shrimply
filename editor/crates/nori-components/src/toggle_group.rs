@@ -1,7 +1,7 @@
 //! Mutually exclusive buttons with one Tab stop and arrow-key navigation.
 use crate::{
     Button, ButtonStyle, Component, Frame, Icon, Role, Theme,
-    button::Radius,
+    button::{ButtonVariant, Radius},
     canvas::{Color, FontId, Rect},
     math::inset_xy,
 };
@@ -52,72 +52,109 @@ where
         } else {
             bounds
         };
-        let width = bounds.width() / count as f32;
-        let role = if self.tabs {
-            Role::Tab
+        let connected = group_style.is_none() && ui.colors().tonal_surface;
+        let gap = if connected {
+            2_f32.min(bounds.width() / count as f32)
         } else {
-            Role::RadioButton
+            0.
         };
-        if let Some(sep) = group_style.and_then(|s| s.separator) {
-            let inset = (bounds.height() * 0.22).min(5.);
-            for index in 1..count {
-                if index == self.selected || index - 1 == self.selected {
-                    continue;
-                }
-                let x = (bounds.left() + index as f32 * width).round();
-                ui.painter.rect_filled(
-                    Rect::from_xywh(x, bounds.top() + inset, 1., bounds.height() - 2. * inset),
-                    0.,
-                    sep,
-                );
-            }
-        }
-        let mut group = None;
-        for (index, (button, icon)) in self.items.enumerate() {
-            let action = button.action;
-            let slot = Rect::from_xywh(
-                bounds.left() + index as f32 * width,
+        let width = (bounds.width() + gap) / count as f32 - gap;
+        let slot_at = |i: usize| {
+            Rect::from_xywh(
+                bounds.left() + i as f32 * (width + gap),
                 bounds.top(),
                 width,
                 bounds.height(),
-            );
-            let selected = index == self.selected;
-            let mut button = button.role(role).style(ButtonStyle::TEXT);
-            if let Some(style) = group_style {
-                let r = (radius - padding).max(0.);
-                if selected {
-                    if let Some(fill) = style.active {
-                        if ui.is_visible_padded(slot, 6.0) {
-                            ui.painter.offset_shadows(
-                                slot,
-                                r,
-                                Color::<f32>::BLACK,
-                                &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
-                            );
-                            ui.painter.rect_filled(slot, r, fill);
-                        }
-                    } else {
-                        button = button.style(ButtonStyle::PRIMARY);
-                    }
+            )
+        };
+        let mut slots = ui.scratch.vec();
+        if connected && count > 1 {
+            slots.extend((0..count).map(slot_at));
+            let capture = ui.controls.captured_bounds().map(|r| r.center());
+            let timing = ui.theme.button_appearance().spatial_timing;
+            for i in 0..count {
+                let slot = slot_at(i);
+                let pressed = ui.pointer.pressed
+                    && ui.is_interactive()
+                    && capture.is_some_and(|p| ui.surface_bounds(slot).contains(p));
+                let press = ui.group_press(slot, pressed, timing);
+                if press > 0. {
+                    crate::math::expand_segment(&mut slots, i, press);
                 }
-                button = button
-                    .radius(Radius::Fixed(r))
-                    .font(FontId::body().semibold());
+            }
+        }
+        let draw = |ui: &mut Frame<'_, A, T>| {
+            let role = if self.tabs {
+                Role::Tab
             } else {
-                button = button.selected(selected);
+                Role::RadioButton
+            };
+            if let Some(sep) = group_style.and_then(|s| s.separator) {
+                let inset = (bounds.height() * 0.22).min(5.);
+                for index in 1..count {
+                    if index == self.selected || index - 1 == self.selected {
+                        continue;
+                    }
+                    let x = (bounds.left() + index as f32 * width).round();
+                    ui.painter.rect_filled(
+                        Rect::from_xywh(x, bounds.top() + inset, 1., bounds.height() - 2. * inset),
+                        0.,
+                        sep,
+                    );
+                }
             }
-            let content = button.leading(icon);
-            if self.tabs && content.preferred_width() <= width {
-                ui.draw(content, slot);
-            } else {
-                ui.draw(content.icon_only(), slot);
+            let mut group = None;
+            for (index, (button, icon)) in self.items.enumerate() {
+                let slot = slots.get(index).copied().unwrap_or_else(|| slot_at(index));
+                let action = button.action;
+                let selected = index == self.selected;
+                let mut button = button.role(role).style(ButtonStyle::TEXT);
+                if let Some(style) = group_style {
+                    let r = (radius - padding).max(0.);
+                    if selected {
+                        if let Some(fill) = style.active {
+                            if ui.is_visible_padded(slot, 6.0) {
+                                ui.painter.offset_shadows(
+                                    slot,
+                                    r,
+                                    Color::<f32>::BLACK,
+                                    &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
+                                );
+                                ui.painter.rect_filled(slot, r, fill);
+                            }
+                        } else {
+                            button = button.style(ButtonStyle::PRIMARY);
+                        }
+                    }
+                    button = button
+                        .radius(Radius::Fixed(r))
+                        .font(FontId::body().semibold());
+                } else {
+                    if connected {
+                        button = button.variant(ButtonVariant::Connected);
+                    }
+                    button = button.selected(selected);
+                }
+                let content = button.leading(icon);
+                if self.tabs && content.preferred_width() <= width {
+                    ui.draw(content, slot);
+                } else {
+                    ui.draw(content.icon_only(), slot);
+                }
+                if let Some(target) = ui.last_target(action)
+                    && !target.disabled
+                {
+                    target.selected = selected;
+                    target.group = Some(*group.get_or_insert(action));
+                }
             }
-            if let Some(target) = ui.last_target(action)
-                && !target.disabled
-            {
-                target.selected = selected;
-                target.group = Some(*group.get_or_insert(action));
-            }
+        };
+        if connected {
+            // The outer clip rounds only the two ends. Each segment animates
+            // its own inner corners, including the ripple and focus outline.
+            ui.with_rounded_clip(bounds, bounds.height() * 0.5, draw);
+        } else {
+            draw(ui);
         }
     }
 }

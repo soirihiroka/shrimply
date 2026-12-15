@@ -35,11 +35,21 @@ float4 fragment(BlurVertex pixel) : SV_Target {
     let uv_bounds = (blur_input.viewport.z > 1.5 && uv_clip.z > uv_clip.x && uv_clip.w > uv_clip.y)
         ? uv_clip
         : float4(0.0, 0.0, 1.0, 1.0);
+    float sigma = blur_input.viewport.w * scale;
+    let pocket = blur_input.parameters_and_bounds[2];
+    if (blur_input.viewport.z > 1.5 && pocket.y > 0.0) {
+        let basis = blur_input.parameters_and_bounds[4];
+        let origin = blur_input.parameters_and_bounds[5];
+        let bounds = blur_input.parameters_and_bounds[6];
+        let y = origin.y + dot(basis.yw, pixel.uv / blur_input.viewport.xy);
+        let distance = pocket.w > 0.0 ? bounds.w - y : y - bounds.y;
+        sigma *= saturate((distance - pocket.x) / pocket.y);
+    }
     return gaussian_axis(
         source,
         source_sampler,
         pixel.uv,
-        blur_input.viewport.w * scale,
+        sigma,
         axis,
         false,
         true,

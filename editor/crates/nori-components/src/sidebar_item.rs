@@ -47,7 +47,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SidebarItem<'_, A> {
         let button = Button::new(self.label, self.action)
             .radius(Radius::Fixed(radius))
             .selected(self.selected);
-        let font = if liquid_glass && self.selected {
+        let font = if colors.tonal_surface && !self.grouped {
+            FontId::label()
+        } else if liquid_glass && self.selected {
             FontId::body().semibold()
         } else {
             FontId::body()

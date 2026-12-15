@@ -2,21 +2,36 @@
 use crate::{
     Button, ButtonStyle, Component, Frame, Icon, Label, Role, Theme,
     button::Radius,
-    canvas::{FontId, Rect, vec2},
+    canvas::{FontId, Rect, Stroke, vec2},
     icon,
     layout::{FORM_GAP, FormRow, VALUE_GAP, row_content, split_trailing, value_row},
-    math::square_at,
 };
-use nori_theme::{DropdownPlacement, DropdownStyle};
+use nori_theme::{DropdownStyle, GlassControlSize};
 use std::hash::Hash;
 
 const MIN_PADDING: f32 = 4.;
 
-fn arrow_size(style: DropdownStyle) -> f32 {
-    if matches!(style.placement, DropdownPlacement::OverSelected) {
-        20.
+pub(crate) fn picker_font(style: DropdownStyle) -> FontId {
+    match style.glass_size {
+        Some(GlassControlSize::Mini) => FontId::proportional(crate::canvas::sp(9.)),
+        Some(GlassControlSize::Small) => FontId::proportional(crate::canvas::sp(11.)),
+        _ => FontId::body(),
+    }
+}
+
+// Expanded fields have bare chevrons. Settings rows use a separate, larger button.
+fn arrow_metrics(style: DropdownStyle, expanded: bool) -> (f32, f32) {
+    let width = match style.glass_size {
+        Some(GlassControlSize::Mini) => 12.,
+        Some(GlassControlSize::Small) => 16.,
+        Some(GlassControlSize::Regular) => 20.,
+        Some(GlassControlSize::Large) => 24.,
+        None => return (Icon::SIZE, MIN_PADDING),
+    };
+    if expanded {
+        (8., width * 0.5 + 2.)
     } else {
-        Icon::SIZE
+        (width, 0.)
     }
 }
 
@@ -57,7 +72,7 @@ impl<'a, A> ComboRow<'a, A> {
             let split = self.form(
                 style,
                 width,
-                FontId::body().semibold().width(self.value).ceil(),
+                self.value_font(style).width(self.value).ceil(),
             );
             if split.extra_height > 0. {
                 return split.extra_height
@@ -71,26 +86,40 @@ impl<'a, A> ComboRow<'a, A> {
     }
 
     fn form(&self, style: DropdownStyle, width: f32, value_width: f32) -> FormRow {
+        let (arrow, padding) = arrow_metrics(style, true);
         FormRow::measure(
             width,
             self.button.label,
-            value_width + arrow_size(style) + FORM_GAP + 2. * MIN_PADDING,
+            value_width + arrow + FORM_GAP + 2. * padding,
         )
     }
 
+    fn value_font(&self, style: DropdownStyle) -> FontId {
+        if self.expanded && style.glass_size.is_none() {
+            FontId::body().semibold()
+        } else {
+            picker_font(style)
+        }
+    }
+
     fn slots(&self, style: DropdownStyle, slot: Rect) -> [Rect; 4] {
-        let font = FontId::body();
-        let arrow = arrow_size(style);
+        let font = self.value_font(style);
+        let (arrow, min_padding) = arrow_metrics(style, self.expanded);
         let gap = if self.expanded || style.trigger_padding.is_some() {
             FORM_GAP
         } else {
             VALUE_GAP
         };
         let (label, trigger, padding) = if self.expanded {
-            let value_width = font.semibold().width(self.value).ceil();
+            let value_width = font.width(self.value).ceil();
             let [label, trigger] = self.form(style, slot.width(), value_width).slots(slot);
-            let available = trigger.width() - arrow - gap - value_width;
-            (label, trigger, (available * 0.5).clamp(MIN_PADDING, 10.))
+            let padding = if style.glass_size.is_some() {
+                min_padding
+            } else {
+                let available = trigger.width() - arrow - gap - value_width;
+                (available * 0.5).clamp(min_padding, 10.)
+            };
+            (label, trigger, padding)
         } else {
             let padding = style.trigger_padding.unwrap_or_default();
             let [label, trigger] = value_row(
@@ -102,7 +131,10 @@ impl<'a, A> ComboRow<'a, A> {
             );
             (label, trigger, padding)
         };
-        let [value, arrow] = split_trailing(trigger, padding, gap, arrow);
+        let [value, mut arrow] = split_trailing(trigger, padding, gap, arrow);
+        if self.expanded && style.glass_size.is_some() {
+            arrow = arrow.translated(vec2(2., 0.));
+        }
         [label, trigger, value, arrow]
     }
 }
@@ -110,23 +142,24 @@ impl<'a, A> ComboRow<'a, A> {
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
     fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
         let style = ui.theme.dropdown_style();
-        let font = FontId::body();
+        let font = self.value_font(style);
         let action = self.button.action;
-        let paired = matches!(style.placement, DropdownPlacement::OverSelected);
+
         let [label, trigger, value, arrow] = self.slots(style, slot);
         let caption = Label::new(self.button.label)
             .subtitle(self.subtitle)
-            .font(font);
+            .font(FontId::body());
         let button = if self.expanded {
             if ui.is_visible(label) {
                 caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
             }
             self.button
                 .style(ButtonStyle::SURFACE)
-                .radius(crate::text_field::entry_radius(
-                    &ui.theme,
-                    Radius::Fixed(9.),
-                ))
+                .radius(match style.glass_size {
+                    Some(GlassControlSize::Large) => Radius::Full,
+                    Some(_) => Radius::Fixed(trigger.height() * 0.25),
+                    None => crate::text_field::entry_radius(&ui.theme, Radius::Fixed(9.)),
+                })
         } else {
             self.button
         };
@@ -146,24 +179,30 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                     if !self.expanded {
                         caption.paint_row(painter, label, color);
                     }
-                    painter.draw_ellipsized(
-                        value,
-                        self.value,
-                        if self.expanded { font.semibold() } else { font },
-                        color,
-                    );
-                    if paired {
-                        painter.circle_filled(
-                            arrow.center(),
-                            arrow.width() * 0.5,
-                            color.alpha_multiply(0.08),
-                        );
-                        for (name, dy) in [("pan-up-symbolic", -3.), ("pan-down-symbolic", 3.)] {
-                            icon(
-                                painter,
-                                name,
-                                square_at(arrow.center() + vec2(0., dy), 12.),
-                                color,
+                    painter.draw_ellipsized(value, self.value, font, color);
+                    if let Some(size) = style.glass_size {
+                        if !self.expanded {
+                            let height = arrow.width().max(if size == GlassControlSize::Mini {
+                                16.
+                            } else {
+                                20.
+                            });
+                            painter.rect_filled(
+                                Rect::from_center_size(arrow.center(), vec2(arrow.width(), height)),
+                                arrow.width() * 0.5,
+                                color.alpha_multiply(0.08),
+                            );
+                        }
+                        let scale = match size {
+                            GlassControlSize::Mini | GlassControlSize::Small => 0.85,
+                            GlassControlSize::Regular => 1.,
+                            GlassControlSize::Large => 1.25,
+                        };
+                        for sign in [-1.0_f32, 1.] {
+                            let p = |x, y| arrow.center() + vec2(x, sign * y) * scale;
+                            painter.rounded_stroke(
+                                &[p(-2.9, 1.65), p(0., 4.5), p(2.9, 1.65)],
+                                Stroke::new(1.45 * scale, color),
                             );
                         }
                     } else {
@@ -172,11 +211,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 },
             )
         });
-        ui.set_dropdown_anchor(
-            action,
-            if paired { value } else { trigger },
-            arrow,
-            self.value,
-        );
+        let anchor = match style.glass_size {
+            Some(_) if self.expanded => value.translated(vec2(FORM_GAP, 0.)),
+            Some(_) => value,
+            None => trigger,
+        };
+        ui.set_dropdown_anchor(action, anchor, arrow, self.value);
     }
 }

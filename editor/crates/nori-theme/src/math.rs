@@ -20,10 +20,28 @@ pub(super) fn material_bottom_sheet(window: Vec2, natural: Vec2, requested: bool
         .then(|| Vec2::new(window.x.min(640.), window.y.min(natural.y)))
 }
 
+fn accelerate_decelerate(t: f64) -> f64 {
+    f64::from(panko_interpolation::ease_in_out_sine(t as f32))
+}
+
+// SwipeRefreshLayout uses DecelerateInterpolator(2) for the return
+// and the default accelerate-decelerate curve for the opaque scale-down.
+pub(super) const SWIPE_REFRESH: crate::SwipeRefresh = crate::SwipeRefresh {
+    drag_rate: 0.5,
+    settle: Timing {
+        duration: Duration::from_millis(200),
+        easing: |t| 1. - (1. - t).powi(4),
+    },
+    scale_down: Timing {
+        duration: Duration::from_millis(150),
+        easing: accelerate_decelerate,
+    },
+};
+
 // AndroidX SwitchCompat ObjectAnimator and MaterialSwitch's pressed vector.
 pub(super) const SWITCH_SLIDE: Timing = Timing {
     duration: Duration::from_millis(250),
-    easing: |t| (1. - (std::f64::consts::PI * t).cos()) * 0.5,
+    easing: accelerate_decelerate,
 };
 pub(super) const SWITCH_PRESS: Timing = Timing {
     duration: Duration::from_millis(100),
@@ -71,6 +89,62 @@ pub(super) const REBOUND: Timing = Timing {
     easing: |t| critical(22. * 0.38 * t),
 };
 
+// The native switch shares a damped response between travel and
+// collapse on a click. Preserve the small overshoot before settling.
+pub(crate) const GLASS_SWITCH: Timing = Timing {
+    duration: Duration::from_millis(650),
+    easing: |t| damped_response(t * GLASS_SWITCH.duration.as_secs_f64(), 13.591, 0.71133),
+};
+pub const GLASS_DRAIN: Timing = Timing {
+    duration: Duration::from_millis(290),
+    easing: smoothstep,
+};
+pub const GLASS_TRACK: Timing = Timing {
+    duration: Duration::from_millis(240),
+    easing: |t| {
+        f64::from(panko_interpolation::cubic_bezier(
+            t as f32, 0.28, 0.58, 0.45, 1.,
+        ))
+    },
+};
+// The 12 frames of lift and drag release at 60 Hz follow ease-in-out.
+pub const SWITCH_LIFT: Timing = Timing {
+    duration: Duration::from_millis(200),
+    easing: |t| {
+        f64::from(panko_interpolation::cubic_bezier(
+            t as f32, 0.42, 0., 0.58, 1.,
+        ))
+    },
+};
+pub const GLASS_LIFT: Timing = Timing {
+    duration: Duration::from_millis(340),
+    easing: |t| damped_response(t * GLASS_LIFT.duration.as_secs_f64(), 26.03, 0.7755),
+};
+
+pub(super) fn glass_highlight(palette: crate::Palette, lift: f32) -> panko::Color {
+    let accent = palette.primary;
+    if palette.dark {
+        // In dark appearance the resting track deepens midtones, retaining
+        // full saturation at the endpoints. Lifting the lens brightens it.
+        let [r, g, b] = accent.to_rgb_array().map(|c| c.max(0.).powf(1.08));
+        panko::Color::new(r, g, b, accent.a).lerp(panko::Color::WHITE, 0.095 * lift)
+    } else {
+        accent.lerp(panko::Color::BLACK, 0.024 + 0.094 * lift)
+    }
+}
+
+pub fn glass_switch_track(
+    palette: crate::Palette,
+    mut off: panko::Color,
+    lift: f32,
+    position: f32,
+) -> panko::Color {
+    off.a *= 1. + if palette.dark { 1.0 } else { 0.85 } * lift;
+    off.premultiply()
+        .lerp(glass_highlight(palette, lift).premultiply(), position)
+        .unpremultiply()
+}
+
 // Apple Liquid Glass interactive spring (slight tactile bounce on press/release).
 pub(crate) const APPLE_SPRING: Timing = Timing {
     duration: Duration::from_millis(380),
@@ -114,6 +188,49 @@ pub fn edge_bounce(velocity: f32, limit: f32, coefficient: f32, elapsed: Duratio
     rubber_band(-raw, limit, coefficient)
 }
 
+/// Native glass buttons and toolbar groups gain 2.5 pt across all control sizes.
+const GLASS_PRESS_GROWTH: f32 = 2.5;
+
+/// Time from pointer up until the release glow settles.
+pub const GLASS_PRESS_SETTLE: Duration = Duration::from_millis(650);
+
+/// Toolbar platter lift and the shared glow envelope observed on macOS.
+/// The geometry rebounds before the lighting has finished fading.
+pub fn glass_press(width: f32, held: Duration, released: Option<Duration>) -> (f32, f32, bool) {
+    let lift = |elapsed: Duration| damped_response(elapsed.as_secs_f64(), 25.1, 0.641);
+    let scale = |progress: f64| 1. + GLASS_PRESS_GROWTH * progress as f32 / width.max(1.);
+    let Some(elapsed) = released else {
+        // A retained row stops ticking here. Later repaints must keep the same pose.
+        if held >= Duration::from_millis(160) {
+            return (scale(1.), 1., false);
+        }
+        let glow = critical(60. * held.as_secs_f64());
+        return (scale(lift(held).min(1.)), glow as f32, true);
+    };
+    // The measured glow fades as a pair of exponentials at 10.47 and 15.71 rad/s.
+    let decay = (-std::f64::consts::PI * elapsed.as_secs_f64() / 0.6).exp();
+    let glow = smoothstep(decay);
+    (
+        // A tap released before the lift settles springs back from full size.
+        scale(1. - lift(elapsed)),
+        glow as f32,
+        true,
+    )
+}
+
+/// A brief half-turn when armed and at dismissal. The exit completes before
+/// the shrinking wheel disappears into the edge of the scroll view.
+pub fn refresh_spin_progress(elapsed: Duration, exiting: bool) -> f32 {
+    let duration = Duration::from_millis(if exiting { 240 } else { 260 });
+    let t = elapsed.div_duration_f32(duration).min(1.);
+    // Peak one third of the way through the duration, then slow to a stop.
+    t + t * t * (1. - t)
+}
+
+fn smoothstep(t: f64) -> f64 {
+    t * t * (3. - 2. * t)
+}
+
 fn critical(phase: f64) -> f64 {
     1. - (1. + phase) * (-phase).exp()
 }
@@ -133,23 +250,10 @@ pub(crate) const SHEET: Timing = Timing {
     },
 };
 
-// macOS AppKit NSSheetMoveHelper / NSWindow.beginSheet timing curves:
-// CoreAnimation default S-curve on slide-down (~280ms) and ease-in-out on slide-up (~220ms).
-pub(crate) const MACOS_SHEET_OPEN: Timing = Timing {
-    duration: Duration::from_millis(280),
-    easing: |t| {
-        f64::from(panko_interpolation::cubic_bezier(
-            t as f32, 0.25, 0.1, 0.25, 1.0,
-        ))
-    },
-};
-pub(crate) const MACOS_SHEET_CLOSE: Timing = Timing {
-    duration: Duration::from_millis(220),
-    easing: |t| {
-        f64::from(panko_interpolation::cubic_bezier(
-            t as f32, 0.42, 0.0, 0.58, 1.0,
-        ))
-    },
+// SwiftUI sheets dim the parent linearly throughout the transition.
+pub(crate) const MACOS_SHEET: Timing = Timing {
+    duration: Duration::from_millis(260),
+    easing: std::convert::identity,
 };
 
 fn damped_response(elapsed: f64, frequency: f64, damping: f64) -> f64 {
@@ -213,4 +317,93 @@ pub(super) fn radio_geometry(selected: bool, selection: f32) -> (f32, f32, f32) 
         )
     };
     ((18. + stroke) * scale, stroke * scale, 10. * dot)
+}
+
+// Material pull-to-refresh adds diminishing travel for two more threshold lengths.
+pub(crate) fn refresh_travel(distance: f32, threshold: f32) -> f32 {
+    let tension = (distance / threshold - 1.).clamp(0., 2.);
+    distance.clamp(0., threshold) + threshold * tension * (1. - tension * 0.25)
+}
+
+// Android EdgeEffect spring constants for both release and fling absorption.
+const STRETCH_FREQUENCY: f64 = 24.657;
+const STRETCH_DAMPING: f64 = 0.98;
+pub(super) const STRETCH_REBOUND: Timing = Timing {
+    duration: Duration::from_millis(380),
+    easing: |t| {
+        damped_response(
+            t * STRETCH_REBOUND.duration.as_secs_f64(),
+            STRETCH_FREQUENCY,
+            STRETCH_DAMPING,
+        )
+    },
+};
+
+pub fn stretch_impulse(velocity: f32, elapsed: Duration) -> f32 {
+    let t = elapsed.as_secs_f32();
+    let decay = (STRETCH_FREQUENCY * STRETCH_DAMPING) as f32;
+    let frequency = (STRETCH_FREQUENCY * (1. - STRETCH_DAMPING.powi(2)).sqrt()) as f32;
+    13. * velocity * (-decay * t).exp() * (frequency * t).sin() / frequency
+}
+
+/// Android EdgeEffect combines a small linear stretch with a rapidly saturating
+/// response. Keep the touched edge fixed and clip the opposite end.
+pub fn scroll_stretch(distance: f32, viewport: f32) -> f32 {
+    let fraction = (distance.abs() / viewport.max(1.)).min(1.);
+    (0.016 * fraction + 0.016 * (1. - (-fraction * std::f32::consts::E / 0.33).exp()))
+        .copysign(distance)
+}
+
+/// Material loading indicator contours, sampled on shared rays so even the
+/// concave lobes interpolate without crossing or changing the path topology.
+pub fn loading_indicator(progress: f32, elapsed: Option<Duration>) -> [Vec2; 120] {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+    const SAMPLES: usize = 120;
+    const SHAPES: usize = 7;
+    const STEP_MS: u128 = 650;
+    const TURN_MS: u128 = 4666;
+    // Circle followed by the indeterminate Soft Burst, Cookie 9, Pentagon,
+    // Pill, Sunny, Cookie 4 and Oval. Cache the unit outlines once.
+    static CONTOURS: std::sync::LazyLock<[[Vec2; SAMPLES]; SHAPES + 1]> =
+        std::sync::LazyLock::new(|| {
+            let mut shapes = [[Vec2::ZERO; SAMPLES]; SHAPES + 1];
+            for i in 0..SAMPLES {
+                let angle = i as f32 * TAU / SAMPLES as f32;
+                let dir = Vec2::from_angle(angle);
+                let (y, x) = (angle + FRAC_PI_4).sin_cos();
+                let pentagon = (angle + FRAC_PI_2) * 5.;
+                let radii = [
+                    1.,
+                    0.875 + 0.125 * (10. * angle).cos(),
+                    0.94 + 0.06 * (9. * angle).sin(),
+                    0.94 + 0.07 * pentagon.cos() + 0.01 * (2. * pentagon).cos(),
+                    0.97 / (x.powi(4) + (y / 0.62).powi(4)).sqrt().sqrt(),
+                    0.92 + 0.08 * (8. * angle).cos(),
+                    0.84 - 0.16 * (4. * angle).cos(),
+                    (x * x + (y / 0.64).powi(2)).sqrt().recip(),
+                ];
+                for (shape, radius) in shapes.iter_mut().zip(radii) {
+                    shape[i] = dir * radius;
+                }
+            }
+            shapes
+        });
+    let (from, to, mix, angle) = if let Some(elapsed) = elapsed {
+        let ms = elapsed.as_millis();
+        let step = ms / STEP_MS;
+        let t = Duration::from_millis((ms % STEP_MS) as u64);
+        let spring = damped_response(t.as_secs_f64(), 200_f64.sqrt(), 0.6) as f32;
+        let turn = TAU * (ms % TURN_MS) as f32 / TURN_MS as f32;
+        let rotate = FRAC_PI_2 * ((step % 4) as f32 + spring) + turn;
+        (
+            (step % SHAPES as u128) as usize + 1,
+            ((step + 1) % SHAPES as u128) as usize + 1,
+            spring,
+            rotate - PI * progress.max(1.),
+        )
+    } else {
+        (0, 1, progress.clamp(0., 1.), -progress * PI)
+    };
+    let rotation = Vec2::from_angle(angle);
+    std::array::from_fn(|i| rotation.rotate(CONTOURS[from][i].lerp(CONTOURS[to][i], mix)))
 }

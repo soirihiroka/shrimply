@@ -77,6 +77,34 @@ float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
     return corner_length - corner;
 }
 
+// A rounded pointer joins the panel with two concave shoulders. The
+// straight flank is tangent to both circles. Return local normal and
+// signed distance so the lens, mask, stroke and shadows share one edge.
+float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
+    let direction = sign(pointer.y);
+    let y = direction > 0.0 ? bounds.w : bounds.y;
+    let dx = local.x - pointer.x;
+    let p = float2(abs(dx), (local.y - y) * direction);
+    let edge = box_edge(local, bounds, radius, false);
+    let panel = float3(0.0, 0.0, edge);
+    if ((p.x >= 14.0 && p.y <= 7.25) || p.y < -0.5 * (bounds.w - bounds.y)) {
+        return panel;
+    }
+    let n = float2(0.7667639, 0.6419292);
+    let tangent = float2(n.y, -n.x);
+    let tip = p - float2(0.0, 4.5);
+    let shoulder = p - float2(14.0, 7.25);
+    float3 shape = float3(n, dot(tip, n) - 5.25);
+    if (dot(tip, tangent) < 0.0) {
+        shape = float3(normalize(tip), length(tip) - 5.25);
+    } else if (dot(shoulder, tangent) > 0.0) {
+        if (p.x >= 14.0) return panel;
+        shape = float3(-normalize(shoulder), 7.25 - length(shoulder));
+    }
+    if (p.x >= 14.0 && shape.z >= edge) return panel;
+    return float3(shape.xy * float2(sign(dx), direction), shape.z);
+}
+
 float geometry_opacity_paint(float2 position, Paint draw) {
     float opacity = draw.axis_opacity.w;
     if (draw.clips.x == draw.clips.y) {

@@ -1472,19 +1472,22 @@ impl App {
         if self.ui.presenter.is_none() {
             self.prepare_inspector();
             #[cfg(not(target_arch = "wasm32"))]
-            let pane = (matches!(self.screen, Screen::Launcher(_))
-                && self.appearance().style == Style::LiquidGlass)
-                .then(|| self.launcher_layout(self.logical_size()).sidebar);
-            #[cfg(not(target_arch = "wasm32"))]
-            gpu.backdrop.update(
-                self.window_host(),
-                &self.reactive,
-                pane,
-                gpu.transparent_surface,
-                self.window_preferences
-                    .as_ref()
-                    .and_then(|prefs| prefs.wallpaper.as_ref()),
-            );
+            {
+                let appearance = self.appearance();
+                let pane = (matches!(self.screen, Screen::Launcher(_))
+                    && appearance.style == Style::LiquidGlass
+                    && !appearance.glass.reduce_transparency)
+                    .then(|| self.launcher_layout(self.logical_size()).sidebar);
+                gpu.backdrop.update(
+                    self.window_host(),
+                    &self.reactive,
+                    pane,
+                    gpu.transparent_surface,
+                    self.window_preferences
+                        .as_ref()
+                        .and_then(|prefs| prefs.wallpaper.as_ref()),
+                );
+            }
         }
         let (canvas, clear) = reaction.track(|| {
             let theme = self

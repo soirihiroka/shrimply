@@ -79,6 +79,8 @@ pub struct Expressive {
     pub outline_variant: Color,
     pub primary: Color,
     pub on_primary: Color,
+    pub primary_container: Color,
+    pub on_primary_container: Color,
     pub secondary_container: Color,
     pub on_secondary_container: Color,
 }
@@ -110,6 +112,8 @@ impl Expressive {
             outline_variant: role(12.0, 80.0, 30.0),
             primary: role(40.0, 40.0, 80.0),
             on_primary: role(40.0, 100.0, 20.0),
+            primary_container: role(40.0, 90.0, 30.0),
+            on_primary_container: role(40.0, 30.0, 90.0),
             secondary_container: role(24.0, 90.0, 30.0),
             on_secondary_container: role(24.0, 30.0, 90.0),
         }

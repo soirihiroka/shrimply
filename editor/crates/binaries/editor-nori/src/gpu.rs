@@ -294,8 +294,11 @@ impl Gpu {
             let scale = space.scale;
             let origin = Vec2::splat(inset * scale);
             let limit = Vec2::new(width as f32, height as f32) - origin;
-            let start = (panel.min * scale + origin).max(origin).floor();
-            let end = (panel.max * scale + origin).min(limit).ceil();
+            // The shadow margin also supplies neighboring pixels to the glass
+            // filter. Placement is already in the parent's physical coordinates.
+            let size = Vec2::new(placement.size.width as f32, placement.size.height as f32);
+            let start = (placement.offset + origin).max(origin).floor();
+            let end = (placement.offset + size + origin).min(limit).ceil();
             if (end - start).min_element() <= 0. {
                 return None;
             }

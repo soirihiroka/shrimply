@@ -27,6 +27,23 @@ impl AlertDialog {
         message: &str,
         responses: impl Iterator<Item = &'b str>,
     ) -> Self {
+        Self::with_response_icons(
+            theme,
+            parent,
+            title,
+            message,
+            responses.map(|label| (label, false)),
+        )
+    }
+
+    /// Include the space taken by a leading icon when deciding whether responses fit.
+    pub fn with_response_icons<'b>(
+        theme: &impl Theme,
+        parent: Rect,
+        title: &str,
+        message: &str,
+        responses: impl Iterator<Item = (&'b str, bool)>,
+    ) -> Self {
         let mut style = theme.alert_style(parent.height() <= 360.);
         // AdwAlertDialog uses a fixed minimum and scalable preferred/maximum widths.
         let minimum = style.width[0];
@@ -35,8 +52,13 @@ impl AlertDialog {
             .response_height
             .max(FontId::label().line_height() + 8.);
         let (mut count, mut natural) = (0, 60_f32);
-        for label in responses {
-            natural = natural.max(FontId::label().width(label).ceil());
+        for (label, icon) in responses {
+            let leading = if icon {
+                crate::button::SYMBOL_WIDTH
+            } else {
+                0.
+            };
+            natural = natural.max(FontId::label().width(label).ceil() + leading);
             count += 1;
         }
         assert!(count > 0, "an alert requires a close response");
@@ -58,7 +80,12 @@ impl AlertDialog {
             .clamp(style.width[0], style.width[1])
             .min((parent.width() - 24.).max(1.));
         let inner = (width - padding).max(1.);
-        let stacked = count > 1 && (wide > inner || style.responses == Responses::Stacked);
+        let paired = style.responses == Responses::Paired;
+        let stacked = count > 1
+            && (wide > inner || style.responses == Responses::Stacked || (paired && count > 2));
+        if stacked && paired {
+            style.response_gap = 6.;
+        }
         let action_width = if stacked {
             inner
         } else {
@@ -69,17 +96,29 @@ impl AlertDialog {
                 available
             }
         };
+        let text_width = if paired { (inner - 12.).max(1.) } else { inner };
+        if paired
+            && (title_font.width(title).max(body_font.width(message)) > text_width
+                || title.contains('\n')
+                || message.contains('\n'))
+        {
+            style.centered = false;
+        }
         let title = Paragraph::new(
             title,
             title_font,
-            inner,
-            sp(style.title_size * 1.25).ceil(),
+            text_width,
+            if paired {
+                sp(style.line_height)
+            } else {
+                sp(style.title_size * 1.25).ceil()
+            },
             style.centered,
         );
         let message = Paragraph::new(
             message,
             body_font,
-            inner,
+            text_width,
             sp(style.line_height),
             style.centered,
         );
@@ -106,10 +145,27 @@ impl AlertDialog {
         }
     }
 
+    pub fn with_input(self) -> Self {
+        let height = if self.style.responses == Responses::Paired {
+            24.
+        } else {
+            36.
+        };
+        self.extra(height)
+    }
+
+    fn extra_gap(&self) -> f32 {
+        if self.style.responses == Responses::Paired {
+            self.style.response_inset
+        } else {
+            18.
+        }
+    }
+
     pub fn extra(mut self, height: f32) -> Self {
         if height > 0. {
             self.extra = height;
-            self.size.y += height + 18.;
+            self.size.y += height + self.extra_gap();
         }
         self
     }
@@ -126,7 +182,12 @@ impl AlertDialog {
         icon: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> (Rect, Rect) {
         let s = self.style;
-        let inner = inset_x(panel, s.inset);
+        let content = inset_x(panel, s.inset);
+        let inner = if s.responses == Responses::Paired {
+            inset_x(content, 6.)
+        } else {
+            content
+        };
         let mut y = panel.top() + s.top;
         if s.icon > 0. {
             let icon_x = if s.centered {
@@ -150,7 +211,10 @@ impl AlertDialog {
         }
         let message = hbar(inner, y, self.message.extent());
         self.message.draw(&ui.painter, message.min, s.body_color);
-        (message, hbar(inner, message.bottom() + 18., self.extra))
+        (
+            message,
+            hbar(content, message.bottom() + self.extra_gap(), self.extra),
+        )
     }
 
     pub fn response(&self, panel: Rect, index: usize) -> Rect {

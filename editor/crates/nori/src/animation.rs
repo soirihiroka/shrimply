@@ -1,6 +1,6 @@
 //! Retargetable transitions for frame-driven controls.
 
-pub use panko_interpolation::{cubic_bezier, ease_out_cubic};
+pub use panko_interpolation::{cubic_bezier, ease_in_out_sine, ease_out_cubic};
 pub use web_time::Instant;
 
 pub use nori_theme::Timing;

@@ -35,28 +35,39 @@ pub(super) fn draw(
         ..
     } = screen;
     let behavior = ui.theme.scroll_behavior();
+    let glass_sidebar = ui.theme.header_style().glass_actions && !layout.compact;
+    sources.bounce_when_short = glass_sidebar;
+    let source_view = if glass_sidebar {
+        nori_ui::ScrollView::sidebar(
+            layout.sidebar,
+            layout.logo.top() - MARGIN - layout.sidebar.top(),
+            layout.sidebar.bottom() - layout.sources.bottom(),
+        )
+    } else {
+        let mut viewport = layout.sources;
+        viewport.max.x = layout.sidebar.right();
+        nori_ui::ScrollView::new(viewport)
+    };
     let sources_offset = super::scroll_offset(ui, sources);
     sidebar_layer.draw(
         ui,
         layout.sidebar,
-        &(layout.logo, sources_offset),
-        |ui, _| source_rows.with(|rows| sidebar(ui, layout, sources, rows)),
+        &(layout.logo, sources_offset, sources.stretch()),
+        |ui, _| source_rows.with(|rows| sidebar(ui, layout, source_view, sources, rows)),
     );
-    let mut source_viewport = layout.sources;
-    source_viewport.max.x = layout.sidebar.right();
     if layout.compact {
         sources.detach();
     } else {
-        nori_ui::ScrollView::new(source_viewport).overlay(ui, sources);
+        source_view.paint_overlay(ui, sources);
     }
-    projects.set_scroll_behavior(behavior);
-    projects.set_refresh_rest(
-        if behavior.displace_content && refreshing && projects.offset() <= 1.0 {
-            layout.source_stride
-        } else {
-            0.0
-        },
+    ui.draw(
+        Button::new("Settings", Action::Settings)
+            .style(ButtonStyle::TEXT)
+            .child(Icon::new("applications-system-symbolic")),
+        layout.settings,
     );
+    projects.set_scroll_behavior(behavior);
+    projects.set_refreshing(refreshing, layout.source_stride);
     ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
     let rev = *projects_rev;
@@ -102,6 +113,7 @@ pub(super) fn draw(
                 });
             },
         );
+    ui.sidebar_divider(layout.sidebar);
 }
 
 pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
@@ -164,12 +176,13 @@ fn identity() -> Label<'static> {
 fn sidebar(
     ui: &mut Ui<'_>,
     layout: Layout,
+    view: nori_ui::ScrollView,
     source_scroll: &mut VirtualList,
     sources: &[SourceRow],
 ) {
     let colors = ui.theme.colors;
-    logo(ui, layout.logo);
     if layout.compact {
+        logo(ui, layout.logo);
         ui.draw(
             Button::new("Project Sources", Action::Sources)
                 .style(ButtonStyle::TEXT)
@@ -177,22 +190,31 @@ fn sidebar(
             layout.source_picker,
         );
     } else {
-        ui.draw(identity().color(colors.sidebar_fg), layout.identity_labels);
-        let cells = source_scroll.cells(
-            layout.sources,
-            sources.len(),
-            layout.source_stride,
-            2.0,
-            0.0,
+        let stride = layout.source_stride;
+        let gap = 2.;
+        let lead = layout.sources.top() - view.content.top();
+        source_scroll.set_extent(
+            lead + sources.len() as f32 * stride - gap,
+            view.content.height(),
         );
-        ui.with_clip(layout.sources, |ui| {
+        let offset = source_scroll.displaced_offset(ui.theme.scroll_behavior());
+        let mut rows = layout.sources;
+        let mut shift = Vec2::ZERO;
+        if ui.theme.header_style().glass_actions {
+            shift.y = -offset;
+            rows.min.y = layout.sidebar.top();
+            rows.max.y = layout.sidebar.bottom();
+        }
+        logo(ui, layout.logo.translated(shift));
+        ui.draw(
+            identity().color(colors.sidebar_fg),
+            layout.identity_labels.translated(shift),
+        );
+        let first = layout.sources.top() - rows.top();
+        let cells = VirtualList::cells_at(rows, sources.len(), stride, gap, offset - first);
+        view.scrolled(source_scroll).clip(ui, |ui, _| {
             for (index, source_row) in cells {
                 let filter = &sources[index];
-                if source_row.bottom() <= layout.sources.top()
-                    || source_row.top() >= layout.sources.bottom()
-                {
-                    continue;
-                }
                 ui.draw(
                     nori_ui::SidebarItem::new(&filter.name, Action::Source(index), filter.icon)
                         .selected(filter.selected),
@@ -201,12 +223,6 @@ fn sidebar(
             }
         });
     }
-    ui.draw(
-        Button::new("Settings", Action::Settings)
-            .style(ButtonStyle::TEXT)
-            .child(Icon::new("applications-system-symbolic")),
-        layout.settings,
-    );
 }
 
 fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField) {
@@ -264,7 +280,6 @@ fn project_list(
     let list = view.content;
     let count = projects.len();
     let pull = scroll.pull_progress();
-    let overscroll = scroll.overscroll();
     let dismissing = scroll.is_refresh_dismissing();
     if pull == 0.0 && !refreshing && !dismissing && count == 0 {
         scroll.set_extent(0.0, list.height());
@@ -304,15 +319,8 @@ fn project_list(
             },
         );
     }
-    let show_refresh = (refreshing || dismissing) && scroll.offset() <= 1.0;
-    if overscroll != 0.0 || show_refresh {
-        ui.draw(
-            nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
-                overscroll,
-                pull_progress: pull,
-                refreshing: show_refresh,
-            }),
-            list,
-        );
-    }
+    ui.draw(
+        nori_ui::ScrollViewEffects::refresh(scroll, refreshing),
+        list,
+    );
 }

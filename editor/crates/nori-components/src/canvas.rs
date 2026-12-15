@@ -154,6 +154,16 @@ impl FontId {
         })
     }
 
+    pub(crate) fn glass_action(mut self, height: f32, prominent: bool) -> Self {
+        if !prominent && self.role == TextRole::Label && self.weight.is_none() {
+            self.role = TextRole::Body;
+        }
+        if height < 22. && self.size.is_none() {
+            self.size = Some(sp(if height <= 16. { 9. } else { 11. }));
+        }
+        self
+    }
+
     pub(crate) fn resolved_size(self) -> f32 {
         self.with_resolved(|_, size, _, _| size)
     }
@@ -436,20 +446,31 @@ pub(crate) fn cached_layout_font(
     })
 }
 
+const TEXT_WIDTH_EPSILON: f32 = 1. / 64.;
+
 fn ellipsize_with(
     width: f32,
     mut shape: impl FnMut(Option<f32>) -> Rc<CachedText>,
 ) -> Rc<CachedText> {
     let natural = shape(None);
-    if natural.size.x <= width + 1. / 64. {
+    if natural.size.x <= width + TEXT_WIDTH_EPSILON {
         natural
     } else {
         shape(Some(width))
     }
 }
 
-pub(crate) fn ellipsized_layout_font(text: &str, font: FontId, width: f32) -> Rc<CachedText> {
-    ellipsize_with(width, |w| text_layout(text, font, w))
+pub(crate) fn ellipsized_layout_font(
+    text: &str,
+    font: FontId,
+    width: f32,
+) -> Option<Rc<CachedText>> {
+    if text.is_empty() || width <= 0. {
+        return None;
+    }
+    let layout = ellipsize_with(width, |w| text_layout(text, font, w));
+    // The ellipsis itself may be too wide for the space next to an icon.
+    (layout.size.x <= width + TEXT_WIDTH_EPSILON).then_some(layout)
 }
 
 fn cached_layout(
@@ -579,6 +600,7 @@ pub struct Painter<'a> {
     canvas: &'a Canvas,
     text_background: Option<Color>,
     continuous: bool,
+    glass_labels: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -587,6 +609,7 @@ impl<'a> Painter<'a> {
             canvas,
             text_background: None,
             continuous: false,
+            glass_labels: false,
         }
     }
 
@@ -596,6 +619,7 @@ impl<'a> Painter<'a> {
 
     pub(crate) fn with_theme(mut self, theme: &impl crate::Theme) -> Self {
         self.continuous = theme.continuous_corners();
+        self.glass_labels = theme.header_style().glass_actions;
         self
     }
 
@@ -699,6 +723,33 @@ impl<'a> Painter<'a> {
         );
     }
 
+    /// Width and top of a vertically centered, single-line label.
+    pub(crate) fn label_placement(
+        &self,
+        layout: &CachedText,
+        max_width: f32,
+        center_y: f32,
+    ) -> (f32, f32) {
+        // Center the system font using its unrounded typographic bounds.
+        // Only the final device baseline is snapped when drawing the glyphs.
+        if self.glass_labels
+            && layout.paragraph.len() == 1
+            && let Some(line) = layout.paragraph.lines().next()
+            && let Some(run) = line.runs().next()
+        {
+            let metrics = run.font_metrics();
+            let baseline = center_y + (metrics.ascent - metrics.descent) * 0.5;
+            return (
+                layout.size.x.min(max_width),
+                baseline - line.metrics().baseline,
+            );
+        }
+        (
+            layout.size.x.ceil().min(max_width),
+            center_y - layout.size.y * 0.5,
+        )
+    }
+
     fn draw_ellipsized_core(
         &self,
         bounds: Rect,
@@ -712,12 +763,12 @@ impl<'a> Painter<'a> {
             return 0.0;
         }
         let layout = ellipsize_with(bounds.width(), shape);
-        let x = if centered {
-            bounds.center().x - layout.size.x.ceil().min(bounds.width()) * 0.5
+        let origin = if centered {
+            let (width, y) = self.label_placement(&layout, bounds.width(), bounds.center().y);
+            vec2(bounds.center().x - width * 0.5, y)
         } else {
-            bounds.min.x
+            vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5)
         };
-        let origin = vec2(x, bounds.center().y - layout.size.y * 0.5);
         match clip {
             Some(clip) => self.draw_text_in(clip, origin, &layout, color),
             None => self.draw_text(origin, &layout, color),
@@ -924,6 +975,18 @@ impl<'a> Painter<'a> {
 
     pub fn path_filled(&self, path: &Path, fill: Color) {
         self.canvas.fill(path, fill, FillRule::NonZero);
+    }
+
+    pub(crate) fn rounded_stroke(&self, points: &[Vec2], stroke: Stroke) {
+        use ika::draw::{LineCap, LineJoin};
+        self.canvas.stroke(
+            &ika::draw::polyline(points, false),
+            stroke.color,
+            StrokeOptions::default()
+                .with_line_width(stroke.width)
+                .with_line_cap(LineCap::Round)
+                .with_line_join(LineJoin::Round),
+        );
     }
 
     pub fn path_stroke(&self, path: &Path, stroke: Stroke) {

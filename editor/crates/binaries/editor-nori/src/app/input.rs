@@ -1378,7 +1378,12 @@ impl App {
         {
             launcher.projects.set_scroll_behavior(behavior);
             if input == nori_ui::ScrollInput::Gesture {
-                launcher.projects.scroll(-delta.y, !launcher.refreshing());
+                if launcher
+                    .projects
+                    .pull_to_refresh(-delta.y, launcher.refreshing())
+                {
+                    self.start_pull_refresh();
+                }
             } else {
                 launcher
                     .projects
@@ -1634,15 +1639,16 @@ impl App {
     }
 
     fn end_pull(&mut self, cancelled: bool) {
-        if self.ui.no_overlay()
-            && let Screen::Launcher(launcher) = &mut self.screen
-        {
+        if let Screen::Launcher(launcher) = &mut self.screen {
+            // A menu can cover the browser between the last delta and release.
+            let covered = !self.ui.no_overlay();
             launcher.sources.end_gesture(true);
-            if launcher.projects.end_gesture(cancelled) {
-                launcher.start_pull_refresh();
-                self.refresh_catalog();
+            if launcher.projects.end_gesture(cancelled || covered) {
+                self.start_pull_refresh();
             }
-            return;
+            if !covered {
+                return;
+            }
         }
         for (_, list) in self.scroll_lists() {
             list.end_gesture(true);
@@ -1929,6 +1935,35 @@ impl App {
             }
             return;
         }
+        if matches!(key, Key::Named(NamedKey::Escape | NamedKey::Enter))
+            && self.appearance().style == Style::LiquidGlass
+            && let Some(action) = self.ui.controls.focused()
+            && self
+                .ui
+                .controls
+                .targets()
+                .iter()
+                .any(|target| target.action == action && target.role == nori_ui::Role::SearchInput)
+        {
+            if key == Key::Named(NamedKey::Escape) {
+                if self
+                    .text_field()
+                    .is_some_and(|field| !field.text().is_empty())
+                {
+                    self.clear_search();
+                }
+                self.ui.controls.focus(None);
+                self.update_ime();
+            } else if !repeat {
+                self.select_search(action);
+                if action == Action::Search
+                    && let Screen::Launcher(launcher) = &mut self.screen
+                {
+                    launcher.apply_search();
+                }
+            }
+            return;
+        }
         if let Some(dialog) = &mut self.ui.dialog
             && let Some(panel) = &dialog.panel
         {
@@ -1969,10 +2004,7 @@ impl App {
             }
             let searching = dialog.input.is_some();
             if find && searching {
-                self.ui.controls.focus(Some(Action::Entry));
-                if let Some(field) = self.input_field() {
-                    field.select_all();
-                }
+                self.select_search(Action::Entry);
                 return;
             }
             if find
@@ -2089,7 +2121,7 @@ impl App {
                 return;
             }
             if primary && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("f")) {
-                self.ui.controls.focus(Some(Action::Search));
+                self.select_search(Action::Search);
                 return;
             }
             if self.search_focused() && !matches!(key, Key::Named(NamedKey::Tab | NamedKey::Enter))
@@ -2531,6 +2563,12 @@ impl App {
     }
 
     fn dropdown_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        if self.ui.controls.focused() == Some(Action::ClearSearch)
+            && matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+        {
+            self.clear_search();
+            return;
+        }
         if matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::Escape))
             && self.ui.dropdown.as_mut().is_some_and(dropdown::Popup::back)
         {

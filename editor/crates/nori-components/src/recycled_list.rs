@@ -113,7 +113,7 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         let item_height = (row_height - gap).max(0.0);
         self.render_slots(
             ui,
-            view,
+            view.scrolled(scroll),
             visible,
             |content, index| {
                 Rect::from_min_size(
@@ -173,7 +173,7 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         let visible = heights.visible_range(start, span, self.overscan);
         self.render_slots(
             ui,
-            view,
+            view.scrolled(scroll),
             visible,
             |content, index| {
                 Rect::from_min_size(

@@ -158,6 +158,8 @@ pub struct Target<A> {
     pub label: Rc<str>,
     pub role: Role,
     pub group: Option<A>,
+    /// Auxiliary actions may be clickable and accessible without taking Tab focus.
+    pub tab_stop: bool,
     pub toggle: bool,
     pub selected: bool,
     pub disabled: bool,
@@ -413,7 +415,7 @@ impl<A: Copy + Eq> Dispatcher<A> {
                 let enabled = target.filter(|target| !target.disabled);
                 self.captured = enabled.map(|target| target.action);
                 self.focused = enabled
-                    .filter(|target| target.role == Role::RadioButton)
+                    .filter(|target| matches!(target.role, Role::RadioButton | Role::CheckBox))
                     .map(|target| target.action);
                 if target.is_some() {
                     Dispatch::Handled
@@ -449,6 +451,7 @@ impl<A: Copy + Eq> Dispatcher<A> {
                     .iter()
                     .filter(|target| {
                         !target.disabled
+                            && target.tab_stop
                             && if let Some(group) = group {
                                 target.group == Some(group)
                             } else {

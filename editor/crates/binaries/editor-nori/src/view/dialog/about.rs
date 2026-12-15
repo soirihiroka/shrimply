@@ -112,7 +112,8 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
     let mut y = origin + if main { TOP } else { GROUP_SPACING };
     let group = RowGroup::new(&ui.theme);
     let row_height = ui.theme.about_style().row_height;
-    ui.with_clip(viewport, |ui| {
+    let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
+    view.clip(ui, |ui, _| {
         if main {
             let center = panel.center().x;
             launcher::logo(
@@ -235,5 +236,5 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
     let previous = dialog.scroll.offset();
     dialog.scroll.set_extent(height, viewport.height());
     ui.controls.animating |= dialog.scroll.offset() != previous;
-    nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
+    nori_ui::ScrollView::new(viewport).paint_overlay(ui, &mut dialog.scroll);
 }

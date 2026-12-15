@@ -190,6 +190,7 @@ impl Brush {
 }
 
 /// Tessellated 2D geometry with optional depth and lighting.
+#[derive(Clone)]
 pub struct Geometry {
     pub mesh: Arc<Mesh>,
     pub outline: Option<Box<crate::canvas::PreparedFill>>,

@@ -1134,12 +1134,28 @@ fn glass_scale_tracks_the_pointer_through_both_thumb_stops() {
     }
     let near_stop = render(&mut tree, 0.01);
     let mut grab = near_stop.begin(near_stop.thumb.center(), false, 0.1);
-    assert_eq!(grab.update(Vec2::new(14., 24.), false), 0.01);
+    // SwiftUI moves on the first point back from a stop, even when the
+    // lifted lens extends past the rail.
+    let expected = near_stop.fraction + 1. / near_stop.travel;
+    assert_eq!(
+        grab.update(near_stop.thumb.center() + Vec2::X, false),
+        expected
+    );
     assert_eq!(grab.update(Vec2::new(3., 24.), false), 0.);
     let mut page = start.begin(bounds.center(), true, 0.1);
     assert_eq!(page.update(bounds.center(), true), 0.1);
     assert_eq!(page.live_fraction, Some(0.1));
-    let mut drag = start.begin(Vec2::new(0., 24.), false, 0.1);
+    // At minimum, the leftmost pixel is part of the thumb. A grab
+    // there preserves the pointer offset, just as it does at maximum.
+    for (stop, edge, step) in [(start, 0., 1.), (end, 319., -1.)] {
+        let mut drag = stop.begin(Vec2::new(edge, 24.), false, 0.1);
+        assert_eq!(
+            drag.update(Vec2::new(edge + step, 24.), false),
+            stop.fraction + step / stop.travel
+        );
+    }
+    // Start away from the thumb to exercise absolute track seeking.
+    let mut drag = render(&mut tree, 0.5).begin(Vec2::new(0., 24.), false, 0.1);
     for x in [0., 3., 7., 11., 160., 309., 313., 317., 320.] {
         let fraction = drag.update(Vec2::new(x, 24.), false);
         assert_eq!(fraction, ((x - start.start) / start.travel).clamp(0., 1.));

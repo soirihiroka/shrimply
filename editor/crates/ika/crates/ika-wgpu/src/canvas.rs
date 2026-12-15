@@ -250,6 +250,7 @@ pub(crate) enum Item {
     Layer(Box<RecordedResource<[Item]>>, f32, Region, LayerEffect),
 }
 
+#[derive(Clone)]
 pub(crate) enum DrawKind {
     Solid,
     Image(Bitmap, ImageSampling),
@@ -258,7 +259,7 @@ pub(crate) enum DrawKind {
     #[cfg(target_arch = "wasm32")]
     WebVideo(Box<wgpu::ExternalImageSource>, u32, ImageSampling),
     Texture(
-        Box<RecordedResource<wgpu::TextureView>>,
+        Arc<RecordedResource<wgpu::TextureView>>,
         ImageSampling,
         bool,
     ),
@@ -268,6 +269,48 @@ pub(crate) enum DrawKind {
 }
 
 impl Item {
+    // Retain the display list, not the backdrop it sampled on a previous frame.
+    // Map device-space clips and filter regions along with the recorded geometry.
+    fn placed(&self, size: [u32; 2], state: &DrawingState, inverse: Affine2) -> Option<Self> {
+        match self {
+            Self::Draw(geometry, kind) => {
+                let mut geometry = geometry.clone();
+                geometry.transform = state.transform * geometry.transform;
+                if geometry.clips.is_empty() {
+                    geometry.clips = Arc::clone(&state.clips);
+                } else {
+                    let mut clips = Vec::with_capacity(geometry.clips.len() + state.clips.len());
+                    clips.extend(geometry.clips.iter().cloned().map(|mut clip| {
+                        clip.inverse *= inverse;
+                        clip
+                    }));
+                    clips.extend_from_slice(&state.clips);
+                    geometry.clips = Arc::new(clips);
+                }
+                Some(Self::Draw(geometry, kind.clone()))
+            }
+            Self::Layer(items, opacity, region, effect) => {
+                let bounds = device_bounds(region_rect(*region), state.transform);
+                let region = region_for_size(size, bounds)?;
+                let mut state = state.clone();
+                let mut effect = effect.clone();
+                match &mut effect {
+                    // The masked content already carries the parent clip coverage.
+                    LayerEffect::Mask { .. } => state.clips = empty_clips(),
+                    LayerEffect::Lighting { to_local, .. }
+                    | LayerEffect::Turbulence { to_local, .. } => *to_local *= inverse,
+                    _ => {}
+                }
+                let items: &[Item] = items.as_ref().borrow();
+                let children: Vec<_> = items
+                    .iter()
+                    .filter_map(|item| item.placed(size, &state, inverse))
+                    .collect();
+                Some(Self::Layer(Box::new(children), *opacity, region, effect))
+            }
+        }
+    }
+
     fn bounds(&self) -> Rect {
         match self {
             Self::Layer(_, _, region, _) => region_rect(*region),
@@ -902,7 +945,35 @@ impl Canvas {
         sampling: TileSampling,
         opacity: f32,
     ) {
-        if self.record_tile(tile) {
+        if !self.record_tile(tile) || bounds.is_empty() {
+            return;
+        }
+        if sampling == TileSampling::Retained && opacity == 1. && tile.list.reads_backdrop() {
+            // An isolated texture would make glass refract transparent black.
+            // Replay on the parent so samples can also reach beyond the tile.
+            let mut recording = self.recording.borrow_mut();
+            let mut state = recording.state.clone();
+            if tile.list.size.contains(&0)
+                || !state.transform.is_finite()
+                || state.transform.matrix2.determinant() == 0.
+            {
+                return;
+            }
+            push_clip(&mut state, bounds, Corners::Round(0.), false);
+            let scale = Vec2::new(bounds.width(), bounds.height()) / u32_vec2(tile.list.size);
+            state.transform *= Affine2::from_scale_angle_translation(
+                scale,
+                0.,
+                Vec2::from_array(bounds.min.to_array()),
+            );
+            let inverse = state.transform.inverse();
+            recording.items.extend(
+                tile.list
+                    .items()
+                    .iter()
+                    .filter_map(|item| item.placed(self.size, &state, inverse)),
+            );
+        } else {
             self.image_quad(bounds, opacity, |geometry| {
                 Item::Draw(geometry, DrawKind::Tile(tile.clone(), None, sampling))
             });
@@ -1292,7 +1363,7 @@ impl Canvas {
             geometry.bounds = image;
             Item::Draw(
                 geometry,
-                DrawKind::Texture(Box::new(view.clone()), sampling, premultiplied),
+                DrawKind::Texture(Arc::new(view.clone()), sampling, premultiplied),
             )
         });
     }

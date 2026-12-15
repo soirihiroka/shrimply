@@ -21,7 +21,10 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     let doc = &editor.document;
     let category = (*ctx.inspector_tab).min(doc.categories.len().saturating_sub(1));
     *ctx.inspector_tab = category;
-    let scroll = ctx.inspector_scroll.offset();
+    let scroll = [
+        ctx.inspector_scroll.offset(),
+        ctx.inspector_scroll.stretch(),
+    ];
     let media_bin = doc.media_bin();
     let inset = if media_bin.is_some() { 12_f32 } else { 16_f32 };
     let margin = vec2(-inset.min(bounds.width() / 2.0), 0.0);
@@ -262,6 +265,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                 let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
                 nori_ui::ScrollView::new(bounds)
                     .padding(padding)
+                    .scrolled(ctx.inspector_scroll)
                     .clip(ui, |ui, content| {
                         document(
                             ui,

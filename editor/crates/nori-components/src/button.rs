@@ -9,6 +9,7 @@ use std::{hash::Hash, rc::Rc};
 pub(crate) const HORIZONTAL_PADDING: f32 = 10.;
 const SYMBOL_SIZE: f32 = Icon::SIZE;
 const SYMBOL_GAP: f32 = 6.0;
+pub(crate) const SYMBOL_WIDTH: f32 = SYMBOL_SIZE + SYMBOL_GAP;
 
 pub(crate) enum Click {
     Sync(Rc<dyn Fn()>),
@@ -148,18 +149,33 @@ impl<'a, A> Button<'a, A> {
         }
     }
 
+    pub(crate) fn glass_button<T: Theme>(&self, theme: &T) -> bool {
+        matches!(
+            self.style.variant,
+            ButtonVariant::Action | ButtonVariant::Surface | ButtonVariant::Contained
+        ) && theme.header_style().glass_actions
+    }
+
     fn paint_into<T: Theme>(
         self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        paint: impl FnOnce(&mut Frame<'_, A, T>, Rect, Color),
+        paint: impl FnOnce(&mut Frame<'_, A, T>, Rect, Color, FontId),
     ) where
         A: Copy + Eq + Hash,
     {
+        let font = if self.glass_button(&frame.theme) {
+            self.font.glass_action(
+                bounds.height(),
+                self.style.variant == ButtonVariant::Contained,
+            )
+        } else {
+            self.font
+        };
         let (content, foreground, scale) = frame.paint_button(self, bounds);
         if frame.is_visible(bounds) {
             frame.with_scale_around(bounds.center(), scale, |frame| {
-                paint(frame, content, foreground);
+                paint(frame, content, foreground, font);
             });
         }
     }
@@ -172,7 +188,7 @@ impl<'a, A> Button<'a, A> {
     ) where
         A: Copy + Eq + Hash,
     {
-        self.paint_into(frame, bounds, |frame, rect, fg| {
+        self.paint_into(frame, bounds, |frame, rect, fg, _| {
             content(&frame.painter.with_clip_rect(bounds), rect, fg);
         });
     }
@@ -180,8 +196,8 @@ impl<'a, A> Button<'a, A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Button<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let (label, font) = (self.label, self.font);
-        self.paint_into(frame, bounds, |frame, content, color| {
+        let label = self.label;
+        self.paint_into(frame, bounds, |frame, content, color, font| {
             frame
                 .painter
                 .draw_ellipsized_clipped(bounds, content, label, font, color, true);
@@ -202,7 +218,7 @@ impl<'a, A, C> ButtonContent<'a, A, C> {
     }
 
     pub fn preferred_width(&self) -> f32 {
-        self.button.preferred_width() + SYMBOL_SIZE + SYMBOL_GAP
+        self.button.preferred_width() + SYMBOL_WIDTH
     }
 }
 
@@ -215,19 +231,17 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
             child,
             leading,
         } = self;
-        let (label, font, disclosure) = (
-            button.label,
-            button.font,
-            button.role == Role::DisclosureTriangle,
-        );
-        button.paint_into(frame, bounds, |frame, content, color| {
+        let label = button.label;
+        let disclosure = button.role == Role::DisclosureTriangle;
+        button.paint_into(frame, bounds, |frame, content, color, font| {
             let side = SYMBOL_SIZE.min(content.size().min_element()).max(0.);
             let max_text = (content.width() - side - SYMBOL_GAP).max(0.);
-            let layout = (!label.is_empty() && max_text > 0.)
-                .then(|| ellipsized_layout_font(label, font, max_text));
-            let width = layout
-                .as_ref()
-                .map_or(0., |l| l.size.x.ceil().min(max_text));
+            let layout = ellipsized_layout_font(label, font, max_text);
+            let (width, text_y) = layout.as_ref().map_or((0., 0.), |layout| {
+                frame
+                    .painter
+                    .label_placement(layout, max_text, content.center().y)
+            });
             let gap = if width > 0. { SYMBOL_GAP } else { 0. };
             let x = if disclosure {
                 content.left()
@@ -242,11 +256,9 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
             let symbol = Rect::from_xywh(symbol_x, content.center().y - side * 0.5, side, side);
             frame.draw_child(child, symbol, color);
             if let Some(layout) = layout {
-                frame.painter.draw_text(
-                    vec2(text_x, content.center().y - layout.size.y * 0.5),
-                    &layout,
-                    color,
-                );
+                frame
+                    .painter
+                    .draw_text(vec2(text_x, text_y), &layout, color);
             }
         });
     }
@@ -261,7 +273,7 @@ pub struct ButtonChild<'a, A, C> {
 impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ButtonChild<'_, A, C> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let Self { button, child } = self;
-        button.paint_into(frame, bounds, |frame, _, foreground| {
+        button.paint_into(frame, bounds, |frame, _, foreground, _| {
             frame.draw_child(child, bounds, foreground);
         });
     }

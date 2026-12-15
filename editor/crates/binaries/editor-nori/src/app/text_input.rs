@@ -185,6 +185,13 @@ impl App {
         }
     }
 
+    pub(super) fn select_search(&mut self, action: Action) {
+        self.ui.controls.focus(Some(action));
+        if let Some(field) = self.input_field() {
+            field.select_all();
+        }
+    }
+
     pub(super) fn clear_search(&mut self) {
         let action = if self
             .ui
@@ -202,17 +209,8 @@ impl App {
         } else {
             Action::MediaSearch
         };
-        self.ui.controls.focus(Some(action));
-        if let Some(field) = self.input_field() {
-            field.select_all();
-            field.insert("");
-            self.text_changed();
-            if action == Action::Search
-                && let Screen::Launcher(launcher) = &mut self.screen
-            {
-                launcher.apply_search();
-            }
-        }
+        self.select_search(action);
+        self.text("");
     }
 
     pub(super) fn search_focused(&self) -> bool {
@@ -330,6 +328,9 @@ impl App {
             }
         } else {
             match &mut self.screen {
+                Screen::Launcher(launcher) if launcher.search.text().is_empty() => {
+                    launcher.apply_search()
+                }
                 Screen::Launcher(launcher) => launcher.update_search(),
                 Screen::Editor(editor)
                     if editor.rename.is_none() && editor.property_edit.is_none() =>

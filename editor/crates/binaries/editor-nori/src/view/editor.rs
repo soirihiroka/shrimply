@@ -31,7 +31,7 @@ pub(crate) struct Layers {
     meter: Layer<Action, u64>,
     tracks: Layer<Action, ()>,
     inspector_header: Layer<Action, inspector::Header>,
-    pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
+    pub(crate) inspector: Layer<Action, (usize, [f32; 2], Option<u64>)>,
     pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
     pub(crate) playback: PlaybackControls,
 }

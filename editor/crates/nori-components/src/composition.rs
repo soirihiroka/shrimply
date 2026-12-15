@@ -35,6 +35,8 @@ pub struct ScrollView {
     pub(crate) padding: Vec2,
     pub(crate) edge_insets: [f32; 2],
     pub(crate) bar_insets: [f32; 2],
+    pub(crate) sidebar: bool,
+    stretch: f32,
 }
 
 impl From<Rect> for ScrollView {
@@ -51,7 +53,16 @@ impl ScrollView {
             padding: Vec2::ZERO,
             edge_insets: [0., 0.],
             bar_insets: [0., 0.],
+            sidebar: false,
+            stretch: 0.,
         }
+    }
+
+    /// Sidebar rows scroll behind the window controls and pinned footer.
+    pub fn sidebar(viewport: Rect, top: f32, bottom: f32) -> Self {
+        let mut view = Self::new(viewport).edge_insets(top, bottom);
+        view.sidebar = true;
+        view
     }
 
     fn update_content(&mut self) {
@@ -88,13 +99,32 @@ impl ScrollView {
         )
     }
 
+    /// Apply the list's elastic transform to content only, inside the fixed clip.
+    pub fn scrolled(mut self, list: &crate::VirtualList) -> Self {
+        self.stretch = list.stretch();
+        self
+    }
+
     pub fn clip<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
         ui.with_vertical_scroll_areas(self.viewport, self.safe_viewport(), |ui| {
-            draw(ui, self.content)
+            if self.stretch == 0. {
+                return draw(ui, self.content);
+            }
+            let transform = crate::math::scroll_transform(self.viewport, self.stretch);
+            let local = |rect| crate::math::transform_rect(transform.inverse(), rect);
+            ui.with_modal_transform(transform, |ui| {
+                ui.with_scope(
+                    |s| {
+                        s.paint_viewport = s.paint_viewport.map(local);
+                        s.scroll_viewport = s.scroll_viewport.map(local);
+                    },
+                    |ui| draw(ui, self.content),
+                );
+            });
         });
     }
 }
@@ -117,7 +147,7 @@ pub(crate) struct FrameScope<A> {
     pub(crate) scroll_viewport: Option<Rect>,
     pub(crate) modal_transform: Affine2,
     pub(crate) row_radii: [f32; 2],
-    pub(crate) action_group_inset: f32,
+    pub(crate) action_group: Option<f32>,
     pub(crate) activation_area: Option<(A, Rect)>,
     pub(crate) foreground: Option<Color>,
     pub(crate) passive: bool,
@@ -131,7 +161,7 @@ impl<A> Default for FrameScope<A> {
             scroll_viewport: None,
             modal_transform: Affine2::IDENTITY,
             row_radii: [0.; 2],
-            action_group_inset: 0.,
+            action_group: None,
             activation_area: None,
             foreground: None,
             passive: false,
@@ -176,47 +206,11 @@ impl ButtonRecord {
     }
 }
 
-struct JellyState {
-    last_pos: f32,
-    last_time: Instant,
-    stretch: f32,
-    velocity: f32,
-}
-
-impl JellyState {
-    fn step(&mut self, pos: f32, now: Instant) -> (Vec2, bool) {
-        let dt = now
-            .saturating_duration_since(self.last_time)
-            .as_secs_f32()
-            .min(0.05);
-        self.last_time = now;
-        let mut speed = 0.0;
-        if dt > 1e-4 {
-            let delta = pos - self.last_pos;
-            self.last_pos = pos;
-            speed = (delta / dt).abs().min(3200.);
-            // Velocity-driven damped spring for Apple Liquid Glass squash-and-stretch wobble.
-            let target = (speed / 1200.).min(0.26);
-            let accel = (target - self.stretch) * 280.0 - self.velocity * 13.5;
-            self.velocity += accel * dt;
-            self.stretch = (self.stretch + self.velocity * dt).clamp(-0.14, 0.30);
-        }
-        let active = speed > 1.0 || self.stretch.abs() > 0.002 || self.velocity.abs() > 0.01;
-        if dt > 1e-4 && !active {
-            self.stretch = 0.;
-            self.velocity = 0.;
-        }
-        let along = (1.0 + self.stretch).max(0.84);
-        let across = (1.0 / (1.0 + self.stretch * 0.72)).clamp(0.80, 1.16);
-        (vec2(along, across), active)
-    }
-}
-
 struct ControlEntry<A> {
     label: Option<Rc<str>>,
     button: Option<ButtonRecord>,
     motion: Option<[Transition; 3]>,
-    jelly: Option<JellyState>,
+    jelly: Option<crate::math::JellyState>,
     edit: Option<(A, Transition)>,
 }
 
@@ -252,9 +246,18 @@ impl<A> ControlEntry<A> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct GlassPress {
+    point: Vec2,
+    depth: usize,
+    start: Instant,
+    end: Option<Instant>,
+}
+
 pub struct Controls<A> {
     mount: Option<Mount>,
     entries: HashMap<(usize, A), ControlEntry<A>>,
+    glass_press: Option<GlassPress>,
     group_press: HashMap<(usize, i32, i32), (Transition, bool)>,
     hit_targets: Targets<A>,
     captured_bounds: Option<Rect>,
@@ -276,6 +279,8 @@ pub struct Controls<A> {
     pub cursor_blink: crate::text_entry::CursorBlink,
     pub window_active: bool,
     pub modal_top_inset: f32,
+    /// An attached sheet, including any sheet underneath another modal.
+    pub sheet_visible: bool,
     tooltip: tooltip::Tooltip<A>,
     deadline: Option<Instant>,
     pub animating: bool,
@@ -286,6 +291,7 @@ impl<A> Default for Controls<A> {
         Self {
             mount: None,
             entries: HashMap::new(),
+            glass_press: None,
             group_press: HashMap::new(),
             hit_targets: Targets::default(),
             captured_bounds: None,
@@ -307,6 +313,7 @@ impl<A> Default for Controls<A> {
             cursor_blink: Default::default(),
             window_active: true,
             modal_top_inset: 0.0,
+            sheet_visible: false,
             tooltip: tooltip::Tooltip::Idle,
             deadline: None,
             animating: false,
@@ -371,12 +378,18 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     pub fn begin(&mut self) {
         self.layers = LayerStats::default();
         self.deadline = None;
+        if let Some(end) = self.glass_press.and_then(|p| p.end)
+            && Instant::now().saturating_duration_since(end) >= nori_theme::GLASS_PRESS_SETTLE
+        {
+            self.glass_press = None;
+        }
         self.captured_bounds = self
             .captured()
             .and_then(|action| self.find_target(action).map(|t| t.bounds));
         self.hit_targets.begin();
         self.window_handle = None;
         self.animating = false;
+        self.sheet_visible = false;
         self.previous_depth = self.depth;
         self.depth = 0;
     }
@@ -430,7 +443,13 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     }
 
     pub fn dropdown_anchor(&self, action: A) -> Option<(Rect, Rect)> {
-        self.find_target(action)?.dropdown
+        // A popup may be drawn before the retained layer submits its targets.
+        self.recording_targets
+            .iter()
+            .rev()
+            .find(|t| t.action == action)
+            .or_else(|| self.find_target(action))?
+            .dropdown
     }
 
     pub fn focused(&self) -> Option<A> {
@@ -607,6 +626,9 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         }
         match event {
             ControlEvent::Release(point) => {
+                if let Some(press) = &mut self.glass_press {
+                    press.end.get_or_insert_with(Instant::now);
+                }
                 if let Some(value) = self.switch.as_mut().and_then(|d| d.update(point.x))
                     && let Some(action) = previous_capture
                 {
@@ -623,6 +645,12 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                 self.release_capture(previous_capture, self.depth, false);
             }
             ControlEvent::Press(point) => {
+                self.glass_press = Some(GlassPress {
+                    point,
+                    depth: self.depth,
+                    start: Instant::now(),
+                    end: None,
+                });
                 self.keyboard_focus = false;
                 let same_capture =
                     previous_capture.is_some() && previous_capture == self.captured();
@@ -636,6 +664,16 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                     let offset = self
                         .captured()
                         .and_then(|action| self.find_target(action))
+                        // Standalone checks have a centered circular ripple. Rows
+                        // and connected buttons paint across the activation area.
+                        .filter(|t| {
+                            t.group.is_some()
+                                || t.hover_bounds != t.bounds
+                                || !matches!(
+                                    t.role,
+                                    crate::Role::CheckBox | crate::Role::RadioButton
+                                )
+                        })
                         .map(|target| point - target.bounds.center())
                         .unwrap_or(Vec2::ZERO);
                     if let Some(button) = self
@@ -646,7 +684,10 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                     }
                 }
             }
-            ControlEvent::Cancel => self.release_capture(previous_capture, self.depth, true),
+            ControlEvent::Cancel => {
+                self.glass_press = None;
+                self.release_capture(previous_capture, self.depth, true);
+            }
             ControlEvent::FocusNext { .. } | ControlEvent::GroupNext { .. } => {
                 self.keyboard_focus = true;
             }
@@ -1116,6 +1157,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 selected: state.selected,
                 disabled: state.disabled,
                 role,
+                tab_stop: true,
                 toggle: false,
                 on_middle: None,
                 on_activate: None,
@@ -1184,23 +1226,33 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         action: A,
         label: &str,
         state: ButtonState,
-        [motion, press_motion, hover_motion]: [Timing; 3],
+        timing: [Timing; 3],
     ) -> (f32, f32, f32) {
-        let value = f64::from(u8::from(state.selected));
-        let entry = self
-            .controls
-            .entries
-            .entry((self.controls.depth, action))
-            .or_default();
-        entry.sync_label(label);
-        let [position, press, hover] = entry.motion.get_or_insert_with(|| {
-            [
-                Transition::new(value),
-                Transition::new(0.),
-                Transition::new(0.),
-            ]
-        });
-        let now = Instant::now();
+        let selected = f64::from(u8::from(state.selected));
+        let pressed = f64::from(u8::from(state.pressed));
+        let hovered = f64::from(u8::from(state.hovered));
+        self.animate_control(
+            action,
+            label,
+            [selected, 0., 0.],
+            [selected, pressed, hovered],
+            timing,
+        )
+    }
+
+    pub(crate) fn switch_transitions(
+        &mut self,
+        action: A,
+        label: &str,
+        state: ButtonState,
+        style: &nori_theme::SwitchStyle,
+    ) -> (f32, f32, f32) {
+        let selected = f64::from(u8::from(state.selected));
+        let pressed = f64::from(u8::from(state.pressed));
+        let mut target = selected;
+        let mut motion = style.motion;
+        let mut lift = style.press_motion.unwrap_or(motion);
+        let mut track = nori_theme::GLASS_TRACK;
         if state.pressed
             && let Some(fraction) = self
                 .controls
@@ -1208,19 +1260,64 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 .as_ref()
                 .and_then(crate::math::SwitchDrag::fraction)
         {
-            *position = Transition::new(fraction.into());
-        } else {
-            self.controls.animating |= position.advance(now, value, motion);
+            if style.glass.is_some() {
+                // SwiftUI snaps to the destination as the pointer crosses the midpoint.
+                target = f64::from(u8::from(fraction >= 0.5));
+                if target == 0. {
+                    track = nori_theme::GLASS_DRAIN;
+                }
+            } else {
+                target = fraction.into();
+                motion.duration = std::time::Duration::ZERO;
+            }
         }
-        self.controls.animating |=
-            press.advance(now, f64::from(u8::from(state.pressed)), press_motion);
-        self.controls.animating |=
-            hover.advance(now, f64::from(u8::from(state.hovered)), hover_motion);
-        (
-            position.value() as f32,
-            press.value() as f32,
-            hover.value() as f32,
+        if !state.pressed
+            && style.glass.is_some()
+            && self
+                .controls
+                .entries
+                .get(&(self.controls.depth, action))
+                .is_some_and(|e| e.jelly.is_some())
+        {
+            lift = nori_theme::SWITCH_LIFT;
+        }
+        let (track_start, track_target) = if style.glass.is_some() {
+            (selected, target)
+        } else {
+            (0., 0.)
+        };
+        self.animate_control(
+            action,
+            label,
+            [selected, 0., track_start],
+            [target, pressed, track_target],
+            [motion, lift, track],
         )
+    }
+
+    fn animate_control(
+        &mut self,
+        action: A,
+        label: &str,
+        initial: [f64; 3],
+        targets: [f64; 3],
+        timing: [Timing; 3],
+    ) -> (f32, f32, f32) {
+        let entry = self
+            .controls
+            .entries
+            .entry((self.controls.depth, action))
+            .or_default();
+        entry.sync_label(label);
+        let channels = entry
+            .motion
+            .get_or_insert_with(|| initial.map(Transition::new));
+        let now = Instant::now();
+        for ((channel, target), timing) in channels.iter_mut().zip(targets).zip(timing) {
+            self.controls.animating |= channel.advance(now, target, timing);
+        }
+        let [a, b, c] = channels.map(|channel| channel.value() as f32);
+        (a, b, c)
     }
 
     /// Paint hover and press feedback for a composite control using its
@@ -1250,25 +1347,39 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.button_surface(&button, bounds, state, opacity);
     }
 
-    pub(crate) fn jelly_scale(&mut self, action: A, pos: f32) -> Vec2 {
+    pub(crate) fn jelly_scale(&mut self, action: A, pos: f32, press: f32, switch: bool) -> Vec2 {
         if self.controls.scope.passive {
             return Vec2::ONE;
         }
-        let now = Instant::now();
+        let dragging = switch
+            && self.controls.captured() == Some(action)
+            && self
+                .controls
+                .switch
+                .as_ref()
+                .and_then(crate::math::SwitchDrag::fraction)
+                .is_some();
         let entry = self
             .controls
             .entries
             .entry((self.controls.depth, action))
             .or_default();
-        let jelly = entry.jelly.get_or_insert(JellyState {
-            last_pos: pos,
-            last_time: now,
-            stretch: 0.,
-            velocity: 0.,
-        });
-        let (scale, active) = jelly.step(pos, now);
+        if press <= 0. {
+            entry.jelly = None;
+            return Vec2::ONE;
+        }
+        // Seed a drag at the actual presentation position, including when
+        // re-grabbing during travel. Clicks only collapse the lens.
+        if switch && !dragging && entry.jelly.is_none() {
+            return Vec2::ONE;
+        }
+        let jelly = entry
+            .jelly
+            .get_or_insert_with(|| crate::math::JellyState::new(pos));
+        let (stretch, active) = jelly.step(pos, Instant::now());
         self.controls.animating |= active;
-        scale
+        let across = if switch { 1.28 } else { 1. };
+        Vec2::ONE + vec2(1., -across) * (press * stretch)
     }
 
     pub(crate) fn with_scale_around<R>(
@@ -1292,13 +1403,32 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         result
     }
 
-    pub(crate) fn group_press_scale(
-        &mut self,
-        bounds: Rect,
-        pressed: bool,
-        timing: Timing,
-        pressed_scale: f32,
-    ) -> f32 {
+    pub(crate) fn glass_light(&mut self, bounds: Rect) -> (f32, Vec2, f32) {
+        let surface = self.surface_bounds(self.hit_bounds(bounds));
+        if let Some(press) = self.controls.glass_press
+            && self.is_interactive()
+            && self.controls.is_top_modal()
+            && self.controls.depth == press.depth
+            && surface.contains(press.point)
+        {
+            let now = Instant::now();
+            let held = press
+                .end
+                .unwrap_or(now)
+                .saturating_duration_since(press.start);
+            let released = press.end.map(|end| now.saturating_duration_since(end));
+            let (scale, glow, running) = nori_theme::glass_press(bounds.width(), held, released);
+            self.controls.animating |= running;
+            let point = self
+                .surface_transform()
+                .inverse()
+                .transform_point2(press.point);
+            return (scale, point - bounds.min, glow);
+        }
+        (1., Vec2::ZERO, 0.)
+    }
+
+    pub(crate) fn group_press(&mut self, bounds: Rect, pressed: bool, timing: Timing) -> f32 {
         let key = (
             self.controls.depth,
             bounds.min.x.round() as i32,
@@ -1310,7 +1440,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             self.controls.group_press.get_mut(&key)
         };
         let Some((transition, seen)) = entry else {
-            return 1.0;
+            return 0.;
         };
         *seen = true;
         let running = transition.advance(Instant::now(), f64::from(u8::from(pressed)), timing);
@@ -1319,7 +1449,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         if !running && !pressed {
             self.controls.group_press.remove(&key);
         }
-        1.0 + (pressed_scale - 1.0) * value
+        value
     }
 
     /// Paint a button surface without mounting a second input target during an edit.
@@ -1332,14 +1462,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     ) -> (Rect, Color, f32) {
         // Dynamic lists may reuse an action slot for different content.
         let progress = button.progress.filter(|_| self.is_visible(bounds));
-        let group_inset = self.controls.scope.action_group_inset;
-        let stateful = self.controls.button_record(button);
-        let inset = button.inset + Vec2::splat(group_inset);
+        let group = self.controls.scope.action_group;
+        let grouped = group.filter(|_| !state.selected);
+        let dark = self.colors().dark;
+        let inset = button.inset + Vec2::splat(if group.is_some() { 3.5 } else { 0. });
         let face = crate::math::inset_xy(bounds, inset.x, inset.y);
         let mut style = button.style;
         // Inside a Liquid Glass action_group platter, child Action buttons share
         // the outer glass pill instead of nesting a second glass surface.
-        if group_inset > 0.0 && style.variant == nori_theme::ButtonVariant::Action {
+        if group.is_some() && style.variant == nori_theme::ButtonVariant::Action {
             style.variant = nori_theme::ButtonVariant::Text;
         }
         let visual = self.theme.button_visual(ButtonInput {
@@ -1347,7 +1478,50 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             state,
             radius: button.radius,
         });
-        let draw = stateful.animation.draw(face, &visual, state);
+        let (scale, center, glow) = if style.variant == nori_theme::ButtonVariant::Action
+            && self.theme.header_style().glass_actions
+            && !state.disabled
+        {
+            self.glass_light(face)
+        } else {
+            (1., Vec2::ZERO, 0.)
+        };
+        let interactive = style.variant == nori_theme::ButtonVariant::Action
+            && matches!(visual.surface, ButtonSurface::Glass(_))
+            && opacity == 1.;
+        let group_glass =
+            group.is_some() && matches!(self.theme.action_surface(), ButtonSurface::Glass(_));
+        let mut animation_state = state;
+        if interactive || group_glass {
+            // The shader composites the contact tint before the glow.
+            animation_state.pressed = false;
+            animation_state.hovered &= !state.pressed;
+        }
+        let stateful = self.controls.button_record(button);
+        let mut surface = Rect::from_center_size(face.center(), face.size() * scale);
+        if interactive {
+            // Align the resting glass layer independently of its label. Keep
+            // the press expansion continuous about that fixed center.
+            let device = self.painter.canvas().local_to_device();
+            let axes = device.matrix2;
+            if axes.x_axis.y == 0. && axes.y_axis.x == 0. {
+                let origin = device.transform_point2(face.min);
+                let step = vec2(axes.x_axis.x, axes.y_axis.y);
+                if step.min_element() > 0. && step == step.round() {
+                    surface = surface.translated((origin.round() - origin) / step);
+                }
+            }
+        }
+        let draw = stateful.animation.draw(surface, &visual, animation_state);
+        let placement = if interactive {
+            ButtonPlacement::Interactive {
+                center: center + face.min - draw.bounds.min,
+                glow,
+                contact: state.pressed.then_some([0., draw.bounds.width()]),
+            }
+        } else {
+            ButtonPlacement::Standalone
+        };
         let corners = self.painter.corners(draw.bounds, draw.radius);
         let canvas = self.painter.canvas();
         let rect = ika_rect(draw.bounds);
@@ -1358,9 +1532,16 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 corners,
                 visual.surface,
                 opacity * visual.surface_opacity,
-                true,
+                dark,
+                placement,
             );
-            draw.paint_state(canvas, corners, opacity);
+            if !(interactive || group_glass && state.pressed) {
+                draw.paint_state(
+                    canvas,
+                    corners,
+                    opacity * if grouped.is_some() && !dark { 0.9 } else { 1. },
+                );
+            }
             if let Some(color) = visual.focus {
                 canvas.outline(rect, corners, 2., color.alpha_multiply(opacity));
             }
@@ -1383,8 +1564,33 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 canvas.restore();
             }
         }
-        let content = crate::math::inset_xy(face, crate::button::HORIZONTAL_PADDING, 5.);
-        (content, visual.foreground, draw.scale)
+        let content = if bounds.height() < 22. && button.glass_button(&self.theme) {
+            crate::math::inset_xy(face, 6., 0.)
+        } else {
+            crate::math::inset_xy(face, crate::button::HORIZONTAL_PADDING, 5.)
+        };
+        let foreground = if let Some(glow) = grouped {
+            if state.disabled {
+                visual.foreground.alpha_multiply(if dark {
+                    0.54 + 0.14 * glow
+                } else {
+                    0.63 - 0.13 * glow
+                })
+            } else if dark && (state.hovered || state.pressed) {
+                Color::WHITE
+            } else if state.hovered && !state.pressed {
+                Color::BLACK
+            } else {
+                visual.foreground.alpha_multiply(if dark {
+                    (0.9 + 0.4 * glow).min(1.)
+                } else {
+                    1. - 0.05 * glow
+                })
+            }
+        } else {
+            visual.foreground
+        };
+        (content, foreground, draw.scale * scale)
     }
 
     pub(crate) fn paint_button(
@@ -1474,7 +1680,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color) {
-        self.paint_surface(bounds, radius, fill, self.theme.glass_style(), false);
+        // A translucent host may have native vibrancy behind only part of
+        // the window. Keep its hard boundary out of the filtered overlay.
+        self.paint_surface(bounds, radius, fill, self.theme.glass_style(), |glass| {
+            glass.overlay(self.colors().dark)
+        });
     }
 
     pub(crate) fn paint_surface(
@@ -1483,76 +1693,153 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         radius: f32,
         fill: Color,
         glass: Option<nori_theme::GlassStyle>,
-        opaque: bool,
+        material: impl FnOnce(ika::gpu::scene::materials::Glass) -> ika::gpu::scene::Material<'static>,
     ) {
         if let Some(style) = glass {
             let canvas = self.painter.canvas();
             let corners = self.painter.corners(bounds, radius);
-            let glass = glass_material(canvas, corners, style);
-            canvas.material(
-                ika_rect(bounds),
-                corners,
-                if opaque {
-                    glass.opaque()
-                } else {
-                    glass.material()
-                },
-            );
+            let glass = glass_material(canvas, corners, style, bounds.size().min_element());
+            canvas.material(ika_rect(bounds), corners, material(glass));
         } else {
             self.painter.rect_filled(bounds, radius, fill);
         }
     }
 
-    /// A GtkPaned separator overlays the trailing pane. Keep its one-pixel
-    /// stroke independent of the expanded drag target and fixed navigation.
+    /// Keep the painted separator independent of the expanded drag target.
     pub fn resize_handle(&self, split: &nori::split::Split, active: bool) -> Rect {
-        let mut bounds = split.divider;
-        match split.axis {
-            nori::split::Axis::Horizontal => bounds.max.x += 1.,
-            nori::split::Axis::Vertical => bounds.max.y += 1.,
-        }
-        self.divider(bounds, active);
+        self.split_line(split.divider, split.axis, active);
         split.hit_bounds()
     }
 
+    /// Fixed navigation sidebars have the same leading-pane edge as a draggable split.
+    pub fn sidebar_divider(&self, sidebar: Rect) {
+        if self.theme.header_style().glass_actions && sidebar.width() > 0. {
+            let edge = Rect::from_min_max(vec2(sidebar.right(), sidebar.top()), sidebar.max);
+            self.split_line(edge, nori::split::Axis::Horizontal, false);
+        }
+    }
+
+    fn split_line(&self, mut edge: Rect, axis: nori::split::Axis, active: bool) {
+        let i = match axis {
+            nori::split::Axis::Horizontal => 0,
+            nori::split::Axis::Vertical => 1,
+        };
+        if self.theme.header_style().glass_actions {
+            // NSSplitView draws one device pixel inside the leading pane.
+            let scale = self.painter.canvas().pixel_scale()[i];
+            if scale <= 0. {
+                return;
+            }
+            edge.min[i] -= scale.recip();
+        } else {
+            edge.max[i] += 1.;
+        }
+        self.divider(edge, active);
+    }
+
     pub fn divider(&self, bounds: Rect, active: bool) {
-        let colors = self.theme.palette();
-        self.painter.rect_filled(
-            bounds,
-            0.0,
-            if active {
-                colors.primary
+        let colors = self.colors();
+        let color = if active {
+            colors.primary
+        } else if self.theme.header_style().glass_actions {
+            if colors.dark {
+                Color::<f32>::WHITE.alpha_multiply(0.12)
             } else {
-                colors.border
+                Color::<f32>::BLACK.alpha_multiply(0.10)
+            }
+        } else {
+            colors.border
+        };
+        self.paint_separator(bounds, color);
+    }
+
+    pub(crate) fn paint_separator(&self, bounds: Rect, color: Color) {
+        let bounds = if self.theme.header_style().glass_actions {
+            crate::math::snap_separator(self.painter.canvas().local_to_device(), bounds)
+        } else {
+            bounds
+        };
+        self.painter.rect_filled(bounds, 0., color);
+    }
+
+    /// Draw a floating action pill with the theme's opaque fallback.
+    pub fn action_pill_surface(&self, bounds: Rect, radius: f32, opacity: f32) {
+        self.paint_action(bounds, radius, opacity, ButtonPlacement::Pill);
+    }
+
+    pub(crate) fn search_surface(&self, bounds: Rect, sidebar: bool) {
+        self.paint_action(
+            bounds,
+            bounds.height() * 0.5,
+            1.,
+            ButtonPlacement::Search { sidebar },
+        );
+    }
+
+    pub(crate) fn toolbar_surface(&self, bounds: Rect, radius: f32, center: Vec2, glow: f32) {
+        let segment = self
+            .controls
+            .captured_bounds()
+            .filter(|_| self.pointer.pressed && glow > 0.)
+            .map(|target| crate::math::transform_rect(self.surface_transform().inverse(), target))
+            .filter(|target| self.pointer.position.is_some_and(|p| target.contains(p)))
+            .map_or([0.; 2], |target| {
+                [
+                    (target.left() - bounds.left() + 2.).max(4.),
+                    (target.right() - bounds.left() - 2.).min(bounds.width() - 4.),
+                ]
+            });
+        self.paint_action(
+            bounds,
+            radius,
+            1.,
+            ButtonPlacement::Interactive {
+                center,
+                glow,
+                contact: self.pointer.pressed.then_some(segment),
             },
         );
     }
 
-    /// Paint a floating Liquid Glass action pill (or its flat unfocused /
-    /// reduce-transparency / non-glass fallback) without repeating theme checks.
-    pub fn action_pill_surface(&self, bounds: Rect, radius: f32, opacity: f32) {
+    fn paint_action(&self, bounds: Rect, radius: f32, opacity: f32, placement: ButtonPlacement) {
         paint_button_surface(
             self.painter.canvas(),
             ika_rect(bounds),
             self.painter.corners(bounds, radius),
             self.theme.action_surface(),
             opacity,
-            false,
+            self.colors().dark,
+            placement,
         );
     }
 }
 
-fn glass_material(
+enum ButtonPlacement {
+    Standalone,
+    Pill,
+    Search {
+        sidebar: bool,
+    },
+    Interactive {
+        center: Vec2,
+        glow: f32,
+        contact: Option<[f32; 2]>,
+    },
+}
+
+pub(crate) fn glass_material(
     canvas: &ika::gpu::canvas::Canvas,
     corners: ika::draw::Corners,
     style: nori_theme::GlassStyle,
+    short_side: f32,
 ) -> ika::gpu::scene::materials::Glass {
     let scale = canvas.pixel_scale().x;
     ika::gpu::scene::materials::Glass {
         corners,
         tint: style.tint,
         blur: style.blur * scale,
-        refraction: style.refraction * scale,
+        // Reserve the inner shoulder plus room for the outer ray on small pills.
+        refraction: style.refraction.min((0.5 * short_side).max(16.)) * scale,
     }
 }
 
@@ -1562,8 +1849,12 @@ fn paint_button_surface(
     corners: ika::draw::Corners,
     surface: ButtonSurface,
     opacity: f32,
-    centered_border: bool,
+    dark: bool,
+    placement: ButtonPlacement,
 ) {
+    if opacity <= 0. {
+        return;
+    }
     let style = match surface {
         ButtonSurface::Fill(color) => {
             return canvas.rect(bounds, corners, color.alpha_multiply(opacity));
@@ -1575,7 +1866,7 @@ fn paint_button_surface(
         } => {
             canvas.rect(bounds, corners, fill.alpha_multiply(opacity));
             let border = border.alpha_multiply(opacity);
-            if centered_border {
+            if matches!(placement, ButtonPlacement::Standalone) {
                 canvas.outline(bounds, corners, width, border);
             } else {
                 canvas.border(bounds, corners, width, border);
@@ -1584,33 +1875,57 @@ fn paint_button_surface(
         }
         ButtonSurface::Glass(style) => style,
     };
-    let glass = glass_material(
-        canvas,
-        corners,
-        nori_theme::GlassStyle {
-            tint: style.tint.alpha_multiply(opacity),
-            ..style
-        },
-    );
-    canvas.material(bounds, corners, glass.material());
-    // Whisper-light macOS 27 NSGlassEffectView ambient lift (~1.5% on white, not a
-    // heavy Material shadow) drawn AFTER the glass material so refraction stays clean.
-    if opacity > 0. {
-        canvas.offset_shadow(
-            bounds,
-            corners,
-            vec2(0., 3.0),
-            0.,
-            10.,
-            Color::<f32>::BLACK.alpha_multiply(0.032 * opacity),
+    let glass = glass_material(canvas, corners, style, bounds.width().min(bounds.height()));
+    let interactive = match placement {
+        ButtonPlacement::Interactive {
+            center,
+            glow,
+            contact,
+        } => Some(glass.interactive(dark, style.frost, center.to_array(), glow, contact)),
+        ButtonPlacement::Search { sidebar } => Some(glass.search(dark, style.frost, sidebar)),
+        _ => None,
+    };
+    let floating = interactive.is_some();
+    if let Some(material) = interactive {
+        let padding = ika::gpu::scene::materials::Glass::INTERACTIVE_PADDING;
+        // Interpolate around the optical center so the rim and its normal
+        // are independent of the origin of a retained row.
+        let origin = bounds.center();
+        canvas.save();
+        canvas.translate(Vec2::from_array(origin.to_array()));
+        canvas.material(
+            bounds
+                .translate(-origin.to_vector())
+                .inflate(padding, padding),
+            ika::draw::Corners::Round(0.),
+            material,
         );
+        canvas.restore();
+    } else {
+        canvas.material(bounds, corners, glass.action(dark, opacity));
+    }
+    // Shadows follow the glass so the filter cannot sample its own outline.
+    canvas.offset_shadow(
+        bounds,
+        corners,
+        vec2(0., 3.0),
+        0.,
+        10.,
+        Color::<f32>::BLACK.alpha_multiply(0.018 * opacity),
+    );
+    if !dark && !floating {
+        let edge = if style.tint.a > 0.75 {
+            Color::<f32>::new(style.tint.r, style.tint.g, style.tint.b, 1.)
+        } else {
+            Color::<f32>::BLACK.alpha_multiply(0.08)
+        };
         canvas.offset_shadow(
             bounds,
             corners,
-            vec2(0., 0.5),
+            Vec2::ZERO,
+            0.5,
             0.,
-            1.5,
-            Color::<f32>::BLACK.alpha_multiply(0.022 * opacity),
+            edge.alpha_multiply(opacity),
         );
     }
 }

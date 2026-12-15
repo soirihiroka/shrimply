@@ -113,7 +113,7 @@ impl RowGroup {
                                 let line =
                                     hbar(slot, y, 1.).outset(vec2(-self.style.separator_inset, 0.));
                                 if line.width() > 0. {
-                                    ui.painter.rect_filled(line, 0., separator);
+                                    ui.paint_separator(line, separator);
                                 }
                             }
                         } else {

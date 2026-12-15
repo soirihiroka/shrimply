@@ -89,18 +89,28 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
         state: nori_theme::ButtonState,
     ) {
         let mut style = frame.theme.switch_style(state);
-        let (position, press, _) = frame.control_transitions(
-            self.action,
-            self.label,
-            state,
-            [
-                style.motion,
-                style.press_motion.unwrap_or(style.motion),
-                style.motion,
-            ],
-        );
-        let (position, press) = (position.clamp(0., 1.), press.max(0.));
-        if position != f32::from(u8::from(self.checked)) {
+        let (position, press, track) =
+            frame.switch_transitions(self.action, self.label, state, &style);
+        let position = if style.glass.is_some() {
+            position
+        } else {
+            position.clamp(0., 1.)
+        };
+        let press = press.max(0.);
+        if style.glass.is_some() {
+            let off = if state.selected {
+                frame
+                    .theme
+                    .switch_style(nori_theme::ButtonState {
+                        selected: false,
+                        ..state
+                    })
+                    .track
+            } else {
+                style.track
+            };
+            style.track = nori_theme::glass_switch_track(frame.colors(), off, press, track);
+        } else if position != f32::from(u8::from(self.checked)) {
             let other = frame.theme.switch_style(nori_theme::ButtonState {
                 selected: !self.checked,
                 ..state
@@ -110,16 +120,14 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
             } else {
                 1. - position
             };
-            if style.glass.is_some() || style.icon.is_some() {
+            if let (Some(from), Some(to)) = (other.icon, style.icon) {
                 style.track = other.track.lerp(style.track, progress);
                 style.thumb = other.thumb.lerp(style.thumb, progress);
-                if let (Some(from), Some(to)) = (other.icon, style.icon) {
-                    style.icon = Some(from.lerp(to, progress));
-                    style.outline = style
-                        .outline
-                        .or(other.outline)
-                        .map(|c| c.alpha_multiply(1. - position));
-                }
+                style.icon = Some(from.lerp(to, progress));
+                style.outline = style
+                    .outline
+                    .or(other.outline)
+                    .map(|c| c.alpha_multiply(1. - position));
             } else if progress < 1. {
                 style = other;
             }
@@ -131,23 +139,26 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
         let track = Rect::from_center_size(bounds.center(), style.size() * scale);
         let radius = track.height() * 0.5;
         let thumb_radius = style.thumb_size * scale * 0.5;
+        // The Material outline, press expansion and icon use a 24-unit thumb.
+        let material_scale = thumb_radius / 12.;
         let travel_x = (position - 0.5) * style.travel * scale;
         let thumb_center = vec2(track.center().x + travel_x, track.center().y);
-        let wobble = style
-            .glass
-            .map(|_| frame.jelly_scale(self.action, travel_x));
+        let stretch = if style.glass.is_some() {
+            frame.jelly_scale(self.action, position * style.travel, press, true)
+        } else {
+            Vec2::ONE
+        };
         frame.with_disabled_layer(state.disabled && style.icon.is_none(), |frame| {
             let painter = &frame.painter;
             let canvas = painter.canvas();
             painter.rect_filled(track, radius, style.track);
             if let Some(outline) = style.outline {
-                painter.stroke_inside(track, radius, 2. * scale, outline);
+                painter.stroke_inside(track, radius, 2. * material_scale, outline);
             }
             painter.rect_filled(track, radius, style.state_layer);
             if let Some(glass) = style.glass {
-                let wobble = wobble.unwrap_or(Vec2::ONE);
-                let base = glass.size(press) * scale;
-                let lens = Rect::from_center_size(thumb_center, base * wobble);
+                let size = glass.size(press) * scale * stretch;
+                let lens = Rect::from_center_size(thumb_center, size);
                 GlassHandle::new(glass, style.thumb, press)
                     .settings(frame.theme.glass_settings())
                     .paint(canvas, lens, scale);
@@ -165,10 +176,14 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
                     );
                 }
                 if let Some(ink) = style.icon {
-                    canvas.circle(thumb_center, thumb_radius + 2. * scale * press, style.thumb);
+                    canvas.circle(
+                        thumb_center,
+                        thumb_radius + 2. * material_scale * press,
+                        style.thumb,
+                    );
                     canvas.save();
                     canvas.transform(Affine2::from_scale_angle_translation(
-                        Vec2::splat(scale / 60.),
+                        Vec2::splat(material_scale / 60.),
                         0.,
                         thumb_center,
                     ));

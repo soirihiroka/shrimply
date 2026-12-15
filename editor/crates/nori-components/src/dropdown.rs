@@ -3,7 +3,7 @@ use crate::{
     button::Radius,
     canvas::{FontId, Rect, TextEnvironment, Vec2, ika_rect, vec2},
     icon,
-    math::{inset_x, is_empty, lerp, open_exit_progress},
+    math::{hbar, inset_x, is_empty, lerp, open_exit_progress},
     text_entry::TextEntry,
 };
 mod navigation;
@@ -24,37 +24,107 @@ pub struct DropdownSurface<'a> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn popover_surface(&self, panel: Rect, native: Option<DropdownSurface<'_>>) {
-        let style = self.theme.dropdown_style();
+        self.menu_surface(panel, native, None, &self.theme.dropdown_style());
+    }
+
+    pub(crate) fn menu_surface(
+        &self,
+        panel: Rect,
+        native: Option<DropdownSurface<'_>>,
+        arrow: Option<Rect>,
+        style: &DropdownStyle,
+    ) {
+        use ika::draw::Corners;
+        use ika::gpu::{canvas::Canvas, scene::materials::Popover};
+
         let canvas = self.painter.canvas();
-        if native.is_some() && style.glass.is_some() {
-            // The desktop behind a separate swapchain is not our backdrop.
-            self.painter.rect_filled(panel, style.radius, style.surface);
-        }
-        if let Some((view, bounds)) = native.and_then(|surface| surface.backdrop) {
-            canvas.save();
-            canvas.clip_rect(ika_rect(panel), self.painter.corners(panel, style.radius));
-            canvas.image_view_clamped(
-                ika_rect(panel),
-                ika_rect(bounds),
-                view,
-                1.,
-                ika::gpu::canvas::ImageSampling::Linear,
-            );
-            canvas.restore();
-        }
-        self.paint_surface(
-            panel,
-            style.radius,
-            style.surface,
-            style.glass,
-            native.is_some(),
-        );
-        self.painter
-            .offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
-        if style.glass.is_none() {
+        let painter = if style.glass_size.is_some() {
+            crate::canvas::Painter::new(canvas)
+        } else {
             self.painter
-                .stroke_inside(panel, style.radius, 1.0, style.border);
+        };
+        let backdrop = native.and_then(|surface| surface.backdrop);
+        let pointed = arrow.map(|a| {
+            let shape = Popover {
+                panel: ika_rect(panel),
+                radius: style.radius,
+                center: a.center().x,
+                inset: if a.top() < panel.top() {
+                    -a.height()
+                } else {
+                    a.height()
+                },
+            };
+            (shape, shape.panel.union(&ika_rect(a)))
+        });
+        let fill = |color| {
+            if let Some((shape, bounds)) = pointed {
+                canvas.material(bounds, Corners::Round(0.), shape.ink(color, 0.));
+            } else {
+                painter.rect_filled(panel, style.radius, color);
+            }
+        };
+        let paint = || {
+            let Some(style_glass) = style.glass else {
+                return fill(style.surface);
+            };
+            let lens = painter.corners(panel, style.radius);
+            let (bounds, corners) = pointed.map_or((ika_rect(panel), lens), |(_, bounds)| {
+                (bounds, Corners::Round(0.))
+            });
+            let glass = crate::composition::glass_material(
+                canvas,
+                lens,
+                style_glass,
+                panel.size().min_element(),
+            );
+            let material = glass.menu(
+                self.colors().dark,
+                style_glass.frost,
+                pointed.map(|(p, _)| p),
+                backdrop.is_some(),
+            );
+            canvas.material(bounds, corners, material);
+        };
+        if let Some((view, bounds)) = backdrop.filter(|_| style.glass.is_some()) {
+            // Filter the entire popup drawable. Mask only the result, so the
+            // glass can bend pixels from outside the menu into its rim.
+            let [width, height] = canvas.size();
+            let drawable = crate::math::transform_rect(
+                canvas.local_to_device().inverse(),
+                Rect::from_xywh(0., 0., width as f32, height as f32),
+            );
+            canvas.mask(
+                || {
+                    canvas.image_view_clamped(
+                        ika_rect(drawable),
+                        ika_rect(bounds),
+                        view,
+                        1.,
+                        ika::gpu::canvas::ImageSampling::Linear,
+                    );
+                    paint();
+                },
+                || fill(Color::WHITE),
+            );
+        } else {
+            paint();
         }
+        let width = if style.glass_size.is_some() { 0.5 } else { 1. };
+        if let Some((shape, bounds)) = pointed {
+            for &(y, spread, blur, alpha) in style.shadows {
+                let pad = Canvas::shadow_padding(vec2(0., y), spread, blur);
+                canvas.material(
+                    bounds.inflate(pad, pad),
+                    Corners::Round(0.),
+                    shape.shadow(Color::<f32>::BLACK.alpha_multiply(alpha), y, spread, blur),
+                );
+            }
+            canvas.material(bounds, Corners::Round(0.), shape.ink(style.border, width));
+            return;
+        }
+        painter.offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
+        painter.stroke_inside(panel, style.radius, width, style.border);
     }
 }
 
@@ -397,7 +467,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         state: &mut DropdownState,
     ) -> (DropdownStyle, FontId) {
         let mut style = frame.theme.dropdown_style();
-        let line = FontId::body().line_height();
+        let body = crate::combo_row::picker_font(style);
+        let line = body.line_height();
         style.row_height = style.row_height.max(line + style.row_gap);
         style.search_height = style.search_height.max(line);
         if self.context {
@@ -407,6 +478,16 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             if matches!(style.indicator, DropdownIndicator::AfterLabel) {
                 style.indicator = DropdownIndicator::Trailing;
             }
+        }
+        let glass_commands = state.commands
+            && !state.bottom_sheet
+            && self.search.is_none()
+            && style.glass_size.is_some();
+        if glass_commands && !self.context {
+            // The 9.75pt tip stops 3.25pt short of the trigger.
+            style.placement = DropdownPlacement::BelowCenter;
+            style.gap = 13.;
+            style.arrow_width = 28.;
         }
         if self.search.is_some() {
             style.gap = 0.;
@@ -428,11 +509,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let overlay =
             !state.bottom_sheet && matches!(style.placement, DropdownPlacement::OverSelected);
         let semibold = self.search.is_some() && !overlay && !state.bottom_sheet;
-        let font = if semibold {
-            FontId::body().semibold()
-        } else {
-            FontId::body()
-        };
+        let font = if semibold { body.semibold() } else { body };
         let columns = MenuColumns {
             indicator: style.indicator_size + style.indicator_gap,
             leading: matches!(style.indicator, DropdownIndicator::Leading),
@@ -444,9 +521,21 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if state.columns != columns || !self.stable_labels {
             state.measured = 0..0;
         }
+        if glass_commands && !columns.checks {
+            // Without a check column the labels align with the separator.
+            style.row_padding = style.separator_inset;
+            style.minimum_width = 2. * style.radius + style.arrow_width;
+        }
         state.columns = columns;
         if overlay && !state.commands && state.search.is_none() {
             state.anchor_index = self.selected;
+            if self.search.is_none() && style.glass_size.is_some() && self.selected.is_some() {
+                // A picker fits its longest value, including compact choices like Yes/No.
+                style.minimum_width = 0.;
+                if state.viewport == 0. && state.highlighted.is_none() {
+                    state.keyboard = true;
+                }
+            }
         }
         state.row_height = style.row_height;
         state.separator_height = style.separator_height;
@@ -518,34 +607,40 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                 viewport.min,
                 vec2(viewport.width(), style.search_height.min(viewport.height())),
             );
+            // The menu already supplies the glass background.
             TextField::new(search)
+                .background(frame.theme.entry_style(true).background)
                 .autofocus()
                 .placeholder(hint)
                 .show_search(frame, field, action, clear, hint);
             viewport.min.y = (viewport.top() + header).min(viewport.bottom());
         }
-        if state.bottom_sheet && !state.commands && state.viewport > 0. {
-            let metrics = MenuMetrics::new(style, state, font);
-            let card = Rect::from_min_size(viewport.min, vec2(viewport.width(), state.viewport));
-            let gap = frame.theme.row_group_style().gap;
-            let rows = state.visible.clone().map(|index| {
-                let start = state.top(index) - state.list.offset;
-                (index, start..start + style.row_height - gap)
-            });
-            RowGroup::new(&frame.theme).show_layout(frame, card, rows, |frame, index, slot| {
-                metrics.draw_row(frame, state, index, slot, (self.options)(index))
-            });
-        } else {
-            frame.with_clip(viewport, |frame| {
+        state.list.bounce_when_short = self.search.is_some() && self.count > 0;
+        let offset = crate::scrollbar::scroll_offset(frame, &mut state.list);
+        let view = ScrollView::new(viewport).scrolled(&state.list);
+        view.clip(frame, |frame, _| {
+            if state.bottom_sheet && !state.commands && state.viewport > 0. {
+                let metrics = MenuMetrics::new(style, state, font);
+                let card =
+                    Rect::from_min_size(viewport.min, vec2(viewport.width(), state.viewport));
+                let gap = frame.theme.row_group_style().gap;
+                let rows = state.visible.clone().map(|index| {
+                    let start = state.top(index) - offset;
+                    (index, start..start + style.row_height - gap)
+                });
+                RowGroup::new(&frame.theme).show_layout(frame, card, rows, |frame, index, slot| {
+                    metrics.draw_row(frame, state, index, slot, (self.options)(index))
+                });
+            } else {
                 let draw_page = |frame: &mut Frame<'_, A, T>,
                                  page: &DropdownState,
                                  options: OptionFn<'a, A>,
-                                 x: f32| {
+                                 origin: Vec2| {
                     let metrics = MenuMetrics::new(style, page, font);
                     for index in page.visible.clone() {
                         let slot = Rect::from_xywh(
-                            viewport.left() + x,
-                            viewport.top() + page.top(index) - page.list.offset,
+                            origin.x,
+                            origin.y + page.top(index),
                             viewport.width(),
                             style.row_height,
                         );
@@ -559,22 +654,31 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                         -viewport.width()
                     };
                     let x = (travel * (1. - t)).round();
+                    let previous = slide
+                        .previous
+                        .list
+                        .displaced_offset(frame.theme.scroll_behavior());
                     frame.without_input(|frame| {
-                        draw_page(frame, slide.previous, slide.options, x - travel)
+                        draw_page(
+                            frame,
+                            slide.previous,
+                            slide.options,
+                            viewport.min + vec2(x - travel, -previous),
+                        )
                     });
                     x
                 } else {
                     0.
                 };
-                draw_page(frame, state, self.options, x);
-            });
-        }
+                draw_page(frame, state, self.options, viewport.min + vec2(x, -offset));
+            }
+        });
         viewport.max.x = panel.right();
         let top_inset = (style.radius * 0.65 - (viewport.top() - panel.top())).max(0.);
         let bottom_inset = (style.radius * 0.65 - (panel.bottom() - viewport.bottom())).max(0.);
         ScrollView::new(viewport)
             .scrollbar_insets(top_inset, bottom_inset)
-            .overlay(frame, &mut state.list);
+            .paint_overlay(frame, &mut state.list);
     }
 
     /// A host may supply a separate surface for the resolved panel. Its canvas
@@ -650,8 +754,15 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let (panel, anchor, pointing, shrink) =
             self.layout_popover(&style, state, available, header, list_extent, slide, font);
         let arrow = |panel: Rect| {
+            if style.glass_size.is_some() && panel.width() < style.radius * 2. + style.arrow_width {
+                return None;
+            }
             pointing.then(|| {
-                let half = (style.arrow_width * 0.5).min(panel.width() * 0.25);
+                let half = if style.glass_size.is_some() {
+                    style.arrow_width * 0.5
+                } else {
+                    (style.arrow_width * 0.5).min(panel.width() * 0.25)
+                };
                 let inset = (style.radius + half).min(panel.width() * 0.5);
                 let x = anchor
                     .center()
@@ -708,8 +819,10 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     progress,
                     back_transform * base_transform,
                     |frame| {
-                        frame.popover_surface(panel, native);
-                        if let Some(arrow) = arrow(panel) {
+                        let arrow = arrow(panel);
+                        let glass = style.glass_size.is_some();
+                        frame.menu_surface(panel, native, arrow.filter(|_| glass), &style);
+                        if let Some(arrow) = arrow.filter(|_| !glass) {
                             let (base, tip) = if opens_below {
                                 (arrow.bottom() + 2., arrow.top())
                             } else {
@@ -760,7 +873,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let chrome = header + pad2;
         let below = (available.bottom() - anchor.bottom() - style.gap).max(0.0);
         let above = (anchor.top() - available.top() - style.gap).max(0.0);
-        let opens_below = if self.context {
+        let opens_below = if self.context || (pointing && style.glass_size.is_some()) {
             below >= above || below >= list_extent + pad2
         } else {
             below >= style.row_height + chrome || below >= above
@@ -790,7 +903,13 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if let Some(slide) = self.slide {
             state.inherit_surface(slide.previous);
         }
-        let natural_width = state.label_width + pad2 + style.row_padding * 2.;
+        let trailing = if self.search.is_none() && style.glass_size.is_some() && selected.is_some()
+        {
+            style.indicator_gap
+        } else {
+            0.
+        };
+        let natural_width = state.label_width + pad2 + style.row_padding * 2. + trailing;
         let width = if (pointing || selected.is_some()) && !style.match_trigger_width {
             natural_width
         } else {
@@ -819,8 +938,9 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
         .clamp(available.left(), available.right() - width);
         let y = if let Some(index) = selected {
-            let offset =
-                (index as f32 * style.row_height).min((surface_height - style.row_height).max(0.));
+            let offset = state
+                .top(index)
+                .min((surface_height - style.row_height).max(0.));
             anchor.center().y - style.padding - header - offset - style.row_height * 0.5
         } else if opens_below {
             anchor.bottom() + style.gap
@@ -941,20 +1061,21 @@ impl<'a> MenuMetrics<'a> {
         label.min.x = (label.left() + meta.start).min(content.right());
         label.max.x = (label.right() - meta.end - badge_space).max(label.left());
         if state.sections.binary_search(&index).is_ok() {
-            let (left, right) = if style.separator_align_label {
-                (label.left(), content.right())
-            } else {
-                (
-                    slot.left() + style.separator_inset,
-                    slot.right() - style.separator_inset,
-                )
-            };
+            let mut line = inset_x(slot, style.separator_inset);
+            if style.separator_align_label {
+                line.min.x = line.left().max(label.left());
+                line.max.x = line.right().min(content.right());
+            }
             let y = slot.top() - (style.separator_height + 1.) * 0.5;
-            frame.painter.rect_filled(
-                Rect::from_xywh(left, y, (right - left).max(0.), 1.),
-                0.,
-                frame.colors().border,
-            );
+            let colors = frame.colors();
+            let color = if style.glass_size.is_some() {
+                colors
+                    .foreground
+                    .alpha_multiply(if colors.dark { 0.15 } else { 0.12 })
+            } else {
+                colors.border
+            };
+            frame.paint_separator(hbar(line, y, 1.), color);
         }
         let role = if self.commands {
             meta.metadata
@@ -993,7 +1114,11 @@ impl<'a> MenuMetrics<'a> {
             );
         }
         if item.disabled {
-            foreground = foreground.alpha_multiply(0.5);
+            foreground = foreground.alpha_multiply(if style.glass_size.is_some() {
+                0.30
+            } else {
+                0.5
+            });
         }
         let clipped =
             (slot.height() < self.line_height).then(|| frame.painter.with_clip_rect(slot));
@@ -1044,6 +1169,16 @@ impl<'a> MenuMetrics<'a> {
         } else {
             return;
         };
+        if symbol == "object-select-symbolic" && style.glass_size.is_some() {
+            let scale = size / 12.;
+            let center = vec2(x + size * 0.5, slot.center().y) + vec2(-0.75, 0.75) * scale;
+            let p = |x, y| center + vec2(x, y) * scale;
+            painter.rounded_stroke(
+                &[p(-3.75, 0.), p(-1., 3.25), p(3.75, -3.5)],
+                crate::canvas::Stroke::new(1.75 * scale, foreground),
+            );
+            return;
+        }
         icon(
             painter,
             symbol,

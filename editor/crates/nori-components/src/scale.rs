@@ -215,12 +215,17 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         bounds: Rect,
         state: ButtonState,
     ) -> Option<(Rect, ScaleStyle)> {
-        let (_, press, hover) = frame.control_motion(
-            self.action,
-            self.label,
-            state,
-            frame.theme.button_appearance().spatial_timing,
-        );
+        let motion = frame.theme.button_appearance().spatial_timing;
+        let lift = if matches!(
+            frame.theme.scale_style(0., 0.).detail,
+            ThumbDetail::Glass(_)
+        ) {
+            nori_theme::GLASS_LIFT
+        } else {
+            motion
+        };
+        let (_, press, hover) =
+            frame.control_transitions(self.action, self.label, state, [motion, lift, motion]);
         let style = frame.theme.scale_style(hover.clamp(0., 1.), press.max(0.));
         let vertical = self.axis == Axis::Vertical;
         let orient = |along, across| {
@@ -233,26 +238,24 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let length = self.axis.coordinate(bounds.size());
         let inset = style.inset.min(length * 0.5);
         let at = |distance| bounds.center() + orient(distance - length * 0.5, 0.);
-        let value = (length - 2. * inset) * self.fraction;
-        let (extent, center) = if let ThumbDetail::Glass(glass) = style.detail {
-            let split = inset + value;
-            let limit = (glass.expanded.x * 0.5).min(length * 0.5);
-            (split, at(split.clamp(limit, length - limit)))
-        } else {
-            let extent = inset + value.floor();
-            (extent, at(extent))
-        };
         let fine = state.pressed && frame.controls.slider.is_some_and(|s| s.fine());
         let thickness = if fine {
             style.fine_thickness
         } else {
             style.thickness
         };
-        let raw_size = if matches!(style.detail, ThumbDetail::Glass(_)) {
-            let wobble = frame.jelly_scale(self.action, self.axis.coordinate(center - bounds.min));
-            vec2(style.size.x * wobble.x, style.size.y * wobble.y)
+        let (extent, center, raw_size) = if matches!(style.detail, ThumbDetail::Glass(_)) {
+            // The input range and fill stay fixed as the lens expands.
+            let (fill, position) =
+                crate::math::glass_slider(length, inset, self.fraction, thickness * 0.5);
+            let stretch = frame.jelly_scale(self.action, position, press, false);
+            // Stretch around the grab point. At the stops the outer edge
+            // stays anchored as the lens first expands and then rebounds.
+            let offset = inset * (1. - 2. * self.fraction) * (stretch.x - 1.);
+            (fill, at(position + offset), style.size * stretch)
         } else {
-            style.size
+            let extent = inset + ((length - 2. * inset) * self.fraction).floor();
+            (extent, at(extent), style.size)
         };
         let painter = &frame.painter;
         let bar = |from: f32, to: f32, ink| {

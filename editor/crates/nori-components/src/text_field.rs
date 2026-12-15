@@ -1,6 +1,6 @@
 use crate::{
     Button, ButtonStyle, Component, Frame, Icon, Role, ScrollView, Theme,
-    canvas::{Color, FontId, Rect, Vec2, corners, ika_rect, vec2},
+    canvas::{Color, FontId, Rect, Stroke, Vec2, corners, ika_rect, vec2},
     layout::{Item, row},
     math::{hbar, inset_x, inset_xy, is_empty, lerp, square_at},
     text_entry::{EntryGeometry, EntryStyle, TextEntry},
@@ -15,6 +15,7 @@ pub struct TextField<'a> {
     focus_progress: Option<f32>,
     autofocus: bool,
     search: bool,
+    alert_style: Option<nori_theme::EntryStyle>,
     font: FontId,
     alignment: f32,
     trailing: f32,
@@ -33,6 +34,7 @@ impl<'a> TextField<'a> {
             focus_progress: None,
             autofocus: false,
             search: false,
+            alert_style: None,
             inline: false,
             background: None,
             foreground: None,
@@ -66,21 +68,48 @@ impl<'a> TextField<'a> {
         clear: A,
         label: &str,
     ) {
+        let glass = frame.theme.header_style().glass_actions;
         const CLEAR_SIZE: f32 = 22.;
-        let show_clear = !self.entry.text().is_empty() && bounds.width() >= 3. * CLEAR_SIZE;
-        self = self.search();
+        let side = if glass { bounds.height() } else { CLEAR_SIZE };
+        let show_clear = !self.entry.text().is_empty() && bounds.width() >= side + 2. * CLEAR_SIZE;
+        self.search = true;
+        let style = self.style(&frame.theme, bounds);
         if show_clear {
-            self.trailing = CLEAR_SIZE;
+            self.trailing = if glass {
+                (side - style.horizontal_padding).max(0.)
+            } else {
+                side
+            };
         }
         self.show(frame, bounds, action, label, Role::SearchInput);
-        if show_clear {
-            let slot = square_at(
-                vec2(
-                    bounds.right() - frame.theme.entry_style(true).horizontal_padding - 8.,
-                    bounds.center().y,
-                ),
-                CLEAR_SIZE,
-            );
+        if !show_clear {
+            return;
+        }
+        let inset = if glass {
+            side * 0.5
+        } else {
+            style.horizontal_padding + 8.
+        };
+        let slot = square_at(vec2(bounds.right() - inset, bounds.center().y), side);
+        if glass {
+            // The entire trailing cell activates clear, including the space
+            // around the 13 pt symbol. Leave the cross transparent over glass.
+            let state = frame.control_state(clear, slot, false, false);
+            frame.register_control(clear, "Clear Search", slot, state, Role::Button);
+            if let Some(target) = frame.last_target(clear) {
+                target.tab_stop = false;
+            }
+            let ink = if state.pressed {
+                frame.colors().foreground
+            } else {
+                style.icon
+            };
+            let symbol = crate::math::search_clear_path(slot.center() + Vec2::Y * 0.5);
+            frame
+                .painter
+                .canvas()
+                .fill(&symbol, ink, ika::draw::FillRule::EvenOdd);
+        } else {
             frame.draw(
                 Button::new("Clear Search", clear)
                     .style(ButtonStyle::TEXT)
@@ -103,11 +132,6 @@ impl<'a> TextField<'a> {
         let focused = !disabled
             && (frame.controls.focused() == Some(action)
                 || (self.autofocus && self.entry.geometry.is_none()));
-        let role = if self.entry.is_password() {
-            Role::PasswordInput
-        } else {
-            Role::TextInput
-        };
         self.inline = true;
         let entry = frame.theme.entry_style(false);
         let inset = if entry.filled_row.is_some() { 16. } else { 12. };
@@ -177,9 +201,43 @@ impl<'a> TextField<'a> {
             frame.draw(self, area);
         } else {
             frame.with_activation_area(action, bounds, |ui| {
-                self.show(ui, area, action, label, role)
+                self.show(ui, area, action, label, Role::TextInput)
             });
         }
+    }
+
+    /// Present a single prompt in the extra slot of an alert.
+    pub fn show_alert<A: Copy + Eq + Hash, T: Theme>(
+        mut self,
+        frame: &mut Frame<'_, A, T>,
+        mut bounds: Rect,
+        action: A,
+        label: &str,
+    ) {
+        if frame.theme.header_style().glass_actions {
+            let mut style = frame.theme.entry_style(false);
+            // The focus ring surrounds the 24 pt bezel. The text starts 6 pt inside.
+            bounds = bounds.outset(vec2(style.focus_width - 12., style.focus_width));
+            style.horizontal_padding = 6. + style.focus_width;
+            let dark = frame.colors().dark;
+            style.background = if dark {
+                Color::from_rgb8(22, 22, 22).alpha_multiply(0.84)
+            } else {
+                Color::<f32>::WHITE.alpha_multiply(0.85)
+            };
+            style.focus = if dark {
+                Color::from_rgb8(28, 168, 255).alpha_multiply(0.50)
+            } else {
+                frame.colors().primary.alpha_multiply(0.50)
+            };
+            style.placeholder = frame.colors().foreground.alpha_multiply(0.5);
+            self.alert_style = Some(style);
+            if self.entry.geometry.is_none() {
+                self.entry.select_all();
+            }
+        }
+        self.autofocus()
+            .show(frame, bounds, action, label, Role::TextInput);
     }
 
     /// Register one target for keyboard, pointer, IME and accessibility.
@@ -230,7 +288,9 @@ impl<'a> TextField<'a> {
                 frame.colors().primary,
             );
         }
-        let role = if self.entry.is_multiline() {
+        let role = if self.entry.is_password() {
+            Role::PasswordInput
+        } else if self.entry.is_multiline() {
             Role::MultilineTextInput
         } else {
             role
@@ -244,11 +304,22 @@ impl<'a> TextField<'a> {
     }
 
     pub fn text_bounds(&self, bounds: Rect, theme: &impl Theme) -> Rect {
-        self.slots(bounds, theme)[1]
+        self.slots(bounds, theme, self.style(theme, bounds))[1]
     }
 
-    fn slots(&self, bounds: Rect, theme: &impl Theme) -> [Rect; 2] {
-        let style = theme.entry_style(self.search);
+    fn style(&self, theme: &impl Theme, bounds: Rect) -> nori_theme::EntryStyle {
+        let mut style = self
+            .alert_style
+            .unwrap_or_else(|| theme.entry_style(self.search));
+        if self.search && theme.header_style().glass_actions {
+            // Native 28 pt sidebar and 36 pt toolbar fields start text
+            // 28 and 32 pt from the leading edge, respectively.
+            style.horizontal_padding = (bounds.height() * 0.5 - 6.).max(0.);
+        }
+        style
+    }
+
+    fn slots(&self, bounds: Rect, theme: &impl Theme, style: nori_theme::EntryStyle) -> [Rect; 2] {
         let mut content = if self.entry.is_read_only() {
             bounds
         } else {
@@ -286,22 +357,46 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             return;
         }
         let palette = frame.colors();
-        let style = frame.theme.entry_style(self.search);
-        let [symbol, text] = self.slots(bounds, &frame.theme);
+        let style = self.style(&frame.theme, bounds);
+        let glass_search = self.search && frame.theme.header_style().glass_actions;
+        let [symbol, text] = self.slots(bounds, &frame.theme, style);
         let cursor_alpha = if self.entry.is_read_only() {
             0.
         } else {
             if !self.inline {
                 let focus_t = self.focus_progress.unwrap_or(f32::from(self.focused));
-                frame.paint_entry(
-                    bounds,
-                    style,
-                    self.background.unwrap_or(style.background),
-                    focus_t,
-                    1.,
-                );
+                if self.alert_style.is_some() {
+                    let background = self.background.unwrap_or(style.background);
+                    let inset = Vec2::splat(style.focus_width);
+                    let inner = bounds.outset(-inset);
+                    frame.painter.rect_filled(inner, 6., background);
+                    frame.painter.stroke_inside(
+                        inner,
+                        6.,
+                        1.,
+                        style.border.alpha_multiply(1. - focus_t),
+                    );
+                    let ring = bounds.outset(Vec2::splat((1. - focus_t) * 5.));
+                    let outer = frame.painter.corners(ring, style.horizontal_padding);
+                    frame.field_focus(ring, [outer; 2], style, focus_t);
+                } else {
+                    frame.paint_entry(bounds, style, self.background, focus_t, 1.);
+                }
             }
-            if self.search {
+            if glass_search {
+                let offset = if frame.controls.in_modal() {
+                    vec2(0., 0.5)
+                } else {
+                    vec2(-2.5, 0.5)
+                };
+                let center = symbol.center() + offset - Vec2::splat(1.5);
+                let stroke = Stroke::new(1.15, style.icon);
+                frame.painter.circle_stroke(center, 4.5, stroke);
+                frame.painter.rounded_stroke(
+                    &[center + Vec2::splat(3.2), center + Vec2::splat(6.5)],
+                    Stroke::new(1.5, style.icon),
+                );
+            } else if self.search {
                 crate::icon(&frame.painter, "system-search-symbolic", symbol, style.icon);
             }
             let (cursor_alpha, next) = self.entry.cursor_alpha(
@@ -313,6 +408,38 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             }
             cursor_alpha
         };
+        let (selection_bg, selection_fg, caret) = if self.alert_style.is_some() || glass_search {
+            let accent = frame.colors().primary;
+            if palette.dark {
+                (Color::from_rgb8(63, 99, 139), Color::WHITE, accent)
+            } else {
+                (Color::<f32>::WHITE.lerp(accent, 0.30), Color::BLACK, accent)
+            }
+        } else {
+            (
+                palette.primary,
+                palette.on_primary,
+                self.foreground.unwrap_or(palette.foreground),
+            )
+        };
+        let foreground = if glass_search {
+            let ink = if palette.dark {
+                Color::<f32>::WHITE
+            } else {
+                Color::<f32>::BLACK
+            };
+            ink.alpha_multiply(
+                match (frame.controls.in_modal(), self.focused, palette.dark) {
+                    (true, true, false) => 0.675,
+                    (true, false, true) => 0.9,
+                    (false, false, true) => 0.50,
+                    (false, false, false) => 0.55,
+                    _ => 0.85,
+                },
+            )
+        } else {
+            palette.foreground
+        };
         self.entry.draw(
             &frame.painter,
             text,
@@ -323,9 +450,16 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                 placeholder: self.placeholder,
                 placeholder_color: style.placeholder,
                 focused: self.focused,
-                foreground: self.foreground.unwrap_or(palette.foreground),
-                selection_bg: palette.primary,
-                selection_fg: palette.on_primary,
+                foreground: self.foreground.unwrap_or(foreground),
+                round_mask: frame.theme.header_style().glass_actions,
+                selection_bg,
+                selection_fg,
+                caret: if glass_search {
+                    style.focused_label
+                } else {
+                    caret
+                },
+                glass_search,
             },
         );
         if let Some(at) = self.entry.touch_deadline() {
@@ -351,7 +485,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         &self,
         bounds: Rect,
         style: nori_theme::EntryStyle,
-        background: Color,
+        background: Option<Color>,
         focus_progress: f32,
         amount: f32,
     ) {
@@ -369,13 +503,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let shape = make_shape(0.);
         let canvas = self.painter.canvas();
         let rect = ika_rect(bounds);
-        if matches!(style.shape, Shape::Capsule)
-            && self.theme.header_style().glass_actions
-            && !self.controls.in_modal()
-        {
-            self.action_pill_surface(bounds, short * 0.5, amount);
+        let glass =
+            matches!(style.shape, Shape::Capsule) && self.theme.header_style().glass_actions;
+        if glass && background.is_none() {
+            self.search_surface(bounds, self.controls.in_modal());
         } else {
-            canvas.rect(rect, shape, background.alpha_multiply(amount));
+            canvas.rect(
+                rect,
+                shape,
+                background
+                    .unwrap_or(style.background)
+                    .alpha_multiply(amount),
+            );
         }
         let focus = focus_progress.clamp(0., 1.);
         if focus < 0.999 && !style.border.is_transparent() {
@@ -392,6 +531,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 (1. - focus) * 5.0
             } else {
                 0.
+            };
+            let expand = if glass {
+                let inset = if self.controls.in_modal() { 0.5 } else { 0. };
+                expand + style.focus_width - inset
+            } else {
+                expand
             };
             let focus_bounds = bounds.outset(Vec2::splat(expand));
             let focus_shape = make_shape(expand);
@@ -556,7 +701,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for EditableLabel<'_, A> {
                 let focused = self.draft.as_ref().is_none_or(|(draft, action, _)| {
                     draft.geometry.is_none() || frame.controls.focused() == Some(*action)
                 });
-                frame.paint_entry(bounds, style, style.background, f32::from(focused), amount);
+                frame.paint_entry(
+                    bounds,
+                    style,
+                    Some(style.background),
+                    f32::from(focused),
+                    amount,
+                );
             }
         }
         let mut measured_value = None;

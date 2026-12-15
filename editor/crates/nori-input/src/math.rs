@@ -16,7 +16,7 @@ pub struct Slider {
     pub start: f32,
     pub travel: f32,
     pub vertical: bool,
-    /// Track the pointer directly, even if the thumb has stopped at an edge.
+    /// Show the live drag value while waiting for the host to update.
     pub follow_pointer: bool,
 }
 
@@ -28,7 +28,6 @@ pub struct SliderDrag {
     travel: f32,
     fine: bool,
     page: bool,
-    pending_track_origin: Option<f32>,
     pub live_fraction: Option<f32>,
 }
 
@@ -58,9 +57,6 @@ impl Slider {
             travel,
             fine: shift && on_thumb,
             page: shift && !on_thumb,
-            // Merely picking up a clamped thumb must not seek. Switch to
-            // the absolute track position when it actually starts moving.
-            pending_track_origin: (on_thumb && self.follow_pointer && !shift).then_some(self.start),
             live_fraction: self.follow_pointer.then_some(start),
         }
     }
@@ -75,19 +71,6 @@ impl SliderDrag {
         if self.page {
             return self.start;
         }
-        if let Some(track) = self.pending_track_origin {
-            let movement = position[self.axis] - self.origin;
-            let from_fill = position[self.axis] - (track + self.start * self.travel);
-            // The grab can start ahead of the fill under a stopped thumb.
-            // Wait until the pointer crosses it instead of reversing direction.
-            if movement * from_fill > 0. {
-                self.pending_track_origin = None;
-                self.origin = track;
-                self.start = 0.;
-            } else if !shift {
-                return self.start;
-            }
-        }
         let delta = (position[self.axis] - self.origin) / self.travel;
         // GtkRange keeps the grab offset and uses quarter speed for scales.
         let value = (self.start + if self.fine { delta * 0.25 } else { delta }).clamp(0., 1.);
@@ -95,7 +78,6 @@ impl SliderDrag {
             *fraction = value;
         }
         if shift != self.fine {
-            self.pending_track_origin = None;
             self.origin = position[self.axis];
             self.start = value;
             self.fine = shift;

@@ -14,13 +14,15 @@ pub use colors::Colors;
 pub use resolved::ResolvedTheme;
 mod math;
 pub use math::{
-    EDGE_BOUNCE_PEAK, OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, edge_bounce,
-    overshoot_distance, rubber_band, rubber_band_inverse,
+    EDGE_BOUNCE_PEAK, GLASS_DRAIN, GLASS_LIFT, GLASS_PRESS_SETTLE, GLASS_TRACK,
+    OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, SWITCH_LIFT, edge_bounce, glass_press,
+    glass_switch_track, loading_indicator, overshoot_distance, refresh_spin_progress, rubber_band,
+    rubber_band_inverse, scroll_stretch, stretch_impulse,
 };
 mod presets;
 mod scale;
 mod scroll_effect;
-pub use scale::{GlassHandleStyle, ScaleStyle, ThumbDetail};
+pub use scale::{GlassControlSize, GlassHandleStyle, ScaleStyle, ThumbDetail};
 mod switch;
 
 use panko::{Color, Vec2};
@@ -35,9 +37,9 @@ pub use button::{
     Radius,
 };
 pub use ika_fonts::typography::Typography;
-pub use presets::SurfaceShapes;
+pub use presets::{MATERIAL_DESKTOP, SurfaceShapes};
 pub use scroll_effect::{
-    RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollVisual,
+    RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollVisual, SwipeRefresh,
 };
 pub use switch::{SwitchShadow, SwitchStyle};
 
@@ -75,6 +77,8 @@ pub struct ButtonAppearance {
     pub timing: Timing,
     pub spatial_timing: Timing,
     pub pressed_scale: f32,
+    /// Explicit press color for buttons with a fixed face independent of the label.
+    pub pressed_overlay: Option<Color>,
     pub pressed_radius: Option<f32>,
     pub selected_radius: Option<f32>,
     pub ripple: bool,
@@ -86,6 +90,7 @@ impl ButtonAppearance {
         timing: BACKGROUND_TIMING,
         spatial_timing: BACKGROUND_TIMING,
         pressed_scale: 1.0,
+        pressed_overlay: None,
         pressed_radius: None,
         selected_radius: None,
         ripple: false,
@@ -121,6 +126,8 @@ pub struct Palette {
     pub list_radius: f32,
     pub primary: Color,
     pub on_primary: Color,
+    pub primary_container: Color,
+    pub on_primary_container: Color,
     pub error: Color,
     pub on_error: Color,
     pub border: Color,
@@ -136,6 +143,17 @@ pub enum SpinnerStyle {
     #[default]
     Circular,
     Radial,
+    Expressive,
+}
+
+impl SpinnerStyle {
+    /// Diameter for a standalone activity indicator, in logical points.
+    pub const fn default_diameter(self) -> f32 {
+        match self {
+            Self::Radial => 24.,
+            Self::Circular | Self::Expressive => 32.,
+        }
+    }
 }
 
 /// Increment and decrement stay separate accessible buttons in both presentations.
@@ -215,7 +233,7 @@ pub struct ModalStyle {
     pub motion: Timing,
     pub exit: Timing,
     pub shadow: f32,
-    pub scrim_opacity: f32,
+    pub scrim: Color,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
 
@@ -232,7 +250,10 @@ impl ModalStyle {
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
-        scrim_opacity: 0.38,
+        scrim: Color {
+            a: 0.38,
+            ..Color::BLACK
+        },
         outer_padding: |_| Vec2::ZERO,
     };
 }
@@ -245,6 +266,7 @@ impl Default for ModalStyle {
 
 #[derive(Clone, Copy)]
 pub struct DropdownStyle {
+    pub glass_size: Option<GlassControlSize>,
     pub glass: Option<GlassStyle>,
     pub surface: Color,
     pub foreground: Color,
@@ -290,6 +312,8 @@ pub struct DropdownStyle {
 
 #[derive(Clone, Copy)]
 pub struct GlassStyle {
+    /// Liquid Glass face and blur-fill blend, independent of accent opacity.
+    pub frost: f32,
     pub blur: f32,
     pub refraction: f32,
     pub tint: Color,
@@ -330,6 +354,7 @@ pub enum DropdownIndicator {
 
 impl DropdownStyle {
     pub(crate) const BASE: Self = Self {
+        glass_size: None,
         glass: None,
         surface: Color::TRANSPARENT,
         foreground: Color::TRANSPARENT,
@@ -770,27 +795,6 @@ impl Style {
 
     pub fn scroll_behavior(self) -> ScrollBehavior {
         self.spec().scroll_behavior
-    }
-
-    fn scroll_visual(self, effect: ScrollEffect, colors: Palette) -> ScrollVisual {
-        let (surface, glyph, metrics) = match self {
-            Self::LiquidGlass => (
-                Color::TRANSPARENT,
-                RefreshGlyph::RadialBars,
-                Some((48.0, 22.0)),
-            ),
-            Self::MaterialExpressive | Self::Adwaita => {
-                (colors.surface, RefreshGlyph::Circular, None)
-            }
-        };
-        scroll_effect::resolve(
-            effect,
-            self.scroll_behavior(),
-            colors.foreground,
-            surface,
-            glyph,
-            metrics,
-        )
     }
 }
 

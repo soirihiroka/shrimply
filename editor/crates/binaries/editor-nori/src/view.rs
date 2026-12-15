@@ -11,6 +11,7 @@ pub use loading::LoadingImage;
 pub(crate) mod settings;
 
 pub use launcher::{Layout as LauncherLayout, Metrics as LauncherMetrics};
+pub(super) use nori_ui::scrollbar::scroll_offset;
 
 use crate::{
     app::{Action, App, Screen},
@@ -239,7 +240,10 @@ pub fn draw(
             } else if revision.playback.is_none() {
                 ui.draw(
                     nori_ui::Spinner::default(),
-                    Rect::from_center_size(preview.center(), Vec2::splat(32.)),
+                    Rect::from_center_size(
+                        preview.center(),
+                        Vec2::splat(ui.theme.spinner_style().default_diameter()),
+                    ),
                 );
             }
         } else {
@@ -353,7 +357,10 @@ pub fn draw(
             ui.controls.modal();
             ui.draw(
                 nori_ui::Spinner::default(),
-                Rect::from_center_size(content_bounds.center(), Vec2::splat(32.)),
+                Rect::from_center_size(
+                    content_bounds.center(),
+                    Vec2::splat(ui.theme.spinner_style().default_diameter()),
+                ),
             );
         } else if let Some(dialog) = &mut app.ui.dialog {
             if dialog.properties().is_some()
@@ -553,6 +560,8 @@ pub fn draw(
         content_bounds,
     );
     ui.finish(content_bounds);
+    #[cfg(target_os = "macos")]
+    window.set_sheet_visible(ui.controls.sheet_visible);
     if let Some(action) = app.ui.restore_dropdown_focus.take().or(popup_focus) {
         ui.controls.focus(Some(action));
     }
@@ -572,11 +581,4 @@ pub fn draw(
     }
     canvas.restore();
     canvas
-}
-
-pub(super) fn scroll_offset(ui: &mut Ui<'_>, list: &mut nori_ui::VirtualList) -> f32 {
-    let behavior = ui.theme.scroll_behavior();
-    list.set_scroll_behavior(behavior);
-    ui.controls.animating |= list.advance_overscroll();
-    list.displaced_offset(behavior)
 }

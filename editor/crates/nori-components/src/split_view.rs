@@ -60,6 +60,7 @@ impl SplitView {
             slide.settle(false);
             let split = self.resolve(bounds).split;
             draw(ui, Some(split.leading), Some(split.trailing));
+            ui.sidebar_divider(split.leading);
             return;
         }
         if *page == NavigationPage::Both {

@@ -54,11 +54,17 @@ struct EdgeBounce {
     velocity: f32,
     limit: f32,
     coefficient: f32,
+    stretch: bool,
     started_at: Instant,
 }
 
 impl EdgeBounce {
     fn sample(self, elapsed: std::time::Duration) -> f32 {
+        if self.stretch {
+            return nori_theme::stretch_impulse(self.velocity, elapsed)
+                .clamp(-self.limit, self.limit)
+                * self.coefficient;
+        }
         nori_theme::edge_bounce(self.velocity, self.limit, self.coefficient, elapsed)
     }
 }
@@ -102,6 +108,8 @@ impl ScrollVelocity {
 #[derive(Default)]
 pub struct VirtualList {
     pub offset: f32,
+    /// Allow an elastic gesture even when all rows fit in the viewport.
+    pub bounce_when_short: bool,
     limit: f32,
     viewport: f32,
     overlay: Overlay,
@@ -111,12 +119,17 @@ pub struct VirtualList {
     bounce: Option<EdgeBounce>,
     velocity: ScrollVelocity,
     refresh_rest: f32,
-    refresh_dismissing: bool,
+    refresh_pull: bool,
+    refresh_trigger: Option<Instant>,
+    refresh_held: bool,
+    refresh_started: Option<(Instant, bool)>,
+    refresh_dismissing: Option<Instant>,
     momentum_absorbed: bool,
 }
 
 #[derive(Default)]
 struct Overlay {
+    undershoot: Transition,
     viewport: Option<Rect>,
     bar: Option<Scrollbar>,
     transform: Affine2,
@@ -135,6 +148,13 @@ impl VirtualList {
 
     pub fn limit(&self) -> f32 {
         self.limit
+    }
+
+    /// Fade the top shadow independently of content motion, including on reversal.
+    pub fn undershoot(&mut self, animating: &mut bool, timing: nori_theme::Timing) -> f32 {
+        let shadow = &mut self.overlay.undershoot;
+        *animating |= shadow.advance(Instant::now(), f64::from(self.offset > 0.), timing);
+        shadow.value() as f32
     }
 
     /// Keep the content position when a pane is hidden, but release its input.
@@ -308,6 +328,7 @@ impl VirtualList {
             limit: self.limit,
             viewport: self.viewport,
             behavior: self.behavior,
+            bounce_when_short: self.bounce_when_short,
             ..Self::default()
         };
     }
@@ -327,14 +348,24 @@ impl VirtualList {
     }
 
     pub fn is_refresh_dismissing(&self) -> bool {
-        self.refresh_dismissing
+        self.refresh_dismissing.is_some()
+    }
+
+    pub fn refresh_exit_elapsed(&self) -> Option<std::time::Duration> {
+        self.refresh_dismissing.map(|start| start.elapsed())
     }
 
     pub fn pull_progress(&self) -> f32 {
-        if self.bounce.is_some() || self.refresh_dismissing {
+        if !self.refresh_pull || self.bounce.is_some() || self.is_refresh_dismissing() {
             return 0.;
         }
-        (self.overscroll() / self.behavior.refresh_threshold.max(1.0)).clamp(0.0, 1.0)
+        // UIRefreshControl arms at 92, 129 and 173⅓ pt for 460, 650 and
+        // 874 pt viewports. Keep the theme minimum for very short views.
+        let mut threshold = self.behavior.refresh_threshold;
+        if self.behavior.displace_content {
+            threshold = threshold.max(self.viewport * 0.198);
+        }
+        (self.overscroll() / threshold.max(1.)).clamp(0., 1.)
     }
 
     /// Effective scroll offset including elastic content displacement when enabled.
@@ -351,6 +382,46 @@ impl VirtualList {
         self.behavior = behavior;
     }
 
+    /// Keep the loading indicator at its threshold until the refresh completes.
+    pub fn set_refreshing(&mut self, refreshing: bool, displaced_height: f32) {
+        let rest = if !refreshing || self.offset > 1. {
+            0.
+        } else if self.behavior.displace_content {
+            displaced_height
+        } else {
+            self.behavior.refresh_threshold
+        };
+        self.set_refresh_rest(rest);
+    }
+
+    /// Elapsed time and whether a pull started the indicator.
+    pub fn refresh_animation(&self) -> Option<(std::time::Duration, bool)> {
+        if let Some(start) = self.refresh_trigger {
+            return Some((start.elapsed(), true));
+        }
+        self.refresh_started
+            .filter(|_| self.refresh_rest > 0. || self.is_refresh_dismissing())
+            .map(|(start, pull)| (start.elapsed(), pull))
+    }
+
+    /// Signed vertical scale delta. A top pull assigned to refresh belongs
+    /// exclusively to its indicator, while a fling always stretches the list.
+    pub fn stretch(&self) -> f32 {
+        if !self.behavior.stretch_content || self.limit <= 0. {
+            return 0.;
+        }
+        let distance = self.overscroll();
+        if distance > 0.
+            && (self.refresh_pull || self.refresh_rest > 0. || self.is_refresh_dismissing())
+        {
+            return 0.;
+        }
+        nori_theme::scroll_stretch(
+            distance / self.behavior.pull_multiplier.max(0.01),
+            self.viewport,
+        )
+    }
+
     /// Set the resting top displacement while a pull-to-refresh is active.
     /// Transitions smoothly using the theme spring when entering or leaving refresh.
     pub fn set_refresh_rest(&mut self, rest: f32) {
@@ -358,24 +429,54 @@ impl VirtualList {
         if (self.refresh_rest - rest).abs() <= f32::EPSILON {
             return;
         }
+        let now = Instant::now();
         let current = self.overscroll();
         self.bounce = None;
-        self.refresh_dismissing = self.refresh_rest > 0.0 && rest == 0.0;
+        self.refresh_dismissing = (self.refresh_rest > 0.0 && rest == 0.0).then_some(now);
+        // Scrolling away and back during one held pull restores the same wheel.
+        if rest > 0.
+            && self.refresh_rest == 0.
+            && (!self.refresh_held || self.refresh_trigger.is_some())
+        {
+            let pull = self.refresh_trigger.take();
+            self.refresh_started = Some((pull.unwrap_or(now), pull.is_some()));
+        }
         self.refresh_rest = rest;
         if self.pull == 0.0 {
+            let timing = self
+                .behavior
+                .swipe_refresh
+                .map_or(self.behavior.rebound, |swipe| {
+                    if self.is_refresh_dismissing() {
+                        swipe.scale_down
+                    } else {
+                        swipe.settle
+                    }
+                });
             self.rebound = Transition::new(f64::from(current));
-            let _ = self
-                .rebound
-                .advance(Instant::now(), f64::from(rest), self.behavior.rebound);
+            self.rebound.advance(now, f64::from(rest), timing);
         }
     }
 
     fn rubber_band_limit(&self) -> f32 {
+        // A refresh pull stretches over the viewport. Ordinary edge bounces
+        // and nested scroll views keep their own shorter travel limit.
+        let viewport = if self.refresh_pull { self.viewport } else { 0. };
         self.behavior
             .overshoot_limit
             .unwrap_or(self.behavior.refresh_threshold * 2.0)
             .max(self.behavior.refresh_threshold * 1.5)
+            .max(viewport)
             .max(1.0)
+    }
+
+    fn pull_rate(&self) -> f32 {
+        if self.refresh_pull
+            && let Some(swipe) = self.behavior.swipe_refresh
+        {
+            return swipe.drag_rate;
+        }
+        self.behavior.pull_multiplier
     }
 
     pub fn overscroll(&self) -> f32 {
@@ -387,7 +488,7 @@ impl VirtualList {
                     self.behavior.pull_multiplier,
                 )
             } else {
-                -self.pull * self.behavior.pull_multiplier
+                -self.pull * self.pull_rate()
             }
         } else if let Some(bounce) = self.bounce {
             bounce.sample(Instant::now().saturating_duration_since(bounce.started_at))
@@ -415,7 +516,7 @@ impl VirtualList {
                 self.rebound = Transition::new(f64::from(self.refresh_rest));
             }
             if self.refresh_rest == 0.0 {
-                self.refresh_dismissing = false;
+                self.refresh_dismissing = None;
             }
             return false;
         }
@@ -423,7 +524,7 @@ impl VirtualList {
             self.rebound
                 .advance(now, f64::from(self.refresh_rest), self.behavior.rebound);
         if !running && self.refresh_rest == 0.0 {
-            self.refresh_dismissing = false;
+            self.refresh_dismissing = None;
         }
         running
     }
@@ -446,11 +547,9 @@ impl VirtualList {
         }
         match input {
             ScrollInput::Gesture => {
-                if self.limit <= 0. {
-                    self.scroll(delta, false);
-                } else {
-                    self.scroll(delta, behavior.overshoot_limit.is_some());
-                }
+                let elastic = behavior.overshoot_limit.is_some()
+                    && (self.limit > 0. || (self.bounce_when_short && behavior.displace_content));
+                self.scroll_by(delta, elastic, false);
             }
             ScrollInput::Momentum => self.scroll_unheld(delta, true),
             ScrollInput::Wheel => self.scroll_unheld(delta, false),
@@ -481,9 +580,10 @@ impl VirtualList {
             self.overlay.slider.reveal();
             self.offset = clamped;
             self.bounce = None;
+            self.refresh_pull = false;
             if self.refresh_rest == 0.0 {
                 self.rebound = Transition::new(0.0);
-                self.refresh_dismissing = false;
+                self.refresh_dismissing = None;
             }
         }
         if overflow != 0.0 {
@@ -497,10 +597,16 @@ impl VirtualList {
                 && self.pull == 0.0
             {
                 let scale = if momentum { 1.0 } else { 0.5 };
+                self.refresh_pull = false;
                 self.bounce = Some(EdgeBounce {
                     velocity: self.velocity.impact(overflow) * scale,
-                    limit: self.rubber_band_limit(),
+                    limit: if self.behavior.stretch_content {
+                        self.viewport
+                    } else {
+                        self.rubber_band_limit()
+                    },
                     coefficient: self.behavior.pull_multiplier,
+                    stretch: self.behavior.stretch_content,
                     started_at: now,
                 });
             }
@@ -510,6 +616,25 @@ impl VirtualList {
     /// Return whether the content moved so a nested viewport can pass
     /// unused wheel input up to its parent.
     pub fn scroll(&mut self, delta: f32, gesture: bool) -> bool {
+        self.scroll_by(delta, gesture, gesture)
+    }
+
+    /// Apply one drag delta. A displaced refresh control fires as soon as
+    /// it crosses the threshold. Other styles commit in end_gesture.
+    pub fn pull_to_refresh(&mut self, delta: f32, refreshing: bool) -> bool {
+        self.scroll(delta, !refreshing || self.refresh_held);
+        if self.refresh_held || self.refresh_trigger.is_none() {
+            return false;
+        }
+        self.refresh_held = true;
+        true
+    }
+
+    pub fn refresh_held(&self) -> bool {
+        self.refresh_held
+    }
+
+    fn scroll_by(&mut self, delta: f32, gesture: bool, refresh: bool) -> bool {
         if !delta.is_finite() || !self.limit.is_finite() {
             return false;
         }
@@ -521,7 +646,11 @@ impl VirtualList {
         self.momentum_absorbed = false;
         if gesture && self.pull == 0.0 {
             let current = self.overscroll();
-            if (current - self.refresh_rest).abs() > 0.05 {
+            // Neither a fling's stretch nor a closing overlay is drag distance.
+            let ignore_overlay = !self.behavior.displace_content
+                && (self.is_refresh_dismissing()
+                    || (current > 0. && refresh && !self.refresh_pull));
+            if !ignore_overlay && (current - self.refresh_rest).abs() > 0.05 {
                 self.pull = if self.behavior.displace_content {
                     nori_theme::rubber_band_inverse(
                         current,
@@ -529,20 +658,25 @@ impl VirtualList {
                         self.behavior.pull_multiplier,
                     )
                 } else {
-                    -current / self.behavior.pull_multiplier.max(0.01)
+                    -current / self.pull_rate().max(0.01)
                 };
             }
         }
         self.bounce = None;
-        self.refresh_dismissing = false;
+        self.refresh_dismissing = None;
         let remaining = self.offset.clamp(0.0, self.limit) + delta + self.pull;
         self.offset = remaining.clamp(0.0, self.limit);
         if self.refresh_rest == 0.0 || self.pull != 0.0 {
             self.rebound = Transition::new(f64::from(self.refresh_rest));
         }
+        self.refresh_pull = refresh && remaining < 0.;
         self.pull = if gesture {
             let limit = if self.behavior.displace_content {
                 self.rubber_band_limit() * 4.0 / self.behavior.pull_multiplier.max(0.01)
+            } else if self.refresh_pull {
+                3. * self.behavior.refresh_threshold / self.pull_rate().max(0.01)
+            } else if self.behavior.stretch_content {
+                self.viewport
             } else {
                 self.behavior
                     .overshoot_limit
@@ -554,16 +688,37 @@ impl VirtualList {
         } else {
             0.0
         };
+        if !self.refresh_held {
+            self.arm_refresh(self.behavior.displace_content && self.pull_progress() >= 1.);
+        }
         self.offset != old
     }
 
+    fn arm_refresh(&mut self, armed: bool) {
+        if armed {
+            self.refresh_trigger.get_or_insert_with(Instant::now);
+        } else {
+            self.refresh_trigger = None;
+        }
+    }
+
     pub fn end_gesture(&mut self, cancelled: bool) -> bool {
+        let committed = std::mem::take(&mut self.refresh_held);
         if self.pull == 0.0 {
             return false;
         }
         let pulled = self.overscroll();
-        let refresh = !cancelled && self.pull < 0.0 && self.pull_progress() >= 1.0;
+        let refresh = !committed && !cancelled && self.pull < 0.0 && self.pull_progress() >= 1.0;
+        if !committed {
+            self.arm_refresh(refresh);
+        }
         self.rebound = Transition::new(f64::from(pulled));
+        if self.refresh_pull
+            && !refresh
+            && let Some(swipe) = self.behavior.swipe_refresh
+        {
+            self.rebound.advance(Instant::now(), 0., swipe.settle);
+        }
         self.pull = 0.0;
         self.momentum_absorbed = true;
         self.velocity.clear();

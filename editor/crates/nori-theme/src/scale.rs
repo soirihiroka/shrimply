@@ -40,25 +40,58 @@ pub struct GlassHandleStyle {
     pub dispersion: f32,
 }
 
-impl GlassHandleStyle {
-    /// macOS 27 SwiftUI Slider thumb (`20x16` resting capsule, expanding ~1.55x
-    /// into a clear magnifying LiftLayer lens with outward lip flare and no aberration).
-    pub const SLIDER: Self = Self {
-        resting: Vec2::new(20., 16.),
-        expanded: Vec2::new(31., 24.),
-        refraction: 0.36,
-        dispersion: 0.0,
-    };
+/// Measured macOS switch and slider metrics. Their tracks and lifted
+/// handles change independently across control sizes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum GlassControlSize {
+    Mini,
+    Small,
+    Regular,
+    Large,
+}
 
-    /// macOS 27 SwiftUI Form Switch thumb (`21x13` resting inside a `36x16` track,
-    /// expanding ~1.56x into Apple's centered LiftLayer droplet with crystal halo
-    /// and subtle chromatic rim dispersion).
-    pub const SWITCH: Self = Self {
-        resting: Vec2::new(21., 13.),
-        expanded: Vec2::new(33., 21.),
-        refraction: -0.34,
-        dispersion: 0.24,
-    };
+impl GlassControlSize {
+    pub(crate) const fn switch(self) -> (GlassHandleStyle, f32, f32) {
+        let (resting, expanded, padding, travel) = match self {
+            Self::Mini => ((21., 13.), (35., 22.), 1.5, 12.),
+            Self::Small => ((26., 16.), (42., 27.), 2., 14.),
+            Self::Regular => ((32., 20.), (52., 32.5), 2., 18.),
+            Self::Large => ((38., 23.), (61., 39.), 2.5, 21.),
+        };
+        (
+            GlassHandleStyle {
+                resting: Vec2::new(resting.0, resting.1),
+                expanded: Vec2::new(expanded.0, expanded.1),
+                refraction: -0.34,
+                dispersion: 0.24,
+            },
+            padding,
+            travel,
+        )
+    }
+
+    const fn slider(self) -> (GlassHandleStyle, f32) {
+        let (resting, expanded, thickness) = match self {
+            Self::Mini => ((16., 12.), (22., 17.), 4.),
+            Self::Small => ((18., 14.), (24.5, 19.5), 4.),
+            Self::Regular => ((20., 16.), (27., 22.), 6.),
+            Self::Large => ((24., 20.), (32., 27.), 6.),
+        };
+        (
+            GlassHandleStyle {
+                resting: Vec2::new(resting.0, resting.1),
+                expanded: Vec2::new(expanded.0, expanded.1),
+                refraction: 0.36,
+                dispersion: 0.,
+            },
+            thickness,
+        )
+    }
+}
+
+impl GlassHandleStyle {
+    pub const SWITCH: Self = GlassControlSize::Mini.switch().0;
+    pub const SLIDER: Self = GlassControlSize::Regular.slider().0;
 
     pub fn size(self, press: f32) -> Vec2 {
         self.resting.lerp(self.expanded, press.max(0.))
@@ -119,18 +152,20 @@ impl ScaleStyle {
                 };
             }
             Style::LiquidGlass => {
-                let glass = GlassHandleStyle::SLIDER;
-                style.thickness = 6.;
+                let (glass, thickness) = theme
+                    .glass_control_size
+                    .unwrap_or(GlassControlSize::Regular)
+                    .slider();
+                style.thickness = thickness;
                 style.fine_thickness = 8.;
                 style.track =
                     palette
                         .foreground
-                        .alpha_multiply(if palette.dark { 0.18 } else { 0.10 });
-                style.highlight = palette.primary;
+                        .alpha_multiply(if palette.dark { 0.105 } else { 0.11 });
+                style.highlight = crate::math::glass_highlight(palette, press);
                 style.size = glass.size(press);
-                // Reserve the expanded thumb once. Pressing must never move its center.
-                style.track_inset = (glass.expanded.x - glass.resting.x) / 2.;
-                style.inset = style.track_inset;
+                // The track is full width. The resting thumb defines its endpoints.
+                style.inset = glass.resting.x * 0.5;
                 style.detail = ThumbDetail::Glass(glass);
             }
         }

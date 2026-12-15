@@ -2138,6 +2138,12 @@ impl TextEntry {
     pub(crate) fn draw(&mut self, painter: &Painter<'_>, bounds: Rect, style: EntryStyle<'_>) {
         let font = style.font;
         font.sync_style(&mut self.font);
+        let round_mask = self.password && style.round_mask;
+        if round_mask {
+            // NSSecureTextField uses a 5/8 em advance. Keep hit testing,
+            // scrolling and selection on exactly the same pitch as the dots.
+            self.font.tracking = self.font.size * 0.625 - font.width(BULLET);
+        }
         self.caret = None;
         if !style.focused {
             self.preedit = None;
@@ -2189,16 +2195,43 @@ impl TextEntry {
             || layout.size.y > bounds.height();
         let clipped = needs_clip.then(|| painter.with_clip_rect(bounds));
         let painter = clipped.as_deref().unwrap_or(painter);
+        let paint_text = |painter: &Painter<'_>, color| {
+            if round_mask {
+                let count = masked.len() / BULLET.len();
+                let pitch = layout.size.x / count.max(1) as f32;
+                let first = ((bounds.left() - origin.x) / pitch).floor() as usize;
+                let end = ((bounds.right() - origin.x) / pitch).ceil() as usize;
+                for i in first..end.min(count) {
+                    let center = vec2(
+                        origin.x + (i as f32 + 0.5) * pitch,
+                        bounds.center().y + pitch / 26.,
+                    );
+                    painter.circle_filled(center, pitch * 0.36, color);
+                }
+            } else {
+                painter.draw_text(origin, &layout, color);
+            }
+        };
         if empty {
             painter.draw_ellipsized(bounds, style.placeholder, font, style.placeholder_color);
         } else {
-            painter.draw_text(origin, &layout, style.foreground);
+            paint_text(painter, style.foreground);
         }
         if !style.focused {
             return;
         }
         let x = (origin.x + caret).clamp(bounds.left(), bounds.right() - 1.0);
-        let area = Rect::from_xywh(x, origin.y + line.y0 as f32, 1., (line.y1 - line.y0) as f32);
+        let (left, width) = if style.glass_search {
+            (x - 1., 2.)
+        } else {
+            (x, 1.)
+        };
+        let area = Rect::from_xywh(
+            left,
+            origin.y + line.y0 as f32,
+            width,
+            (line.y1 - line.y0) as f32,
+        );
         self.caret =
             (!self.read_only && area.bottom() > bounds.top() && area.top() < bounds.bottom())
                 .then_some(area);
@@ -2207,15 +2240,13 @@ impl TextEntry {
         if anchor != cursor {
             for selected in range_rects(at(anchor, anchor_affinity), at(cursor, affinity)) {
                 painter.rect_filled(selected, 0.0, style.selection_bg);
-                painter
-                    .with_clip_rect(selected)
-                    .draw_text(origin, &layout, style.selection_fg);
+                paint_text(&painter.with_clip_rect(selected), style.selection_fg);
             }
         } else if show_cursor && !self.read_only {
             painter.rect_filled(
                 area,
-                0.0,
-                style.foreground.alpha_multiply(style.cursor_alpha),
+                width - 1.,
+                style.caret.alpha_multiply(style.cursor_alpha),
             );
         }
         if let Some(mark) = &self.preedit {
@@ -2237,6 +2268,9 @@ pub(crate) struct EntryStyle<'a> {
     pub placeholder: &'a str,
     pub focused: bool,
     pub foreground: Color,
+    pub round_mask: bool,
+    pub glass_search: bool,
+    pub caret: Color,
     pub selection_bg: Color,
     pub selection_fg: Color,
 }

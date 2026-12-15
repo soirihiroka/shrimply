@@ -29,7 +29,7 @@ use nori_components::{
     layout::Revealer,
     scale::Scale,
     text_entry::{Movement, TextEntry},
-    theme::{GlassSettings, ScrollEffect},
+    theme::GlassSettings,
 };
 use nori_winit::{ResizeBorder, WindowBuilder, WindowHost};
 use panko::{Affine2, Color};
@@ -37,7 +37,7 @@ use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, ModifiersState, NamedKey},
     window::{CursorIcon, Window, WindowId},
 };
 
@@ -281,6 +281,8 @@ impl Gpu {
     }
 }
 
+const DEFAULT_SWITCHES: [bool; 6] = [true, false, true, true, false, true];
+
 struct DemoState {
     style: Style,
     dark: bool,
@@ -292,6 +294,7 @@ struct DemoState {
     sidebar_open: bool,
     sidebar_width: f32,
     sidebar_bounds: Option<Rect>,
+    sidebar_gesture: bool,
     sidebar_scroll: VirtualList,
     dragging_split: bool,
     split_hit: Option<Rect>,
@@ -324,6 +327,7 @@ struct DemoState {
     card_list: RecycledList<Action, (usize, bool)>,
     sheet_scroll: VirtualList,
     sheet_switches: [bool; 6],
+    sheet_draft: [bool; 6],
     dropdown: Option<ActiveDropdown>,
     modal: ModalState<ActiveModal>,
     refresh_until: Option<Instant>,
@@ -349,6 +353,7 @@ impl Default for DemoState {
             sidebar_open: true,
             sidebar_width: 204.0,
             sidebar_bounds: None,
+            sidebar_gesture: false,
             sidebar_scroll: VirtualList::default(),
             dragging_split: false,
             split_hit: None,
@@ -357,7 +362,7 @@ impl Default for DemoState {
             search: TextEntry::new(String::new()),
             project_name: TextEntry::new("Shrimply Reel 01".into()),
             property_codec: TextEntry::new("Apple ProRes 422 HQ · 24 fps".into()),
-            alert_password: TextEntry::new("••••••••".into()),
+            alert_password: TextEntry::new(String::new()).password(true),
             playing: false,
             loading_active: true,
             switches: [true, false, true],
@@ -380,7 +385,8 @@ impl Default for DemoState {
             scroll: VirtualList::default(),
             card_list: RecycledList::default(),
             sheet_scroll: VirtualList::default(),
-            sheet_switches: [true, false, true, true, false, true],
+            sheet_switches: DEFAULT_SWITCHES,
+            sheet_draft: DEFAULT_SWITCHES,
             dropdown: None,
             modal: ModalState::default(),
             refresh_until: None,
@@ -389,15 +395,7 @@ impl Default for DemoState {
             controls: Controls::default(),
             arena: FrameArena::default(),
             pointer: Pointer::default(),
-            status: format!(
-                "Froster {:.0}% · Reduce Transparency: {}",
-                glass.tint * 100.0,
-                if glass.reduce_transparency {
-                    "On"
-                } else {
-                    "Off"
-                }
-            ),
+            status: Section::All.title().into(),
         }
     }
 }
@@ -414,57 +412,101 @@ impl DemoState {
     }
 
     fn refreshing(&self) -> bool {
-        self.refresh_until
-            .is_some_and(|until| Instant::now() < until)
+        self.scroll.refresh_held()
+            || self
+                .refresh_until
+                .is_some_and(|until| Instant::now() < until)
     }
 
-    fn scroll_event(&mut self, event: nori::input::scroll::ScrollEvent, dy: f32) {
-        use nori::input::scroll::ScrollEvent;
-        if let ScrollEvent::Delta(input) = event {
-            let behavior = self.theme().scroll_behavior();
-            let refreshing = self.refreshing();
-            let list = if let Some(dropdown) = &mut self.dropdown {
-                &mut dropdown.state.list
-            } else if self.modal.current() == Some(&ActiveModal::Sheet) {
-                &mut self.sheet_scroll
-            } else if self.modal.is_active() {
-                return;
-            } else if self
-                .pointer
-                .position
-                .zip(self.sidebar_bounds)
-                .is_some_and(|(p, r)| r.contains(p))
-            {
-                &mut self.sidebar_scroll
-            } else if input == ScrollInput::Gesture {
-                self.scroll.set_scroll_behavior(behavior);
-                self.scroll.scroll(dy, !refreshing);
-                return;
-            } else {
-                &mut self.scroll
-            };
-            list.scroll_view(dy, behavior, input, false);
-            return;
-        }
-        // Release even when the pointer has crossed into another list.
-        for (main, list) in [
+    fn start_refresh(&mut self) {
+        self.refresh_until = Some(Instant::now() + Duration::from_millis(1200));
+    }
+
+    fn divider_at(&self, point: Vec2) -> bool {
+        self.dropdown.is_none()
+            && !self.modal.is_active()
+            && self.split_hit.is_some_and(|r| r.contains(point))
+            && !self.sidebar_scroll.hit(point)
+    }
+
+    fn scroll_lists(&mut self) -> impl Iterator<Item = (bool, &mut VirtualList)> {
+        [
             (true, &mut self.scroll),
             (false, &mut self.sidebar_scroll),
             (false, &mut self.sheet_scroll),
         ]
         .into_iter()
         .chain(self.dropdown.as_mut().map(|d| (false, &mut d.state.list)))
-        {
+    }
+
+    fn scroll_target(&mut self, sidebar: bool) -> Option<(bool, &mut VirtualList)> {
+        if let Some(dropdown) = &mut self.dropdown {
+            Some((false, &mut dropdown.state.list))
+        } else if self.modal.current() == Some(&ActiveModal::Sheet) {
+            Some((false, &mut self.sheet_scroll))
+        } else if self.modal.is_active() {
+            None
+        } else if sidebar {
+            Some((false, &mut self.sidebar_scroll))
+        } else {
+            Some((true, &mut self.scroll))
+        }
+    }
+
+    fn begin_scrollbar_drag(&mut self, point: Vec2) -> bool {
+        let sidebar = self.sidebar_bounds.is_some_and(|r| r.contains(point));
+        self.scroll_target(sidebar)
+            .is_some_and(|(_, list)| list.hit(point) && list.begin_drag(point))
+    }
+
+    fn dragged_scrollbar(&mut self) -> Option<&mut VirtualList> {
+        self.scroll_lists()
+            .map(|(_, list)| list)
+            .find(|list| list.dragging())
+    }
+
+    fn scroll_event(&mut self, event: nori::input::scroll::ScrollEvent, dy: f32) {
+        use nori::input::scroll::ScrollEvent;
+        if matches!(
+            event,
+            ScrollEvent::Begin | ScrollEvent::Delta(ScrollInput::Wheel)
+        ) {
+            self.sidebar_gesture = self
+                .pointer
+                .position
+                .zip(self.sidebar_bounds)
+                .is_some_and(|(p, r)| r.contains(p));
+        }
+        if let ScrollEvent::Delta(input) = event {
+            let behavior = self.theme().scroll_behavior();
+            let refreshing = self.refreshing();
+            let Some((main, list)) = self.scroll_target(self.sidebar_gesture) else {
+                return;
+            };
+            if main && input == ScrollInput::Gesture {
+                list.set_scroll_behavior(behavior);
+                if list.pull_to_refresh(dy, refreshing) {
+                    self.start_refresh();
+                }
+            } else {
+                list.scroll_view(dy, behavior, input, false);
+            }
+            return;
+        }
+        // Release even when the pointer has crossed into another list.
+        let mut refresh = false;
+        for (main, list) in self.scroll_lists() {
             match event {
                 ScrollEvent::Begin => list.catch_scroll(),
                 ScrollEvent::End { cancelled } => {
-                    if list.end_gesture(cancelled || !main) {
-                        self.refresh_until = Some(Instant::now() + Duration::from_millis(1200));
-                    }
+                    refresh |= list.end_gesture(cancelled || !main);
                 }
                 ScrollEvent::EndMomentum => list.end_momentum(),
                 ScrollEvent::Delta(_) => unreachable!(),
             }
+        }
+        if refresh {
+            self.start_refresh();
         }
     }
 
@@ -524,13 +566,17 @@ impl DemoState {
         });
     }
 
-    fn refilter_dropdown(&mut self) {
+    fn text_changed(&mut self, action: Action) {
+        if action == Action::Search {
+            self.scroll.set_offset(0.0);
+            return;
+        }
+        if action != Action::DropdownSearch {
+            return;
+        }
         let Some(dropdown) = &mut self.dropdown else {
             return;
         };
-        if dropdown.kind != DropdownKind::Searchable {
-            return;
-        }
         let query = dropdown
             .state
             .search
@@ -577,10 +623,18 @@ impl DemoState {
                 self.active_tool = index;
                 self.status = format!("Active tool: {}", TOOL_ITEMS[index].0);
             }
-            Action::ClearSearch => {
-                self.search = TextEntry::new(String::new());
-                self.scroll.set_offset(0.0);
-                self.status = "Cleared search".into();
+            Action::ClearSearch | Action::DropdownClearSearch => {
+                let search = if action == Action::ClearSearch {
+                    Action::Search
+                } else {
+                    Action::DropdownSearch
+                };
+                if let Some(entry) = self.text_entry_mut(search) {
+                    entry.select_all();
+                    entry.insert("");
+                    self.controls.focus(Some(search));
+                    self.text_changed(search);
+                }
             }
             Action::TopPopupMenu | Action::OverlayPopupMenu => {
                 self.open_dropdown(DropdownKind::CommandMenu, action)
@@ -588,10 +642,12 @@ impl DemoState {
             Action::OpenSearchDropdown => self.open_dropdown(DropdownKind::Searchable, action),
             Action::OpenSheet => {
                 self.dropdown = None;
+                self.sheet_draft = self.sheet_switches;
                 self.modal.open(ActiveModal::Sheet);
             }
             Action::OpenAlert => {
                 self.dropdown = None;
+                self.alert_password = TextEntry::new(String::new()).password(true);
                 self.modal.open(ActiveModal::AlertInput);
             }
             Action::OpenDestructiveAlert => {
@@ -615,12 +671,7 @@ impl DemoState {
             Action::StyleMaterial => self.style = Style::MaterialExpressive,
             Action::DarkMode => self.dark = !self.dark,
             Action::SimulateUnfocused => self.simulate_unfocused = !self.simulate_unfocused,
-            Action::FollowSystemGlass => {
-                self.follow_system_glass = !self.follow_system_glass;
-                if self.follow_system_glass {
-                    self.glass = system_glass_settings();
-                }
-            }
+            Action::FollowSystemGlass => self.follow_system_glass = !self.follow_system_glass,
             Action::ReduceTransparency => {
                 self.follow_system_glass = false;
                 self.glass.reduce_transparency = !self.glass.reduce_transparency;
@@ -672,14 +723,6 @@ impl DemoState {
             Action::CardMenu(i) => {
                 self.open_dropdown(DropdownKind::CardMenu(i), Action::CardMenu(i))
             }
-            Action::DropdownClearSearch => {
-                if let Some(dropdown) = &mut self.dropdown
-                    && let Some(search) = dropdown.state.search.as_deref_mut()
-                {
-                    *search = TextEntry::new(String::new());
-                }
-                self.refilter_dropdown();
-            }
             Action::DropdownPick(idx) => {
                 let Some(dropdown) = self.dropdown.take() else {
                     return;
@@ -690,7 +733,7 @@ impl DemoState {
                         self.status = format!("Color Scheme: {}", COMBO_OPTIONS[self.combo_index]);
                     }
                     DropdownKind::CommandMenu => match idx {
-                        0 => self.modal.open(ActiveModal::Sheet),
+                        0 => self.activate(Action::OpenSheet),
                         1 => self.status = "Command: Open Project".into(),
                         2 => {
                             self.menu_auto_save = !self.menu_auto_save;
@@ -706,7 +749,7 @@ impl DemoState {
                                 ["Draft", "Balanced", "Master"][self.menu_quality]
                             );
                         }
-                        _ => self.modal.open(ActiveModal::AlertInput),
+                        _ => self.activate(Action::OpenAlert),
                     },
                     DropdownKind::Searchable => {
                         if let Some(&preset) = dropdown.filtered.get(idx) {
@@ -731,8 +774,9 @@ impl DemoState {
                     _ => "Alert dialog confirmed".into(),
                 };
             }
-            Action::SheetSwitch(i) => self.sheet_switches[i] = !self.sheet_switches[i],
+            Action::SheetSwitch(i) => self.sheet_draft[i] = !self.sheet_draft[i],
             Action::SheetApply => {
+                self.sheet_switches = self.sheet_draft;
                 self.modal.close();
                 self.status = "Applied sheet settings".into();
             }
@@ -772,15 +816,17 @@ impl DemoState {
         }
         let refreshing = self.refreshing();
         self.scroll.set_scroll_behavior(behavior);
-        self.scroll.set_refresh_rest(
-            if behavior.displace_content && refreshing && self.scroll.offset() <= 1.0 {
-                44.0
-            } else {
-                0.0
-            },
-        );
+        self.scroll.set_refreshing(refreshing, 44.);
         let window_active = self.effective_active();
         self.controls.window_active = window_active;
+        self.controls.modal_top_inset = if self.style == Style::LiquidGlass
+            && caption_inset > 0.
+            && self.modal.current() == Some(&ActiveModal::Sheet)
+        {
+            theme.header_style().height
+        } else {
+            0.
+        };
         self.controls.begin();
 
         let mut arena = std::mem::take(&mut self.arena);
@@ -795,9 +841,6 @@ impl DemoState {
                     .width(self.sidebar_width)
                     .reveal(if self.sidebar_open { 1.0 } else { 0.0 })
                     .resolve(bounds);
-                self.split_hit = panes
-                    .handle()
-                    .map(|split| ui.resize_handle(split, self.dragging_split));
 
                 let top_bar_h = theme.header_style().height;
                 let bottom_bar_h = 56.0;
@@ -851,7 +894,6 @@ impl DemoState {
                 let expander_switch = self.expander_switch;
                 let expander_slider = self.expander_slider;
                 let section = self.section;
-                let status = self.status.clone();
                 let search_query = self.search.text().to_owned();
 
                 ScrollView::new(detail_bounds).padding(vec2(20., 16.)).with_chrome(
@@ -875,7 +917,6 @@ impl DemoState {
                         draw_scroll_content(
                             ui,
                             view,
-                            refreshing,
                             scroll,
                             &mut self.card_list,
                             section,
@@ -902,8 +943,9 @@ impl DemoState {
                             &mut self.project_name,
                             &mut self.property_codec,
                             &search_query,
-                            &status,
+                            &self.status,
                         );
+                        ui.draw(ScrollViewEffects::refresh(scroll, refreshing), view.safe_viewport());
                     },
                 );
 
@@ -946,13 +988,15 @@ impl DemoState {
                         self.section,
                         &mut self.sidebar_scroll,
                     );
-                    if let Some(split) = panes.handle() {
-                        ui.resize_handle(split, self.dragging_split);
-                    }
                     Some(panes.split.leading)
                 } else {
+                    self.sidebar_scroll.detach();
                     None
                 };
+
+                self.split_hit = panes
+                    .handle()
+                    .map(|split| ui.resize_handle(split, self.dragging_split));
 
                 // Active Modal (AlertDialog or Sheet, animated open & close via ModalState)
                 if let Some(&modal_kind) = self.modal.current() {
@@ -965,7 +1009,7 @@ impl DemoState {
                                 "Enter a passphrase to test Nori's Liquid Glass, Adwaita, and Material alert dialog layout.",
                                 ["Cancel", "OK"].into_iter(),
                             )
-                            .extra(36.0);
+                            .with_input();
                             self.modal.show(alert.modal(), &mut ui, bounds, pointer, |ui, panel| {
                                 let (_, extra) = alert.draw(ui, panel, |ui, icon_rect| {
                                     ui.painter.rect_filled(
@@ -986,16 +1030,16 @@ impl DemoState {
                                 });
                                 TextField::new(&mut self.alert_password)
                                     .placeholder("Passphrase")
-                                    .show(ui, extra, Action::AlertInput, "Passphrase", Role::TextInput);
+                                    .show_alert(ui, extra, Action::AlertInput, "Passphrase");
                                 ui.draw(
                                     Button::new("Cancel", Action::CloseOverlay)
-                                        .style(ButtonStyle::SURFACE)
+                                        .style(alert.style.normal)
                                         .radius(alert.style.response_radius),
                                     alert.response(panel, 0),
                                 );
                                 ui.draw(
                                     Button::new("OK", Action::AlertConfirm)
-                                        .style(ButtonStyle::PRIMARY)
+                                        .style(alert.style.suggested)
                                         .radius(alert.style.response_radius),
                                     alert.response(panel, 1),
                                 );
@@ -1029,20 +1073,41 @@ impl DemoState {
                                 });
                                 ui.draw(
                                     Button::new("Cancel", Action::CloseOverlay)
-                                        .style(ButtonStyle::SURFACE)
+                                        .style(alert.style.normal)
                                         .radius(alert.style.response_radius),
                                     alert.response(panel, 0),
                                 );
                                 ui.draw(
                                     Button::new("Delete", Action::AlertConfirm)
-                                        .style(ButtonStyle::ERROR)
+                                        .style(alert.style.destructive)
                                         .radius(alert.style.response_radius),
                                     alert.response(panel, 1),
                                 );
                             });
                         }
                         ActiveModal::Sheet => {
-                            let modal = Modal::new(vec2(520.0, 420.0)).margin(16.0).opaque();
+                            let labels = [
+                                ("Hardware Decode", "Use Metal video acceleration"),
+                                ("Live Previews", "Render thumbnails while scrubbing"),
+                                ("Auto-Backup", "Snapshot project every 5 minutes"),
+                                ("Color Managed", "Display P3 wide gamut output"),
+                                ("Optical Flow", "Smooth retiming for slow motion"),
+                                ("Reduce Motion", "Prefer fades over springs"),
+                            ];
+                            let sheet_style = theme.sheet_style();
+                            let group = RowGroup::new(&theme);
+                            let (row_h, padding) = if style == Style::MaterialExpressive {
+                                (sheet_style.two_line_height, vec2(sheet_style.footer.inset, 8.))
+                            } else {
+                                (48., vec2(18., 14.))
+                            };
+                            let rows_h = group.extent(labels.len(), row_h);
+                            let height = if style == Style::MaterialExpressive {
+                                sheet_style.header_height + rows_h + 2. * padding.y + sheet_style.footer.height
+                            } else {
+                                420.
+                            };
+                            let modal = Modal::new(vec2(520., height)).margin(16.).opaque();
                             self.modal.show(modal, &mut ui, bounds, pointer, |ui, panel| {
                                 let sheet = Sheet::with_content(
                                     ui,
@@ -1056,25 +1121,15 @@ impl DemoState {
                                     |ui, content, [top_chrome, bottom_chrome]| {
                                         let view = ScrollView::new(content)
                                             .edge_insets(top_chrome, bottom_chrome)
-                                            .padding(vec2(18.0, 14.0));
-                                        let row_h = 48.0;
-                                        let labels = [
-                                            ("Hardware Decode", "Use Metal video acceleration"),
-                                            ("Live Previews", "Render thumbnails while scrubbing"),
-                                            ("Auto-Backup", "Snapshot project every 5 minutes"),
-                                            ("Color Managed", "Display P3 wide gamut output"),
-                                            ("Optical Flow", "Smooth retiming for slow motion"),
-                                            ("Reduce Motion", "Prefer fades over springs"),
-                                        ];
-                                        let total_h = labels.len() as f32 * row_h + 16.0;
-                                        view.show(ui, &mut self.sheet_scroll, total_h, |ui, area, offset| {
+                                            .padding(padding);
+                                        view.show(ui, &mut self.sheet_scroll, rows_h, |ui, area, offset| {
                                             let rect = Rect::from_xywh(
                                                 area.left(),
                                                 area.top() - offset,
                                                 area.width(),
-                                                labels.len() as f32 * row_h,
+                                                rows_h,
                                             );
-                                            RowGroup::new(&ui.theme).show(
+                                            group.show(
                                                 ui,
                                                 rect,
                                                 &[0usize, 1, 2, 3, 4, 5],
@@ -1082,14 +1137,14 @@ impl DemoState {
                                                 |ui, &idx, slot| {
                                                     let (title, sub) = labels[idx];
                                                     Switch::new(title, Action::SheetSwitch(idx))
-                                                        .checked(self.sheet_switches[idx])
+                                                        .checked(self.sheet_draft[idx])
                                                         .show_row(ui, slot, sub);
                                                 },
                                             );
                                         });
                                     },
                                 );
-                                Sheet::title(ui, sheet.header, "Modal Sheet Settings", ui.colors().dialog);
+                                Sheet::title(ui, sheet.header, "Settings", ui.colors().dialog);
                             });
                         }
                     }
@@ -1175,10 +1230,10 @@ impl DemoState {
                         widget = widget.arrow_anchor(ar);
                     }
                     match kind {
-                        DropdownKind::Combo => widget = widget.stable_labels(),
-                        DropdownKind::CommandMenu | DropdownKind::CardMenu(_) => {
+                        DropdownKind::CommandMenu | DropdownKind::CardMenu(_) if style != Style::LiquidGlass => {
                             widget = widget.context_menu().stable_labels();
                         }
+                        DropdownKind::Combo | DropdownKind::CommandMenu | DropdownKind::CardMenu(_) => widget = widget.stable_labels(),
                         DropdownKind::Searchable => {
                             widget = widget.searchable(
                                 "Filter presets…",
@@ -1261,24 +1316,39 @@ fn draw_sidebar(
     } else {
         bounds.top() + 14.0
     };
-    Label::new("NORI SHOWCASE")
-        .font(FontId::supporting().semibold())
-        .paint_row(
-            &ui.painter,
-            Rect::from_xywh(bounds.left() + 14.0, header_y, bounds.width() - 28.0, 22.0),
-            ui.colors().on_sidebar.alpha_multiply(0.55),
-        );
-    let list_top = header_y + 28.0;
+    let heading = |ui: &mut Frame<'_, Action, ResolvedTheme>, y| {
+        Label::new("NORI SHOWCASE")
+            .font(FontId::supporting().semibold())
+            .paint_row(
+                &ui.painter,
+                Rect::from_xywh(bounds.left() + 14., y, bounds.width() - 28., 22.),
+                ui.colors().on_sidebar.alpha_multiply(0.55),
+            );
+    };
+    let list_top = header_y + 28.;
     let footer_h = 48.0;
-    let nav_rect = Rect::from_min_max(
-        vec2(bounds.left(), list_top),
-        vec2(bounds.right(), (bounds.bottom() - footer_h).max(list_top)),
-    );
-    let content_h = Section::ALL.len() as f32 * 38.0 + 8.0;
-    ScrollView::new(nav_rect).show(ui, scroll, content_h, |ui, area, offset| {
-        let mut y = area.top() - offset;
+    let glass = ui.theme.header_style().glass_actions;
+    scroll.bounce_when_short = glass;
+    let view = if glass {
+        let caption = if caption_inset > 0. { top_bar_h } else { 0. };
+        ScrollView::sidebar(bounds, caption, footer_h)
+    } else {
+        heading(ui, header_y);
+        ScrollView::new(Rect::from_min_max(
+            vec2(bounds.left(), list_top),
+            vec2(bounds.right(), (bounds.bottom() - footer_h).max(list_top)),
+        ))
+    };
+    let row_h = ui.theme.sheet_style().control_height;
+    let stride = row_h + 4.;
+    let content_h = list_top - view.content.top() + Section::ALL.len() as f32 * stride + 8.;
+    view.show(ui, scroll, content_h, |ui, area, offset| {
+        if glass {
+            heading(ui, header_y - offset);
+        }
+        let mut y = list_top - offset;
         for section in Section::ALL {
-            let slot = Rect::from_xywh(area.left() + 8.0, y, area.width() - 16.0, 34.0);
+            let slot = Rect::from_xywh(area.left() + 8.0, y, area.width() - 16.0, row_h);
             ui.draw(
                 SidebarItem::new(
                     section.title(),
@@ -1288,7 +1358,7 @@ fn draw_sidebar(
                 .selected(section == active),
                 slot,
             );
-            y += 38.0;
+            y += stride;
         }
     });
     let footer = Rect::from_xywh(
@@ -1459,11 +1529,11 @@ fn draw_bottom_bar(
     ui.action_pill_surface(scrub_pill, pill_h * 0.5, 1.0);
     let secs = (scrub * 120.0).round() as u32;
     let tc = format!("{:02}:{:02} / 02:00", secs / 60, secs % 60);
-    let tc_w = 128.0;
+    let tc_w = (FontId::monospace().width("0") * tc.len() as f32).ceil();
     let slider_rect = Rect::from_min_max(
         vec2(scrub_pill.left() + 14.0, scrub_pill.top()),
         vec2(
-            (scrub_pill.right() - tc_w - 10.0).max(scrub_pill.left() + 40.0),
+            (scrub_pill.right() - tc_w - 16.0).max(scrub_pill.left() + 40.0),
             scrub_pill.bottom(),
         ),
     );
@@ -1487,7 +1557,6 @@ fn draw_bottom_bar(
 fn draw_scroll_content(
     ui: &mut Frame<'_, Action, ResolvedTheme>,
     view: ScrollView,
-    refreshing: bool,
     scroll: &mut VirtualList,
     card_list: &mut RecycledList<Action, (usize, bool)>,
     section: Section,
@@ -1549,14 +1618,30 @@ fn draw_scroll_content(
 
     let content_width = view.content.width().min(680.0);
     let x0 = view.content.center().x - content_width * 0.5;
-    let row_h = 46.0;
+    let group = RowGroup::new(&ui.theme);
+    let (row_h, toggle_height, choice_height) = if style == Style::MaterialExpressive {
+        let sheet = ui.theme.sheet_style();
+        let target = 48.;
+        let toggle = if nori_theme::MATERIAL_DESKTOP {
+            sheet.control_height
+        } else {
+            target
+        };
+        (sheet.two_line_height, toggle, target)
+    } else {
+        (46., 28., 36.)
+    };
+    let appearance_h = group.extent(5, row_h);
+    let controls_h = group.extent(3, row_h);
     let section_gap = 18.0;
     let prop_layout = PropertyLayout::measure(
+        &ui.theme,
         "Codec (PropertyRow)",
-        property_codec.text(),
+        property_codec,
         content_width - 32.0,
         32,
     );
+    let form_h = group.extent(5, row_h) - row_h + prop_layout.height;
     let expander = Expander::new(content_width, 64.0);
     let reveal = expander_reveal.progress(
         &mut ui.controls.animating,
@@ -1565,6 +1650,7 @@ fn draw_scroll_content(
     );
     let expander_h = expander.header_height() + (96.0 * reveal).round();
 
+    ui.controls.animating |= scroll.advance_overscroll();
     if section == Section::Layouts && !card_indices.is_empty() {
         card_list.show_uniform(
             ui,
@@ -1581,26 +1667,56 @@ fn draw_scroll_content(
                 draw_project_card(ui, idx, card);
             },
         );
-        ui.controls.animating |= scroll.advance_overscroll();
-        draw_scroll_effects(ui, view, scroll, refreshing);
         return;
     }
 
-    let mut total_height = 24.0 + 10.0 + 28.0 + section_gap;
+    let choices = [
+        CheckButton::new("Snap", Action::CheckOne).checked(checks[0]),
+        CheckButton::new("Loop", Action::CheckTwo).checked(checks[1]),
+        CheckButton::new("Lock", Action::CheckDisabled)
+            .checked(true)
+            .disabled(true),
+        CheckButton::new("Clear", Action::Radio(0))
+            .radio(true)
+            .checked(radio == 0),
+        CheckButton::new("Balanced", Action::Radio(1))
+            .radio(true)
+            .checked(radio == 1),
+        CheckButton::new("Tinted", Action::Radio(2))
+            .radio(true)
+            .checked(radio == 2),
+    ];
+    let columns = if content_width >= 660. {
+        6
+    } else if content_width >= 330. {
+        3
+    } else {
+        1
+    };
+    let choices_height = choices.len().div_ceil(columns) as f32 * choice_height;
+    let mut total_height = 24.0 + 10.0 + toggle_height + section_gap;
     if show_appearance {
-        total_height += row_h * 5.0 + section_gap;
+        total_height += appearance_h + section_gap;
     }
     if show_buttons {
         total_height += 24.0 + 68.0 + 12.0 + 44.0 + section_gap;
     }
     if show_loading {
-        total_height += 24.0 + row_h * 3.0 + section_gap;
+        total_height += 24.0 + controls_h + section_gap;
     }
     if show_controls {
-        total_height += 24.0 + row_h * 3.0 + 14.0 + 146.0 + 14.0 + 28.0 + 12.0 + 36.0 + section_gap;
+        total_height += 24.0
+            + controls_h
+            + 14.0
+            + 146.0
+            + 14.0
+            + toggle_height
+            + 12.0
+            + choices_height
+            + section_gap;
     }
     if show_forms {
-        total_height += 24.0 + row_h * 4.0 + prop_layout.height + 14.0 + expander_h + section_gap;
+        total_height += 24.0 + form_h + 14.0 + expander_h + section_gap;
     }
     if show_overlays {
         total_height += 24.0 + 96.0 + section_gap;
@@ -1619,7 +1735,6 @@ fn draw_scroll_content(
 
     let behavior = ui.theme.scroll_behavior();
     scroll.set_extent(total_height, view.content.height());
-    ui.controls.animating |= scroll.advance_overscroll();
     let offset = scroll.displaced_offset(behavior);
     let muted_fg = ui.colors().foreground.alpha_multiply(0.62);
 
@@ -1633,15 +1748,16 @@ fn draw_scroll_content(
             );
     };
 
-    view.clip(ui, |ui, content| {
+    view.scrolled(scroll).clip(ui, |ui, content| {
         let mut y = content.top() - offset;
 
         let glass = ui.theme.glass_settings();
         let header_text = format!(
-            "{}  ·  Window: {}  ·  Froster: {:.0}%",
+            "{}  ·  {}  ·  Froster {:.0}%  ·  Reduce Transparency {}",
             status,
             if window_active { "Focused" } else { "Unfocused" },
-            glass.tint * 100.0
+            glass.tint * 100.0,
+            if glass.reduce_transparency { "On" } else { "Off" },
         );
         Label::new(&header_text)
             .font(FontId::supporting())
@@ -1674,14 +1790,14 @@ fn draw_scroll_content(
                 style_idx,
             )
             .tabs(),
-            Rect::from_xywh(x0, y, content_width.min(440.0), 28.0),
+            Rect::from_xywh(x0, y, content_width.min(440.0), toggle_height),
         );
-        y += 28.0 + section_gap;
+        y += toggle_height + section_gap;
 
         // 1. Appearance & Platform Settings
         if show_appearance {
-            let rect = Rect::from_xywh(x0, y, content_width, row_h * 5.0);
-            RowGroup::new(&ui.theme).show(
+            let rect = Rect::from_xywh(x0, y, content_width, appearance_h);
+            group.show(
                 ui,
                 rect,
                 &[0u8, 1, 2, 3, 4],
@@ -1712,7 +1828,7 @@ fn draw_scroll_content(
                         .show_row(ui, slot, "Opaque frosted fallback surfaces"),
                 },
             );
-            y += row_h * 5.0 + section_gap;
+            y += appearance_h + section_gap;
         }
 
         // 2. Buttons (Action / Glass + Standard Variants)
@@ -1796,8 +1912,8 @@ fn draw_scroll_content(
         if show_loading {
             section_heading(ui, y, "SPINNERS & LOADING STATES");
             y += 24.0;
-            let rect = Rect::from_xywh(x0, y, content_width, row_h * 3.0);
-            RowGroup::new(&ui.theme).show(
+            let rect = Rect::from_xywh(x0, y, content_width, controls_h);
+            group.show(
                 ui,
                 rect,
                 &[0u8, 1, 2],
@@ -1806,7 +1922,11 @@ fn draw_scroll_content(
                     0 => {
                         let inner = inset_row(slot);
                         Label::new("Activity Indicators (Spinner)")
-                            .subtitle("16pt, 24pt & 32pt · 8-spoke radial on macOS, circular on Adwaita/Material")
+                            .subtitle(match style {
+                                Style::MaterialExpressive => "Morphing shapes · standalone and contained",
+                                Style::LiquidGlass => "8-spoke radial · 16pt, 24pt and 32pt",
+                                Style::Adwaita => "Circular · 16pt, 24pt and 32pt",
+                            })
                             .paint(
                                 &ui.painter,
                                 Rect::from_min_max(inner.min, vec2(inner.right() - 106.0, inner.max.y)),
@@ -1814,10 +1934,13 @@ fn draw_scroll_content(
                             );
                         let cy = inner.center().y;
                         for (dx, sz) in [(88.0, 16.0), (56.0, 24.0), (18.0, 32.0)] {
-                            ui.draw(
-                                Spinner::default(),
-                                Rect::from_center_size(vec2(inner.right() - dx, cy), Vec2::splat(sz)),
-                            );
+                            let bounds = Rect::from_center_size(vec2(inner.right() - dx, cy), Vec2::splat(sz));
+                            let spinner = Spinner::default();
+                            if sz == 32. && style == Style::MaterialExpressive {
+                                ui.draw(spinner.contained(), bounds);
+                            } else {
+                                ui.draw(spinner, bounds);
+                            }
                         }
                     }
                     1 => {
@@ -1858,15 +1981,15 @@ fn draw_scroll_content(
                         ),
                 },
             );
-            y += row_h * 3.0 + section_gap;
+            y += controls_h + section_gap;
         }
 
         // 4. Switches, Sliders, Segmented Controls, Checkboxes & Radios
         if show_controls {
             section_heading(ui, y, "SWITCHES, SLIDERS & SELECTION CONTROLS");
             y += 24.0;
-            let switches_rect = Rect::from_xywh(x0, y, content_width, row_h * 3.0);
-            RowGroup::new(&ui.theme).show(
+            let switches_rect = Rect::from_xywh(x0, y, content_width, controls_h);
+            group.show(
                 ui,
                 switches_rect,
                 &[0u8, 1, 2],
@@ -1888,7 +2011,7 @@ fn draw_scroll_content(
                         .show_row(ui, slot, "Read-only disabled switch state"),
                 },
             );
-            y += row_h * 3.0 + 14.0;
+            y += controls_h + 14.0;
 
             let slider_card = Rect::from_xywh(x0, y, content_width, 146.0);
             ui.painter
@@ -1959,49 +2082,17 @@ fn draw_scroll_content(
                     segment,
                 )
                 .tabs(),
-                Rect::from_xywh(x0, y, content_width.min(460.0), 28.0),
+                Rect::from_xywh(x0, y, content_width.min(460.0), toggle_height),
             );
-            y += 40.0;
+            y += toggle_height + 12.;
 
-            for (i, (label, action, checked, disabled)) in [
-                ("Snap", Action::CheckOne, checks[0], false),
-                ("Loop", Action::CheckTwo, checks[1], false),
-                ("Lock", Action::CheckDisabled, true, true),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let cx = x0 + i as f32 * 90.0;
-                ui.draw(
-                    CheckButton::new(label, action)
-                        .checked(checked)
-                        .disabled(disabled),
-                    Rect::from_xywh(cx, y, 28.0, 28.0),
-                );
-                Label::new(label).paint_row(
-                    &ui.painter,
-                    Rect::from_xywh(cx + 30.0, y, 56.0, 28.0),
-                    ui.colors()
-                        .foreground
-                        .alpha_multiply(if disabled { 0.45 } else { 1.0 }),
-                );
+            let width = content_width / columns as f32;
+            for (i, choice) in choices.into_iter().enumerate() {
+                let x = x0 + (i % columns) as f32 * width;
+                let top = y + (i / columns) as f32 * choice_height;
+                ui.draw(choice.labeled(), Rect::from_xywh(x, top, width, choice_height));
             }
-            for i in 0..3u8 {
-                let label = ["Clear", "Balanced", "Tinted"][usize::from(i)];
-                let rx = x0 + 286.0 + f32::from(i) * 100.0;
-                ui.draw(
-                    CheckButton::new(label, Action::Radio(i))
-                        .radio(true)
-                        .checked(radio == i),
-                    Rect::from_xywh(rx, y, 28.0, 28.0),
-                );
-                Label::new(label).paint_row(
-                    &ui.painter,
-                    Rect::from_xywh(rx + 30.0, y, 66.0, 28.0),
-                    ui.colors().foreground,
-                );
-            }
-            y += 36.0 + section_gap;
+            y += choices_height + section_gap;
         }
 
         // 5. Form Rows, Inputs & Expander
@@ -2011,9 +2102,8 @@ fn draw_scroll_content(
             let spin_str = format!("{} pt", spin_value);
             let combo_val = COMBO_OPTIONS[combo_index];
             let preset_val = SEARCH_PRESETS[preset_index];
-            let form_h = row_h * 4.0 + prop_layout.height;
             let form_rect = Rect::from_xywh(x0, y, content_width, form_h);
-            RowGroup::new(&ui.theme).show(
+            group.show(
                 ui,
                 form_rect,
                 &[0u8, 1, 2, 3, 4],
@@ -2181,28 +2271,6 @@ fn draw_scroll_content(
                 .paint_row(&ui.painter, Rect::from_xywh(x0, y + 12.0, content_width, 32.0), muted_fg);
         }
     });
-
-    draw_scroll_effects(ui, view, scroll, refreshing);
-}
-
-fn draw_scroll_effects(
-    ui: &mut Frame<'_, Action, ResolvedTheme>,
-    view: ScrollView,
-    scroll: &VirtualList,
-    refreshing: bool,
-) {
-    let overscroll = scroll.overscroll();
-    let show_refresh = refreshing && scroll.offset() <= 1.0;
-    if overscroll != 0.0 || show_refresh {
-        ui.draw(
-            ScrollViewEffects::new(ScrollEffect {
-                overscroll,
-                pull_progress: scroll.pull_progress(),
-                refreshing: show_refresh,
-            }),
-            view.safe_viewport(),
-        );
-    }
 }
 
 struct App {
@@ -2210,6 +2278,7 @@ struct App {
     gpu: Option<Gpu>,
     state: DemoState,
     last_cursor: CursorIcon,
+    modifiers: ModifiersState,
     occluded: bool,
     redraw_deadline: Option<Instant>,
 }
@@ -2226,10 +2295,7 @@ impl App {
         let cursor = if self.state.dragging_split {
             CursorIcon::ColResize
         } else if let Some(point) = self.state.pointer.position {
-            if self.state.dropdown.is_none()
-                && !self.state.modal.is_active()
-                && self.state.split_hit.is_some_and(|r| r.contains(point))
-            {
+            if self.state.divider_at(point) {
                 CursorIcon::ColResize
             } else if self
                 .state
@@ -2302,17 +2368,17 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::Focused(focused) => {
                 self.state.window_active = focused;
                 if !focused && let Some(end) = self.state.scroll_session.cancel() {
                     self.state.scroll_event(end, 0.);
                 }
-                if focused && self.state.follow_system_glass {
-                    self.state.glass = system_glass_settings();
-                }
                 self.request_redraw();
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::ThemeChanged(_) => {
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2324,27 +2390,8 @@ impl ApplicationHandler for App {
                     self.request_redraw();
                     return;
                 }
-                if let Some(dropdown) = &mut self.state.dropdown
-                    && dropdown.state.list.dragging()
-                {
-                    dropdown.state.list.drag(point);
-                    self.request_redraw();
-                    return;
-                }
-                if self.state.modal.current() == Some(&ActiveModal::Sheet)
-                    && self.state.sheet_scroll.dragging()
-                {
-                    self.state.sheet_scroll.drag(point);
-                    self.request_redraw();
-                    return;
-                }
-                if self.state.sidebar_scroll.dragging() {
-                    self.state.sidebar_scroll.drag(point);
-                    self.request_redraw();
-                    return;
-                }
-                if self.state.scroll.dragging() {
-                    self.state.scroll.drag(point);
+                if let Some(list) = self.state.dragged_scrollbar() {
+                    list.drag(point);
                     self.request_redraw();
                     return;
                 }
@@ -2362,7 +2409,10 @@ impl ApplicationHandler for App {
                     if let Some(entry) = self.state.text_entry_mut(action)
                         && let Some(geom) = entry.geometry()
                     {
-                        entry.drag(geom.content, point);
+                        entry.drag(
+                            geom.content,
+                            geom.transform.inverse().transform_point2(point),
+                        );
                     } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
                         self.state.apply_slider(action, value);
                     }
@@ -2387,12 +2437,13 @@ impl ApplicationHandler for App {
                     self.request_redraw();
                     return;
                 }
+                if !pressed && let Some(list) = self.state.dragged_scrollbar() {
+                    list.end_drag();
+                    self.request_redraw();
+                    return;
+                }
                 if let Some(point) = self.state.pointer.position {
-                    if pressed
-                        && self.state.dropdown.is_none()
-                        && !self.state.modal.is_active()
-                        && self.state.split_hit.is_some_and(|r| r.contains(point))
-                    {
+                    if pressed && self.state.divider_at(point) {
                         self.state.dragging_split = true;
                         self.request_redraw();
                         return;
@@ -2410,41 +2461,9 @@ impl ApplicationHandler for App {
                         self.request_redraw();
                         return;
                     }
-                    if let Some(dropdown) = &mut self.state.dropdown {
-                        if pressed && dropdown.state.list.begin_drag(point) {
-                            self.request_redraw();
-                            return;
-                        }
-                        if !pressed && dropdown.state.list.end_drag() {
-                            self.request_redraw();
-                            return;
-                        }
-                    } else if self.state.modal.current() == Some(&ActiveModal::Sheet) {
-                        if pressed && self.state.sheet_scroll.begin_drag(point) {
-                            self.request_redraw();
-                            return;
-                        }
-                        if !pressed && self.state.sheet_scroll.end_drag() {
-                            self.request_redraw();
-                            return;
-                        }
-                    } else if !self.state.modal.is_active() {
-                        if pressed && self.state.sidebar_scroll.begin_drag(point) {
-                            self.request_redraw();
-                            return;
-                        }
-                        if !pressed && self.state.sidebar_scroll.end_drag() {
-                            self.request_redraw();
-                            return;
-                        }
-                        if pressed && self.state.scroll.begin_drag(point) {
-                            self.request_redraw();
-                            return;
-                        }
-                        if !pressed && self.state.scroll.end_drag() {
-                            self.request_redraw();
-                            return;
-                        }
+                    if pressed && self.state.begin_scrollbar_drag(point) {
+                        self.request_redraw();
+                        return;
                     }
                     let event = if pressed {
                         ControlEvent::Press(point)
@@ -2454,9 +2473,9 @@ impl ApplicationHandler for App {
                     let dispatch = self.state.controls.dispatch(event);
                     if pressed && let Some(action) = self.state.controls.captured() {
                         if let Some(entry) = self.state.text_entry_mut(action) {
-                            let content = entry.geometry().map(|g| g.content);
-                            if let Some(rect) = content {
-                                entry.press(rect, point, 1, false);
+                            if let Some(geom) = entry.geometry() {
+                                let local = geom.transform.inverse().transform_point2(point);
+                                entry.press(geom.content, local, 1, self.modifiers.shift_key());
                             }
                             self.state.controls.focus(Some(action));
                         } else if let Some(value) =
@@ -2498,10 +2517,16 @@ impl ApplicationHandler for App {
                 self.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let focused = self.state.controls.focused();
+                let glass_search =
+                    focused == Some(Action::Search) && self.state.style == Style::LiquidGlass;
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                     if self.state.dropdown.take().is_some() || self.state.modal.close() {
                         self.request_redraw();
                         return;
+                    }
+                    if glass_search && !self.state.search.text().is_empty() {
+                        self.state.activate(Action::ClearSearch);
                     }
                     self.state.controls.focus(None);
                     self.request_redraw();
@@ -2513,7 +2538,11 @@ impl ApplicationHandler for App {
                         Key::Named(NamedKey::ArrowUp) => Some(DropdownKey::Previous),
                         Key::Named(NamedKey::Home) => Some(DropdownKey::First),
                         Key::Named(NamedKey::End) => Some(DropdownKey::Last),
-                        Key::Named(NamedKey::Enter) => Some(DropdownKey::Activate),
+                        Key::Named(NamedKey::Enter)
+                            if focused != Some(Action::DropdownClearSearch) =>
+                        {
+                            Some(DropdownKey::Activate)
+                        }
                         _ => None,
                     };
                     if let Some(key) = nav_key {
@@ -2526,10 +2555,58 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
-                let focused = self.state.controls.focused();
-                if let Some(entry) = self.state.active_text_entry() {
+                let shift = self.modifiers.shift_key();
+                let primary = if cfg!(target_os = "macos") {
+                    self.modifiers.super_key()
+                } else {
+                    self.modifiers.control_key() && !self.modifiers.alt_key()
+                };
+                if primary
+                    && matches!(&event.logical_key, Key::Character(k) if k.eq_ignore_ascii_case("f"))
+                    && !self.state.modal.is_active()
+                    && self.state.dropdown.is_none()
+                {
+                    self.state.controls.focus(Some(Action::Search));
+                    self.state.search.select_all();
+                    self.request_redraw();
+                    return;
+                }
+                if matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
+                    let controls = &mut self.state.controls;
+                    controls.dispatch(ControlEvent::FocusNext { reverse: shift });
+                    if let Some(target) = controls
+                        .targets()
+                        .iter()
+                        .find(|t| Some(t.action) == controls.focused())
+                        && target.reveal_y != 0.
+                    {
+                        let list = if let Some(dropdown) = &mut self.state.dropdown {
+                            &mut dropdown.state.list
+                        } else if self.state.modal.is_active() {
+                            &mut self.state.sheet_scroll
+                        } else if matches!(target.action, Action::SelectSection(_)) {
+                            &mut self.state.sidebar_scroll
+                        } else {
+                            &mut self.state.scroll
+                        };
+                        list.set_offset(list.offset() + target.reveal_y);
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if let Some(action) = focused
+                    && let Some(entry) = self.state.text_entry_mut(action)
+                {
                     let mut edited = false;
                     match &event.logical_key {
+                        Key::Character(key) if primary => match key.to_ascii_lowercase().as_str() {
+                            "a" => entry.select_all(),
+                            "z" | "y" => {
+                                entry.undo(shift || key.eq_ignore_ascii_case("y"));
+                                edited = true;
+                            }
+                            _ => {}
+                        },
                         Key::Named(NamedKey::Backspace) => {
                             entry.delete(true, false);
                             edited = true;
@@ -2539,19 +2616,21 @@ impl ApplicationHandler for App {
                             edited = true;
                         }
                         Key::Named(NamedKey::ArrowLeft) => {
-                            entry.move_cursor(Movement::Character(-1), false);
+                            entry.move_cursor(Movement::Character(-1), shift);
                         }
                         Key::Named(NamedKey::ArrowRight) => {
-                            entry.move_cursor(Movement::Character(1), false);
+                            entry.move_cursor(Movement::Character(1), shift);
                         }
                         Key::Named(NamedKey::Home) => {
-                            entry.move_cursor(Movement::LineEnd(-1), false);
+                            entry.move_cursor(Movement::LineEnd(-1), shift);
                         }
                         Key::Named(NamedKey::End) => {
-                            entry.move_cursor(Movement::LineEnd(1), false);
+                            entry.move_cursor(Movement::LineEnd(1), shift);
                         }
                         Key::Named(NamedKey::Enter) => {
-                            if focused == Some(Action::AlertInput) {
+                            if glass_search {
+                                entry.select_all();
+                            } else if action == Action::AlertInput {
                                 self.state.activate(Action::AlertConfirm);
                             } else {
                                 self.state.controls.focus(None);
@@ -2571,14 +2650,33 @@ impl ApplicationHandler for App {
                         }
                     }
                     if edited {
-                        if focused == Some(Action::Search) {
-                            self.state.scroll.set_offset(0.0);
-                        } else if focused == Some(Action::DropdownSearch) {
-                            self.state.refilter_dropdown();
-                        }
+                        self.state.text_changed(action);
                     }
                     self.request_redraw();
-                } else if matches!(event.logical_key, Key::Named(NamedKey::Space)) {
+                } else if self.state.dropdown.is_none()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+                    )
+                {
+                    let reverse = matches!(event.logical_key, Key::Named(NamedKey::ArrowLeft));
+                    let dispatch = self
+                        .state
+                        .controls
+                        .dispatch(ControlEvent::GroupNext { reverse });
+                    self.handle_dispatch(dispatch);
+                } else if let Some(action) = focused
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(NamedKey::Space | NamedKey::Enter)
+                    )
+                    && !event.repeat
+                {
+                    let dispatch = self.state.controls.dispatch(ControlEvent::Activate(action));
+                    self.handle_dispatch(dispatch);
+                } else if focused.is_none()
+                    && matches!(event.logical_key, Key::Named(NamedKey::Space))
+                {
                     self.state.activate(Action::PlayPause);
                     self.request_redraw();
                 }
@@ -2614,11 +2712,16 @@ impl ApplicationHandler for App {
                     .native_caption_insets()
                     .map_or(0.0, |(leading, _)| leading);
                 self.state.window_active = host.active();
+                if self.state.follow_system_glass {
+                    self.state.glass = system_glass_settings();
+                }
 
                 let canvas = Canvas::new([physical.width, physical.height]);
                 canvas.save();
                 canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
                 self.state.draw(&canvas, logical, caption_inset);
+                #[cfg(target_os = "macos")]
+                host.set_sheet_visible(self.state.controls.sheet_visible);
                 canvas.restore();
 
                 let clear = self.state.theme().colors.window_bg;
@@ -2755,6 +2858,7 @@ fn main() {
         gpu: None,
         state: DemoState::default(),
         last_cursor: CursorIcon::Default,
+        modifiers: ModifiersState::empty(),
         occluded: false,
         redraw_deadline: None,
     };

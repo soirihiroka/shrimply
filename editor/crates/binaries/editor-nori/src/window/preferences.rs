@@ -415,9 +415,10 @@ fn windows_accent(settings: &windows::UI::ViewManagement::UISettings) -> Option<
 
 #[cfg(target_os = "android")]
 fn parse_android_material(json: &str) -> Option<[Expressive; 2]> {
-    let schemes: [[String; 13]; 2] = serde_json::from_str(json).ok()?;
-    let parse_scheme = |values: &[String; 13]| -> Option<Expressive> {
-        let mut parsed = [Color::TRANSPARENT; 13];
+    const ROLES: usize = 15;
+    let schemes: [[String; ROLES]; 2] = serde_json::from_str(json).ok()?;
+    let parse_scheme = |values: &[String; ROLES]| -> Option<Expressive> {
+        let mut parsed = [Color::TRANSPARENT; ROLES];
         for (dst, raw) in parsed.iter_mut().zip(values.iter()) {
             let color = panko::parse_css_color(raw).filter(|c| c.a == 255)?;
             *dst = Color::from(color);
@@ -436,6 +437,8 @@ fn parse_android_material(json: &str) -> Option<[Expressive; 2]> {
             on_primary: parsed[10],
             secondary_container: parsed[11],
             on_secondary_container: parsed[12],
+            primary_container: parsed[13],
+            on_primary_container: parsed[14],
         })
     };
     Some([parse_scheme(&schemes[0])?, parse_scheme(&schemes[1])?])

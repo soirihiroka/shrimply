@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ika::{
-    draw::{LineCap, LoadingCircle, Path, StrokeOptions},
+    draw::{FillRule, LineCap, LoadingCircle, Path, StrokeOptions},
     gpu::canvas::Canvas,
 };
 
@@ -9,6 +9,23 @@ use super::canvas::{Color, Rect, Vec2, ika_rect, vec2};
 
 /// Indeterminate activity that only requests animation while mounted.
 pub struct Spinner(pub Duration);
+
+impl Spinner {
+    /// Place the indicator on a circular primary container.
+    pub fn contained<A: Copy + Eq + std::hash::Hash, T: crate::Theme>(
+        self,
+    ) -> impl crate::Component<A, T> {
+        move |frame: &mut crate::Frame<'_, A, T>, bounds: Rect| {
+            let palette = frame.colors();
+            frame.painter.circle_filled(
+                bounds.center(),
+                bounds.size().min_element() * 0.5,
+                palette.primary_container,
+            );
+            frame.draw_child(self, bounds, palette.on_primary_container);
+        }
+    }
+}
 
 impl Default for Spinner {
     fn default() -> Self {
@@ -32,13 +49,16 @@ impl<A: Copy + Eq + std::hash::Hash, T: crate::Theme> crate::Component<A, T> for
         } else {
             frame.controls.animating = true;
         }
-        draw_styled(
-            frame.painter.canvas(),
-            bounds,
-            frame.foreground(),
-            self.0,
-            style,
-        );
+        let color = if style == nori_theme::SpinnerStyle::Expressive {
+            frame
+                .controls
+                .scope
+                .foreground
+                .unwrap_or_else(|| frame.colors().primary)
+        } else {
+            frame.foreground()
+        };
+        draw_styled(frame.painter.canvas(), bounds, color, self.0, style);
     }
 }
 
@@ -59,7 +79,31 @@ pub fn draw_styled(
             None,
         ),
         nori_theme::SpinnerStyle::Circular => draw(canvas, bounds, color, elapsed),
+        nori_theme::SpinnerStyle::Expressive => {
+            draw_expressive(canvas, bounds, color, 0., Some(elapsed))
+        }
     }
+}
+
+pub(crate) fn draw_expressive(
+    canvas: &Canvas,
+    bounds: Rect,
+    color: Color,
+    progress: f32,
+    elapsed: Option<Duration>,
+) {
+    // M3 active shape is 38dp within a 48dp square.
+    let radius = bounds.size().min_element() * (19. / 48.);
+    if radius <= 0. || color.is_transparent() {
+        return;
+    }
+    let points = nori_theme::loading_indicator(progress, elapsed)
+        .map(|point| bounds.center() + point * radius);
+    canvas.fill(
+        &ika::draw::polyline(&points, true),
+        color,
+        FillRule::NonZero,
+    );
 }
 
 pub fn draw(canvas: &Canvas, bounds: Rect, color: Color, elapsed: Duration) {
@@ -95,36 +139,83 @@ pub fn draw_radial_bars(
     elapsed: Duration,
     pull_reveal: Option<(f32, bool)>,
 ) {
-    const SPOKES: usize = 8;
-    const PERIOD_SECS: f32 = 0.8;
-    const SUBSTEPS: f32 = 24.0;
+    // Match CUIIndeterminateProgressAnimation: 24 steps over 0.8s.
+    let step = (elapsed.as_secs_f32() / 0.8).fract() * 24.;
+    let head = step.floor() / 3.;
+    let spoke = if pull_reveal.is_some() {
+        REFRESH_SPOKE
+    } else {
+        (0.125, 0.297)
+    };
+    draw_spokes(canvas, center, diameter, color, spoke, 0., |index| {
+        if let Some((reveal, armed)) = pull_reveal {
+            let spoke = (reveal * SPOKES - index).clamp(0.0, 1.0);
+            spoke * if armed { 0.62 } else { 0.42 }
+        } else {
+            let age = (head - index).rem_euclid(SPOKES);
+            0.10 + 0.46 * (1.0 - age / SPOKES)
+        }
+    });
+}
+
+const SPOKES: f32 = 8.;
+// Width and full length as fractions of the diameter. UIRefreshControl
+// uses 11 × 30 pixel spokes on a 90 pixel wheel at 3×.
+const REFRESH_SPOKE: (f32, f32) = (11. / 90., 1. / 3.);
+
+/// Rotate once when armed and again on dismissal. Between them, only opacity cycles.
+pub(crate) fn refresh_wheel(
+    canvas: &Canvas,
+    center: Vec2,
+    diameter: f32,
+    color: Color,
+    elapsed: Duration,
+    exit_elapsed: Option<Duration>,
+) {
+    let fade = nori_theme::refresh_spin_progress(elapsed, false);
+    let head = (elapsed.subsec_millis() / 125) as f32;
+    let exit = exit_elapsed.map_or(0., |t| nori_theme::refresh_spin_progress(t, true));
+    let angle = std::f32::consts::PI * (fade + exit);
+    draw_spokes(
+        canvas,
+        center,
+        diameter,
+        color,
+        REFRESH_SPOKE,
+        angle,
+        |index| {
+            let step = (index - head).rem_euclid(SPOKES);
+            crate::math::lerp(0.62, 0.36 * step / (SPOKES - 1.), fade)
+        },
+    );
+}
+
+fn draw_spokes(
+    canvas: &Canvas,
+    center: Vec2,
+    diameter: f32,
+    color: Color,
+    (width, length): (f32, f32),
+    rotation: f32,
+    alpha: impl Fn(f32) -> f32,
+) {
     if color.is_transparent() || diameter <= 1.0 {
         return;
     }
     let radius = diameter * 0.5;
-    let width = (diameter * 0.125).max(1.25);
+    let width = (diameter * width).max(1.25);
     let cap = width * 0.5;
-    let inner = (radius * 0.406 + cap).min(radius);
+    let inner = (radius - diameter * length + cap).min(radius);
     let outer = (radius - cap).max(inner);
     let stroke = StrokeOptions::default()
         .with_line_width(width)
         .with_line_cap(LineCap::Round);
-    // Match CUIIndeterminateProgressAnimation: 24 discrete steps over 0.8s.
-    let step = ((elapsed.as_secs_f32() / PERIOD_SECS).fract() * SUBSTEPS).floor();
-    let head = step * (SPOKES as f32 / SUBSTEPS);
-    for index in 0..SPOKES {
-        let opacity = if let Some((reveal, armed)) = pull_reveal {
-            let spoke = (reveal * SPOKES as f32 - index as f32).clamp(0.0, 1.0);
-            if spoke <= 0.0 {
-                continue;
-            }
-            spoke * if armed { 0.58 } else { 0.42 }
-        } else {
-            let age = (head - index as f32).rem_euclid(SPOKES as f32);
-            let t = 1.0 - age / SPOKES as f32;
-            0.10 + 0.46 * t
-        };
-        let angle = std::f32::consts::TAU * index as f32 / SPOKES as f32;
+    for index in 0..SPOKES as usize {
+        let opacity = alpha(index as f32);
+        if opacity <= 0. {
+            continue;
+        }
+        let angle = rotation + std::f32::consts::TAU * index as f32 / SPOKES;
         let dir = vec2(angle.sin(), -angle.cos());
         let start = center + dir * inner;
         let end = center + dir * outer;

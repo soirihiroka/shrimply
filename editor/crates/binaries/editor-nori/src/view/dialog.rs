@@ -88,24 +88,35 @@ pub(super) fn draw(
         .as_ref()
         .map_or(dialog.dismiss_label(), |f| f.spec.cancel_label.as_str());
     let submit = dialog.form.as_ref().map(|f| f.spec.confirm_label.as_str());
-    let responses = std::iter::once(dismiss)
-        .chain(dialog.choices.iter().map(|c| c.label.as_str()))
-        .chain(submit);
-    let alert =
-        nori_ui::AlertDialog::new(&ui.theme, body, &dialog.title, &dialog.message, responses);
+    let responses = std::iter::once((dismiss, false))
+        .chain(
+            dialog
+                .choices
+                .iter()
+                .map(|c| (c.label.as_str(), c.selected)),
+        )
+        .chain(submit.map(|label| (label, false)));
+    let alert = nori_ui::AlertDialog::with_response_icons(
+        &ui.theme,
+        body,
+        &dialog.title,
+        &dialog.message,
+        responses,
+    );
     let form_layout = dialog
         .form
         .as_deref()
         .map(|f| super::form::Layout::new(f, ui, alert.size.x - alert.style.inset * 2.));
-    let activity = if dialog.busy { 32. } else { 0. };
-    let alert = alert.extra(
-        activity
-            + form_layout
-                .as_ref()
-                .map_or(if dialog.input.is_some() { 36. } else { 0. }, |layout| {
-                    layout.height
-                }),
-    );
+    let activity = if dialog.busy {
+        ui.theme.spinner_style().default_diameter()
+    } else {
+        0.
+    };
+    let alert = if form_layout.is_none() && dialog.input.is_some() {
+        alert.with_input()
+    } else {
+        alert.extra(activity + form_layout.as_ref().map_or(0., |layout| layout.height))
+    };
     let style = alert.style;
     let dismiss = dismiss.to_owned();
     modal_timing(dialog, alert.modal()).show(ui, body, pointer, |ui, viewport| {
@@ -114,7 +125,8 @@ pub(super) fn draw(
         let scroll_offset = super::scroll_offset(ui, &mut dialog.scroll);
         let panel = Rect::from_min_size(viewport.min - vec2(0., scroll_offset), alert.size);
         dialog.focus_order.clear();
-        ui.with_vertical_scroll(viewport, |ui| {
+        let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
+        view.clip(ui, |ui, _| {
             let (message, extra) = alert.draw(ui, panel, |ui, rect| {
                 ui.draw(Icon::new(dialog.status_icon).size(rect.height()), rect)
             });
@@ -155,13 +167,7 @@ pub(super) fn draw(
                 );
             } else if let Some(input) = &mut dialog.input {
                 focus(Action::Entry, extra);
-                TextField::new(input).autofocus().show(
-                    ui,
-                    extra,
-                    Action::Entry,
-                    &dialog.title,
-                    nori_ui::Role::TextInput,
-                );
+                TextField::new(input).show_alert(ui, extra, Action::Entry, &dialog.title);
             }
             for (row, choice) in dialog.choices.iter().enumerate() {
                 let action = Action::Choice(row);
@@ -171,7 +177,7 @@ pub(super) fn draw(
                 }
                 let control = Button::new(&choice.label, action)
                     .style(if choice.destructive() {
-                        ButtonStyle::ERROR
+                        style.destructive
                     } else if choice.primary {
                         style.suggested
                     } else {
@@ -202,7 +208,7 @@ pub(super) fn draw(
                 close,
             );
         });
-        nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
+        nori_ui::ScrollView::new(viewport).paint_overlay(ui, &mut dialog.scroll);
     });
 }
 
@@ -290,7 +296,8 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         viewport.min - vec2(0., scroll_offset),
         vec2(viewport.width(), height),
     );
-    ui.with_clip(viewport, |ui| {
+    let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
+    view.clip(ui, |ui, _| {
         session.picker.show(ui, area, Action::Picker, |ui, rect| {
             TextField::new(field).autofocus().show(
                 ui,
@@ -305,7 +312,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         vec2(panel.left(), viewport.top()),
         vec2(panel.right(), viewport.bottom()),
     ))
-    .overlay(ui, &mut dialog.scroll);
+    .paint_overlay(ui, &mut dialog.scroll);
     let bottom = panel.bottom() - if inline { 35. } else { 28. };
     if session.reset {
         ui.draw(

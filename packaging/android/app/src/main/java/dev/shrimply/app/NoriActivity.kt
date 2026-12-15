@@ -298,6 +298,8 @@ open class NoriActivity : NativeActivity() {
             android.R.color.system_on_primary_light,
             android.R.color.system_secondary_container_light,
             android.R.color.system_on_secondary_container_light,
+            android.R.color.system_primary_container_light,
+            android.R.color.system_on_primary_container_light,
         )
         val dark = intArrayOf(
             android.R.color.system_surface_dark,
@@ -313,6 +315,8 @@ open class NoriActivity : NativeActivity() {
             android.R.color.system_on_primary_dark,
             android.R.color.system_secondary_container_dark,
             android.R.color.system_on_secondary_container_dark,
+            android.R.color.system_primary_container_dark,
+            android.R.color.system_on_primary_container_dark,
         )
         return JSONArray(listOf(scheme(light), scheme(dark))).toString()
     }

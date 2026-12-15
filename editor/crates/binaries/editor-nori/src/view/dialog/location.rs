@@ -74,7 +74,8 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             }
             crate::app::push_focus(&mut dialog.focus_order, Action::Dismiss, None);
         }
-        ui.with_vertical_scroll(viewport, |ui| {
+        let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
+        view.clip(ui, |ui, _| {
             if browser.pending.is_some() {
                 ui.draw(
                     nori_ui::Spinner::default(),
@@ -128,6 +129,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                     });
             }
         });
-        nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
+        nori_ui::ScrollView::new(viewport).paint_overlay(ui, &mut dialog.scroll);
     });
 }

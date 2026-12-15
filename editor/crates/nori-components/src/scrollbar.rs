@@ -57,6 +57,14 @@ pub fn adjust_list(list: &mut VirtualList, request: &ActionRequest) -> bool {
         .is_some_and(|target| list.set_offset(target as f32))
 }
 
+/// Advance the rebound before placing rows so paint and hit testing use the same offset.
+pub fn scroll_offset<A, T: Theme>(ui: &mut Frame<'_, A, T>, list: &mut VirtualList) -> f32 {
+    let behavior = ui.theme.scroll_behavior();
+    list.set_scroll_behavior(behavior);
+    ui.controls.animating |= list.advance_overscroll();
+    list.displaced_offset(behavior)
+}
+
 impl ScrollView {
     /// Lay out a vertical viewport with automatic overflow, keyboard reveal
     /// and a draggable theme scrollbar. Height excludes the view's padding.
@@ -67,14 +75,11 @@ impl ScrollView {
         height: f32,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, f32),
     ) {
-        let behavior = ui.theme.scroll_behavior();
-        list.set_scroll_behavior(behavior);
         list.set_extent(height, self.content.height());
-        ui.controls.animating |= list.advance_overscroll();
-        let offset = list.displaced_offset(behavior);
-        self.clip(ui, |ui, content| draw(ui, content, offset));
-        self.paint_effects(ui, list);
-        self.indicator(ui, list);
+        let offset = scroll_offset(ui, list);
+        self.scrolled(list)
+            .clip(ui, |ui, content| draw(ui, content, offset));
+        self.paint_overlay(ui, list);
     }
 
     /// Lay out optional top and bottom chrome bars together with scrollable content.
@@ -123,8 +128,8 @@ impl ScrollView {
                 (bottom.1)(ui, bottom_bar);
             }
             content(ui, view, list);
-            if top_h > 0. && ui.theme.sheet_style().undershoot && list.offset() > 0. {
-                ui.draw(crate::scroll_effect::Undershoot(ui.colors().shade), inner);
+            if top_h > 0. {
+                ui.draw(crate::scroll_effect::Undershoot(list), inner);
             }
             view
         };
@@ -142,24 +147,25 @@ impl ScrollView {
         self.with_chrome(ui, list, (height, top), (0., |_, _| {}), content);
     }
 
-    /// Retained content records with clip(), then draws this part every frame
-    /// so hover and rebound do not invalidate the mounted rows.
-    fn paint_effects<A: Copy + Eq + Hash, T: Theme>(
+    /// Paint effects and the scrollbar after [`scroll_offset`] advanced this frame.
+    pub fn paint_overlay<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
-        list: &VirtualList,
+        list: &mut VirtualList,
     ) {
         self.paint_edge_effects(ui, list);
-        if list.overscroll() != 0. {
+        let overscroll = list.overscroll();
+        if overscroll != 0. {
             ui.draw(
                 ScrollViewEffects::new(nori_theme::ScrollEffect {
-                    overscroll: list.overscroll(),
+                    overscroll,
                     pull_progress: 0.,
                     refreshing: false,
                 }),
                 self.safe_viewport(),
             );
         }
+        self.indicator(ui, list);
     }
 
     /// Soft Liquid Glass edge pocket over top/bottom under-chrome bands when
@@ -176,23 +182,31 @@ impl ScrollView {
         let in_modal = ui.controls.in_modal();
         let reduce = ui.theme.glass_settings().reduce_transparency;
         let frost = ui.theme.glass_settings().tint.clamp(0., 1.);
-        let bg = if in_modal {
+        let bg = if self.sidebar {
+            ui.colors().sidebar
+        } else if in_modal {
             ui.colors().panel
         } else {
             ui.colors().background
         };
         let offset = list.displaced_offset(ui.theme.scroll_behavior());
+        // NSScrollPocket's soft mask extends 10 pt beyond the caption.
+        // Its background replay and blur radius ramp over separate 30 pt spans.
+        let soft = self.sidebar.then_some([10., 30.]);
         let paint_band = |band: Rect, top_edge: bool, strength: f32| {
             if strength <= 0.001 || band.height() <= 0. || band.width() <= 0. {
                 return;
             }
             let veil_alpha = if reduce || in_modal {
                 0.96
+            } else if self.sidebar {
+                0.85
             } else {
                 0.14 + 0.22 * frost
             };
             let sigma = if !reduce && !in_modal && ui.theme.glass_style().is_some() {
-                (4.5 + 3.0 * frost) * strength * ui.painter.canvas().pixel_scale().x
+                let radius = if self.sidebar { 2. } else { 4.5 + 3.0 * frost };
+                radius * strength * ui.painter.canvas().pixel_scale().x
             } else {
                 0.
             };
@@ -218,10 +232,14 @@ impl ScrollView {
             ui.painter.canvas().material(
                 crate::canvas::ika_rect(band),
                 corners,
-                pocket.edge_pocket(top_edge, strength),
+                pocket.edge_pocket(top_edge, strength, soft),
             );
         };
         let vh = self.viewport.height();
+        let [top, bottom] = [top, bottom].map(|height| match soft {
+            Some([overlap, _]) if height > 0. => height + overlap,
+            _ => height,
+        });
         let top_h = top.min(vh);
         let bottom_h = bottom.min((vh - top_h).max(0.));
         if top_h > 0. {
@@ -232,7 +250,7 @@ impl ScrollView {
                 strength,
             );
         }
-        if bottom_h > 0. && list.limit() > 0. {
+        if bottom_h > 0. {
             let remaining = (list.limit() - offset).max(0.);
             let strength = (remaining / bottom_h.min(20.)).clamp(0., 1.);
             paint_band(
@@ -243,15 +261,14 @@ impl ScrollView {
         }
     }
 
+    /// Advance the rebound and paint the overlay for retained content.
     pub fn overlay<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
         list: &mut VirtualList,
     ) {
-        list.set_scroll_behavior(ui.theme.scroll_behavior());
-        ui.controls.animating |= list.advance_overscroll();
-        self.paint_effects(ui, list);
-        self.indicator(ui, list);
+        scroll_offset(ui, list);
+        self.paint_overlay(ui, list);
     }
 
     /// Pull-to-refresh views render their own effects over the scrolling rows.

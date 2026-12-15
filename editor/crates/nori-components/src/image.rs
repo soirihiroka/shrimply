@@ -1,7 +1,7 @@
 //! Non-interactive visual children. Foreground is inherited from the parent.
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, Painter, Rect, Vec2, corners, ika_rect},
+    canvas::{Color, Painter, Rect, Stroke, Vec2, corners, ika_rect, vec2},
     math::square_at,
 };
 use ika::gpu::{scene::ImageSampling, wgpu::TextureView};
@@ -96,6 +96,50 @@ impl<A, T: Theme> Component<A, T> for Icon<'_> {
     }
 
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        if self.tile.is_none() && self.circle.is_none() && frame.theme.header_style().glass_actions
+        {
+            let scale = self.size.min(bounds.size().min_element()) / Self::SIZE;
+            if scale <= 0. {
+                return;
+            }
+            let color = self.color.unwrap_or_else(|| frame.foreground());
+            // Toolbar cells snap the symbol center to a logical point.
+            let center = if frame.controls.scope.action_group.is_some() {
+                bounds.center().round()
+            } else {
+                bounds.center()
+            };
+            let p = |x, y| center + vec2(x, y) * scale;
+            match self.name {
+                "go-previous-symbolic" | "go-next-symbolic" => {
+                    // Toolbar chevrons span 6.5 × 12.5 pt between stroke centers.
+                    let half = 6.25;
+                    let x = if self.name == "go-previous-symbolic" {
+                        3.25
+                    } else {
+                        -3.25
+                    };
+                    frame.painter.rounded_stroke(
+                        &[p(x, -half), p(-x, 0.), p(x, half)],
+                        Stroke::new(1.65 * scale, color),
+                    );
+                    return;
+                }
+                "list-add-symbolic" => {
+                    // Center the three-pixel Retina strokes on pixel centers.
+                    let center = p(-0.25, -0.25);
+                    let stroke = Stroke::new(1.55 * scale, color);
+                    for axis in [Vec2::X, Vec2::Y] {
+                        let arm = axis * (6. * scale);
+                        frame
+                            .painter
+                            .rounded_stroke(&[center - arm, center + arm], stroke);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.paint(&frame.painter, bounds, frame.foreground());
     }
 }
