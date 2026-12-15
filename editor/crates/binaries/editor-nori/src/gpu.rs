@@ -102,6 +102,13 @@ impl Gpu {
             .await
             .map_err(|e| e.to_string())?;
         ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
+        device.set_device_lost_callback(|reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                crate::startup_error(&format!(
+                    "WebGPU connection lost. Reload Shrimply to reconnect. {message}"
+                ));
+            }
+        });
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let gpu = Self::with_surface(surface, &instance, &adapter, device, queue)?;
         if let Some(error) = validation.pop().await {

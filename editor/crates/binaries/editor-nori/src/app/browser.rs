@@ -849,6 +849,18 @@ impl App {
         )
     }
 
+    // Binding keys include the new asset ID or a unique relink path.
+    fn reject_import(&mut self, bindings: Array, reason: String) -> Result<(), String> {
+        if bindings.length() == 0 {
+            return Err(reason);
+        }
+        self.file_task(
+            async move { store_files(&bindings, true).await.map_err(error) },
+            move |_, _| Err(reason),
+        );
+        Ok(())
+    }
+
     fn import_files(
         &mut self,
         action: PathAction,
@@ -897,6 +909,7 @@ impl App {
         let recorded = recording.is_some();
         let track = matches!(action, PathAction::ImportTrack);
         let duration = self.active_editor()?.timeline.default_visual_duration;
+        let revision = project::history_revision();
         let mut candidate = self.active_editor()?.session.project.borrow().clone();
         let relink = if let PathAction::Relink(path) = &action {
             Some(path.clone())
@@ -1076,6 +1089,12 @@ impl App {
             },
             move |app, (candidate, entries, infos, bindings)| {
                 use capture::Destination;
+                if project::history_revision() != revision {
+                    return app.reject_import(
+                        bindings,
+                        "Project changed during import. Please try again.".into(),
+                    );
+                }
                 let destination = recording.map(|rec| rec.destination(&candidate));
                 let targets = match &destination {
                     Some(Destination::Track(req)) => Some((vec![req.key], req.position)),
@@ -1141,21 +1160,7 @@ impl App {
                                         fallback
                                     }
                                     Err(e) => {
-                                        // Track drops allocate fresh asset IDs. Undo their
-                                        // IndexedDB writes if placement rejected the edit.
-                                        if bindings.length() != 0 {
-                                            app.file_task(
-                                                async move {
-                                                    store_files(&bindings, true)
-                                                        .await
-                                                        .map_err(error)?;
-                                                    Err(e)
-                                                },
-                                                |_, ()| Ok(()),
-                                            );
-                                            return Ok(());
-                                        }
-                                        return Err(e);
+                                        return app.reject_import(bindings, e);
                                     }
                                 }
                             }
