@@ -244,27 +244,47 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         } else {
             style.thickness
         };
-        let (extent, center, raw_size) = if matches!(style.detail, ThumbDetail::Glass(_)) {
-            // The input range and fill stay fixed as the lens expands.
-            let (fill, position) =
-                crate::math::glass_slider(length, inset, self.fraction, thickness * 0.5);
-            let stretch = frame.jelly_scale(self.action, position, press, false);
-            // Stretch around the grab point. At the stops the outer edge
-            // stays anchored as the lens first expands and then rebounds.
-            let offset = inset * (1. - 2. * self.fraction) * (stretch.x - 1.);
-            (fill, at(position + offset), style.size * stretch)
+        let (extent, center, raw_size) = if let ThumbDetail::Glass(glass) = style.detail {
+            let motion = frame.handle_motion(
+                self.action,
+                self.fraction,
+                length - 2. * inset,
+                state.pressed,
+                false,
+            );
+            let pixels = frame
+                .painter
+                .canvas()
+                .pixel_scale()
+                .max(Vec2::splat(f32::EPSILON));
+            let (fill, center) = crate::math::glass_slider(
+                length,
+                inset,
+                self.fraction,
+                thickness * 0.5,
+                motion,
+                self.axis.coordinate(pixels),
+            );
+            // Odd pixel diameters lift half a pixel toward the trailing edge.
+            let half = orient(glass.expanded.x, glass.expanded.y) * pixels * 0.5;
+            let offset = (half.round() - half) * press.clamp(0., 1.) / pixels;
+            let stretch = vec2(1., -1.) * motion.stretch;
+            (
+                fill,
+                at(center) + offset,
+                style.size * (Vec2::ONE + stretch),
+            )
         } else {
             let extent = inset + ((length - 2. * inset) * self.fraction).floor();
             (extent, at(extent), style.size)
         };
         let painter = &frame.painter;
+        let bar_rect = |from: f32, to: f32| {
+            Rect::from_center_size(at((from + to) * 0.5), orient(to - from, thickness))
+        };
         let bar = |from: f32, to: f32, ink| {
             if to > from {
-                painter.rect_filled(
-                    Rect::from_center_size(at((from + to) * 0.5), orient(to - from, thickness)),
-                    thickness * 0.5,
-                    ink,
-                );
+                painter.rect_filled(bar_rect(from, to), thickness * 0.5, ink);
             }
         };
         if let ThumbDetail::Gap { spacing, stop } = style.detail {
@@ -275,7 +295,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             if end - stop * 0.5 > extent + gap {
                 painter.circle_filled(at(end), stop * 0.5, style.highlight);
             }
-        } else {
+        } else if !matches!(style.detail, ThumbDetail::Glass(_)) {
             bar(style.track_inset, length - style.track_inset, style.track);
             bar(style.track_inset, extent, style.highlight);
         }
@@ -283,9 +303,22 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let thumb = Rect::from_center_size(center, size);
         let radius = size.min_element() * 0.5;
         if let ThumbDetail::Glass(glass) = style.detail {
-            GlassHandle::new(glass, style.thumb, press)
-                .settings(frame.theme.glass_settings())
-                .paint(painter.canvas(), thumb, 1.);
+            let handle = GlassHandle::new(glass, style.thumb, press).theme(&frame.theme);
+            let canvas = painter.canvas();
+            canvas.continuous_capsule(
+                ika_rect(bar_rect(style.track_inset, length - style.track_inset)),
+                style.track,
+            );
+            if extent > style.track_inset {
+                handle.paint_track(
+                    canvas,
+                    bar_rect(style.track_inset, extent),
+                    style.track,
+                    style.highlight,
+                    frame.theme.window_active(),
+                );
+            }
+            handle.paint(canvas, thumb, 1.);
         } else {
             let canvas = painter.canvas();
             canvas.offset_shadow(ika_rect(thumb), radius, vec2(0., 2.), 0., 4., style.shadow);

@@ -222,6 +222,14 @@ impl ResolvedTheme {
         }
     }
 
+    pub(super) fn glass_highlight(&self) -> Color {
+        if self.active_window {
+            self.control_accent()
+        } else {
+            self.palette.foreground.with_alpha(12. / 255.)
+        }
+    }
+
     fn frosted_glass(
         &self,
         color: Color,
@@ -711,7 +719,6 @@ impl crate::Theme for ResolvedTheme {
                 };
                 let dark = self.colors.dark;
                 style.surface = crate::rgb(if dark { 0x454545 } else { 0xffffff });
-                style.foreground = crate::rgb(if dark { 0xe1e1e1 } else { 0x272727 });
                 style.glass = (!self.glass.reduce_transparency).then_some(crate::GlassStyle {
                     frost: self.glass.tint,
                     tint: style.surface,
@@ -876,11 +883,11 @@ impl crate::Theme for ResolvedTheme {
                 style.motion
             });
             style.track = if state.selected {
-                self.colors.accent_bg
+                self.glass_highlight()
             } else {
                 self.colors
                     .window_fg
-                    .alpha_multiply(if self.colors.dark { 0.10 } else { 0.12 })
+                    .with_alpha(crate::math::GLASS_RAIL_ALPHA)
             };
             return style;
         }

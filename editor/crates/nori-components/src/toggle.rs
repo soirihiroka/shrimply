@@ -1,6 +1,6 @@
 use crate::{
     Component, Frame, GlassHandle, Label, Progress, Role, Spinner, Theme,
-    canvas::{Affine2, Rect, Vec2, vec2},
+    canvas::{Affine2, Rect, Vec2, ika_rect, vec2},
     math::square_at,
 };
 use std::{hash::Hash, sync::LazyLock};
@@ -89,7 +89,7 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
         state: nori_theme::ButtonState,
     ) {
         let mut style = frame.theme.switch_style(state);
-        let (position, press, track) =
+        let (position, press, selection, dragging) =
             frame.switch_transitions(self.action, self.label, state, &style);
         let position = if style.glass.is_some() {
             position
@@ -97,20 +97,7 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
             position.clamp(0., 1.)
         };
         let press = press.max(0.);
-        if style.glass.is_some() {
-            let off = if state.selected {
-                frame
-                    .theme
-                    .switch_style(nori_theme::ButtonState {
-                        selected: false,
-                        ..state
-                    })
-                    .track
-            } else {
-                style.track
-            };
-            style.track = nori_theme::glass_switch_track(frame.colors(), off, press, track);
-        } else if position != f32::from(u8::from(self.checked)) {
+        if style.glass.is_none() && position != f32::from(u8::from(self.checked)) {
             let other = frame.theme.switch_style(nori_theme::ButtonState {
                 selected: !self.checked,
                 ..state
@@ -142,32 +129,53 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
         // The Material outline, press expansion and icon use a 24-unit thumb.
         let material_scale = thumb_radius / 12.;
         let travel_x = (position - 0.5) * style.travel * scale;
-        let thumb_center = vec2(track.center().x + travel_x, track.center().y);
-        let stretch = if style.glass.is_some() {
-            frame.jelly_scale(self.action, position * style.travel, press, true)
+        let (stretch, pivot) = if let Some(glass) = style.glass {
+            frame
+                .handle_motion(self.action, position, style.travel, dragging, true)
+                .switch_transform(glass.resting.x)
         } else {
-            Vec2::ONE
+            (Vec2::ONE, 0.)
         };
+        let thumb_center = track.center() + vec2(travel_x + pivot * scale, 0.);
         frame.with_disabled_layer(state.disabled && style.icon.is_none(), |frame| {
             let painter = &frame.painter;
             let canvas = painter.canvas();
-            painter.rect_filled(track, radius, style.track);
-            if let Some(outline) = style.outline {
-                painter.stroke_inside(track, radius, 2. * material_scale, outline);
-            }
-            painter.rect_filled(track, radius, style.state_layer);
             if let Some(glass) = style.glass {
+                let other = frame.theme.switch_style(nori_theme::ButtonState {
+                    selected: !state.selected,
+                    ..state
+                });
+                let (off, on) = if state.selected {
+                    (other.track, style.track)
+                } else {
+                    (style.track, other.track)
+                };
+                let amount = selection.clamp(0., 1.);
+                let handle = GlassHandle::new(glass, style.thumb, press).theme(&frame.theme);
+                if frame.theme.window_active() {
+                    canvas.continuous_capsule(ika_rect(track), off.alpha_multiply(1. - amount));
+                }
+                handle.paint_track(
+                    canvas,
+                    track,
+                    off,
+                    on.alpha_multiply(amount),
+                    frame.theme.window_active(),
+                );
                 let size = glass.size(press) * scale * stretch;
                 let lens = Rect::from_center_size(thumb_center, size);
-                GlassHandle::new(glass, style.thumb, press)
-                    .settings(frame.theme.glass_settings())
-                    .paint(canvas, lens, scale);
+                handle.paint(canvas, lens, scale);
             } else {
+                painter.rect_filled(track, radius, style.track);
+                if let Some(outline) = style.outline {
+                    painter.stroke_inside(track, radius, 2. * material_scale, outline);
+                }
+                painter.rect_filled(track, radius, style.state_layer);
                 if let Some(shadow) = style.shadow {
                     let thumb =
                         Rect::from_center_size(thumb_center, Vec2::splat(thumb_radius * 2.));
                     canvas.offset_shadow(
-                        crate::canvas::ika_rect(thumb),
+                        ika_rect(thumb),
                         ika::draw::Corners::Round(thumb_radius),
                         vec2(0.0, shadow.offset * scale),
                         0.0,

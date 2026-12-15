@@ -93,7 +93,13 @@ pub(super) const REBOUND: Timing = Timing {
 // collapse on a click. Preserve the small overshoot before settling.
 pub(crate) const GLASS_SWITCH: Timing = Timing {
     duration: Duration::from_millis(650),
-    easing: |t| damped_response(t * GLASS_SWITCH.duration.as_secs_f64(), 13.591, 0.71133),
+    easing: |t| {
+        glass_progress(
+            GLASS_SWITCH.duration.mul_f64(t),
+            Duration::from_millis(470),
+            0.7,
+        )
+    },
 };
 pub const GLASS_DRAIN: Timing = Timing {
     duration: Duration::from_millis(290),
@@ -116,33 +122,53 @@ pub const SWITCH_LIFT: Timing = Timing {
         ))
     },
 };
+// Slider lift and collapse use the same 300 Hz integrator as button
+// feedback. The measured first five ticks reach 6.124% of full lift.
 pub const GLASS_LIFT: Timing = Timing {
-    duration: Duration::from_millis(340),
-    easing: |t| damped_response(t * GLASS_LIFT.duration.as_secs_f64(), 26.03, 0.7755),
+    duration: GLASS_LIFT_SETTLE,
+    easing: |t| glass_progress(GLASS_LIFT_SETTLE.mul_f64(t), GLASS_PERIOD, 0.75),
 };
 
-pub(super) fn glass_highlight(palette: crate::Palette, lift: f32) -> panko::Color {
-    let accent = palette.primary;
-    if palette.dark {
-        // In dark appearance the resting track deepens midtones, retaining
-        // full saturation at the endpoints. Lifting the lens brightens it.
-        let [r, g, b] = accent.to_rgb_array().map(|c| c.max(0.).powf(1.08));
-        panko::Color::new(r, g, b, accent.a).lerp(panko::Color::WHITE, 0.095 * lift)
+fn glass_progress(elapsed: Duration, period: Duration, damping: f64) -> f64 {
+    glass_spring((0., 0.), 1., elapsed, phase_per_tick(period), damping).0
+}
+
+pub(super) const GLASS_RAIL_ALPHA: f32 = 25. / 255.;
+
+// Core Animation composites each continuous mask independently. A flat
+// fill with the same center color leaves the curved ends too transparent.
+pub fn glass_track_layers(
+    neutral: panko::Color,
+    accent: panko::Color,
+    active: bool,
+    lift: f32,
+) -> [panko::Color; 4] {
+    let pressed = neutral.alpha_multiply(lift.clamp(0., 1.));
+    if active {
+        [
+            accent,
+            neutral.alpha_multiply(accent.a),
+            accent.alpha_multiply(0.75),
+            pressed,
+        ]
     } else {
-        accent.lerp(panko::Color::BLACK, 0.024 + 0.094 * lift)
+        [neutral, accent, panko::Color::TRANSPARENT, pressed]
     }
 }
 
+/// Flatten an active switch track for consumers without layered masks.
 pub fn glass_switch_track(
     palette: crate::Palette,
-    mut off: panko::Color,
+    off: panko::Color,
     lift: f32,
     position: f32,
 ) -> panko::Color {
-    off.a *= 1. + if palette.dark { 1.0 } else { 0.85 } * lift;
-    off.premultiply()
-        .lerp(glass_highlight(palette, lift).premultiply(), position)
-        .unpremultiply()
+    let accent = palette.primary.alpha_multiply(position.clamp(0., 1.));
+    glass_track_layers(off, accent, true, lift)
+        .into_iter()
+        .fold(off.alpha_multiply(1. - accent.a), |dst, src| {
+            src.blend_over::<false>(dst, panko::LayerBlendMode::Normal, src.a)
+        })
 }
 
 // Apple Liquid Glass interactive spring (slight tactile bounce on press/release).
@@ -191,31 +217,100 @@ pub fn edge_bounce(velocity: f32, limit: f32, coefficient: f32, elapsed: Duratio
 /// Native glass buttons and toolbar groups gain 2.5 pt across all control sizes.
 const GLASS_PRESS_GROWTH: f32 = 2.5;
 
-/// Time from pointer up until the release glow settles.
-pub const GLASS_PRESS_SETTLE: Duration = Duration::from_millis(650);
+// The presentation layer retires the transform before the contact light.
+// A quick tap can leave the light with enough velocity to outlast a long hold.
+const GLASS_PERIOD: Duration = Duration::from_millis(250);
+const GLASS_LIFT_SETTLE: Duration = Duration::from_millis(350);
+pub const GLASS_PRESS_SETTLE: Duration = Duration::from_millis(860);
 
-/// Toolbar platter lift and the shared glow envelope observed on macOS.
-/// The geometry rebounds before the lighting has finished fading.
-pub fn glass_press(width: f32, held: Duration, released: Option<Duration>) -> (f32, f32, bool) {
-    let lift = |elapsed: Duration| damped_response(elapsed.as_secs_f64(), 25.1, 0.641);
-    let scale = |progress: f64| 1. + GLASS_PRESS_GROWTH * progress as f32 / width.max(1.);
-    let Some(elapsed) = released else {
-        // A retained row stops ticking here. Later repaints must keep the same pose.
-        if held >= Duration::from_millis(160) {
-            return (scale(1.), 1., false);
+const GLASS_HZ: u32 = 300;
+
+fn phase_per_tick(period: Duration) -> f64 {
+    std::f64::consts::TAU / (period * GLASS_HZ).as_secs_f64()
+}
+
+/// Residual fraction of a slider step. LiftLayer travels 78.9529% in five
+/// ticks and 97.2041% in ten, independently of control size and lift.
+pub fn glass_slider_lag(elapsed: Duration) -> f32 {
+    if elapsed >= Duration::from_millis(150) {
+        return 0.;
+    }
+    glass_spring((1., 0.), 0., elapsed, std::f64::consts::FRAC_1_SQRT_2, 1.).0 as f32
+}
+
+/// Integrate the sampled macOS spring at its native 300 Hz, independent of
+/// display refresh. Velocity is measured in displacement per simulation tick.
+fn glass_spring(
+    (mut x, mut velocity): (f64, f64),
+    target: f64,
+    elapsed: Duration,
+    phase: f64,
+    damping: f64,
+) -> (f64, f64) {
+    let stiffness = phase * phase;
+    let drag = 2. * damping * phase;
+    let steps = (elapsed.min(GLASS_PRESS_SETTLE) * GLASS_HZ)
+        .as_secs_f64()
+        .round() as u32;
+    for _ in 0..steps {
+        x += velocity;
+        velocity += stiffness * (target - x) - drag * velocity;
+    }
+    (x, velocity)
+}
+
+/// Position and velocity at a change of direction. A new press can
+/// interrupt the release of this surface without resetting either spring.
+#[derive(Clone, Copy, Default)]
+pub struct GlassMotion {
+    lift: (f64, f64),
+    light: (f64, f64),
+}
+
+const GLASS_FADE: Duration = Duration::from_millis(500);
+
+impl GlassMotion {
+    pub fn advance(self, pressed: bool, elapsed: Duration) -> Self {
+        let target = f64::from(pressed);
+        let period = if pressed {
+            Duration::from_millis(100)
+        } else {
+            GLASS_FADE
+        };
+        Self {
+            lift: glass_spring(
+                self.lift,
+                target,
+                elapsed,
+                phase_per_tick(GLASS_PERIOD),
+                0.629,
+            ),
+            light: glass_spring(self.light, target, elapsed, phase_per_tick(period), 1.),
         }
-        let glow = critical(60. * held.as_secs_f64());
-        return (scale(lift(held).min(1.)), glow as f32, true);
-    };
-    // The measured glow fades as a pair of exponentials at 10.47 and 15.71 rad/s.
-    let decay = (-std::f64::consts::PI * elapsed.as_secs_f64() / 0.6).exp();
-    let glow = smoothstep(decay);
-    (
-        // A tap released before the lift settles springs back from full size.
-        scale(1. - lift(elapsed)),
-        glow as f32,
-        true,
-    )
+    }
+
+    pub fn sample(self, width: f32, pressed: bool, elapsed: Duration) -> (f32, f32, f32, bool) {
+        let scale = |x: f64| 1. + GLASS_PRESS_GROWTH * x as f32 / width.max(1.);
+        if pressed && elapsed >= GLASS_LIFT_SETTLE {
+            return (scale(1.), 1., 1., false);
+        }
+        if elapsed >= GLASS_PRESS_SETTLE {
+            return (1., 0., 1., false);
+        }
+        let motion = self.advance(pressed, elapsed);
+        let size = if elapsed < GLASS_LIFT_SETTLE {
+            scale(motion.lift.0)
+        } else {
+            1.
+        };
+        // The local light expands from rest on each release.
+        let spread = if pressed {
+            1.
+        } else {
+            glass_spring((1., 0.), 4., elapsed, phase_per_tick(GLASS_FADE), 1.).0 as f32
+        };
+        (size, motion.light.0 as f32, spread, true)
+    }
 }
 
 /// A brief half-turn when armed and at dismissal. The exit completes before

@@ -212,25 +212,16 @@ impl Geometry {
         (self.brush.alpha(local) * self.opacity > 0.).then_some(local)
     }
 
-    pub fn bitmap_pixel(
-        &self,
-        local: Vec2,
-        [width, height]: [u32; 2],
-        pixels: &[u8],
-    ) -> Option<[u8; 4]> {
+    pub fn bitmap_pixel(&self, local: Vec2, size: [u32; 2], pixels: &[u8]) -> Option<[u8; 4]> {
+        let index = self.bitmap_index(local, size)?;
+        pixels.as_chunks::<4>().0.get(index).copied()
+    }
+
+    pub(crate) fn bitmap_index(&self, local: Vec2, [width, height]: [u32; 2]) -> Option<usize> {
         let x = (local.x - self.bounds.min.x) / self.bounds.width() * width as f32;
         let y = (local.y - self.bounds.min.y) / self.bounds.height() * height as f32;
-        if x >= 0. && y >= 0. && x < width as f32 && y < height as f32 {
-            let [pixel, ..] = pixels[(y as usize * width as usize + x as usize) * 4..]
-                .as_chunks::<4>()
-                .0
-            else {
-                return None;
-            };
-            Some(*pixel)
-        } else {
-            None
-        }
+        (x >= 0. && y >= 0. && x < width as f32 && y < height as f32)
+            .then(|| y as usize * width as usize + x as usize)
     }
 
     pub fn mesh_contains(&self, point: Vec2, local: Vec2, tolerance: f32) -> bool {
@@ -405,6 +396,13 @@ impl TileSampling {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GlyphBlend {
+    Normal,
+    PlusDarker,
+    Prominent,
+}
+
 pub enum Image<'a> {
     Bitmap {
         /// Unique to these pixels and dimensions for the renderer’s lifetime.
@@ -429,6 +427,12 @@ pub enum Image<'a> {
         frame: &'a wgpu::ExternalImageSource,
         id: u32,
         sampling: ImageSampling,
+    },
+    GlyphMask {
+        blend: GlyphBlend,
+        revision: u64,
+        size: [u32; 2],
+        pixels: &'a [u8],
     },
     /// Repeated single-byte alpha coverage tinted by the geometry's normal brush.
     AlphaPattern {

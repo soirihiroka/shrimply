@@ -231,11 +231,16 @@ impl<A: Copy + Eq + Hash> Content<A> {
             // input. Key on the original contact so dragging off and releasing
             // still invalidates the pressed layer.
             glass_contact: controls
-                .glass_press
-                .filter(|p| {
+                .glass_presses
+                .iter()
+                .rev()
+                .find(|p| {
                     frame.theme.header_style().glass_actions
                         && p.depth == controls.previous_depth
-                        && self.targets.iter().any(|t| t.contains(p.point))
+                        && self
+                            .targets
+                            .iter()
+                            .any(|t| t.contains(controls.glass_to_local.transform_point2(p.point)))
                 })
                 .map(|p| (p.start, p.end.is_some())),
             hover: pointer.and_then(|point| {
@@ -434,6 +439,11 @@ impl<A: Copy + Eq + Hash> Content<A> {
             paint_viewport: None,
             scroll_viewport: None,
             modal_transform: Affine2::IDENTITY,
+            action_group: frame
+                .controls
+                .scope
+                .action_group
+                .map(|g| g.translated(-snapped)),
             ..frame.controls.scope
         };
         let plan = RecordPlan {
@@ -456,18 +466,15 @@ impl<A: Copy + Eq + Hash> Content<A> {
             transform: Affine2::IDENTITY,
         };
         // The recorded targets and the child draw use local coordinates.
-        let contact = frame.controls.glass_press;
+        let parent = frame.controls.glass_to_local;
         let captured = frame.controls.captured_bounds;
-        if contact.is_some() || captured.is_some() {
+        if !frame.controls.glass_presses.is_empty() || captured.is_some() {
             let local = Affine2::from_translation(-snapped) * frame.surface_transform().inverse();
-            frame.controls.glass_press = contact.map(|p| GlassPress {
-                point: local.transform_point2(p.point),
-                ..p
-            });
+            frame.controls.glass_to_local = local * parent;
             frame.controls.captured_bounds = captured.map(|bounds| transform_rect(local, bounds));
         }
         self.sync_tile(frame, plan, false, render);
-        frame.controls.glass_press = contact;
+        frame.controls.glass_to_local = parent;
         frame.controls.captured_bounds = captured;
         let parent_scope = frame.controls.scope;
         if !self.targets.is_empty()

@@ -55,15 +55,15 @@ impl GlassControlSize {
         let (resting, expanded, padding, travel) = match self {
             Self::Mini => ((21., 13.), (35., 22.), 1.5, 12.),
             Self::Small => ((26., 16.), (42., 27.), 2., 14.),
-            Self::Regular => ((32., 20.), (52., 32.5), 2., 18.),
-            Self::Large => ((38., 23.), (61., 39.), 2.5, 21.),
+            Self::Regular => ((32., 20.), (52., 33.), 2., 18.),
+            Self::Large => ((38., 24.), (61., 39.), 2., 22.),
         };
         (
             GlassHandleStyle {
                 resting: Vec2::new(resting.0, resting.1),
                 expanded: Vec2::new(expanded.0, expanded.1),
-                refraction: -0.34,
-                dispersion: 0.24,
+                refraction: -0.3,
+                dispersion: 2. / 19.,
             },
             padding,
             travel,
@@ -81,7 +81,7 @@ impl GlassControlSize {
             GlassHandleStyle {
                 resting: Vec2::new(resting.0, resting.1),
                 expanded: Vec2::new(expanded.0, expanded.1),
-                refraction: 0.36,
+                refraction: 0.6,
                 dispersion: 0.,
             },
             thickness,
@@ -158,11 +158,8 @@ impl ScaleStyle {
                     .slider();
                 style.thickness = thickness;
                 style.fine_thickness = 8.;
-                style.track =
-                    palette
-                        .foreground
-                        .alpha_multiply(if palette.dark { 0.105 } else { 0.11 });
-                style.highlight = crate::math::glass_highlight(palette, press);
+                style.track = palette.foreground.with_alpha(crate::math::GLASS_RAIL_ALPHA);
+                style.highlight = theme.glass_highlight();
                 style.size = glass.size(press);
                 // The track is full width. The resting thumb defines its endpoints.
                 style.inset = glass.resting.x * 0.5;

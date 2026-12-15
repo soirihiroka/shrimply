@@ -350,13 +350,7 @@ impl UnpackSlot {
         );
         let full_view = texture.create_view(&Default::default());
         let mip_views: Vec<wgpu::TextureView> = (0..mip_level_count)
-            .map(|base_mip_level| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    base_mip_level,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                })
-            })
+            .map(|level| wgpu_util::mip_view(&texture, level))
             .collect();
         let mip_bind_groups: Vec<wgpu::BindGroup> = (1..mip_level_count as usize)
             .map(|level| {

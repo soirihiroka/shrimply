@@ -13,6 +13,9 @@ use panko::{Color, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{cell::RefCell, sync::Arc};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 type CachedGlyph = (PreparedFill, usize);
 thread_local! {
     static GLYPHS: RefCell<Cache<(portable::GlyphKey, u32), CachedGlyph>> =
@@ -21,13 +24,25 @@ thread_local! {
 
 enum TextRun {
     Outline(PreparedFill),
-    ColorLayer { fill: PreparedFill, color: Color },
+    ColorLayer {
+        fill: PreparedFill,
+        color: Color,
+    },
     Bitmap(Bitmap, Rect),
+    #[cfg(target_os = "macos")]
+    System(crate::gpu::canvas::GlyphMask, Rect),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SystemRaster {
+    dark: bool,
+    phase: f32,
 }
 
 pub struct PreparedParagraph {
     scale: f32,
     runs: Vec<TextRun>,
+    system: Option<SystemRaster>,
 }
 
 fn charge(remaining: &mut usize, bytes: usize) -> Result<(), String> {
@@ -75,6 +90,13 @@ impl RasterPaint {
 #[derive(Clone, Copy)]
 pub enum TextPaint {
     All,
+    /// UI label with a backing scale independent of transient animation.
+    System {
+        scale: f32,
+        dark: bool,
+        phase: f32,
+        blend: crate::gpu::canvas::GlyphBlend,
+    },
     Subpixel(SubpixelOrder, Color),
     ColorGlyphs,
 }
@@ -88,8 +110,17 @@ impl PreparedParagraph {
         paint: TextPaint,
         mut max_bytes: usize,
     ) -> Result<(), String> {
-        Self::draw_with(cache, canvas, color, paint, |scale| {
-            Self::new(portable::glyph_runs(paragraph, None), scale, &mut max_bytes)
+        let system = match paint {
+            TextPaint::System { dark, phase, .. } => Some(SystemRaster { dark, phase }),
+            _ => None,
+        };
+        Self::draw_with(cache, canvas, color, paint, system, |scale| {
+            Self::new(
+                portable::glyph_runs(paragraph, None),
+                scale,
+                &mut max_bytes,
+                system,
+            )
         })
     }
 
@@ -101,9 +132,9 @@ impl PreparedParagraph {
         paint: TextPaint,
         mut max_bytes: usize,
     ) -> Result<(), String> {
-        Self::draw_with(cache, canvas, color, paint, |scale| match paragraph {
+        Self::draw_with(cache, canvas, color, paint, None, |scale| match paragraph {
             portable::ShapedParagraph::Horizontal(p) => {
-                Self::new(portable::glyph_runs(p, None), scale, &mut max_bytes)
+                Self::new(portable::glyph_runs(p, None), scale, &mut max_bytes, None)
             }
             portable::ShapedParagraph::Vertical(_) => {
                 Self::from_visitor(scale, &mut max_bytes, |visit| paragraph.visit_glyphs(visit))
@@ -116,15 +147,22 @@ impl PreparedParagraph {
         canvas: &Canvas,
         color: Color,
         paint: TextPaint,
+        system: Option<SystemRaster>,
         build: impl FnOnce(f32) -> Result<Self, String>,
     ) -> Result<(), String> {
         let raw_scale = canvas.pixel_scale().max_element();
         if raw_scale <= 0. {
             return Ok(());
         }
-        let required_scale = crate::snapped_cache_scale(raw_scale);
+        let required_scale = match paint {
+            TextPaint::System { scale, .. } => scale,
+            _ => crate::snapped_cache_scale(raw_scale),
+        };
         let mut prepared = cache.borrow_mut();
-        if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
+        if prepared
+            .as_ref()
+            .is_none_or(|p| p.scale != required_scale || p.system != system)
+        {
             *prepared = Some(build(required_scale)?);
         }
         prepared
@@ -147,7 +185,7 @@ impl PreparedParagraph {
         let scale = crate::snapped_cache_scale(raw_scale);
         for run in portable::glyph_runs(layout, visible_y) {
             let color = run.style().brush;
-            Self::new(std::iter::once(run), scale, &mut remaining)?.paint(
+            Self::new(std::iter::once(run), scale, &mut remaining, None)?.paint(
                 canvas,
                 color,
                 TextPaint::All,
@@ -183,6 +221,13 @@ impl PreparedParagraph {
                 } => {
                     let ink = layer_color.with_alpha(layer_color.a * color.a);
                     canvas.fill_prepared(fill, ink);
+                }
+                #[cfg(target_os = "macos")]
+                TextRun::System(mask, bounds) => {
+                    let TextPaint::System { blend, .. } = paint else {
+                        unreachable!("system glyphs require a system label")
+                    };
+                    canvas.glyph_mask(*bounds, mask, color, blend)
                 }
                 TextRun::Bitmap(bitmap, bounds) => {
                     canvas.image_sampled(*bounds, bitmap, color.a, ImageSampling::Bicubic)
@@ -270,7 +315,11 @@ impl PreparedParagraph {
             }
             Ok(())
         })?;
-        Ok(Self { scale, runs })
+        Ok(Self {
+            scale,
+            runs,
+            system: None,
+        })
     }
 
     /// Preserve drawing order around bitmap fallback. A font run issues one
@@ -279,11 +328,19 @@ impl PreparedParagraph {
         groups: impl Iterator<Item = portable::GlyphRun<'a, B>>,
         scale: f32,
         remaining: &mut usize,
+        system: Option<SystemRaster>,
     ) -> Result<Self, String> {
         let mut runs = Vec::new();
         let mut batch = CoverageBatch::default();
         GLYPHS.with_borrow_mut(|cache| -> Result<(), String> {
             for group in groups {
+                #[cfg(target_os = "macos")]
+                if let Some(raster) = system
+                    && let Some(run) = macos::system_glyphs(&group, scale, raster, remaining)?
+                {
+                    runs.push(run);
+                    continue;
+                }
                 portable::visit_glyphs(&group, |glyph| {
                     Self::push_positioned_glyph(
                         cache, &mut runs, &mut batch, glyph, scale, remaining,
@@ -295,7 +352,11 @@ impl PreparedParagraph {
             }
             Ok(())
         })?;
-        Ok(Self { scale, runs })
+        Ok(Self {
+            scale,
+            runs,
+            system,
+        })
     }
 }
 

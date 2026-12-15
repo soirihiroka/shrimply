@@ -1,7 +1,6 @@
 //! Reuse frame attachments within a single renderer's ordered queue.
 
 use super::{Cache, DEPTH, RGBA, SPATIAL_SAMPLES};
-use crate::gpu;
 use std::{
     cell::RefCell,
     sync::{Arc, OnceLock},
@@ -24,6 +23,7 @@ pub(super) enum Kind {
     Backdrop,
     BackdropHorizontal,
     BackdropGaussian,
+    BackdropPyramid(u32),
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -36,6 +36,7 @@ struct Key {
 pub(super) struct Target {
     pub(super) texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
+    pub(super) mips: Box<[wgpu::TextureView]>,
     image_bind: OnceLock<Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     retired: Retired,
@@ -180,9 +181,24 @@ impl Scratch {
             ),
             Kind::BackdropHorizontal => ("Ika horizontal Gaussian", format, 1, sampled),
             Kind::BackdropGaussian => ("Ika Gaussian backdrop", format, 1, sampled),
+            Kind::BackdropPyramid(_) => ("Ika glass backdrop", format, 1, sampled),
         };
-        let (texture, view) = gpu::texture_view_2d(device, label, size, format, samples, usage);
+        let levels = match kind {
+            Kind::BackdropPyramid(n) => n,
+            _ => 1,
+        };
+        let texture =
+            crate::wgpu_util::texture_2d(device, label, size, levels, samples, format, usage);
+        let view = texture.create_view(&Default::default());
+        let mips = if levels > 1 {
+            (0..levels)
+                .map(|level| crate::wgpu_util::mip_view(&texture, level))
+                .collect()
+        } else {
+            Box::default()
+        };
         let target = Arc::new(Target {
+            mips,
             #[cfg(target_arch = "wasm32")]
             retired: self.retired.clone(),
             image_bind: OnceLock::new(),
@@ -197,9 +213,13 @@ impl Scratch {
             samples as usize
         };
         let bytes_per_texel = format.block_copy_size(None).expect("Ika attachment format") as usize;
-        let bytes = (size[0] as usize)
-            .saturating_mul(size[1] as usize)
-            .saturating_mul(charged_samples * bytes_per_texel);
+        let bytes = (0..levels)
+            .map(|level| {
+                ((size[0] >> level).max(1) as usize)
+                    .saturating_mul((size[1] >> level).max(1) as usize)
+                    .saturating_mul(charged_samples * bytes_per_texel)
+            })
+            .sum();
         cache.insert(key, Arc::clone(&target), bytes);
         target
     }

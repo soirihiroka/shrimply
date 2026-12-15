@@ -1,4 +1,5 @@
 use crate::canvas::{Affine2, Rect, Vec2, vec2};
+use nori::animation::Instant;
 
 pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -126,7 +127,6 @@ pub fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
 }
 
 pub(crate) fn activity_elapsed() -> std::time::Duration {
-    use nori::animation::Instant;
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
 }
@@ -145,63 +145,194 @@ pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: Vec2) -> Rect {
 
 /// The slider thumb travels between its resting centers. Over the last
 /// track radius the fill also covers the inset, reaching either rail end.
-pub(crate) fn glass_slider(length: f32, inset: f32, fraction: f32, radius: f32) -> (f32, f32) {
+pub(crate) fn glass_slider(
+    length: f32,
+    inset: f32,
+    fraction: f32,
+    radius: f32,
+    motion: HandleMotion,
+    pixels: f32,
+) -> (f32, f32) {
     let travel = length - 2. * inset;
     if travel <= 0. {
         return (length * fraction, length * 0.5);
     }
     let ramp = radius.min(travel * 0.5);
-    let value = travel * fraction;
+    let snap = |x: f32| (x * pixels).round() / pixels;
+    let value = travel * (fraction - motion.lag).clamp(0., 1.);
+    let center = if motion.lag == 0. {
+        snap(value + inset)
+    } else {
+        value + inset
+    };
     let leading = (1. - value / ramp).max(0.);
     let trailing = (1. - (travel - value) / ramp).max(0.);
-    (value + inset * (1. - leading + trailing), inset + value)
+    (
+        snap(value + inset * (1. - leading + trailing)).min(length),
+        center - inset * motion.pivot,
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HandleMotion {
+    pub stretch: f32,
+    lag: f32,
+    pivot: f32,
+}
+
+// The switch's vertical strain is measured over 25 pt. Horizontal
+// strain uses the resting width, with the same minimum on mini.
+const SWITCH_SPAN: f32 = 25.;
+
+impl HandleMotion {
+    pub fn switch_transform(self, width: f32) -> (Vec2, f32) {
+        let ratio = SWITCH_SPAN / width.max(SWITCH_SPAN);
+        let scale = Vec2::ONE + vec2(ratio, -1.) * self.stretch;
+        (scale, -0.5 * width * ratio * self.pivot)
+    }
 }
 
 /// A change in handle position stretches the lens along the rail,
 /// then compresses it. Overlapping motions add during a reversal.
 /// Sample elapsed time directly so the rebound is independent of frame rate.
 pub(crate) struct JellyState {
-    last_pos: f32,
-    movements: Vec<(nori::animation::Instant, f32)>,
+    last_fraction: f32,
+    movements: Vec<(Instant, f32)>,
+    release: Option<Rebound>,
+    released_at: Option<Instant>,
+}
+
+struct Rebound {
+    start: Instant,
+    deformation: Vec2,
+    velocity: Vec2,
+}
+
+impl Rebound {
+    // Successive release peaks retain 11.5% of the previous amplitude.
+    fn sample(&self, now: Instant, slider: bool) -> (Vec2, Vec2) {
+        let t = now.saturating_duration_since(self.start).as_secs_f32();
+        let half_period = if slider { 0.260 } else { 0.266 };
+        let omega = std::f32::consts::PI / half_period;
+        let decay = -0.115_f32.ln() / half_period;
+        let (sin, cos) = (omega * t).sin_cos();
+        let wave = (self.velocity + self.deformation * decay) / omega;
+        let fade = (-decay * t).exp();
+        let pose = (self.deformation * cos + wave * sin) * fade;
+        let velocity = (wave * cos - self.deformation * sin) * (omega * fade) - pose * decay;
+        (pose, velocity)
+    }
 }
 
 impl JellyState {
-    pub fn new(pos: f32) -> Self {
+    pub fn new(fraction: f32) -> Self {
         Self {
-            last_pos: pos,
-            movements: Default::default(),
+            last_fraction: fraction,
+            movements: Vec::new(),
+            release: None,
+            released_at: None,
         }
     }
 
-    pub fn step(&mut self, pos: f32, now: nori::animation::Instant) -> (f32, bool) {
-        let distance = (pos - self.last_pos).abs();
-        if distance > 0.01 {
-            self.last_pos = pos;
-            self.movements.push((now, distance));
+    // Range units keep a resize from injecting a false drag impulse.
+    pub fn update(&mut self, fraction: f32, now: Instant, dragging: bool) {
+        let delta = fraction - self.last_fraction;
+        // A host update after release establishes the next grab's baseline.
+        self.last_fraction = fraction;
+        if dragging && delta != 0. {
+            self.movements.push((now, delta));
         }
-        // Measured slider motion peaks at 100 ms, reverses at 300 ms
-        // and settles by 600 ms. Use half-cosines with zero end velocity.
-        let mut stretch = 0.;
+    }
+
+    pub fn release(&mut self, now: Instant) {
+        self.released_at = Some(now);
+    }
+
+    pub fn step(&mut self, travel: f32, now: Instant, slider: bool) -> (HandleMotion, bool) {
+        // Retarget once at the input timestamp, even if up and the next
+        // down arrive before the next paint.
+        if let Some(end) = self.released_at.take() {
+            let (_, deformation, velocity) = self.sample(travel, end, slider);
+            self.release = Some(Rebound {
+                start: end,
+                deformation,
+                velocity,
+            });
+        }
+        let (lag, deformation, _) = self.sample(travel, now, slider);
+        let motion = HandleMotion {
+            stretch: deformation.x.clamp(-0.15, if slider { 0.12 } else { 0.10 }),
+            pivot: deformation.y.clamp(-0.15, 0.15),
+            lag,
+        };
+        (motion, !self.movements.is_empty() || self.release.is_some())
+    }
+
+    fn sample(&mut self, travel: f32, now: Instant, slider: bool) -> (f32, Vec2, Vec2) {
+        if self.release.as_ref().is_some_and(|r| {
+            now.saturating_duration_since(r.start) >= std::time::Duration::from_millis(800)
+        }) {
+            self.release = None;
+        }
+        let mut lag = 0.;
+        // X is the stretch. Y is the signed translation about the leading
+        // edge. They respond in opposite directions during a reversal.
+        let (mut deformation, mut velocity) = self
+            .release
+            .as_ref()
+            .map_or((Vec2::ZERO, Vec2::ZERO), |r| r.sample(now, slider));
         self.movements.retain(|&(start, delta)| {
-            let elapsed = now.saturating_duration_since(start).as_secs_f32();
-            if elapsed >= 0.60 {
+            let Some(age) = now.checked_duration_since(start) else {
+                return true;
+            };
+            let elapsed = age.as_secs_f32();
+            let (peak, end) = if slider { (0.10, 0.60) } else { (0.08, 0.50) };
+            if elapsed >= end {
                 return false;
             }
-            let (from, to, phase) = if elapsed < 0.10 {
-                (0., 0.625, elapsed / 0.10)
-            } else if elapsed < 0.30 {
-                (0.625, -1., (elapsed - 0.10) / 0.20)
+            let residual = if slider {
+                nori_theme::glass_slider_lag(age)
             } else {
-                (-1., 0., (elapsed - 0.30) / 0.30)
+                0.
             };
-            let progress = 0.5 - 0.5 * (std::f32::consts::PI * phase).cos();
-            stretch += delta * lerp(from, to, progress);
+            lag += delta * residual;
+            if self.release.as_ref().is_some_and(|r| start <= r.start) {
+                // This impulse's deformation is in the rebound already.
+                return residual != 0.;
+            }
+            // Fit the two measured peaks. A single large slider jump
+            // saturates sooner than a series of smaller steps.
+            let distance = delta.abs() * travel;
+            let (grow, squeeze) = if slider {
+                (
+                    0.09 * (distance / 60.).tanh(),
+                    -0.16 * (distance / 115.).tanh(),
+                )
+            } else {
+                (
+                    0.053 * distance / SWITCH_SPAN,
+                    -0.042 * distance / SWITCH_SPAN,
+                )
+            };
+            let (from, to, t, duration) = if elapsed < peak {
+                (0., grow, elapsed, peak)
+            } else if elapsed < 0.30 {
+                (grow, squeeze, elapsed - peak, 0.30 - peak)
+            } else {
+                (squeeze, 0., elapsed - 0.30, end - 0.30)
+            };
+            let phase = std::f32::consts::PI * t / duration;
+            let axis = vec2(1., delta.signum());
+            deformation += axis * lerp(from, to, 0.5 - 0.5 * phase.cos());
+            velocity += axis * ((to - from) * std::f32::consts::FRAC_PI_2 * phase.sin() / duration);
             true
         });
-        (
-            (stretch / 800.).clamp(-0.15, 0.10),
-            !self.movements.is_empty(),
-        )
+        if self.release.as_ref().is_some_and(|r| {
+            self.movements.is_empty() && r.deformation == Vec2::ZERO && r.velocity == Vec2::ZERO
+        }) {
+            self.release = None;
+        }
+        (lag, deformation, velocity)
     }
 }
 

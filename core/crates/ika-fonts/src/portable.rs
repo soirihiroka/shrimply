@@ -495,6 +495,21 @@ pub fn glyph_runs<B: Brush>(
         })
 }
 
+/// Only pass glyph indices to the platform if shaping used its system face.
+/// Fallback runs (including emoji) keep their own glyph indices and outlines.
+#[cfg(target_os = "macos")]
+pub fn is_system_face<B: Brush>(glyphs: &GlyphRun<'_, B>) -> bool {
+    let run = glyphs.run();
+    if run.synthesis().skew().is_some() || run.synthesis().embolden() {
+        return false;
+    }
+    parse_face(run.font()).is_ok_and(|face| {
+        face.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+            .english_or_first()
+            .is_some_and(|s| s.chars().eq(".SFNS-Regular".chars()))
+    })
+}
+
 /// Position and color are deliberately independent of glyph geometry.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct GlyphKey {

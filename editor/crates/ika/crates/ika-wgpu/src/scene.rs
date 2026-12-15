@@ -78,6 +78,13 @@ struct Draw {
     screen_bounds: [u32; 4],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeometryPipeline {
+    Standard,
+    Solid,
+    PlusDarker,
+}
+
 enum DrawKind {
     #[cfg(target_arch = "wasm32")]
     External {
@@ -87,7 +94,7 @@ enum DrawKind {
     Geometry {
         texture: Arc<wgpu::BindGroup>,
         coverage: Coverage,
-        solid_fast: bool,
+        pipeline: GeometryPipeline,
     },
     Stroke {
         path: Arc<CachedStroke>,
@@ -116,16 +123,6 @@ impl Draw {
                 unreachable!("materials render in flat layers")
             }
         }
-    }
-
-    fn is_solid_fast(&self) -> bool {
-        matches!(
-            self.kind,
-            DrawKind::Geometry {
-                solid_fast: true,
-                ..
-            }
-        )
     }
 
     fn material(&self) -> Option<&materials::Prepared> {
@@ -235,7 +232,7 @@ type TextureBindings = Vec<((wgpu::TextureView, ImageSampling), Arc<wgpu::BindGr
 struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, std::rc::Rc<CachedImage>>,
-    used_images: HashSet<(u64, wgpu::TextureFormat)>,
+    used_images: HashSet<ImageKey>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     texture_bindings: TextureBindings,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
@@ -278,6 +275,9 @@ impl FrameData {
         self.passes.clear();
     }
 }
+
+// Glyph and externally supplied texture revisions are independent.
+type ImageKey = (u64, wgpu::TextureFormat, bool);
 
 struct CachedImage {
     view: wgpu::TextureView,
@@ -326,6 +326,7 @@ pub struct GpuRenderer {
     geometry_shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
     solid_pipeline: wgpu::RenderPipeline,
+    darker_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     backdrop_composite: std::cell::OnceCell<wgpu::RenderPipeline>,
     spatial_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     stroke_pipeline: Option<wgpu::RenderPipeline>,
@@ -342,7 +343,7 @@ pub struct GpuRenderer {
     mip_sampler: wgpu::Sampler,
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
-    images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
+    images: Cache<ImageKey, CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     retained_layers: Cache<TileKey, RetainedLayer>,
     input_textures: HashMap<u64, (wgpu::TextureView, bool)>,
@@ -407,12 +408,8 @@ impl GpuRenderer {
             [AddressMode::Repeat; 2],
         );
         let white = image_view(&device, &queue, [1, 1], &[255; 4], RGBA);
-        let materials = materials::Renderer::new(
-            &device,
-            &scene_layout,
-            linear_sampler.clone(),
-            white.clone(),
-        );
+        let materials =
+            materials::Renderer::new(&device, &scene_layout, mip_sampler.clone(), white.clone());
         let meshes = mesh::Renderer::new(&device, linear_sampler.clone(), white.clone());
         let white = Arc::new(bind_resource(
             &device,
@@ -429,6 +426,7 @@ impl GpuRenderer {
             geometry_shader,
             pipeline,
             solid_pipeline,
+            darker_pipeline: std::cell::OnceCell::new(),
             backdrop_composite: Default::default(),
             spatial_pipeline: Default::default(),
             stroke_pipeline: None,
@@ -491,6 +489,24 @@ impl GpuRenderer {
             depth,
             targets,
         )
+    }
+
+    fn darker_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.darker_pipeline.get_or_init(|| {
+            let blend = wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::ReverseSubtract,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            };
+            self.scene_pipeline(
+                geometry_bindings::FRAGMENT_ENTRY,
+                None,
+                &[Some(gpu::color_target(self.format, Some(blend)))],
+            )
+        })
     }
 
     fn backdrop_composite_pipeline(&self) -> &wgpu::RenderPipeline {
@@ -1030,7 +1046,7 @@ impl GpuRenderer {
                             indices,
                             self.white.clone(),
                             coverage,
-                            false,
+                            GeometryPipeline::Standard,
                             materials::geometry_screen_rect(geometry, region),
                         );
                         continue;
@@ -1140,6 +1156,28 @@ impl GpuRenderer {
                             sampling.mode(),
                             None,
                         ),
+                        Some(Image::GlyphMask {
+                            blend,
+                            revision,
+                            size,
+                            pixels,
+                        }) => {
+                            let mask = self.cached_image(
+                                (revision, wgpu::TextureFormat::R8Unorm, true),
+                                size,
+                                pixels,
+                                &mut frame.used_images,
+                            )?;
+                            (
+                                self.image_binding(&mask, false, ImageSampling::Linear),
+                                match blend {
+                                    GlyphBlend::PlusDarker if geometry.depth.is_none() => 14,
+                                    GlyphBlend::Prominent if geometry.depth.is_none() => 15,
+                                    _ => 13,
+                                },
+                                None,
+                            )
+                        }
                         Some(Image::AlphaPattern {
                             revision,
                             size,
@@ -1180,7 +1218,7 @@ impl GpuRenderer {
                                 && p.clips[0] == p.clips[1]
                                 && p.normal[3] == 0.0
                         });
-                    let coverage = if mode == 3 && geometry.depth.is_some() {
+                    let coverage = if matches!(mode, 3 | 13) && geometry.depth.is_some() {
                         Coverage::Mixed
                     } else {
                         Coverage::from_primitive(geometry)
@@ -1190,7 +1228,13 @@ impl GpuRenderer {
                         indices,
                         image,
                         coverage,
-                        solid_fast,
+                        if solid_fast {
+                            GeometryPipeline::Solid
+                        } else if mode == 14 {
+                            GeometryPipeline::PlusDarker
+                        } else {
+                            GeometryPipeline::Standard
+                        },
                         materials::geometry_screen_rect(geometry, region),
                     );
                 }
@@ -1226,10 +1270,9 @@ impl GpuRenderer {
                             }
                         };
                         *slot = Some(self.cached_image(
-                            texture.revision,
+                            (texture.revision, format, false),
                             texture.size,
                             pixels,
-                            format,
                             &mut frame.used_images,
                         )?);
                     }
@@ -1408,7 +1451,7 @@ impl GpuRenderer {
                         indices,
                         image,
                         coverage,
-                        false,
+                        GeometryPipeline::Standard,
                         materials::geometry_screen_rect(geometry, region),
                     );
                 }
@@ -1538,7 +1581,7 @@ impl GpuRenderer {
                             frame.composite(opacity, region, child_region, child_target)?,
                             image,
                             Coverage::Opaque,
-                            false,
+                            GeometryPipeline::Standard,
                             materials::region_rect_in_pass(region, child_region, 2),
                         );
                     }
@@ -1717,14 +1760,14 @@ impl GpuRenderer {
         pixels: &[u8],
         repeat: bool,
         sampling: ImageSampling,
-        used: &mut HashSet<(u64, wgpu::TextureFormat)>,
+        used: &mut HashSet<ImageKey>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
         let format = if repeat {
             wgpu::TextureFormat::R8Unorm
         } else {
             RGBA
         };
-        let image = self.cached_image(revision, size, pixels, format, used)?;
+        let image = self.cached_image((revision, format, false), size, pixels, used)?;
         Ok(self.image_binding(&image, repeat, sampling))
     }
 
@@ -1747,13 +1790,12 @@ impl GpuRenderer {
 
     fn cached_image(
         &mut self,
-        revision: u64,
+        key: ImageKey,
         size: [u32; 2],
         pixels: &[u8],
-        format: wgpu::TextureFormat,
-        used: &mut HashSet<(u64, wgpu::TextureFormat)>,
+        used: &mut HashSet<ImageKey>,
     ) -> Result<Arc<CachedImage>, String> {
-        let key = (revision, format);
+        let format = key.1;
         used.insert(key);
         if let Some(image) = self.images.get(&key) {
             return Ok(image);
@@ -1774,6 +1816,7 @@ impl GpuRenderer {
                     let texture = image.view.texture();
                     !used.contains(candidate)
                         && candidate.1 == format
+                        && candidate.2 == key.2
                         && [texture.width(), texture.height()] == size
                 })
             })
@@ -2010,7 +2053,7 @@ fn append_draw(
     indices: Range<u32>,
     texture: Arc<wgpu::BindGroup>,
     coverage: Coverage,
-    solid_fast: bool,
+    pipeline: GeometryPipeline,
     screen_bounds: [u32; 4],
 ) {
     if indices.is_empty() {
@@ -2020,12 +2063,12 @@ fn append_draw(
         && let DrawKind::Geometry {
             texture: previous,
             coverage: previous_coverage,
-            solid_fast: previous_solid,
+            pipeline: previous_pipeline,
         } = &last.kind
         && Arc::ptr_eq(previous, &texture)
         && last.indices.end == indices.start
         && *previous_coverage == coverage
-        && *previous_solid == solid_fast
+        && *previous_pipeline == pipeline
     {
         last.indices.end = indices.end;
         last.screen_bounds = materials::rect_union(last.screen_bounds, screen_bounds);
@@ -2035,7 +2078,7 @@ fn append_draw(
             kind: DrawKind::Geometry {
                 texture,
                 coverage,
-                solid_fast,
+                pipeline,
             },
             screen_bounds,
         });

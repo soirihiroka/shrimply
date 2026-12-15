@@ -180,13 +180,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             draw(self, Radius::Style);
             return;
         }
-        let (scale, center, glow) = self.glass_light(bounds);
-        self.with_scale_around(bounds.center(), scale, |ui| {
-            let radius = bounds.size().min_element() * 0.5;
+        let effects = self.toolbar_surface(bounds);
+        self.with_button_effects(effects, |ui| {
             let active = ui.theme.window_active();
-            ui.toolbar_surface(bounds, radius, center, glow);
             ui.with_scope(
-                |s| s.action_group = Some(glow),
+                |s| s.action_group = Some(crate::math::inset_xy(bounds, 4., 4.)),
                 |ui| {
                     if active {
                         draw(ui, Radius::Full);

@@ -5,9 +5,40 @@ import scene_geometry;
 // framebuffer sample, and no shadow under translucent client content.
 float shadow_edge(float2 p) {
     let shape = param(1u);
+    if (shape.w == 2.0) {
+        let bounds = param(2u);
+        let extent = (bounds.zw - bounds.xy) * 0.5;
+        return capsule_edge(p - bounds.xy - extent, extent);
+    }
     let pointer = param(3u).zw;
-    return pointer.y != 0.0 ? popover_edge(p, param(2u), shape.x, pointer).z
-                            : box_edge(p, param(2u), shape.x, shape.w > 0.5);
+    return shape.w < 0.0 ? popover_edge(p, param(2u), shape.x, pointer).z
+                            : box_edge(p, param(2u), shape.x, shape.w == 1.0);
+}
+
+// Integrate horizontal strips analytically, then sample the short
+// axis of the capsule within the Gaussian's support.
+float capsule_shadow(float2 local, float sigma) {
+    let bounds = param(2u);
+    float2 half_size = (bounds.zw - bounds.xy) * 0.5;
+    float2 p = local - (bounds.xy + half_size);
+    if (half_size.y > half_size.x) {
+        half_size = half_size.yx;
+        p = p.yx;
+    }
+    let r = half_size.y;
+    let lo = max(-r, p.y - 3.5 * sigma);
+    let hi = min( r, p.y + 3.5 * sigma);
+    if (lo >= hi || abs(p.x) >= half_size.x + 3.5 * sigma) return 0.0;
+    let step_y = (hi - lo) / 8.0;
+    float mass = 0.0;
+    [unroll] for (int i = 0; i < 8; ++i) {
+        let y = lo + (float(i) + 0.5) * step_y;
+        let w = half_size.x - r + sqrt(max(0.0, r * r - y * y));
+        let z = (p.y - y) / sigma;
+        let span = shadow_coverage((p.x - w) / sigma) - shadow_coverage((p.x + w) / sigma);
+        mass += span * exp(-0.5 * z * z);
+    }
+    return mass * step_y * 0.39894228 / sigma;
 }
 
 float4 material(SurfaceInput input) {
@@ -15,18 +46,24 @@ float4 material(SurfaceInput input) {
     let shape = param(1u);
     let edge = shadow_edge(input.local);
     let aa = max(fwidth(edge), 0.0001);
-    // A negative sigma draws the shape itself, or an inset stroke.
+    // A negative sigma draws an inset stroke or an expanded mask.
     if (shape.z < 0.0) {
-        let outer = saturate(0.5 - edge / aa);
+        let outer = saturate(0.5 - (edge - max(-shape.y, 0.0)) / aa);
         let inner = shape.y > 0.0 ? saturate(0.5 - (edge + shape.y) / aa) : 0.0;
         return float4(ink.rgb, ink.a * (outer - inner));
     }
     let offset = param(3u).xy;
+    if (shape.w == 2.0 && shape.z > 0.0) {
+        let coverage = shape.y > 0.0
+            ? ring_coverage(shadow_edge(input.local - offset) + shape.y, (4.0 / 3.0) * shape.z, shape.z)
+            : capsule_shadow(input.local - offset, shape.z);
+        return float4(ink.rgb, ink.a * coverage * saturate(0.5 + edge / aa));
+    }
     let d = any(offset != float2(0.0)) ? shadow_edge(input.local - offset) : edge;
     let pixel = max(fwidth(d), 0.0001);
     let z = (d - shape.y) / max(shape.z, 0.001);
     let coverage = shape.z > 0.0
-        ? 1.0 / (1.0 + exp(clamp(z * (1.5976 + 0.07056 * z * z), -20.0, 20.0)))
+        ? shadow_coverage(z)
         : saturate(0.5 + (shape.y - d) / pixel);
     return float4(ink.rgb, ink.a * coverage * saturate(0.5 + edge / aa));
 }

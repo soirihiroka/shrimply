@@ -2,6 +2,7 @@ use crate::{
     Component, Frame, Icon, Progress, Role, Theme,
     canvas::{FontId, Painter, Rect, Vec2, ellipsized_layout_font, vec2},
 };
+use ika::gpu::canvas::GlyphBlend;
 pub use nori_theme::{ButtonColor, ButtonStyle, ButtonVariant, Radius};
 use panko::Color;
 use std::{hash::Hash, rc::Rc};
@@ -172,10 +173,28 @@ impl<'a, A> Button<'a, A> {
         } else {
             self.font
         };
-        let (content, foreground, scale) = frame.paint_button(self, bounds);
+        let style = self.style;
+        let (content, foreground, effects) = frame.paint_button(self, bounds);
         if frame.is_visible(bounds) {
-            frame.with_scale_around(bounds.center(), scale, |frame| {
+            frame.with_button_effects(effects, |frame| {
+                // Custom children may use their own ink or nest another button.
+                let previous = frame.painter.label_blend.take();
+                if style.variant == ButtonVariant::Action
+                    && frame.controls.scope.action_group.is_none()
+                    && !frame.theme.glass_settings().reduce_transparency
+                {
+                    frame.painter.label_blend = match style.color {
+                        ButtonColor::Neutral if foreground == Color::BLACK => {
+                            Some((foreground, GlyphBlend::PlusDarker))
+                        }
+                        ButtonColor::Primary if foreground == Color::WHITE => {
+                            Some((foreground, GlyphBlend::Prominent))
+                        }
+                        _ => None,
+                    };
+                }
                 paint(frame, content, foreground, font);
+                frame.painter.label_blend = previous;
             });
         }
     }

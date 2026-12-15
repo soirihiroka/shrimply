@@ -7,6 +7,7 @@ use crate::{
     text_entry::TextEntry,
 };
 mod navigation;
+use ika::gpu::scene::materials::Popover;
 pub use navigation::DropdownKey;
 use nori_input::MenuItem;
 use nori_theme::{DropdownIndicator, DropdownPlacement, DropdownStyle};
@@ -35,56 +36,46 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         style: &DropdownStyle,
     ) {
         use ika::draw::Corners;
-        use ika::gpu::{canvas::Canvas, scene::materials::Popover};
+        use ika::gpu::canvas::Canvas;
 
         let canvas = self.painter.canvas();
-        let painter = if style.glass_size.is_some() {
-            crate::canvas::Painter::new(canvas)
-        } else {
-            self.painter
-        };
+        let glass_shape = style.glass_size.is_some();
         let backdrop = native.and_then(|surface| surface.backdrop);
-        let pointed = arrow.map(|a| {
-            let shape = Popover {
-                panel: ika_rect(panel),
-                radius: style.radius,
-                center: a.center().x,
-                inset: if a.top() < panel.top() {
+        let shape = Popover {
+            panel: ika_rect(panel),
+            radius: style.radius,
+            center: arrow.map_or(0., |a| a.center().x),
+            inset: arrow.map_or(0., |a| {
+                if a.top() < panel.top() {
                     -a.height()
                 } else {
                     a.height()
-                },
-            };
-            (shape, shape.panel.union(&ika_rect(a)))
-        });
-        let fill = |color| {
-            if let Some((shape, bounds)) = pointed {
-                canvas.material(bounds, Corners::Round(0.), shape.ink(color, 0.));
-            } else {
-                painter.rect_filled(panel, style.radius, color);
-            }
+                }
+            }),
         };
+        let body = arrow.map_or(shape.panel, |a| shape.panel.union(&ika_rect(a)));
+        let padding = ika::gpu::scene::materials::Glass::INTERACTIVE_PADDING;
+        let padded = body.inflate(padding, padding);
         let paint = || {
-            let Some(style_glass) = style.glass else {
-                return fill(style.surface);
-            };
-            let lens = painter.corners(panel, style.radius);
-            let (bounds, corners) = pointed.map_or((ika_rect(panel), lens), |(_, bounds)| {
-                (bounds, Corners::Round(0.))
-            });
-            let glass = crate::composition::glass_material(
-                canvas,
-                lens,
-                style_glass,
-                panel.size().min_element(),
-            );
-            let material = glass.menu(
-                self.colors().dark,
-                style_glass.frost,
-                pointed.map(|(p, _)| p),
-                backdrop.is_some(),
-            );
-            canvas.material(bounds, corners, material);
+            if let Some(style_glass) = style.glass {
+                let glass = crate::composition::glass_material(
+                    canvas,
+                    Corners::Round(style.radius),
+                    style_glass,
+                    panel.size().min_element(),
+                );
+                let material = glass.menu(
+                    self.colors().dark,
+                    style_glass.frost,
+                    arrow.map(|_| shape),
+                    backdrop.is_some(),
+                );
+                canvas.material(padded, Corners::Round(0.), material);
+            } else if glass_shape {
+                canvas.material(body, Corners::Round(0.), shape.ink(style.surface, 0.));
+            } else {
+                self.painter.rect_filled(panel, style.radius, style.surface);
+            }
         };
         if let Some((view, bounds)) = backdrop.filter(|_| style.glass.is_some()) {
             // Filter the entire popup drawable. Mask only the result, so the
@@ -105,26 +96,29 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                     );
                     paint();
                 },
-                || fill(Color::WHITE),
+                || canvas.material(padded, Corners::Round(0.), shape.glass_mask()),
             );
         } else {
             paint();
         }
-        let width = if style.glass_size.is_some() { 0.5 } else { 1. };
-        if let Some((shape, bounds)) = pointed {
+        if glass_shape {
             for &(y, spread, blur, alpha) in style.shadows {
                 let pad = Canvas::shadow_padding(vec2(0., y), spread, blur);
                 canvas.material(
-                    bounds.inflate(pad, pad),
+                    body.inflate(pad, pad),
                     Corners::Round(0.),
                     shape.shadow(Color::<f32>::BLACK.alpha_multiply(alpha), y, spread, blur),
                 );
             }
-            canvas.material(bounds, Corners::Round(0.), shape.ink(style.border, width));
+            if style.glass.is_none() {
+                canvas.material(body, Corners::Round(0.), shape.ink(style.border, 0.5));
+            }
             return;
         }
-        painter.offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
-        painter.stroke_inside(panel, style.radius, width, style.border);
+        self.painter
+            .offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
+        self.painter
+            .stroke_inside(panel, style.radius, 1., style.border);
     }
 }
 

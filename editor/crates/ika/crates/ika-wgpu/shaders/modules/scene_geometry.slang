@@ -77,6 +77,50 @@ float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
     return corner_length - corner;
 }
 
+float shadow_coverage(float z) {
+    return 1.0 / (1.0 + exp(clamp(z * (1.5976 + 0.07056 * z * z), -20.0, 20.0)));
+}
+
+// Difference of the two integrated edges of a blurred ring.
+float ring_coverage(float edge, float width, float sigma) {
+    return shadow_coverage(edge / sigma) - shadow_coverage((edge + width) / sigma);
+}
+
+// Continuous corners turn before the nominal circular arc. Long controls
+// transition back to a circular end while retaining the capsule ray normal.
+float3 glass_profile(float2 p, float2 extent, float radius, bool capsule) {
+    let arc = abs(p) - extent + radius;
+    let corner = max(1e-5, 1.528665 * radius);
+    let q = arc + (corner - radius);
+    let u = max(q, 0.0) / corner;
+    let major = max(max(u.x, u.y), 1e-5);
+    let t = min(u.x, u.y) / major;
+    let profile = (((-0.926054 * t + 3.15601) * t - 3.64122) * t + 1.26803) * t + 0.268531;
+    let r = length(u);
+    let edge = min(max(q.x, q.y), 0.0) + corner * (r - 1.0 / (1.0 - t * t * saturate(r) * profile));
+    if (capsule) {
+        let v = max(arc, 0.0);
+        let axis = extent.x > extent.y ? u.x - u.y : u.y - u.x;
+        let blend = extent.x == extent.y ? 1.0 : saturate(0.5 + axis / major);
+        return float3(v * sign(p), lerp(edge, length(v) - radius, blend));
+    }
+    // Menus bisect the normal with the panel's normalized radial direction.
+    let side = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    let normal = (r > 0.0 ? u / r : side) * sign(p);
+    let radial = p / max(extent, 1e-5);
+    let n = normal + radial / max(length(radial), 1e-5);
+    return float3(n / max(length(n), 1e-5), edge);
+}
+
+// Continuous rails and thumbs become circular as their aspect ratio
+// approaches one. The curve is fully developed at a ratio of 1.5.
+float capsule_edge(float2 p, float2 extent) {
+    let r = max(min(extent.x, extent.y), 1e-5);
+    let blend = saturate(2.0 * (max(extent.x, extent.y) / r - 1.0));
+    let sdf = glass_profile(p, extent, r, true);
+    return lerp(length(sdf.xy) - r, sdf.z, blend);
+}
+
 // A rounded pointer joins the panel with two concave shoulders. The
 // straight flank is tangent to both circles. Return local normal and
 // signed distance so the lens, mask, stroke and shadows share one edge.
@@ -85,8 +129,9 @@ float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
     let y = direction > 0.0 ? bounds.w : bounds.y;
     let dx = local.x - pointer.x;
     let p = float2(abs(dx), (local.y - y) * direction);
-    let edge = box_edge(local, bounds, radius, false);
-    let panel = float3(0.0, 0.0, edge);
+    let extent = (bounds.zw - bounds.xy) * 0.5;
+    let panel = glass_profile(local - (bounds.xy + extent), extent, min(radius, min(extent.x, extent.y) / 1.528665), false);
+    if (pointer.y == 0.0) return panel;
     if ((p.x >= 14.0 && p.y <= 7.25) || p.y < -0.5 * (bounds.w - bounds.y)) {
         return panel;
     }
@@ -101,8 +146,15 @@ float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
         if (p.x >= 14.0) return panel;
         shape = float3(-normalize(shoulder), 7.25 - length(shoulder));
     }
-    if (p.x >= 14.0 && shape.z >= edge) return panel;
-    return float3(shape.xy * float2(sign(dx), direction), shape.z);
+    shape.xy *= float2(sign(dx), direction);
+    // Outside the shoulder, shadows follow the nearer of the two edges.
+    if (p.y > 7.25) return shape.z < panel.z ? shape : panel;
+    // Carry the panel's radial normal through the concave shoulder.
+    // The shoulder narrows to a point at the outer circle's center.
+    let width = n.x * clamp(-shoulder.y, 1e-5, 7.25);
+    let join = smoothstep(14.0 - width, 14.0, p.x);
+    let edge = lerp(shape, panel, join);
+    return float3(edge.xy / max(length(edge.xy), 1e-5), edge.z);
 }
 
 float geometry_opacity_paint(float2 position, Paint draw) {

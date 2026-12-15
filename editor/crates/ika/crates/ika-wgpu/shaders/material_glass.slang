@@ -1,4 +1,5 @@
 import scene_geometry;
+import material_support;
 #include "surface_parameters.slang"
 
 static const float3 REC709_LUMA = float3(0.2126, 0.7152, 0.0722);
@@ -113,38 +114,51 @@ float3 glass_light(float3 color, float vertical, float inset, float appearance, 
     return min(float3(1.0), color + tint * headroom * gain * reflection);
 }
 
-// The toolbar transitions continuously from the long edges to the
-// round ends. Smooth the positive part of the capsule distance and use
-// its derivative for the refracted ray, including through the join.
-float3 interactive_geometry(float2 p, float2 half_size) {
-    let radius = half_size.y;
-    let run = max(half_size.x - radius, 0.0);
-    let k = max(1e-5, min(run, 0.58 * radius));
-    let q = abs(p.x) - run;
-    let h = max(0.0, k - abs(q));
-    let x = max(q, 0.0) + h * h / (4.0 * k);
-    let dx = saturate(0.5 + q / (2.0 * k));
-    return float3(x * dx * sign(p.x), p.y, length(float2(x, p.y)) - radius);
+// The inner shadow is a four-point ring with a five-point Gaussian blur.
+float ring_transmission(float shifted_edge) {
+    let shadow = ring_coverage(shifted_edge, 4.0, 5.0);
+    return 1.0 - 0.06 * shadow;
 }
 
-// Reconstruct the half-resolution focused texture. Each texel averages
-// a 2x2 block before bilinear interpolation at the refracted coordinate.
-float4 focused_backdrop(float2 pixel) {
-    let uv = 0.5 * pixel - 0.5;
-    let origin = floor(uv) * 2.0 + 1.0;
-    let t = frac(uv);
-    let a = lerp(backdrop(origin), backdrop(origin + float2(2.0, 0.0)), t.x);
-    let b = lerp(backdrop(origin + float2(0.0, 2.0)), backdrop(origin + 2.0), t.x);
-    return lerp(a, b, t.y);
+// The neutral face leaves more headroom for reflections on dark colors.
+// The same two vertical lights illuminate both the crest and its roll-off.
+float3 surface_light(float3 color, float vertical, float inset) {
+    let gain = vertical / (1.0 + 10.0 * (1.0 - vertical));
+    let crest = 0.65 * saturate(1.25 - inset) + 0.4 * exp(-inset * 0.56);
+    return saturate(color + (0.225 - 0.14 * color) * gain * crest);
 }
 
-float3 frosted_face(float4 focused, float4 diffuse, bool dark, float frost, out float4 sample, out float luma) {
-    // The native fill pass mixes normal and lighten/darken contributions.
-    // Frosting changes this blend, not the refraction distance.
-    let fill_opacity = min(0.9, 0.675 + 0.45 * frost);
-    sample = lerp(diffuse, focused, 0.54 * (1.0 - frost));
-    let color = sample.rgb / max(sample.a, 1e-5);
-    luma = dot(color, REC709_LUMA);
+// Blur radii below two texels interpolate from the focused base level.
+float glass_lod(float radius) {
+    return log2(max(radius, 1.0 + 0.5 * radius));
+}
+
+float4 glass_sample(float2 pixel, float lod) {
+    if (surface.viewport.w == 0.0) return backdrop(pixel);
+    let uv = pixel * 0.5 / float2(texture_size(ika_surface_layer));
+    return ika_surface_layer.SampleLevel(image_sampler, uv, lod);
+}
+
+// Lighten/darken in straight color before applying the user-selected
+// frosting. The outside ray crosses the rim after both operations.
+float4 glass_fill(float4 ray, float2 pixel, float2 outside, float scale, float lip, bool dark, float frost) {
+    let lod = glass_lod(6.4 * scale);
+    let offset = 0.5 * lod;
+    let diffuse = 0.5 * (glass_sample(pixel + offset, lod) + glass_sample(pixel - offset, lod));
+    let color = ray.rgb / max(ray.a, 1e-5);
+    let fill = diffuse.rgb / max(diffuse.a, 1e-5);
+    let opacity = min(0.9, 0.675 + 0.45 * frost);
+    let blend = lerp(color, dark ? min(color, fill) : max(color, fill), opacity * diffuse.a);
+    let alpha = lerp(ray.a, diffuse.a, frost);
+    let filled = float4(lerp(blend * ray.a, diffuse.rgb, frost), alpha);
+    return lip > 0.0 ? lerp(filled, glass_sample(outside, glass_lod(4.0 * scale)), lip * 0.60009765625) : filled;
+}
+
+float3 frosted_face(float4 sample, bool dark, float frost, float ceiling, out float luma) {
+    let rgb = sample.rgb / max(sample.a, 1e-5);
+    luma = dot(rgb, REC709_LUMA);
+    let compression = saturate(luma * (1.0 - ceiling));
+    let color = (1.0 - compression) * (rgb + 0.3 * compression * (rgb - luma));
     // Clear SDR face_cm from the Metal glass background pass. The native
     // fill color and opacity change slope halfway through the range.
     let rgba = float4(color, 1.0);
@@ -159,34 +173,64 @@ float3 frosted_face(float4 focused, float4 diffuse, bool dark, float frost, out 
     );
     let high = max(0.0, frost - 0.5);
     let amount = dark ? high : 0.4 * frost + 0.2 * high;
-    let face = lerp(clear, float3(dark ? 0.25 * high : 1.0), amount);
-    let shadow = dark ? luma * (0.391 * luma + 0.01) + 0.173 * (color - luma)
-                      : 0.004 + 0.032 * luma * luma;
-    let contrast = focused.rgb - diffuse.rgb;
-    let fill = (dark ? -1.2 : 1.0) * abs(contrast) * 0.42 * fill_opacity * (1.0 - frost);
-    return face + (fill - shadow) * (1.0 - amount);
+    return lerp(clear, float3(dark ? 0.25 * high : 1.0), amount);
 }
 
 // Toolbar glass combines the focused ray with a diffuse fill. Filtering
 // both rays through the blur texture erases detail behind the glass.
 float4 interactive_glass(SurfaceInput input, float2 p, float2 half_size, float4 tint) {
-    let wide = half_size.x >= half_size.y;
-    float3 sdf = wide ? interactive_geometry(p, half_size) : interactive_geometry(p.yx, half_size.yx).yxz;
+    let height = min(half_size.x, half_size.y);
+    let sdf = glass_profile(p, half_size, height, true);
+    let aa = max(fwidth(sdf.z), 1e-5);
+    let coverage = saturate(0.5 - sdf.z / aa);
+    if (param(3u).x == 0.0) {
+        let options = param(1u);
+        // The two vibrant filters see the complete button, including its ink.
+        let source = backdrop(input.pixel);
+        let base = source.rgb / max(source.a, 1e-5);
+        let glow = 0.75 * options.x;
+        // Metal's captured half uniforms expanded to float, so backends
+        // without shader-f16 get the same per-channel color transforms.
+        let area = float3x3(
+               1.1572266,   -0.1430664, -0.0143966675,
+            -0.042510986,    1.0566406, -0.014503479,
+             -0.04260254,  -0.14294434,    1.1855469);
+        let spot = options.z > 0.0
+            ? float3x3(
+                   5.5742188,   -1.4306641,  -0.14404297,
+                 -0.42529297,    4.5703125,  -0.14440918,
+                  -0.4255371,   -1.4296875,    5.8554688)
+            : float3x3(
+                   2.3222656,   -0.5961914,  -0.05999756,
+                 -0.17712402,    1.9042969, -0.060180664,
+                 -0.17736816,   -0.5957031,    2.4394531);
+        let broad = lerp(base, mul(area, base) + 0.049987793, glow);
+        let local = max(0.0, mul(spot, broad));
+        // LittleGlow is a white disk with a shadow sigma equal to its
+        // radius (3/4 of the control height). Integrate the Gaussian over
+        // that disk, with coefficients P(k + 1, 1/2) / k! for k = 0..5.
+        let r = (p - param(2u).yz) / max(1.5 * height * options.y, 1e-5);
+        let z = 0.5 * dot(r, r);
+        let falloff = exp(-z) * (0.39346934 + z * (0.09020401 + z * (0.007193839
+            + z * (0.000291937 + z * (7.171485e-6 + z * 1.180411e-7)))));
+        let lit = saturate(lerp(broad, local, glow * 0.35 * falloff));
+        return float4(lerp(base, lit, coverage), source.a);
+    }
+
     let gradient = float2(dot(sdf.xy, ddx(input.local)), dot(sdf.xy, ddy(input.local)));
     let normal = gradient / max(length(gradient), 1e-5);
     let pixel = max(length(ddx(input.local)), 1e-5);
     let inset = max(0.0, -sdf.z);
-    let height = min(half_size.x, half_size.y);
-    let bend = height * glass_falloff(inset, 0.5 * height);
+    let radius = param(1u).z;
+    let bend = radius * glass_falloff(inset, 0.5 * radius);
     let lip = saturate(1.0 - inset);
-    let inner = focused_backdrop(input.pixel - normal * (bend / pixel));
+    let inner = glass_sample(input.pixel - normal * (bend / pixel), 0.0);
     let outside = input.pixel + normal * (16.0 * glass_falloff(inset, 16.0) / pixel);
-    let focused = lip > 0.0 ? lerp(inner, focused_backdrop(outside), lip * 0.60009765625) : inner;
-    let diffuse = frosted_backdrop(input.pixel);
     let dark = param(3u).x < 0.0;
-    float4 sample;
+    let frost = param(1u).x;
+    let sample = glass_fill(inner, input.pixel, outside, 1.0 / pixel, lip, dark, frost);
     float luma;
-    float3 body = frosted_face(focused, diffuse, dark, param(1u).x, sample, luma);
+    float3 body = frosted_face(sample, dark, frost, dark ? 0.60 : 0.94, luma);
     let prominent = tint.a > 0.75;
     let vertical = abs(normal.y);
     float3 contour = 0.0;
@@ -196,54 +240,134 @@ float4 interactive_glass(SurfaceInput input, float2 p, float2 half_size, float4 
         let value = dot(saturate(body), REC709_LUMA);
         let slope = dark ? (0.1225 - 0.145 * tint.rgb) / 0.6
                          : min(tint.rgb, 0.06 + 0.28 * tint.rgb) / 0.85;
-        let density = saturate((1.0 - tint.a) / 0.16);
-        body = tint.rgb + slope * (value - (dark ? 0.15 : 1.0)) * density;
+        body = tint.rgb + slope * (value - (dark ? 0.15 : 1.0));
         // In light appearance the outer stroke also receives the accent.
         contour = saturate(tint.rgb - slope * lerp(0.75, 0.6, vertical));
     }
-    let lit = glass_light(body, vertical, inset, param(3u).x, false, prominent) + param(1u).w;
-    // Measured backdrop-aware color matrices. Preserve extended values
-    // until both glow layers have been composited.
-    let glow = param(3u).w * 0.75;
-    // Apply the active segment underneath the two glow filters. Applying
-    // its black or white tint after them would lose the local illumination.
-    let segment = param(3u).yz;
-    let position = p + half_size;
-    float3 base = lit;
-    if (prominent) {
-        // This layer drops immediately on release. The two lights below fade.
-        if (segment.y > segment.x) base += dark ? 0.08 : -0.08;
-        base = saturate(base);
-    } else if (segment.y > segment.x) {
-        let box = float4(segment.x, 4.0, segment.y, 2.0 * half_size.y - 4.0);
-        let d = box_edge(position, box, max(0.0, height - 4.0), false);
-        let mask = segment.x == 0.0 ? 1.0 : saturate(0.5 - d / pixel);
-        let opacity = (25.0 / 255.0) * mask * smoothstep(0.0, 0.3, param(3u).w);
-        base = lerp(lit, float3(dark ? 1.0 : 0.0), opacity);
-    }
-    let chroma = base - dot(base, REC709_LUMA);
-    let broad = base + glow * (0.05 + 0.2 * chroma);
-    let distance = length(position - param(2u).yz);
-    // The contact light expands to four times its diameter as it fades.
-    let spread = param(1u).z;
-    let r = distance / max(1.67 * height * spread, 1.0);
-    let falloff = 0.40 * exp(-0.5 * r * r);
-    let local = max(0.0, (dark ? 4.0 : 5.0 / 3.0) * (broad + 0.5 * chroma));
-    let illumination = lerp(broad, local, glow * 0.35 * falloff);
-    let result = saturate(prominent ? illumination : illumination - (lit - body) * glow * 0.4);
+    let offset = p - float2(0.0, 8.0);
+    let shifted = glass_profile(offset, half_size, height, true);
+    let lit = (prominent ? glass_light(body, vertical, inset, param(3u).x, false, true)
+                          : surface_light(body * ring_transmission(shifted.z), vertical, inset)) + param(1u).w;
+    let result = saturate(lit);
     // Integrate the outside contour separately from the face. It darkens
     // the unfiltered backdrop most at the two ends, tapering into the crest.
-    let coverage = saturate(0.5 - sdf.z / pixel);
-    let ring = saturate(0.5 - (sdf.z - 0.5) / pixel) - coverage;
+    let ring = saturate(0.5 - (sdf.z - 0.5) / aa) - coverage;
     let original = backdrop(input.pixel);
     let background = original.rgb / max(original.a, 1e-5);
     let end_shade = 0.71 - 0.46 * background + (dark ? 0.29 : 0.0) * saturate(2.0 * luma - 1.0);
-    let shade = lerp(end_shade, float3(dark ? 0.0 : 0.08), vertical);
+    let shade = lerp(end_shade, dark ? float3(0.0) : 0.23 - 0.15 * background, vertical);
     let alpha = sample.a + tint.a * (1.0 - sample.a);
     let stroke = prominent && !dark ? float4(contour, 1.0)
                                     : original - float4(original.rgb * shade, 0.0);
     let mixed = lerp(original, float4(result * alpha, alpha), coverage) + (stroke - original) * ring;
     return float4(mixed.rgb / max(mixed.a, 1e-5), mixed.a);
+}
+
+// Evaluate the background displacement before sampling the spectrum.
+// The switch prewarps the track, while the slider has a flat center.
+struct HandleLens {
+    float2 extent;
+    float rim;
+    float radius;
+    float refraction;
+    float2 dx;
+    float2 dy;
+};
+
+float4 handle_ray(HandleLens lens, float2 pixel, float2 grad, float d) {
+    let toggle = lens.refraction < 0.0;
+    if (toggle && d <= 0.0) return frosted_backdrop(pixel);
+    let unit = max(length(grad), 1e-5);
+    let bend = abs(lens.refraction) * glass_falloff(d, (toggle ? 0.2 : 0.36) * lens.radius);
+    let warp = toggle ? 0.5 * lens.radius * glass_falloff(d + bend * unit, 2.0 * lens.radius) / unit : 0.0;
+    return frosted_backdrop(pixel + grad / unit * (warp - bend));
+}
+
+// Seven taps form three overlapping triangular filters with unit weight
+// per channel. The foreground rotates the ray in texture coordinates.
+float4 handle_sample(HandleLens lens, float2 pixel, float2 p, float2 axis, float4 center, float opacity) {
+    float3 sum = float3(0.0);
+    float4 total = float4(0.0);
+    float3 coverage = float3(0.0);
+    [unroll] for (int i = -3; i <= 3; ++i) {
+        let t = float(i) / 3.0;
+        float4 tap = center;
+        if (i != 0) {
+            let offset = -axis * t;
+            let q = p + lens.dx * offset.x + lens.dy * offset.y;
+            let d = -capsule_edge(q, lens.extent) - lens.rim;
+            let n = analytic_box_normal(q, lens.extent, lens.radius + lens.rim, false);
+            tap = handle_ray(lens, pixel + offset, float2(dot(n, lens.dx), dot(n, lens.dy)), d);
+        }
+        let weights = float3(max(t, 0.0) * 0.5, (1.0 - abs(t)) / 3.0, max(-t, 0.0) * 0.5);
+        sum += weights * tap.rgb;
+        coverage += weights * tap.a;
+        total += tap;
+    }
+    // A spectral band can land entirely outside a translucent layer.
+    // Use the surviving color rather than introducing a black fringe.
+    let mean = total.rgb / max(total.a, 1e-5);
+    let rgb = select(coverage > 0.0, sum / max(coverage, float3(1e-5)), mean);
+    return lerp(center, float4(rgb, 1.0) * (total.a / 7.0), opacity);
+}
+
+// The one-point contour surrounds the refractive face. The switch
+// compresses the track before refraction, the slider has a flat center.
+float4 lifted_handle(SurfaceInput input, float2 p, float2 extent, float4 tint, float4 flags) {
+    let point = max(param(3u).x, 1e-5);
+    let rim = min(point, min(extent.x, extent.y)) * flags.z;
+    let radius = max(min(extent.x, extent.y) - rim, 1e-5);
+    let refraction = clamp(param(1u).y, -128.0, 128.0);
+    let toggle = refraction < 0.0;
+    let edge = capsule_edge(p, extent);
+    let d = max(0.0, -edge - rim);
+    let aa = max(fwidth(edge), 1e-5);
+    let n = analytic_box_normal(p, extent, radius + rim, false);
+    let dx = ddx(input.local);
+    let dy = ddy(input.local);
+    let derivative = float2(dot(n, dx), dot(n, dy));
+    HandleLens lens_info = {extent, rim, radius, refraction, dx, dy};
+    float4 sample = handle_ray(lens_info, input.pixel, derivative, d);
+    let opacity = saturate(1.0 - d / (0.4 * radius));
+    if (flags.y > 0.0 && opacity > 0.0) {
+        // The aspect ratio of the 64 px tiles scales the two reflected
+        // components. Use the inverse transform, independent of the normal.
+        let scale = sqrt(dx.yx * dx.yx + dy.yx * dy.yx) / max(abs(dx.x * dy.y - dx.y * dy.x), 1e-8);
+        let half_px = (extent - rim) * scale;
+        // The inferred guard grows with a fractional face boundary.
+        let guard = (2.5 + abs(half_px - round(half_px))) * point * scale;
+        let tiles = max(ceil(round(2.0 * (half_px + guard)) / 64.0), float2(1.0));
+        let normal = derivative / max(length(derivative), 1e-5);
+        let axis = float2(0.965926 * normal.y - 0.258819 * normal.x,
+                          0.965926 * normal.x + 0.258819 * normal.y);
+        let delta = axis * (tiles / tiles.yx) * (flags.y * radius * scale);
+        sample = handle_sample(lens_info, input.pixel, p, delta, sample, opacity);
+    }
+    float3 face = sample.rgb / max(sample.a, 1e-5);
+    if (!toggle) face += 0.1 * (1.0 - dot(face, REC709_LUMA));
+    let shadow = param(3u).y;
+    let shifted = capsule_edge(p - float2(0.0, 8.0 * point), extent) + rim;
+    face *= 1.0 - shadow * ring_coverage(shifted / point, 4.0, 3.0);
+    // Captured key and fill lights share a vertical axis, with separate
+    // angular spreads for the narrow crest and its diffuse roll-off.
+    let v = abs(n.y);
+    let crest = saturate((v - 0.173706) / 0.826294) * saturate(0.5 + (point - d) / aa)
+                * (1.0 - 0.75 * saturate(d / point));
+    let diffuse = saturate((v - 0.615723) / 0.384277) * saturate(1.0 - d / (8.0 * point));
+    let light = crest + diffuse / (1.0 + 11.33594 * (1.0 - diffuse));
+    face = lerp(face, saturate(1.17647 * face - 0.2647 * dot(face, REC709_LUMA) + 0.1471), light);
+
+    let original = backdrop(input.pixel);
+    let bg = original.rgb / max(original.a, 1e-5);
+    let film = bg * (1.0 - (0.32 - 0.12 * v) * (3.0 - 2.0 * bg));
+    let inner = saturate(0.5 - (edge + rim) / aa);
+    float4 lens = lerp(float4(film * original.a, original.a), float4(face * sample.a, sample.a), inner);
+    if (flags.x > 1.5) lens += float4(tint.rgb, 1.0) * (1.0 - lens.a);
+    // The resting thumb and lifted glass have complementary opacities.
+    let resting = lerp(original, float4(tint.rgb, 1.0), tint.a);
+    let color = lerp(resting, lens, flags.z);
+    let result = lerp(original, color, saturate(0.5 - edge / aa));
+    return float4(result.rgb / max(result.a, 1e-5), result.a);
 }
 
 float4 material(SurfaceInput input) {
@@ -287,23 +411,20 @@ float4 material(SurfaceInput input) {
 
     let continuous = options.w > 0.5;
     let menu = flags.x == 3.0;
-    let capsule = flags.x > 0.5 && !menu;
+    if (flags.x > 0.5 && !menu) return lifted_handle(input, p, half_size, tint, flags);
     let pointer = param(3u).zw;
     float4 bounds = input.bounds;
+    if (menu) bounds += float4(flags.z, flags.z, -flags.z, -flags.z);
     bounds.y -= min(pointer.y, 0.0);
     bounds.w -= max(pointer.y, 0.0);
     let extent = 0.5 * (bounds.zw - bounds.xy);
     let half_extent = min(extent.x, extent.y);
-    let shape = pointer.y != 0.0
+    let shape = menu || pointer.y != 0.0
         ? popover_edge(input.local, bounds, options.z, pointer)
         : float3(0.0, 0.0, box_edge(input.local, bounds, options.z, continuous));
     let edge = shape.z;
     let local_n = any(shape.xy != 0.0) ? shape.xy : analytic_box_normal(
-        input.local - (bounds.xy + extent),
-        extent,
-        capsule ? half_extent : options.z,
-        !capsule && continuous,
-    );
+        input.local - (bounds.xy + extent), extent, options.z, continuous);
     let derivative = float2(dot(local_n, ddx(input.local)), dot(local_n, ddy(input.local)));
     let magnitude = max(length(derivative), 1e-5);
     let normal = derivative / magnitude;
@@ -318,67 +439,43 @@ float4 material(SurfaceInput input) {
         let inside = input.pixel - normal * (inner / magnitude);
         let outside = input.pixel + normal * (outer / magnitude);
         let lip = saturate(1.0 - inset);
-        let ray = focused_backdrop(inside);
-        let focus = lip > 0.0 ? lerp(ray, focused_backdrop(outside), lip * 0.6) : ray;
-        let interior = lerp(0.1708333, 0.3416667, saturate((inset - 1.0) / max(radius - 1.0, 1.0)));
-        let blur_mix = lerp(interior, 0.5, lip);
-        let focused = lerp(focus, frosted_backdrop(inside), blur_mix);
-        float4 sample;
+        let depth = saturate((inset + inner - 1.0) / max(radius - 1.0, 1.0));
+        let focus = lerp(0.17077637, 0.34155273, depth);
+        let focused = glass_sample(inside, glass_lod(4.0 * focus / magnitude));
+        let dark = appearance < 0.0;
+        let sample = glass_fill(focused, input.pixel, outside, 1.0 / magnitude, lip, dark, frost);
+        let ceiling = dark ? max(0.35, 0.45 - 0.2 * frost) : 0.94;
         float luma;
-        let face = frosted_face(focused, frosted_backdrop(input.pixel), appearance < 0.0, frost, sample, luma);
-        // Dark menu glass lowers its SDR luminance ceiling from 0.45 to
-        // 0.35 over the first half of the slider. Fit its shadow response
-        // relative to the toolbar's 0.60 ceiling.
-        let ceiling = max(0.35, 0.45 - 0.2 * frost);
-        let shade = appearance < 0.0 ? (0.60 - ceiling) * 0.28 * luma : 0.0;
-        let color = lerp(tint.rgb, face - shade, sample.a);
-        let lit = glass_light(saturate(color), abs(normal.y), inset, appearance, false, false);
-        float4 result = float4(lit, 1.0);
-        if (pointer.y != 0.0 && flags.y == 0.0) {
-            result = lerp(backdrop(input.pixel), result, saturate(0.5 - edge / max(fwidth(edge), 1e-5)));
-        }
+        let face = frosted_face(sample, dark, frost, ceiling, luma);
+        // The broad ray gathers color from outside the silhouette. Its
+        // contribution falls off with the fourth power of face luminance.
+        let reach = 0.7 * radius;
+        let bleed_at = input.pixel + normal * (reach * glass_falloff(inset, reach) / magnitude);
+        let bleed = glass_sample(bleed_at, glass_lod(0.4 * reach / magnitude));
+        let rgb = bleed.rgb / max(bleed.a, 1e-5);
+        let y = dot(rgb, REC709_LUMA);
+        let tint_bleed = dark ? rgb - 0.625 * y + 0.125 : 1.2 * rgb - 1.1 * y + 0.9;
+        let value = saturate(dot(face, REC709_LUMA));
+        let weight = dark ? 1.0 - value : value;
+        let amount = (dark ? 0.34155273 : 0.21350098) * pow(weight, 4.0) * bleed.a;
+        let color = lerp(tint.rgb, lerp(face, tint_bleed, amount), sample.a);
+        let shifted = popover_edge(input.local - float2(0.0, 8.0), bounds, options.z, pointer).z;
+        let lit = surface_light(color * ring_transmission(shifted), abs(normal.y), inset);
+        let aa = max(fwidth(edge), 1e-5);
+        let cover = saturate(0.5 - edge / aa);
+        let outer_cover = saturate(0.5 - (edge - 0.5) / aa);
+        let original = backdrop(input.pixel);
+        let bg = original.rgb / max(original.a, 1e-5);
+        let spread = dark ? 0.258789 : -0.275637;
+        let key = saturate((abs(normal.x) - spread) / (1.0 - spread));
+        let gain = key / (1.0 + 0.5 * (1.0 - key));
+        let film = lerp(bg, min(bg, frosted_face(original, dark, frost, ceiling, luma)), gain);
+        let stroke = film * (1.0 - 0.25 * gain * (3.0 - 2.0 * film));
+        // The separate popup is masked after filtering the parent snapshot.
+        let ink = lerp(stroke, lit, cover / max(outer_cover, 1e-5));
+        let result = lerp(original, float4(ink, 1.0), flags.y > 0.0 ? 1.0 : outer_cover);
         return float4(result.rgb / max(result.a, 1e-5), result.a);
     }
-    // A lifted handle is clear through its center. The switch compresses
-    // the track across the whole face, the slider only flares at the lip.
-    if (capsule) {
-        let radial = saturate(1.0 - inset / max(half_extent, 1e-5));
-        let profile = refraction < 0.0 ? radial : glass_falloff(inset, 0.36 * half_extent);
-        let sample_at = input.pixel - normal * (refraction * profile);
-        let dispersion = clamp(flags.y, 0.0, 1.0) * strength;
-        let band = smoothstep(0.55, 0.94, radial);
-        // The backdrop copy includes 1.15 times the nominal displacement.
-        let shift = normal * (abs_refraction * min(dispersion * band, 1.15 - profile));
-        let refracted = dispersion * band > 0.0
-            ? dispersed_backdrop(sample_at - shift, sample_at, sample_at + shift)
-            : frosted_backdrop(sample_at);
-        // Crossfade the refracted image, keeping the inner track outline
-        // in place even while the white resting thumb is still visible.
-        float4 bg = strength < 1.0 ? lerp(backdrop(input.pixel), refracted, strength) : refracted;
-        if (flags.x > 1.5) {
-            bg = float4(bg.rgb + tint.rgb * (1.0 - bg.a), 1.0);
-        }
-        let alpha = tint.a + bg.a * (1.0 - tint.a);
-        float3 rgb = (tint.rgb * tint.a + bg.rgb * (1.0 - tint.a)) / max(alpha, 1e-5);
-        let light = smoothstep(0.1, 0.85, dot(rgb, REC709_LUMA));
-        let vertical = abs(normal.y);
-        // Warm/cool glints are confined to opposite shoulders of the rim.
-        let phase = normal.x * normal.y * 2.0;
-        let fringe = dispersion * band * phase * phase * light * 0.62;
-        rgb *= 1.0 - fringe * (phase > 0.0 ? float3(0.0, 0.12, 0.65) : float3(0.7, 0.08, 0.0));
-        let shoulder = (radial - 0.34) * 3.7;
-        let shadow = exp(-shoulder * shoulder) * (1.0 - saturate(normal.y));
-        rgb *= 1.0 - strength * 0.05 * shadow;
-        // One logical point of dark contour, with a narrow inner reflection.
-        let rim = 1.0 - smoothstep(0.6, 1.4, inset);
-        let reflection = exp(-max(inset - 1.0, 0.0) * 1.5) * vertical;
-        let glint = strength * (1.0 - rim) * reflection * (1.0 - light) * 0.32;
-        let contour = strength * rim * lerp(0.64, 0.36 - 0.16 * vertical, light);
-        let reflected = lerp(float4(rgb * alpha, alpha), float4(1.0), glint);
-        let lens = lerp(reflected, float4(0.0, 0.0, 0.0, 1.0), contour);
-        return float4(lens.rgb / max(lens.a, 1e-5), lens.a);
-    }
-
     // Both a regular glass surface and a floating action pick up color
     // beyond the silhouette. The first point looks outward, then the
     // shoulder bends inward. Blur support extends past both sample sites.

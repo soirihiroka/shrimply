@@ -28,6 +28,8 @@ pub struct SliderDrag {
     travel: f32,
     fine: bool,
     page: bool,
+    /// Value at capture, before absolute movement or fine-adjustment rebasing.
+    pub initial_fraction: f32,
     pub live_fraction: Option<f32>,
 }
 
@@ -57,6 +59,7 @@ impl Slider {
             travel,
             fine: shift && on_thumb,
             page: shift && !on_thumb,
+            initial_fraction: self.fraction,
             live_fraction: self.follow_pointer.then_some(start),
         }
     }

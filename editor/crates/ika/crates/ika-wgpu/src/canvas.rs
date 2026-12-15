@@ -6,7 +6,7 @@ use crate::scene::{
     Brush, Clip, Command, DrawCommand, Geometry, GpuRenderer, Image, LayerEffect, LayerValues,
     Material, Region,
 };
-pub use crate::scene::{ImageSampling, TileSampling};
+pub use crate::scene::{GlyphBlend, ImageSampling, TileSampling};
 use ika_2d::{self as draw, Corners, FillRule, Mesh, Path, Rect, StrokeOptions};
 use panko::{Affine2, Color, Mat3, Vec2};
 use std::{
@@ -172,6 +172,29 @@ impl PreparedFill {
     }
 }
 
+/// Device-resolution glyph coverage, tinted at draw time.
+#[derive(Clone)]
+pub struct GlyphMask {
+    revision: u64,
+    size: [u32; 2],
+    pixels: Arc<[u8]>,
+}
+
+impl GlyphMask {
+    pub fn new(size: [u32; 2], pixels: Vec<u8>) -> Result<Self, String> {
+        if size.contains(&0)
+            || (size[0] as usize).checked_mul(size[1] as usize) != Some(pixels.len())
+        {
+            return Err("glyph coverage does not match its dimensions".into());
+        }
+        Ok(Self {
+            revision: NEXT_IMAGE.fetch_add(1, Ordering::Relaxed),
+            size,
+            pixels: pixels.into(),
+        })
+    }
+}
+
 /// A repeating single-channel coverage map for a tinted path.
 #[derive(Clone)]
 pub struct AlphaPattern {
@@ -264,6 +287,7 @@ pub(crate) enum DrawKind {
         bool,
     ),
     AlphaPattern(AlphaPattern),
+    GlyphMask(GlyphMask, GlyphBlend),
     Tile(VectorTile, Option<Affine2>, TileSampling),
     Material(Material<'static>, Option<LayerValues>),
 }
@@ -339,6 +363,12 @@ impl Item {
                             .is_some_and(|[r, g, b, a]| {
                                 a != 0 && (!luminance || r != 0 || g != 0 || b != 0)
                             }),
+                        DrawKind::GlyphMask(mask, _) => {
+                            geometry.bitmap_index(local, mask.size).is_some_and(|i| {
+                                mask.pixels[i] != 0
+                                    && (!luminance || geometry.brush.luminance(local) > 0.)
+                            })
+                        }
                         _ => !luminance || geometry.brush.luminance(local) > 0.,
                     };
                 let [x, y, offset] = geometry.depth.unwrap_or_default();
@@ -353,6 +383,7 @@ impl Item {
             Self::Draw(g, kind) => g.retained_bytes().saturating_add(match kind {
                 DrawKind::Image(bitmap, _) => bitmap.pixels.len(),
                 DrawKind::AlphaPattern(pattern) => pattern.pixels.len(),
+                DrawKind::GlyphMask(mask, _) => mask.pixels.len(),
                 DrawKind::Tile(tile, ..) => tile.list.bytes,
                 _ => 0,
             }),
@@ -440,6 +471,12 @@ impl DrawCommand for Item {
                         view: view.as_ref().borrow(),
                         sampling: *sampling,
                         premultiplied: *premultiplied,
+                    }),
+                    DrawKind::GlyphMask(mask, blend) => Some(Image::GlyphMask {
+                        blend: *blend,
+                        revision: mask.revision,
+                        size: mask.size,
+                        pixels: &mask.pixels,
                     }),
                     DrawKind::AlphaPattern(pattern) => Some(Image::AlphaPattern {
                         revision: pattern.revision,
@@ -1103,7 +1140,7 @@ impl Canvas {
     fn draw_box(
         &self,
         bounds: Rect,
-        corners: Corners,
+        corners: impl Into<Option<Corners>>,
         brush: Brush,
         item: impl FnOnce(Geometry) -> Item,
     ) {
@@ -1117,15 +1154,18 @@ impl Canvas {
             return;
         }
         let mut clips = Arc::clone(&recording.state.clips);
-        let quad = if corners.radius() > 0.0 {
+        let corners = corners.into();
+        let quad = if corners.is_none_or(|c| c.radius() > 0.0) {
             let inverse = transform.inverse();
             let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
-            Arc::make_mut(&mut clips).push(Clip {
-                exclude: false,
-                inverse,
-                bounds,
-                corners,
-            });
+            if let Some(corners) = corners {
+                Arc::make_mut(&mut clips).push(Clip {
+                    exclude: false,
+                    inverse,
+                    bounds,
+                    corners,
+                });
+            }
             bounds.inflate(local_pixel.x, local_pixel.y)
         } else {
             bounds
@@ -1164,25 +1204,61 @@ impl Canvas {
         blur: f32,
         color: Color,
     ) {
-        if bounds.is_empty() || color.is_transparent() {
-            return;
-        }
         let corners = corners.into();
         let radius = corners.fitted_radius(bounds);
         let continuous = f32::from(matches!(corners, Corners::Continuous(_)));
-        let sigma = blur.max(0.) * 0.5;
-        let pad = Self::shadow_padding(offset, spread, blur);
-        let outer = bounds.inflate(pad, pad);
+        self.draw_shadow(
+            bounds,
+            offset,
+            color,
+            [radius, spread, blur.max(0.) * 0.5, continuous],
+        );
+    }
+
+    /// Fill a continuous capsule, using the same contour as its shadow.
+    pub fn continuous_capsule(&self, bounds: Rect, color: Color) {
+        self.draw_shadow(bounds, Vec2::ZERO, color, [0., 0., -1., 2.]);
+    }
+
+    /// Shadow cast by the four-point inner ring of a lifted control.
+    pub fn capsule_ring_shadow(&self, bounds: Rect, point: f32, inset: f32, color: Color) {
+        let radius = 0.5 * bounds.width().min(bounds.height());
+        self.draw_shadow(
+            bounds,
+            Vec2::new(0., 8. * point),
+            color,
+            [radius, inset, 3. * point, 2.],
+        );
+    }
+
+    /// Integrate a Gaussian over a finite capsule, including its opposite
+    /// edge when the blur is wider than the radius. Sigma is in local units.
+    pub fn capsule_shadow(&self, bounds: Rect, offset: Vec2, sigma: f32, color: Color) {
+        let radius = 0.5 * bounds.width().min(bounds.height());
+        self.draw_shadow(bounds, offset, color, [radius, 0., sigma.max(0.), 2.]);
+    }
+
+    fn draw_shadow(&self, bounds: Rect, offset: Vec2, color: Color, shape: [f32; 4]) {
+        if bounds.is_empty() || color.is_transparent() {
+            return;
+        }
+        let [radius, spread, sigma, _] = shape;
         let material = Material {
             wgsl: crate::scene::materials::SHADOW,
             inputs: [
                 color.to_array(),
-                [radius, spread, sigma, continuous],
+                shape,
                 [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
                 [offset.x, offset.y, 0., 0.],
             ],
             backdrop: None,
         };
+        if sigma < 0. {
+            self.material(bounds, None, material);
+            return;
+        }
+        let pad = Self::shadow_padding(offset, spread, 2. * sigma);
+        let outer = bounds.inflate(pad, pad);
         let mut recording = self.recording.borrow_mut();
         let Some((_inverse, mesh)) =
             charge_hollow_frame(&mut recording, outer, bounds, radius, false)
@@ -1264,6 +1340,12 @@ impl Canvas {
                 color,
             );
         }
+    }
+
+    pub fn glyph_mask(&self, bounds: Rect, mask: &GlyphMask, ink: Color, blend: GlyphBlend) {
+        self.draw_box(bounds, Corners::SQUARE, Brush::solid(ink), |geometry| {
+            Item::Draw(geometry, DrawKind::GlyphMask(mask.clone(), blend))
+        });
     }
 
     pub fn image(&self, bounds: Rect, bitmap: &Bitmap, opacity: f32) {
@@ -1382,7 +1464,14 @@ impl Canvas {
         }
     }
 
-    pub fn material(&self, bounds: Rect, corners: Corners, material: Material<'static>) {
+    /// Pass no clip when the material computes its own analytic coverage.
+    /// Extend the mesh one device pixel while preserving the logical bounds.
+    pub fn material(
+        &self,
+        bounds: Rect,
+        corners: impl Into<Option<Corners>>,
+        material: Material<'static>,
+    ) {
         self.draw_box(bounds, corners, Brush::solid(Color::WHITE), |geometry| {
             Item::Draw(geometry, DrawKind::Material(material, None))
         });

@@ -243,6 +243,7 @@ pub(super) struct Prepared {
     pub(super) bounds: Option<[u32; 4]>,
     pub(super) copy_bounds: [u32; 4],
     blur: Option<BlurPlan>,
+    pyramid_levels: u32,
     layer: Option<wgpu::TextureView>,
     values: Option<wgpu::Buffer>,
 }
@@ -501,7 +502,38 @@ impl Renderer {
             // Both passes sample the sidebar blur ramp in local points.
             set_local_transform(&mut inputs, geometry.transform.inverse(), origin);
         }
+        let axes = geometry.transform.matrix2;
+        let scale = axes.x_axis.length().max(axes.y_axis.length());
+        let interactive = is_glass && !has_uv_clip && inputs[2][0] < 0.;
+        let menu = is_glass && !has_uv_clip && inputs[2][0] == 3.;
+        // Interactive glass stores a resting radius in points, with an
+        // independent 16pt outer ray, even when filtering is disabled.
+        let lens_displacement = if interactive && inputs[3][0] != 0. {
+            inputs[1][2].max(16.) * scale
+        } else {
+            0.
+        };
+        let mut pyramid_levels = 0;
         let (blur_sigma, area, bounds, copy_bounds) = match material.backdrop {
+            Some(Backdrop::Gaussian {
+                sigma,
+                displacement,
+            }) if sigma > 0. && (interactive || menu) => {
+                // Half-resolution glass samples a 6.4pt fill. Menus also sample
+                // the wider color bleed, at 40% of the 70% bleed distance.
+                let displacement = displacement.max(lens_displacement);
+                let bleed = if menu { 0.28 * displacement } else { 0. };
+                let radius = (6.4 * scale).max(bleed);
+                pyramid_levels = 1 + radius.log2().ceil().clamp(1., 7.) as u32;
+                // Two texels per side at each reduction, plus bilinear sampling.
+                let pad = 5.5 * (1 << pyramid_levels) as f32 + displacement;
+                (
+                    sigma,
+                    None,
+                    Some(screen_rect(points, 2., region.size)),
+                    screen_rect(points, pad, region.size),
+                )
+            }
             Some(Backdrop::Gaussian {
                 sigma,
                 displacement,
@@ -522,7 +554,11 @@ impl Renderer {
             }
             Some(_) => {
                 if is_glass {
-                    let refraction = material.inputs[1][1].abs().clamp(0., 128.);
+                    let refraction = if interactive {
+                        lens_displacement
+                    } else {
+                        material.inputs[1][1].abs().clamp(0., 128.)
+                    };
                     (
                         0.,
                         None,
@@ -554,6 +590,7 @@ impl Renderer {
         )?;
         prepared.blur = area;
         prepared.bounds = bounds;
+        prepared.pyramid_levels = pyramid_levels;
         prepared.copy_bounds = copy_bounds;
         Ok(prepared)
     }
@@ -861,6 +898,7 @@ impl Renderer {
             bounds: None,
             copy_bounds: [0; 4],
             blur: None,
+            pyramid_levels: 0,
             layer,
             values,
         })
@@ -1183,6 +1221,19 @@ impl<'a> FlatFrame<'a> {
         batch: &[Draw],
     ) -> Vec<Option<Arc<scratch::Target>>> {
         let mut filtered = vec![None; batch.len()];
+        let glass = batch
+            .iter()
+            .filter_map(Draw::material)
+            .filter(|m| m.pyramid_levels > 0);
+        if let Some(material) = glass.clone().max_by_key(|m| m.pyramid_levels) {
+            let bounds = glass.map(|m| m.copy_bounds).reduce(rect_union).unwrap();
+            let pyramid = self.glass_pyramid(encoder, level, backdrop, material, bounds);
+            for (draw, target) in batch.iter().zip(&mut filtered) {
+                if draw.material().is_some_and(|m| m.pyramid_levels > 0) {
+                    *target = Some(pyramid.clone());
+                }
+            }
+        }
         let mut touched_sizes: Vec<[u32; 2]> = Vec::new();
         let mut group: Vec<(usize, &Prepared, &BlurPlan)> = Vec::new();
         let mut group_size: Option<[u32; 2]> = None;
@@ -1306,7 +1357,7 @@ impl<'a> FlatFrame<'a> {
                         texture: backdrop
                             .image_bind(|| gpu.bind_image(&gpu.sampler, &backdrop.view)),
                         coverage: Coverage::Opaque,
-                        solid_fast: false,
+                        pipeline: GeometryPipeline::Standard,
                     },
                     screen_bounds: [0; 4],
                 };
@@ -1351,22 +1402,9 @@ impl<'a> FlatFrame<'a> {
         }
     }
 
-    fn blur_backdrop_group(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        level: usize,
-        backdrop: &wgpu::TextureView,
-        size: [u32; 2],
-        group: &[(usize, &Prepared, &BlurPlan)],
-        first_touch: bool,
-    ) -> Arc<scratch::Target> {
+    fn blur_pipeline(&self) -> &wgpu::RenderPipeline {
         let gpu = self.renderer;
-        let [horizontal, result] = [
-            scratch::Kind::BackdropHorizontal,
-            scratch::Kind::BackdropGaussian,
-        ]
-        .map(|kind| gpu.scratch_target(kind, size, level));
-        let blur = gpu.materials.gaussian.get_or_init(|| {
+        gpu.materials.gaussian.get_or_init(|| {
             let layout = gpu::pipeline_layout(
                 &gpu.device,
                 "Ika backdrop blur layout",
@@ -1388,7 +1426,78 @@ impl<'a> FlatFrame<'a> {
                 &[Some(gpu::color_target(gpu.format, None))],
                 1,
             )
-        });
+        })
+    }
+
+    fn glass_pyramid(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        level: usize,
+        backdrop: &scratch::Target,
+        material: &Prepared,
+        [x, y, width, height]: [u32; 4],
+    ) -> Arc<scratch::Target> {
+        let gpu = self.renderer;
+        let size = [backdrop.texture.width(), backdrop.texture.height()];
+        // Keep the 2x2 reduction grid fixed when a viewport grows by one
+        // pixel. Round out to the last mip block and extend the edge texels.
+        let block = 1 << material.pyramid_levels;
+        let padded = size.map(|n| n.next_multiple_of(block));
+        let pyramid = gpu.scratch_target(
+            scratch::Kind::BackdropPyramid(material.pyramid_levels),
+            padded.map(|n| n / 2),
+            level,
+        );
+        let mut source = &backdrop.view;
+        for (mip, target) in pyramid.mips.iter().enumerate() {
+            let step = 2 << mip;
+            let span = |start: u32, length: u32, axis: usize| {
+                let end = start + length;
+                let end = if end == size[axis] { padded[axis] } else { end };
+                (start / step, end.div_ceil(step) - start / step)
+            };
+            let (left, w) = span(x, width, 0);
+            let (top, h) = span(y, height, 1);
+            let binding = gpu
+                .materials
+                .bind(&gpu.device, Some(source), None, material);
+            let mut pass = begin(
+                encoder,
+                target,
+                None,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                wgpu::StoreOp::Store,
+            );
+            pass.set_pipeline(self.blur_pipeline());
+            pass.set_scissor_rect(left, top, w, h);
+            pass.set_bind_group(
+                blur_bindings::SOURCE_GROUP,
+                binding.as_ref(),
+                &[material.offset],
+            );
+            let stage = if mip == 0 { 2 } else { 3 };
+            pass.draw(0..3, stage..stage + 1);
+            source = target;
+        }
+        pyramid
+    }
+
+    fn blur_backdrop_group(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        level: usize,
+        backdrop: &wgpu::TextureView,
+        size: [u32; 2],
+        group: &[(usize, &Prepared, &BlurPlan)],
+        first_touch: bool,
+    ) -> Arc<scratch::Target> {
+        let gpu = self.renderer;
+        let [horizontal, result] = [
+            scratch::Kind::BackdropHorizontal,
+            scratch::Kind::BackdropGaussian,
+        ]
+        .map(|kind| gpu.scratch_target(kind, size, level));
+        let blur = self.blur_pipeline();
         let dont_care = || {
             // SAFETY: The Gaussian blur pipeline uses `blend: None` and overwrites every
             // texel inside each draw's scissor rect; `blur_plan` pads horizontal scissors
@@ -1500,10 +1609,16 @@ impl<'a> FlatFrame<'a> {
             if let Some(material) = draw.material() {
                 self.draw_material(pass, state, draw, material, None, None);
             } else {
-                let pipeline = if draw.is_solid_fast() {
-                    &self.renderer.solid_pipeline
-                } else {
-                    &self.renderer.pipeline
+                let pipeline = match draw.kind {
+                    DrawKind::Geometry {
+                        pipeline: GeometryPipeline::Solid,
+                        ..
+                    } => &self.renderer.solid_pipeline,
+                    DrawKind::Geometry {
+                        pipeline: GeometryPipeline::PlusDarker,
+                        ..
+                    } => self.renderer.darker_pipeline(),
+                    _ => &self.renderer.pipeline,
                 };
                 self.buffers
                     .draw_one(pass, state, pipeline, draw, None, false);

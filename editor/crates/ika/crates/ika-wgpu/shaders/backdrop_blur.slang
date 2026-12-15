@@ -27,6 +27,23 @@ BlurVertex vertex(uint index : SV_VertexID, uint axis : SV_InstanceID) {
 [shader("fragment")]
 float4 fragment(BlurVertex pixel) : SV_Target {
     let src_size = float2(texture_size(source));
+    // Glass reads a trilinear pyramid. Each reduction averages the source
+    // 2x2 block and filters across the two nearest rings of reduced texels.
+    if (pixel.axis >= 2u) {
+        let step = 2.0 / src_size;
+        let center = source.SampleLevel(source_sampler, pixel.position.xy * step, 0.0);
+        if (pixel.axis == 2u) return center;
+        float4 sum = 0.105469 * center;
+        for (int i = 0; i < 4; ++i) {
+            let x = (i & 1) == 0 ? 1.0 : -1.0;
+            let y = (i & 2) == 0 ? 1.0 : -1.0;
+            let axis = i < 2 ? float2(x, 0.0) : float2(0.0, x);
+            sum += 0.09020996 * source.SampleLevel(source_sampler, (pixel.position.xy + axis) * step, 0.0);
+            sum += 0.0770874 * source.SampleLevel(source_sampler, (pixel.position.xy + float2(x, y)) * step, 0.0);
+            sum += 0.05633545 * source.SampleLevel(source_sampler, (pixel.position.xy + 2.0 * axis) * step, 0.0);
+        }
+        return sum;
+    }
     let axis = pixel.axis == 1u ? float2(0., 1.) : float2(1., 0.);
     let scale = pixel.axis == 1u
         ? src_size.y * blur_input.viewport.y

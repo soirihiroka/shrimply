@@ -443,14 +443,20 @@ pub(crate) fn palette(
         }
         Style::LiquidGlass => {
             let color = |light, dim| crate::rgb(if dark { dim } else { light });
-            let foreground = color(0x272727, 0xf3f3f3);
+            // The system label uses the same alpha on both appearances.
+            let ink = if dark {
+                Color::<f32>::WHITE
+            } else {
+                Color::<f32>::BLACK
+            };
+            let foreground = ink.with_alpha(216. / 255.);
             Some(PlatformPalette {
                 window_bg: color(0xffffff, 0x1e1e1e),
                 window_fg: foreground,
                 view_bg: color(0xffffff, 0x1e1e1e),
                 view_fg: foreground,
                 alternate_bg: color(0xededed, 0x252525),
-                button_bg: foreground.alpha_multiply(if dark { 0.14 } else { 0.08 }),
+                button_bg: ink.with_alpha(if dark { 0.14 } else { 0.08 }),
                 button_fg: foreground,
                 border: color(0xd5d5d5, 0x3c3c3c),
                 accent_bg: color(0x007aff, 0x0a84ff),

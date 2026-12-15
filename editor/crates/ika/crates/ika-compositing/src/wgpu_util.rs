@@ -146,6 +146,14 @@ pub fn texture_2d(
     })
 }
 
+pub fn mip_view(texture: &wgpu::Texture, base_mip_level: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        base_mip_level,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
 pub fn texture_view_2d(
     device: &wgpu::Device,
     label: &str,

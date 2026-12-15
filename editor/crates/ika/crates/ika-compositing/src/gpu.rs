@@ -174,16 +174,9 @@ impl Compositor {
             ));
             &stages.last().unwrap().1
         };
-        let level_view = |base_mip_level| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            })
-        };
         for level in 1..levels {
-            let src = level_view(level - 1);
-            let dst = level_view(level);
+            let src = crate::wgpu_util::mip_view(texture, level - 1);
+            let dst = crate::wgpu_util::mip_view(texture, level);
             stage.draw(
                 device,
                 encoder,

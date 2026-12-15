@@ -7,7 +7,7 @@ use std::{
 use cached::{Cached, stores::LruCache};
 use ika::{
     draw::{Corners, FillRule, Path, StrokeOptions},
-    gpu::canvas::Canvas,
+    gpu::canvas::{Canvas, GlyphBlend},
     portable_text::{PreparedParagraph, TextPaint},
 };
 use ika_fonts::{
@@ -47,16 +47,6 @@ pub enum TextAnchor {
     LeftTop,
     LeftCenter,
     Center,
-}
-
-impl TextAnchor {
-    fn origin(self, position: Vec2, size: Vec2) -> Vec2 {
-        match self {
-            Self::LeftTop => position,
-            Self::LeftCenter => position - Vec2::Y * (size.y * 0.5),
-            Self::Center => position - size * 0.5,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -601,6 +591,9 @@ pub struct Painter<'a> {
     text_background: Option<Color>,
     continuous: bool,
     glass_labels: bool,
+    dark: bool,
+    pub(crate) label_transform: Option<Affine2>,
+    pub(crate) label_blend: Option<(Color, GlyphBlend)>,
 }
 
 impl<'a> Painter<'a> {
@@ -610,6 +603,9 @@ impl<'a> Painter<'a> {
             text_background: None,
             continuous: false,
             glass_labels: false,
+            dark: false,
+            label_transform: None,
+            label_blend: None,
         }
     }
 
@@ -620,6 +616,7 @@ impl<'a> Painter<'a> {
     pub(crate) fn with_theme(mut self, theme: &impl crate::Theme) -> Self {
         self.continuous = theme.continuous_corners();
         self.glass_labels = theme.header_style().glass_actions;
+        self.dark = theme.palette().dark;
         self
     }
 
@@ -763,12 +760,13 @@ impl<'a> Painter<'a> {
             return 0.0;
         }
         let layout = ellipsize_with(bounds.width(), shape);
-        let origin = if centered {
-            let (width, y) = self.label_placement(&layout, bounds.width(), bounds.center().y);
-            vec2(bounds.center().x - width * 0.5, y)
+        let (width, y) = self.label_placement(&layout, bounds.width(), bounds.center().y);
+        let x = if centered {
+            bounds.center().x - width * 0.5
         } else {
-            vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5)
+            bounds.min.x
         };
+        let origin = vec2(x, y);
         match clip {
             Some(clip) => self.draw_text_in(clip, origin, &layout, color),
             None => self.draw_text(origin, &layout, color),
@@ -821,7 +819,19 @@ impl<'a> Painter<'a> {
             return;
         }
         let layout = text_layout(text, font, None);
-        self.draw_text(align.origin(pos, layout.size), &layout, color);
+        let origin = match align {
+            TextAnchor::LeftTop => pos,
+            TextAnchor::LeftCenter | TextAnchor::Center => {
+                let (_, y) = self.label_placement(&layout, layout.size.x, pos.y);
+                let x = if matches!(align, TextAnchor::Center) {
+                    pos.x - layout.size.x * 0.5
+                } else {
+                    pos.x
+                };
+                vec2(x, y)
+            }
+        };
+        self.draw_text(origin, &layout, color);
     }
 
     pub fn text_at(&self, pos: Vec2, text: impl AsRef<str>, font: FontId, color: Color) {
@@ -889,12 +899,13 @@ impl<'a> Painter<'a> {
         if color.is_transparent() {
             return;
         }
-        let transform = self.canvas.local_to_device();
+        let transform = self
+            .label_transform
+            .unwrap_or_else(|| self.canvas.local_to_device());
         let aligned = transform.matrix2.x_axis.y == 0.0 && transform.matrix2.y_axis.x == 0.0;
         let mut origin = origin;
         if aligned && transform.matrix2.y_axis.y > 0. {
-            // Like GSK, align the baseline in device pixels, preserving the
-            // shaped horizontal advances and fractional scrolling position.
+            // Round the baseline before the button's presentation transform.
             let baseline = transform
                 .transform_point2(origin + Vec2::Y * portable::first_baseline(&layout.paragraph))
                 .y;
@@ -919,7 +930,26 @@ impl<'a> Painter<'a> {
             &layout.runs,
             self.canvas,
             color,
-            lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg)),
+            if cfg!(target_os = "macos")
+                && self.glass_labels
+                && aligned
+                && transform.matrix2.y_axis.y > 0.
+                && transform.matrix2.x_axis.x == transform.matrix2.y_axis.y
+            {
+                let scale = transform.matrix2.y_axis.y;
+                let x = transform.transform_point2(origin).x;
+                TextPaint::System {
+                    scale,
+                    dark: self.dark,
+                    phase: (x - x.round()) / scale,
+                    blend: self
+                        .label_blend
+                        .filter(|(ink, _)| *ink == color)
+                        .map_or(GlyphBlend::Normal, |(_, blend)| blend),
+                }
+            } else {
+                lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg))
+            },
             4 * 1024 * 1024,
         )
         .expect("prepare Nori UI text");

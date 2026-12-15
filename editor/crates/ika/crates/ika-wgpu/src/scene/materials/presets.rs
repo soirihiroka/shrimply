@@ -34,7 +34,22 @@ impl Glass {
     /// An opaque lift keeps the track visible but closes any transparent
     /// window pixels with the handle color.
     pub fn handle(self, strength: f32, dispersion: f32, opaque: bool) -> Material<'static> {
+        self.control_handle(strength, dispersion, opaque, 1., 0.)
+    }
+
+    /// Point size controls the width of the contour and the inner shadow,
+    /// independently of the radius and the destination pixel density.
+    pub fn control_handle(
+        self,
+        strength: f32,
+        dispersion: f32,
+        opaque: bool,
+        point: f32,
+        shadow: f32,
+    ) -> Material<'static> {
         let mut m = self.material();
+        m.inputs[3][0] = point;
+        m.inputs[3][1] = shadow.clamp(0., 1.);
         m.inputs[2][0] = if opaque { 2. } else { 1. };
         m.inputs[2][1] = dispersion.clamp(0., 1.);
         m.inputs[2][2] = strength.clamp(0., 1.);
@@ -59,41 +74,47 @@ impl Glass {
     /// Half a point for the rim and half a point for coverage at 1×.
     pub const INTERACTIVE_PADDING: f32 = 1.;
 
-    /// Interactive glass has a surface-wide color transform and a second,
-    /// localized one around the point of contact in logical coordinates.
-    /// A held contact can have an empty segment when the item is disabled.
-    pub fn interactive(
-        self,
+    /// Composite both contact lights over the face and its foreground.
+    pub fn contact_light(
         dark: bool,
-        frost: f32,
-        center: [f32; 2],
+        offset: [f32; 2],
         glow: f32,
-        contact: Option<[f32; 2]>,
+        spread: f32,
     ) -> Material<'static> {
+        material(
+            GLASS,
+            &[
+                [0.; 4],
+                [glow, spread, if dark { 1. } else { 0. }, 0.],
+                [-Self::INTERACTIVE_PADDING, offset[0], offset[1], 0.],
+            ],
+            Some(Backdrop::Raw),
+        )
+    }
+
+    /// Apply the full-face press matrix below the label and contact lights.
+    pub fn interactive(self, dark: bool, frost: f32, pressed: bool) -> Material<'static> {
         let mut m = self.action(dark, 1.);
-        // Interactive rays derive displacement from the shape. The material
-        // already reserved its full sampling footprint in the backdrop.
+        // The silhouette animates independently of the resting lens radius.
+        // The backdrop already reserved its full sampling footprint.
         m.inputs[1][0] = frost.clamp(0., 1.);
-        // The shape derives its radius from the bounds. Reuse the radius
-        // slot for contact spread and leave the scroll-pocket flag clear.
-        m.inputs[1][2] = if contact.is_some() {
-            1.
-        } else {
-            4. - 3. * glow
-        };
         // Interactive geometry derives its own corners. The fourth
         // component instead carries the signed face color adjustment.
-        m.inputs[1][3] = 0.;
-        m.inputs[2] = [-Self::INTERACTIVE_PADDING, center[0], center[1], 0.];
-        m.inputs[3][1..3].copy_from_slice(&contact.unwrap_or_default());
-        m.inputs[3][3] = glow;
+        // Native color matrices store ±0.08 as a half-float.
+        const PRESS_BIAS: f32 = 0.08001709;
+        m.inputs[1][3] = match (pressed, dark) {
+            (false, _) => 0.,
+            (true, true) => PRESS_BIAS,
+            (true, false) => -PRESS_BIAS,
+        };
+        m.inputs[2] = [-Self::INTERACTIVE_PADDING, 0., 0., 0.];
         m
     }
 
     /// Sidebar search applies an additional vibrant color matrix. The
     /// light variant composites a -0.04 bias at 75% opacity.
     pub fn search(self, dark: bool, frost: f32, sidebar: bool) -> Material<'static> {
-        let mut m = self.interactive(dark, frost, [0.; 2], 0., None);
+        let mut m = self.interactive(dark, frost, false);
         if sidebar {
             m.inputs[1][3] = if dark { 0.08 } else { -0.04 * 0.75 };
         }
@@ -127,7 +148,8 @@ impl Glass {
         m
     }
 
-    /// A separately composited menu masks the parent snapshot after filtering.
+    /// Draw in a rectangular quad expanded by INTERACTIVE_PADDING. A separate
+    /// window masks the filtered parent snapshot with Popover::glass_mask.
     pub fn menu(
         self,
         dark: bool,
@@ -136,8 +158,7 @@ impl Glass {
         masked: bool,
     ) -> Material<'static> {
         let mut m = self.material();
-        m.inputs[2][0] = 3.;
-        m.inputs[2][1] = f32::from(masked);
+        m.inputs[2] = [3., f32::from(masked), Self::INTERACTIVE_PADDING, 0.];
         m.inputs[3][0] = if dark { -1. } else { 1. };
         m.inputs[3][1] = frost.clamp(0., 1.);
         if let Some(p) = pointer {
@@ -191,6 +212,11 @@ pub struct Popover {
 }
 
 impl Popover {
+    /// Include the half-point exterior optical stroke in the window mask.
+    pub fn glass_mask(self) -> Material<'static> {
+        self.material(Color::WHITE, 0., -0.5, -1.)
+    }
+
     pub fn ink(self, color: Color, stroke: f32) -> Material<'static> {
         self.material(color, 0., stroke, -1.)
     }
@@ -205,7 +231,7 @@ impl Popover {
             super::SHADOW,
             &[
                 color.to_array(),
-                [self.radius, spread, sigma, 0.],
+                [self.radius, spread, sigma, -1.],
                 [b.min.x, b.min.y, b.max.x, b.max.y],
                 [0., y, self.center, self.inset],
             ],

@@ -74,6 +74,21 @@ float4 shade(Vertex input) {
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
+    if (mode >= 13u && mode <= 15u) {
+        // System glyphs quantize ink coverage before the layer fades.
+        let ink = stops[draw.stops.x].color;
+        let coverage = image.SampleLevel(image_sampler, input.uv, 0.0).r;
+        let mask = round(saturate(coverage) * 255.0);
+        let alpha = ceil(mask * ink.a) / 255.0;
+        // Captured glass label matrices act on the backdrop before clamping.
+        // In light neutral glass the bias is -1 with identity gain.
+        if (mode == 14u) return float4(alpha * opacity); // reverse subtract
+        if (mode == 15u) {
+            // Prominent glass retains 5/16 of the backdrop and adds 15/16.
+            return float4(float3(0.9375), 1.0 - 0.3125) * (alpha * opacity);
+        }
+        return float4(ink.rgb, 1.0) * (alpha * opacity);
+    }
     if (mode == 7u) {
         uint width, height;
         image.GetDimensions(width, height);

@@ -210,6 +210,8 @@ impl Modal {
             .then(|| (style.bottom_sheet)(parent_size, self.size, self.sheet_pull.is_some()))
             .flatten();
         let compact = sheet.is_some();
+        let attached =
+            !is_alert && !compact && matches!(style.transition, ModalTransition::SlideFromTop);
         let surface = if let Some(size) = sheet {
             Rect::from_min_size(
                 vec2(parent.center().x - size.x * 0.5, parent.bottom() - size.y),
@@ -221,7 +223,10 @@ impl Modal {
                 padding = (style.outer_padding)(parent_size).max(padding);
             }
             let top_pad = padding.y.max(frame.controls.modal_top_inset);
-            let bottom_pad = padding.y;
+            // An attached sheet keeps its height below the title bar even
+            // when the bottom margin no longer fits. Keep its actions inside
+            // the host canvas when AppKit would overhang the window.
+            let bottom_pad = if attached { 0. } else { padding.y };
             let available = vec2(
                 (parent_size.x - padding.x * 2.).max(0.0),
                 (parent_size.y - top_pad - bottom_pad).max(0.0),
@@ -247,8 +252,6 @@ impl Modal {
             return (surface, false);
         }
         let progress = progress as f32;
-        let attached =
-            !is_alert && !compact && matches!(style.transition, ModalTransition::SlideFromTop);
         frame.controls.sheet_visible |= attached;
         // Native sheets fade in over the first half of their descent, then
         // fade out continuously on dismissal. The parent dims independently.
