@@ -46,11 +46,11 @@ pub(crate) struct SourceCache {
 
 impl Default for SourceCache {
     fn default() -> Self {
-        let b = ika::gpu::wgpu_util::gpu_cache_budget();
+        let b = ika_video_render::device::gpu_cache_budget();
         Self {
             docs: LruCache::new(b.layered_doc_bytes, DOC_CACHE_ENTRIES),
             flattened: LruCache::new(b.layered_flat_bytes, FLAT_CACHE_ENTRIES),
-            budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
+            budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
         }
     }
 }
@@ -62,9 +62,9 @@ impl SourceCache {
     }
 
     pub(crate) fn sync_budget(&mut self) {
-        let generation = ika::gpu::wgpu_util::gpu_cache_budget_generation();
+        let generation = ika_video_render::device::gpu_cache_budget_generation();
         if self.budget_gen != generation {
-            let b = ika::gpu::wgpu_util::gpu_cache_budget();
+            let b = ika_video_render::device::gpu_cache_budget();
             self.docs.configure(b.layered_doc_bytes, DOC_CACHE_ENTRIES);
             self.flattened
                 .configure(b.layered_flat_bytes, FLAT_CACHE_ENTRIES);
@@ -143,6 +143,7 @@ pub(crate) fn composite(
         height,
         plan_hash: hash_plan(plan),
     };
+    sources.sync_budget();
     if let Some(cached) = sources.flattened.get(&flat_key) {
         return Ok(cached.clone());
     }
@@ -155,7 +156,7 @@ pub(crate) fn composite(
         existing
     } else {
         let bytes = ensure_layers(renderer, plan, &mut fallback, submissions, &mut render_svg)?;
-        if bytes <= DOC_CACHE_BYTES {
+        if bytes <= ika_video_render::device::gpu_cache_budget().layered_doc_bytes {
             sources
                 .docs
                 .insert(plan.source_key.clone(), fallback, bytes);

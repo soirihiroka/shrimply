@@ -325,6 +325,8 @@ impl Source {
         next_time: Option<ebi_core::Fraction>,
         mode: VideoMode,
     ) -> Result<Arc<Recording>, String> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = next_time;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((cached_time, recording)) = self.initial_frame.take()
             && mode != VideoMode::Export

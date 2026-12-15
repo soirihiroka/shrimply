@@ -982,6 +982,7 @@ impl ProjectPreview<'_> {
             return Ok(());
         }
         let background = ui.theme.colors.window_bg;
+        let accent = ui.theme.colors.accent_bg;
         let (clock, config) =
             Editor::preview_config(self.player_state, self.fullscreen, bounds.size(), prefs);
         let project = self.project.borrow();
@@ -1097,8 +1098,7 @@ impl ProjectPreview<'_> {
                             info.paragraph_bounds,
                             to_window,
                         );
-                        let accent = shrimply_preview_provider_nori::selection_color();
-                        shrimply_preview_provider_nori::draw_control_rect(
+                        ika::overlay::draw_control_rect(
                             canvas,
                             info.item_to_preview,
                             info.item_bounds,

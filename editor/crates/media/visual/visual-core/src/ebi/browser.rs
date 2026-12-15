@@ -93,7 +93,7 @@ impl Preparation {
 pub struct Source {
     preparation: Preparation,
     renderer: Renderer,
-    scene: Option<(String, CanvasSize, Scene)>,
+    scene: Option<(String, CanvasSize, Arc<Scene>, bool)>,
     output: Option<wgpu::TextureView>,
     inspection: Option<(Arc<inspection::FrameSource>, Arc<Recording>)>,
     pending: bool,
@@ -169,7 +169,7 @@ impl Source {
             self.renderer
                 .set_video_webgpu(gpu.device().clone(), gpu.queue().clone(), true);
         }
-        let recording = self.record_frame(&prepared, time, size, mode)?;
+        let recording = self.record_frame(&prepared, time, None, size, mode)?;
         self.pending = if mode != VideoMode::Playback {
             self.renderer.video_pending()
         } else {

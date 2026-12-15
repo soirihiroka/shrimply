@@ -99,6 +99,26 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.total_bytes = 0;
     }
 
+    pub(crate) fn configure(&mut self, max_bytes: usize, max_entries: usize) {
+        self.max_bytes = max_bytes;
+        self.max_entries = max_entries;
+        while !self.entries.is_empty()
+            && (self.entries.len() > self.max_entries || self.total_bytes > self.max_bytes)
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, _, stamp))| *stamp)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, evicted_bytes, _)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+    }
+
     pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         let entry = self.entries.get_mut(key)?;
         self.clock = self.clock.wrapping_add(1);
@@ -152,25 +172,37 @@ pub(super) struct Sources {
     videos: FrameCache<usize, Rc<ImportedFrame>>,
     live_rgba: FrameCache<u64, Buffer>,
     luts: FrameCache<usize, (Weak<CubeLut>, Buffer)>,
+    budget_gen: u64,
 }
 
 impl Default for Sources {
     fn default() -> Self {
+        let b = ika_video_render::device::gpu_cache_budget();
         Self {
-            images: LruCache::new(IMAGE_CACHE_BYTES, IMAGE_CACHE_ENTRIES),
-            backgrounds: LruCache::new(BACKGROUND_CACHE_BYTES, BACKGROUND_CACHE_ENTRIES),
+            images: LruCache::new(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES)),
+            backgrounds: LruCache::new(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES),
             sampled_images: RetainedLayers::default(),
             previous_samples: HashSet::new(),
             frame_samples: HashSet::new(),
             videos: FrameCache::default(),
             live_rgba: FrameCache::default(),
             luts: FrameCache::default(),
+            budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
         }
     }
 }
 
 impl Sources {
     pub(super) fn begin_frame(&mut self) {
+        let generation = ika_video_render::device::gpu_cache_budget_generation();
+        if self.budget_gen != generation {
+            let b = ika_video_render::device::gpu_cache_budget();
+            self.images
+                .configure(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES));
+            self.backgrounds
+                .configure(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES);
+            self.budget_gen = generation;
+        }
         std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
         self.frame_samples.clear();
         self.videos.begin_frame();

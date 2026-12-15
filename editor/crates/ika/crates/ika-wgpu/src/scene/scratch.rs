@@ -116,6 +116,12 @@ impl Scratch {
         };
         let key = Key { kind, size, slot };
         let mut cache = self.cache.borrow_mut();
+        let generation = crate::wgpu_util::gpu_cache_budget_generation();
+        if self.budget_gen.get() != generation {
+            let budget = crate::wgpu_util::gpu_cache_budget();
+            cache.configure(budget.scratch_bytes, budget.scratch_textures);
+            self.budget_gen.set(generation);
+        }
         if let Some(target) = cache.get(&key) {
             return target;
         }

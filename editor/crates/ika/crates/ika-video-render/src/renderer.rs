@@ -1160,8 +1160,8 @@ impl Renderer {
                 && matches!(p.kind, LayerKind::Rgba | LayerKind::RgbaOpaque)
                 && (background == 0 || p.kind == LayerKind::RgbaOpaque)
                 && p.opacity >= 1.0
-                && p.crop == panko::Vec4::ZERO
-                && p.padding == panko::Vec4::ZERO
+                && p.crop == [0.0; 4]
+                && p.padding == [0.0; 4]
                 && p.source_width == width
                 && p.source_height == height
                 && p.rgba_pitch == width * 4
@@ -1241,9 +1241,9 @@ impl Renderer {
                 .map(|(args, extent)| (args, *extent))
                 .filter(|(_, extent)| !extent.contains(&0))
                 .collect();
-            self.with_encoder("Ika composite batch", |encoder, keepalive| {
+            self.with_encoder("Ika composite batch", |encoder, mut keepalive| {
                 encoder.copy_buffer_to_buffer(src_buf.raw(), 0, output.raw(), 0, bytes as u64);
-                if let Some(keepalive) = keepalive {
+                if let Some(keepalive) = keepalive.as_deref_mut() {
                     keepalive.push(src_buf);
                     keepalive.push(output.clone());
                 }

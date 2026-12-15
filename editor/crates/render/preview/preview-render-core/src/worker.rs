@@ -940,7 +940,10 @@ mod cancellation_tests {
 }
 
 fn apply_gpu_memory_budget(gib: Fraction) {
-    let gib_f64 = gib.to_f64();
-    let bytes = (gib_f64 > 0.0).then(|| (gib_f64 * (1024.0 * 1024.0 * 1024.0)) as u64);
+    let bytes = gib
+        .numer()
+        .zip(gib.denom())
+        .filter(|&(n, d)| *n > 0 && *d > 0)
+        .map(|(n, d)| (u128::from(*n).saturating_mul(1024 * 1024 * 1024) / u128::from(*d)).min(u128::from(u64::MAX)) as u64);
     ika_video_render::device::set_user_gpu_memory_budget_bytes(bytes);
 }

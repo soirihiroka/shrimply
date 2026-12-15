@@ -196,9 +196,10 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
     let _ = SHARED.set((device, queue));
 }
 
-pub fn set_user_gpu_memory_budget_bytes(bytes: Option<u64>) {
-    wgpu_util::set_user_gpu_memory_budget_bytes(bytes);
-}
+pub use ika_compositing::wgpu_util::{
+    GpuCacheBudget, gpu_cache_budget, gpu_cache_budget_generation,
+    set_user_gpu_memory_budget_bytes,
+};
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;
 
