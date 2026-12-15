@@ -492,9 +492,10 @@
 diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/event_loop/runner.rs
 --- a/src/platform_impl/web/event_loop/runner.rs
 +++ b/src/platform_impl/web/event_loop/runner.rs
-@@ -427,16 +427,10 @@
+@@ -427,15 +427,9 @@
      }
-
+-
++
 -    // Run the polling logic for the Poll ControlFlow, which involves clearing the queue
 -    pub fn poll(&self) {
 -        let start_cause = Event::NewEvents(StartCause::Poll);
@@ -514,7 +515,6 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +            self.run_until_cleared(iter::once(Event::NewEvents(cause)));
 +        }
      }
-
 @@ -584,3 +578,6 @@
      fn handle_unload(&self) {
          self.exit();
