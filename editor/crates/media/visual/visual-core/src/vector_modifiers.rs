@@ -39,18 +39,15 @@ impl<'a, 'b> Eval<'a, 'b> {
     pub(crate) fn s01(&mut self, value: &TimelineValue<f32>) -> f32 {
         self.sc(value, 0.0, 1.0)
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn rad(&mut self, value: &TimelineValue<f32>) -> f32 {
         self.s(value).to_radians()
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn u(&mut self, value: &TimelineValue<f32>, min: f32, max: f32) -> u32 {
         self.sc(value, min, max) as u32
     }
     pub(crate) fn v(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
         resolve_vec2(value, self.evaluation, self.expressions)
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn v01(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
         self.v(value).clamp(Vec2::ZERO, Vec2::ONE)
     }

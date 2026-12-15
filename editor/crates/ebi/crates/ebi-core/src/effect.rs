@@ -131,6 +131,7 @@ macro_rules! define_effects {
                         Op::$op,
                         vec![$( ef!(@write $field, $kind $( ($arg) )?) ),+],
                     ), )+
+                    other => return Err(format!("GPU effect cannot be represented by Ebi: {other:?}")),
                 };
                 Ok::<_, String>(op.value(fields))
             }).collect::<Result<Vec<_>, _>>()?;

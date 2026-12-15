@@ -24,6 +24,8 @@ thread_local! {
     static URL: RefCell<Option<String>> = const { RefCell::new(None) };
     static WORKERS: RefCell<[Option<Rc<Connection>>; WORKER_LANES]> = const { RefCell::new([None, None]) };
     static WAKERS: RefCell<HashMap<u32, Wake>> = RefCell::new(HashMap::new());
+    static SESSION_LIMIT: Cell<usize> = const { Cell::new(4 * WORKER_LANES) };
+    static SESSIONS: RefCell<VecDeque<(usize, Rc<str>)>> = const { RefCell::new(VecDeque::new()) };
     static NEXT_LANE: Cell<usize> = const { Cell::new(0) };
     static NEXT: Cell<u32> = const { Cell::new(1) };
 }
@@ -51,6 +53,24 @@ pub fn configure_worker(url: String) -> Result<(), String> {
         *current = Some(url);
         Ok(())
     })
+}
+
+pub fn set_decoder_limit(limit: usize) {
+    SESSION_LIMIT.set(limit.max(1));
+    SESSIONS.with_borrow_mut(trim_sessions);
+}
+
+// Keep one LRU across both worker lanes. Eviction runs after queued samples
+// so a small pool never cancels a frame needed by the current composition.
+fn trim_sessions(sessions: &mut VecDeque<(usize, Rc<str>)>) {
+    while sessions.len() > SESSION_LIMIT.get() {
+        let (lane, cursor) = sessions.pop_front().unwrap();
+        WORKERS.with_borrow(|workers| {
+            if let Some(worker) = &workers[lane] {
+                cursor_command(worker, &cursor, "evict");
+            }
+        });
+    }
 }
 
 struct Connection {
@@ -579,7 +599,7 @@ impl Drop for PendingFrame {
 
 #[derive(Default)]
 struct Cursor {
-    worker_key: String,
+    worker_key: Rc<str>,
     seen: bool,
     source: u32,
     lane: usize,
@@ -762,7 +782,7 @@ impl BrowserDecoder {
                 .slots
                 .entry(consumer.to_owned())
                 .or_insert_with(|| Cursor {
-                    worker_key: format!("{id}:{consumer}"),
+                    worker_key: format!("{id}:{consumer}").into(),
                     ..Default::default()
                 }),
         };
@@ -984,7 +1004,7 @@ impl BrowserDecoder {
             set_fields(
                 &sample,
                 &[
-                    ("cursor", slot.worker_key.as_str().into()),
+                    ("cursor", slot.worker_key.as_ref().into()),
                     ("time", JsValue::from_f64(request_time)),
                     ("prores", JsValue::from_bool(use_prores)),
                     ("braw", JsValue::from_bool(use_braw)),
@@ -1030,6 +1050,11 @@ impl BrowserDecoder {
             if let Some(previous) = &slot.current {
                 set(&sample, "previous", &JsValue::from_f64(previous.timestamp))?;
             }
+            SESSIONS.with_borrow_mut(|sessions| {
+                sessions.retain(|(_, key)| *key != slot.worker_key);
+                sessions.push_back((slot.lane, slot.worker_key.clone()));
+                trim_sessions(sessions);
+            });
             let pending = worker.send(next_id(), &sample)?;
             slot.target = Some((request_time, mode));
             slot.last_error = None;
@@ -1078,7 +1103,14 @@ fn source_micros(time: Time) -> Result<f64, String> {
 }
 
 fn cancel(worker: &Connection, cursor: &str, release: bool) {
-    let result = message(if release { "release" } else { "cancel" }, 0).and_then(|cancel| {
+    if release {
+        SESSIONS.with_borrow_mut(|sessions| sessions.retain(|(_, key)| key.as_ref() != cursor));
+    }
+    cursor_command(worker, cursor, if release { "release" } else { "cancel" });
+}
+
+fn cursor_command(worker: &Connection, cursor: &str, command: &str) {
+    let result = message(command, 0).and_then(|cancel| {
         set(&cancel, "cursor", &cursor.into())?;
         worker.worker.post_message(&cancel).map_err(js_error)
     });

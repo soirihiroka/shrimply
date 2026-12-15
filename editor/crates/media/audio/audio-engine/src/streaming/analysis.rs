@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 
@@ -212,11 +212,10 @@ impl FrameAudioSampler {
 }
 
 fn mouth_audio_revision(project: &Project) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    crate::write_json_hash(
-        &mut hasher,
-        &(&project.audio_tracks, &project.folded_sequences),
-    );
+    let mut hasher = shrimply_project_document::settings_hasher(&(
+        &project.audio_tracks,
+        &project.folded_sequences,
+    ));
     for asset in project
         .audio_items()
         .filter(|item| item.uses_file_asset())

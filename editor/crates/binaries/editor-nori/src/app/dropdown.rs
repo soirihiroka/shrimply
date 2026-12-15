@@ -132,7 +132,8 @@ impl App {
         use shrimply_project_document::project;
         let sections = project_menu::sections(|item| {
             item != Item::Import
-                && (!cfg!(target_os = "android") || item != Item::RestartService)
+                && (!cfg!(any(target_os = "android", target_arch = "wasm32"))
+                    || item != Item::RestartService)
                 && (item != Item::Close || self.export.is_none())
         });
         let (undo, redo) = (project::can_undo(), project::can_redo());

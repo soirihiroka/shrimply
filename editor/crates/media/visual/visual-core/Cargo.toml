@@ -24,7 +24,7 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 shrimply-media-import.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true
-shrimply-render-core = { workspace = true, features = ["background"] }
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-visual-modifiers.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

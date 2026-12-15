@@ -230,6 +230,70 @@ impl PixelPipeline {
                 values[2][0] = v.value;
                 (PixelEffectKind::ColorCorrection, 0.)
             }
+            #[cfg(feature = "native")]
+            PixelEffect::Transition(mask) => {
+                values[0] = [
+                    mask.visibility,
+                    mask.angle_degrees,
+                    mask.softness,
+                    mask.grain_size as f32,
+                ];
+                values[1] = [
+                    mask.center.x,
+                    mask.center.y,
+                    mask.line_variation,
+                    u8::from(mask.normalized_center) as f32,
+                ];
+                values[2] = [
+                    mask.circle_direction.x,
+                    mask.circle_direction.y,
+                    mask.circle_growth_feather,
+                    0.,
+                ];
+                (PixelEffectKind::Transition, mask.kind as u32 as f32)
+            }
+            PixelEffect::Mirror {
+                horizontal,
+                vertical,
+            } => {
+                values[0] = [
+                    u8::from(horizontal) as f32,
+                    u8::from(vertical) as f32,
+                    0.,
+                    0.,
+                ];
+                (PixelEffectKind::Mirror, 0.)
+            }
+            PixelEffect::ChromaKey {
+                key,
+                similarity,
+                softness,
+                spill,
+            } => {
+                values[0] = key.to_array();
+                values[1] = [similarity, softness, spill, 0.];
+                (PixelEffectKind::ChromaKey, 0.)
+            }
+            PixelEffect::LumaKey {
+                threshold,
+                softness,
+                invert,
+            } => {
+                values[0] = [threshold, softness, u8::from(invert) as f32, 0.];
+                (PixelEffectKind::LumaKey, 0.)
+            }
+            PixelEffect::Vignette {
+                amount,
+                midpoint,
+                softness,
+            } => {
+                values[0] = [amount, midpoint, softness, 0.];
+                (PixelEffectKind::Vignette, 0.)
+            }
+            PixelEffect::Mosaic([width, height]) => {
+                values[0] = [width as f32, height as f32, 0., 0.];
+                (PixelEffectKind::Mosaic, 0.)
+            }
             PixelEffect::Invert { amount } => (PixelEffectKind::Invert, amount),
             PixelEffect::Posterize { levels } => (PixelEffectKind::Posterize, levels as f32),
             PixelEffect::Duotone { shadow, highlight } => {

@@ -28,6 +28,7 @@ impl AudioWaveform {
 }
 
 timeline_struct! {
+    #[derive(PartialEq)]
     #[serde(default)]
     pub struct AudioGenerator {
         plain waveform: AudioWaveform = AudioWaveform::default(),

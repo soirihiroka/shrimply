@@ -8945,7 +8945,6 @@ dependencies = [
  "panko-media",
  "rangemap",
  "serde",
- "serde_json",
  "shrimply-profiling",
  "shrimply-project-document",
  "tracing",

@@ -20,6 +20,8 @@ pub(super) struct Soundtrack {
     result: Rc<std::cell::Cell<Option<Result<web_sys::AudioBuffer, String>>>>,
 }
 
+const PCM_BUDGET: u64 = 128 * 1024 * 1024;
+
 fn pcm_bytes(buffer: &web_sys::AudioBuffer) -> u64 {
     u64::from(buffer.length()) * u64::from(buffer.number_of_channels()) * 4
 }
@@ -36,7 +38,6 @@ impl Media {
             return;
         }
         const MAX_CONTAINER: u64 = 64 * 1024 * 1024;
-        const PCM_BUDGET: u64 = 128 * 1024 * 1024;
         let sources = &mut self.sources.borrow_mut().files;
         let used: u64 = sources
             .values()
@@ -88,6 +89,14 @@ impl Media {
     }
 }
 
+fn generated_span(item: &project::AudioItem, rate: u32) -> (u64, u64) {
+    let start = item.start.as_sample_frame(rate);
+    (
+        start,
+        item.end.as_sample_frame(rate).saturating_sub(start).max(1),
+    )
+}
+
 impl SourceMap {
     fn sound(&self, item: &project::AudioItem) -> Option<&Sound> {
         if matches!(item.source, project::AudioSource::Generator(_)) {
@@ -97,57 +106,58 @@ impl SourceMap {
         }
     }
 
-    fn prepare_sound(&mut self, item: &project::AudioItem) -> Result<Option<&mut Sound>, String> {
+    fn prepare_sound(
+        &mut self,
+        item: &project::AudioItem,
+        available: &mut u64,
+    ) -> Result<Option<&mut Sound>, String> {
         let project::AudioSource::Generator(generator) = &item.source else {
             return Ok(self
                 .files
                 .get_mut(item.file.path())
                 .map(|source| &mut source.sound));
         };
-        let context = AUDIO.with(Clone::clone)?;
-        let rate = context.sample_rate() as u32;
-        let start = item.start.as_sample_frame(rate);
-        let length = item.end.as_sample_frame(rate).saturating_sub(start);
-        let key = engine::json_hash(&(generator, rate, length));
-        if self
-            .generated
-            .get(&item.id)
-            .is_none_or(|(cached, _)| *cached != key)
-        {
-            self.generated.remove(&item.id);
-            let frames =
-                u32::try_from(length).map_err(|_| "Generated audio exceeds Web Audio capacity")?;
-            let buffer = context
-                .create_buffer(1, frames.max(1), context.sample_rate())
-                .map_err(error)?;
-            let mut state = engine::Generator::default();
-            let mut samples = Vec::new();
-            for offset in (0..frames).step_by(rate as usize) {
-                let count = (frames - offset).min(rate) as usize;
-                state.render::<1>(
-                    generator,
-                    item,
-                    rate,
-                    start + u64::from(offset),
-                    count,
-                    &mut samples,
-                );
-                buffer
-                    .copy_to_channel_with_start_in_channel(&samples, 0, offset)
+        use std::collections::hash_map::Entry;
+        let (_, sound) = match self.generated.entry(item.id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let context = AUDIO.with(Clone::clone)?;
+                let rate = context.sample_rate() as u32;
+                let (start, frames) = generated_span(item, rate);
+                if frames > *available / size_of::<f32>() as u64 {
+                    return Err("Generated audio exceeds the browser PCM budget".into());
+                }
+                let frames = frames as u32;
+                let buffer = context
+                    .create_buffer(1, frames, context.sample_rate())
                     .map_err(error)?;
-            }
-            self.generated.insert(
-                item.id,
-                (
-                    key,
+                let mut state = engine::Generator::default();
+                let mut samples = Vec::new();
+                for offset in (0..frames).step_by(rate as usize) {
+                    let count = (frames - offset).min(rate) as usize;
+                    state.render::<1>(
+                        generator,
+                        item,
+                        rate,
+                        start + u64::from(offset),
+                        count,
+                        &mut samples,
+                    );
+                    buffer
+                        .copy_to_channel_with_start_in_channel(&samples, 0, offset)
+                        .map_err(error)?;
+                }
+                *available -= pcm_bytes(&buffer);
+                entry.insert((
+                    generator.clone(),
                     Sound {
                         audio: Some(buffer),
                         ..Sound::default()
                     },
-                ),
-            );
-        }
-        Ok(self.generated.get_mut(&item.id).map(|(_, sound)| sound))
+                ))
+            }
+        };
+        Ok(Some(sound))
     }
 }
 
@@ -345,18 +355,58 @@ impl Editor {
         self.media.request_soundtrack(&project);
         let density = waveform::chunks_per_second(project.fps);
         let mut sources = self.media.sources.borrow_mut();
+        // Keep playback buffers independent of the optional soundtrack analysis cache.
+        // Drop all obsolete entries before budgeting replacements, in any track order.
+        let mut available = PCM_BUDGET;
         if !sources.generated.is_empty() {
-            let active: std::collections::HashSet<_> = project
-                .audio_items()
-                .filter(|item| matches!(item.source, project::AudioSource::Generator(_)))
-                .map(|item| item.id)
+            let rate = AUDIO.with(Clone::clone)?.sample_rate() as u32;
+            let active: HashMap<_, _> = project
+                .all_audio_tracks()
+                .filter(|track| track.enabled)
+                .flat_map(|track| &track.items)
+                .filter_map(|item| match &item.source {
+                    project::AudioSource::Generator(g) if item.enabled => {
+                        Some((item.id, (g, generated_span(item, rate).1)))
+                    }
+                    _ => None,
+                })
                 .collect();
-            sources.generated.retain(|id, _| active.contains(id));
+            sources.generated.retain(|id, (cached, sound)| {
+                let Some((generator, frames)) = active.get(id) else {
+                    return false;
+                };
+                let Some(buffer) = &sound.audio else {
+                    return false;
+                };
+                if *generator != cached
+                    || buffer.sample_rate() as u32 != rate
+                    || u64::from(buffer.length()) != *frames
+                {
+                    return false;
+                }
+                available -= pcm_bytes(buffer);
+                true
+            });
         }
+        let mut failure = None;
         for track in project.all_audio_tracks() {
             for item in &track.items {
-                let Some(source) = sources.prepare_sound(item)? else {
+                if (!track.enabled || !item.enabled)
+                    && matches!(item.source, project::AudioSource::Generator(_))
+                {
                     continue;
+                }
+                let source = match sources.prepare_sound(item, &mut available) {
+                    Ok(Some(source)) => source,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        waves.remove(&item.id);
+                        if item.beat_detection {
+                            beats.insert(item.id, beat::BeatState::Failed(e.clone()));
+                        }
+                        failure.get_or_insert(e);
+                        continue;
+                    }
                 };
                 if item.beat_detection
                     && matches!(beats.get(&item.id), None | Some(beat::BeatState::Loading))
@@ -406,7 +456,7 @@ impl Editor {
                 waves.insert(item.id, Some(waveform::Waveform::new(peaks)));
             }
         }
-        Ok(true)
+        failure.map_or(Ok(true), Err)
     }
 }
 
@@ -615,10 +665,14 @@ impl Media {
                         .or_else(|| source.stream.as_deref().map(JsValue::from_str))
                 })
                 .ok_or_else(|| {
-                    format!(
-                        "Audio is offline or requires rendering: {}",
-                        item.file.display()
-                    )
+                    if matches!(item.source, project::AudioSource::Generator(_)) {
+                        format!(
+                            "Generated audio at {:.2}s is unavailable. Check the browser audio memory budget.",
+                            start.as_secs_f64()
+                        )
+                    } else {
+                        format!("Audio is offline or requires rendering: {}", item.file.display())
+                    }
                 })?;
             let (offset, _) = audio.sample(start).ok_or("Audio has no source time")?;
             let rate = audio.speed();

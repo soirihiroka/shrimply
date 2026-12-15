@@ -7,7 +7,6 @@ edition = "2024"
 async-channel.workspace = true
 rangemap.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 panko-core = { workspace = true }
 panko-media = { workspace = true }
 shrimply-project-document.workspace = true

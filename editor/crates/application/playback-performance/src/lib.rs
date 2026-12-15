@@ -2,9 +2,8 @@ use async_channel::{Receiver, Sender, TrySendError};
 use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
 use rangemap::{RangeMap, RangeSet};
 use shrimply_project_document::project::{FoldedSequence, Project, VideoItem, VideoItemContent};
-use std::collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
-use std::io::Write;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -376,17 +375,6 @@ fn visual_elements(project: &Project) -> BTreeMap<Uuid, (TimeRange, u64)> {
         .collect()
 }
 
-struct HashWriter(DefaultHasher);
-impl Write for HashWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.write(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn visual_signature(project: &Project, track_index: usize, item: &VideoItem) -> u64 {
     let mut seqs = Vec::new();
     collect_folded_sequences(project, item, &mut seqs, &mut Vec::new());
@@ -397,21 +385,16 @@ fn visual_signature(project: &Project, track_index: usize, item: &VideoItem) -> 
         )
         .map(asset_signature)
         .collect();
-    let mut writer = HashWriter(DefaultHasher::new());
-    serde_json::to_writer(
-        &mut writer,
-        &(
-            fraction_numerator(project.fps),
-            fraction_denominator(project.fps),
-            project.canvas_size,
-            track_index,
-            item,
-            seqs,
-            assets,
-        ),
-    )
-    .expect("signature serializable");
-    writer.0.finish()
+    shrimply_project_document::settings_hasher(&(
+        fraction_numerator(project.fps),
+        fraction_denominator(project.fps),
+        project.canvas_size,
+        track_index,
+        item,
+        seqs,
+        assets,
+    ))
+    .finish()
 }
 
 fn collect_folded_sequences<'a>(

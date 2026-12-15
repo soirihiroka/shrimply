@@ -1,6 +1,7 @@
 type Module = {
   HEAPU8: Uint8Array;
-  ccall(name: string, result: string, types: string[], args: number[], options?: { async: true }): any;
+  ccall(name: string, result: "number", types: string[], args: number[]): number;
+  ccall(name: string, result: "number", types: string[], args: number[], options: { async: true }): Promise<number>;
   _malloc(length: number): number;
   _free(pointer: number): void;
   UTF8ToString(pointer: number): string;
@@ -43,6 +44,7 @@ type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
   | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; accurate?: boolean; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number]; previewScale?: number }
+  | { type: "evict"; cursor: string }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -54,7 +56,6 @@ const queued = new Map<string, number>();
 const readAhead = 2 * 1024 * 1024;
 const maxCachedBytes = 64 * 1024 * 1024;
 const smallForwardSeek = 1_000_000;
-const maximumSessions = 4;
 const decodeBatch = 6;
 // Bound parameter storage across in-flight chunks and retained outputs.
 const grainSlots = 32;
@@ -66,11 +67,12 @@ let cachedBytes = 0;
 let queue = Promise.resolve();
 
 function module() {
-  return loaded ??= (async () => {
+  loaded ??= (async () => {
     const url = new URL("./ika-ffmpeg.js", import.meta.url);
     const { default: open } = await import(url.href);
     return await open({ ikaRead: read }) as Module;
   })();
+  return loaded;
 }
 
 async function range(input: string, start: number, end: number, source?: Source, cancel = active?.controller.signal) {
@@ -125,7 +127,9 @@ function cacheBlock(key: string, bytes: Uint8Array) {
   }
   cachedBytes += bytes.byteLength;
   while (cachedBytes > maxCachedBytes) {
-    const [oldest, block] = blocks.entries().next().value!;
+    const entry = blocks.entries().next();
+    if (entry.done) throw new Error("Video block exceeds cache capacity");
+    const [oldest, block] = entry.value;
     blocks.delete(oldest);
     cachedBytes -= block.byteLength;
   }
@@ -214,7 +218,7 @@ function check(result: number, message: string) {
 
 function release(ffmpeg: Module, session: Session, frame: Frame) {
   frame.preview?.close();
-  if (frame.grain !== undefined) session.grain!.free.push(frame.grain);
+  if (frame.grain !== undefined && session.grain) session.grain.free.push(frame.grain);
   if (typeof frame.decoded === "number") call(ffmpeg, "ika_frame_release", frame.decoded);
   else if (!(frame.decoded instanceof Uint8Array)) frame.decoded.close();
 }
@@ -256,7 +260,8 @@ function trimHistory(ffmpeg: Module, session: Session) {
   // back a frame can then reuse the decoder instead of seeking to a keyframe.
   const keep = session.mode === "scrub" && session.codec ? decodeBatch : 1;
   while (frames.length > Math.max(2, keep) && frames[keep].time <= session.target) {
-    release(ffmpeg, session, frames.shift()!);
+    release(ffmpeg, session, frames[0]);
+    frames.shift();
   }
 }
 
@@ -277,10 +282,12 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
   while (frames.length > limit) {
     // History is disposable. Never evict a successor to keep a past frame.
     if (frames[1].time <= session.target) {
-      release(ffmpeg, session, frames.shift()!);
+      release(ffmpeg, session, frames[0]);
+      frames.shift();
       continue;
     }
-    const discarded = frames.pop()!;
+    const discarded = frames[frames.length - 1];
+    frames.pop();
     session.discardedTimestamp = Math.min(session.discardedTimestamp ?? Infinity, discarded.time);
     release(ffmpeg, session, discarded);
   }
@@ -299,8 +306,24 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
   const vp9Level = pixels <= 36_864 ? "10" : pixels <= 221_184 ? "20" : pixels <= 552_960 ? "30"
     : pixels <= 983_040 ? "31" : pixels <= 2_228_224 ? "41" : pixels <= 8_912_896 ? "51" : "60";
   const av1Level = pixels <= 983_040 ? "05" : pixels <= 2_228_224 ? "08" : pixels <= 8_912_896 ? "13" : "16";
+  // ISO/IEC 14496-15 hvcC stores the compatibility flags in the
+  // opposite bit order to the WebCodecs codec string.
+  function hevcCodec() {
+    const profile = description[1];
+    const space = ["", "A", "B", "C"][profile >> 6];
+    const tier = profile & 32 ? "H" : "L";
+    let flags = 0;
+    for (let bit = 0; bit < 32; bit++)
+      flags |= ((description[2 + (bit >> 3)] >> (7 - (bit & 7))) & 1) << bit;
+    let end = 12;
+    while (end > 6 && description[end - 1] === 0) end--;
+    let codec = `hvc1.${space}${profile & 31}.${(flags >>> 0).toString(16)}.${tier}${description[12]}`;
+    for (let i = 6; i < end; i++) codec += `.${hex(i).toUpperCase()}`;
+    return codec;
+  }
   const codec = name === "h264" && length >= 4 && description[0] === 1
     ? `avc1.${hex(1)}${hex(2)}${hex(3)}`
+    : name === "hevc" && length >= 23 && description[0] === 1 ? hevcCodec()
     : name === "vp8" ? "vp8"
     : name === "vp9" ? `vp09.00.${vp9Level}.08`
     : name === "av1" ? `av01.0.${av1Level}M.08` : undefined;
@@ -310,7 +333,7 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
     codedWidth: metadata.width,
     codedHeight: metadata.height,
     hardwareAcceleration: "prefer-hardware",
-    ...(name === "h264" && { description }),
+    ...((name === "h264" || name === "hevc") && { description }),
   };
   try {
     if (!(await VideoDecoder.isConfigSupported(info)).supported) {
@@ -328,8 +351,8 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
   const optimizeForLatency = session.mode === "export" ||
     (session.mode === "scrub" && info.hardwareAcceleration === "prefer-hardware");
   const config = { ...info, optimizeForLatency };
-  const handle = split && info.codec.startsWith("av01")
-    ? call(ffmpeg, "split_open", info.codedWidth!, info.codedHeight!, grainSlots) : 0;
+  const handle = split && info.codedWidth && info.codedHeight && info.codec.startsWith("av01")
+    ? call(ffmpeg, "split_open", info.codedWidth, info.codedHeight, grainSlots) : 0;
   // Reuse the reset VideoDecoder across seeks to avoid GPU-process teardown/re-init latency.
   if (!handle && session.codec && session.codec.state !== "closed") {
     try {
@@ -381,7 +404,7 @@ async function openVideo(ffmpeg: Module, source: number, length: number) {
 
 async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
   const remote = typeof input === "string" ? await range(input, 0, readAhead - 1) : undefined;
-  const length = typeof input === "string" ? remote!.total : input.size;
+  const length = typeof input === "string" ? remote?.total : input.size;
   if (!length) throw new Error("Video source is empty");
   const source: Source = { input, length, validator: remote?.validator };
   if (remote) cacheBlock(`${id}:0`, remote.buffer);
@@ -417,9 +440,10 @@ function closest(session: Session, start: number, previous?: number) {
   // complete interval instead of waiting for an ever-growing decode gap.
   const frame = frames.at(-2);
   if (previous !== undefined && frame && frame.time > previous && target - frame.time <= smallForwardSeek &&
-      (performance.now() - start) * 1000 >= frames.at(-1)!.time - frame.time) {
+      (performance.now() - start) * 1000 >= frames[frames.length - 1].time - frame.time) {
     return frame;
   }
+  return undefined;
 }
 
 function abortIfSuperseded() {
@@ -463,19 +487,20 @@ async function flushDecoder(decoder: VideoDecoder) {
 // A fresh decoder starts at a keyframe. Keep clean streams on the original
 // path and associate grain with presentation timestamps across decoder delay.
 function av1Packet(ffmpeg: Module, session: Session, pointer: number, size: number, time: number) {
-  const split = session.grain!;
+  const { grain: split, codec } = session;
+  if (!split || !codec) throw new Error("Missing AV1 decoder");
   const slot = split.free.pop();
   if (slot === undefined || split.pending.has(time) || split.pending.size >= grainSlots)
     throw new Error("Unsupported AV1 frame order");
   const length = call(ffmpeg, "split_packet", split.handle, slot, pointer, size);
   if (split.first) {
     if (length <= 0) {
-      session.codec!.configure(split.first);
+      codec.configure(split.first);
       call(ffmpeg, "split_close", split.handle);
       session.grain = undefined;
       return;
     }
-    session.codec!.configure({ ...split.first, hardwareAcceleration: "prefer-software", optimizeForLatency: session.mode === "export" });
+    codec.configure({ ...split.first, hardwareAcceleration: "prefer-software", optimizeForLatency: session.mode === "export" });
     split.first = undefined;
   }
   check(length, "split AV1 grain");
@@ -644,16 +669,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     session = undefined;
   }
   const fresh = !session;
-  if (session) {
-    // Refresh LRU order on hit.
-    sessions.delete(request.cursor);
-    sessions.set(request.cursor, session);
-  } else {
-    if (sessions.size >= maximumSessions) {
-      const key = sessions.keys().next().value!;
-      close(ffmpeg, sessions.get(key)!);
-      sessions.delete(key);
-    }
+  if (!session) {
     session = {
       source: request.source,
       context: await openVideo(ffmpeg, request.source, source.length),
@@ -719,7 +735,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     try {
       ({ selected, next, approximate } = await fill(ffmpeg, session, seek ? undefined : previous, fastSeek));
       if (selected.grain !== undefined && selected.time !== request.previous) {
-        av1 = await grainFrame(ffmpeg, session.grain!.handle, selected.grain, selected.decoded as VideoFrame, source.metadata);
+        if (!session.grain || !(selected.decoded instanceof VideoFrame)) throw new Error("Missing AV1 grain data");
+        av1 = await grainFrame(ffmpeg, session.grain.handle, selected.grain, selected.decoded, source.metadata);
       }
     } catch (error) {
       abortIfSuperseded();
@@ -728,7 +745,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       reset(ffmpeg, session, !retryOriginal);
       if (retryOriginal) {
         source.grainRejected = true;
-        configure(ffmpeg, session, source.decoderConfig!);
+        configure(ffmpeg, session, source.decoderConfig ?? null);
       }
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");
@@ -778,7 +795,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       const scale = request.previewScale ?? 1;
       const width = Math.ceil(displayWidth * scale);
       const height = Math.ceil(displayHeight * scale);
-      const ctx = session.bitmapContext ??= new OffscreenCanvas(width, height).getContext("2d") ?? undefined;
+      session.bitmapContext ??= new OffscreenCanvas(width, height).getContext("2d") ?? undefined;
+      const ctx = session.bitmapContext;
       if (!ctx) throw new Error("Could not create a canvas for uploading video to WebGPU");
       const canvas = ctx.canvas;
       if (canvas.width !== width) canvas.width = width;
@@ -834,7 +852,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
   queue = queue.then(async () => {
     try {
       const ffmpeg = await module();
-      if (request.type === "release") {
+      if (request.type === "release" || request.type === "evict") {
         const session = sessions.get(request.cursor);
         if (session) close(ffmpeg, session);
         sessions.delete(request.cursor);

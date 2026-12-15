@@ -96,22 +96,36 @@ export async function remember(handle: FileHandle, entry: Project["entry"], copy
   return entry.path;
 }
 
+function missingFile(error: unknown) {
+  return error instanceof DOMException && error.name === "NotFoundError";
+}
+
+async function readProject(handle: FileHandle) {
+  try {
+    return await handle.getFile();
+  } catch (error) {
+    if (!missingFile(error)) throw error;
+    return undefined;
+  }
+}
+
 export async function openRecent(key: string) {
   const row: Project = await lookup(`project:${key}`);
   const { handle, folder } = row;
-  if (!folder) return handle;
-  try {
-    if ((await handle.getFile()).size) return handle;
-  } catch (error) {
-    if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error;
-  }
+  if (!folder || (await readProject(handle))?.size) return handle;
   const snapshot: ArrayBuffer | undefined = await lookup(`snapshot:${key}`);
   if (!snapshot) throw new Error("The browser no longer has this project");
   const root = await navigator.storage.getDirectory();
   const directory = await root.getDirectoryHandle(folder, { create: true });
-  const recovered = await directory.getFileHandle(handle.name, { create: true });
-  if (!(await recovered.getFile()).size)
-    await new Blob([snapshot]).stream().pipeTo(await recovered.createWritable());
+  const reopen = () => directory.getFileHandle(handle.name, { create: true });
+  let recovered = await reopen();
+  let file = await readProject(recovered);
+  // Chromium can return a stale handle once after private storage is cleared.
+  if (!file) {
+    recovered = await reopen();
+    file = await recovered.getFile();
+  }
+  if (!file.size) await new Blob([snapshot]).stream().pipeTo(await recovered.createWritable());
   await storeFile(`project:${key}`, { ...row, handle: recovered });
   return recovered;
 }
@@ -299,7 +313,7 @@ export async function removeProject(key: string) {
       await handle.remove();
     }
   } catch (error) {
-    if (!folder || !(error instanceof DOMException) || error.name !== "NotFoundError") throw error;
+    if (!folder || !missingFile(error)) throw error;
   }
   await files("readwrite", (store) => {
     store.delete(mediaRange(key));

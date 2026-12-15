@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.worker.json",
+  "compilerOptions": { "noEmit": true },
+  "files": ["../../../ika/crates/ika-video/web/worker.ts"]
+}

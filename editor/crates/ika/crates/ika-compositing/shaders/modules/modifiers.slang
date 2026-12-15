@@ -226,14 +226,7 @@ void vignette(StructuredBuffer<uint> input, uniform uint width,
   if (i >= out_len)
     return;
   Color c = color_from_rgba(input[i]);
-  float x = float(i % width) / float(max(width, 1u)) * 2.0f - 1.0f;
-  float y = float(i / width) / float(max(height, 1u)) * 2.0f - 1.0f;
-  float distance = sqrt(x * x + y * y) / SQRT_2;
-  float edge = smoothstep_exact(clamp(midpoint, 0.0f, 1.0f),
-                                clamp(midpoint + softness, 0.00001f, 1.00001f),
-                                distance);
-  float shade = 1.0f - clamp(amount, 0.0f, 1.0f) * edge;
-  out[i] = color_to_rgba(color(c.r * shade, c.g * shade, c.b * shade, c.a));
+  out[i] = color_to_rgba(vignette_color(c, uint2(i % width, i / width), width, height, amount, midpoint, softness));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]

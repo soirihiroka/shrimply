@@ -8,19 +8,7 @@ pub struct CornerPin {
     pub perspective: f32,
 }
 
-#[derive(Clone, Copy)]
-pub struct TransitionMask {
-    pub kind: crate::VisualTransitionMaskKind,
-    pub visibility: f32,
-    pub angle_degrees: f32,
-    pub softness: f32,
-    pub center: panko::Vec2,
-    pub normalized_center: bool,
-    pub grain_size: u32,
-    pub line_variation: f32,
-    pub circle_direction: panko::Vec2,
-    pub circle_growth_feather: f32,
-}
+pub use ika_compositing::native::TransitionMask;
 
 #[derive(Clone, Copy)]
 pub enum PixelEffect {

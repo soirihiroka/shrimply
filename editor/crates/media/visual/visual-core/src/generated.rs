@@ -7,6 +7,7 @@ use shrimply_project_document::project::{
 };
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_visual_modifiers::text_mask::{TextMaskDirection, TextMaskPartialMode};
+#[cfg(not(target_arch = "wasm32"))]
 use std::num::NonZeroU32;
 
 /// Notification that a prepared visual source revision is available.

@@ -1,4 +1,6 @@
-import ika_types;
+import abi;
+import common;
+import transitions;
 import color;
 import pixel_effects;
 import raster;
@@ -30,6 +32,12 @@ enum PixelEffectKind : uint {
   Duotone,
   Threshold,
   ChannelMixer,
+  Transition,
+  Mosaic,
+  Mirror,
+  LumaKey,
+  ChromaKey,
+  Vignette,
 };
 struct PixelParameters {
   PixelEffectKind mode;
@@ -56,15 +64,50 @@ Color straight_color(int2 pixel) {
 
 [shader("fragment")]
 float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
-  let sample = foreground.Load(int3(int2(position.xy), 0));
+  let pixel = uint2(position.xy);
+  uint width, height;
+  foreground.GetDimensions(width, height);
+  let first = pixel_params.values[0];
+  let second = pixel_params.values[1];
+  let third = pixel_params.values[2];
+  if (pixel_params.mode == PixelEffectKind::Mirror) {
+    let src = mirror_pixel(pixel, uint2(width, height), first.x != 0.0f, first.y != 0.0f);
+    return foreground.Load(int3(src, 0));
+  }
+  if (pixel_params.mode == PixelEffectKind::Transition || pixel_params.mode == PixelEffectKind::Mosaic) {
+    if (pixel_params.mode == PixelEffectKind::Mosaic) {
+      let src = mosaic_pixel(pixel, uint2(width, height), uint2(first.xy));
+      return foreground.Load(int3(src, 0));
+    }
+    let center = second.w > 0.0f ? second.xy * float2(width, height) : second.xy;
+    VisualTransitionMaskParams params = {
+      VisualTransitionMaskKind(uint(pixel_params.amount)), first.x, first.y, first.z,
+      {center.x, center.y}, uint(first.w), second.z, {third.x, third.y}, third.z
+    };
+    if (params.kind == VisualTransitionMaskKind::TriangularFold) {
+      let fold = triangular_fold(float(pixel.x), float(pixel.y), width, height, params.visibility,
+                                 params.angle_degrees, params.softness, params.grain_size);
+      let rgba = foreground.Load(int3(fold.pixel, 0));
+      return float4(min(rgba.rgb * fold.shade, float3(rgba.a)), rgba.a) * fold.coverage;
+    }
+    let alpha = transition_alpha(float(pixel.x), float(pixel.y), width, height, params);
+    return foreground.Load(int3(pixel, 0)) * alpha;
+  }
+  let sample = foreground.Load(int3(pixel, 0));
   if (sample.a <= 0.0f) {
     return float4(0.0f);
   }
   Color result = color_unpremultiply(color(sample.r, sample.g, sample.b, sample.a));
-  let first = pixel_params.values[0];
-  let second = pixel_params.values[1];
-  let third = pixel_params.values[2];
   switch (pixel_params.mode) {
+  case PixelEffectKind::LumaKey:
+    result = luma_key_color(result, first.x, first.y, uint(first.z));
+    break;
+  case PixelEffectKind::ChromaKey:
+    result = chroma_key_color(result, color(first.x, first.y, first.z, first.w), second.x, second.y, second.z);
+    break;
+  case PixelEffectKind::Vignette:
+    result = vignette_color(result, pixel, width, height, first.x, first.y, first.z);
+    break;
   case PixelEffectKind::ColorCorrection: {
     ColorCorrectionParams grade = {first.x, first.y, first.z, first.w,
                                    second.x, second.y, second.z, second.w, third.x};

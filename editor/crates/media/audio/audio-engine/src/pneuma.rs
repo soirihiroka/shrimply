@@ -1,4 +1,5 @@
 use std::fs;
+use std::hash::Hasher;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
@@ -83,13 +84,14 @@ pub(crate) fn source(
     for (i, voice_change) in voice_changes.iter().enumerate() {
         let (server_url, raw_model) =
             resolve_server_and_model(&voice_change.model, &configured_urls)?;
-        let hash = super::json_hash(&(
+        let hash = shrimply_project_document::settings_hasher(&(
             CACHE_VERSION,
             original.cache_key(),
             item.track_id,
             &server_url,
             &voice_changes[..=i],
-        ));
+        ))
+        .finish();
         let output = cache_dir.join(format!("{hash:016x}.opus"));
         if output.is_file() {
             shrimply_profiling::increment("Pneuma cache / Hit");

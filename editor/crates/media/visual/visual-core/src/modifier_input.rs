@@ -1,8 +1,7 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
-    io,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     thread,
@@ -11,9 +10,9 @@ use std::{
 
 use cached::{Cached, stores::LruCache};
 use panko_core::Fraction;
-use shrimply_rpc::db::{self, Connection, DbConnection, params};
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{ItemAddress, Project, Time, TrackMut, VideoItem};
+use shrimply_rpc::db::{self, Connection, DbConnection, params};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use uuid::Uuid;
 
@@ -105,26 +104,12 @@ pub fn render_input_project(
     Ok(render_project)
 }
 
-struct HashWriter<'a>(&'a mut DefaultHasher);
-
-impl io::Write for HashWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 pub(crate) fn render_input_hash(
     render_project: &Project,
     address: &ItemAddress,
     prompt_signature: u64,
 ) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    serde_json::to_writer(HashWriter(&mut hasher), render_project)
-        .expect("serialize modifier render input project");
+    let mut hasher = shrimply_project_document::settings_hasher(render_project);
     let mut assets: Vec<_> = render_project
         .assets()
         .into_iter()

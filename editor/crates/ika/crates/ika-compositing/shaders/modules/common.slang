@@ -1,5 +1,14 @@
 import math;
 
+uint2 mirror_pixel(uint2 pixel, uint2 size, bool horizontal, bool vertical) {
+  return uint2(horizontal ? size.x - 1u - pixel.x : pixel.x, vertical ? size.y - 1u - pixel.y : pixel.y);
+}
+
+uint2 mosaic_pixel(uint2 pixel, uint2 size, uint2 block) {
+  block = max(block, uint2(1u));
+  return min(pixel / block * block + block / 2u, size - 1u);
+}
+
 uint linear_index(uint3 dispatch_thread_id) { return dispatch_thread_id.x; }
 
 float rust_round(float value) {

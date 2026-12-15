@@ -179,7 +179,7 @@ impl Drop for Source {
 #[derive(Default)]
 pub struct SourceMap {
     pub files: HashMap<PathBuf, Source>,
-    generated: HashMap<uuid::Uuid, (u64, Sound)>,
+    generated: HashMap<uuid::Uuid, (Box<project::AudioGenerator>, Sound)>,
 }
 
 pub type Sources = Rc<std::cell::RefCell<SourceMap>>;

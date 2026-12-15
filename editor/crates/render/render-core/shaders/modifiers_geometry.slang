@@ -93,8 +93,8 @@ void mirror(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
             uniform uint vertical, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
-  uint x = i % w, y = i / w;
-  out[i] = input[(vertical != 0u ? h - 1u - y : y) * w + (horizontal != 0u ? w - 1u - x : x)];
+  let src = mirror_pixel(uint2(i % w, i / w), uint2(w, h), horizontal != 0u, vertical != 0u);
+  out[i] = input[src.y * w + src.x];
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
@@ -104,8 +104,8 @@ void pixelate_mosaic(StructuredBuffer<uint> input, uniform uint width, uniform u
                      uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
-  uint x = i % width, y = i / width, bw = max(block_width, 1u), bh = max(block_height, 1u);
-  out[i] = input[min(y / bh * bh + bh / 2u, height - 1u) * width + min(x / bw * bw + bw / 2u, width - 1u)];
+  let src = mosaic_pixel(uint2(i % width, i / width), uint2(width, height), uint2(block_width, block_height));
+  out[i] = input[src.y * width + src.x];
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::hash::Hasher;
 
 use ffmpeg_next as ffmpeg;
 use hashbrown::{HashMap, HashSet, hash_map::Entry};
@@ -55,7 +56,7 @@ pub struct AudioRenderSession {
 enum SessionSource {
     Decoder(Box<AudioDecoderSession>),
     Generator {
-        source_hash: u64,
+        settings: Box<crate::project::AudioGenerator>,
         state: super::Generator,
     },
 }
@@ -709,7 +710,7 @@ fn modifier_hash(item: &AudioItem) -> u64 {
     {
         0
     } else {
-        super::json_hash(&(&item.gain, &item.modifiers)) | 1
+        shrimply_project_document::settings_hasher(&(&item.gain, &item.modifiers)).finish() | 1
     }
 }
 
@@ -721,7 +722,7 @@ impl AudioRenderSession {
     ) -> Result<Self, String> {
         let source = match &item.source {
             AudioSource::Generator(generator) => SessionSource::Generator {
-                source_hash: super::json_hash(generator),
+                settings: generator.clone(),
                 state: super::Generator::default(),
             },
             AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_) => {
@@ -768,13 +769,9 @@ impl AudioRenderSession {
         }
 
         let mod_hash = modifier_hash(item);
-        let gen_hash = match &item.source {
-            AudioSource::Generator(g) => Some(super::json_hash(g)),
-            _ => None,
-        };
         let source_changed = matches!(
-            (&self.source, gen_hash),
-            (SessionSource::Generator { source_hash, .. }, Some(next)) if *source_hash != next
+            (&self.source, &item.source),
+            (SessionSource::Generator { settings, .. }, AudioSource::Generator(next)) if settings != next
         );
         let discontinuous = source_changed
             || self.modifier_hash != mod_hash
@@ -786,14 +783,12 @@ impl AudioRenderSession {
                 self.effects = super::effects::Processor::new(item, self.sample_rate)?;
             }
             self.modifier_hash = mod_hash;
-            if let (
-                SessionSource::Generator {
-                    source_hash, state, ..
-                },
-                Some(next),
-            ) = (&mut self.source, gen_hash)
+            if let (SessionSource::Generator { settings, state }, AudioSource::Generator(next)) =
+                (&mut self.source, &item.source)
             {
-                *source_hash = next;
+                if source_changed {
+                    settings.clone_from(next);
+                }
                 *state = super::Generator::default();
             }
         } else {

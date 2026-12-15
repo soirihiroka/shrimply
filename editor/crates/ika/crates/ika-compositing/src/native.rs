@@ -5,6 +5,20 @@ use panko::{LayerBlendMode, Mat3, Vec2};
 
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TransitionMask {
+    pub kind: VisualTransitionMaskKind,
+    pub visibility: f32,
+    pub angle_degrees: f32,
+    pub softness: f32,
+    pub center: panko::Vec2,
+    pub normalized_center: bool,
+    pub grain_size: u32,
+    pub line_variation: f32,
+    pub circle_direction: panko::Vec2,
+    pub circle_growth_feather: f32,
+}
+
 /// A normal layer with no addressing, motion sampling, or crop effects.
 pub fn normal_texel_layer(p: &Nv12LayerParams) -> bool {
     p.crop == [0.0; 4]

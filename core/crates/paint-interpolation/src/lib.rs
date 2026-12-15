@@ -13,7 +13,7 @@ pub struct PaintDrawing {
     pub fills: Vec<PaintFill>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaintDrawingKeyframe {
     #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,

@@ -489,3 +489,55 @@
                  },
                  MainEvent::InsetsChanged { .. } => {
                      // XXX: how to forward this state to applications?
+diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/event_loop/runner.rs
+--- a/src/platform_impl/web/event_loop/runner.rs
++++ b/src/platform_impl/web/event_loop/runner.rs
+@@ -427,16 +427,10 @@
+     }
+
+-    // Run the polling logic for the Poll ControlFlow, which involves clearing the queue
+-    pub fn poll(&self) {
+-        let start_cause = Event::NewEvents(StartCause::Poll);
+-        self.run_until_cleared(iter::once(start_cause));
+-    }
+-
+-    // Run the logic for waking from a WaitUntil, which involves clearing the queue
+-    // Generally there shouldn't be events built up when this is called
+-    pub fn resume_time_reached(&self, start: Instant, requested_resume: Instant) {
+-        let start_cause =
+-            Event::NewEvents(StartCause::ResumeTimeReached { start, requested_resume });
+-        self.run_until_cleared(iter::once(start_cause));
++    // A browser dialog can run a nested event loop while a user callback owns the
++    // runner. The outer iteration already drains input and re-arms control flow.
++    fn wake(&self, cause: StartCause) {
++        if self.0.runner.try_borrow_mut().is_ok() {
++            self.run_until_cleared(iter::once(Event::NewEvents(cause)));
++        }
+     }
+
+@@ -584,3 +578,6 @@
+     fn handle_unload(&self) {
+         self.exit();
++        if self.0.runner.try_borrow_mut().is_err() {
++            return;
++        }
+         self.apply_control_flow();
+@@ -655,5 +652,5 @@
+                             self.poll_strategy(),
+                             self.window(),
+-                            move || cloned.poll(),
++                            move || cloned.wake(StartCause::Poll),
+                         ),
+                     }
+@@ -673,5 +670,10 @@
+                             self.wait_until_strategy(),
+                             self.window(),
+-                            move || cloned.resume_time_reached(start, end),
++                            move || {
++                                cloned.wake(StartCause::ResumeTimeReached {
++                                    start,
++                                    requested_resume: end,
++                                })
++                            },
+                             delay,
+                         ),

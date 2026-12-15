@@ -43,7 +43,7 @@ pub use panko_core::{
     fraction_new, fraction_numerator, serialize_fraction,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(bound(
     serialize = "TimelineBase<T>: Serialize",
     deserialize = "TimelineBase<T>: Deserialize<'de>"
@@ -56,7 +56,7 @@ pub struct TimelineValue<T: TimelineValueType> {
     pub expression: Option<TimelineExpression>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     rename_all = "snake_case",
     bound(
@@ -69,7 +69,7 @@ pub enum TimelineBase<T: TimelineValueType> {
     Keyframes(Vec<T::Keyframe>),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimelineExpression {
     #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
@@ -92,7 +92,7 @@ impl TimelineExpression {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
 pub struct TimelineCurveKeyframe<T: TimelineValueType> {
     #[serde(default = "Uuid::new_v4")]
@@ -105,7 +105,7 @@ pub struct TimelineCurveKeyframe<T: TimelineValueType> {
 pub type TimelineScalarKeyframe<T> = TimelineCurveKeyframe<T>;
 pub type TimelineVectorKeyframe<T> = TimelineCurveKeyframe<T>;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
 pub struct TimelineStepKeyframe<T: TimelineValueType> {
     #[serde(default = "Uuid::new_v4")]
@@ -114,7 +114,7 @@ pub struct TimelineStepKeyframe<T: TimelineValueType> {
     pub value: T,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimelineTextKeyframe {
     #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
@@ -202,7 +202,7 @@ pub struct TimelineStepVariant<T> {
     pub icon: Option<&'static str>,
 }
 
-pub trait TimelineKeyframe<T>: Clone + Debug + Serialize + DeserializeOwned
+pub trait TimelineKeyframe<T>: Clone + Debug + PartialEq + Serialize + DeserializeOwned
 where
     T: TimelineValueType,
 {

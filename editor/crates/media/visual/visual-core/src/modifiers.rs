@@ -1,4 +1,4 @@
-//! Parameter evaluation shared by the CUDA and Metal modifier adapters.
+//! Parameter evaluation shared by the native and browser GPU adapters.
 use crate::color_effects as ce;
 use crate::vector_modifiers::Eval;
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};

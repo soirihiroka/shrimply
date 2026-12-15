@@ -38,26 +38,6 @@ pub fn atempo_spec(playback_speed: panko_core::Fraction) -> String {
     spec
 }
 
-pub(crate) fn write_json_hash(hasher: &mut impl std::hash::Hasher, value: &impl serde::Serialize) {
-    struct HashWriter<'a, H>(&'a mut H);
-    impl<H: std::hash::Hasher> std::io::Write for HashWriter<'_, H> {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.write(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(HashWriter(hasher), value).expect("audio settings must serialize");
-}
-
-pub fn json_hash(value: &impl serde::Serialize) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    write_json_hash(&mut hasher, value);
-    std::hash::Hasher::finish(&hasher)
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;

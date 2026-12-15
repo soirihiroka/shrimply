@@ -305,12 +305,13 @@ pub enum PreferencePage {
 }
 
 impl PreferencePage {
-    pub const ALL: [Self; 5 + (!cfg!(target_arch = "wasm32")) as usize] = [
+    pub const ALL: [Self; 4 + 2 * (!cfg!(target_arch = "wasm32")) as usize] = [
         Self::Appearance,
         Self::Performance,
         Self::Cache,
         #[cfg(not(target_arch = "wasm32"))]
         Self::Trust,
+        #[cfg(not(target_arch = "wasm32"))]
         Self::Integrations,
         Self::Servers,
     ];
@@ -443,7 +444,12 @@ macro_rules! define_preference_ids {
                     group,
                     choices,
                     category,
-                    in_settings: self != Self::PreviewControlsVisible && (self != Self::WebGpuPower || cfg!(target_arch = "wasm32")),
+                    in_settings: match self {
+                        Self::PreviewControlsVisible => false,
+                        Self::PreviewVideoRecording => !cfg!(target_arch = "wasm32"),
+                        Self::WebGpuPower => cfg!(target_arch = "wasm32"),
+                        _ => true,
+                    },
                     #[cfg(not(target_arch = "wasm32"))]
                     available: self != Self::WebGpuPower && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED),
                     #[cfg(target_arch = "wasm32")]

@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "biome check . && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit"
+    "lint": "biome check . && biome lint ../../../ika/crates/ika-video/web/worker.ts && tsc -p tsconfig.decode.json",
+    "check": "bun run lint && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit"
   },
   "devDependencies": {
     "@biomejs/biome": "2",

@@ -78,7 +78,7 @@ use winit::{
     window::{Theme, Window, WindowId},
 };
 
-const FRAME: Duration = Duration::from_micros(16_667);
+const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const ACTIVE_POLL: Duration = Duration::from_millis(50);
 const EDITOR_IDLE_POLL: Duration = Duration::from_millis(500);
 
@@ -1126,6 +1126,8 @@ pub fn run(
                     .min(u128::from(u64::MAX)) as u64
             });
         ika::gpu::wgpu_util::set_user_gpu_memory_budget_bytes(bytes);
+        #[cfg(target_arch = "wasm32")]
+        ika::video::set_decoder_limit(snap.temporal_decoder_pool_size as usize);
     };
     apply_gpu_budget(&preferences::snapshot(&preferences));
     preferences::connect(&preferences, move |snap| apply_gpu_budget(&snap));
@@ -2138,11 +2140,11 @@ impl App {
         let scheduled = [
             (!self.ui.occluded).then_some(deadline).flatten(),
             child_deadline,
-            playback,
         ]
         .into_iter()
         .flatten()
         .filter(|at| *at > now)
+        .chain(playback)
         .min();
         let next = if !cfg!(target_os = "android") && (animating || self.ui.deferred_redraw) {
             let target = frame_due.max(now + Duration::from_millis(1));
