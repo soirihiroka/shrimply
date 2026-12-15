@@ -34,6 +34,8 @@ extern "C" {
     async fn finish_output(handle: &Handle, save: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
     async fn recent() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = openRecent)]
+    async fn open_recent(key: &str) -> Result<Handle, JsValue>;
     #[wasm_bindgen(catch)]
     async fn access(handle: &Handle, mode: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
@@ -70,7 +72,7 @@ impl Choice {
 #[derive(Default)]
 pub(super) struct Files {
     pub(super) busy: bool,
-    recent: Vec<(launcher::ProjectEntry, Handle)>,
+    recent: Vec<launcher::ProjectEntry>,
     current: Option<Handle>,
     key: String,
     recording: Option<capture::Recording>,
@@ -84,7 +86,7 @@ impl Files {
 
     pub(super) fn catalog(&self) -> launcher::ProjectCatalog {
         launcher::ProjectCatalog {
-            projects: self.recent.iter().map(|(p, _)| p.clone()).collect(),
+            projects: self.recent.clone(),
             servers: Vec::new(),
         }
     }
@@ -207,13 +209,9 @@ impl App {
                         js_sys::JSON::stringify(&entry).map_err(error)?,
                     ))
                     .map_err(|e| e.to_string())?;
-                    let handle = Reflect::get(&row, &"handle".into())
-                        .map_err(error)?
-                        .dyn_into::<Handle>()
-                        .map_err(error)?;
-                    rows.push((entry, handle));
+                    rows.push(entry);
                 }
-                rows.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.opened_at));
+                rows.sort_by_key(|entry| std::cmp::Reverse(entry.opened_at));
                 app.browser.recent = rows;
                 app.refresh_catalog();
                 Ok(())
@@ -352,15 +350,19 @@ impl App {
     }
 
     pub(super) fn open_listed(&mut self, entry: &launcher::ProjectEntry) -> Result<(), String> {
-        let handle = self
-            .browser
-            .recent
-            .iter()
-            .find(|(e, _)| e.path == entry.path)
+        let key = entry
+            .path
+            .as_ref()
             .ok_or("Missing recent project")?
-            .1
-            .clone();
-        self.file_task(prepare(handle), Self::open_file);
+            .to_string_lossy()
+            .into_owned();
+        self.file_task(
+            async move {
+                let handle = open_recent(&key).await.map_err(error)?;
+                prepare(handle).await
+            },
+            Self::open_file,
+        );
         Ok(())
     }
 

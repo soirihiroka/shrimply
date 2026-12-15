@@ -64,7 +64,7 @@ async fn write(
     handle: &FileSystemFileHandle,
     project: &Project,
     checkpoint: Option<&str>,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     file_path(handle)?;
     let project = project.indexed_assets()?;
     project.validate()?;
@@ -72,7 +72,7 @@ async fn write(
     if let Some(expected) = checkpoint {
         let disk = read_file(handle).await?;
         if disk == bytes {
-            return Ok(digest(&bytes));
+            return Ok(bytes);
         }
         if digest(&disk) != expected {
             return Err("The project changed on disk. Use Save As to keep both versions.".into());
@@ -91,7 +91,7 @@ async fn write(
         let _ = JsFuture::from(stream.abort()).await;
         return Err(file_error(error));
     }
-    Ok(digest(&bytes))
+    Ok(bytes)
 }
 
 pub async fn create_project_file(
@@ -99,7 +99,7 @@ pub async fn create_project_file(
     project: Project,
 ) -> Result<PreparedProject, String> {
     let path = file_path(&handle)?;
-    let fingerprint = write(&handle, &project, None).await?;
+    let fingerprint = digest(&write(&handle, &project, None).await?);
     Ok(PreparedProject {
         project: Some(project),
         path,
@@ -257,9 +257,23 @@ pub async fn save_to<T>(
                 .map_err(file_error)?
                 .is_truthy();
         let checkpoint = same.then(saved_project_fingerprint).flatten();
-        let fingerprint = write(target, &project, checkpoint.as_deref()).await?;
+        let bytes = write(target, &project, checkpoint.as_deref()).await?;
+        let fingerprint = digest(&bytes);
         let metadata = persist(target, &project).await?;
-        Ok::<_, String>((fingerprint, metadata))
+        // The file has committed even if updating the recovery copy fails.
+        *receipt.lock().expect("project receipt lock poisoned") = Some(fingerprint);
+        if same
+            && let Ok(snapshot) = js_sys::Reflect::get(target, &"shrimplySnapshot".into())
+            && let Some(save) = snapshot.dyn_ref::<js_sys::Function>()
+        {
+            let result = save
+                .call1(target, &Uint8Array::from(bytes.as_slice()))
+                .map_err(file_error)?;
+            JsFuture::from(js_sys::Promise::resolve(&result))
+                .await
+                .map_err(file_error)?;
+        }
+        Ok::<_, String>(metadata)
     }
     .await;
     let state = ACTIVE_SESSION.with_borrow_mut(|slot| {
@@ -272,8 +286,7 @@ pub async fn save_to<T>(
         let file = &mut session.file;
         file.failed = result.is_err();
         Some(match &result {
-            Ok((fingerprint, _)) => {
-                *receipt.lock().expect("project receipt lock poisoned") = Some(fingerprint.clone());
+            Ok(_) => {
                 if let Some(handle) = destination {
                     set_active_project_path(&file_path(&handle).expect("validated project path"));
                     file.handle = handle;
@@ -293,7 +306,7 @@ pub async fn save_to<T>(
     if let Some(state) = state {
         status::set_save(state)
     }
-    result.map(|(_, metadata)| metadata)
+    result
 }
 
 impl PreparedProject {

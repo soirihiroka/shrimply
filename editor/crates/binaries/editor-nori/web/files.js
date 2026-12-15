@@ -28,7 +28,8 @@ async function files(mode, operation) {
 }
 
 export async function recent() {
-    return (await files("readonly", store => store.getAll(IDBKeyRange.bound("project:", "project;")))).filter(row => row.entry)
+    const rows = await files("readonly", store => store.getAll(IDBKeyRange.bound("project:", "project;")))
+    return rows.filter(row => row.entry)
 }
 
 function mediaRange(key) {
@@ -36,14 +37,24 @@ function mediaRange(key) {
 }
 
 export async function remember(handle, entry, copyFrom) {
-    const rows = await recent()
-    for (const row of rows) {
+    let folder = temporary.get(handle)?.folder
+    for (const row of await recent()) {
         if (await handle.isSameEntry(row.handle)) {
             entry.path = row.entry.path
+            folder = row.folder
+            if (folder === undefined && navigator.storage?.getDirectory) {
+                const root = await navigator.storage.getDirectory()
+                const path = await root.resolve(handle)
+                if (path?.length === 2) folder = path[0]
+            }
             break
         }
     }
+    // A private session can lose its origin filesystem while keeping IndexedDB.
+    // Mirror only browser-owned documents, never a user-selected disk file.
+    const snapshot = folder && await (await handle.getFile()).arrayBuffer()
     await files("readwrite", store => {
+        if (folder) store.put(snapshot, "snapshot:" + entry.path)
         // Save As retains undo/redo, including media absent from the current snapshot.
         if (copyFrom && copyFrom !== entry.path) {
             store.delete(mediaRange(entry.path))
@@ -55,10 +66,31 @@ export async function remember(handle, entry, copyFrom) {
                 cursor.continue()
             }
         }
-        return store.put({handle, entry}, "project:" + entry.path)
+        return store.put({handle, entry, folder:folder ?? null}, "project:" + entry.path)
     })
+    if (folder) handle.shrimplySnapshot = bytes => storeFile("snapshot:" + entry.path, bytes)
     temporary.delete(handle)
     return entry.path
+}
+
+export async function openRecent(key) {
+    const row = await lookup("project:" + key)
+    const {handle, folder} = row
+    if (!folder) return handle
+    try {
+        if ((await handle.getFile()).size) return handle
+    } catch (error) {
+        if (error.name !== "NotFoundError") throw error
+    }
+    const snapshot = await lookup("snapshot:" + key)
+    if (!snapshot) throw new Error("The browser no longer has this project")
+    const root = await navigator.storage.getDirectory()
+    const directory = await root.getDirectoryHandle(folder, {create:true})
+    const recovered = await directory.getFileHandle(handle.name, {create:true})
+    if (!(await recovered.getFile()).size)
+        await new Blob([snapshot]).stream().pipeTo(await recovered.createWritable())
+    await storeFile("project:" + key, {...row,handle:recovered})
+    return recovered
 }
 
 export async function access(handle, mode) {
@@ -81,7 +113,7 @@ export async function browserFile(name) {
     const directory = await root.getDirectoryHandle(crypto.randomUUID(), {create:true})
     try {
         const handle = await directory.getFileHandle(name, {create:true})
-        temporary.set(handle, () => root.removeEntry(directory.name, {recursive:true}))
+        temporary.set(handle, {folder:directory.name, remove:() => root.removeEntry(directory.name, {recursive:true})})
         return handle
     } catch (error) {
         await root.removeEntry(directory.name)
@@ -104,7 +136,7 @@ export async function projectHandle(file) {
 
 // Only discard files created here. A user-selected handle is never temporary.
 export async function finishOutput(handle, save) {
-    const remove = temporary.get(handle)
+    const remove = temporary.get(handle)?.remove
     if (!remove) return
     temporary.delete(handle)
     if (save) {
@@ -211,19 +243,24 @@ export function storeFiles(bindings, remove = false) {
 
 export async function removeProject(key) {
     const row = "project:" + key
-    const {handle} = await lookup(row)
-    await access(handle, "readwrite")
-    const root = await navigator.storage.getDirectory()
-    const path = await root.resolve(handle)
-    if (path?.length === 2) {
-        const directory = await root.getDirectoryHandle(path[0])
-        await directory.removeEntry(path[1])
-        await root.removeEntry(path[0])
-    } else {
-        await handle.remove()
+    const {handle,folder} = await lookup(row)
+    try {
+        await access(handle, "readwrite")
+        const root = await navigator.storage.getDirectory()
+        const path = await root.resolve(handle)
+        if (path?.length === 2) {
+            const directory = await root.getDirectoryHandle(path[0])
+            await directory.removeEntry(path[1])
+            await root.removeEntry(path[0])
+        } else {
+            await handle.remove()
+        }
+    } catch (error) {
+        if (!folder || error.name !== "NotFoundError") throw error
     }
     await files("readwrite", store => {
         store.delete(mediaRange(key))
+        store.delete("snapshot:" + key)
         return store.delete(row)
     })
 }
