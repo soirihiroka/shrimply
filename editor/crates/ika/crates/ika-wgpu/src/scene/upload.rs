@@ -1,4 +1,4 @@
-//! Reuse GPU buffers and only upload the changed aligned range of small streams.
+//! Reuse GPU buffers across a rotating ring and only upload changed aligned ranges.
 use crate::gpu::UploadBytes;
 use wgpu::{Buffer, BufferUsages, Device, Queue};
 
@@ -6,11 +6,21 @@ use wgpu::{Buffer, BufferUsages, Device, Queue};
 // still reuse the allocation without keeping an additional copy in memory.
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 const ALIGNMENT: usize = wgpu::COPY_BUFFER_ALIGNMENT as usize;
+// Triple-buffered upload slots prevent Frame N+1 queue.write_buffer copies from
+// stalling on Frame N still reading the previous vertex/storage buffer on GPU.
+const RING_SLOTS: usize = 3;
+
+#[derive(Default)]
+struct UploadSlot {
+    buffer: Option<Buffer>,
+    previous: Vec<u8>,
+}
 
 #[derive(Default)]
 pub(super) struct Upload {
-    buffer: Option<Buffer>,
-    previous: Vec<u8>,
+    slots: [UploadSlot; RING_SLOTS],
+    active: usize,
+    initialized: bool,
 }
 
 impl Upload {
@@ -50,30 +60,46 @@ impl Upload {
                 "{label} exceeds WebGPU buffer limit of {limit} bytes"
             ));
         }
-        if self
+        // If incoming bytes are identical to the currently active read-only buffer,
+        // reuse it directly with zero upload and zero ring rotation.
+        if self.initialized
+            && bytes.len() <= MAX_DIFF_BYTES
+            && let Some(buffer) = self.slots[self.active].buffer.as_ref()
+            && buffer.size() >= size
+            && self.slots[self.active].previous == bytes
+        {
+            return Ok(buffer.clone());
+        }
+        if self.initialized {
+            self.active = (self.active + 1) % RING_SLOTS;
+        } else {
+            self.initialized = true;
+        }
+        let slot = &mut self.slots[self.active];
+        if slot
             .buffer
             .as_ref()
             .is_none_or(|buffer| buffer.size() < size)
         {
-            self.buffer = Some(crate::gpu::buffer(
+            slot.buffer = Some(crate::gpu::buffer(
                 device,
                 label,
                 size.next_power_of_two().min(limit),
                 usage | BufferUsages::COPY_DST,
             ));
-            self.previous.clear();
+            slot.previous.clear();
         }
-        let buffer = self.buffer.as_ref().expect("allocated GPU upload buffer");
+        let buffer = slot.buffer.as_ref().expect("allocated GPU upload buffer");
         if bytes.len() <= MAX_DIFF_BYTES {
-            let (from, to) = changed_span(&self.previous, bytes);
-            self.previous.resize(bytes.len(), 0);
+            let (from, to) = changed_span(&slot.previous, bytes);
+            slot.previous.resize(bytes.len(), 0);
             if from < to {
                 queue.write_buffer(buffer, from as u64, &bytes[from..to]);
-                self.previous[from..to].copy_from_slice(&bytes[from..to]);
+                slot.previous[from..to].copy_from_slice(&bytes[from..to]);
             }
         } else {
             queue.write_buffer(buffer, 0, bytes);
-            self.previous.clear();
+            slot.previous.clear();
         }
         Ok(buffer.clone())
     }

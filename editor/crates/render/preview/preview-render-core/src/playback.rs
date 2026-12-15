@@ -425,7 +425,6 @@ mod desktop {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         update.running = false;
-                        status.update(None);
                         break;
                     }
                 };
@@ -590,6 +589,14 @@ mod desktop {
             }
             self.flush_live_base(&mut with_surface);
             let player = player_state::snapshot(&self.inner.player_state);
+            // Nearby seeks and playback frames can share a generation. An older
+            // picture is useful, but the newest position is still outstanding.
+            if update.visual.is_some()
+                && self.inner.visible.get()
+                && self.inner.displayed_position.get() != Some(player.position)
+            {
+                status.request();
+            }
             let mut text = toolbar::TextSelection {
                 enabled: self.inner.text_selection_enabled.get(),
                 ..Default::default()
@@ -657,7 +664,11 @@ mod desktop {
                         player.playback_speed,
                     ),
                 );
-            status.poll();
+            if update.running && self.inner.visible.get() {
+                status.poll();
+            } else {
+                status.update(None);
+            }
             update.toolbar_changed =
                 self.inner
                     .toolbar

@@ -317,7 +317,7 @@ pub struct GpuRenderer {
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    scene_bindings: Option<([wgpu::Buffer; 4], wgpu::BindGroup)>,
+    scene_bindings: Vec<([wgpu::Buffer; 4], wgpu::BindGroup)>,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
@@ -408,7 +408,7 @@ impl GpuRenderer {
             pixel_pipeline: std::cell::OnceCell::new(),
             scene_layout,
             pipeline_layout: layout,
-            scene_bindings: None,
+            scene_bindings: Vec::new(),
             image_layout,
             sampler,
             linear_sampler,
@@ -722,11 +722,13 @@ impl GpuRenderer {
             BufferUsages::STORAGE,
         )?;
         let storage = [paint, stops, clips, edges];
-        if self
+        let binding_index = if let Some(idx) = self
             .scene_bindings
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != storage)
+            .iter()
+            .position(|(previous, _)| *previous == storage)
         {
+            idx
+        } else {
             let entries =
                 std::array::from_fn::<_, 4, _>(|i| gpu::bg_buf(SCENE_BINDINGS[i], &storage[i]));
             let bindings = gpu::bind_group(
@@ -735,16 +737,16 @@ impl GpuRenderer {
                 &self.scene_layout,
                 &entries,
             );
-            self.scene_bindings = Some((storage, bindings));
-        }
+            if self.scene_bindings.len() >= 8 {
+                self.scene_bindings.remove(0);
+            }
+            self.scene_bindings.push((storage, bindings));
+            self.scene_bindings.len() - 1
+        };
         let buffers = FrameBuffers {
             vertex: &vertex,
             index: &index,
-            bindings: &self
-                .scene_bindings
-                .as_ref()
-                .expect("Ika scene bind group")
-                .1,
+            bindings: &self.scene_bindings[binding_index].1,
         };
         let pass_count = frame.passes.len();
         let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);

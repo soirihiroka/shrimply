@@ -99,7 +99,22 @@ void pack_straight_rgba(uint3 id : SV_DispatchThreadID) {
   foreground.GetDimensions(width, height);
   if (id.x >= width || id.y >= height)
     return;
-  aligned_output[id.y * width + id.x] = color_to_rgba(straight_color(int2(id.xy)));
+  let sample = foreground.Load(int3(int2(id.xy), 0));
+  uint packed = 0u;
+  if (sample.a >= 1.0f) {
+    uint r = uint(clamp(sample.r, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint g = uint(clamp(sample.g, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint b = uint(clamp(sample.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+    packed = r | (g << 8u) | (b << 16u) | 0xff000000u;
+  } else if (sample.a > 0.0f) {
+    float inv_a = 1.0f / sample.a;
+    uint r = uint(clamp(sample.r * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint g = uint(clamp(sample.g * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint b = uint(clamp(sample.b * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint a = uint(clamp(sample.a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    packed = r | (g << 8u) | (b << 16u) | (a << 24u);
+  }
+  aligned_output[id.y * width + id.x] = packed;
 }
 
 [shader("fragment")]

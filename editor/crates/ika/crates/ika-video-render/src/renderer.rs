@@ -453,6 +453,7 @@ pub struct Renderer {
         ffmpeg_next::software::scaling::Context,
     )>,
     batch: Mutex<Option<FrameBatch>>,
+    batch_gen: std::sync::atomic::AtomicU64,
     uniforms: Mutex<UniformArena>,
     bind_groups: Mutex<BindGroupCache>,
     unpack_pool: HashMap<([u32; 2], bool), UnpackPoolEntry>,
@@ -491,6 +492,7 @@ impl Renderer {
             export_hw_scratch: Vec::new(),
             sw_scaler: None,
             batch: Mutex::new(None),
+            batch_gen: std::sync::atomic::AtomicU64::new(0),
             uniforms: Mutex::new(uniforms),
             bind_groups: Mutex::new(BindGroupCache {
                 eviction_gen,
@@ -542,7 +544,12 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn batch_generation(&self) -> u64 {
+        self.batch_gen.load(Ordering::Acquire)
+    }
+
     pub fn begin_frame_encoder(&self) {
+        self.batch_gen.fetch_add(1, Ordering::AcqRel);
         let previous = {
             let mut guard = self.batch.lock().expect("frame batch poisoned");
             let prev = guard.take();
@@ -566,6 +573,7 @@ impl Renderer {
         };
         let submission = batch.finish(&self.device);
         if submission.is_some() {
+            self.batch_gen.fetch_add(1, Ordering::AcqRel);
             self.reset_uniform_cursor();
         }
         submission

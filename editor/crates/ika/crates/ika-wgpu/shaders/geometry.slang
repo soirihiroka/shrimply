@@ -66,10 +66,8 @@ float4 shade_image(float4 pixel, Paint paint, float opacity) {
 }
 
 float4 shade(Vertex input) {
-    let uv_dx = ddx(input.uv);
-    let uv_dy = ddy(input.uv);
     let draw = draws[input.draw];
-    let opacity = geometry_opacity(input.position.xy, input.draw);
+    let opacity = geometry_opacity_paint(input.position.xy, draw);
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
@@ -95,6 +93,8 @@ float4 shade(Vertex input) {
         return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
     }
     if (mode == 4u) {
+        let uv_dx = ddx(input.uv);
+        let uv_dy = ddy(input.uv);
         let sample_color = image.SampleGrad(image_sampler, input.uv, uv_dx, uv_dy);
         return shade_image(premultiplied ? sample_color : premultiply_rgba(sample_color), draw, opacity);
     }
@@ -107,44 +107,53 @@ float4 shade(Vertex input) {
         return shade_image(premul, draw, opacity);
     }
 
-    let local = float3(input.local, 1.0);
-    float t = dot(draw.axis_opacity.xyz, local);
-    if (draw.image.z == 1u) {
-        let focus = float2(draw.radial[0].w, draw.radial[1].w);
-        let point = float2(dot(draw.radial[0].xyz, local), dot(draw.radial[1].xyz, local)) - focus;
-        let b = dot(point, focus);
-        let a = 1.0 - dot(focus, focus);
-        t = (b + sqrt(b * b + a * dot(point, point))) / a;
-    }
-    if (draw.image.y == 1u) {
-        t = 1.0 - abs(2.0 * frac(0.5 * t) - 1.0);
-    } else if (draw.image.y == 2u) {
-        t = frac(t);
-    }
-    uint lo = draw.stops.x;
-    uint hi = draw.stops.y;
-    while (lo < hi) {
-        let mid = (lo + hi) / 2u;
-        if (stops[mid].offset <= t) {
-            lo = mid + 1u;
-        } else {
-            hi = mid;
+    float4 color;
+    if (draw.stops.y <= draw.stops.x + 1u) {
+        color = stops[draw.stops.x].color;
+    } else {
+        let local = float3(input.local, 1.0);
+        float t = dot(draw.axis_opacity.xyz, local);
+        if (draw.image.z == 1u) {
+            let focus = float2(draw.radial[0].w, draw.radial[1].w);
+            let point = float2(dot(draw.radial[0].xyz, local), dot(draw.radial[1].xyz, local)) - focus;
+            let b = dot(point, focus);
+            let a = 1.0 - dot(focus, focus);
+            t = (b + sqrt(b * b + a * dot(point, point))) / a;
+        }
+        if (draw.image.y == 1u) {
+            t = 1.0 - abs(2.0 * frac(0.5 * t) - 1.0);
+        } else if (draw.image.y == 2u) {
+            t = frac(t);
+        }
+        uint lo = draw.stops.x;
+        uint hi = draw.stops.y;
+        while (lo < hi) {
+            let mid = (lo + hi) / 2u;
+            if (stops[mid].offset <= t) {
+                lo = mid + 1u;
+            } else {
+                hi = mid;
+            }
+        }
+        let a = stops[max(lo, draw.stops.x + 1u) - 1u];
+        let b = stops[min(lo, draw.stops.y - 1u)];
+        color = a.color;
+        if (a.offset < b.offset) {
+            color = lerp(a.color, b.color, clamp((t - a.offset) / (b.offset - a.offset), 0.0, 1.0));
         }
     }
-    let a = stops[max(lo, draw.stops.x + 1u) - 1u];
-    let b = stops[min(lo, draw.stops.y - 1u)];
-    float4 color = a.color;
-    if (a.offset < b.offset) {
-        color = lerp(a.color, b.color, clamp((t - a.offset) / (b.offset - a.offset), 0.0, 1.0));
+    if (draw.normal.w > 0.0) {
+        let light = normalize(float3(-0.5, 0.65, 1.0));
+        float3 normal = draw.normal.xyz;
+        if (dot(input.normal, input.normal) > 0.000001) {
+            normal = normalize(input.normal);
+        }
+        let diffuse = abs(dot(normal, light));
+        let illumination = lerp(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
+        color = float4(color.rgb * illumination, color.a * opacity);
+    } else {
+        color.a *= opacity;
     }
-    let light = normalize(float3(-0.5, 0.65, 1.0));
-    float3 normal = draw.normal.xyz;
-    if (dot(input.normal, input.normal) > 0.000001) {
-        normal = normalize(input.normal);
-    }
-    let diffuse = abs(dot(normal, light));
-    let illumination = lerp(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
-    color = float4(color.rgb * illumination, color.a * opacity);
     if (mode == 11u || mode == 12u) {
         let cov = pixel_area_subpixel(
             input.position.xy,

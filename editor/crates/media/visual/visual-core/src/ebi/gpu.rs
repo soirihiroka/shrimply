@@ -8,6 +8,7 @@ use shrimply_project_document::project::CanvasSize;
 use shrimply_resource_pipeline::cache::Cache;
 
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const TARGET_RING_SLOTS: usize = 3;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -20,16 +21,19 @@ pub struct Renderer {
 }
 
 struct Target {
-    current: Option<([u32; 2], wgpu::TextureView)>,
-    views: Cache<[u32; 2], wgpu::TextureView, wgpu::TextureView>,
+    views: Cache<([u32; 2], usize), wgpu::TextureView, wgpu::TextureView>,
+    next_slot: usize,
     budget_gen: u64,
 }
 
 impl Default for Target {
     fn default() -> Self {
         Self {
-            current: None,
-            views: Cache::new(ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes, 6),
+            views: Cache::new(
+                ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes,
+                TARGET_RING_SLOTS * 4,
+            ),
+            next_slot: 0,
             budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
         }
     }
@@ -39,16 +43,16 @@ impl Target {
     fn view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
         let generation = ika::gpu::wgpu_util::gpu_cache_budget_generation();
         if self.budget_gen != generation {
-            self.views
-                .configure(ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes, 6);
+            self.views.configure(
+                ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes,
+                TARGET_RING_SLOTS * 4,
+            );
             self.budget_gen = generation;
         }
-        if let Some((current, view)) = &self.current
-            && *current == size
-        {
-            return view.clone();
-        }
-        let view = self.views.get(&size).unwrap_or_else(|| {
+        let slot = self.next_slot;
+        self.next_slot = (slot + 1) % TARGET_RING_SLOTS;
+        let key = (size, slot);
+        self.views.get(&key).unwrap_or_else(|| {
             let view = texture_2d(
                 device,
                 "Ika Ebi compositor texture",
@@ -59,11 +63,9 @@ impl Target {
             )
             .create_view(&Default::default());
             let bytes = size[0] as usize * size[1] as usize * size_of::<u32>();
-            self.views.insert(size, view.clone(), bytes);
+            self.views.insert(key, view.clone(), bytes);
             view
-        });
-        self.current = Some((size, view.clone()));
-        view
+        })
     }
 }
 

@@ -1780,23 +1780,17 @@ impl App {
             Screen::Launcher(launcher) => launcher.refreshing().then_some(ACTIVE_POLL),
             #[cfg(not(target_arch = "wasm32"))]
             Screen::Loading(_) => None,
-            Screen::Editor(editor) => Some(if editor.has_background_work() {
-                ACTIVE_POLL
-            } else {
-                EDITOR_IDLE_POLL
-            }),
+            Screen::Editor(editor) if editor.has_background_work() => Some(ACTIVE_POLL),
             #[cfg(not(target_arch = "wasm32"))]
-            Screen::Revision(revision) => Some(
+            Screen::Revision(revision)
                 if revision
                     .playback
                     .as_ref()
-                    .is_some_and(|p| p.video.media.media_status().pending())
-                {
-                    ACTIVE_POLL
-                } else {
-                    EDITOR_IDLE_POLL
-                },
-            ),
+                    .is_some_and(|p| p.video.media.media_status().pending()) =>
+            {
+                Some(ACTIVE_POLL)
+            }
+            _ => Some(EDITOR_IDLE_POLL),
         }
     }
 

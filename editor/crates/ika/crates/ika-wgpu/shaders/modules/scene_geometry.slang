@@ -77,9 +77,11 @@ float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
     return corner_length - corner;
 }
 
-float geometry_opacity(float2 position, uint draw_index) {
-    let draw = draws[draw_index];
+float geometry_opacity_paint(float2 position, Paint draw) {
     float opacity = draw.axis_opacity.w;
+    if (draw.clips.x == draw.clips.y) {
+        return opacity;
+    }
     let device = float3(position, 1.0);
     for (uint i = draw.clips.x; i < draw.clips.y; i++) {
         let clip = clips[i];
@@ -116,6 +118,10 @@ float geometry_opacity(float2 position, uint draw_index) {
     return opacity;
 }
 
+float geometry_opacity(float2 position, uint draw_index) {
+    return geometry_opacity_paint(position, draws[draw_index]);
+}
+
 // Integral of clamp(x, 0, 1) dy over the part of a directed edge in
 // the unit pixel's vertical span. Split at the two vertical sides so
 // even a sliver crossing a corner contributes its exact trapezoid area.
@@ -123,6 +129,8 @@ float edge_area(float2 a, float2 b) {
     let y = saturate(float2(a.y, b.y));
     let height = y.y - y.x;
     if (height == 0.0) return 0.0;
+    if (max(a.x, b.x) <= 0.0) return 0.0;
+    if (min(a.x, b.x) >= 1.0) return height;
     let slope = (b.x - a.x) / (b.y - a.y);
     let x = float2(a.x, b.x) + (y - float2(a.y, b.y)) * slope;
     let lo = min(x.x, x.y);
@@ -137,13 +145,16 @@ float edge_area(float2 a, float2 b) {
 
 float pixel_area(float2 position, float2 range, float3 shift_row, bool even_odd) {
     let pixel = floor(position);
-    let origin = pixel - shift_row.xy;
     let base = uint(round(range.x));
-    let end = base + uint(round(range.y));
+    let count = uint(round(range.y));
     float winding = edges[base][uint(int(pixel.y) - int(shift_row.z)) & 3u];
-    for (uint i = base + 1u; i <= end; ++i) {
-        let edge = edges[i];
-        winding += edge_area(edge.xy - origin, edge.zw - origin);
+    if (count > 0u) {
+        let origin = pixel - shift_row.xy;
+        let end = base + count;
+        for (uint i = base + 1u; i <= end; ++i) {
+            let edge = edges[i];
+            winding += edge_area(edge.xy - origin, edge.zw - origin);
+        }
     }
     return even_odd ? 1.0 - abs(2.0 * frac(winding * 0.5) - 1.0) : saturate(abs(winding));
 }

@@ -233,14 +233,14 @@ impl Scene {
                             h,
                         )
                     }
-                    Ok(Err(shrimply_manim_wgpu::SourceStatus::Loading { progress, changed })) => {
-                        if changed && progress.is_none() {
+                    Ok(Err(status)) => {
+                        if let shrimply_manim_wgpu::SourceStatus::Loading {
+                            progress: None,
+                            changed: true,
+                        } = status
+                        {
                             self.manim_updates.push(identity.error(None));
                         }
-                        self.generated_pending = true;
-                        Ok(None)
-                    }
-                    Ok(Err(shrimply_manim_wgpu::SourceStatus::NeedsParameters)) => {
                         self.generated_pending = true;
                         Ok(None)
                     }
@@ -666,9 +666,7 @@ impl Scene {
                         && item.file.snapshot().is_err();
                 })?
             else {
-                if self.generated_pending {
-                    return Ok(Vec::new());
-                }
+                // Start other visible generators while this one is still preparing.
                 continue;
             };
             if let Some(extra) = resolved.raster_transform_extra {

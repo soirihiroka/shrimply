@@ -24,13 +24,25 @@ pub(super) fn render_generated(
     let state = output.get_or_insert_with(|| Output {
         ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
         canvases: CanvasCache::default(),
+        batch_gen: u64::MAX,
+        uses_in_batch: 0,
     });
     let key = frame.canvas_key(extent);
     if let Some(cached) = state.canvases.get(key.as_ref()) {
         return Ok(cached);
     }
-    // Flush any queued pack_texture_view reading Ebi's shared output target before overwriting it.
-    let _ = renderer.flush_frame_encoder();
+    let batch_gen = renderer.batch_generation();
+    if state.batch_gen != batch_gen {
+        state.batch_gen = batch_gen;
+        state.uses_in_batch = 0;
+    }
+    if state.uses_in_batch >= shrimply_visual_core::ebi::gpu::TARGET_RING_SLOTS {
+        // Flush any queued pack_texture_view before wrapping around Ebi's target ring.
+        let _ = renderer.flush_frame_encoder();
+        state.batch_gen = renderer.batch_generation();
+        state.uses_in_batch = 0;
+    }
+    state.uses_in_batch += 1;
     let (view, region) = match &frame.visual {
         Source::Canvas(_) => {
             let (canvas, region) = frame.record_canvas(extent)?.expect("generated canvas");
@@ -77,4 +89,6 @@ pub(super) fn render_generated(
 pub(super) struct Output {
     ebi: EbiGpuRenderer,
     canvases: CanvasCache<Buffer>,
+    batch_gen: u64,
+    uses_in_batch: usize,
 }
