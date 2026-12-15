@@ -23,8 +23,9 @@ thread_local! {
     static ACTIVE:RefCell<BTreeMap<String,FontCapabilities>>=RefCell::default();
 }
 
-const BUNDLED: [(&str, &str); 3] = [
+pub const BUNDLED: &[(&str, &str)] = &[
     ("Noto Sans", "web-font.ttf"),
+    ("Noto Sans JP", "notosansjp.ttf"),
     ("Urbanist", "urbanist.ttf"),
     ("JetBrains Mono", "jetbrainsmono.ttf"),
 ];

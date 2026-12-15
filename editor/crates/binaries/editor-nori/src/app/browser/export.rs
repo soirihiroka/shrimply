@@ -7,7 +7,7 @@ use shrimply_export_core::{
 };
 use web_sys::OffscreenCanvas;
 
-#[wasm_bindgen(module = "/web/media.js")]
+#[wasm_bindgen(raw_module = "./media.js")]
 extern "C" {
     #[wasm_bindgen(catch)]
     async fn encode(

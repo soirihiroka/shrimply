@@ -95,7 +95,6 @@ pub fn draw_live_playback_lock(painter: &Painter, item: &crate::project::VideoIt
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_recording_progress(
     painter: &Painter,
     item_id: uuid::Uuid,

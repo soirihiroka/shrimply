@@ -233,6 +233,7 @@ pub struct ModalStyle {
     pub motion: Timing,
     pub exit: Timing,
     pub shadow: f32,
+    pub border: Color,
     pub scrim: Color,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
@@ -250,6 +251,10 @@ impl ModalStyle {
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
+        border: Color {
+            a: 0.07,
+            ..Color::WHITE
+        },
         scrim: Color {
             a: 0.38,
             ..Color::BLACK

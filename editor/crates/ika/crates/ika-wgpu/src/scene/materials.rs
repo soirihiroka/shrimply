@@ -692,6 +692,7 @@ impl Renderer {
                 }
             }
             LayerEffect::Offset(shift) => inputs[0] = [10., opacity, shift.x, shift.y],
+            LayerEffect::Stretch(amount) => inputs[0] = [18., opacity, *amount, 0.],
             LayerEffect::DirectionalBlur { sigma, linear } => {
                 let direction = sigma.try_normalize().unwrap_or(Vec2::X);
                 inputs[0] = [11., opacity, sigma.length().min(max_side), flag(*linear)];

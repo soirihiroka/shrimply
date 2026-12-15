@@ -14,6 +14,24 @@ pub const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
 pub const DOUBLE_TAP_SLOP: f32 = 24.0;
 pub const TOUCH_SLOP: f32 = 8.0;
 
+// Hosts with a ViewConfiguration override the defaults on the event loop thread.
+thread_local! {
+    static TOUCH_SETTINGS: std::cell::Cell<(f32, Duration)> =
+        const { std::cell::Cell::new((TOUCH_SLOP, Duration::from_millis(100))) };
+}
+
+pub fn set_touch_settings(slop: f32, tap_timeout: Duration) {
+    TOUCH_SETTINGS.set((slop, tap_timeout));
+}
+
+pub fn touch_slop() -> f32 {
+    TOUCH_SETTINGS.get().0
+}
+
+pub(crate) fn tap_timeout() -> Duration {
+    TOUCH_SETTINGS.get().1
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Tap {
     pub at: Instant,

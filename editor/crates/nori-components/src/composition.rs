@@ -114,17 +114,15 @@ impl ScrollView {
             if self.stretch == 0. {
                 return draw(ui, self.content);
             }
-            let transform = crate::math::scroll_transform(self.viewport, self.stretch);
-            let local = |rect| crate::math::transform_rect(transform.inverse(), rect);
-            ui.with_modal_transform(transform, |ui| {
-                ui.with_scope(
-                    |s| {
-                        s.paint_viewport = s.paint_viewport.map(local);
-                        s.scroll_viewport = s.scroll_viewport.map(local);
-                    },
-                    |ui| draw(ui, self.content),
-                );
-            });
+            // As in HWUI, stretch only the rendered scroll content. The
+            // viewport, scrollbar and gesture coordinates remain fixed.
+            let canvas = ui.painter.canvas();
+            canvas.save_layer_in(
+                ika_rect(self.viewport),
+                ika::gpu::scene::LayerEffect::Stretch(self.stretch),
+            );
+            draw(ui, self.content);
+            canvas.restore();
         });
     }
 }
@@ -317,6 +315,7 @@ pub struct Controls<A> {
     input: Dispatcher<A>,
     pub(crate) slider: Option<nori_input::SliderDrag>,
     switch: Option<crate::math::SwitchDrag>,
+    touch: bool,
     pub(crate) scope: FrameScope<A>,
     depth: usize,
     previous_depth: usize,
@@ -353,6 +352,7 @@ impl<A> Default for Controls<A> {
             input: Dispatcher::default(),
             slider: None,
             switch: None,
+            touch: false,
             scope: FrameScope::default(),
             depth: 0,
             previous_depth: 0,
@@ -615,17 +615,9 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         next
     }
 
-    pub fn motion(&mut self, position: Vec2, touch: bool) {
-        if let Some(switch) = &mut self.switch {
-            switch.update(position.x);
-            return;
-        }
-        // AOSP View.java:18236 (ViewConfiguration.TOUCH_SLOP = 8dp): dragging a touch
-        // outside a pressed button/row cancels its press and ripple once without re-triggering.
-        const TOUCH_SLOP: f32 = 8.0;
-        if touch
-            && let Some(action) = self.captured()
-            && let Some(target) = self.find_target(action)
+    fn touch_button_bounds(&self, action: A) -> Option<Rect> {
+        let target = self.find_target(action)?;
+        (!target.disabled
             && target.slider.is_none()
             && !matches!(
                 target.role,
@@ -635,8 +627,17 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                     | crate::Role::SearchInput
                     | crate::Role::PasswordInput
                     | crate::Role::GraphicsObject
-            )
-            && !target.bounds.expand(TOUCH_SLOP).contains(position)
+            ))
+        .then(|| target.bounds.expand(nori_input::touch_slop()))
+    }
+
+    pub fn motion(&mut self, position: Vec2, touch: bool) {
+        self.touch = touch;
+        if let Some(switch) = &mut self.switch {
+            switch.update(position.x);
+        } else if touch
+            && let Some(bounds) = self.captured().and_then(|a| self.touch_button_bounds(a))
+            && !bounds.contains(position)
         {
             self.dispatch(ControlEvent::Cancel);
         }
@@ -703,7 +704,17 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                 if let Some(press) = self.glass_presses.last_mut().filter(|p| p.end.is_none()) {
                     press.release(Instant::now());
                 }
-                if let Some(value) = self.switch.as_mut().and_then(|d| d.update(point.x))
+                // Once a finger leaves the slop region, motion has already
+                // cancelled capture. Re-entering cannot activate the button.
+                if self.touch
+                    && self.switch.is_none()
+                    && let Some(action) = previous_capture
+                    && self
+                        .touch_button_bounds(action)
+                        .is_some_and(|b| b.contains(point))
+                {
+                    result = Dispatch::Activate(action);
+                } else if let Some(value) = self.switch.as_mut().and_then(|d| d.update(point.x))
                     && let Some(action) = previous_capture
                 {
                     let changed = self
@@ -1165,6 +1176,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let active = !disabled && self.controls.depth == self.controls.previous_depth;
         ButtonState {
             hovered: active
+                && !self.controls.touch
                 && self.pointer.position.is_some_and(|p| {
                     let hit = self.hit_bounds(bounds);
                     hit.height() > 0. && hit.width() > 0. && hit.contains(p)

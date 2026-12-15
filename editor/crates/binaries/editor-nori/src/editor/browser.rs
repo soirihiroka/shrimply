@@ -57,10 +57,16 @@ impl Still {
 pub struct Source {
     video: Option<video::Source>,
     image: Option<Still>,
+    sound: Sound,
+    pub(crate) file: File,
+}
+
+#[derive(Default)]
+struct Sound {
     audio: Option<web_sys::AudioBuffer>,
+    beats: Option<shrimply_timeline_nori::audio::beat::BeatState>,
     peaks: Option<(u32, waveform::Waveform)>,
     stream: Option<String>,
-    pub(crate) file: File,
     soundtrack_pending: bool,
 }
 
@@ -89,11 +95,8 @@ impl Source {
         let mut source = Self {
             video: None,
             image: None,
-            audio: None,
-            peaks: None,
-            stream: None,
+            sound: Sound::default(),
             file: file.clone(),
-            soundtrack_pending: false,
         };
         let mut duration = still;
         let mut size = None;
@@ -113,7 +116,7 @@ impl Source {
                 let video = video::Source::probe(file.clone().into()).await?;
                 duration = video.metadata().duration;
                 size = Some(video.metadata().display_size());
-                source.soundtrack_pending = video.has_audio();
+                source.sound.soundtrack_pending = video.has_audio();
                 asset.bind_browser_media(video.clone());
                 source.video = Some(video);
                 Some(match kind {
@@ -127,7 +130,7 @@ impl Source {
                 asset.browser_mime = Some(file.type_().into());
                 let audio = audio::decode(data).await?;
                 duration = Time::from_fraction(audio.length().into(), audio.sample_rate() as i64);
-                source.audio = Some(audio);
+                source.sound.audio = Some(audio);
                 None
             }
             FileKind::Vtt => {
@@ -144,8 +147,9 @@ impl Source {
             }
             _ => return Err(format!("Unsupported browser source: {}", file.name())),
         };
-        if source.audio.is_some() || source.soundtrack_pending {
-            source.stream = Some(web_sys::Url::create_object_url_with_blob(&file).map_err(error)?);
+        if source.sound.audio.is_some() || source.sound.soundtrack_pending {
+            source.sound.stream =
+                Some(web_sys::Url::create_object_url_with_blob(&file).map_err(error)?);
         }
         let info = MediaInfo {
             snapshot: asset.snapshot()?,
@@ -153,7 +157,7 @@ impl Source {
             project_file: None,
             duration,
             video_streams: usize::from(size.is_some()),
-            audio_streams: usize::from(source.stream.is_some()),
+            audio_streams: usize::from(source.sound.stream.is_some()),
             visual_kind,
             video_sizes: size.into_iter().map(panko::UVec2::from_array).collect(),
             video_fps: None,
@@ -166,13 +170,19 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        if let Some(url) = &self.stream {
+        if let Some(url) = &self.sound.stream {
             let _ = web_sys::Url::revoke_object_url(url);
         }
     }
 }
 
-pub type Sources = Rc<std::cell::RefCell<HashMap<PathBuf, Source>>>;
+#[derive(Default)]
+pub struct SourceMap {
+    pub files: HashMap<PathBuf, Source>,
+    generated: HashMap<uuid::Uuid, (u64, Sound)>,
+}
+
+pub type Sources = Rc<std::cell::RefCell<SourceMap>>;
 
 #[derive(Default)]
 pub struct Media {

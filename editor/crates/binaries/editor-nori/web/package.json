@@ -1,0 +1,12 @@
+{
+  "name": "shrimply-browser",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "biome check . && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2",
+    "typescript": "5"
+  }
+}

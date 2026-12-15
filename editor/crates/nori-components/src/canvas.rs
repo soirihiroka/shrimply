@@ -590,6 +590,8 @@ pub struct Painter<'a> {
     canvas: &'a Canvas,
     text_background: Option<Color>,
     continuous: bool,
+    #[cfg(target_os = "android")]
+    text_scale: f32,
     glass_labels: bool,
     dark: bool,
     pub(crate) label_transform: Option<Affine2>,
@@ -602,6 +604,8 @@ impl<'a> Painter<'a> {
             canvas,
             text_background: None,
             continuous: false,
+            #[cfg(target_os = "android")]
+            text_scale: canvas.pixel_scale().max_element(),
             glass_labels: false,
             dark: false,
             label_transform: None,
@@ -938,7 +942,9 @@ impl<'a> Painter<'a> {
         }
         self.canvas.save();
         self.canvas.translate(origin);
+        #[cfg(not(target_os = "android"))]
         let scale = self.canvas.pixel_scale();
+        #[cfg(not(target_os = "android"))]
         let lcd = TEXT_OPTIONS
             .get()
             .subpixel
@@ -950,28 +956,37 @@ impl<'a> Painter<'a> {
                     && scale.x.fract() == 0.0
                     && scale.y.fract() == 0.0
             });
+        #[cfg(target_os = "android")]
+        let paint = TextPaint::System {
+            scale: self.text_scale,
+            dark: self.dark,
+            phase: 0.,
+            blend: GlyphBlend::Normal,
+        };
+        #[cfg(not(target_os = "android"))]
+        let paint = if cfg!(target_os = "macos")
+            && self.glass_labels
+            && aligned
+            && transform.matrix2.y_axis.y > 0.
+            && transform.matrix2.x_axis.x == transform.matrix2.y_axis.y
+        {
+            let scale = transform.matrix2.y_axis.y;
+            let x = transform.transform_point2(origin).x;
+            TextPaint::System {
+                scale,
+                dark: self.dark,
+                phase: (x - x.round()) / scale,
+                blend,
+            }
+        } else {
+            lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg))
+        };
         PreparedParagraph::draw(
             &layout.paragraph,
             &layout.runs,
             self.canvas,
             color,
-            if cfg!(target_os = "macos")
-                && self.glass_labels
-                && aligned
-                && transform.matrix2.y_axis.y > 0.
-                && transform.matrix2.x_axis.x == transform.matrix2.y_axis.y
-            {
-                let scale = transform.matrix2.y_axis.y;
-                let x = transform.transform_point2(origin).x;
-                TextPaint::System {
-                    scale,
-                    dark: self.dark,
-                    phase: (x - x.round()) / scale,
-                    blend,
-                }
-            } else {
-                lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg))
-            },
+            paint,
             4 * 1024 * 1024,
         )
         .expect("prepare Nori UI text");

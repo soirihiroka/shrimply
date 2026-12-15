@@ -463,7 +463,7 @@ impl Scene {
             };
             let generated_transition =
                 shrimply_visual_core::generated::transition(item, time, false);
-            let mut motion_blur = shrimply_visual_core::motion_blur::sample_transforms(
+            let mut motion_blur = shrimply_visual_core::motion_blur::relative_transforms(
                 shrimply_visual_core::motion_blur::Request {
                     project,
                     item: motion_blur_item,
@@ -479,13 +479,7 @@ impl Scene {
                     self.sampled_audio.push(audio.clone());
                     audio
                 },
-            )
-            .and_then(|samples| {
-                panko_geometry::relative_motion_transforms(
-                    motion_blur_transform.composed(),
-                    samples,
-                )
-            });
+            );
             let vector_source = matches!(
                 item.content,
                 VideoItemContent::Shape(_)

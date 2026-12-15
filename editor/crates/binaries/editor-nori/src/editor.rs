@@ -1118,7 +1118,17 @@ impl ProjectPreview<'_> {
             None,
         )?;
         #[cfg(target_arch = "wasm32")]
-        let video = Some((view, ImageSampling::Linear));
+        let video = {
+            let size = view.texture().size();
+            let sampling = surface::video_sampling(
+                content,
+                scale,
+                [size.width, size.height],
+                prefs.preview_upsample_method,
+                prefs.preview_downsample_method,
+            );
+            Some((view, sampling))
+        };
         let text = self
             .preview_text
             .filter(|_| media_screen.is_none())

@@ -160,31 +160,41 @@ impl App {
     }
 
     pub(super) fn update_ime(&self) {
-        use winit::window::ImePurpose;
         let field = self.text_field();
         let enabled = self.accepts_text() && !field.is_some_and(TextField::is_read_only);
-        self.window_host().set_ime(enabled.then(|| {
-            if field.is_some_and(TextField::is_password) {
+        let password = field.is_some_and(TextField::is_password);
+        let caret = if self.code_focused() {
+            self.focused_code().map(|draft| draft.caret)
+        } else if enabled && self.text_target().is_some() {
+            field.and_then(TextField::caret_window_bounds)
+        } else {
+            None
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let origin = caret.map_or(Vec2::ZERO, |r| r.min) + self.window_host().content_origin();
+            super::browser::input_method(
+                enabled,
+                password,
+                origin.x,
+                origin.y,
+                caret.map_or(1., |r| r.height()),
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use winit::window::ImePurpose;
+            self.window_host().set_ime(enabled.then_some(if password {
                 ImePurpose::Password
             } else {
                 ImePurpose::Normal
+            }));
+            if let Some(rect) = caret {
+                self.window_host().ime_cursor(
+                    rect.min + self.window_host().content_origin(),
+                    rect.size().max(Vec2::ONE),
+                );
             }
-        }));
-        if self.code_focused()
-            && let Some(draft) = self.focused_code()
-        {
-            self.window_host().ime_cursor(
-                draft.caret.min + self.window_host().content_origin(),
-                draft.caret.size().max(Vec2::ONE),
-            );
-        } else if enabled
-            && self.text_target().is_some()
-            && let Some(mapped) = field.and_then(TextField::caret_window_bounds)
-        {
-            self.window_host().ime_cursor(
-                mapped.min + self.window_host().content_origin(),
-                mapped.size().max(Vec2::ONE),
-            );
         }
     }
 
@@ -1038,7 +1048,7 @@ impl App {
                 TouchEventResult::Pending => {
                     self.capture_text_touch(target, change);
                     if matches!(target, TextTarget::Field(_)) && in_scroll {
-                        self.ui.touch_scroll.begin(change.id, point, now);
+                        self.ui.touch_scroll.begin(change.id, point, now, None);
                         return Some(false);
                     }
                     return Some(target != TextTarget::PreviewOcr);

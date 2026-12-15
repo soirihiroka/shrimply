@@ -3815,6 +3815,7 @@ dependencies = [
 name = "ika"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph_rasterizer",
  "ika-2d",
  "ika-animation",
  "ika-compositing",

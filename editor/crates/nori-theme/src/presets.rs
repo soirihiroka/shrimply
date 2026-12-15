@@ -131,16 +131,12 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
             duration: Duration::from_millis(130),
             easing: panko_interpolation::ease_out_cubic,
         },
-        shadow: 7.0,
-        scrim: Color {
-            a: 0.38,
-            ..Color::BLACK
-        },
         outer_padding: |size| {
             let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
             let minimum = Vec2::new(30.0, 20.0);
             minimum + (Vec2::splat(120.0) - minimum) * progress
         },
+        ..ModalStyle::DEFAULT
     },
     scroll_behavior: ScrollBehavior {
         overshoot_limit: Some(OVERSHOOT_MAX_DISTANCE as f32),
@@ -230,6 +226,7 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
     },
     modal: ModalStyle {
         bottom_sheet: math::material_bottom_sheet,
+        border: Color::TRANSPARENT,
         // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
         transition: ModalTransition::ZoomIn(0.8),
         motion: Timing {

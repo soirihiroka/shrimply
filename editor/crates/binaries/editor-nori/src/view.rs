@@ -85,7 +85,8 @@ pub fn draw(
     ));
     let content_bounds = Rect::from_min_size(Vec2::ZERO, size);
     let painter = Painter::themed(&canvas, &theme);
-    let radius = theme.window_radius;
+    let maximized = window.fills_surface();
+    let radius = if maximized { 0. } else { theme.window_radius };
     let corners = painter.corners(content_bounds, radius);
     if inset > 0. {
         let ink = Color::<f32>::BLACK;
@@ -100,8 +101,7 @@ pub fn draw(
     }
     if gpu.transparent_surface
         && (inset > 0. || (!window.uses_client_shadow() && !cfg!(target_os = "macos")))
-        && !window.native().is_maximized()
-        && window.native().fullscreen().is_none()
+        && !maximized
     {
         canvas.clip_rect(ika_rect(content_bounds), corners);
     }
@@ -131,7 +131,6 @@ pub fn draw(
     let editing = matches!(app.screen, Screen::Editor(_));
     let launcher_layout =
         matches!(app.screen, Screen::Launcher(_)).then(|| app.launcher_layout(size));
-    let maximized = app.maximized() || window.native().fullscreen().is_some();
     let header_style = app.header_style();
     let native_caption = window.native_caption_insets();
     let buttons = prefs.buttons.for_header(header_style);

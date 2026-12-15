@@ -37,9 +37,11 @@ __pycache__/
 !/flake.lock
 !/compute-server/uv.lock
 !/docs/bun.lock
+!/editor/crates/binaries/editor-nori/web/bun.lock
 !/editor/crates/media/visual/manim/manim-bridge/python/uv.lock
 /docs/build/
 /docs/node_modules/
+/editor/crates/binaries/editor-nori/web/node_modules/
 /.cloudflare/cache/
 *.options
 *.target

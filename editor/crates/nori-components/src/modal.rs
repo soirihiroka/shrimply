@@ -363,12 +363,9 @@ impl Modal {
                     }
                 }
                 if !glass {
-                    frame.painter.stroke_inside(
-                        shell,
-                        radius,
-                        1.0,
-                        Color::<f32>::WHITE.alpha_multiply(0.07),
-                    );
+                    frame
+                        .painter
+                        .stroke_inside(shell, radius, 1.0, style.border);
                 }
             },
         );

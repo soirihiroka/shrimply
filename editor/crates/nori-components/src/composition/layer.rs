@@ -243,7 +243,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
                             .any(|t| t.contains(controls.glass_to_local.transform_point2(p.point)))
                 })
                 .map(|p| (p.start, p.end.is_some())),
-            hover: pointer.and_then(|point| {
+            hover: pointer.filter(|_| !controls.touch).and_then(|point| {
                 let point = transform.transform_point2(point);
                 self.targets
                     .iter()

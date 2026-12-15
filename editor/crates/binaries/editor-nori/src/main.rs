@@ -93,7 +93,7 @@ async fn launch() -> Result<(), String> {
             "WebGPU initialization failed. Check hardware acceleration and browser support. {e}"
         )
     })?;
-    for family in ["Noto Sans", "Urbanist", "JetBrains Mono"] {
+    for &(family, _) in shrimply_inspector_core::font_cache::BUNDLED {
         activate_browser_family(family).await?;
     }
     ika::fonts::portable::configure_web_fonts("Noto Sans", "JetBrains Mono");

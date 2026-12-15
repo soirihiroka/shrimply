@@ -24,9 +24,7 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub layout: &'a TrackLayout,
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: &'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub beats: &'a BeatMap,
-    #[cfg(not(target_arch = "wasm32"))]
     pub beat_grid_enabled: bool,
     pub selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],
@@ -143,7 +141,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         if let Some(gap) = input.selected_gap {
             draw_selected_gap(&draw, gap);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if input.beat_grid_enabled {
             beat_grid::draw(&draw, input.beats, content_height);
         }

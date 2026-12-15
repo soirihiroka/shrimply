@@ -80,10 +80,12 @@ float4 outline_layer(float2 uv, float4 source, float sigma, float alpha_gain, fl
 
 [[vk::binding(4, 1)]] StructuredBuffer<float> layer_values;
 
-float4 blend_layer(float4 source, float4 destination, uint mode) {
+float4 blend_layer(float4 source, float4 destination, uint mode, float2 pixel) {
     Color front = color_unpremultiply(color(source.r, source.g, source.b, source.a));
     Color back = color_unpremultiply(color(destination.r, destination.g, destination.b, destination.a));
-    let result = color_premultiply(blend_over(front, back, LayerBlendMode(mode), front.a, true));
+    let xy = uint2(pixel);
+    let alpha = layer_opacity(front.a, 1.0, LayerBlendMode(mode), 0u, xy.x + (xy.y << 16));
+    let result = color_premultiply(blend_over(front, back, LayerBlendMode(mode), alpha, true));
     return float4(result.r, result.g, result.b, result.a);
 }
 
@@ -279,7 +281,7 @@ float4 material(SurfaceInput input) {
             let linear_space = settings.w != 0.0;
             let foreground = for_compositing(source, linear_space) * opacity;
             let background = for_compositing(backdrop(input.pixel), linear_space);
-            return from_compositing(blend_layer(foreground, background, uint(settings.z)), linear_space);
+            return from_compositing(blend_layer(foreground, background, uint(settings.z), input.pixel), linear_space);
         }
         case 2u: {
             let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
@@ -364,6 +366,17 @@ float4 material(SurfaceInput input) {
         case 17u: {
             let noise = turbulence(input.uv, settings.z != 0.0, settings.w != 0.0);
             return float4(noise.rgb, noise.a * opacity);
+        }
+        case 18u: {
+            // HWUI StretchEffect.cpp, in normalized viewport coordinates.
+            // Mirror the sampling curve for pulls at the bottom edge.
+            static const float INTERPOLATION_STRENGTH_VALUE = 0.7;
+            let distance = abs(settings.z);
+            let offset = settings.z > 0.0 ? 1.0 - input.uv.y : input.uv.y;
+            let variation = lerp(1.0, offset, INTERPOLATION_STRENGTH_VALUE);
+            let y = 1.0 / (1.0 + distance) - offset / (1.0 + distance * variation);
+            let uv = float2(input.uv.x, settings.z > 0.0 ? y : 1.0 - y);
+            return straight(ika_surface_layer.SampleLevel(image_sampler, uv, 0.0) * opacity);
         }
         default: {
             let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);

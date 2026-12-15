@@ -1,10 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
 use panko_media as math;
+mod generator;
+pub use generator::Generator;
 pub use shrimply_project_document::project;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod beat;
-#[cfg(not(target_arch = "wasm32"))]
 mod beat_math;
 #[cfg(not(target_arch = "wasm32"))]
 mod codec;
@@ -39,7 +38,6 @@ pub fn atempo_spec(playback_speed: panko_core::Fraction) -> String {
     spec
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_json_hash(hasher: &mut impl std::hash::Hasher, value: &impl serde::Serialize) {
     struct HashWriter<'a, H>(&'a mut H);
     impl<H: std::hash::Hasher> std::io::Write for HashWriter<'_, H> {
@@ -54,8 +52,7 @@ pub(crate) fn write_json_hash(hasher: &mut impl std::hash::Hasher, value: &impl 
     serde_json::to_writer(HashWriter(hasher), value).expect("audio settings must serialize");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn json_hash(value: &impl serde::Serialize) -> u64 {
+pub fn json_hash(value: &impl serde::Serialize) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     write_json_hash(&mut hasher, value);
     std::hash::Hasher::finish(&hasher)
@@ -72,22 +69,6 @@ pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
     file.write_all(bytes)?;
     file.persist(path)?;
     Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn project_audio_items(
-    project: &project::Project,
-) -> impl Iterator<Item = &project::AudioItem> {
-    project
-        .audio_tracks
-        .iter()
-        .chain(
-            project
-                .folded_sequences
-                .iter()
-                .flat_map(|sequence| &sequence.audio_tracks),
-        )
-        .flat_map(|track| &track.items)
 }
 
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]

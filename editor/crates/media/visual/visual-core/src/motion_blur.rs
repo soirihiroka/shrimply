@@ -21,7 +21,7 @@ pub struct Request<'a> {
 
 /// Sample the item's transform at the existing rational shutter positions.
 /// Content/media and modifier animation remain at the current frame time.
-pub fn sample_transforms(
+pub fn relative_transforms(
     request: Request<'_>,
     expressions: &mut TransformExpressionCache,
     mut audio: impl FnMut(Time) -> FrameAudioAnalysis,
@@ -74,5 +74,5 @@ pub fn sample_transforms(
         }
     })
     .collect();
-    (!transforms.iter().all(|sample| *sample == current)).then_some(transforms)
+    panko_geometry::relative_motion_transforms(current, transforms)
 }

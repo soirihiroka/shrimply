@@ -56,7 +56,6 @@ pub struct Request<'a> {
     pub folded_drag: Option<&'a crate::folded_sequence::FoldedDrag>,
     pub dragged_group: Option<&'a crate::items::DraggedGroup>,
     pub resize_drag: Option<&'a crate::items::ResizeDrag>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub beats: Option<(
         &'a crate::audio::beat::BeatMap,
         u64,
@@ -79,7 +78,6 @@ pub struct Cache {
     source_revision: u64,
     expanded_paths: Vec<Vec<uuid::Uuid>>,
     ignored: HashSet<uuid::Uuid>,
-    #[cfg(not(target_arch = "wasm32"))]
     beats_key: Option<(u64, u64, u64)>,
     beats: Vec<Time>,
     drag_key: Option<DragCacheKey>,
@@ -207,7 +205,6 @@ pub fn update(
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     let beats_changed = {
         let next_key = request
             .beats
@@ -225,8 +222,6 @@ pub fn update(
             false
         }
     };
-    #[cfg(target_arch = "wasm32")]
-    let beats_changed = false;
 
     let ignored_changed = if let Some(key) = &cache.drag_key {
         key.items.len() != cache.ignored.len()

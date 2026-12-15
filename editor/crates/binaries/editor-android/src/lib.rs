@@ -9,6 +9,14 @@ use jni::{
 pub use shrimply_editor_nori::android_main;
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_frameReady(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+) {
+    shrimply_editor_nori::frame_ready();
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NoriActivity_requestBack(
     _: EnvUnowned<'_>,
     _: JObject<'_>,
