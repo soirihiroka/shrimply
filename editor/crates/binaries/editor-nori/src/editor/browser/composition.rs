@@ -514,6 +514,12 @@ impl Video {
                 }))
     }
 
+    pub fn uses_external_textures(&self) -> bool {
+        !self.samples.frames.is_empty() && self.samples.frames.values().all(|sample| {
+            matches!(sample, Ok(BrowserSample::Hardware(frame)) if frame.external_texture().is_some())
+        })
+    }
+
     pub fn needs_frame(&self, state: player_state::Snapshot) -> bool {
         self.rendered.is_none_or(|(last, _)| last != state) || self.pending()
     }

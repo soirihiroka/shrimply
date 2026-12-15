@@ -1596,6 +1596,8 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             crate::startup_error(&error);
             self.error = Some(error);
+            event_loop.exit();
+            return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.inspector_backend {
@@ -1895,6 +1897,8 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
         let mut paced = std::mem::take(&mut self.ui.deferred_redraw);
+        #[cfg(target_arch = "wasm32")]
+        let mut playback_due = false;
         let mut redraw = false;
         #[cfg(target_os = "macos")]
         if let Some(command) = self.ui.pending_menu_command.take() {
@@ -1976,6 +1980,11 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             if self.export.is_none() {
                 let state = player_state::snapshot(&editor.session.player_state);
+                playback_due = changed
+                    && state.playing
+                    && !state.scrubbing
+                    && editor.media.video.needs_frame(state)
+                    && editor.media.video.uses_external_textures();
                 if let Err(e) = editor.media.audio(&editor.session.project.borrow(), state) {
                     self.status = e;
                     player_state::set_playing(&editor.session.player_state, false);
@@ -2073,6 +2082,15 @@ impl App {
         #[cfg(target_os = "android")]
         if redraw || paced {
             self.request_android_frame();
+        }
+        // The playback timer already woke us at the project frame boundary.
+        // Imported decoder textures can be presented without waiting another
+        // refresh. Keep slower copies paced by the browser's animation frame.
+        #[cfg(target_arch = "wasm32")]
+        if playback_due && !self.ui.occluded {
+            self.redraw(event_loop);
+            redraw = false;
+            paced = false;
         }
         #[cfg(not(target_os = "android"))]
         if !self.ui.occluded {
@@ -2652,9 +2670,6 @@ impl App {
             }
             WindowEvent::RedrawRequested => {
                 self.redraw(event_loop);
-                if self.error.is_some() {
-                    event_loop.exit();
-                }
                 return;
             }
             WindowEvent::CursorLeft { .. } if self.ui.gesture.pointer_lock().is_some() => return,

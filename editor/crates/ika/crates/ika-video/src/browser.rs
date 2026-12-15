@@ -877,6 +877,9 @@ impl BrowserDecoder {
             slot.target = Some((micros, mode));
             slot.lookahead = None;
         }
+        let local_forward = |from: f64, to: f64| {
+            (0.0..=(super::LOCAL_FORWARD_DECODE_SECONDS * 1_000_000) as f64).contains(&(to - from))
+        };
         let advancing = playback && slot.playback_time.is_some_and(|time| time < micros);
         slot.playback_time = playback.then_some(micros);
         let mut late_frame = false;
@@ -932,12 +935,7 @@ impl BrowserDecoder {
                                 late_frame = !self.require_current
                                     && advancing
                                     && requested_mode == Some(Mode::Playback)
-                                    && requested_at.is_some_and(|time| {
-                                        time <= micros
-                                            && micros - time
-                                                <= (super::LOCAL_FORWARD_DECODE_SECONDS * 1_000_000)
-                                                    as f64
-                                    })
+                                    && requested_at.is_some_and(|time| local_forward(time, micros))
                                     && decoded.timestamp <= micros;
                                 slot.current = Some(decoded);
                             }
@@ -1119,10 +1117,14 @@ impl BrowserDecoder {
             slot.queued = Some(match slot.ahead.take() {
                 Some((at, pending)) if at == request_time => pending,
                 other => {
-                    if other.is_some() {
+                    // Dropping a late reply closes the frame. Aborting an in-flight
+                    // forward decode also forces a seek back to the keyframe.
+                    if other.is_some_and(|(at, _)| !local_forward(at, request_time)) {
                         cancel(&worker, &slot.worker_key, false);
                     }
-                    if let Some(previous) = &slot.current {
+                    if let Some(previous) = &slot.current
+                        && (!playback || !self.require_current || exact)
+                    {
                         set(&sample, "previous", &JsValue::from_f64(previous.timestamp))?;
                     }
                     PendingFrame(worker.send(next_id(), &sample)?)
