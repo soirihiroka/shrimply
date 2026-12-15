@@ -6,13 +6,11 @@ pub use nori::input::LONG_PRESS_DELAY as LONG_PRESS_TIMEOUT;
 use panko::{Affine2, Color, Vec2, vec2};
 use panko_geometry::Rect;
 
-// AOSP ViewConfiguration.DOUBLE_TAP_TIMEOUT (300ms).
-pub const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
+pub use nori_input::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 // AOSP Editor.InsertionHandleView.DELAY_BEFORE_HANDLE_FADES_OUT (4000ms).
 pub const HANDLE_FADE_DELAY: Duration = Duration::from_millis(4000);
-// AOSP ViewConfiguration.TOUCH_SLOP (8dp).
-pub const TOUCH_SLOP: f32 = 8.0;
-pub const DOUBLE_TAP_SLOP: f32 = 24.0;
+pub use nori_input::TOUCH_SLOP;
+
 // AOSP Material text_select_handle_*_mtrl (22dp) and text_handle_min_size (40dp).
 pub const HANDLE_VISUAL_SIZE: f32 = 22.0;
 pub const HANDLE_MIN_TOUCH_SIZE: f32 = 40.0;
@@ -201,7 +199,7 @@ pub(crate) struct TouchState {
     pub(crate) show_toolbar: bool,
     pub(crate) insertion_fade_at: Option<Instant>,
     pub(crate) magnifier_active: bool,
-    pub(crate) last_tap: Option<(Instant, Vec2, u8)>,
+    pub(crate) last_tap: Option<(nori_input::Tap, u8)>,
 }
 
 impl TouchState {

@@ -131,7 +131,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                 let h = sp(h);
                 ui.painter.text(
                     vec2(center, y + h * 0.5),
-                    Align2::CENTER_CENTER,
+                    TextAnchor::Center,
                     label,
                     font,
                     fg,
@@ -214,7 +214,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                                 Vec2::splat(16.),
                             );
                             Icon::new(icon).paint(p, slot, color);
-                            p.system_text_ellipsized(
+                            p.text_ellipsized(
                                 Rect::from_xywh(
                                     row.left() + 14.,
                                     row.top(),

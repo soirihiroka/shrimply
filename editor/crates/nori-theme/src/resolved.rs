@@ -1,5 +1,5 @@
 //! Immutable theme snapshots. Each tree can use its own style and scheme.
-use crate::{ButtonAppearance, Colors, Style, Tokens};
+use crate::{ButtonAppearance, ButtonSurface, ButtonVisual, Colors, Style, Tokens};
 use panko::Color;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,15 +20,30 @@ pub struct ResolvedTheme {
 
 impl ResolvedTheme {
     pub fn new(style: Style, dark: bool) -> Self {
-        let tokens = style.tokens(dark, None);
-        let base = Colors::new(dark);
-        let colors = tokens
-            .palette
-            .map_or(base, |p| base.with_platform_palette(p));
-        Self::from_tokens(style, tokens, colors)
+        Self::from_tokens(style, dark, style.tokens(dark, None))
     }
 
-    pub fn from_tokens(style: Style, tokens: Tokens, colors: Colors) -> Self {
+    pub fn from_tokens(style: Style, dark: bool, tokens: Tokens) -> Self {
+        let base = Colors::new(dark);
+        let mut colors = tokens
+            .palette
+            .map_or(base, |p| base.with_platform_palette(p));
+        if style != Style::MaterialExpressive
+            && let Some(accent) = tokens.accent
+        {
+            colors.accent_bg = Color::from(accent);
+            // Keep white marks on standard system accents, black on bright accents.
+            colors.accent_fg = if Color::from_srgba(colors.accent_bg.to_array()).to_oklab().l < 0.75
+            {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+        }
+        Self::resolve(style, tokens, colors)
+    }
+
+    fn resolve(style: Style, tokens: Tokens, colors: Colors) -> Self {
         let shell = tokens.surfaces;
         // libadwaita --standalone-color-oklab is constant for a theme snapshot.
         let standalone_accent = if style == Style::Adwaita {
@@ -145,7 +160,7 @@ impl ResolvedTheme {
         colors.window_bg = Color::<f32>::BLACK.alpha_multiply(0.7);
         colors.window_fg = Color::<f32>::WHITE.alpha_multiply(0.9);
         let mut resolved =
-            Self::from_tokens(self.style, tokens, colors).with_glass_settings(self.glass);
+            Self::resolve(self.style, tokens, colors).with_glass_settings(self.glass);
         if !self.active_window {
             // `colors.headerbar_fg` was inherited from `self.colors` (already dimmed);
             // avoid dimming it a second time when re-applying inactive roles.
@@ -378,33 +393,30 @@ impl crate::Theme for ResolvedTheme {
         )
     }
 
-    fn action_glass(&self) -> Option<crate::GlassStyle> {
-        if !self.active_window {
-            return None;
+    fn action_surface(&self) -> ButtonSurface {
+        if self.style == Style::LiquidGlass && !self.active_window {
+            return ButtonSurface::Bordered {
+                fill: crate::rgb(if self.colors.dark { 0x424242 } else { 0xf3f3f3 }),
+                border: Color::<f32>::BLACK.alpha_multiply(if self.colors.dark {
+                    0.28
+                } else {
+                    0.09
+                }),
+                width: 0.5,
+            };
         }
-        // Matches macOS 27 NSGlassEffectView DLCAFilter:
-        // crisp low blur (~3.5..6.5pt), strong 18pt edge refraction, and low
-        // face tint so light-mode glass visibly refracts scrolled content.
         let (base, clear, frosted) = if self.colors.dark {
             (crate::rgb(0x323236), 0.14, 0.42)
         } else {
             (Color::WHITE, 0.16, 0.42)
         };
-        self.frosted_glass(base, clear, frosted, 4.5, 18.)
-    }
-
-    fn action_pill_fallback(&self) -> (Color, Color, f32) {
-        if self.style == Style::LiquidGlass && !self.active_window {
-            let fill = crate::rgb(if self.colors.dark { 0x424242 } else { 0xf3f3f3 });
-            let seam =
-                Color::<f32>::BLACK.alpha_multiply(if self.colors.dark { 0.28 } else { 0.09 });
-            (fill, seam, 0.5)
-        } else {
-            (
-                self.colors.card_bg,
-                self.colors.border.alpha_multiply(0.8),
-                1.,
-            )
+        if let Some(glass) = self.frosted_glass(base, clear, frosted, 4.5, 18.) {
+            return ButtonSurface::Glass(glass);
+        }
+        ButtonSurface::Bordered {
+            fill: self.colors.card_bg,
+            border: self.colors.border.alpha_multiply(0.8),
+            width: 1.,
         }
     }
 
@@ -439,7 +451,7 @@ impl crate::Theme for ResolvedTheme {
         style
     }
 
-    fn draw_button(&self, painter: &mut dyn crate::ButtonPainter, mut input: crate::ButtonInput) {
+    fn button_visual(&self, mut input: crate::ButtonInput) -> ButtonVisual {
         if self.style == Style::LiquidGlass {
             if input.radius == crate::Radius::Style
                 && input.style.variant != crate::ButtonVariant::Text
@@ -450,65 +462,44 @@ impl crate::Theme for ResolvedTheme {
                 crate::ButtonVariant::Action => {
                     let mut appearance = self.button_appearance();
                     appearance.pressed_scale = 1.06;
-                    let fill_opacity = if input.state.disabled { 0.42 } else { 1. };
-                    let draw_fallback = |painter: &mut dyn crate::ButtonPainter| {
-                        let (fill, border, width) = self.action_pill_fallback();
-                        painter.fill(fill.alpha_multiply(fill_opacity));
-                        painter.outline(border.alpha_multiply(fill_opacity), width);
-                    };
-                    if !self.active_window {
-                        // macOS 27 unfocused Liquid Glass buttons (prominent and neutral alike)
-                        // flatten to the same uniform muted pill with no drop shadow or refraction.
-                        let fg = self
-                            .colors
-                            .window_fg
-                            .alpha_multiply(if input.state.disabled { 0.38 } else { 0.45 });
-                        painter.geometry(appearance, crate::Radius::Full, fg, false);
-                        draw_fallback(painter);
-                        painter.state_layer();
-                        return;
-                    }
-                    let (tinted, foreground) = match input.style.color {
-                        crate::ButtonColor::Primary => {
+                    // Inactive windows use the same muted pill for every action.
+                    let (tint, foreground) = match input.style.color {
+                        crate::ButtonColor::Primary if self.active_window => {
                             (Some(self.palette.primary), self.palette.on_primary)
                         }
-                        crate::ButtonColor::Error => {
+                        crate::ButtonColor::Error if self.active_window => {
                             (Some(self.palette.error), self.palette.on_error)
                         }
                         _ => (None, self.colors.window_fg),
                     };
-                    let fg_opacity = if input.state.disabled { 0.38 } else { 1. };
-                    painter.geometry(
-                        appearance,
-                        crate::Radius::Full,
-                        foreground.alpha_multiply(fg_opacity),
-                        false,
-                    );
-                    if let Some(tint_color) = tinted {
+                    let surface = if let Some(color) = tint {
                         let (clear, frosted) = if self.colors.dark {
                             (0.76, 0.90)
                         } else {
                             (0.88, 0.96)
                         };
-                        if let Some(mut glass) =
-                            self.frosted_glass(tint_color, clear, frosted, 4.5, 16.)
-                        {
-                            glass.tint = glass.tint.alpha_multiply(fill_opacity);
-                            painter.glass(glass, fill_opacity);
-                        } else {
-                            painter.fill(tint_color.alpha_multiply(fill_opacity));
-                        }
-                    } else if let Some(mut glass) = self.action_glass() {
-                        glass.tint = glass.tint.alpha_multiply(fill_opacity);
-                        painter.glass(glass, fill_opacity);
+                        self.frosted_glass(color, clear, frosted, 4.5, 16.)
+                            .map_or(ButtonSurface::Fill(color), ButtonSurface::Glass)
                     } else {
-                        draw_fallback(painter);
-                    }
-                    painter.state_layer();
-                    if input.state.focused {
-                        painter.outline(self.colors.accent_bg, 2.);
-                    }
-                    return;
+                        self.action_surface()
+                    };
+                    let opacity = if input.state.disabled {
+                        0.38
+                    } else if self.active_window {
+                        1.
+                    } else {
+                        0.45
+                    };
+                    return ButtonVisual {
+                        appearance,
+                        radius: crate::Radius::Full,
+                        foreground: foreground.alpha_multiply(opacity),
+                        raised: false,
+                        surface,
+                        surface_opacity: if input.state.disabled { 0.42 } else { 1. },
+                        focus: (self.active_window && input.state.focused)
+                            .then_some(self.colors.accent_bg),
+                    };
                 }
                 crate::ButtonVariant::Surface => {
                     let opacity = if input.state.disabled { 0.5 } else { 1. };
@@ -517,18 +508,15 @@ impl crate::Theme for ResolvedTheme {
                         crate::ButtonColor::Error => self.palette.error,
                         crate::ButtonColor::Neutral => self.colors.window_fg,
                     };
-                    painter.geometry(
-                        self.button_appearance(),
-                        input.radius,
-                        fg.alpha_multiply(opacity),
-                        false,
-                    );
-                    painter.fill(self.colors.card_bg.alpha_multiply(opacity));
-                    painter.state_layer();
-                    if input.state.focused {
-                        painter.outline(self.colors.accent_bg, 2.);
-                    }
-                    return;
+                    return ButtonVisual {
+                        appearance: self.button_appearance(),
+                        radius: input.radius,
+                        foreground: fg.alpha_multiply(opacity),
+                        raised: false,
+                        surface: ButtonSurface::Fill(self.colors.card_bg),
+                        surface_opacity: opacity,
+                        focus: input.state.focused.then_some(self.colors.accent_bg),
+                    };
                 }
                 crate::ButtonVariant::Tool => {
                     if input.state.selected {
@@ -556,7 +544,7 @@ impl crate::Theme for ResolvedTheme {
         {
             palette.primary = self.standalone_accent;
         }
-        crate::button::themed_button(painter, input, palette, self.button_appearance());
+        crate::button::themed_button(input, palette, self.button_appearance())
     }
 
     fn modal_style(&self) -> crate::ModalStyle {
@@ -592,13 +580,8 @@ impl crate::Theme for ResolvedTheme {
         self.style.scroll_behavior()
     }
 
-    fn draw_scroll_effect(
-        &self,
-        painter: &mut dyn crate::ScrollEffectPainter,
-        effect: crate::ScrollEffect,
-    ) {
-        self.style
-            .draw_scroll_effect(painter, effect, self.palette());
+    fn scroll_visual(&self, effect: crate::ScrollEffect) -> crate::ScrollVisual {
+        self.style.scroll_visual(effect, self.palette())
     }
 
     fn stepper_style(&self) -> crate::StepperStyle {

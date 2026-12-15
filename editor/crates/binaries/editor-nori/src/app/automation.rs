@@ -1,9 +1,9 @@
 use super::*;
 use crate::inspect::{self, Command as Request, Target};
+use nori::input::{TouchChange, TouchPhase};
 use serde_json::{Value, json};
 use winit::{
-    dpi::PhysicalPosition,
-    event::{DeviceId, MouseButton, MouseScrollDelta, Touch, TouchPhase},
+    event::MouseButton,
     keyboard::{Key, NamedKey},
 };
 
@@ -178,8 +178,6 @@ impl App {
             } => {
                 let start = self.target(target)?;
                 let delta = Vec2::from_array(delta);
-                let scale = self.window().scale_factor();
-                let origin = self.window_host().content_origin();
                 let button = if middle {
                     MouseButton::Middle
                 } else {
@@ -188,49 +186,36 @@ impl App {
                 let step = |app: &mut Self, point: Vec2, phase| {
                     if touch {
                         app.touch(
-                            Touch {
-                                device_id: DeviceId::dummy(),
-                                phase,
-                                location: PhysicalPosition::new(
-                                    f64::from(point.x + origin.x) * scale,
-                                    f64::from(point.y + origin.y) * scale,
-                                ),
-                                force: None,
+                            TouchChange {
                                 id: 0,
+                                point,
+                                phase,
                             },
                             event_loop,
                         );
                     } else {
                         match phase {
-                            TouchPhase::Started => {
+                            TouchPhase::Begin => {
                                 app.motion(point);
                                 app.mouse(event_loop, button, true, false);
                             }
-                            TouchPhase::Moved => app.motion(point),
-                            TouchPhase::Ended => app.mouse(event_loop, button, false, false),
-                            TouchPhase::Cancelled => {}
+                            TouchPhase::Move => app.motion(point),
+                            TouchPhase::End => app.mouse(event_loop, button, false, false),
+                            TouchPhase::Cancel => {}
                         }
                     }
                     app.redraw(event_loop);
                 };
-                step(self, start, TouchPhase::Started);
+                step(self, start, TouchPhase::Begin);
                 for index in 1..=4 {
-                    step(
-                        self,
-                        start + delta * (index as f32 / 4.0),
-                        TouchPhase::Moved,
-                    );
+                    step(self, start + delta * (index as f32 / 4.0), TouchPhase::Move);
                 }
-                step(self, start + delta, TouchPhase::Ended);
+                step(self, start + delta, TouchPhase::End);
                 Ok(Value::Null)
             }
             Request::Scroll { target, delta } => {
                 self.motion(self.target(target)?);
-                let scale = self.window().scale_factor();
-                self.scroll(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
-                    f64::from(delta[0]) * scale,
-                    f64::from(delta[1]) * scale,
-                )));
+                self.scroll_pixels(Vec2::from_array(delta), TouchPhase::Move);
                 self.redraw(event_loop);
                 Ok(Value::Null)
             }

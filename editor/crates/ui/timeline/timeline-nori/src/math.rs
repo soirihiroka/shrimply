@@ -243,24 +243,19 @@ pub fn track_button_bounds_for_row(
 }
 
 /// Pan and zoom in one operation, preserving the time under the moving centroid.
-pub fn touch_transform(
+pub fn transform_view(
     view: &mut crate::TimelineViewState,
-    previous: crate::Vec2,
-    center: crate::Vec2,
-    scale: f32,
+    gesture: nori::input::TransformGesture,
     minimum: f64,
 ) {
-    if !scale.is_finite() || scale <= 0.0 || !previous.is_finite() || !center.is_finite() {
-        return;
-    }
     zoom_and_pan_x(
         view,
-        previous.x.into(),
-        center.x.into(),
-        scale.into(),
+        gesture.anchor.x.into(),
+        (gesture.anchor.x + gesture.pan.x).into(),
+        gesture.scale,
         minimum,
     );
-    view.scroll_y = (view.scroll_y - f64::from(center.y - previous.y)).max(0.0);
+    view.scroll_y = (view.scroll_y - f64::from(gesture.pan.y)).max(0.0);
 }
 
 /// Match the shared painted playhead handle, including its triangular tip.

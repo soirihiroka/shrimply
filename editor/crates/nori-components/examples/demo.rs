@@ -35,7 +35,7 @@ use nori_winit::{ResizeBorder, WindowBuilder, WindowHost};
 use panko::{Affine2, Color};
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
     window::{CursorIcon, Window, WindowId},
@@ -161,7 +161,7 @@ enum Action {
     ExpanderReset,
     ExpanderSwitch,
     ExpanderSlider,
-    GroupAction(u8),
+    GroupTool(u8),
     StandalonePrimary,
     StandaloneNeutral,
     StandaloneError,
@@ -328,9 +328,7 @@ struct DemoState {
     modal: ModalState<ActiveModal>,
     refresh_until: Option<Instant>,
     refresh_count: u32,
-    trackpad_active: bool,
-    trackpad_momentum: bool,
-    last_trackpad_end: Option<Instant>,
+    scroll_session: nori::input::scroll::ScrollSession,
     controls: Controls<Action>,
     arena: FrameArena,
     pointer: Pointer,
@@ -387,9 +385,7 @@ impl Default for DemoState {
             modal: ModalState::default(),
             refresh_until: None,
             refresh_count: 0,
-            trackpad_active: false,
-            trackpad_momentum: false,
-            last_trackpad_end: None,
+            scroll_session: Default::default(),
             controls: Controls::default(),
             arena: FrameArena::default(),
             pointer: Pointer::default(),
@@ -420,6 +416,56 @@ impl DemoState {
     fn refreshing(&self) -> bool {
         self.refresh_until
             .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn scroll_event(&mut self, event: nori::input::scroll::ScrollEvent, dy: f32) {
+        use nori::input::scroll::ScrollEvent;
+        if let ScrollEvent::Delta(input) = event {
+            let behavior = self.theme().scroll_behavior();
+            let refreshing = self.refreshing();
+            let list = if let Some(dropdown) = &mut self.dropdown {
+                &mut dropdown.state.list
+            } else if self.modal.current() == Some(&ActiveModal::Sheet) {
+                &mut self.sheet_scroll
+            } else if self.modal.is_active() {
+                return;
+            } else if self
+                .pointer
+                .position
+                .zip(self.sidebar_bounds)
+                .is_some_and(|(p, r)| r.contains(p))
+            {
+                &mut self.sidebar_scroll
+            } else if input == ScrollInput::Gesture {
+                self.scroll.set_scroll_behavior(behavior);
+                self.scroll.scroll(dy, !refreshing);
+                return;
+            } else {
+                &mut self.scroll
+            };
+            list.scroll_view(dy, behavior, input, false);
+            return;
+        }
+        // Release even when the pointer has crossed into another list.
+        for (main, list) in [
+            (true, &mut self.scroll),
+            (false, &mut self.sidebar_scroll),
+            (false, &mut self.sheet_scroll),
+        ]
+        .into_iter()
+        .chain(self.dropdown.as_mut().map(|d| (false, &mut d.state.list)))
+        {
+            match event {
+                ScrollEvent::Begin => list.catch_scroll(),
+                ScrollEvent::End { cancelled } => {
+                    if list.end_gesture(cancelled || !main) {
+                        self.refresh_until = Some(Instant::now() + Duration::from_millis(1200));
+                    }
+                }
+                ScrollEvent::EndMomentum => list.end_momentum(),
+                ScrollEvent::Delta(_) => unreachable!(),
+            }
+        }
     }
 
     fn open_dropdown(&mut self, kind: DropdownKind, trigger: Action) {
@@ -599,7 +645,7 @@ impl DemoState {
                 self.status = "Reset Expander controls".into();
             }
             Action::ExpanderSwitch => self.expander_switch = !self.expander_switch,
-            Action::GroupAction(i) => self.status = format!("Clicked grouped tool #{}", i + 1),
+            Action::GroupTool(i) => self.status = format!("Clicked grouped tool #{}", i + 1),
             Action::StandalonePrimary => self.status = "Clicked Primary action".into(),
             Action::StandaloneNeutral => self.status = "Clicked Neutral action".into(),
             Action::StandaloneError => {
@@ -1697,7 +1743,7 @@ fn draw_scroll_content(
                 .enumerate()
                 {
                     ui.draw(
-                        Button::new(label, Action::GroupAction(i as u8))
+                        Button::new(label, Action::GroupTool(i as u8))
                             .tooltip(label)
                             .style(ButtonStyle::ACTION)
                             .radius(r)
@@ -2258,6 +2304,9 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(focused) => {
                 self.state.window_active = focused;
+                if !focused && let Some(end) = self.state.scroll_session.cancel() {
+                    self.state.scroll_event(end, 0.);
+                }
                 if focused && self.state.follow_system_glass {
                     self.state.glass = system_glass_settings();
                 }
@@ -2426,156 +2475,23 @@ impl ApplicationHandler for App {
                     .host
                     .as_ref()
                     .map_or(1.0, |h| h.native().scale_factor());
-                let behavior = self.state.theme().scroll_behavior();
-                let dy = match delta {
-                    MouseScrollDelta::PixelDelta(pixels) => -pixels.to_logical::<f32>(scale).y,
-                    MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
-                };
-                if let Some(dropdown) = &mut self.state.dropdown {
-                    dropdown.state.list.set_scroll_behavior(behavior);
-                    dropdown
-                        .state
-                        .list
-                        .scroll_view(dy, behavior, ScrollInput::Wheel, false);
-                    self.request_redraw();
-                    return;
-                }
-                if self.state.modal.current() == Some(&ActiveModal::Sheet) {
-                    self.state.sheet_scroll.set_scroll_behavior(behavior);
-                    self.state
-                        .sheet_scroll
-                        .scroll_view(dy, behavior, ScrollInput::Wheel, false);
-                    self.request_redraw();
-                    return;
-                }
-                if self.state.modal.is_active() {
-                    return;
-                }
-                let over_sidebar = self
-                    .state
-                    .pointer
-                    .position
-                    .zip(self.state.sidebar_bounds)
-                    .is_some_and(|(pt, r)| r.contains(pt));
-                if over_sidebar {
-                    self.state.sidebar_scroll.set_scroll_behavior(behavior);
-                    let input = match delta {
-                        MouseScrollDelta::PixelDelta(_) => ScrollInput::Gesture,
-                        MouseScrollDelta::LineDelta(_, _) => ScrollInput::Wheel,
-                    };
-                    if input == ScrollInput::Gesture && phase != TouchPhase::Cancelled {
-                        self.state.sidebar_scroll.scroll(dy, false);
-                    } else if input == ScrollInput::Wheel {
-                        self.state.sidebar_scroll.scroll_view(
-                            dy,
-                            behavior,
-                            ScrollInput::Wheel,
-                            false,
-                        );
-                    }
-                    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                        let _ = self
-                            .state
-                            .sidebar_scroll
-                            .end_gesture(phase == TouchPhase::Cancelled);
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                self.state.scroll.set_scroll_behavior(behavior);
                 match delta {
                     MouseScrollDelta::PixelDelta(pixels) => {
-                        let logical = pixels.to_logical::<f32>(scale);
-                        #[cfg(target_os = "macos")]
-                        match nori_winit::macos_scroll_phase() {
-                            Some(nori_winit::MacScrollPhase::Momentum) => {
-                                self.state.trackpad_momentum = true;
-                                if self.state.trackpad_active {
-                                    self.state.trackpad_active = false;
-                                    if self.state.scroll.end_gesture(false) {
-                                        self.state.refresh_until =
-                                            Some(Instant::now() + Duration::from_millis(1200));
-                                    }
-                                }
-                            }
-                            Some(nori_winit::MacScrollPhase::Touch) => {
-                                self.state.scroll.catch_scroll();
-                                self.state.trackpad_momentum = false;
-                                if !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                                    self.state.trackpad_active = true;
-                                }
-                            }
-                            Some(nori_winit::MacScrollPhase::Wheel) => {
-                                self.state.trackpad_momentum = false;
-                                self.state.trackpad_active = false;
-                            }
-                            None if phase == TouchPhase::Started => {
-                                let is_momentum = self
-                                    .state
-                                    .last_trackpad_end
-                                    .is_some_and(|t| t.elapsed() <= Duration::from_millis(80));
-                                self.state.trackpad_momentum = is_momentum;
-                                self.state.trackpad_active = !is_momentum;
-                                if !is_momentum {
-                                    self.state.scroll.catch_scroll();
-                                }
-                            }
-                            None => {}
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        if phase == TouchPhase::Started {
-                            let is_momentum = self
-                                .state
-                                .last_trackpad_end
-                                .is_some_and(|t| t.elapsed() <= Duration::from_millis(40));
-                            self.state.trackpad_momentum = is_momentum;
-                            self.state.trackpad_active = !is_momentum;
-                            if !is_momentum {
-                                self.state.scroll.catch_scroll();
-                            }
-                        }
-                        if phase != TouchPhase::Cancelled && logical.y != 0.0 {
-                            let input = if self.state.trackpad_active {
-                                ScrollInput::Gesture
-                            } else if self.state.trackpad_momentum {
-                                ScrollInput::Momentum
-                            } else {
-                                ScrollInput::Wheel
-                            };
-                            if input == ScrollInput::Gesture {
-                                self.state
-                                    .scroll
-                                    .scroll(-logical.y, !self.state.refreshing());
-                            } else {
-                                self.state
-                                    .scroll
-                                    .scroll_view(-logical.y, behavior, input, false);
-                            }
-                        }
-                        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                            let was_momentum = self.state.trackpad_momentum;
-                            self.state.last_trackpad_end =
-                                (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
-                            self.state.trackpad_active = false;
-                            if was_momentum {
-                                self.state.trackpad_momentum = false;
-                                self.state.scroll.end_momentum();
-                            } else if self
-                                .state
-                                .scroll
-                                .end_gesture(phase == TouchPhase::Cancelled)
-                            {
-                                self.state.refresh_until =
-                                    Some(Instant::now() + Duration::from_millis(1200));
-                            }
+                        let dy = -pixels.to_logical::<f32>(scale).y;
+                        for event in nori_winit::scroll_events(
+                            &mut self.state.scroll_session,
+                            nori_winit::touch_phase(phase),
+                        ) {
+                            self.state.scroll_event(event, dy);
                         }
                     }
                     MouseScrollDelta::LineDelta(_, y) => {
-                        self.state.scroll.scroll_view(
-                            -y * 40.0,
-                            behavior,
-                            ScrollInput::Wheel,
-                            false,
+                        if let Some(end) = self.state.scroll_session.cancel() {
+                            self.state.scroll_event(end, 0.);
+                        }
+                        self.state.scroll_event(
+                            nori::input::scroll::ScrollEvent::Delta(ScrollInput::Wheel),
+                            -y * 40.,
                         );
                     }
                 }
@@ -2744,9 +2660,11 @@ fn main() {
             .get(pos + 1)
             .map(String::as_str)
             .unwrap_or("target/demo.png");
-        let mut state = DemoState::default();
-        state.dark = args.iter().any(|a| a == "--dark");
-        state.simulate_unfocused = args.iter().any(|a| a == "--unfocused");
+        let mut state = DemoState {
+            dark: args.iter().any(|a| a == "--dark"),
+            simulate_unfocused: args.iter().any(|a| a == "--unfocused"),
+            ..Default::default()
+        };
         if let Some(i) = args.iter().position(|a| a == "--style")
             && let Some(name) = args.get(i + 1)
         {

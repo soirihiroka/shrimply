@@ -9,14 +9,14 @@ use ika::{
 };
 use panko::{Color, Vec2, vec2};
 use parley::{
-    Alignment, AlignmentOptions, FontStyle, FontWeight, Layout, OverflowWrap, PositionedLayoutItem,
-    StyleProperty, editing::Cursor,
+    Alignment, AlignmentOptions, FontStyle, FontWeight, OverflowWrap, PositionedLayoutItem,
+    StyleProperty,
 };
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect, math};
 use shrimply_project_document::caption::markup::{self, Span};
 use shrimply_project_document::project::{
-    CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign,
-    ItemAddress, Project, Time, VerticalAlign,
+    CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign, Project,
+    Time, VerticalAlign,
 };
 
 const SAFE_MARGIN: f32 = 24.0;
@@ -24,8 +24,6 @@ const BOTTOM_PADDING: f32 = 24.0;
 const PADDING_X: f32 = 8.0;
 const PADDING_Y: f32 = 3.0;
 const LAYOUT_EPSILON: f32 = 1.0;
-const SPLIT_CARET_WIDTH: f32 = 2.0;
-const SPLIT_CARET_PADDING: f32 = 2.0;
 const TEXT_BUDGET: usize = 8 * 1024 * 1024;
 const CACHE_LIMIT: usize = 32;
 
@@ -93,8 +91,6 @@ struct CachedShape {
     text: String,
     min_step: u32,
     next_step: Option<u32>,
-    paragraph: Layout<()>,
-    rendered: String,
     text_size: Vec2,
     path: Path,
     baseline: f32,
@@ -200,8 +196,6 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
         text: text.to_owned(),
         min_step,
         next_step,
-        paragraph,
-        rendered,
         text_size,
         path,
         baseline,
@@ -214,7 +208,6 @@ pub fn draw_captions(
     project: &Project,
     position: Time,
     appearance: CaptionAppearance,
-    split: Option<(&ItemAddress, Vec2, Color)>,
 ) {
     let rect = appearance.preview_rect;
     if rect.width() <= 1.0 || rect.height() <= 1.0 {
@@ -319,44 +312,8 @@ pub fn draw_captions(
                 paint(offset, style.edge_color.into());
             }
             paint(Vec2::ZERO, style.text_color.into());
-            if let Some((_, point, color)) = split.filter(|(a, _, _)| {
-                a.item_id() == item.id && item.start < position && position < item.end
-            }) && let Some(caret) = split_caret(item, shape, text_pos, elapsed, point)
-            {
-                canvas.rect(path_rect(caret), Corners::Round(0.0), color);
-            }
         }
     });
-}
-
-fn split_caret(
-    item: &CaptionItem,
-    shape: &CachedShape,
-    pos: Vec2,
-    elapsed: u32,
-    point: Vec2,
-) -> Option<Rect> {
-    let local = point - pos;
-    let hit = Cursor::from_point(&shape.paragraph, local.x, local.y);
-    let rendered_byte = hit.index().min(shape.rendered.len());
-    let visible_byte = if shape.key.vertical {
-        shape.rendered[..rendered_byte]
-            .chars()
-            .filter(|&c| c != '\n')
-            .map(char::len_utf8)
-            .sum()
-    } else {
-        rendered_byte
-    };
-    let text_byte = markup::plain_text_byte_at_visible_byte(&item.text, elapsed, visible_byte)?;
-    markup::split_at_plain_text_byte(&item.text, text_byte)?;
-    let c = hit.geometry(&shape.paragraph, SPLIT_CARET_WIDTH);
-    Some(Rect::from_xywh(
-        pos.x + c.x0 as f32,
-        pos.y + c.y0 as f32 - SPLIT_CARET_PADDING,
-        SPLIT_CARET_WIDTH,
-        (c.y1 - c.y0) as f32 + SPLIT_CARET_PADDING * 2.0,
-    ))
 }
 
 fn caption_position(

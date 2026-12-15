@@ -997,7 +997,7 @@ impl<'a> MenuMetrics<'a> {
         }
         let clipped =
             (slot.height() < self.line_height).then(|| frame.painter.with_clip_rect(slot));
-        let painter = clipped.as_ref().unwrap_or(&frame.painter);
+        let painter = clipped.as_deref().unwrap_or(&frame.painter);
         let label_width = painter.draw_ellipsized(label, item.label, self.font, foreground);
         if let Some((keys, width)) = meta.shortcut
             && width < content.width()

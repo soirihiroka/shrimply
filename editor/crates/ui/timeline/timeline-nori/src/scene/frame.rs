@@ -4,7 +4,7 @@ use crate::rows::TrackLayout;
 use crate::timeline_operation::SequenceTimeline;
 use nori::scrollbar::{ScrollAnimation, animate_scroll};
 
-pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
+pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::ResolvedTheme) {
     scene.source_events.take();
     if let Some((started, tools, controls, monitor)) = scene.controls_animation {
         let elapsed = started.elapsed();
@@ -34,7 +34,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     if viewport.timeline_width <= 0.0 {
         scene.media_refresh.overlay.set(false);
         scene.scroll = Default::default();
-        painter.rect_filled(scene.viewport, 0, crate::theme::current().view_bg);
+        painter.rect_filled(scene.viewport, 0., theme.colors.view_bg);
         return;
     }
 
@@ -154,7 +154,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             selected_tracks: &selected_tracks,
             selected_gap,
             track_control_draw: &mut track_control_draw,
-            ruler_backdrop: scene.ruler_backdrop,
+            theme,
             drags: &mut scene.drags,
             drag_pointer: scene.pointer.position,
             snap_moves: scene.snap_enabled,
@@ -202,42 +202,7 @@ impl Scene {
         false
     }
 
-    pub fn overlay_key(&self) -> [u64; 10] {
-        let player = player_state::snapshot(&self.player);
-        let pos_bits = self.pointer.position.map_or(u64::MAX, |p| {
-            (u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())
-        });
-        let cursor_bits = self.touch.software_cursor.as_ref().map_or(u64::MAX, |c| {
-            (u64::from(c.position.x.to_bits()) << 32) | u64::from(c.position.y.to_bits())
-        });
-        let flags = u64::from(self.scroll.overscroll.is_some())
-            | (u64::from(self.scroll.horizontal.animating()) << 1)
-            | (u64::from(self.scroll.vertical.animating()) << 2)
-            | (u64::from(matches!(self.ruler_backdrop, RulerBackdrop::ScrollShadow)) << 3);
-        [
-            player.revision,
-            player.position.as_secs_f64().to_bits(),
-            self.view.scroll_seconds.to_bits(),
-            self.view.scroll_y.to_bits(),
-            self.view.seconds_per_pixel.to_bits(),
-            self.track_content_height.to_bits(),
-            pos_bits,
-            cursor_bits,
-            flags ^ self.view.track_controls_progress.to_bits().rotate_left(13),
-            {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    Arc::as_ptr(&self.performance.snapshot()) as usize as u64
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    0
-                }
-            },
-        ]
-    }
-
-    pub fn draw_overlay(&mut self, canvas: &ika::gpu::canvas::Canvas, accent_color: Color) {
+    pub fn draw_overlay(&mut self, painter: &Painter, resolved: &nori_ui::ResolvedTheme) {
         use crate::drawing::{draw_collaborators, draw_playhead, draw_timeline_overscroll};
         let view = self.view;
         let width = f64::from(self.viewport.width());
@@ -252,8 +217,8 @@ impl Scene {
         if timeline_width <= 0.0 {
             return;
         }
-        let painter = &TimelinePainter::new(canvas);
-        let theme = crate::theme::current();
+        let canvas = painter.canvas();
+        let theme = resolved.colors;
         #[cfg(not(target_arch = "wasm32"))]
         crate::drawing::draw_performance_ranges(
             painter,
@@ -263,7 +228,7 @@ impl Scene {
             timeline_width,
             theme.view_fg,
         );
-        if view.scroll_y > 0.0 && matches!(self.ruler_backdrop, RulerBackdrop::ScrollShadow) {
+        if view.scroll_y > 0.0 && resolved.style != nori_ui::Style::LiquidGlass {
             ruler::draw_scroll_shadow(painter, width, theme.shade);
         }
 
@@ -294,7 +259,7 @@ impl Scene {
                 playhead_x,
                 frame_width(view, frame_step_seconds(&self.project.borrow())),
                 height,
-                accent_color,
+                theme.accent_bg,
             );
         }
 
@@ -317,15 +282,7 @@ impl Scene {
             );
         }
         for frame in [v_frame, h_frame] {
-            if let Some(bar) = frame.scrollbar {
-                if let Some(theme) = &self.theme {
-                    nori_ui::ScrollViewBar::new(bar)
-                        .opacity(frame.opacity)
-                        .paint(canvas, theme);
-                } else {
-                    shrimply_components_nori::draw_scrollbar(canvas, bar);
-                }
-            }
+            frame.paint(canvas, resolved);
         }
         if let Some(cursor) = &self.touch.software_cursor {
             cursor.cursor.draw(painter.canvas(), cursor.position);

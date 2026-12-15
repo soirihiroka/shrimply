@@ -277,48 +277,7 @@ impl ScrollView {
         if let Some(at) = deadline {
             ui.controls.redraw_at(at);
         }
-        if let Some(bar) = frame.scrollbar {
-            let bounds = bar.bounds;
-            ui.draw(ScrollViewBar::new(bar).opacity(frame.opacity), bounds);
-        }
-    }
-}
-
-#[must_use]
-pub struct ScrollViewBar {
-    scrollbar: Scrollbar,
-    opacity: f32,
-}
-
-impl ScrollViewBar {
-    pub fn new(scrollbar: Scrollbar) -> Self {
-        Self {
-            scrollbar,
-            opacity: 1.0,
-        }
-    }
-
-    pub fn opacity(mut self, opacity: f32) -> Self {
-        self.opacity = opacity.clamp(0.0, 1.0);
-        self
-    }
-
-    pub fn paint(self, canvas: &ika::gpu::canvas::Canvas, theme: &impl Theme) {
-        if self.opacity == 0. {
-            return;
-        }
-        let bar = self.scrollbar;
-        let style = theme
-            .scrollbar_style(bar.state.expansion, bar.state.active)
-            .alpha_multiply(self.opacity);
-        nori::scrollbar::draw_with_style(bar, style, |shape| canvas.rounded_rect(shape));
-    }
-}
-
-impl<A, T: Theme> Component<A, T> for ScrollViewBar {
-    fn draw(mut self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        self.scrollbar.bounds = bounds;
-        self.paint(frame.painter.canvas(), &frame.theme);
+        frame.paint(ui.painter.canvas(), &ui.theme);
     }
 }
 

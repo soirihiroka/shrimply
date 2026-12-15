@@ -1,18 +1,32 @@
 //! Toolkit-independent touch recognition. Hosts forward stable contact IDs and
 //! positions in logical pixels; gestures never depend on an operating system.
-pub mod drag;
-pub mod pointer;
-pub mod scroll;
 use crate::{
     Vec2,
     math::{touch_dragged, touch_geometry},
 };
-pub use pointer::{Modifiers, PointerButton, PointerDrag, PointerState};
+
 use std::time::Duration;
 use web_time::Instant;
 
 // AOSP ViewConfiguration.DEFAULT_LONG_PRESS_TIMEOUT (400ms).
 pub const LONG_PRESS_DELAY: Duration = Duration::from_millis(400);
+pub const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
+pub const DOUBLE_TAP_SLOP: f32 = 24.0;
+pub const TOUCH_SLOP: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tap {
+    pub at: Instant,
+    pub point: Vec2,
+}
+
+impl Tap {
+    pub fn continues(self, now: Instant, point: Vec2) -> bool {
+        now.saturating_duration_since(self.at) <= DOUBLE_TAP_TIMEOUT
+            && self.point.distance(point) <= DOUBLE_TAP_SLOP
+    }
+}
+
 pub const HISTORY_TAP_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,17 +44,50 @@ pub struct TouchChange {
     pub phase: TouchPhase,
 }
 
-/// Native trackpad gesture carrying simultaneous zoom (`scale`, multiplicative)
-/// and two-finger pan (`pan`, logical pixels) anchored at `pointer`.
+impl TouchPhase {
+    pub fn finished(self) -> bool {
+        matches!(self, Self::End | Self::Cancel)
+    }
+}
+
+/// Zoom around the previous contact centroid (or cursor), then translate
+/// by the logical-pixel pan. Both touch and trackpads use this order.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrackpadGesture {
+pub struct TransformGesture {
     pub phase: TouchPhase,
-    pub pointer: Vec2,
+    pub anchor: Vec2,
     pub pan: Vec2,
     pub scale: f64,
 }
 
-impl TrackpadGesture {
+impl TransformGesture {
+    pub fn new(phase: TouchPhase, anchor: Vec2, pan: Vec2, scale: f64) -> Self {
+        assert!(anchor.is_finite(), "nonfinite gesture anchor");
+        let scale = if (scale as f32).is_finite() && scale as f32 > 0. {
+            scale
+        } else {
+            1.
+        };
+        let pan = if (anchor + pan).is_finite() {
+            pan
+        } else {
+            Vec2::ZERO
+        };
+        Self {
+            phase,
+            anchor,
+            pan,
+            scale,
+        }
+    }
+
+    pub fn local(self, bounds: crate::Rect) -> Self {
+        Self {
+            anchor: self.anchor.clamp(bounds.min, bounds.max) - bounds.min,
+            ..self
+        }
+    }
+
     pub fn is_noop(self) -> bool {
         self.pan == Vec2::ZERO && (self.scale - 1.0).abs() <= f64::EPSILON
     }
@@ -54,18 +101,12 @@ pub enum TouchCancelReason {
 
 #[derive(Clone, Copy, Debug)]
 pub enum TouchAction {
-    History {
-        redo: bool,
-    },
+    History { redo: bool },
     Press(Vec2),
     Move(Vec2),
     Release(Vec2),
     Cancel(TouchCancelReason),
-    Transform {
-        previous_center: Vec2,
-        center: Vec2,
-        scale: f32,
-    },
+    Transform(TransformGesture),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -111,6 +152,7 @@ pub struct TouchInput {
     tap_origins: Vec<(u64, Vec2)>,
     mode: TouchMode,
     tap: Option<TapGesture>,
+    last_tap: Option<Tap>,
 }
 
 struct TapGesture {
@@ -134,6 +176,7 @@ enum TouchMode {
         ids: Vec<u64>,
         center: Vec2,
         span: f32,
+        active: bool,
     },
     // A finger remaining after a multi-touch gesture cannot start an item drag.
     AwaitLift,
@@ -186,25 +229,47 @@ impl TouchInput {
         !self.contacts.is_empty()
     }
 
+    pub fn double_tap(&mut self, point: Vec2) -> bool {
+        self.last_tap
+            .take()
+            .is_some_and(|tap| tap.continues(Instant::now(), point))
+    }
+
     pub fn cancel(&mut self) -> TouchActions {
-        let active = !matches!(self.mode, TouchMode::Idle);
+        self.last_tap = None;
+        let actions = self.cancel_actions();
         self.contacts.clear();
         self.tap = None;
         self.tap_origins.clear();
         self.mode = TouchMode::Idle;
-        if active {
-            TouchActions::single(TouchAction::Cancel(TouchCancelReason::Native))
-        } else {
-            TouchActions::default()
+        actions
+    }
+
+    fn cancel_actions(&self) -> TouchActions {
+        if matches!(self.mode, TouchMode::Idle) {
+            return TouchActions::default();
         }
+        let mut actions = TouchActions::single(TouchAction::Cancel(TouchCancelReason::Native));
+        if let TouchMode::Transform {
+            active: true,
+            center,
+            ..
+        } = self.mode
+        {
+            actions.push(TouchAction::Transform(TransformGesture::new(
+                TouchPhase::Cancel,
+                center,
+                Vec2::ZERO,
+                1.,
+            )));
+        }
+        actions
     }
 
     /// Apply a complete native event batch before calculating its gesture. This
     /// prevents artificial pinches when two contacts move in the same frame.
     pub fn update(&mut self, changes: &[TouchChange]) -> TouchActions {
-        let cancelled = changes
-            .iter()
-            .any(|change| change.phase == TouchPhase::Cancel);
+        let mut cancelled = false;
         let mut released = None;
         for change in changes {
             assert!(change.point.is_finite(), "nonfinite touch position");
@@ -217,6 +282,7 @@ impl TouchInput {
             }
             match change.phase {
                 TouchPhase::Begin => {
+                    self.last_tap = None;
                     assert!(index.is_none(), "touch contact began twice");
                     if self.contacts.is_empty() && self.tap.is_none() {
                         self.tap_origins.clear();
@@ -252,12 +318,15 @@ impl TouchInput {
                 }
                 TouchPhase::Cancel => {
                     if let Some(index) = index {
+                        cancelled = true;
                         self.contacts.remove(index);
                     }
                 }
             }
         }
         if cancelled {
+            self.last_tap = None;
+            let actions = self.cancel_actions();
             self.tap = None;
             self.tap_origins.clear();
             self.mode = if self.contacts.is_empty() {
@@ -265,16 +334,44 @@ impl TouchInput {
             } else {
                 TouchMode::AwaitLift
             };
-            return TouchActions::single(TouchAction::Cancel(TouchCancelReason::Native));
+            return actions;
         }
         self.contacts.sort_unstable_by_key(|(id, _)| *id);
         let previous = std::mem::take(&mut self.mode);
         let mut actions = TouchActions::default();
+        if self.contacts.len() < 2
+            && let TouchMode::Transform {
+                center,
+                active: true,
+                ..
+            } = previous
+        {
+            actions.push(TouchAction::Transform(TransformGesture::new(
+                TouchPhase::End,
+                center,
+                Vec2::ZERO,
+                1.,
+            )));
+        }
         match self.contacts.as_slice() {
             [] => {
                 if let Some(tap) = self.tap.take() {
                     let origins = self.tap_origins.len();
                     self.tap_origins.clear();
+                    if !tap.moved
+                        && tap.maximum_contacts == 1
+                        && tap.began.elapsed() < LONG_PRESS_DELAY
+                        && let TouchMode::Single {
+                            origin,
+                            pressed: false,
+                            ..
+                        } = previous
+                    {
+                        self.last_tap = Some(Tap {
+                            at: Instant::now(),
+                            point: origin,
+                        });
+                    }
                     if !tap.moved
                         && tap.began.elapsed() <= HISTORY_TAP_DELAY
                         && origins == tap.maximum_contacts
@@ -349,6 +446,7 @@ impl TouchInput {
             }
             contacts => {
                 let (center, span) = touch_geometry(contacts);
+                let mut active = matches!(previous, TouchMode::Transform { active: true, .. });
                 let (ids, center, span) = match previous {
                     TouchMode::Single { .. } => {
                         actions.push(TouchAction::Cancel(TouchCancelReason::GestureChange));
@@ -358,6 +456,7 @@ impl TouchInput {
                         mut ids,
                         center: previous_center,
                         span: previous_span,
+                        ..
                     } => {
                         if ids.len() == contacts.len()
                             && ids.iter().zip(contacts).all(|(a, (b, _))| *a == *b)
@@ -370,11 +469,17 @@ impl TouchInput {
                             if self.tap.as_ref().is_none_or(|tap| tap.moved)
                                 && (center != previous_center || scale != 1.0)
                             {
-                                actions.push(TouchAction::Transform {
+                                actions.push(TouchAction::Transform(TransformGesture::new(
+                                    if active {
+                                        TouchPhase::Move
+                                    } else {
+                                        TouchPhase::Begin
+                                    },
                                     previous_center,
-                                    center,
-                                    scale,
-                                });
+                                    center - previous_center,
+                                    scale.into(),
+                                )));
+                                active = true;
                             }
                             if self.tap.as_ref().is_some_and(|tap| !tap.moved) {
                                 (ids, previous_center, previous_span)
@@ -391,7 +496,12 @@ impl TouchInput {
                         (contacts.iter().map(|(id, _)| *id).collect(), center, span)
                     }
                 };
-                self.mode = TouchMode::Transform { ids, center, span };
+                self.mode = TouchMode::Transform {
+                    ids,
+                    center,
+                    span,
+                    active,
+                };
             }
         }
         actions

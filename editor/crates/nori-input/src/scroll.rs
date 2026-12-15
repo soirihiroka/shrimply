@@ -1,7 +1,9 @@
 //! Touch scrolling with a fixed gesture owner, click suppression and fling.
 //! Trackpads already supply momentum as pixel deltas and bypass this recognizer.
-use super::{Instant, Vec2, touch_dragged};
-use crate::math::fling;
+use crate::{
+    Instant, Vec2,
+    math::{fling, touch_dragged},
+};
 use std::time::Duration;
 
 // AOSP ViewConfiguration.TAP_TIMEOUT (100ms): delay pressed feedback inside scrolling containers.
@@ -129,5 +131,85 @@ impl TouchScroll {
             self.kinetic = None;
         }
         Some((origin, delta))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollInput {
+    /// Active finger drag on a trackpad or touchscreen.
+    Gesture,
+    /// Post-release trackpad inertia.
+    Momentum,
+    /// Mouse wheel or non-phased scroll wheel.
+    Wheel,
+}
+
+/// A phase may carry a final delta. Apply the events in order so the
+/// captured view receives that delta before being released.
+pub enum ScrollEvent {
+    Begin,
+    Delta(ScrollInput),
+    End { cancelled: bool },
+    EndMomentum,
+}
+
+#[derive(Default)]
+pub struct ScrollSession {
+    active: Option<ScrollInput>,
+    released: Option<Instant>,
+}
+
+impl ScrollSession {
+    pub fn cancel(&mut self) -> Option<ScrollEvent> {
+        self.released = None;
+        match self.active.take()? {
+            ScrollInput::Gesture => Some(ScrollEvent::End { cancelled: true }),
+            ScrollInput::Momentum => Some(ScrollEvent::EndMomentum),
+            ScrollInput::Wheel => None,
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        phase: crate::TouchPhase,
+        source: Option<ScrollInput>,
+        momentum_window: Duration,
+    ) -> impl Iterator<Item = ScrollEvent> + use<> {
+        use crate::TouchPhase;
+        use ScrollEvent::*;
+        use ScrollInput::*;
+        let input = source.unwrap_or_else(|| {
+            if phase == TouchPhase::Begin {
+                if self
+                    .released
+                    .is_some_and(|at| at.elapsed() <= momentum_window)
+                {
+                    Momentum
+                } else {
+                    Gesture
+                }
+            } else {
+                self.active.unwrap_or(Wheel)
+            }
+        });
+        let transition = match (self.active, input) {
+            (Some(Gesture), Momentum) => Some(End { cancelled: false }),
+            (Some(Gesture), Wheel) => Some(End { cancelled: true }),
+            (Some(Momentum), Wheel) => Some(EndMomentum),
+            (Some(Gesture), Gesture) if phase != TouchPhase::Begin => None,
+            (_, Gesture) if !phase.finished() => Some(Begin),
+            _ => None,
+        };
+        self.active = (!phase.finished() && input != Wheel).then_some(input);
+        self.released = (phase == TouchPhase::End && input == Gesture).then(Instant::now);
+        let delta = (phase != TouchPhase::Cancel).then_some(Delta(input));
+        let end = match input {
+            Gesture if phase.finished() => Some(End {
+                cancelled: phase == TouchPhase::Cancel,
+            }),
+            Momentum if phase.finished() => Some(EndMomentum),
+            _ => None,
+        };
+        [transition, delta, end].into_iter().flatten()
     }
 }

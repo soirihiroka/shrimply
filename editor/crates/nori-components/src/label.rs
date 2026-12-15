@@ -1,8 +1,8 @@
 use crate::{
     Component, Frame, Theme,
     canvas::{
-        CachedText, Color, FontId, Rect, TextFlow, TimelinePainter, Vec2, cached_layout_font,
-        text_layout, text_layout_with_style, vec2,
+        CachedText, Color, FontId, Painter, Rect, TextFlow, Vec2, cached_layout_font, text_layout,
+        text_layout_with_style, vec2,
     },
     math::hbar,
 };
@@ -66,7 +66,7 @@ impl<'a> Label<'a> {
         self.wrapped(width).height().ceil() + 12.
     }
 
-    pub fn paint_row(self, painter: &TimelinePainter<'_>, bounds: Rect, color: Color) {
+    pub fn paint_row(self, painter: &Painter<'_>, bounds: Rect, color: Color) {
         if bounds.width() <= 0. {
             return;
         }
@@ -79,7 +79,7 @@ impl<'a> Label<'a> {
         }
     }
 
-    pub fn paint(&self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
+    pub fn paint(&self, painter: &Painter<'_>, bounds: Rect, fallback: Color) {
         let color = self.color.unwrap_or(fallback);
         if self.subtitle.is_empty() {
             painter.draw_ellipsized(bounds, self.text, self.font, color);
@@ -194,7 +194,7 @@ impl WrappedLabel {
         self.title.size.y + self.subtitle.as_ref().map_or(0., |s| Self::GAP + s.size.y)
     }
 
-    fn paint(&self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
+    fn paint(&self, painter: &Painter<'_>, bounds: Rect, fallback: Color) {
         let color = self.color.unwrap_or(fallback);
         let mut origin = vec2(bounds.left(), bounds.center().y - self.height() * 0.5);
         painter.draw_text(origin, &self.title, color);

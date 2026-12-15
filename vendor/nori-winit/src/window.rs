@@ -1,7 +1,7 @@
 use crate::ResizeBorder;
+use nori_input::pointer::ClickSequence;
 use panko_geometry::Vec2;
 use std::{cell::Cell, sync::Arc, time::Duration};
-use web_time::Instant;
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     error::OsError,
@@ -19,8 +19,8 @@ pub struct Titlebar {
     pub right: TitleAction,
 }
 impl Titlebar {
-    pub fn continues_click(self, elapsed: Duration, delta: Vec2) -> bool {
-        elapsed <= self.double_click && delta.abs().max_element() <= self.drag_threshold
+    pub fn click_count(self, clicks: &mut ClickSequence, point: Vec2, limit: u8) -> u8 {
+        clicks.press(point, self.double_click, self.drag_threshold, limit)
     }
 }
 impl Default for Titlebar {
@@ -222,7 +222,7 @@ impl WindowBuilder {
             client_gutter: 0.0,
             safe_insets: Cell::new([0.0; 4]),
             caption_insets: Cell::new([0.0; 3]),
-            last_title_press: Cell::new(None),
+            last_title_press: Cell::default(),
             pending_move: Cell::new(None),
             ime_purpose: Cell::new(None),
             ime_rect: Cell::new(None),
@@ -254,7 +254,7 @@ pub struct WindowHost {
     client_gutter: f32,
     safe_insets: Cell<[f32; 4]>,
     caption_insets: Cell<[f32; 3]>,
-    last_title_press: Cell<Option<(Instant, Vec2)>>,
+    last_title_press: Cell<ClickSequence>,
     pending_move: Cell<Option<(Vec2, f32, DragSource)>>,
     ime_purpose: Cell<Option<ImePurpose>>,
     ime_rect: Cell<Option<(Vec2, Vec2)>>,
@@ -486,7 +486,7 @@ impl WindowHost {
                 > threshold
         {
             self.pending_move.set(None);
-            self.last_title_press.set(None);
+            self.last_title_press.take();
             self.start_drag(source, None);
         }
     }
@@ -499,7 +499,7 @@ impl WindowHost {
             }
             WindowEvent::Focused(false) | WindowEvent::Occluded(true) => {
                 self.pending_move.set(None);
-                self.last_title_press.set(None);
+                self.last_title_press.take();
                 self.clear_drag_event();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -597,6 +597,14 @@ impl WindowHost {
         (surface_size - Vec2::new(inset + left + right, inset + top + bottom)).max(Vec2::ZERO)
     }
 
+    pub fn touch_change(&self, touch: winit::event::Touch) -> nori_input::TouchChange {
+        nori_input::TouchChange {
+            id: touch.id,
+            point: self.content_position(touch.location),
+            phase: crate::touch_phase(touch.phase),
+        }
+    }
+
     pub fn content_position(&self, point: PhysicalPosition<f64>) -> Vec2 {
         let point = point.to_logical::<f32>(self.native.scale_factor());
         Vec2::new(point.x, point.y) - self.content_origin()
@@ -687,20 +695,18 @@ impl WindowHost {
     /// Starting the compositor grab on the first press swallows the release
     /// on several window managers. Let clicks resolve before starting a move.
     pub fn title_press(&self, point: Vec2, source: Option<DragSource>, config: Titlebar) {
-        let now = Instant::now();
-        if self.last_title_press.take().is_some_and(|(last, origin)| {
-            config.continues_click(now.duration_since(last), origin - point)
-        }) {
+        let mut clicks = self.last_title_press.take();
+        if config.click_count(&mut clicks, point, 2) == 2 {
             self.pending_move.set(None);
             self.title_action(point, config.action);
         } else {
-            self.last_title_press.set(Some((now, point)));
+            self.last_title_press.set(clicks);
             self.arm_move(point, source, config);
         }
     }
 
     pub fn title_action(&self, point: Vec2, action: TitleAction) {
-        self.last_title_press.set(None);
+        self.last_title_press.take();
         match action {
             TitleAction::Maximize => {
                 self.apply(Command::Maximize);
@@ -833,24 +839,15 @@ fn macos_caption_inset(window: &Window) -> Option<f32> {
     Some(right)
 }
 
-/// Source phase of the AppKit scroll wheel event currently being dispatched.
 #[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MacScrollPhase {
-    /// Mouse wheel without trackpad gesture phases.
-    Wheel,
-    /// Active fingers touching the trackpad (`NSEvent.phase != None`).
-    Touch,
-    /// Post-release trackpad inertia (`NSEvent.momentumPhase != None`).
-    Momentum,
-}
+use nori_input::scroll::ScrollInput;
 
 /// Inspects the AppKit event currently being dispatched to distinguish direct
 /// trackpad touch, post-release momentum, and non-phased mouse wheels.
 /// Returns `None` when winit drains a queued scroll event after AppKit's
 /// `currentEvent` is no longer that scroll wheel event.
 #[cfg(target_os = "macos")]
-pub fn macos_scroll_phase() -> Option<MacScrollPhase> {
+pub fn macos_scroll_phase() -> Option<ScrollInput> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSEventPhase, NSEventType};
 
@@ -860,10 +857,10 @@ pub fn macos_scroll_phase() -> Option<MacScrollPhase> {
         return None;
     }
     if event.momentumPhase() != NSEventPhase::None {
-        Some(MacScrollPhase::Momentum)
+        Some(ScrollInput::Momentum)
     } else if event.phase() != NSEventPhase::None {
-        Some(MacScrollPhase::Touch)
+        Some(ScrollInput::Gesture)
     } else {
-        Some(MacScrollPhase::Wheel)
+        Some(ScrollInput::Wheel)
     }
 }

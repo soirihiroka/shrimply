@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use panko_core::Time;
 use panko_interpolation::Interpolation;
-use shrimply_components_nori::canvas::TimelinePainter;
+use shrimply_components_nori::canvas::Painter;
 pub use shrimply_keyframe_graph_nori::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphComponents,
     FrameGraphInputResult, FrameGraphKey, FrameGraphKeyMove, FrameGraphModifiers,
@@ -51,7 +51,7 @@ impl FrameGraphCore {
         ref fn is_animating(&self) -> bool => is_animating;
         ref fn touch_active(&self) -> bool => input_touch_active;
         ref fn waiting_long_press(&self) -> bool => input_waiting_long_press;
-        mut fn draw(&self, painter: &TimelinePainter, width: f64, height: f64) => draw;
+        mut fn draw(&self, painter: &Painter, size: nori_ui::canvas::Vec2, theme: &nori_ui::ResolvedTheme) -> Option<nori::animation::Instant> => draw;
         mut fn set_playhead(&self, playhead: Time) => set_playhead;
         mut fn set_interpolation(&self, owner_id: Uuid, interpolation: Interpolation) => set_interpolation;
         mut fn begin_pointer(&self, button: FrameGraphPointerButton, position: FrameGraphPointerPosition, modifiers: FrameGraphModifiers) -> FrameGraphInputResult => input_begin_pointer;
@@ -59,7 +59,7 @@ impl FrameGraphCore {
         mut fn end_pointer(&self) -> FrameGraphInputResult => input_end_pointer;
         mut fn cancel_pointer(&self) -> FrameGraphInputResult => input_cancel_pointer;
         mut fn scroll(&self, dx: f64, dy: f64, position: FrameGraphPointerPosition, zoom: bool, input: FrameGraphScrollInput) -> FrameGraphInputResult => input_scroll;
-        mut fn magnify(&self, magnification: f64, position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_magnify;
+        mut fn transform(&self, gesture: nori::input::TransformGesture, position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_transform;
         mut fn key(&self, key: FrameGraphKey) -> FrameGraphInputResult => input_key;
         mut fn touch(&self, changes: &[shrimply_components_nori::input::TouchChange], position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_touch;
         mut fn poll_long_press(&self, position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_poll_long_press;

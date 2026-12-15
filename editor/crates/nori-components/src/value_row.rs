@@ -97,7 +97,7 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
         if let Some(font) = self.font {
             ui.painter
                 .with_clip_rect(value)
-                .system_text_ellipsized(value, self.value, font, ink);
+                .text_ellipsized(value, self.value, font, ink);
         } else {
             ui.painter.draw_ellipsized_clipped(
                 value,

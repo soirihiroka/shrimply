@@ -24,14 +24,12 @@ impl<T: ?Sized> PartialEq for PtrRc<T> {
     }
 }
 
-pub(crate) type PreviewOverlayLayer = Layer<Action, ()>;
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
     meter: Layer<Action, u64>,
     tracks: Layer<Action, ()>,
-    pub(crate) preview_overlay: PreviewOverlayLayer,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
     pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
@@ -51,7 +49,6 @@ impl Layers {
             header: mount.layer(),
             meter: mount.layer(),
             tracks: mount.layer(),
-            preview_overlay: mount.layer(),
             inspector_header: mount.layer(),
             inspector: mount.layer(),
             media_bin: nori_ui::RecycledList::default(),
@@ -97,29 +94,21 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
     }
     ctx.nodes.push(("preview", "canvas", layout.preview));
     if !ctx.status.is_empty() {
-        ui.painter
-            .with_clip_rect(layout.preview)
-            .system_text_ellipsized(
-                Rect::from_xywh(
-                    layout.preview.left() + 12.0,
-                    layout.preview.top() + 12.0,
-                    (layout.preview.width() - 24.0).max(0.0),
-                    30.0,
-                ),
-                ctx.status.as_str(),
-                FontId::body(),
-                ui.theme.colors.window_fg,
-            );
+        ui.painter.with_clip_rect(layout.preview).text_ellipsized(
+            Rect::from_xywh(
+                layout.preview.left() + 12.0,
+                layout.preview.top() + 12.0,
+                (layout.preview.width() - 24.0).max(0.0),
+                30.0,
+            ),
+            ctx.status.as_str(),
+            FontId::body(),
+            ui.theme.colors.window_fg,
+        );
     }
     let covered = layout.preview_covered();
     if let Some(split) = &layout.scopes {
-        if let Err(error) = editor.draw_scope(
-            ctx.gpu,
-            ui.painter.canvas(),
-            split.trailing,
-            ctx.scale,
-            ui.theme.colors.dark,
-        ) {
+        if let Err(error) = editor.draw_scope(ctx.gpu, ui, split.trailing, ctx.scale) {
             *ctx.status = error;
         }
         ctx.nodes.push(("scopes", "canvas", split.trailing));
@@ -160,7 +149,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                 .draw_local(ui, bounds, &editor.meter_revision, |ui, local| {
                     editor
                         .meter
-                        .draw(ui.painter.canvas(), local.width(), local.height());
+                        .draw(&ui.painter, local.size(), &ui.theme.colors);
                 });
         }
         if let Some(tracks) = layout.tracks {
@@ -173,16 +162,15 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                 .layers
                 .tracks
                 .draw_local(ui, tracks, &(), |ui, local| {
-                    timeline.set_theme(ui.theme);
                     nori_signals::untrack(|| {
-                        timeline.draw_tracks(ui.painter.canvas(), local.size())
+                        timeline.draw_tracks(&ui.painter, local.size(), &ui.theme)
                     });
                 });
             let canvas = ui.painter.canvas();
             canvas.save();
             canvas.clip_rect(ika_rect(tracks), ika::draw::Corners::Round(0.0));
             canvas.transform(Affine2::from_translation(tracks.min));
-            timeline.draw_overlay(canvas, ui.theme.colors.accent_bg);
+            timeline.draw_overlay(&ui.painter, &ui.theme);
             canvas.restore();
             if let Some(at) = timeline.next_redraw() {
                 ui.controls.redraw_at(at);

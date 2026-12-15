@@ -7,7 +7,7 @@ pub enum Event {
         point: Vec2,
         touch: bool,
     },
-    Touch(Vec<nori::input::TouchChange>),
+    Touch(nori::input::TouchChange),
     Modifiers(TimelineModifiers),
     Motion {
         point: Vec2,
@@ -29,7 +29,7 @@ pub enum Event {
     },
     Leave,
     Scroll(TimelineScrollEvent),
-    Trackpad(nori::input::TrackpadGesture),
+    Transform(nori::input::TransformGesture),
     Cancel,
 }
 
@@ -131,7 +131,7 @@ impl Scene {
             }
             Event::Touch(changes) => {
                 self.pointer.touch = true;
-                self.touch(&changes);
+                self.touch(std::slice::from_ref(&changes));
             }
             Event::Modifiers(modifiers) => self.pointer.modifiers = modifiers,
             Event::Motion { point, modifiers } => {
@@ -177,30 +177,16 @@ impl Scene {
                 self.pointer_exited();
             }
             Event::Scroll(scroll) => pointer::on_scroll(self, scroll),
-            Event::Trackpad(gesture) => {
-                if !gesture.is_noop() {
-                    self.apply_gesture_zoom_live(|view, min| {
-                        crate::math::touch_transform(
-                            view,
-                            gesture.pointer,
-                            gesture.pointer + gesture.pan,
-                            gesture.scale as f32,
-                            min,
-                        );
-                    });
-                }
-                if matches!(
-                    gesture.phase,
-                    nori::input::TouchPhase::End | nori::input::TouchPhase::Cancel
-                ) {
-                    self.save_zoom();
-                }
-            }
+            Event::Transform(gesture) => self.transform(gesture),
             Event::Cancel => {
-                self.touch.input.cancel();
+                self.cancel_contacts();
                 self.cancel_touch_drag();
             }
         }
+    }
+
+    pub fn touch_active(&self) -> bool {
+        self.touch.input.active()
     }
 
     fn touch(&mut self, changes: &[nori::input::TouchChange]) {
@@ -297,32 +283,32 @@ impl Scene {
                         player_state::set_playing(&self.player, playing);
                     }
                 }
-                TouchAction::Transform {
-                    previous_center,
-                    center,
-                    scale,
-                } => {
-                    self.apply_gesture_zoom(|view, min| {
-                        crate::math::touch_transform(view, previous_center, center, scale, min);
-                    });
-                }
+                TouchAction::Transform(gesture) => self.transform(gesture),
             }
         }
     }
 
-    fn apply_gesture_zoom_live(&mut self, update: impl FnOnce(&mut TimelineViewState, f64)) {
-        self.cancel_scrollbars();
-        let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
-        update(&mut self.view, minimum);
-        let viewport = self.track_viewport();
-        if viewport.timeline_width > 0.0 {
-            viewport.clamp(&mut self.view, minimum);
+    fn transform(&mut self, gesture: nori::input::TransformGesture) {
+        if !gesture.is_noop() {
+            self.cancel_scrollbars();
+            let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
+            crate::math::transform_view(&mut self.view, gesture, minimum);
+            let viewport = self.track_viewport();
+            if viewport.timeline_width > 0.0 {
+                viewport.clamp(&mut self.view, minimum);
+            }
+        }
+        if gesture.phase.finished() {
+            self.save_zoom();
         }
     }
 
-    fn apply_gesture_zoom(&mut self, update: impl FnOnce(&mut TimelineViewState, f64)) {
-        self.apply_gesture_zoom_live(update);
-        self.save_zoom();
+    fn cancel_contacts(&mut self) {
+        for action in self.touch.input.cancel() {
+            if let nori::input::TouchAction::Transform(gesture) = action {
+                self.transform(gesture);
+            }
+        }
     }
 
     fn cancel_touch_drag(&mut self) {
@@ -364,14 +350,15 @@ impl Scene {
         Ok(())
     }
 
-    pub fn draw_tracks(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
+    pub fn draw_tracks(&mut self, painter: &Painter, size: Vec2, theme: &nori_ui::ResolvedTheme) {
+        self.scrollbar_layout = nori_ui::Theme::scrollbar_layout(theme);
         self.sync_revision();
         self.viewport = Rect::from_min_size(Vec2::ZERO, size);
         self.sync_preferences();
         self.update_media();
         self.media_refresh.redraw.set(false);
         self.controls.animating = false;
-        frame::draw(self, &TimelinePainter::new(canvas));
+        frame::draw(self, painter, theme);
         self.flush_seek();
     }
 
@@ -463,7 +450,7 @@ impl Scene {
         }
         if self.revision != revision {
             self.revision = revision;
-            self.touch.input.cancel();
+            self.cancel_contacts();
             self.touch.snapshot = None;
             self.pointer_cancelled();
         }

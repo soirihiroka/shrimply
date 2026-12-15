@@ -1,7 +1,5 @@
 //! Renderer-independent themes, role colors, and motion for Nori controls.
 
-pub mod ambient;
-
 mod button;
 mod chrome;
 pub use chrome::{
@@ -33,12 +31,13 @@ use std::{
 };
 
 pub use button::{
-    ButtonColor, ButtonInput, ButtonPainter, ButtonState, ButtonStyle, ButtonVariant, Radius,
+    ButtonColor, ButtonInput, ButtonState, ButtonStyle, ButtonSurface, ButtonVariant, ButtonVisual,
+    Radius,
 };
 pub use ika_fonts::typography::Typography;
 pub use presets::SurfaceShapes;
 pub use scroll_effect::{
-    RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollEffectPainter,
+    RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollVisual,
 };
 pub use switch::{SwitchShadow, SwitchStyle};
 
@@ -601,42 +600,37 @@ pub trait Theme {
         None
     }
 
-    /// Liquid Glass surface for toolbar actions and grouped action pills.
-    fn action_glass(&self) -> Option<GlassStyle> {
-        None
-    }
-
-    /// Flat surface fallback (fill, border, border width) when `action_glass` is absent
-    /// (unfocused Liquid Glass windows, reduce-transparency, or non-glass themes).
-    fn action_pill_fallback(&self) -> (Color, Color, f32) {
+    fn action_surface(&self) -> ButtonSurface {
         let palette = self.palette();
-        (palette.surface, palette.border, 1.)
+        ButtonSurface::Bordered {
+            fill: palette.surface,
+            border: palette.border,
+            width: 1.,
+        }
     }
 
     fn scroll_behavior(&self) -> ScrollBehavior {
         ScrollBehavior::default()
     }
 
-    fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect) {
+    fn scroll_visual(&self, effect: ScrollEffect) -> ScrollVisual {
         let colors = self.palette();
-        scroll_effect::draw(
-            painter,
+        scroll_effect::resolve(
             effect,
             self.scroll_behavior(),
             colors.foreground,
             Color::TRANSPARENT,
             RefreshGlyph::Circular,
             None,
-        );
+        )
     }
 
     fn button_appearance(&self) -> ButtonAppearance {
         ButtonAppearance::default()
     }
 
-    /// Draw the button chrome. Components provide layout, input state and content.
-    fn draw_button(&self, painter: &mut dyn ButtonPainter, input: ButtonInput) {
-        button::themed_button(painter, input, self.palette(), self.button_appearance());
+    fn button_visual(&self, input: ButtonInput) -> ButtonVisual {
+        button::themed_button(input, self.palette(), self.button_appearance())
     }
 }
 
@@ -677,13 +671,12 @@ impl<T: Theme + ?Sized> Theme for &T {
         fn modal_style(&self) -> ModalStyle;
         fn dropdown_style(&self) -> DropdownStyle;
         fn glass_style(&self) -> Option<GlassStyle>;
-        fn action_glass(&self) -> Option<GlassStyle>;
-        fn action_pill_fallback(&self) -> (Color, Color, f32);
+        fn action_surface(&self) -> ButtonSurface;
         fn scroll_behavior(&self) -> ScrollBehavior;
-        fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect);
+        fn scroll_visual(&self, effect: ScrollEffect) -> ScrollVisual;
         fn palette(&self) -> Palette;
         fn button_appearance(&self) -> ButtonAppearance;
-        fn draw_button(&self, painter: &mut dyn ButtonPainter, input: ButtonInput);
+        fn button_visual(&self, input: ButtonInput) -> ButtonVisual;
     }
 }
 
@@ -779,12 +772,7 @@ impl Style {
         self.spec().scroll_behavior
     }
 
-    pub fn draw_scroll_effect(
-        self,
-        painter: &mut dyn ScrollEffectPainter,
-        effect: ScrollEffect,
-        colors: Palette,
-    ) {
+    fn scroll_visual(self, effect: ScrollEffect, colors: Palette) -> ScrollVisual {
         let (surface, glyph, metrics) = match self {
             Self::LiquidGlass => (
                 Color::TRANSPARENT,
@@ -795,15 +783,14 @@ impl Style {
                 (colors.surface, RefreshGlyph::Circular, None)
             }
         };
-        scroll_effect::draw(
-            painter,
+        scroll_effect::resolve(
             effect,
             self.scroll_behavior(),
             colors.foreground,
             surface,
             glyph,
             metrics,
-        );
+        )
     }
 }
 

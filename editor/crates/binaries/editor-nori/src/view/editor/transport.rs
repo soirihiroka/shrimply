@@ -202,7 +202,7 @@ fn frame_rate(ui: &mut Ui<'_>, rect: Rect, rate: &str, selected: bool) {
         .draw_with(ui, rect, |p, r, color| {
             p.text(
                 r.center(),
-                Align2::CENTER_CENTER,
+                TextAnchor::Center,
                 rate,
                 FontId::proportional(10.).semibold(),
                 color,
@@ -246,7 +246,7 @@ fn rail(
                                 } else if let Some(text) = &tool.text {
                                     p.text(
                                         r.center(),
-                                        Align2::CENTER_CENTER,
+                                        TextAnchor::Center,
                                         text,
                                         FontId::label(),
                                         fg,
@@ -277,7 +277,7 @@ fn rail(
                     RailSlot::FrameRate => continue,
                     RailSlot::Speed => ui.painter.text(
                         rect.center(),
-                        Align2::CENTER_CENTER,
+                        TextAnchor::Center,
                         &props.speed,
                         FontId::label().semibold(),
                         foreground.alpha_multiply(0.55),

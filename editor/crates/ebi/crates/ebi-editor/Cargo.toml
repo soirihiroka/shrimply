@@ -16,7 +16,7 @@ ebi-core.workspace = true
 ebi-lang.workspace = true
 ika = { workspace = true, optional = true }
 web-time = { version = "1", optional = true }
-nori = { workspace = true, features = ["widgets"], optional = true }
+nori = { workspace = true, features = ["surface"], optional = true }
 panko = { workspace = true, optional = true }
 panko-geometry = { workspace = true, optional = true }
 parley = { workspace = true, optional = true }

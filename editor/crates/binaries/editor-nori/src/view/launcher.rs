@@ -219,7 +219,7 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
         .min(title.right() - half);
     ui.painter.with_clip_rect(title).text(
         vec2(center, title.center().y),
-        Align2::CENTER_CENTER,
+        TextAnchor::Center,
         "Projects",
         font,
         colors.window_fg,
@@ -270,7 +270,7 @@ fn project_list(
         scroll.set_extent(0.0, list.height());
         ui.painter.text(
             list.center(),
-            Align2::CENTER_CENTER,
+            TextAnchor::Center,
             if search_empty {
                 "No Projects"
             } else {

@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 ika = { workspace = true, features = ["layout", "draw"] }
-nori = { workspace = true, features = ["widgets"] }
+nori = { workspace = true, features = ["surface"] }
 shrimply-i18n.workspace = true
 nori-theme = { workspace = true }
 panko-interpolation = { workspace = true }

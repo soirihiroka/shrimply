@@ -2,8 +2,7 @@ use crate::geometry::rect;
 use crate::math::{fmt_stack, nice_tick_step};
 use crate::metrics::{FRAME_TICK_MIN_WIDTH, RULER_HEIGHT, RULER_LABEL_ALPHA};
 use crate::project::Project;
-use crate::renderer::{Align2, Color, FontId, Stroke, TimelinePainter, vec2};
-use crate::theme::Theme;
+use crate::renderer::{Color, FontId, Painter, Stroke, TextAnchor, vec2};
 use crate::view::TimelineViewState;
 use panko_core::{Fraction, Time};
 
@@ -42,7 +41,7 @@ impl Ruler {
         timeline_width: f64,
         content_height: f64,
         hide_zero_label: bool,
-        theme: &Theme,
+        theme: &nori_theme::Colors,
     ) -> Self {
         let scroll = Time::from_seconds_f64(view.scroll_seconds);
         let spp = Fraction::from(view.seconds_per_pixel);
@@ -125,7 +124,7 @@ impl Ruler {
         })
     }
 
-    pub fn draw_grid(&self, painter: &TimelinePainter) {
+    pub fn draw_grid(&self, painter: &Painter) {
         let top = (RULER_HEIGHT - 5.0) as f32;
         let bottom = (self.content_height - 5.0).max(RULER_HEIGHT - 5.0) as f32;
         painter.stroke_segments(
@@ -137,7 +136,7 @@ impl Ruler {
         );
     }
 
-    pub fn draw_labels(&self, painter: &TimelinePainter) {
+    pub fn draw_labels(&self, painter: &Painter) {
         let mut buf = [0u8; 32];
         let label_every = match self.mode {
             TickMode::Frames { label_every, .. } => label_every,
@@ -167,7 +166,7 @@ impl Ruler {
             };
             painter.text(
                 vec2((self.tick_x(time) + 3.0) as f32, 7.0),
-                Align2::LEFT_TOP,
+                TextAnchor::LeftTop,
                 label,
                 FontId::proportional(12.0),
                 self.label_color,
@@ -177,7 +176,7 @@ impl Ruler {
 }
 
 // Match libadwaita's top undershoot gradient and inset edge.
-pub(crate) fn draw_scroll_shadow(painter: &TimelinePainter, width: f64, shade: Color) {
+pub(crate) fn draw_scroll_shadow(painter: &Painter, width: f64, shade: Color) {
     use ika::{
         draw::{Corners, FillRule, box_path},
         gpu::scene::{Brush, Spread},
@@ -204,5 +203,5 @@ pub(crate) fn draw_scroll_shadow(painter: &TimelinePainter, width: f64, shade: C
     painter
         .canvas()
         .fill_brush(&path, gradient, FillRule::NonZero, None);
-    painter.rect_filled(rect(0.0, f64::from(top), width, 1.0), 0, shade);
+    painter.rect_filled(rect(0.0, f64::from(top), width, 1.0), 0., shade);
 }

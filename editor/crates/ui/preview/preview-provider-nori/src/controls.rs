@@ -1,5 +1,6 @@
 use panko::{Color, Mat3, Vec2};
 use panko_geometry::Rect;
+use std::cell::Cell;
 
 use crate::{Cursor, PreviewCanvas};
 
@@ -11,8 +12,28 @@ pub use ika::overlay::{
 
 pub const KEYPOINT_HIT_RADIUS: f32 = 11.0;
 
+// Provider callbacks only receive an Ika canvas. Keep their two ink colors
+// local to the current draw, including nested previews and early unwinding.
+thread_local! {
+    static INK: Cell<(Color, Color)> = const {
+        let colors = nori_theme::Colors::new(false);
+        Cell::new((colors.accent_bg, colors.accent_fg))
+    };
+}
+
+pub fn with_colors(colors: &nori_theme::Colors, draw: impl FnOnce()) {
+    struct Restore((Color, Color));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INK.set(self.0);
+        }
+    }
+    let _restore = Restore(INK.replace((colors.accent_bg, colors.accent_fg)));
+    draw();
+}
+
 pub fn selection_color() -> Color {
-    nori_theme::ambient::current().accent_bg
+    INK.get().0
 }
 
 pub fn with_control_outline(canvas: &PreviewCanvas, draw: impl FnOnce(&PreviewCanvas)) {
@@ -20,8 +41,8 @@ pub fn with_control_outline(canvas: &PreviewCanvas, draw: impl FnOnce(&PreviewCa
 }
 
 pub fn draw_rotation_handle(canvas: &PreviewCanvas, position: Vec2) {
-    let theme = nori_theme::ambient::current();
-    ika::overlay::draw_rotation_handle(canvas, position, theme.accent_bg, theme.accent_fg);
+    let (accent, foreground) = INK.get();
+    ika::overlay::draw_rotation_handle(canvas, position, accent, foreground);
 }
 
 pub fn draw_anchor(canvas: &PreviewCanvas, position: Vec2) {

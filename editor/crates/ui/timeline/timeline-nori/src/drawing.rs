@@ -19,7 +19,7 @@ use tracks::{TrackDrawInput, draw_tracks};
 
 pub(crate) struct TimelineInput<'a, 'b> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
-    pub painter: &'a TimelinePainter<'a>,
+    pub painter: &'a Painter<'a>,
     pub project: &'a Project,
     pub layout: &'a TrackLayout,
     pub waveforms: &'a WaveformMap,
@@ -32,7 +32,7 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub selected_nested_items: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
     pub selected_gap: Option<TrackGap>,
-    pub ruler_backdrop: crate::scene::RulerBackdrop,
+    pub theme: &'a nori_ui::ResolvedTheme,
     pub track_control_draw: &'a mut TrackControlDraw<'b>,
     pub(crate) drags: &'a mut crate::scene::ActiveDrags,
     pub drag_pointer: Option<Vec2>,
@@ -55,11 +55,8 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     let view = input.view;
     let timeline_x = view.timeline_x();
     let content_height = input.height.max(0.0);
-    let theme = crate::theme::current();
-    let blur_ruler = matches!(
-        input.ruler_backdrop,
-        crate::scene::RulerBackdrop::GaussianBlur
-    ) && view.scroll_y > 0.0;
+    let theme = input.theme.colors;
+    let blur_ruler = input.theme.style == nori_ui::Style::LiquidGlass;
     let track_top = if blur_ruler { 0.0 } else { RULER_HEIGHT };
     let layout = input.layout;
 
@@ -70,7 +67,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     );
     painter.rect_filled(
         rect(0.0, RULER_HEIGHT, input.width, 1.0),
-        0,
+        0.,
         theme.sidebar_border,
     );
 
@@ -96,7 +93,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         input.track_control_draw,
         view,
         track_top..content_height,
-        &theme,
+        input.theme,
     );
 
     let waveform_animating = {
@@ -207,12 +204,12 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     if timeline_x > 0.0 {
         painter.rect_filled(
             rect(timeline_x - 1.0, 0.0, 1.0, content_height),
-            0,
+            0.,
             theme.sidebar_border,
         );
         painter.rect_filled(
             rect(0.0, RULER_HEIGHT, timeline_x, 1.0),
-            0,
+            0.,
             theme.sidebar_border,
         );
     }
@@ -227,7 +224,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw_performance_ranges(
-    painter: &TimelinePainter,
+    painter: &Painter,
     snapshot: &playback_performance::Snapshot,
     view: TimelineViewState,
     timeline_x: f64,
@@ -242,7 +239,7 @@ pub(crate) fn draw_performance_ranges(
         if right > left {
             painter.rect_filled(
                 rect(left, y, (right - left).max(1.0), PERFORMANCE_MARKER_HEIGHT),
-                0,
+                0.,
                 color,
             );
         }
@@ -290,14 +287,14 @@ fn draw_selected_gap(draw: &TimelineDraw<'_>, gap: TrackGap) {
             right - left,
             (TRACK_HEIGHT - 1.0).max(1.0),
         ),
-        0,
+        0.,
         color.alpha_multiply(0.18),
         Stroke::new(2.0, color.alpha_multiply(0.9)),
     );
 }
 
 pub(crate) fn draw_timeline_overscroll(
-    painter: &TimelinePainter,
+    painter: &Painter,
     timeline_x: f64,
     timeline_width: f64,
     content_height: f64,
@@ -337,14 +334,14 @@ fn draw_selection(draw: &TimelineDraw<'_>, selection: TimelineSelection, height:
     draw_framed_rect(
         draw.painter,
         rect(left, top, right - left, bottom - top),
-        0,
+        0.,
         Color::new(0.38, 0.62, 0.98, 0.18),
         Stroke::new(1.0, Color::new(0.50, 0.72, 1.0, 0.78)),
     );
 }
 
 pub(crate) fn draw_collaborators(
-    painter: &TimelinePainter,
+    painter: &Painter,
     project: &Project,
     collaborators: &[shrimply_player_core::Collaborator],
     local_items: &[crate::project::ItemAddress],
@@ -407,14 +404,14 @@ pub(crate) fn draw_collaborators(
         if x < origin || x > right {
             continue;
         }
-        painter.rect_filled(rect(x, 0.0, 1.0, f64::from(track_clip.max.y)), 0, color);
+        painter.rect_filled(rect(x, 0.0, 1.0, f64::from(track_clip.max.y)), 0., color);
         let in_sequence = project
             .sequence_id_for_scope(&peer.scope)
             .flatten()
             .is_some();
         let label_width = if in_sequence { 180.0_f64 } else { 110.0 }.min(right - origin);
         let label = rect(x.min(right - label_width), 2.0, label_width, 17.0);
-        painter.rect_filled(label, 2, color);
+        painter.rect_filled(label, 2., color);
         let mut name_bounds = label;
         const PLAY_ICON_SIZE: f32 = 10.0;
         const PLAY_ICON_PADDING: f32 = 4.0;

@@ -33,7 +33,7 @@ pub(super) fn selector(
                     Item::square(if external { 16. } else { 0. }),
                 ],
             );
-            painter.system_text_ellipsized(label, name, FontId::body().family(name), color);
+            painter.text_ellipsized(label, name, FontId::body().family(name), color);
             if cloud {
                 Icon::new("cloud-symbolic")
                     .size(14.)
@@ -178,7 +178,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                             .radius(Radius::Fixed(12.))
                             .draw_with(ui, slot, |painter, _, color| {
                                 if loader.failed(&k) {
-                                    painter.system_text_ellipsized(
+                                    painter.text_ellipsized(
                                         slot.outset(vec2(-12., 0.)),
                                         &font.name,
                                         super::FontId::body(),

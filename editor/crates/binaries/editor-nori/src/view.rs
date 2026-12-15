@@ -22,7 +22,7 @@ use nori_ui::{Button, ButtonStyle, Frame, Icon, frame::FrameScratch};
 use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::{
     Rect,
-    canvas::{Align2, FontId, TimelinePainter as Painter, ika_rect},
+    canvas::{FontId, Painter, TextAnchor, ika_rect},
     theme::Theme,
 };
 use shrimply_editor_state::player_state;
@@ -216,16 +216,13 @@ pub fn draw(
                     revision.rail_visible.get(),
                 );
                 app.ui.nodes.push(("preview", "canvas", preview));
-                if let Err(error) = playback
-                    .preview(&mut revision.preview_overlay)
-                    .draw_preview(
-                        &revision.render_prefs.borrow(),
-                        &mut ui,
-                        gpu,
-                        preview,
-                        scale,
-                    )
-                {
+                if let Err(error) = playback.preview().draw_preview(
+                    &revision.render_prefs.borrow(),
+                    &mut ui,
+                    gpu,
+                    preview,
+                    scale,
+                ) {
                     revision.error = Some(error);
                 }
             }
@@ -568,7 +565,6 @@ pub fn draw(
             Rect::from_center_size(scroll.origin(), Vec2::splat(28.)),
         );
     }
-    drop(ui);
     if inset > 0. {
         canvas.border(
             ika_rect(content_bounds),

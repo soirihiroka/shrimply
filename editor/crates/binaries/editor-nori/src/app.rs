@@ -845,17 +845,14 @@ pub(crate) struct WindowState {
     drag: nori_ui::drag::DragDrop<String, String, Pane>,
     touch_scroll: nori::input::scroll::TouchScroll,
     trackpad: Option<nori_ui::scale::ScrollGesture<Action>>,
-    canvas_contacts: Vec<(u64, Pane)>,
     cursor_hidden: bool,
     touch_pointer: Option<u64>,
     touch_text: Option<ActiveTextTouch>,
-    last_preview_tap: Option<(Instant, Vec2)>,
     pub(crate) text_toolbar_bounds: Option<Rect>,
     frame_reaction: Option<Reaction>,
     retry_present: bool,
     occluded: bool,
-    last_trackpad_end: Option<Instant>,
-    trackpad_momentum: bool,
+    scroll_session: nori::input::scroll::ScrollSession,
     #[cfg(target_os = "macos")]
     pending_menu_command: Option<Command>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -867,8 +864,8 @@ pub(crate) struct WindowState {
     modifiers: ModifiersState,
     last_frame: Option<Instant>,
     deferred_redraw: bool,
-    last_press: Option<(Instant, Vec2)>,
-    entry_press: Option<(Instant, Vec2, u8)>,
+    last_press: nori::input::pointer::ClickSequence,
+    entry_press: nori::input::pointer::ClickSequence,
     #[cfg(target_os = "android")]
     pub(crate) back_gesture: Option<BackGesture>,
     #[cfg(target_os = "android")]
@@ -2099,6 +2096,9 @@ impl ApplicationHandler<Event> for App {
 
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        if self.ui.window.is_some() {
+            self.cancel_input();
+        }
         if let Some(gpu) = &mut self.gpu {
             gpu.suspend();
         }
@@ -2644,7 +2644,7 @@ impl App {
             WindowEvent::MouseWheel { delta, phase, .. } => self.scroll_gesture(delta, phase),
             WindowEvent::PinchGesture { delta, phase, .. } => self.trackpad_pinch(delta, phase),
             WindowEvent::Touch(touch) => {
-                if !self.touch(touch, event_loop) {
+                if !self.touch(self.window_host().touch_change(touch), event_loop) {
                     return;
                 }
             }
@@ -2726,8 +2726,11 @@ impl App {
                 return;
             }
             WindowEvent::Occluded(occluded) => {
-                self.ui.occluded = occluded;
+                let was_occluded = std::mem::replace(&mut self.ui.occluded, occluded);
                 if occluded {
+                    if !was_occluded {
+                        self.cancel_input();
+                    }
                     return;
                 }
             }

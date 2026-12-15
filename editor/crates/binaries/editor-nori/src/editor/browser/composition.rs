@@ -1,10 +1,12 @@
 //! Shared WebGPU rendering for the project, Inspect and exports.
 use super::*;
+use ika::draw::Corners;
 use ika::gpu::{
-    canvas::Bitmap,
+    canvas::{Bitmap, Canvas},
     scene::{GpuRenderer, LayerEffect},
 };
 use ika::video::{BrowserSample, BrowserVideo};
+use nori_ui::canvas::ika_rect;
 use panko::Color;
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_visual_core::{

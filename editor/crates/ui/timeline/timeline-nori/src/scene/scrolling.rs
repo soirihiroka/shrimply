@@ -3,17 +3,10 @@ use nori::{
     scrollbar::{Axis, Scrollbar},
     slider,
 };
-use nori_ui::Theme;
 
 impl Scene {
     pub(super) fn scrollbars_for(&self, viewport: TrackViewport) -> (Scrollbar, Option<Scrollbar>) {
-        viewport.scrollbars(
-            self.view,
-            self.theme
-                .as_ref()
-                .map(Theme::scrollbar_layout)
-                .unwrap_or_default(),
-        )
+        viewport.scrollbars(self.view, self.scrollbar_layout)
     }
 
     pub fn scrollbars(&self) -> impl Iterator<Item = Scrollbar> + use<> {

@@ -19,6 +19,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
+name = "accesskit"
+version = "0.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+dependencies = [
+ "uuid",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3519,10 +3528,20 @@ name = "nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "nori-input",
  "nori-theme",
  "panko",
  "panko-geometry",
  "panko-interpolation",
+ "web-time",
+]
+
+[[package]]
+name = "nori-input"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "panko-geometry",
  "web-time",
 ]
 

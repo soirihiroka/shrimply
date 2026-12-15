@@ -4,16 +4,12 @@ use ika::gpu::{
     waveform::Mode as RgbMode,
     wgpu::{Device, Queue, TextureView},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use panko::Mat3;
 use panko::{Affine2, Color, Vec2};
 use panko_core::{Time, time_from_frame, time_ratio_f64};
 use shrimply_audio_engine::spectrogram::{self, Window};
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_components_nori::canvas::Stroke;
 use shrimply_components_nori::{
     VirtualList,
-    canvas::{FontId, Rect, TimelinePainter, ika_rect, vec2},
+    canvas::{FontId, Painter, Rect, ika_rect, vec2},
     tree::{ROW_HEIGHT, Row},
 };
 use shrimply_editor_state::player_state::Snapshot;
@@ -107,6 +103,7 @@ pub struct Viewport {
     pub size: [u32; 2],
     pub scale: f32,
     pub dark: bool,
+    pub accent: Color,
 }
 
 impl Viewport {
@@ -345,7 +342,7 @@ impl Pane {
         } else {
             Color::BLACK
         };
-        let painter = TimelinePainter::new(&canvas);
+        let painter = Painter::new(&canvas);
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
         match self.context {
             Some(Context::Ebi) => self.tree.draw(&painter, bounds, foreground),
@@ -370,26 +367,13 @@ impl Pane {
                             )
                     })
                     .transpose()?;
-                self.audio.draw(&painter, bounds, foreground, mode, texture);
+                self.audio
+                    .draw(&painter, bounds, foreground, viewport.accent, mode, texture);
             }
             None => {}
         }
-        drop(painter);
         Ok(canvas)
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn draw_highlight(canvas: &Canvas, quad: Option<[[f32; 2]; 4]>, canvas_to_screen: Mat3) {
-    let Some(quad) = quad else { return };
-    let points = quad.map(|p| canvas_to_screen.transform_point2(Vec2::from_array(p)));
-    if points.iter().any(|p| !p.is_finite()) {
-        return;
-    }
-    let accent = shrimply_preview_provider_nori::selection_color();
-    let [r, g, b, _] = accent.to_array();
-    TimelinePainter::new(canvas).convex_polygon(&points, Color::new(r, g, b, 0.22), Stroke::none());
-    shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
 }
 
 #[derive(Default)]
@@ -453,9 +437,9 @@ impl Tree {
         self.row_at(self.hover?, height)
     }
 
-    fn draw(&self, painter: &TimelinePainter<'_>, bounds: Rect, color: Color) {
+    fn draw(&self, painter: &Painter<'_>, bounds: Rect, color: Color) {
         if self.visible.is_empty() {
-            painter.system_text_ellipsized(
+            painter.text_ellipsized(
                 bounds,
                 text("No visible Ebi elements"),
                 FontId::proportional(12.0),
@@ -609,9 +593,10 @@ impl Audio {
 
     fn draw(
         &self,
-        painter: &TimelinePainter<'_>,
+        painter: &Painter<'_>,
         bounds: Rect,
         color: Color,
+        accent: Color,
         mode: Mode,
         image: Option<&TextureView>,
     ) {
@@ -622,7 +607,7 @@ impl Audio {
                 Some((_, Err(error))) => std::borrow::Cow::Borrowed(error.as_str()),
                 _ => text("Preparing audio…"),
             };
-            painter.system_text_ellipsized(bounds, message, font, color);
+            painter.text_ellipsized(bounds, message, font, color);
             return;
         };
         let high_freq = format!("{} kHz", spectrogram::SAMPLE_RATE / 2000);
@@ -668,7 +653,7 @@ impl Audio {
                 painter.canvas(),
                 vec2(x, 8.0),
                 vec2(x, height + 8.0),
-                shrimply_preview_provider_nori::selection_color(),
+                accent,
             );
         }
         let y = if mode == Mode::StereoWaveform {
@@ -676,10 +661,10 @@ impl Audio {
         } else {
             [8.0, height - 4.0]
         };
-        painter.system_text(vec2(width + 14.0, y[0]), high, font, color);
-        painter.system_text(vec2(width + 14.0, y[1]), low, font, color);
-        painter.system_text(vec2(8.0, height + 12.0), start, font, color);
-        painter.system_text(
+        painter.text_at(vec2(width + 14.0, y[0]), high, font, color);
+        painter.text_at(vec2(width + 14.0, y[1]), low, font, color);
+        painter.text_at(vec2(8.0, height + 12.0), start, font, color);
+        painter.text_at(
             vec2((width + 8.0 - font.width(&end)).max(8.0), height + 12.0),
             end,
             font,

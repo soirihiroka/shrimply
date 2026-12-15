@@ -354,8 +354,8 @@ impl App {
         handled
     }
 
-    pub(super) fn code_pointer(&mut self, id: CodeId, pos: Vec2, phase: winit::event::TouchPhase) {
-        use winit::event::TouchPhase::*;
+    pub(super) fn code_pointer(&mut self, id: CodeId, pos: Vec2, phase: nori::input::TouchPhase) {
+        use nori::input::TouchPhase::*;
         static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
         let modifiers = self.code_modifiers();
         if let Screen::Editor(editor) = &mut self.screen
@@ -371,21 +371,21 @@ impl App {
                 ..Default::default()
             };
             match phase {
-                Started => {
+                Begin => {
                     draft.focus(true);
                     draft.editor.pointer_down(pointer);
                 }
-                Moved => {
+                Move => {
                     if !draft.editor.pointer_move(pointer) {
                         return;
                     }
                 }
-                Ended => {
+                End => {
                     draft.editor.pointer_up(pointer);
                 }
-                Cancelled => draft.editor.pointer_cancel(pointer),
+                Cancel => draft.editor.pointer_cancel(pointer),
             }
-            if phase != Moved || self.ui.controls.captured() == Some(Action::Code(id)) {
+            if phase != Move || self.ui.controls.captured() == Some(Action::Code(id)) {
                 editor.code_edited(id);
             }
             invalidate_code(editor, self.ui.dialog.as_ref());

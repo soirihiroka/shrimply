@@ -14,7 +14,7 @@ use panko_core::Time;
 use panko_interpolation::Interpolation;
 use shrimply_components_nori::{
     Edge,
-    canvas::{Rect, TimelinePainter, vec2},
+    canvas::{Painter, Rect, vec2},
 };
 use uuid::Uuid;
 
@@ -313,7 +313,7 @@ pub struct FrameGraphState {
     text_interpolation: bool,
     snap_enabled: bool,
     snap_radius_px: f64,
-    pub(super) accent_color: Color,
+    scrollbar_layout: nori_theme::ScrollbarLayout,
     viewport_width: f64,
     pending_move: Option<PendingMove>,
     pub(super) scratch: GraphScratch,
@@ -404,14 +404,21 @@ impl FrameGraphState {
             text_interpolation: false,
             snap_enabled: true,
             snap_radius_px: SNAP_RADIUS_PX,
-            accent_color: Color::<u8>::new(0x35, 0x84, 0xe4, 0xff).into(),
+            scrollbar_layout: Default::default(),
             viewport_width: 1.0,
             pending_move: None,
             scratch: GraphScratch::default(),
         }
     }
 
-    pub fn draw(&mut self, painter: &TimelinePainter, width: f64, height: f64) {
+    pub fn draw(
+        &mut self,
+        painter: &Painter,
+        size: panko::Vec2,
+        theme: &nori_theme::ResolvedTheme,
+    ) -> Option<nori::animation::Instant> {
+        let [width, height] = size.to_array().map(f64::from);
+        self.scrollbar_layout = nori_theme::Theme::scrollbar_layout(theme);
         self.viewport_width = width.max(1.0);
         self.apply_scroll_callback(width, |sb, set| sb.apply_scroll(set));
         let content_height = graph_content_height(height);
@@ -419,16 +426,8 @@ impl FrameGraphState {
         let base_sb = self.scrollbar(width, height);
         let pointer = self.pointer.map(|(x, y)| vec2(x as f32, y as f32));
         let frame = self.scrollbar.frame(base_sb, pointer);
-        let scrollbar = frame
-            .scrollbar
-            .filter(|_| frame.opacity > 0.0)
-            .map(|mut bar| {
-                bar.color = bar.color.alpha_multiply(frame.opacity);
-                bar.outline_color = bar.outline_color.alpha_multiply(frame.opacity);
-                bar
-            });
         let overscroll = GraphOverscroll::sample(&mut self.overscroll);
-        draw_state(self, painter, plot, height, scrollbar, overscroll);
+        draw_state(self, painter, plot, height, frame, overscroll, theme);
         if let Some(ActiveDrag::SelectBox(Some(sb))) = self.active_drag {
             let (l, r, t, b) = sb.bounds();
             let (t, b) = (
@@ -438,12 +437,13 @@ impl FrameGraphState {
             if r > l && b > t {
                 painter.rect_bordered(
                     Rect::from_xywh(l as f32, t as f32, (r - l) as f32, (b - t) as f32),
-                    0,
+                    0.,
                     Color::<f32>::from_rgb8_alpha(0x61, 0xa7, 0xff, 0.18),
                     Color::<f32>::from_rgb8_alpha(0x8c, 0xc3, 0xff, 0.78),
                 );
             }
         }
+        self.scrollbar.fade_deadline()
     }
 
     pub fn status(&self) -> FrameGraphStatus {
@@ -824,12 +824,6 @@ impl FrameGraphState {
         true
     }
 
-    pub fn magnify(&mut self, magnification: f64, pointer_x: f64, width: f64) {
-        if magnification.is_finite() {
-            self.zoom_by((-magnification).exp(), pointer_x, width);
-        }
-    }
-
     fn zoom_by(&mut self, factor: f64, pointer_x: f64, width: f64) {
         self.scrollbar.cancel_scroll();
         let domain = self.domain(width);
@@ -1038,7 +1032,7 @@ impl FrameGraphState {
         let duration = graph_duration_seconds(self.item_range);
         Some(Scrollbar {
             axis: Axis::Horizontal,
-            layout: Default::default(),
+            layout: self.scrollbar_layout,
             bounds: Rect::from_xywh(
                 0.0,
                 graph_content_height(height) as f32,
@@ -1048,8 +1042,6 @@ impl FrameGraphState {
             content_length: duration.max(visible),
             viewport_length: visible,
             value: (self.view.scroll_seconds - min).max(0.0),
-            color: Color::LIGHT1,
-            outline_color: Color::<f32>::from_rgb8_alpha(0x00, 0x00, 0x0c, 0.95),
             state: slider::idle_state(),
         })
     }

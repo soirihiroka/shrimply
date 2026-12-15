@@ -12,7 +12,7 @@ pub use touch::{
 };
 
 use crate::{
-    canvas::{Color, FontId, Rect, TimelinePainter, Vec2, text_layout_with_style, vec2},
+    canvas::{Color, FontId, Painter, Rect, Vec2, text_layout_with_style, vec2},
     math::{clipped, hbar},
     next_revision,
 };
@@ -1639,9 +1639,8 @@ impl TextEntry {
         {
             return TouchEventResult::Ignored;
         }
-        if let Some((prev_time, prev_point, prev_count)) = self.touch.last_tap
-            && now.saturating_duration_since(prev_time) <= DOUBLE_TAP_TIMEOUT
-            && prev_point.distance(window_point) <= DOUBLE_TAP_SLOP
+        if let Some((tap, prev_count)) = self.touch.last_tap
+            && tap.continues(now, window_point)
         {
             let paragraph = prev_count >= 2;
             if let Some(span) =
@@ -1912,7 +1911,13 @@ impl TextEntry {
                     self.select_none();
                 }
                 self.touch.magnifier_active = false;
-                self.touch.last_tap = Some((now, origin, 1));
+                self.touch.last_tap = Some((
+                    nori_input::Tap {
+                        at: now,
+                        point: origin,
+                    },
+                    1,
+                ));
                 self.revision = next_revision();
                 TouchEventResult::Captured
             }
@@ -1945,7 +1950,13 @@ impl TextEntry {
                 let has = !self.selection().is_empty();
                 self.touch.show_handles = has;
                 self.touch.show_toolbar = has;
-                self.touch.last_tap = (from_tap && !paragraph).then_some((now, window_point, 2));
+                self.touch.last_tap = (from_tap && !paragraph).then_some((
+                    nori_input::Tap {
+                        at: now,
+                        point: window_point,
+                    },
+                    2,
+                ));
                 self.revision = next_revision();
                 TouchEventResult::Captured
             }
@@ -2124,12 +2135,7 @@ impl TextEntry {
         next
     }
 
-    pub(crate) fn draw(
-        &mut self,
-        painter: &TimelinePainter<'_>,
-        bounds: Rect,
-        style: EntryStyle<'_>,
-    ) {
+    pub(crate) fn draw(&mut self, painter: &Painter<'_>, bounds: Rect, style: EntryStyle<'_>) {
         let font = style.font;
         font.sync_style(&mut self.font);
         self.caret = None;
@@ -2182,7 +2188,7 @@ impl TextEntry {
             || layout.size.x > bounds.width()
             || layout.size.y > bounds.height();
         let clipped = needs_clip.then(|| painter.with_clip_rect(bounds));
-        let painter = clipped.as_ref().unwrap_or(painter);
+        let painter = clipped.as_deref().unwrap_or(painter);
         if empty {
             painter.draw_ellipsized(bounds, style.placeholder, font, style.placeholder_color);
         } else {

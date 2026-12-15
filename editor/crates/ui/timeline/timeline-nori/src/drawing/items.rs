@@ -12,7 +12,7 @@ use crate::project::{
     VideoItemContent, generated_item_keyframe_span, generated_item_natural_span, media_real_span,
     video_media_span, video_natural_end_interval, video_natural_end_position,
 };
-use crate::renderer::{Color, Stroke, TimelinePainter, vec2};
+use crate::renderer::{Color, Painter, Stroke, vec2};
 use crate::view::TransitionDrag;
 use shrimply_project_document::source_events::{self, Events};
 
@@ -494,7 +494,7 @@ fn draw_audio_body(
                     (visible_clip_width - ITEM_PADDING_X * 2.0).max(1.0),
                     1.0,
                 ),
-                0,
+                0.,
                 accent,
             );
             return (clip_x, clip_width);
@@ -589,7 +589,7 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
         match item {
             crate::draw_state::WaveformDraw::Flat { x, width } => {
                 draw.painter
-                    .rect_filled(rect(x, baseline - 1.0, width.max(1.0), 1.0), 0, color);
+                    .rect_filled(rect(x, baseline - 1.0, width.max(1.0), 1.0), 0., color);
             }
             crate::draw_state::WaveformDraw::Gpu {
                 x,
@@ -624,7 +624,7 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
 }
 
 fn draw_loading_waveform(
-    painter: &TimelinePainter,
+    painter: &Painter,
     clip_x: f64,
     clip_width: f64,
     baseline_y: f64,
@@ -634,7 +634,7 @@ fn draw_loading_waveform(
     let width = (clip_width - ITEM_PADDING_X * 2.0).max(1.0);
     painter.rect_filled(
         rect(left, baseline_y, width, 1.0),
-        0,
+        0.,
         Color::new(0.42, 0.58, 0.48, 1.0),
     );
     let bar_width = 4.0f64.min(width);
@@ -648,7 +648,7 @@ fn draw_loading_waveform(
         let height = 3.0 + pulse * max_bar_h;
         painter.rect_filled(
             rect(bar_x, baseline_y - height, bar_width.max(1.0), height),
-            0,
+            0.,
             Color::new(0.56, 0.78, 0.64, (0.32 + 0.68 * pulse) as f32),
         );
     }

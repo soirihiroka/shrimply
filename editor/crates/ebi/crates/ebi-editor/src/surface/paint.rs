@@ -10,7 +10,8 @@ use ika_fonts::{
     portable::{self, LayoutOptions},
 };
 use nori::scrollbar::{Axis, HOVER_HIT_SIZE, Scrollbar, ScrollbarState};
-use nori_theme::ambient::Theme;
+use nori::surface::ika_rect;
+use nori_theme::Colors as Theme;
 use panko::{Color, Vec2};
 use panko_geometry::Rect;
 use parley::{
@@ -50,9 +51,6 @@ fn save(
     CanvasGuard(canvas)
 }
 
-fn box_rect(b: Rect) -> draw::Rect {
-    draw::rect([b.left(), b.top(), b.right(), b.bottom()])
-}
 fn layout_rect(b: BoundingBox) -> Rect {
     Rect::from_min_max(
         Vec2::new(b.x0 as f32, b.y0 as f32),
@@ -60,14 +58,10 @@ fn layout_rect(b: BoundingBox) -> Rect {
     )
 }
 fn fill(canvas: &Canvas, bounds: Rect, color: Color) {
-    canvas.rect(box_rect(bounds), Corners::SQUARE, color);
+    canvas.rect(ika_rect(bounds), Corners::SQUARE, color);
 }
 fn fill_outline(canvas: &Canvas, bounds: Rect, radius: f32, color: Color) {
-    canvas.stroke(
-        &draw::rounded_rect(box_rect(bounds.expand(-0.5)), radius),
-        color,
-        draw::stroke_options(1.),
-    );
+    canvas.border(ika_rect(bounds), radius, 1., color);
 }
 fn caret_box(layout: &Layout<Color>, byte: usize, width: f32) -> Rect {
     layout_rect(Cursor::from_byte_index(layout, byte, Affinity::Downstream).geometry(layout, width))
@@ -437,8 +431,10 @@ impl Editor {
         )?;
         drop(vp_guard);
         for (bar, indicator) in self.scrollbars().into_iter().zip(&self.indicators) {
-            if let Some(bar) = bar {
-                nori::scrollbar::draw_indicator(bar, indicator, |shape| canvas.rounded_rect(shape));
+            if let Some(bar) = bar
+                && indicator.opacity() > 0.
+            {
+                bar.paint(canvas, indicator.style(&theme));
             }
         }
         self.draw_completion(canvas, theme)
@@ -454,7 +450,7 @@ impl Editor {
         let Some((candidates, selected)) = self.buffer.completion() else {
             return Ok(());
         };
-        let (corners, bounds) = (Corners::Round(ROUNDING), box_rect(popup));
+        let (corners, bounds) = (Corners::Round(ROUNDING), ika_rect(popup));
         canvas.rect(bounds, corners, theme.popover_bg);
         fill_outline(canvas, popup, ROUNDING, theme.sidebar_border);
         let _guard = save(canvas, Some((bounds, corners)), None);
@@ -615,9 +611,9 @@ impl Editor {
         {
             let bounds = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
             if matches!(control, FindControl::Query) {
-                canvas.rect(box_rect(bounds), rounded, theme.view_bg);
+                canvas.rect(ika_rect(bounds), rounded, theme.view_bg);
                 let (layout, origin) = self.query_layout(bounds);
-                let guard = save(canvas, Some((box_rect(bounds), rounded)), Some(origin));
+                let guard = save(canvas, Some((ika_rect(bounds), rounded)), Some(origin));
                 if self.find_focus && self.focused() {
                     let field = self.buffer.find_field();
                     let sel = field.selection();
@@ -660,7 +656,7 @@ impl Editor {
             }
             if control.pressed(&state) == Some(true) {
                 canvas.rect(
-                    box_rect(bounds),
+                    ika_rect(bounds),
                     rounded,
                     theme.accent_bg.alpha_multiply(0.24),
                 );
@@ -682,7 +678,7 @@ impl Editor {
                         .alpha_multiply(if control.enabled(&state) { 1. } else { 0.35 }),
                 )
             };
-            let _clip = save(canvas, Some((box_rect(bounds), rounded)), None);
+            let _clip = save(canvas, Some((ika_rect(bounds), rounded)), None);
             draw_label(canvas, text, color, theme, |l| {
                 Vec2::new(
                     bounds.left() + ((bounds.width() - l.width()) / 2.).max(0.),
@@ -817,7 +813,6 @@ impl Editor {
 
     pub(super) fn scrollbars(&mut self) -> [Option<Scrollbar>; 2] {
         let (viewport, content) = self.scroll_extents();
-        let palette = self.palette;
         [Axis::Horizontal, Axis::Vertical].map(|axis| {
             let (i, w, h) = match axis {
                 Axis::Horizontal => (0, viewport[0], self.height),
@@ -830,8 +825,6 @@ impl Editor {
                 content_length: f64::from(content[i]),
                 viewport_length: f64::from(viewport[i]),
                 value: f64::from(self.scroll[i]),
-                color: palette.view_fg,
-                outline_color: palette.scrollbar_outline,
                 state: ScrollbarState {
                     expansion: self.indicators[i].expansion(),
                     active: self.scroll_press.is_some_and(|(owner, _, _)| owner == i),

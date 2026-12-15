@@ -50,7 +50,6 @@ impl TrackViewport {
         layout: nori::scrollbar::ScrollbarLayout,
     ) -> (Scrollbar, Option<Scrollbar>) {
         let visible = self.timeline_width * view.seconds_per_pixel;
-        let theme = crate::theme::current();
         let horizontal = Scrollbar {
             axis: Axis::Horizontal,
             layout,
@@ -67,8 +66,6 @@ impl TrackViewport {
             ) + visible,
             viewport_length: visible,
             value: view.scroll_seconds,
-            color: theme.view_fg,
-            outline_color: theme.scrollbar_outline,
             state: nori::slider::idle_state(),
         };
         let vertical = self.can_scroll_y().then(|| Scrollbar {

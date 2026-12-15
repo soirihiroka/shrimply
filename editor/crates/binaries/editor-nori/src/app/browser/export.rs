@@ -329,7 +329,6 @@ impl App {
                         background_color: prefs.caption_background_color,
                         bottom_inset: 0.,
                     },
-                    None,
                 );
             }
             if !surface.present_with(&mut gpu.renderer, &canvas, clear, || {})? {

@@ -103,3 +103,31 @@ impl SliderDrag {
         value
     }
 }
+
+/// Separate an intentional drag from finger jitter while allowing a second
+/// contact to claim the gesture before any single-pointer edit begins.
+pub(crate) fn touch_dragged(origin: Vec2, point: Vec2) -> bool {
+    origin.distance_squared(point) >= crate::TOUCH_SLOP * crate::TOUCH_SLOP
+}
+
+/// Centroid and RMS diameter keep pinch scaling independent of contact order.
+pub(crate) fn touch_geometry(contacts: &[(u64, Vec2)]) -> (Vec2, f32) {
+    let count = contacts.len() as f32;
+    let center = contacts.iter().map(|(_, point)| *point).sum::<Vec2>() / count;
+    let span = (contacts
+        .iter()
+        .map(|(_, point)| point.distance_squared(center))
+        .sum::<f32>()
+        / count)
+        .sqrt()
+        * 2.0;
+    (center, span)
+}
+
+/// Integrate exponential deceleration with GtkScrolledWindow's friction.
+pub(crate) fn fling(velocity: &mut Vec2, elapsed: std::time::Duration) -> Vec2 {
+    const FRICTION: f32 = 4.;
+    let previous = *velocity;
+    *velocity *= (-FRICTION * elapsed.as_secs_f32()).exp();
+    (previous - *velocity) / FRICTION
+}

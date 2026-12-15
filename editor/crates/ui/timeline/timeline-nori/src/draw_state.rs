@@ -134,7 +134,7 @@ pub(crate) struct WaveformBatch {
 pub struct TimelineDraw<'a> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
     pub(crate) batch: &'a std::cell::RefCell<WaveformBatch>,
-    pub painter: &'a TimelinePainter<'a>,
+    pub painter: &'a Painter<'a>,
     pub project: &'a Project,
     pub(crate) layout: &'a crate::rows::TrackLayout,
     pub waveforms: &'a WaveformMap,
@@ -144,7 +144,7 @@ pub struct TimelineDraw<'a> {
     pub waveform_chunks_per_second: u32,
     pub view: TimelineViewState,
     pub animation_seconds: f64,
-    pub theme: crate::theme::Theme,
+    pub theme: nori_theme::Colors,
 }
 
 #[derive(Clone)]

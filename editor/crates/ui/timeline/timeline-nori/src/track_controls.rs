@@ -5,8 +5,8 @@ use crate::drawing::decoration::{
 use crate::rows::{
     LayoutRow, TrackLayout, color, projected_track_index, track_at_y, track_kind_label_color,
 };
-use nori::button;
-use renderer::Align2;
+use nori_theme::{ButtonInput, ButtonStyle, Radius, Theme};
+use renderer::TextAnchor;
 
 pub fn visible_row_range(view: TimelineViewState, bounds: std::ops::Range<f64>) -> (usize, usize) {
     let top = (bounds.start - RULER_HEIGHT + view.scroll_y).max(0.0);
@@ -28,7 +28,7 @@ pub(crate) fn track_index_prefix(kind: TrackKind) -> char {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_track_label_pane(
-    painter: &TimelinePainter,
+    painter: &Painter,
     project: &Project,
     layout: &TrackLayout,
     virtual_tracks: &[(TrackKind, usize)],
@@ -36,15 +36,16 @@ pub(crate) fn draw_track_label_pane(
     controls: &mut TrackControlDraw<'_>,
     view: TimelineViewState,
     vertical_bounds: std::ops::Range<f64>,
-    theme: &crate::theme::Theme,
+    resolved: &nori_ui::ResolvedTheme,
 ) {
+    let theme = &resolved.colors;
     let label_width = view.label_width();
     let (row_top, height) = (vertical_bounds.start, vertical_bounds.end);
     if height <= 0.0 || label_width <= 0.0 {
         return;
     }
 
-    painter.rect_filled(rect(0.0, 0.0, label_width, height), 0, theme.view_bg);
+    painter.rect_filled(rect(0.0, 0.0, label_width, height), 0., theme.view_bg);
     let row_painter = painter.with_clip_rect(rect(0.0, row_top, label_width, height - row_top));
     let mut text_buf = [0u8; 24];
 
@@ -127,32 +128,31 @@ pub(crate) fn draw_track_label_pane(
                 theme.view_fg
             };
             let id = (key, action);
-            let mut config = button::Config::new(bounds, btn_color)
-                .style(button::Style::Flat)
-                .padding(button::Padding::ImageButton)
-                .checked(checked);
+            let button = controls.buttons.entry(id).or_default();
+            let mut state = button.state();
+            state.selected = checked;
             if controls.touch {
-                config = config.interaction(false, controls.touch_pressed == Some(id));
+                state.hovered = false;
+                state.pressed = controls.touch_pressed == Some(id);
             }
-            let frame = controls.buttons.entry(id).or_default().draw(config);
-            frame.paint(row_painter.canvas());
+            let mut visual = resolved.button_visual(ButtonInput {
+                style: ButtonStyle::TEXT,
+                radius: Radius::Style,
+                state,
+            });
+            visual.foreground = btn_color;
+            let frame = button.draw(bounds, &visual, state);
+            frame.paint_state(
+                row_painter.canvas(),
+                row_painter.corners(frame.bounds, frame.radius),
+                1.,
+            );
+            let content = bounds.expand(-5.);
             *controls.animation_active |= frame.animating;
             if let Some(icon) = icon {
-                draw_icon_with_stylesheet(
-                    &row_painter,
-                    frame.content_bounds,
-                    Icon(icon),
-                    btn_color,
-                    stylesheet,
-                );
+                draw_icon_with_stylesheet(&row_painter, content, Icon(icon), btn_color, stylesheet);
             } else {
-                draw_track_toggle_icon(
-                    &row_painter,
-                    frame.content_bounds,
-                    key.kind,
-                    checked,
-                    btn_color,
-                );
+                draw_track_toggle_icon(&row_painter, content, key.kind, checked, btn_color);
             }
         }
     }
@@ -160,19 +160,19 @@ pub(crate) fn draw_track_label_pane(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_track_label(
-    painter: &TimelinePainter,
+    painter: &Painter,
     y: f64,
     width: f64,
     index_width: f64,
     text: &str,
     fill: Color,
     selected: bool,
-    theme: &crate::theme::Theme,
+    theme: &nori_theme::Colors,
 ) {
     if selected {
         painter.rect_filled(
             rect(0.0, y, width, TRACK_HEIGHT - 1.0),
-            0,
+            0.,
             theme.view_fg.alpha_multiply(TRACK_SELECTION_LABEL_ALPHA),
         );
     }
@@ -187,7 +187,7 @@ fn draw_track_label(
     draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
     clipped.text(
         vec2(TRACK_INDEX_PADDING as f32, (y + TRACK_HEIGHT / 2.0) as f32),
-        Align2::LeftCenter,
+        TextAnchor::LeftCenter,
         text,
         FontId::proportional(LABEL_FONT_SIZE),
         Color::ACCENT_FG,
@@ -195,12 +195,12 @@ fn draw_track_label(
 }
 
 fn draw_folded_track_label(
-    painter: &TimelinePainter,
+    painter: &Painter,
     y: f64,
     kind: TrackKind,
     depth: usize,
     label_width: f64,
-    theme: &crate::theme::Theme,
+    theme: &nori_theme::Colors,
 ) {
     const INDENT: f32 = 8.0;
     const BRANCH_LENGTH: f32 = 12.0;
@@ -208,7 +208,7 @@ fn draw_folded_track_label(
     let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
     painter.rect_filled(
         rect(0.0, y, label_width, TRACK_HEIGHT - 1.0),
-        0,
+        0.,
         theme.sidebar_shade.alpha_multiply(0.22),
     );
     painter.stroke_segments(

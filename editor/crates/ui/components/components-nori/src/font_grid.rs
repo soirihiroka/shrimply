@@ -14,7 +14,7 @@ use panko::Affine2;
 
 use crate::{
     Color, Rect, Vec2,
-    canvas::{FontId, TimelinePainter, ika_rect},
+    canvas::{FontId, Painter, ika_rect},
     spinner,
 };
 
@@ -318,7 +318,7 @@ impl FontSpecimen {
 }
 
 pub fn draw_content(
-    painter: &TimelinePainter<'_>,
+    painter: &Painter<'_>,
     bounds: Rect,
     name: &str,
     glyphs: Option<&FontSpecimen>,

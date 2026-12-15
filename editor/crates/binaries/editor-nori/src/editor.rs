@@ -8,12 +8,9 @@ mod scope;
 use crate::gpu::Gpu;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoFrame;
+use ika::gpu::scene::ImageSampling;
 #[cfg(not(target_arch = "wasm32"))]
 use ika::gpu::wgpu;
-use ika::{
-    draw::Corners,
-    gpu::{canvas::Canvas, scene::ImageSampling},
-};
 pub mod layout;
 pub use layout::{Layout, Panel};
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
@@ -26,7 +23,7 @@ use shrimply_preview_render_core::scopes;
 use std::{cell::RefCell, rc::Rc};
 
 use crate::cross_ui::editor::EditorSession;
-use shrimply_components_nori::{Rect, canvas::ika_rect};
+use shrimply_components_nori::Rect;
 use shrimply_editor_state::{
     player_state,
     preferences::{self, EditorLayout},
@@ -105,6 +102,46 @@ pub struct PreviewTextEdit {
 }
 
 impl PreviewTextEdit {
+    fn draw(
+        &mut self,
+        ui: &mut crate::view::Ui<'_>,
+        origin: Vec2,
+        clip: Rect,
+        info: surface::PreviewTextLayout,
+    ) {
+        let painter = ui.painter.with_clip_rect(clip.translated(origin));
+        let canvas = painter.canvas();
+        canvas.translate(origin);
+        let accent = ui.theme.colors.accent_bg;
+        self.vertical = info.paragraph.is_vertical();
+        self.item_bounds = info.item_bounds;
+        self.item_to_window = panko::Mat3::from_translation(origin) * info.item_to_preview;
+        self.entry.set_external_layout(
+            info.paragraph,
+            info.paragraph_bounds,
+            Affine2::from_translation(origin) * info.paragraph_to_preview,
+        );
+        ika::overlay::draw_control_rect(
+            canvas,
+            info.item_to_preview,
+            info.item_bounds,
+            accent.alpha_multiply(0.75),
+        );
+        let focused = ui.controls.focused() == Some(crate::app::Action::PreviewText)
+            && ui.controls.window_active;
+        let blink = self.entry.draw_external_overlay(
+            canvas,
+            info.paragraph_to_preview,
+            focused,
+            ui.controls.cursor_blink,
+            accent,
+            accent.alpha_multiply(0.35),
+        );
+        if let Some(at) = blink.into_iter().chain(self.entry.touch_deadline()).min() {
+            ui.controls.redraw_at(at);
+        }
+    }
+
     pub fn contains_window_point(&self, window_point: Vec2, slop: f32) -> bool {
         if self.entry.hit_handle(window_point).is_some() {
             return true;
@@ -661,8 +698,13 @@ impl Editor {
         );
         let info = {
             let project = self.session.project.borrow();
-            self.surface
-                .text_item_layout(&project, &address, clock, config, None)
+            self.surface.text_item_layout(
+                &project,
+                &address,
+                clock,
+                self.surface.layout(&project, config).viewport,
+                None,
+            )
         };
         let Some(info) = info.filter(|i| i.editable) else {
             return false;
@@ -913,7 +955,6 @@ impl Editor {
             selection: Some(&self.session.selection_state),
             surface: &mut self.surface,
             preview_text: self.preview_text.as_mut(),
-            overlay: &mut self.layers.preview_overlay,
             #[cfg(not(target_arch = "wasm32"))]
             video: VideoSource {
                 media: Some(&self.media),
@@ -965,7 +1006,6 @@ pub struct ProjectPreview<'a> {
     minimum_extent: Vec2,
     surface: &'a mut Surface,
     preview_text: Option<&'a mut PreviewTextEdit>,
-    overlay: &'a mut crate::view::editor::PreviewOverlayLayer,
     fullscreen: bool,
 }
 
@@ -981,152 +1021,63 @@ impl ProjectPreview<'_> {
         if bounds.size().min_element() <= 0.0 {
             return Ok(());
         }
-        let background = ui.theme.colors.window_bg;
-        let accent = ui.theme.colors.accent_bg;
         let (clock, config) =
             Editor::preview_config(self.player_state, self.fullscreen, bounds.size(), prefs);
         let project = self.project.borrow();
-        let layout = self.surface.layout(&project, config);
-        let content_rect = layout.viewport.content_rect;
+        let selected = self
+            .selection
+            .filter(|_| self.preview_text.is_none())
+            .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
+        let frame = self
+            .surface
+            .prepare_frame(&project, selected.as_ref(), clock, config)?;
+        let layout = frame.layout;
+        let content = layout.viewport.content_rect.size();
         #[cfg(not(target_arch = "wasm32"))]
         let image = self.video.view(
             gpu,
             layout.fit.content_rect.size().max(self.minimum_extent),
-            content_rect.size(),
+            content,
             scale,
             prefs,
         )?;
-        let _ = self.overlay;
-        let editing_text = self.preview_text.is_some();
-        let selected = (!editing_text)
-            .then(|| {
-                self.selection
-                    .and_then(|s| timeline::selection_state::focused_video_address(s, &project))
-            })
-            .flatten();
-        let local = Rect::from_min_size(Vec2::ZERO, bounds.size());
-        let mut preview_text = self.preview_text;
-        let text_layout = preview_text.as_ref().and_then(|edit| {
-            self.surface.text_item_layout(
+        #[cfg(not(target_arch = "wasm32"))]
+        let video = image.as_ref().map(|(view, sampling)| (view, *sampling));
+        #[cfg(target_arch = "wasm32")]
+        let video = Some((
+            self.media.video.preview(
+                &mut self.media.sources.borrow_mut(),
                 &project,
-                &edit.item,
-                clock,
-                config,
-                Some(edit.entry.display_or_preedit()),
-            )
+                player_state::snapshot(self.player_state),
+                &mut gpu.renderer,
+                content * scale,
+                None,
+            )?,
+            ImageSampling::Linear,
+        ));
+        let text = self.preview_text.and_then(|edit| {
+            let info = frame.text_layout(&edit.item, edit.entry.display_or_preedit())?;
+            Some((edit, info))
         });
-        let text_focused = ui.controls.focused() == Some(crate::app::Action::PreviewText)
-            && ui.controls.window_active;
-        let text_blink = ui.controls.cursor_blink;
-        let mut next_text_redraw = None;
-        let overlay_result = {
-            let canvas = ui.painter.canvas();
-            canvas.save();
-            canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
-            canvas.transform(Affine2::from_translation(bounds.min));
-            surface::draw_background(
-                canvas,
-                surface::BackgroundAppearance {
-                    content_rect,
-                    clip_rect: layout.clip_rect,
-                    background: surface::background_color(background, self.fullscreen),
-                    shadow_size: prefs.preview_shadow_size_px,
-                    pixel_scale: scale,
-                },
-            );
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some((image, sampling)) = image {
-                canvas.save();
-                canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
-                canvas.image_view_premultiplied(ika_rect(content_rect), &image, 1.0, sampling);
-                canvas.restore();
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                canvas.save();
-                canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
-                let state = player_state::snapshot(self.player_state);
-                let result = self.media.video.preview(
-                    &mut self.media.sources.borrow_mut(),
-                    &project,
-                    state,
-                    &mut gpu.renderer,
-                    content_rect.size() * scale,
-                    None,
-                );
-                if let Ok(view) = &result {
-                    canvas.image_view_premultiplied(
-                        ika_rect(content_rect),
-                        view,
-                        1.,
-                        ImageSampling::Linear,
-                    );
-                }
-                canvas.restore();
-                if let Err(e) = result {
-                    self.surface.take_frame_pending();
-                    canvas.restore();
-                    return Err(e);
-                }
-            }
-            if let Some(selection) = self.surface.recognized_text_mut(clock) {
-                selection.set_window_origin(bounds.min);
-            }
-            let overlay = self.surface.draw_overlay(
-                canvas,
-                &project,
-                selected.as_ref(),
-                clock,
-                config,
-                CaptionAppearance {
-                    preview_rect: local,
+        ui.draw(
+            surface::Preview {
+                frame,
+                video,
+                captions: CaptionAppearance {
+                    preview_rect: layout.surface_rect,
                     font_size: prefs.caption_font_size,
                     background_color: prefs.caption_background_color,
                     bottom_inset: 0.0,
                 },
-                None,
-                |canvas| {
-                    if let (Some(edit), Some(info)) = (preview_text.as_mut(), text_layout) {
-                        let to_window =
-                            Affine2::from_translation(bounds.min) * info.paragraph_to_preview;
-                        edit.vertical = info.paragraph.is_vertical();
-                        edit.item_bounds = info.item_bounds;
-                        edit.item_to_window =
-                            panko::Mat3::from_translation(bounds.min) * info.item_to_preview;
-                        edit.entry.set_external_layout(
-                            info.paragraph,
-                            info.paragraph_bounds,
-                            to_window,
-                        );
-                        ika::overlay::draw_control_rect(
-                            canvas,
-                            info.item_to_preview,
-                            info.item_bounds,
-                            accent.alpha_multiply(0.75),
-                        );
-                        let next_blink = edit.entry.draw_external_overlay(
-                            canvas,
-                            info.paragraph_to_preview,
-                            text_focused,
-                            text_blink,
-                            accent,
-                            accent.alpha_multiply(0.35),
-                        );
-                        next_text_redraw = next_blink
-                            .into_iter()
-                            .chain(edit.entry.touch_deadline())
-                            .min();
-                    }
-                },
-            );
-            canvas.restore();
-            overlay
-        };
-        if let Some(at) = next_text_redraw {
-            ui.controls.redraw_at(at);
+                shadow_size: prefs.preview_shadow_size_px,
+                pixel_scale: scale,
+            },
+            bounds,
+        );
+        if let Some((edit, info)) = text {
+            edit.draw(ui, bounds.min, layout.clip_rect, info);
         }
-        let _ = self.surface.take_frame_pending();
-        overlay_result
+        Ok(())
     }
 }
 

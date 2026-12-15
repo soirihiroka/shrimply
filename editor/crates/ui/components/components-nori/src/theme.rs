@@ -1,5 +1,4 @@
-//! Shrimply preference overrides and legacy custom canvas colors.
-use nori_theme::ambient as shared;
+//! Resolve Shrimply preferences into a Nori theme.
 pub use nori_theme::{ResolvedTheme as Theme, Style};
 use panko::{Color, parse_css_color};
 use std::sync::LazyLock;
@@ -9,34 +8,8 @@ pub fn activate(style: Style, dark: bool) -> Theme {
 }
 
 pub fn activate_with(style: Style, dark: bool, options: ThemeColors) -> Theme {
-    let mut tokens = style.tokens_with_material(dark, options.accent, options.material);
-    let override_color = (style != Style::MaterialExpressive)
-        .then_some(options.accent)
-        .flatten()
-        .map(|color| {
-            let primary = Color::from(color);
-            // Perceptual OKLab lightness keeps standard Adwaita/Apple accents
-            // (blue, teal, green, red, orange, pink, purple, slate) on white
-            // text/marks, switching to black only for genuinely bright accents.
-            let lightness = Color::from_srgba(primary.to_array()).to_oklab().l;
-            let foreground = if lightness < 0.75 {
-                Color::WHITE
-            } else {
-                Color::BLACK
-            };
-            (primary, foreground)
-        });
-    if let Some(palette) = &mut tokens.palette
-        && let Some((primary, foreground)) = override_color
-    {
-        palette.accent_bg = primary;
-        palette.accent_fg = foreground;
-    }
-    shared::set_dark(dark);
-    shared::set_platform_palette(tokens.palette);
-    shared::set_accent(override_color);
-    nori::button::set_appearance(tokens.button);
-    Theme::from_tokens(style, tokens, shared::current()).with_glass_settings(options.glass)
+    let tokens = style.tokens_with_material(dark, options.accent, options.material);
+    Theme::from_tokens(style, dark, tokens).with_glass_settings(options.glass)
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]

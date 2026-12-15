@@ -129,16 +129,14 @@ impl Navigation {
         &mut self,
         fit: Rect,
         bounds: Rect,
-        previous: Vec2,
-        center: Vec2,
-        scale: f32,
+        gesture: shrimply_components_nori::input::TransformGesture,
     ) -> bool {
-        if !scale.is_finite() || scale <= 0.0 || !previous.is_finite() || !center.is_finite() {
+        if gesture.is_noop() {
             return false;
         }
         let before = self.content_rect(fit, bounds);
-        let zoom = math::preview_pinch_zoom(self.zoom, scale);
-        self.apply_zoom(fit, bounds, zoom, previous, center - previous);
+        let zoom = math::preview_pinch_zoom(self.zoom, gesture.scale as f32);
+        self.apply_zoom(fit, bounds, zoom, gesture.anchor, gesture.pan);
         self.content_rect(fit, bounds) != before
     }
 

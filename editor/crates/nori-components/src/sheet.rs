@@ -281,7 +281,7 @@ impl Sheet {
             return;
         }
         let painter = if ui.theme.glass_style().is_some() {
-            ui.painter.clone()
+            ui.painter
         } else {
             ui.painter.on_text_background(background)
         };

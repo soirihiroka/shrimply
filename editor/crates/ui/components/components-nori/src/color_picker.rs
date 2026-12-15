@@ -2,7 +2,7 @@
 pub use crate::math::ColorSelection;
 use crate::{
     Color, Rect, Vec2,
-    canvas::{Stroke, TimelinePainter, ika_rect, vec2},
+    canvas::{Painter, Stroke, ika_rect, vec2},
 };
 use crate::{
     color::{Hsva, PALETTE, color_hex, color_label, picker::*},
@@ -395,7 +395,7 @@ fn stops([start, end]: [Color<u8>; 2]) -> [(f64, Color<u8>); 2] {
     [(0., start), (1., end)]
 }
 fn gradient<const N: usize>(
-    p: &TimelinePainter<'_>,
+    p: &Painter<'_>,
     r: Rect,
     vertical: bool,
     radius: f32,
@@ -408,7 +408,7 @@ fn gradient<const N: usize>(
         colors.map(|(t, c)| (t as f32, Color::from(c))),
     );
 }
-fn checker(p: &TimelinePainter<'_>, r: Rect, radius: f32) {
+fn checker(p: &Painter<'_>, r: Rect, radius: f32) {
     thread_local! {
         static CACHE: std::cell::RefCell<Vec<((usize, usize), Path)>> = Default::default();
     }
@@ -448,7 +448,7 @@ fn checker(p: &TimelinePainter<'_>, r: Rect, radius: f32) {
     });
     canvas.restore();
 }
-fn sample(p: &TimelinePainter<'_>, rect: Rect, color: Color<u8>, radius: f32) {
+fn sample(p: &Painter<'_>, rect: Rect, color: Color<u8>, radius: f32) {
     if color.a < 255 {
         checker(p, rect, radius);
     }

@@ -93,28 +93,34 @@ pub struct ButtonInput {
     pub radius: Radius,
 }
 
-/// Renderer operations available to a theme while drawing the button chrome.
-pub trait ButtonPainter {
-    /// Establish the geometry, content color, and motion before adding layers.
-    fn geometry(
-        &mut self,
-        appearance: ButtonAppearance,
-        radius: Radius,
-        foreground: Color,
-        raised: bool,
-    );
-    fn fill(&mut self, color: Color);
-    fn glass(&mut self, style: crate::GlassStyle, shadow: f32);
-    fn state_layer(&mut self);
-    fn outline(&mut self, color: Color, width: f32);
+/// A theme resolves the complete chrome before the control is animated.
+#[derive(Clone, Copy)]
+pub struct ButtonVisual {
+    pub appearance: ButtonAppearance,
+    pub radius: Radius,
+    pub foreground: Color,
+    pub raised: bool,
+    pub surface: ButtonSurface,
+    pub surface_opacity: f32,
+    pub focus: Option<Color>,
+}
+
+#[derive(Clone, Copy)]
+pub enum ButtonSurface {
+    Fill(Color),
+    Bordered {
+        fill: Color,
+        border: Color,
+        width: f32,
+    },
+    Glass(crate::GlassStyle),
 }
 
 pub(crate) fn themed_button(
-    painter: &mut dyn ButtonPainter,
     input: ButtonInput,
     colors: Palette,
     appearance: ButtonAppearance,
-) {
+) -> ButtonVisual {
     let ButtonStyle { variant, color } = input.style;
     let raised = variant == ButtonVariant::Surface;
     let tonal = colors.tonal_surface && (raised || input.state.selected);
@@ -129,17 +135,18 @@ pub(crate) fn themed_button(
         _ => (colors.surface, colors.foreground),
     };
     let opacity = if input.state.disabled { 0.5 } else { 1.0 };
-    painter.geometry(
+    let fill = if contained || tonal || (raised && colors.bordered_surfaces) {
+        background
+    } else {
+        Color::TRANSPARENT
+    };
+    ButtonVisual {
         appearance,
-        input.radius,
-        foreground.alpha_multiply(opacity),
+        radius: input.radius,
+        foreground: foreground.alpha_multiply(opacity),
         raised,
-    );
-    if contained || tonal || (raised && colors.bordered_surfaces) {
-        painter.fill(background.alpha_multiply(opacity));
-    }
-    painter.state_layer();
-    if input.state.focused {
-        painter.outline(colors.primary, 2.0);
+        surface: ButtonSurface::Fill(fill),
+        surface_opacity: opacity,
+        focus: input.state.focused.then_some(colors.primary),
     }
 }

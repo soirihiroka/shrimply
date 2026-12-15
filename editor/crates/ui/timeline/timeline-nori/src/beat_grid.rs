@@ -3,7 +3,7 @@ use crate::draw_state::TimelineDraw;
 use crate::drawing::decoration::dashed_vertical_segments;
 use crate::items::TrackKind;
 use crate::project::{Project, Time, fraction_as_f64, playback_speed_or_default};
-use crate::renderer::{Align2, Color, FontId, Stroke, vec2};
+use crate::renderer::{Color, FontId, Stroke, TextAnchor, vec2};
 use crate::{RULER_HEIGHT, TimelineViewState, row_screen_y, time_to_x};
 use std::borrow::Cow;
 
@@ -171,7 +171,7 @@ fn draw_statuses(draw: &TimelineDraw<'_>, beats: &BeatMap, left: f64, right: f64
             };
             draw.painter.text(
                 vec2(x as f32, y as f32),
-                Align2::LEFT_TOP,
+                TextAnchor::LeftTop,
                 label.as_ref(),
                 FontId::proportional(10.0),
                 color,

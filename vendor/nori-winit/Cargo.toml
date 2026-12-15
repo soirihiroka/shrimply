@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-web-time = "1"
+nori-input.workspace = true
 panko-geometry.workspace = true
 winit.workspace = true
 

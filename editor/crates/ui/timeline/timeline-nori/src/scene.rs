@@ -34,14 +34,6 @@ pub use track_import::TrackAddOutcome;
 mod waveforms;
 pub use input::{Event, PointerButton, PointerState, Requests};
 
-#[derive(Clone, Copy, Default)]
-pub enum RulerBackdrop {
-    #[default]
-    Opaque,
-    ScrollShadow,
-    GaussianBlur,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct TouchButtonState {
     pub button: TrackButtonId,
@@ -198,8 +190,7 @@ impl BeatState {
 
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
 pub struct Scene {
-    ruler_backdrop: RulerBackdrop,
-    theme: Option<nori_ui::ResolvedTheme>,
+    scrollbar_layout: nori::scrollbar::ScrollbarLayout,
     snap_enabled: bool,
     beat_grid_enabled: bool,
     snap_radius_px: f64,
@@ -321,14 +312,6 @@ pub(crate) fn project_change_for_kinds(
 }
 
 impl Scene {
-    pub fn set_theme(&mut self, theme: nori_ui::ResolvedTheme) {
-        self.theme = Some(theme);
-        self.ruler_backdrop = match theme.style {
-            nori_ui::Style::LiquidGlass => RulerBackdrop::GaussianBlur,
-            _ => RulerBackdrop::ScrollShadow,
-        };
-    }
-
     pub fn focused_video_address(&self) -> Option<project::ItemAddress> {
         selection_state::focused_video_address(&self.selection, &self.project.borrow())
     }
@@ -447,8 +430,7 @@ impl Scene {
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
         let layout = snapshot.editor_layout;
         Self {
-            ruler_backdrop: RulerBackdrop::default(),
-            theme: None,
+            scrollbar_layout: Default::default(),
             show_tools: layout.timeline_tools_visible,
             show_track_controls: layout.timeline_track_controls_visible,
             show_audio_monitor: layout.timeline_audio_monitor_visible,

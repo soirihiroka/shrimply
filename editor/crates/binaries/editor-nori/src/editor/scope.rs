@@ -1,19 +1,26 @@
 use super::*;
+use nori_ui::canvas::ika_rect;
 
 impl Editor {
     pub fn draw_scope(
         &mut self,
         gpu: &mut Gpu,
-        canvas: &Canvas,
+        ui: &crate::view::Ui<'_>,
         bounds: Rect,
         scale: f32,
-        dark: bool,
     ) -> Result<(), String> {
         if bounds.size().min_element() <= 0.0 {
             return Ok(());
         }
+        let painter = &ui.painter;
+        let canvas = painter.canvas();
         let size = (bounds.size() * scale).ceil().as_uvec2().to_array();
-        let viewport = scopes::Viewport { size, scale, dark };
+        let viewport = scopes::Viewport {
+            size,
+            scale,
+            dark: ui.theme.colors.dark,
+            accent: ui.theme.colors.accent_bg,
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let frame = self.frame.as_ref();
         #[cfg(not(target_arch = "wasm32"))]
@@ -89,11 +96,7 @@ impl Editor {
             }
             let plot = self.waveform.as_ref().expect("initialized RGB waveform");
             // The compute output is already a sampleable premultiplied texture.
-            canvas.rect(
-                ika_rect(bounds),
-                Corners::Round(0.),
-                waveform::Waveform::BACKGROUND,
-            );
+            painter.rect_filled(bounds, 0., waveform::Waveform::BACKGROUND);
             canvas.image_view_premultiplied(
                 ika_rect(bounds),
                 plot.view(),

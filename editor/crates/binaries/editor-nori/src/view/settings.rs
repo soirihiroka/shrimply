@@ -1220,7 +1220,7 @@ fn draw_row(
                             4.,
                             [Item::stretch(vec2(0., area.height())), Item::square(14.)],
                         );
-                        painter.system_text_ellipsized(text, tag, FontId::body(), color);
+                        painter.text_ellipsized(text, tag, FontId::body(), color);
                         Icon::new("window-close-symbolic")
                             .size(14.)
                             .paint(painter, close, color);

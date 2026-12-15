@@ -1,4 +1,4 @@
-use crate::canvas::{Color, FontId, Rect, TimelinePainter, Vec2, vec2};
+use crate::canvas::{Color, FontId, Painter, Rect, Vec2, vec2};
 
 pub const ROW_HEIGHT: f32 = 26.0;
 
@@ -9,7 +9,7 @@ pub struct Row<'a> {
 }
 
 impl Row<'_> {
-    pub fn draw(&self, painter: &TimelinePainter<'_>, bounds: Rect, color: Color, hovered: bool) {
+    pub fn draw(&self, painter: &Painter<'_>, bounds: Rect, color: Color, hovered: bool) {
         if hovered {
             painter.rect_filled(bounds, 6.0, color.alpha_multiply(0.08));
         }
@@ -30,7 +30,7 @@ impl Row<'_> {
                 color,
             );
         }
-        painter.system_text_ellipsized(
+        painter.text_ellipsized(
             Rect::from_xywh(
                 bounds.left() + x + 16.0,
                 bounds.top(),

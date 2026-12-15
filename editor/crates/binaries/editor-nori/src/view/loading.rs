@@ -1,4 +1,4 @@
-use super::{Align2, FontId, Rect, Ui, vec2};
+use super::{FontId, Rect, TextAnchor, Ui, vec2};
 use ika::{gpu::canvas::Bitmap, image::codecs::animation::Animation};
 use std::time::Duration;
 use web_time::Instant;
@@ -65,7 +65,7 @@ impl LoadingImage {
         let label = vec2(center.x, top + height + 28.);
         ui.painter.text(
             label,
-            Align2::CENTER_CENTER,
+            TextAnchor::Center,
             title,
             FontId::proportional(20.).semibold(),
             ink,
@@ -94,7 +94,7 @@ impl LoadingImage {
         }
         ui.painter.text(
             label + vec2(0., 38.),
-            Align2::CENTER_CENTER,
+            TextAnchor::Center,
             &self.truncated.as_ref().unwrap().1,
             font,
             ink.alpha_multiply(0.7),

@@ -1,44 +1,29 @@
 //! Shared editor controls and their interaction state.
 
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod adaptive;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod animation;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod button;
-#[cfg(feature = "widgets")]
-pub mod input;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
+pub use nori_input as input;
+#[cfg(feature = "surface")]
 mod math;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod navigation;
 pub mod overlay;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod scrollbar;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod slider;
 #[cfg(feature = "surface")]
 pub mod surface;
 
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 use panko::Color;
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 use panko_geometry::{Rect, Vec2};
-
-#[cfg(feature = "widgets")]
-fn rounded_rect(
-    bounds: Rect,
-    radius: f32,
-    color: Color,
-    stroke: Option<f32>,
-) -> ika::draw::RoundedRect {
-    ika::draw::RoundedRect {
-        bounds: ika::draw::rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]),
-        radius,
-        color,
-        stroke,
-    }
-}
 
 fn thumb(
     track: f64,
@@ -60,8 +45,8 @@ fn thumb(
     (offset, length)
 }
 
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod split;
 
-#[cfg(feature = "widgets")]
+#[cfg(feature = "surface")]
 pub mod virtual_list;

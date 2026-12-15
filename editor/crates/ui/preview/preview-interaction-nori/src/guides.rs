@@ -281,6 +281,7 @@ fn hit_guide(
 
 pub(crate) fn draw(
     canvas: &PreviewCanvas,
+    theme: &nori_theme::Colors,
     guides: &PreviewGuides,
     vp: PreviewViewport,
     surface: Rect,
@@ -301,11 +302,10 @@ pub(crate) fn draw(
         }
         canvas.stroke(
             &path.build(),
-            shrimply_preview_provider_nori::selection_color(),
+            theme.accent_bg,
             StrokeOptions::default().with_line_width(1.5),
         );
     }
-    let theme = nori_theme::ambient::current();
     for strip in [
         Rect::from_min_size(surface.min, vec2(surface.width(), RULER_SIZE_PX)),
         Rect::from_min_size(

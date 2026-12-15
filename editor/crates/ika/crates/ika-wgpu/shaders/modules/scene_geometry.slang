@@ -108,7 +108,8 @@ float geometry_opacity(float2 position, uint draw_index) {
             if (opacity <= 0.0) {
                 discard;
             }
-        } else if (any(local < clip.bounds.xy) || any(local > clip.bounds.zw)) {
+        } else if (any(clip.bounds.xy >= clip.bounds.zw) ||
+                   any(local < clip.bounds.xy) || any(local > clip.bounds.zw)) {
             discard;
         }
     }

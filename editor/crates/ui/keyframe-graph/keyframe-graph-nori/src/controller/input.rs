@@ -94,13 +94,28 @@ impl FrameGraphComponents {
         }
     }
 
-    pub fn input_magnify(
+    pub fn input_transform(
         &mut self,
-        magnification: f64,
+        gesture: nori::input::TransformGesture,
         position: FrameGraphPointerPosition,
     ) -> FrameGraphInputResult {
-        self.magnify(magnification, position.x, position.width);
-        FrameGraphInputResult::handled(Vec::new(), false)
+        let zoom = (gesture.scale - 1.).abs() > f64::EPSILON;
+        if zoom {
+            self.zoom_by(gesture.scale.recip(), position.x, position.width);
+        }
+        let pan = gesture.pan.x != 0.
+            && self.scroll(
+                -f64::from(gesture.pan.x),
+                0.,
+                position,
+                false,
+                FrameGraphScrollInput::Surface,
+            );
+        FrameGraphInputResult {
+            handled: zoom || pan,
+            redraw: zoom || pan,
+            ..Default::default()
+        }
     }
 
     pub fn input_key(&mut self, key: FrameGraphKey) -> FrameGraphInputResult {
@@ -133,18 +148,7 @@ impl FrameGraphComponents {
                 TouchAction::Move(p) => self.input_update_pointer(at(p)),
                 TouchAction::Release(_) => self.input_end_pointer(),
                 TouchAction::Cancel(_) => self.input_cancel_pointer(),
-                TouchAction::Transform {
-                    previous_center,
-                    center,
-                    scale,
-                } => {
-                    let anchor = at(center);
-                    let dx = f64::from(previous_center.x - center.x);
-                    let mut u =
-                        self.input_scroll(dx, 0.0, anchor, false, FrameGraphScrollInput::Surface);
-                    u.merge(self.input_magnify(f64::from(scale).ln(), anchor));
-                    u
-                }
+                TouchAction::Transform(g) => self.input_transform(g, at(g.anchor)),
                 TouchAction::History { redo } => {
                     result.history = Some(redo);
                     self.input_end_pointer()

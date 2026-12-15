@@ -145,9 +145,7 @@ impl BufferPool {
             return true;
         }
         let mut evicted = false;
-        while self.total_count >= max_count
-            || self.total_bytes.saturating_add(size) > max_bytes
-        {
+        while self.total_count >= max_count || self.total_bytes.saturating_add(size) > max_bytes {
             let Some(oldest_key) = self
                 .buckets
                 .iter()
@@ -197,8 +195,7 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
 }
 
 pub use ika_compositing::wgpu_util::{
-    GpuCacheBudget, gpu_cache_budget, gpu_cache_budget_generation,
-    set_user_gpu_memory_budget_bytes,
+    GpuCacheBudget, gpu_cache_budget, gpu_cache_budget_generation, set_user_gpu_memory_budget_bytes,
 };
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;

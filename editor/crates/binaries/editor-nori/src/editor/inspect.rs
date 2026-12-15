@@ -356,7 +356,6 @@ mod revision {
     use super::*;
     pub struct RevisionWindow {
         pub controls: crate::view::editor::PlaybackControls,
-        pub preview_overlay: crate::view::editor::PreviewOverlayLayer,
         pub rail_visible: ReadSignal<bool>,
         preferences: preferences::SharedPreferences,
         pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
@@ -379,7 +378,6 @@ mod revision {
                     editor.session.preferences.clone(),
                     editor.guides.clone(),
                 ),
-                preview_overlay: mount.layer(),
                 rail_visible: editor.rail_visible.clone(),
                 title,
                 preferences: editor.session.preferences.clone(),
@@ -453,10 +451,7 @@ mod revision {
             })
         }
 
-        pub fn preview<'a>(
-            &'a mut self,
-            overlay: &'a mut crate::view::editor::PreviewOverlayLayer,
-        ) -> ProjectPreview<'a> {
+        pub fn preview(&mut self) -> ProjectPreview<'_> {
             let (video, surface) = self.video.parts();
             ProjectPreview {
                 project: &self.project,
@@ -465,7 +460,6 @@ mod revision {
                 video,
                 surface,
                 preview_text: None,
-                overlay,
                 minimum_extent: Vec2::ZERO,
                 fullscreen: false,
             }

@@ -5,7 +5,6 @@ use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeTessellator, StrokeVertex,
     VertexBuffers,
 };
-use panko::Color;
 use std::cell::RefCell;
 
 thread_local! {
@@ -129,14 +128,6 @@ pub fn outline(segments: &[ika_fonts::TextSegment]) -> Path {
 }
 
 pub type Rect = lyon_path::math::Box2D;
-
-#[derive(Clone, Copy)]
-pub struct RoundedRect {
-    pub bounds: Rect,
-    pub radius: f32,
-    pub color: Color,
-    pub stroke: Option<f32>,
-}
 
 pub fn rect([x0, y0, x1, y1]: [f32; 4]) -> Rect {
     Rect::new(point(x0, y0), point(x1, y1))

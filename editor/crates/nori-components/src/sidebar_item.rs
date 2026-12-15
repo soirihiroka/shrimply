@@ -98,7 +98,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SidebarItem<'_, A> {
                 _ => (icon, colors.on_sidebar),
             };
             icon.paint(painter, symbol, fallback_ink);
-            painter.system_text_ellipsized(label, self.label, font, colors.on_sidebar);
+            painter.text_ellipsized(label, self.label, font, colors.on_sidebar);
         });
     }
 }

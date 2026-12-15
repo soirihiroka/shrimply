@@ -29,9 +29,20 @@ pub enum ScrollInput {
 
 #[derive(Clone, Copy)]
 pub struct Frame {
-    pub scrollbar: Option<Scrollbar>,
+    scrollbar: Option<Scrollbar>,
     pub animating: bool,
-    pub opacity: f32,
+    opacity: f32,
+}
+
+impl Frame {
+    pub fn paint(self, canvas: &ika::gpu::canvas::Canvas, theme: &impl nori_theme::Theme) {
+        if let Some(bar) = self.scrollbar
+            && self.opacity > 0.
+        {
+            let style = theme.scrollbar_style(bar.state.expansion, bar.state.active);
+            bar.paint(canvas, style.alpha_multiply(self.opacity));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]

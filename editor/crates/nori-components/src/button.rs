@@ -1,11 +1,12 @@
 use crate::{
     Component, Frame, Icon, Progress, Role, Theme,
-    canvas::{FontId, Rect, TimelinePainter, Vec2, ellipsized_layout_font, vec2},
+    canvas::{FontId, Painter, Rect, Vec2, ellipsized_layout_font, vec2},
 };
 pub use nori_theme::{ButtonColor, ButtonStyle, ButtonVariant, Radius};
 use panko::Color;
 use std::{hash::Hash, rc::Rc};
 
+pub(crate) const HORIZONTAL_PADDING: f32 = 10.;
 const SYMBOL_SIZE: f32 = Icon::SIZE;
 const SYMBOL_GAP: f32 = 6.0;
 
@@ -135,7 +136,7 @@ impl<'a, A> Button<'a, A> {
     }
 
     pub fn preferred_width(&self) -> f32 {
-        self.font.width(self.label).ceil() + 2.0 * nori::button::HORIZONTAL_PADDING
+        self.font.width(self.label).ceil() + 2.0 * HORIZONTAL_PADDING
     }
 
     /// Replace the visual label while keeping its accessible name and one
@@ -167,7 +168,7 @@ impl<'a, A> Button<'a, A> {
         self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        content: impl FnOnce(&TimelinePainter<'_>, Rect, Color),
+        content: impl FnOnce(&Painter<'_>, Rect, Color),
     ) where
         A: Copy + Eq + Hash,
     {

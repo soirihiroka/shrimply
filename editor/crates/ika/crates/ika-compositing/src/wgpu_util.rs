@@ -543,7 +543,8 @@ mod pipeline_cache_store {
     }
 
     pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path) {
-        if !cache_supported(adapter) || !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        if !cache_supported(adapter) || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
+        {
             return;
         }
         let Some(key) = wgpu::util::pipeline_cache_key(&adapter.get_info()) else {

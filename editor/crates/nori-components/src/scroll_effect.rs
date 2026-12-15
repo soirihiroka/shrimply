@@ -1,10 +1,10 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Rect, TimelinePainter, ika_rect, vec2},
+    canvas::{Rect, ika_rect, vec2},
     icon,
     math::{activity_elapsed, hbar, is_empty, square_at},
 };
-use nori_theme::{RefreshGlyph, RefreshIndicator, ScrollEffect, ScrollEffectPainter};
+use nori_theme::{RefreshGlyph, RefreshIndicator, ScrollEffect};
 use panko::{Color, Vec2};
 
 pub use nori_theme::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
@@ -107,39 +107,22 @@ impl ScrollViewEffects {
 impl<A, T: Theme> Component<A, T> for ScrollViewEffects {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         frame.controls.animating |= self.0.refreshing;
-        frame.theme.draw_scroll_effect(
-            &mut IkaEffects {
+        let visual = frame.theme.scroll_visual(self.0);
+        if let Some((distance, color)) = visual.edge {
+            let edge = if distance > 0. {
+                Edge::Top
+            } else {
+                Edge::Bottom
+            };
+            draw_overshoot(
+                frame.painter.canvas(),
                 bounds,
-                painter: &frame.painter,
-            },
-            self.0,
-        );
-    }
-}
-
-struct IkaEffects<'a, 'b> {
-    bounds: Rect,
-    painter: &'a TimelinePainter<'b>,
-}
-
-impl ScrollEffectPainter for IkaEffects<'_, '_> {
-    fn edge(&mut self, distance: f32, color: Color) {
-        let edge = if distance > 0. {
-            Edge::Top
-        } else {
-            Edge::Bottom
-        };
-        draw_overshoot(
-            self.painter.canvas(),
-            self.bounds,
-            edge,
-            f64::from(distance.abs()),
-            color,
-        );
-    }
-
-    fn indicator(&mut self, visual: RefreshIndicator) {
-        let RefreshIndicator {
+                edge,
+                f64::from(distance.abs()),
+                color,
+            );
+        }
+        let Some(RefreshIndicator {
             travel,
             diameter,
             surface,
@@ -147,7 +130,11 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
             progress,
             refreshing,
             glyph,
-        } = visual;
+        }) = visual.indicator
+        else {
+            return;
+        };
+        let clipped = frame.painter.with_clip_rect(bounds);
         let elapsed = activity_elapsed();
         if matches!(glyph, RefreshGlyph::RadialBars) {
             const DEADZONE: f32 = 0.15;
@@ -170,8 +157,7 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
             if scale <= 0.05 {
                 return;
             }
-            let center = vec2(self.bounds.center().x, self.bounds.top() + travel * 0.5);
-            let clipped = self.painter.with_clip_rect(self.bounds);
+            let center = vec2(bounds.center().x, bounds.top() + travel * 0.5);
             crate::spinner::draw_radial_bars(
                 clipped.canvas(),
                 center,
@@ -182,11 +168,7 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
             );
             return;
         }
-        let center = vec2(
-            self.bounds.center().x,
-            self.bounds.top() + travel - diameter * 0.5,
-        );
-        let clipped = self.painter.with_clip_rect(self.bounds);
+        let center = vec2(bounds.center().x, bounds.top() + travel - diameter * 0.5);
         if !surface.is_transparent() {
             let pill = square_at(center, diameter);
             let corners = ika::draw::Corners::Round(diameter * 0.5);

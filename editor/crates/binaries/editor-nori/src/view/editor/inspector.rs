@@ -127,7 +127,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                                             .ceil()
                                             .min(rect.width() * 0.5);
                                         let x = rect.right() - width;
-                                        p.system_text_ellipsized(
+                                        p.text_ellipsized(
                                             Rect::from_xywh(x, rect.top(), width, rect.height()),
                                             label,
                                             FontId::supporting(),
@@ -135,7 +135,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                                         );
                                         rect.max.x = x - 6.0;
                                     }
-                                    p.system_text_ellipsized_start(
+                                    p.text_ellipsized_start(
                                         rect,
                                         &file.label,
                                         FontId::body(),

@@ -4,8 +4,7 @@ use super::{
 };
 use nori::input::{TouchChange, TouchPhase};
 use nori_ui::text_entry::{
-    DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, Movement, TOUCH_HIT_SLOP, ToolbarCapabilities,
-    ToolbarItem, TouchEventResult, draw_text_overlay,
+    Movement, TOUCH_HIT_SLOP, ToolbarCapabilities, ToolbarItem, TouchEventResult, draw_text_overlay,
 };
 use panko::Vec2;
 use shrimply_components_nori::Rect;
@@ -564,16 +563,11 @@ impl App {
             popup.state.highlighted = None;
         }
         self.ui.controls.focus(Some(action));
-        let now = Instant::now();
         let shift = self.ui.modifiers.shift_key();
+        let mut sequence = self.ui.entry_press;
         let clicks = self
-            .ui
-            .entry_press
-            .filter(|(time, point, _)| {
-                self.click_settings()
-                    .continues_click(now.duration_since(*time), *point - position)
-            })
-            .map_or(1, |(_, _, clicks)| clicks + 1);
+            .click_settings()
+            .click_count(&mut sequence, position, 3);
         let allow_scrollbar = self.ui.touch_pointer.is_none();
         let Some(field) = self.input_field() else {
             return false;
@@ -588,7 +582,7 @@ impl App {
             shift,
             allow_scrollbar,
         );
-        self.ui.entry_press = (clicks < 3).then_some((now, position, clicks));
+        self.ui.entry_press = sequence;
         true
     }
 
@@ -821,31 +815,40 @@ impl App {
         change: TouchChange,
         event_loop: &ActiveEventLoop,
     ) {
-        if let Some(layout) = self.layout()
-            && let Screen::Editor(editor) = &mut self.screen
-        {
-            let local = TouchChange {
-                id: change.id,
-                point: change.point - layout.preview.min,
-                phase: change.phase,
-            };
-            match editor.preview_event(
-                layout.preview.size(),
-                shrimply_preview_interaction_nori::surface::Event::Touch(&[local]),
-            ) {
-                Ok(output) => {
-                    if let Some(redo) = output.history {
-                        self.project_action(
-                            if redo {
-                                super::project_menu::Action::Redo
-                            } else {
-                                super::project_menu::Action::Undo
-                            },
-                            event_loop,
-                        );
-                    }
+        let bounds = self
+            .layout()
+            .filter(|layout| !layout.preview_covered())
+            .map(|layout| layout.preview);
+        let Screen::Editor(editor) = &mut self.screen else {
+            return;
+        };
+        let Some(bounds) = bounds else {
+            editor.cancel_preview();
+            return;
+        };
+        let local = TouchChange {
+            point: change.point - bounds.min,
+            ..change
+        };
+        match editor.preview_event(
+            bounds.size(),
+            shrimply_preview_interaction_nori::surface::Event::Touch(&[local]),
+        ) {
+            Ok(output) => {
+                if let Some(redo) = output.history {
+                    self.project_action(
+                        if redo {
+                            super::project_menu::Action::Redo
+                        } else {
+                            super::project_menu::Action::Undo
+                        },
+                        event_loop,
+                    );
                 }
-                Err(error) => self.status = error,
+            }
+            Err(error) => {
+                editor.cancel_preview();
+                self.status = error;
             }
         }
     }
@@ -871,8 +874,29 @@ impl App {
         None
     }
 
-    /// Unified AOSP touch router for all text entries: Nori TextFields, inline PreviewText,
-    /// and Preview OCR. Returns `Some(redraw)` when the touch event was handled.
+    fn capture_text_touch(&mut self, target: TextTarget, change: TouchChange) {
+        self.cancel_touch_scroll();
+        self.ui.touch_text = Some(ActiveTextTouch {
+            id: change.id,
+            target,
+            origin: change.point,
+        });
+    }
+
+    fn resume_preview_touch(&mut self, active: ActiveTextTouch, event_loop: &ActiveEventLoop) {
+        self.pane_focus = Some(Pane::Preview);
+        self.dispatch_preview_touch(
+            TouchChange {
+                id: active.id,
+                point: active.origin,
+                phase: TouchPhase::Begin,
+            },
+            event_loop,
+        );
+    }
+
+    /// Route field, inline preview and OCR touches before canvas gestures.
+    /// A captured contact returns whether to redraw.
     pub(super) fn handle_text_touch(
         &mut self,
         change: TouchChange,
@@ -887,16 +911,7 @@ impl App {
                 if change.phase == TouchPhase::Begin && !dragging {
                     self.cancel_text_touch();
                     if active.target == TextTarget::PreviewOcr {
-                        self.ui.canvas_contacts.push((active.id, Pane::Preview));
-                        self.pane_focus = Some(Pane::Preview);
-                        self.dispatch_preview_touch(
-                            TouchChange {
-                                id: active.id,
-                                point: active.origin,
-                                phase: TouchPhase::Begin,
-                            },
-                            event_loop,
-                        );
+                        self.resume_preview_touch(active, event_loop);
                     }
                     return None;
                 }
@@ -922,16 +937,7 @@ impl App {
                     TouchEventResult::ReleasedToScroll | TouchEventResult::Ignored => {
                         self.ui.touch_text = None;
                         if active.target == TextTarget::PreviewOcr {
-                            self.ui.canvas_contacts.push((active.id, Pane::Preview));
-                            self.pane_focus = Some(Pane::Preview);
-                            self.dispatch_preview_touch(
-                                TouchChange {
-                                    id: active.id,
-                                    point: active.origin,
-                                    phase: TouchPhase::Begin,
-                                },
-                                event_loop,
-                            );
+                            self.resume_preview_touch(active, event_loop);
                             self.dispatch_preview_touch(change, event_loop);
                             return Some(true);
                         }
@@ -949,14 +955,7 @@ impl App {
                                 .text_entry(TextTarget::PreviewOcr)
                                 .is_some_and(|e| e.selection().is_empty());
                             if !was_active && !had_sel && still_empty {
-                                self.dispatch_preview_touch(
-                                    TouchChange {
-                                        id: active.id,
-                                        point: active.origin,
-                                        phase: TouchPhase::Begin,
-                                    },
-                                    event_loop,
-                                );
+                                self.resume_preview_touch(active, event_loop);
                                 self.dispatch_preview_touch(change, event_loop);
                             }
                         }
@@ -977,7 +976,8 @@ impl App {
 
         if change.phase != TouchPhase::Begin
             || self.ui.touch_pointer.is_some()
-            || !self.ui.canvas_contacts.is_empty()
+            || self.ui.touch_scroll.owner().is_some()
+            || self.canvas_touch_owner().is_some()
         {
             return None;
         }
@@ -996,12 +996,7 @@ impl App {
                 .text_entry_mut(target)
                 .map_or(TouchEventResult::Ignored, |e| e.touch(change, now, false));
             if outcome == TouchEventResult::Captured {
-                self.cancel_touch_scroll();
-                self.ui.touch_text = Some(ActiveTextTouch {
-                    id: change.id,
-                    target,
-                    origin: point,
-                });
+                self.capture_text_touch(target, change);
                 self.focus_text_target(target);
                 return Some(true);
             }
@@ -1012,9 +1007,7 @@ impl App {
             let in_scroll = self.projects_at(point) || self.scroll_axes(point).is_some();
             Some((TextTarget::Field(action), in_scroll))
         } else if self.ui.no_overlay()
-            && self
-                .layout()
-                .is_some_and(|l| !l.preview_covered() && l.preview_contains(point))
+            && self.layout().is_some_and(|l| l.preview_contains(point))
             && self.text_entry(TextTarget::PreviewOcr).is_some()
         {
             Some((TextTarget::PreviewOcr, true))
@@ -1027,22 +1020,12 @@ impl App {
         {
             match entry.touch(change, now, in_scroll) {
                 TouchEventResult::Captured => {
-                    self.cancel_touch_scroll();
-                    self.ui.touch_text = Some(ActiveTextTouch {
-                        id: change.id,
-                        target,
-                        origin: point,
-                    });
+                    self.capture_text_touch(target, change);
                     self.focus_text_target(target);
                     return Some(true);
                 }
                 TouchEventResult::Pending => {
-                    self.cancel_touch_scroll();
-                    self.ui.touch_text = Some(ActiveTextTouch {
-                        id: change.id,
-                        target,
-                        origin: point,
-                    });
+                    self.capture_text_touch(target, change);
                     if matches!(target, TextTarget::Field(_)) && in_scroll {
                         self.ui.touch_scroll.begin(change.id, point, now);
                         return Some(false);
@@ -1057,12 +1040,10 @@ impl App {
         if self.ui.no_overlay()
             && let Some(layout) = self.layout()
             && layout.preview_contains(point)
-            && let Some((prev_time, prev_point)) = self.ui.last_preview_tap
-            && now.saturating_duration_since(prev_time) <= DOUBLE_TAP_TIMEOUT
-            && prev_point.distance(point) <= DOUBLE_TAP_SLOP
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.surface.double_tap(point - layout.preview.min)
             && self.begin_preview_text_edit(layout.preview, point, true)
         {
-            self.ui.last_preview_tap = None;
             self.cancel_touch_scroll();
             return Some(true);
         }

@@ -1,7 +1,7 @@
 //! Non-interactive visual children. Foreground is inherited from the parent.
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, Rect, TimelinePainter, Vec2, corners, ika_rect},
+    canvas::{Color, Painter, Rect, Vec2, corners, ika_rect},
     math::square_at,
 };
 use ika::gpu::{scene::ImageSampling, wgpu::TextureView};
@@ -44,7 +44,7 @@ impl<'a> Icon<'a> {
         self
     }
 
-    pub fn paint(self, painter: &TimelinePainter<'_>, bounds: Rect, foreground: Color) {
+    pub fn paint(self, painter: &Painter<'_>, bounds: Rect, foreground: Color) {
         let side = self.size.min(bounds.size().min_element());
         if side <= 0. {
             return;

@@ -1,6 +1,6 @@
 use super::{FrameGraphCommand as Command, FrameGraphCore, FrameGraphPointerPosition};
 use nori_ui::{
-    Button, Component, Frame, Icon, Role, Theme,
+    Button, Component, Frame, Icon, ResolvedTheme, Role,
     canvas::{Rect, Vec2},
 };
 use std::hash::Hash;
@@ -37,8 +37,10 @@ pub fn position(bounds: Rect, point: Vec2) -> FrameGraphPointerPosition {
     }
 }
 
-impl<A: Copy + Eq + Hash, T: Theme, F: Fn(Command) -> A> Component<A, T> for FrameGraph<'_, A, F> {
-    fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
+impl<A: Copy + Eq + Hash, F: Fn(Command) -> A> Component<A, ResolvedTheme>
+    for FrameGraph<'_, A, F>
+{
+    fn draw(self, ui: &mut Frame<'_, A, ResolvedTheme>, bounds: Rect) {
         let status = self.core.status();
         let size = BUTTON.min((bounds.width() - 2. * GAP).max(0.) / 3.);
         let mut x = bounds.right() - size * 3. - GAP * 2.;
@@ -62,8 +64,9 @@ impl<A: Copy + Eq + Hash, T: Theme, F: Fn(Command) -> A> Component<A, T> for Fra
             let canvas = ui.painter.canvas();
             canvas.save();
             canvas.translate(plot.min);
-            self.core
-                .draw(&ui.painter, plot.width().into(), plot.height().into());
+            if let Some(at) = self.core.draw(&ui.painter, plot.size(), &ui.theme) {
+                ui.controls.redraw_at(at);
+            }
             canvas.restore();
         });
         ui.controls.animating |= self.core.is_animating() || self.core.waiting_long_press();

@@ -1,10 +1,9 @@
 use std::time::Duration;
 use web_time::Instant;
 
-use nori_theme::ambient as theme;
 use panko::Color;
 
-use crate::canvas::{Align2, FontId, Rect, Stroke, TimelinePainter, vec2};
+use crate::canvas::{FontId, Painter, Rect, Stroke, TextAnchor, vec2};
 
 const MIN_DB: f32 = -60.0;
 const YELLOW_DB: f32 = -18.0;
@@ -52,10 +51,6 @@ impl Default for AudioMeter {
 }
 
 impl AudioMeter {
-    pub fn draw(&self, canvas: &ika::gpu::canvas::Canvas, width: f32, height: f32) {
-        draw_meter(&TimelinePainter::new(canvas), width, height, self.channels);
-    }
-
     pub fn update(&mut self, peaks: [f32; 2], now: Instant) -> bool {
         let release = RELEASE_DB_PER_SECOND * now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
@@ -92,66 +87,68 @@ fn amplitude_to_db(amplitude: f32) -> f32 {
     }
 }
 
-fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [ChannelLevel; 2]) {
-    let colors = theme::current();
-    let top = METER_VERTICAL_PADDING.min((height - 1.0) / 2.0);
-    let bottom = (height - METER_VERTICAL_PADDING).max(top + 1.0);
-    let bars_right = (width - PADDING_RIGHT - RULER_WIDTH).max(PADDING_LEFT + CHANNEL_GAP + 2.0);
-    let meter = Rect::from_min_size(
-        vec2(PADDING_LEFT, top),
-        vec2(bars_right - PADDING_LEFT, bottom - top),
-    );
-    painter.rect_filled(meter, 1.0, colors.sidebar_bg);
-    let bars = nori_ui::layout::row(
-        meter,
-        CHANNEL_GAP,
-        [nori_ui::layout::Item::stretch(vec2(0., meter.height())); 2],
-    );
+impl AudioMeter {
+    pub fn draw(&self, painter: &Painter, size: panko::Vec2, colors: &nori_theme::Colors) {
+        let [width, height] = size.to_array();
+        let top = METER_VERTICAL_PADDING.min((height - 1.0) / 2.0);
+        let bottom = (height - METER_VERTICAL_PADDING).max(top + 1.0);
+        let bars_right =
+            (width - PADDING_RIGHT - RULER_WIDTH).max(PADDING_LEFT + CHANNEL_GAP + 2.0);
+        let meter = Rect::from_min_size(
+            vec2(PADDING_LEFT, top),
+            vec2(bars_right - PADDING_LEFT, bottom - top),
+        );
+        painter.rect_filled(meter, 1.0, colors.sidebar_bg);
+        let bars = nori_ui::layout::row(
+            meter,
+            CHANNEL_GAP,
+            [nori_ui::layout::Item::stretch(vec2(0., meter.height())); 2],
+        );
 
-    for (bar, channel) in bars.into_iter().zip(channels) {
-        for (low, high, color) in [
-            (MIN_DB, YELLOW_DB, Color::GREEN3),
-            (YELLOW_DB, RED_DB, Color::YELLOW3),
-            (RED_DB, 0.0, Color::RED3),
-        ] {
-            let active_high = channel.level_db.min(high);
-            if active_high > low {
-                let top = db_y(active_high, bar.top(), bar.bottom());
-                let bottom = db_y(low, bar.top(), bar.bottom());
+        for (bar, channel) in bars.into_iter().zip(self.channels) {
+            for (low, high, color) in [
+                (MIN_DB, YELLOW_DB, Color::GREEN3),
+                (YELLOW_DB, RED_DB, Color::YELLOW3),
+                (RED_DB, 0.0, Color::RED3),
+            ] {
+                let active_high = channel.level_db.min(high);
+                if active_high > low {
+                    let top = db_y(active_high, bar.top(), bar.bottom());
+                    let bottom = db_y(low, bar.top(), bar.bottom());
+                    painter.rect_filled(
+                        Rect::from_xywh(bar.left(), top, bar.width(), bottom - top),
+                        0.,
+                        color,
+                    );
+                }
+            }
+            if channel.peak_db > MIN_DB {
+                let peak_y = db_y(channel.peak_db, bar.top(), bar.bottom());
+                let peak_color = if channel.peak_db >= RED_DB {
+                    Color::RED1
+                } else {
+                    Color::YELLOW1
+                };
                 painter.rect_filled(
-                    Rect::from_xywh(bar.left(), top, bar.width(), bottom - top),
-                    0,
-                    color,
+                    Rect::from_xywh(bar.left(), peak_y - 1.0, bar.width(), 2.0),
+                    0.,
+                    peak_color,
                 );
             }
         }
-        if channel.peak_db > MIN_DB {
-            let peak_y = db_y(channel.peak_db, bar.top(), bar.bottom());
-            let peak_color = if channel.peak_db >= RED_DB {
-                Color::RED1
-            } else {
-                Color::YELLOW1
-            };
-            painter.rect_filled(
-                Rect::from_xywh(bar.left(), peak_y - 1.0, bar.width(), 2.0),
-                0,
-                peak_color,
-            );
-        }
+
+        draw_ruler(
+            painter,
+            bars_right,
+            width,
+            meter.top(),
+            meter.bottom(),
+            colors.view_fg,
+        );
     }
-
-    draw_ruler(
-        painter,
-        bars_right,
-        width,
-        meter.top(),
-        meter.bottom(),
-        colors.view_fg,
-    );
 }
-
 fn draw_ruler(
-    painter: &TimelinePainter,
+    painter: &Painter,
     bars_right: f32,
     width: f32,
     top: f32,
@@ -187,7 +184,7 @@ fn draw_ruler(
                 let y = db_y(-(db as f32), top, bottom);
                 painter.text(
                     vec2(label_x, y - half_line),
-                    Align2::LEFT_TOP,
+                    TextAnchor::LeftTop,
                     label,
                     font,
                     label_color,

@@ -6,7 +6,7 @@ use std::{
 
 use cached::{Cached, stores::LruCache};
 use ika::{
-    draw::{self, Corners, FillRule, Path, StrokeOptions},
+    draw::{Corners, FillRule, Path, StrokeOptions},
     gpu::canvas::Canvas,
     portable_text::{PreparedParagraph, TextPaint},
 };
@@ -18,6 +18,7 @@ use ika_fonts::{
 };
 use lyon_path::math::point;
 
+pub use nori::surface::ika_rect;
 pub use panko::{Affine2, Color};
 pub use panko_geometry::{Rect, UVec2, Vec2, vec2};
 
@@ -42,26 +43,18 @@ impl Stroke {
 }
 
 #[derive(Clone, Copy)]
-pub enum StrokeKind {
-    Inside,
-}
-
-#[derive(Clone, Copy)]
-pub enum Align2 {
+pub enum TextAnchor {
     LeftTop,
     LeftCenter,
-    CenterCenter,
+    Center,
 }
 
-impl Align2 {
-    pub const LEFT_TOP: Self = Self::LeftTop;
-    pub const CENTER_CENTER: Self = Self::CenterCenter;
-
-    fn origin(self, position: Vec2, layout: &CachedText) -> Vec2 {
+impl TextAnchor {
+    fn origin(self, position: Vec2, size: Vec2) -> Vec2 {
         match self {
             Self::LeftTop => position,
-            Self::LeftCenter => position - vec2(layout.ink.min.x, layout.ink.center().y),
-            Self::CenterCenter => position - layout.size * 0.5,
+            Self::LeftCenter => position - Vec2::Y * (size.y * 0.5),
+            Self::Center => position - size * 0.5,
         }
     }
 }
@@ -204,7 +197,6 @@ pub(crate) struct CachedText {
     pub(crate) paragraph: portable::Paragraph,
     runs: RefCell<Option<PreparedParagraph>>,
     pub(crate) size: Vec2,
-    ink: Rect,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -240,7 +232,7 @@ impl Paragraph {
         }
     }
 
-    pub fn draw(&self, painter: &TimelinePainter<'_>, origin: Vec2, color: Color) {
+    pub fn draw(&self, painter: &Painter<'_>, origin: Vec2, color: Color) {
         painter.draw_text(origin, &self.0, color);
     }
 }
@@ -579,47 +571,20 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow
         paragraph,
         size,
         runs: Default::default(),
-        ink: Rect::from_min_size(Vec2::ZERO, size),
     }
 }
 
-pub struct TimelinePainter<'a> {
+#[derive(Clone, Copy)]
+pub struct Painter<'a> {
     canvas: &'a Canvas,
-    restore_clip: bool,
     text_background: Option<Color>,
     continuous: bool,
 }
 
-pub trait CornerRadius {
-    fn into_f32(self) -> f32;
-}
-
-macro_rules! corner_radius {
-    ($($number:ty),+ $(,)?) => {$(
-        impl CornerRadius for $number {
-            fn into_f32(self) -> f32 { self as f32 }
-        }
-    )+};
-}
-
-corner_radius!(f64, f32, i32, u8);
-
-impl Clone for TimelinePainter<'_> {
-    fn clone(&self) -> Self {
-        Self {
-            canvas: self.canvas,
-            restore_clip: false,
-            text_background: self.text_background,
-            continuous: self.continuous,
-        }
-    }
-}
-
-impl<'a> TimelinePainter<'a> {
+impl<'a> Painter<'a> {
     pub fn new(canvas: &'a Canvas) -> Self {
         Self {
             canvas,
-            restore_clip: false,
             text_background: None,
             continuous: false,
         }
@@ -642,7 +607,7 @@ impl<'a> TimelinePainter<'a> {
     pub fn on_text_background(&self, background: Color) -> Self {
         Self {
             text_background: Some(background),
-            ..self.clone()
+            ..*self
         }
     }
 
@@ -650,52 +615,21 @@ impl<'a> TimelinePainter<'a> {
         self.canvas
     }
 
-    pub fn rect_filled(&self, rect: Rect, corner_radius: impl CornerRadius, fill: Color) {
-        if fill.is_transparent() || crate::math::is_empty(rect) {
-            return;
-        }
-        self.canvas.rect(
-            ika_rect(rect),
-            self.corners(rect, corner_radius.into_f32()),
-            fill,
-        );
+    pub fn rect_filled(&self, rect: Rect, radius: f32, fill: Color) {
+        self.canvas
+            .rect(ika_rect(rect), self.corners(rect, radius), fill);
     }
 
-    pub fn rect_stroke(
-        &self,
-        rect: Rect,
-        corner_radius: impl CornerRadius,
-        stroke: Stroke,
-        _kind: StrokeKind,
-    ) {
-        if !stroke.is_visible() || crate::math::is_empty(rect) {
-            return;
-        }
-        self.canvas.border(
-            ika_rect(rect),
-            self.corners(rect, corner_radius.into_f32()),
-            stroke.width,
-            stroke.color,
-        );
+    pub fn rect_stroke(&self, rect: Rect, radius: f32, stroke: Stroke) {
+        self.stroke_inside(rect, radius, stroke.width, stroke.color);
     }
 
-    pub(crate) fn stroke_inside(
-        &self,
-        rect: Rect,
-        radius: impl CornerRadius,
-        width: f32,
-        color: Color,
-    ) {
-        self.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+    pub(crate) fn stroke_inside(&self, rect: Rect, radius: f32, width: f32, color: Color) {
+        self.canvas
+            .border(ika_rect(rect), self.corners(rect, radius), width, color);
     }
 
-    pub fn rect_bordered(
-        &self,
-        rect: Rect,
-        corner_radius: impl CornerRadius + Copy,
-        fill: Color,
-        border: Color,
-    ) {
+    pub fn rect_bordered(&self, rect: Rect, corner_radius: f32, fill: Color, border: Color) {
         self.rect_filled(rect, corner_radius, fill);
         self.stroke_inside(rect, corner_radius, 1.0, border);
     }
@@ -826,7 +760,7 @@ impl<'a> TimelinePainter<'a> {
     pub fn text(
         &self,
         pos: Vec2,
-        align: Align2,
+        align: TextAnchor,
         text: impl AsRef<str>,
         font: FontId,
         color: Color,
@@ -836,14 +770,14 @@ impl<'a> TimelinePainter<'a> {
             return;
         }
         let layout = text_layout(text, font, None);
-        self.draw_text(align.origin(pos, &layout), &layout, color);
+        self.draw_text(align.origin(pos, layout.size), &layout, color);
     }
 
-    pub fn system_text(&self, pos: Vec2, text: impl AsRef<str>, font: FontId, color: Color) {
-        self.text(pos, Align2::LeftTop, text, font, color);
+    pub fn text_at(&self, pos: Vec2, text: impl AsRef<str>, font: FontId, color: Color) {
+        self.text(pos, TextAnchor::LeftTop, text, font, color);
     }
 
-    fn system_text_ellipsized_flow(
+    fn text_ellipsized_flow(
         &self,
         bounds: Rect,
         text: &str,
@@ -856,14 +790,14 @@ impl<'a> TimelinePainter<'a> {
         });
     }
 
-    pub fn system_text_ellipsized(
+    pub fn text_ellipsized(
         &self,
         bounds: Rect,
         text: impl AsRef<str>,
         font: impl Into<TextStyle>,
         color: Color,
     ) {
-        self.system_text_ellipsized_flow(
+        self.text_ellipsized_flow(
             bounds,
             text.as_ref(),
             font.into(),
@@ -872,14 +806,14 @@ impl<'a> TimelinePainter<'a> {
         );
     }
 
-    pub fn system_text_ellipsized_start(
+    pub fn text_ellipsized_start(
         &self,
         bounds: Rect,
         text: impl AsRef<str>,
         font: impl Into<TextStyle>,
         color: Color,
     ) {
-        self.system_text_ellipsized_flow(
+        self.text_ellipsized_flow(
             bounds,
             text.as_ref(),
             font.into(),
@@ -942,11 +876,7 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn line_segment(&self, segment: [Vec2; 2], stroke: Stroke) {
-        self.line_segments(&segment, stroke);
-    }
-
-    pub fn line_segments(&self, segments: &[Vec2], stroke: Stroke) {
-        self.stroke_segments(segments.as_chunks::<2>().0.iter().copied(), stroke);
+        self.stroke_segments([segment], stroke);
     }
 
     /// Batch independent lines without materializing a second vertex buffer.
@@ -968,19 +898,13 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn circle_filled(&self, center: Vec2, radius: f32, fill: Color) {
-        if radius > 0.0 && !fill.is_transparent() {
-            self.canvas.circle(center, radius, fill);
-        }
+        self.canvas.circle(center, radius, fill);
     }
 
     pub fn circle_stroke(&self, center: Vec2, radius: f32, stroke: Stroke) {
-        if radius <= 0.0 || !stroke.is_visible() {
-            return;
-        }
-        let outer = radius + stroke.width * 0.5;
-        self.canvas.border(
-            ika_rect(crate::math::square_at(center, outer * 2.)),
-            outer,
+        self.canvas.outline(
+            ika_rect(crate::math::square_at(center, radius * 2.)),
+            Corners::Round(radius),
             stroke.width,
             stroke.color,
         );
@@ -991,33 +915,15 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn convex_polygon(&self, points: &[Vec2], fill: Color, stroke: Stroke) {
-        let has_fill = !fill.is_transparent();
-        let has_stroke = stroke.is_visible();
-        if !has_fill && !has_stroke {
-            return;
-        }
-        let Some((first, rest)) = points.split_first() else {
-            return;
-        };
-        let mut path = Path::builder();
-        path.begin(point(first.x, first.y));
-        for next in rest {
-            path.line_to(point(next.x, next.y));
-        }
-        path.end(true);
-        let path = path.build();
-        if has_fill {
+        if !points.is_empty() && (!fill.is_transparent() || stroke.is_visible()) {
+            let path = ika::draw::polyline(points, true);
             self.path_filled(&path, fill);
-        }
-        if has_stroke {
             self.path_stroke(&path, stroke);
         }
     }
 
     pub fn path_filled(&self, path: &Path, fill: Color) {
-        if !fill.is_transparent() {
-            self.canvas.fill(path, fill, FillRule::NonZero);
-        }
+        self.canvas.fill(path, fill, FillRule::NonZero);
     }
 
     pub fn path_stroke(&self, path: &Path, stroke: Stroke) {
@@ -1030,22 +936,28 @@ impl<'a> TimelinePainter<'a> {
         }
     }
 
-    pub fn with_clip_rect(&self, rect: Rect) -> Self {
-        let mut painter = self.clone();
-        if !crate::math::is_empty(rect) {
-            self.canvas.save();
-            self.canvas.clip_rect(ika_rect(rect), Corners::Round(0.0));
-            painter.restore_clip = true;
-        }
-        painter
+    pub fn with_clip_rect(&self, rect: Rect) -> ClippedPainter<'_, 'a> {
+        self.canvas.save();
+        self.canvas.clip_rect(ika_rect(rect), Corners::SQUARE);
+        ClippedPainter(self)
     }
 }
 
-impl Drop for TimelinePainter<'_> {
+/// The guard owns one saved canvas state, even when the clip is empty.
+#[must_use]
+pub struct ClippedPainter<'p, 'a>(&'p Painter<'a>);
+
+impl<'a> std::ops::Deref for ClippedPainter<'_, 'a> {
+    type Target = Painter<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl Drop for ClippedPainter<'_, '_> {
     fn drop(&mut self) {
-        if self.restore_clip {
-            self.canvas.restore();
-        }
+        self.0.canvas.restore();
     }
 }
 
@@ -1055,8 +967,4 @@ pub(crate) fn corners(radius: f32, short: f32, continuous: bool) -> Corners {
     } else {
         Corners::Round(radius)
     }
-}
-
-pub fn ika_rect(bounds: Rect) -> draw::Rect {
-    draw::rect([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
 }

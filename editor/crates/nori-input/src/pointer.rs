@@ -1,5 +1,25 @@
 //! Pointer state, modifiers, and DOM-style drag capture shared across Nori views.
-use crate::Vec2;
+use crate::{Instant, Vec2};
+use std::time::Duration;
+
+/// Counts consecutive presses inside the platform's double-click bounds.
+#[derive(Clone, Copy, Default)]
+pub struct ClickSequence(Option<(Instant, Vec2, u8)>);
+
+impl ClickSequence {
+    pub fn press(&mut self, point: Vec2, timeout: Duration, slop: f32, limit: u8) -> u8 {
+        let now = Instant::now();
+        let count = self
+            .0
+            .filter(|&(last, origin, _)| {
+                now.saturating_duration_since(last) <= timeout
+                    && (origin - point).abs().max_element() <= slop
+            })
+            .map_or(1, |(_, _, count)| count + 1);
+        self.0 = (count < limit).then_some((now, point, count));
+        count
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PointerButton {

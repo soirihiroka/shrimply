@@ -10,6 +10,10 @@ use ika::{
 
 use crate::{Color, Rect};
 
+pub fn ika_rect(bounds: Rect) -> ika::draw::Rect {
+    rect([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
+}
+
 #[derive(Clone, Copy)]
 pub enum Background {
     Fill(Color),
@@ -23,7 +27,7 @@ pub enum Background {
 impl Background {
     /// Draw the background before painting the foreground in the same bounds.
     pub fn draw(self, canvas: &Canvas, bounds: Rect, corners: Corners) {
-        let bounds = rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]);
+        let bounds = ika_rect(bounds);
         match self {
             Self::Fill(color) => canvas.rect(bounds, corners, color),
             Self::Gaussian { tint, sigma } => canvas.material(

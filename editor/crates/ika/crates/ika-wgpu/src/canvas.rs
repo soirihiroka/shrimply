@@ -1169,19 +1169,16 @@ impl Canvas {
         recording.items.push(Item::Draw(geometry, DrawKind::Solid));
     }
 
-    pub fn rounded_rect(&self, shape: draw::RoundedRect) {
-        if shape.bounds.is_empty() || shape.color.is_transparent() {
-            return;
-        }
-        if let Some(width) = shape.stroke {
+    /// Stroke centered on the supplied edge, using the same coverage as an inset border.
+    pub fn outline(&self, bounds: Rect, corners: Corners, width: f32, color: Color) {
+        if !bounds.is_empty() {
+            let half = width * 0.5;
             self.border(
-                shape.bounds.inflate(width * 0.5, width * 0.5),
-                shape.radius + width * 0.5,
+                bounds.inflate(half, half),
+                corners.with_radius(corners.radius() + half),
                 width,
-                shape.color,
+                color,
             );
-        } else {
-            self.rect(shape.bounds, Corners::Round(shape.radius), shape.color);
         }
     }
 

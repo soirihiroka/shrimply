@@ -188,7 +188,7 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
             let track_address = T::make_track_address(track.sequence_path.clone(), track.track_id);
             draw.painter.rect_filled(
                 rect(draw.timeline_x, y, draw.timeline_width, TRACK_HEIGHT),
-                0,
+                0.,
                 row_bg,
             );
             draw_selected_track_fill(draw, input.selected_tracks, &track_address, y);
@@ -303,7 +303,7 @@ pub(super) fn draw_unplayed_item_ranges(
         if end > start {
             let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
             draw.painter
-                .rect_filled(rect(x, y, width, TRACK_HEIGHT - 1.0), 0, overlay);
+                .rect_filled(rect(x, y, width, TRACK_HEIGHT - 1.0), 0., overlay);
         }
     }
 }

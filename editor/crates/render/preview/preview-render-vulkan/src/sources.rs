@@ -179,7 +179,10 @@ impl Default for Sources {
     fn default() -> Self {
         let b = ika_video_render::device::gpu_cache_budget();
         Self {
-            images: LruCache::new(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES)),
+            images: LruCache::new(
+                b.image_cache_bytes,
+                b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
+            ),
             backgrounds: LruCache::new(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES),
             sampled_images: RetainedLayers::default(),
             previous_samples: HashSet::new(),
@@ -197,8 +200,10 @@ impl Sources {
         let generation = ika_video_render::device::gpu_cache_budget_generation();
         if self.budget_gen != generation {
             let b = ika_video_render::device::gpu_cache_budget();
-            self.images
-                .configure(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES));
+            self.images.configure(
+                b.image_cache_bytes,
+                b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
+            );
             self.backgrounds
                 .configure(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES);
             self.budget_gen = generation;

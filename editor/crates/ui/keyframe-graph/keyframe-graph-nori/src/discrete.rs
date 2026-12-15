@@ -1,6 +1,6 @@
 use panko::Color;
 use panko_core::{Time, fraction_floor_i64, fraction_from_integer};
-use shrimply_components_nori::canvas::{FontId, Rect, Stroke, StrokeKind, TimelinePainter, vec2};
+use shrimply_components_nori::canvas::{FontId, Painter, Rect, Stroke, vec2};
 
 pub const CONTENT_HEIGHT: i32 = 52;
 pub const MAX_FRAME_WIDTH: f64 = 48.0;
@@ -11,7 +11,7 @@ const FRAME_LABEL_ALPHA: f32 = 0.7;
 const FRAME_SHADE_ALPHA: f32 = 0.22;
 
 pub struct Draw<'a> {
-    pub painter: &'a TimelinePainter<'a>,
+    pub painter: &'a Painter<'a>,
     pub width: f64,
     pub content_height: f64,
     pub ruler_height: f64,
@@ -57,17 +57,16 @@ pub fn draw(draw: Draw<'_>) {
             );
             let major = frame.rem_euclid(label_stride) == 0;
             if major {
-                draw.painter.rect_filled(bounds, 0, shade);
+                draw.painter.rect_filled(bounds, 0., shade);
             }
-            draw.painter
-                .rect_stroke(bounds, 0, border, StrokeKind::Inside);
+            draw.painter.rect_stroke(bounds, 0., border);
             if frame == 0 || major {
                 let label = if frame == 0 {
                     "1".to_string()
                 } else {
                     frame.to_string()
                 };
-                draw.painter.system_text(
+                draw.painter.text_at(
                     vec2((left + 2.0) as f32, (top - 5.0) as f32),
                     label,
                     FontId::proportional(9.0),

@@ -10,12 +10,35 @@ mod window;
 #[cfg(target_os = "linux")]
 mod x11;
 
+use nori_input::scroll::{ScrollEvent, ScrollSession};
 pub use resize::ResizeBorder;
 pub use window::{
     Command, DragSource, Outcome, PointerLock, TitleAction, Titlebar, WindowBuilder, WindowHost,
 };
-#[cfg(target_os = "macos")]
-pub use window::{MacScrollPhase, macos_scroll_phase};
+use winit::event::TouchPhase;
+
+pub fn touch_phase(phase: TouchPhase) -> nori_input::TouchPhase {
+    match phase {
+        TouchPhase::Started => nori_input::TouchPhase::Begin,
+        TouchPhase::Moved => nori_input::TouchPhase::Move,
+        TouchPhase::Ended => nori_input::TouchPhase::End,
+        TouchPhase::Cancelled => nori_input::TouchPhase::Cancel,
+    }
+}
+
+/// AppKit reports inertia directly. Queued events and other hosts only
+/// provide phases, so use the time since finger lift for those events.
+pub fn scroll_events(
+    session: &mut ScrollSession,
+    phase: nori_input::TouchPhase,
+) -> impl Iterator<Item = ScrollEvent> + use<> {
+    #[cfg(target_os = "macos")]
+    let source = window::macos_scroll_phase();
+    #[cfg(not(target_os = "macos"))]
+    let source = None;
+    let window = std::time::Duration::from_millis(if cfg!(target_os = "macos") { 80 } else { 40 });
+    session.update(phase, source, window)
+}
 
 #[cfg(target_os = "linux")]
 mod wayland;

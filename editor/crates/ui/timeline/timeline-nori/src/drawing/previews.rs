@@ -178,7 +178,7 @@ impl MovePreview {
                     width + 2.0,
                     TRACK_HEIGHT - 1.0,
                 ),
-                1,
+                1.,
                 color.alpha_multiply(0.19),
                 Stroke::new(1.0, color.alpha_multiply(0.72)),
             );
@@ -458,11 +458,11 @@ pub(super) fn draw_virtual_track_ghosts(draw: &TimelineDraw<'_>, height: f64) {
                 draw.timeline_width,
                 TRACK_HEIGHT.min(height - y),
             ),
-            0,
+            0.,
             color.alpha_multiply(0.10),
             Stroke::new(1.0, color.alpha_multiply(0.72)),
         );
-        draw.painter.system_text(
+        draw.painter.text_at(
             vec2((draw.timeline_x + 8.0) as f32, (y + 11.0) as f32),
             text_args(
                 "New %{kind}",
@@ -573,7 +573,7 @@ pub(super) fn draw_status_box(
     draw_framed_rect(
         draw.painter,
         bounds,
-        0,
+        0.,
         fill,
         Stroke::new(2.0, drag_status_color(valid_drop, status)),
     );

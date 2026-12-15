@@ -6,7 +6,7 @@ use panko_core::{Fraction, Time, fraction_floor_i64};
 use panko_interpolation::Interpolation;
 use shrimply_components_nori::{
     self as ui,
-    canvas::{Rect, Stroke, StrokeKind, TimelinePainter, Vec2, vec2},
+    canvas::{Painter, Rect, Stroke, Vec2, vec2},
     cursor,
 };
 mod discrete;
@@ -190,19 +190,20 @@ pub(crate) struct GraphScratch {
 
 pub(crate) fn draw_state(
     state: &mut FrameGraphState,
-    painter: &TimelinePainter<'_>,
+    painter: &Painter<'_>,
     plot: math::Plot,
     height: f64,
-    scrollbar: Option<nori::scrollbar::Scrollbar>,
+    frame: nori::slider::Frame,
     overscroll: Option<(ui::Edge, f64)>,
+    resolved: &nori_theme::ResolvedTheme,
 ) {
-    let theme = nori_theme::ambient::current();
+    let theme = &resolved.colors;
     let (w, ch, domain, step) = (plot.width, plot.height, plot.domain, plot.frame_step);
-    let accent = state.accent_color;
-    painter.rect_filled(rect(0.0, 0.0, w, height), 0, theme.view_bg);
+    let accent = theme.accent_bg;
+    painter.rect_filled(rect(0.0, 0.0, w, height), 0., theme.view_bg);
 
     fill_screen_ticks(w, domain, step, &mut state.scratch.ticks);
-    painter.rect_filled(rect(0.0, 0.0, w, CURSOR_LANE_HEIGHT), 0, theme.sidebar_bg);
+    painter.rect_filled(rect(0.0, 0.0, w, CURSOR_LANE_HEIGHT), 0., theme.sidebar_bg);
     painter.stroke_segments(
         state.scratch.ticks.iter().map(|&(x, frame)| {
             let h = if frame { 5.0 } else { 7.0 };
@@ -216,7 +217,7 @@ pub(crate) fn draw_state(
     );
     painter.rect_filled(
         rect(0.0, CURSOR_LANE_HEIGHT - 1.0, w, 1.0),
-        0,
+        0.,
         accent.alpha_multiply(0.55),
     );
 
@@ -314,9 +315,8 @@ pub(crate) fn draw_state(
     }
     painter.rect_stroke(
         rect(0.5, 0.5, w - 1.0, ch - 1.0),
-        0,
+        0.,
         Stroke::new(1.0, theme.sidebar_border),
-        StrokeKind::Inside,
     );
     if domain.1 > domain.0 {
         let x = plot.x(state.playhead);
@@ -350,9 +350,7 @@ pub(crate) fn draw_state(
         );
         ui::draw_overshoot(painter.canvas(), r, edge, distance, theme.view_fg);
     }
-    if let Some(sb) = scrollbar {
-        ui::draw_scrollbar(painter.canvas(), sb);
-    }
+    frame.paint(painter.canvas(), resolved);
 }
 
 fn fill_screen_ticks(
@@ -403,7 +401,7 @@ fn fill_screen_ticks(
 }
 
 fn draw_raw_values(
-    painter: &TimelinePainter,
+    painter: &Painter,
     plot: math::Plot,
     points: &[KeyframePoint],
     segments: &[RawSegment],
@@ -432,7 +430,7 @@ fn draw_raw_values(
 }
 
 fn draw_speed_segments(
-    painter: &TimelinePainter,
+    painter: &Painter,
     plot: math::Plot,
     segments: &[SpeedSegment],
     keys: &[Time],
@@ -476,7 +474,7 @@ fn draw_speed_segments(
     }
 }
 
-fn draw_speed_curve_section(painter: &TimelinePainter, pts: &[Vec2], baseline: f32, color: Color) {
+fn draw_speed_curve_section(painter: &Painter, pts: &[Vec2], baseline: f32, color: Color) {
     let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
         return;
     };
@@ -495,7 +493,7 @@ fn draw_speed_curve_section(painter: &TimelinePainter, pts: &[Vec2], baseline: f
     painter.path_stroke(&line.build(), Stroke::new(2.0, color));
 }
 
-fn draw_hline(painter: &TimelinePainter, width: f64, y: f64, stroke: Stroke) {
+fn draw_hline(painter: &Painter, width: f64, y: f64, stroke: Stroke) {
     painter.line_segment(
         [
             vec2(GRAPH_PAD as f32, y as f32),
@@ -506,7 +504,7 @@ fn draw_hline(painter: &TimelinePainter, width: f64, y: f64, stroke: Stroke) {
 }
 
 fn draw_graph_markers(
-    painter: &TimelinePainter,
+    painter: &Painter,
     plot: math::Plot,
     graph: &KeyframeGraph,
     playhead: Time,

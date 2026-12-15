@@ -72,7 +72,6 @@ pub use nori_input::{
 };
 pub use nori_theme::{self as theme, ResolvedTheme, Style};
 pub use scroll_effect::ScrollViewEffects;
-pub use scrollbar::ScrollViewBar;
 pub use text_field::{EditableLabel, TextField};
 pub use toggle::Switch;
 

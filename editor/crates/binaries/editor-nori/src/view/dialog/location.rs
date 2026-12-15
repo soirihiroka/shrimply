@@ -114,7 +114,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                             ),
                             fg,
                         );
-                        p.system_text_ellipsized(
+                        p.text_ellipsized(
                             Rect::from_xywh(
                                 row.left() + 36.,
                                 row.top(),

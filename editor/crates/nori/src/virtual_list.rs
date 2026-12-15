@@ -47,15 +47,7 @@ impl RowFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollInput {
-    /// Active finger drag on a trackpad or touchscreen.
-    Gesture,
-    /// Post-release trackpad inertia.
-    Momentum,
-    /// Mouse wheel or non-phased scroll wheel.
-    Wheel,
-}
+pub use nori_input::scroll::ScrollInput;
 
 #[derive(Clone, Copy)]
 struct EdgeBounce {
@@ -276,7 +268,6 @@ impl VirtualList {
             Vec2::new(viewport.min.x, min_y),
             Vec2::new(viewport.max.x, max_y),
         );
-        let style = theme.scrollbar_style(0., false);
         // Represent the scrollable safe area rather than any obscured under-chrome region.
         let scrollable = if scrollable_extent > 0. {
             scrollable_extent
@@ -296,8 +287,6 @@ impl VirtualList {
             content_length: f64::from(scrollable + limit + stretch),
             viewport_length: f64::from(scrollable),
             value: f64::from(value),
-            color: style.thumb,
-            outline_color: style.outline,
             state: slider::idle_state(),
         });
         Some((

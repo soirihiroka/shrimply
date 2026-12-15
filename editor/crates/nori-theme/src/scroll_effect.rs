@@ -38,9 +38,10 @@ pub struct ScrollEffect {
     pub refreshing: bool,
 }
 
-pub trait ScrollEffectPainter {
-    fn edge(&mut self, distance: f32, color: Color);
-    fn indicator(&mut self, visual: RefreshIndicator);
+#[derive(Clone, Copy)]
+pub struct ScrollVisual {
+    pub edge: Option<(f32, Color)>,
+    pub indicator: Option<RefreshIndicator>,
 }
 
 #[derive(Clone, Copy)]
@@ -60,24 +61,21 @@ pub struct RefreshIndicator {
     pub glyph: RefreshGlyph,
 }
 
-pub(crate) fn draw(
-    painter: &mut dyn ScrollEffectPainter,
+pub(crate) fn resolve(
     effect: ScrollEffect,
     behavior: ScrollBehavior,
     foreground: Color,
     surface: Color,
     glyph: RefreshGlyph,
     override_metrics: Option<(f32, f32)>,
-) {
+) -> ScrollVisual {
     let pulling_top = effect.overscroll > 0.0 && (effect.pull_progress > 0.0 || effect.refreshing);
-    if override_metrics.is_none()
+    let edge = (override_metrics.is_none()
         && effect.overscroll != 0.0
         && !pulling_top
-        && (surface.is_transparent() || effect.overscroll < 0.0)
-    {
-        painter.edge(effect.overscroll, foreground);
-    }
-    if effect.pull_progress > 0.0 || effect.refreshing {
+        && (surface.is_transparent() || effect.overscroll < 0.0))
+        .then_some((effect.overscroll, foreground));
+    let indicator = (effect.pull_progress > 0.0 || effect.refreshing).then(|| {
         let progress = if effect.refreshing {
             1.0
         } else {
@@ -93,7 +91,7 @@ pub(crate) fn draw(
         } else {
             base_travel * progress
         };
-        painter.indicator(RefreshIndicator {
+        RefreshIndicator {
             travel,
             diameter,
             surface,
@@ -101,6 +99,7 @@ pub(crate) fn draw(
             progress,
             refreshing: effect.refreshing,
             glyph,
-        });
-    }
+        }
+    });
+    ScrollVisual { edge, indicator }
 }

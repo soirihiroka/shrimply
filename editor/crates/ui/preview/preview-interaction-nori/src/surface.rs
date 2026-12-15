@@ -6,13 +6,12 @@ use std::{
 };
 
 pub use crate::provider::PreviewTextLayout;
-use ika::draw::Corners;
+use ika::gpu::{scene::ImageSampling, wgpu};
+use nori_ui::{Component, Frame, ResolvedTheme, canvas::ika_rect};
 use panko::Vec2;
-use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput, TrackpadGesture};
+use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput, TransformGesture};
 pub use shrimply_paint_edit_nori::toolbar as paint_toolbar;
-pub use shrimply_preview_provider_nori::canvas::{
-    Appearance as BackgroundAppearance, draw_background,
-};
+use shrimply_preview_provider_nori::canvas::{Appearance as BackgroundAppearance, draw_background};
 pub use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton,
     PointerEvent, PointerInput, PointerSample, PointerTool, PreviewCanvas, PreviewExtensionKey,
@@ -95,7 +94,7 @@ pub enum Event<'a> {
     Pointer(PointerEvent<'a>),
     Keyboard(KeyboardEvent),
     Touch(&'a [TouchChange]),
-    Trackpad(TrackpadGesture),
+    Transform(TransformGesture),
 }
 
 impl<'a> From<PointerEvent<'a>> for Event<'a> {
@@ -245,15 +244,14 @@ impl Surface {
         project: &Project,
         address: &ItemAddress,
         clock: Clock,
-        cfg: Configuration,
+        viewport: PreviewViewport,
         override_text: Option<&str>,
     ) -> Option<PreviewTextLayout> {
-        let layout = self.layout(project, cfg);
         provider::text_item_layout(
             project,
             address,
             self.displayed_position(clock),
-            layout.viewport,
+            viewport,
             &self.audio,
             &self.expressions,
             override_text,
@@ -286,9 +284,6 @@ impl Surface {
         self.frame_pending = true;
     }
 
-    pub fn take_frame_pending(&mut self) -> bool {
-        std::mem::take(&mut self.frame_pending)
-    }
     pub fn frame_pending(&self) -> bool {
         self.frame_pending
     }
@@ -576,12 +571,12 @@ impl Surface {
     fn pointer(
         &mut self,
         project: &mut Project,
-        selected: Option<&ItemAddress>,
+        layout: Layout,
         clock: Clock,
         cfg: Configuration,
         event: PointerEvent<'_>,
-    ) -> Result<PreviewResponse, String> {
-        let (layout, mut response) = self.ensure(project, selected, clock, cfg)?;
+    ) -> PreviewResponse {
+        let mut response = PreviewResponse::IGNORED;
         if let Some(nav) = self.navigation.pointer(
             layout.fit.content_rect,
             layout.bounds,
@@ -591,7 +586,7 @@ impl Surface {
         ) {
             self.context_invalidated |= nav.redraw;
             self.finish_response(&mut response, nav);
-            return Ok(response);
+            return response;
         }
         if matches!(event, PointerEvent::Leave) {
             self.guides.leave();
@@ -602,7 +597,7 @@ impl Surface {
             };
             leave.cursor = CursorUpdate::Clear;
             self.finish_response(&mut response, leave);
-            return Ok(response);
+            return response;
         }
         let was_guide_cursor = self.guides.cursor().is_some();
         if let Some((guide, committed)) = self.guides.pointer(
@@ -625,23 +620,23 @@ impl Surface {
             }
             self.frame_pending |= guide.redraw;
             response.merge(guide);
-            return Ok(response);
+            return response;
         }
         if let PointerEvent::Begin(input) = event
             && input.button == PointerButton::Secondary
             && self.sequence == PointerSequence::Idle
             && self.text_at(clock, layout, input.sample.position)
         {
-            return Ok(response);
+            return response;
         }
         if let Some(text) = self.text_pointer(clock, layout, event) {
             self.finish_response(&mut response, text);
-            return Ok(response);
+            return response;
         }
         if let PointerEvent::Begin(input) = event
             && !layout.clip_rect.contains(input.sample.position)
         {
-            return Ok(response);
+            return response;
         }
         let snap = cfg
             .snap_enabled
@@ -656,7 +651,7 @@ impl Surface {
             self.commit(project, clock.revision, "preview-provider");
         }
         self.finish_response(&mut response, provider);
-        Ok(response)
+        response
     }
 
     pub fn dispatch(
@@ -667,42 +662,42 @@ impl Surface {
         cfg: Configuration,
         event: Event<'_>,
     ) -> Result<InteractionResponse, String> {
-        let response = match event {
-            Event::Pointer(e) => self.pointer(project, selected, clock, cfg, e)?,
-            Event::Keyboard(e) => self.keyboard(project, selected, clock, cfg, e)?,
-            Event::Touch(changes) => return self.touch(project, selected, clock, cfg, changes),
-            Event::Trackpad(g) => {
-                self.navigate(project, cfg, g.pointer, g.pointer + g.pan, g.scale as f32)
-            }
-        };
-        Ok(InteractionResponse {
+        let (layout, response) = self.ensure(project, selected, clock, cfg)?;
+        let mut output = InteractionResponse {
             response,
             history: None,
-        })
+        };
+        match event {
+            Event::Pointer(event) => output
+                .response
+                .merge(self.pointer(project, layout, clock, cfg, event)),
+            Event::Keyboard(event) => output.response.merge(self.keyboard(project, clock, event)),
+            Event::Touch(changes) => self.touch(project, layout, clock, cfg, changes, &mut output),
+            Event::Transform(gesture) => output.response.merge(self.navigate(layout, cfg, gesture)),
+        }
+        Ok(output)
     }
 
     fn keyboard(
         &mut self,
         project: &mut Project,
-        selected: Option<&ItemAddress>,
         clock: Clock,
-        cfg: Configuration,
         event: KeyboardEvent,
-    ) -> Result<PreviewResponse, String> {
-        let (_, mut response) = self.ensure(project, selected, clock, cfg)?;
+    ) -> PreviewResponse {
+        let mut response = PreviewResponse::IGNORED;
         let escape = event.key == Key::Escape && event.state == KeyState::Pressed;
         if escape && self.selecting_text() && self.clear_text_selection() {
             response.merge(PreviewResponse::handled().redraw());
-            return Ok(response);
+            return response;
         }
         if escape && self.guides.active() {
             response.merge(self.cancel_pointer(project));
             response.handled = true;
-            return Ok(response);
+            return response;
         }
         if let Some(nav) = self.navigation.keyboard(event) {
             self.finish_response(&mut response, nav);
-            return Ok(response);
+            return response;
         }
         let kb = self
             .provider
@@ -728,25 +723,19 @@ impl Surface {
                 response.merge(PreviewResponse::handled().redraw());
             }
         }
-        Ok(response)
+        response
     }
 
     fn navigate(
         &mut self,
-        project: &Project,
+        layout: Layout,
         cfg: Configuration,
-        previous_center: Vec2,
-        center: Vec2,
-        scale: f32,
+        gesture: TransformGesture,
     ) -> PreviewResponse {
         if cfg.navigation_enabled
-            && self.navigation.transform(
-                guides::viewport(cfg, project.canvas_size).content_rect,
-                guides::bounds(cfg),
-                previous_center,
-                center,
-                scale,
-            )
+            && self
+                .navigation
+                .transform(layout.fit.content_rect, layout.bounds, gesture)
         {
             self.invalidate();
             PreviewResponse::handled().redraw()
@@ -755,18 +744,23 @@ impl Surface {
         }
     }
 
+    pub fn double_tap(&mut self, point: Vec2) -> bool {
+        self.touch.double_tap(point)
+    }
+
+    pub fn touch_active(&self) -> bool {
+        self.touch.active()
+    }
+
     fn touch(
         &mut self,
         project: &mut Project,
-        selected: Option<&ItemAddress>,
+        layout: Layout,
         clock: Clock,
         cfg: Configuration,
         changes: &[TouchChange],
-    ) -> Result<InteractionResponse, String> {
-        self.synchronize_history();
-        let mut output = InteractionResponse::default();
-        let (_, prep) = self.ensure(project, selected, clock, cfg)?;
-        output.response.merge(prep);
+        output: &mut InteractionResponse,
+    ) {
         let touch_input = |position| PointerInput {
             sample: PointerSample {
                 position,
@@ -792,28 +786,17 @@ impl Surface {
                     output.history = Some(redo);
                     None
                 }
-                TouchAction::Transform {
-                    previous_center,
-                    center,
-                    scale,
-                } => {
-                    output.response.merge(self.navigate(
-                        project,
-                        cfg,
-                        previous_center,
-                        center,
-                        scale,
-                    ));
+                TouchAction::Transform(gesture) => {
+                    output.response.merge(self.navigate(layout, cfg, gesture));
                     None
                 }
             };
             if let Some(event) = event {
                 output
                     .response
-                    .merge(self.pointer(project, selected, clock, cfg, event)?);
+                    .merge(self.pointer(project, layout, clock, cfg, event));
             }
         }
-        Ok(output)
     }
 
     fn cancel_pointer(&mut self, project: &mut Project) -> PreviewResponse {
@@ -897,58 +880,124 @@ impl Surface {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_overlay(
-        &mut self,
-        canvas: &PreviewCanvas,
-        project: &Project,
+    /// Resolve the provider and viewport once, before requesting a video frame.
+    pub fn prepare_frame<'a>(
+        &'a mut self,
+        project: &'a Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
         cfg: Configuration,
-        captions: CaptionAppearance,
-        caption_split_hover: Option<(&ItemAddress, Vec2)>,
-        after_controls: impl FnOnce(&PreviewCanvas),
-    ) -> Result<(), String> {
-        let selection = self.resolve_selection(project, selected, cfg)?;
-        let layout = self.ensure_prepared(project, selection, clock, cfg)?;
-        let accent = shrimply_preview_provider_nori::selection_color();
+    ) -> Result<PreparedFrame<'a>, String> {
+        let prepared = self
+            .resolve_selection(project, selected, cfg)
+            .and_then(|selection| self.ensure_prepared(project, selection, clock, cfg));
+        self.frame_pending = false;
+        let layout = prepared?;
+        Ok(PreparedFrame {
+            surface: self,
+            project,
+            clock,
+            cfg,
+            layout,
+        })
+    }
+}
+
+pub struct PreparedFrame<'a> {
+    surface: &'a mut Surface,
+    project: &'a Project,
+    clock: Clock,
+    cfg: Configuration,
+    pub layout: Layout,
+}
+
+impl PreparedFrame<'_> {
+    pub fn text_layout(&self, item: &ItemAddress, text: &str) -> Option<PreviewTextLayout> {
+        self.surface.text_item_layout(
+            self.project,
+            item,
+            self.clock,
+            self.layout.viewport,
+            Some(text),
+        )
+    }
+}
+
+/// Video and interactive decorations share the same local coordinate space.
+pub struct Preview<'a> {
+    pub frame: PreparedFrame<'a>,
+    pub video: Option<(&'a wgpu::TextureView, ImageSampling)>,
+    pub captions: CaptionAppearance,
+    pub shadow_size: u32,
+    pub pixel_scale: f32,
+}
+
+impl<A> Component<A, ResolvedTheme> for Preview<'_> {
+    fn draw(self, ui: &mut Frame<'_, A, ResolvedTheme>, bounds: Rect) {
+        let PreparedFrame {
+            surface,
+            project,
+            clock,
+            cfg,
+            layout,
+        } = self.frame;
+        let painter = ui.painter.with_clip_rect(bounds);
+        let canvas = painter.canvas();
+        canvas.translate(bounds.min);
+        let content_rect = layout.viewport.content_rect;
+        draw_background(
+            canvas,
+            BackgroundAppearance {
+                content_rect,
+                clip_rect: layout.clip_rect,
+                background: background_color(ui.theme.colors.window_bg, cfg.fullscreen),
+                shadow_size: self.shadow_size,
+                pixel_scale: self.pixel_scale,
+            },
+        );
+        if let Some((view, sampling)) = self.video {
+            painter
+                .with_clip_rect(layout.clip_rect)
+                .canvas()
+                .image_view_premultiplied(ika_rect(content_rect), view, 1., sampling);
+        }
         captions::draw_captions(
             canvas,
             project,
-            self.displayed_position(clock),
-            captions,
-            caption_split_hover.map(|(a, p)| (a, p, accent)),
+            surface.displayed_position(clock),
+            self.captions,
         );
         if cfg.guides_visible {
             guides::draw(
                 canvas,
+                &ui.theme.colors,
                 &project.preview_guides,
                 layout.viewport,
                 layout.surface_rect,
             );
         }
-        canvas.save();
-        canvas.clip_rect(
-            shrimply_preview_provider_nori::drawing::path_rect(layout.clip_rect),
-            Corners::Round(0.0),
-        );
-        if let Some(retiring) = self.retiring_provider.as_mut() {
+        let controls = painter.with_clip_rect(layout.clip_rect);
+        if let Some(retiring) = surface.retiring_provider.as_mut() {
             retiring.data.viewport = layout.viewport;
         }
-        if let Some(p) = self
+        if let Some(provider) = surface
             .provider
             .iter_mut()
-            .chain(self.retiring_provider.iter_mut())
-            .find(|p| p.provider.base_frame_exclusion() == self.presented_base_exclusion)
+            .chain(surface.retiring_provider.iter_mut())
+            .find(|p| p.provider.base_frame_exclusion() == surface.presented_base_exclusion)
         {
-            p.draw(canvas, &self.expressions, &self.paint_state.0);
+            shrimply_preview_provider_nori::controls::with_colors(&ui.theme.colors, || {
+                provider.draw(
+                    controls.canvas(),
+                    &surface.expressions,
+                    &surface.paint_state.0,
+                );
+            });
         }
-        if let Some(selection) = self.recognized_text_mut(clock) {
+        if let Some(selection) = surface.recognized_text_mut(clock) {
+            selection.set_window_origin(bounds.min);
             selection.sync_geometry(layout.clip_rect, layout.viewport);
-            selection.draw(canvas, layout.viewport, cfg.text_selection_color);
+            selection.draw(controls.canvas(), layout.viewport, cfg.text_selection_color);
         }
-        after_controls(canvas);
-        canvas.restore();
-        Ok(())
     }
 }

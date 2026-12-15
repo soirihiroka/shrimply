@@ -276,8 +276,8 @@ fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
                 let p = |x, y| center + vec2(x, y) * scale;
                 let pen = Stroke::new(1.4, Color::<f32>::BLACK.alpha_multiply(0.65));
                 match action {
-                    Caption::Close => painter.line_segments(
-                        &[p(-2.6, -2.6), p(2.6, 2.6), p(-2.6, 2.6), p(2.6, -2.6)],
+                    Caption::Close => painter.stroke_segments(
+                        [[p(-2.6, -2.6), p(2.6, 2.6)], [p(-2.6, 2.6), p(2.6, -2.6)]],
                         pen,
                     ),
                     Caption::Minimize => painter.line_segment([p(-3.5, 0.), p(3.5, 0.)], pen),

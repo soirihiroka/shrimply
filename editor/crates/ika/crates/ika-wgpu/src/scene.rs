@@ -417,12 +417,18 @@ impl GpuRenderer {
             white,
             images: {
                 let b = crate::wgpu_util::gpu_cache_budget();
-                Cache::new(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES))
+                Cache::new(
+                    b.image_cache_bytes,
+                    b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
+                )
             },
             sampled_tiles: Cache::new(16 * 1024 * 1024, 256),
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
-            retained_layers: Cache::new(crate::wgpu_util::gpu_cache_budget().retained_layers_bytes, 512),
+            retained_layers: Cache::new(
+                crate::wgpu_util::gpu_cache_budget().retained_layers_bytes,
+                512,
+            ),
             prev_texture_bindings: Vec::new(),
             input_textures: HashMap::new(),
             shader_digests: HashMap::new(),
@@ -432,7 +438,10 @@ impl GpuRenderer {
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
-            shader_targets: Cache::new(crate::wgpu_util::gpu_cache_budget().shader_targets_bytes, 256),
+            shader_targets: Cache::new(
+                crate::wgpu_util::gpu_cache_budget().shader_targets_bytes,
+                256,
+            ),
             scratch: scratch::Scratch::default(),
             budget_gen: crate::wgpu_util::gpu_cache_budget_generation(),
             meshes,
@@ -511,10 +520,11 @@ impl GpuRenderer {
         let generation = crate::wgpu_util::gpu_cache_budget_generation();
         if self.budget_gen != generation {
             let b = crate::wgpu_util::gpu_cache_budget();
-            self.images
-                .configure(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES));
-            self.retained_layers
-                .configure(b.retained_layers_bytes, 512);
+            self.images.configure(
+                b.image_cache_bytes,
+                b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
+            );
+            self.retained_layers.configure(b.retained_layers_bytes, 512);
             self.shader_targets.configure(b.shader_targets_bytes, 256);
             self.budget_gen = generation;
         }

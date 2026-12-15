@@ -180,9 +180,8 @@ pub mod tools;
 #[cfg(not(target_arch = "wasm32"))]
 use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
-pub use nori_theme::ambient as theme;
 use project::{AudioItem, Project, Time, TransitionSide, VideoItemContent};
-use renderer::{FontId, Rect, Stroke, TimelinePainter, Vec2, vec2};
+use renderer::{FontId, Painter, Rect, Stroke, Vec2, vec2};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_playback_performance as playback_performance;
 use shrimply_timeline_edit::TrackGap;

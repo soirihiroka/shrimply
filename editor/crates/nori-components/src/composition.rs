@@ -8,15 +8,15 @@ pub use layer::{Layer, Surface};
 use crate::{
     ControlEvent, Dispatch, Pointer,
     button::{Button, Click},
-    canvas::{FontId, Rect, TimelinePainter as Painter, Vec2, ika_rect, vec2},
+    canvas::{FontId, Painter, Rect, Vec2, ika_rect, vec2},
     frame::FrameScratch,
 };
 use nori::{
     animation::{Instant, Transition},
-    button::{Button as Animation, Config, Draw, Style},
+    button::Button as Animation,
 };
 use nori_input::{Dispatcher, Target, Targets};
-use nori_theme::{ButtonAppearance, ButtonInput, ButtonPainter, ButtonState, Radius, Timing};
+use nori_theme::{ButtonInput, ButtonState, ButtonSurface, Radius, Timing};
 pub use nori_theme::{Palette, Theme};
 use panko::{Affine2, Color};
 use std::{
@@ -792,7 +792,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         theme: U,
         draw: impl FnOnce(&mut Frame<'_, A, U>) -> R,
     ) -> R {
-        let painter = self.painter.clone().with_theme(&theme);
+        let painter = self.painter.with_theme(&theme);
         self.subframe(painter, theme).compose(draw)
     }
 
@@ -1334,36 +1334,37 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let progress = button.progress.filter(|_| self.is_visible(bounds));
         let group_inset = self.controls.scope.action_group_inset;
         let stateful = self.controls.button_record(button);
-        let mut chrome = IkaButtonPainter {
-            opacity,
-            continuous: self.theme.continuous_corners(),
-            canvas: self.painter.canvas(),
-            animation: &mut stateful.animation,
-            bounds: crate::math::inset_xy(
-                bounds,
-                button.inset.x + group_inset,
-                button.inset.y + group_inset,
-            ),
-            state,
-            visual: None,
-        };
+        let inset = button.inset + Vec2::splat(group_inset);
+        let face = crate::math::inset_xy(bounds, inset.x, inset.y);
         let mut style = button.style;
         // Inside a Liquid Glass action_group platter, child Action buttons share
         // the outer glass pill instead of nesting a second glass surface.
         if group_inset > 0.0 && style.variant == nori_theme::ButtonVariant::Action {
             style.variant = nori_theme::ButtonVariant::Text;
         }
-        self.theme.draw_button(
-            &mut chrome,
-            ButtonInput {
-                style,
-                state,
-                radius: button.radius,
-            },
-        );
-        let (draw, foreground) = chrome.visual.expect("button theme must set its geometry");
-        let corners = chrome.corners();
+        let visual = self.theme.button_visual(ButtonInput {
+            style,
+            state,
+            radius: button.radius,
+        });
+        let draw = stateful.animation.draw(face, &visual, state);
+        let corners = self.painter.corners(draw.bounds, draw.radius);
         let canvas = self.painter.canvas();
+        let rect = ika_rect(draw.bounds);
+        if opacity > 0. {
+            paint_button_surface(
+                canvas,
+                rect,
+                corners,
+                visual.surface,
+                opacity * visual.surface_opacity,
+                true,
+            );
+            draw.paint_state(canvas, corners, opacity);
+            if let Some(color) = visual.focus {
+                canvas.outline(rect, corners, 2., color.alpha_multiply(opacity));
+            }
+        }
         self.controls.animating |= draw.animating;
         if let Some(progress) = progress {
             let fraction = match progress {
@@ -1376,13 +1377,14 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             let bar = crate::math::progress_bar(bounds, fraction);
             if bar.width() > 0. {
                 canvas.save();
-                canvas.clip_rect(draw.background.bounds, corners);
+                canvas.clip_rect(rect, corners);
                 self.painter
                     .rect_filled(bar, 0., self.theme.palette().primary);
                 canvas.restore();
             }
         }
-        (draw.content_bounds, foreground, draw.scale)
+        let content = crate::math::inset_xy(face, crate::button::HORIZONTAL_PADDING, 5.);
+        (content, visual.foreground, draw.scale)
     }
 
     pub(crate) fn paint_button(
@@ -1485,14 +1487,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     ) {
         if let Some(style) = glass {
             let canvas = self.painter.canvas();
-            let scale = canvas.pixel_scale().x;
             let corners = self.painter.corners(bounds, radius);
-            let glass = ika::gpu::scene::materials::Glass {
-                tint: style.tint,
-                blur: style.blur * scale,
-                refraction: style.refraction * scale,
-                corners,
-            };
+            let glass = glass_material(canvas, corners, style);
             canvas.material(
                 ika_rect(bounds),
                 corners,
@@ -1535,48 +1531,78 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// Paint a floating Liquid Glass action pill (or its flat unfocused /
     /// reduce-transparency / non-glass fallback) without repeating theme checks.
     pub fn action_pill_surface(&self, bounds: Rect, radius: f32, opacity: f32) {
-        let corners = self.painter.corners(bounds, radius);
-        let rect = ika_rect(bounds);
-        let canvas = self.painter.canvas();
-        if let Some(glass) = self.theme.action_glass() {
-            paint_floating_glass(canvas, rect, corners, glass, 1., opacity);
-        } else {
-            let (fill, border, width) = self.theme.action_pill_fallback();
-            canvas.rect(rect, corners, fill.alpha_multiply(opacity));
-            if width > 0. && !border.is_transparent() {
-                canvas.border(rect, corners, width, border.alpha_multiply(opacity));
-            }
-        }
+        paint_button_surface(
+            self.painter.canvas(),
+            ika_rect(bounds),
+            self.painter.corners(bounds, radius),
+            self.theme.action_surface(),
+            opacity,
+            false,
+        );
     }
 }
 
-pub(crate) fn paint_floating_glass(
+fn glass_material(
+    canvas: &ika::gpu::canvas::Canvas,
+    corners: ika::draw::Corners,
+    style: nori_theme::GlassStyle,
+) -> ika::gpu::scene::materials::Glass {
+    let scale = canvas.pixel_scale().x;
+    ika::gpu::scene::materials::Glass {
+        corners,
+        tint: style.tint,
+        blur: style.blur * scale,
+        refraction: style.refraction * scale,
+    }
+}
+
+fn paint_button_surface(
     canvas: &ika::gpu::canvas::Canvas,
     bounds: ika::draw::Rect,
     corners: ika::draw::Corners,
-    style: nori_theme::GlassStyle,
-    shadow: f32,
+    surface: ButtonSurface,
     opacity: f32,
+    centered_border: bool,
 ) {
-    let scale = canvas.pixel_scale().x;
-    let glass = ika::gpu::scene::materials::Glass {
-        corners,
-        tint: style.tint.alpha_multiply(opacity),
-        blur: style.blur * scale,
-        refraction: style.refraction * scale,
+    let style = match surface {
+        ButtonSurface::Fill(color) => {
+            return canvas.rect(bounds, corners, color.alpha_multiply(opacity));
+        }
+        ButtonSurface::Bordered {
+            fill,
+            border,
+            width,
+        } => {
+            canvas.rect(bounds, corners, fill.alpha_multiply(opacity));
+            let border = border.alpha_multiply(opacity);
+            if centered_border {
+                canvas.outline(bounds, corners, width, border);
+            } else {
+                canvas.border(bounds, corners, width, border);
+            }
+            return;
+        }
+        ButtonSurface::Glass(style) => style,
     };
+    let glass = glass_material(
+        canvas,
+        corners,
+        nori_theme::GlassStyle {
+            tint: style.tint.alpha_multiply(opacity),
+            ..style
+        },
+    );
     canvas.material(bounds, corners, glass.material());
     // Whisper-light macOS 27 NSGlassEffectView ambient lift (~1.5% on white, not a
     // heavy Material shadow) drawn AFTER the glass material so refraction stays clean.
-    let shadow_alpha = shadow * opacity;
-    if shadow_alpha > 0. {
+    if opacity > 0. {
         canvas.offset_shadow(
             bounds,
             corners,
             vec2(0., 3.0),
             0.,
             10.,
-            Color::<f32>::BLACK.alpha_multiply(0.032 * shadow_alpha),
+            Color::<f32>::BLACK.alpha_multiply(0.032 * opacity),
         );
         canvas.offset_shadow(
             bounds,
@@ -1584,7 +1610,7 @@ pub(crate) fn paint_floating_glass(
             vec2(0., 0.5),
             0.,
             1.5,
-            Color::<f32>::BLACK.alpha_multiply(0.022 * shadow_alpha),
+            Color::<f32>::BLACK.alpha_multiply(0.022 * opacity),
         );
     }
 }
@@ -1593,101 +1619,5 @@ pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
     if !color.is_transparent() && !crate::math::is_empty(bounds) {
         ika::icons::draw(painter.canvas(), name, ika_rect(bounds), color)
             .unwrap_or_else(|error| panic!("Render icon {name}: {error}"));
-    }
-}
-
-struct IkaButtonPainter<'a> {
-    opacity: f32,
-    continuous: bool,
-    canvas: &'a ika::gpu::canvas::Canvas,
-    animation: &'a mut Animation,
-    bounds: Rect,
-    state: ButtonState,
-    visual: Option<(Draw, Color)>,
-}
-
-impl IkaButtonPainter<'_> {
-    fn corners(&self) -> ika::draw::Corners {
-        let shape = self.draw().background;
-        crate::canvas::corners(
-            shape.radius,
-            shape.bounds.width().min(shape.bounds.height()),
-            self.continuous,
-        )
-    }
-
-    fn draw(&self) -> Draw {
-        self.visual
-            .expect("button theme must set its geometry before drawing")
-            .0
-    }
-}
-
-impl ButtonPainter for IkaButtonPainter<'_> {
-    fn geometry(
-        &mut self,
-        appearance: ButtonAppearance,
-        radius: Radius,
-        foreground: Color,
-        raised: bool,
-    ) {
-        let draw = self.animation.draw(
-            Config::new(self.bounds, foreground)
-                .appearance(appearance)
-                .radius(radius)
-                .style(if raised { Style::Raised } else { Style::Flat })
-                .checked(self.state.selected)
-                .interaction(self.state.hovered, self.state.pressed),
-        );
-        self.visual = Some((draw, foreground));
-    }
-
-    fn fill(&mut self, color: Color) {
-        if self.opacity > 0. && !color.is_transparent() {
-            self.canvas.rect(
-                self.draw().background.bounds,
-                self.corners(),
-                color.alpha_multiply(self.opacity),
-            );
-        }
-    }
-
-    fn glass(&mut self, style: nori_theme::GlassStyle, shadow: f32) {
-        if self.opacity <= 0. {
-            return;
-        }
-        paint_floating_glass(
-            self.canvas,
-            self.draw().background.bounds,
-            self.corners(),
-            style,
-            shadow,
-            self.opacity,
-        );
-    }
-
-    fn state_layer(&mut self) {
-        if self.opacity <= 0. {
-            return;
-        }
-        let mut draw = self.draw();
-        draw.background.color = draw.background.color.alpha_multiply(self.opacity);
-        if let Some(ripple) = &mut draw.ripple {
-            ripple.color = ripple.color.alpha_multiply(self.opacity);
-        }
-        draw.paint_with(self.canvas, self.corners());
-    }
-
-    fn outline(&mut self, color: Color, width: f32) {
-        if width > 0. && self.opacity > 0. && !color.is_transparent() {
-            let shape = self.draw().background;
-            let half = width * 0.5;
-            self.canvas.border(
-                shape.bounds.inflate(half, half),
-                self.corners().with_radius(shape.radius + half),
-                width,
-                color.alpha_multiply(self.opacity),
-            );
-        }
     }
 }
