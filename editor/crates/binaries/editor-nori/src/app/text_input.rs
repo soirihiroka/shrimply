@@ -176,17 +176,13 @@ impl App {
                 draft.caret.size().max(Vec2::ONE),
             );
         } else if enabled
-            && let Some(geometry) = self.text_target()
-            && let Some(caret) = field.and_then(TextField::caret_bounds)
+            && self.text_target().is_some()
+            && let Some(mapped) = field.and_then(TextField::caret_window_bounds)
         {
-            let origin = geometry.transform.transform_point2(caret.min)
-                + self.window_host().content_origin();
-            let size = geometry
-                .transform
-                .transform_vector2(caret.size())
-                .abs()
-                .max(Vec2::ONE);
-            self.window_host().ime_cursor(origin, size);
+            self.window_host().ime_cursor(
+                mapped.min + self.window_host().content_origin(),
+                mapped.size().max(Vec2::ONE),
+            );
         }
     }
 
@@ -263,9 +259,6 @@ impl App {
             TextTarget::Field(action) => self.text_field_for(Some(action)),
             TextTarget::PreviewOcr => match &self.screen {
                 Screen::Editor(editor) => editor.ocr_text_entry(),
-                #[cfg(not(target_arch = "wasm32"))]
-                _ => None,
-                #[cfg(target_arch = "wasm32")]
                 _ => None,
             },
         }
@@ -276,9 +269,6 @@ impl App {
             TextTarget::Field(action) => self.input_for(Some(action)),
             TextTarget::PreviewOcr => match &mut self.screen {
                 Screen::Editor(editor) => editor.ocr_text_entry_mut(),
-                #[cfg(not(target_arch = "wasm32"))]
-                _ => None,
-                #[cfg(target_arch = "wasm32")]
                 _ => None,
             },
         }
@@ -666,6 +656,24 @@ impl App {
             .collect()
     }
 
+    pub(super) fn begin_preview_text_edit(
+        &mut self,
+        preview_bounds: Rect,
+        window_point: Vec2,
+        touch: bool,
+    ) -> bool {
+        self.finish_edit(true);
+        let started = if let Screen::Editor(editor) = &mut self.screen {
+            editor.begin_preview_text_edit(preview_bounds, window_point, touch)
+        } else {
+            false
+        };
+        if started {
+            self.focus_text_action(Action::PreviewText);
+        }
+        started
+    }
+
     pub(super) fn focus_text_action(&mut self, action: Action) {
         if let Some(prev) = self.ui.controls.focused()
             && prev != action
@@ -673,7 +681,7 @@ impl App {
             if let Some(field) = self.input_for(Some(prev)) {
                 field.dismiss_touch_overlay();
             }
-            if self.ui.dialog.is_none() {
+            if self.ui.dialog.is_none() && action != Action::PreviewText {
                 self.finish_edit(true);
             }
         }
@@ -695,6 +703,18 @@ impl App {
             self.pane_focus = Some(Pane::Inspector);
         }
         self.update_ime();
+    }
+
+    fn focus_text_target(&mut self, target: TextTarget) {
+        match target {
+            TextTarget::Field(action) => self.focus_text_action(action),
+            TextTarget::PreviewOcr => {
+                self.finish_edit(true);
+                self.ui.controls.focus(None);
+                self.update_ime();
+                self.invalidate_preview_surface();
+            }
+        }
     }
 
     pub(super) fn dismiss_text_overlays(&mut self) {
@@ -755,15 +775,7 @@ impl App {
             }
             if promoted {
                 self.cancel_touch_scroll();
-                match active.target {
-                    TextTarget::Field(action) => self.focus_text_action(action),
-                    TextTarget::PreviewOcr => {
-                        self.finish_edit(true);
-                        self.ui.controls.focus(None);
-                        self.update_ime();
-                        self.invalidate_preview_surface();
-                    }
-                }
+                self.focus_text_target(active.target);
             }
         } else {
             if self.accepts_text()
@@ -806,23 +818,20 @@ impl App {
 
     pub(super) fn dispatch_preview_touch(
         &mut self,
-        changes: &[TouchChange],
+        change: TouchChange,
         event_loop: &ActiveEventLoop,
     ) {
         if let Some(layout) = self.layout()
             && let Screen::Editor(editor) = &mut self.screen
         {
-            let local: Vec<_> = changes
-                .iter()
-                .map(|&c| TouchChange {
-                    id: c.id,
-                    point: c.point - layout.preview.min,
-                    phase: c.phase,
-                })
-                .collect();
+            let local = TouchChange {
+                id: change.id,
+                point: change.point - layout.preview.min,
+                phase: change.phase,
+            };
             match editor.preview_event(
                 layout.preview.size(),
-                shrimply_preview_interaction_nori::surface::Event::Touch(&local),
+                shrimply_preview_interaction_nori::surface::Event::Touch(&[local]),
             ) {
                 Ok(output) => {
                     if let Some(redo) = output.history {
@@ -881,11 +890,11 @@ impl App {
                         self.ui.canvas_contacts.push((active.id, Pane::Preview));
                         self.pane_focus = Some(Pane::Preview);
                         self.dispatch_preview_touch(
-                            &[TouchChange {
+                            TouchChange {
                                 id: active.id,
                                 point: active.origin,
                                 phase: TouchPhase::Begin,
-                            }],
+                            },
                             event_loop,
                         );
                     }
@@ -916,16 +925,14 @@ impl App {
                             self.ui.canvas_contacts.push((active.id, Pane::Preview));
                             self.pane_focus = Some(Pane::Preview);
                             self.dispatch_preview_touch(
-                                &[
-                                    TouchChange {
-                                        id: active.id,
-                                        point: active.origin,
-                                        phase: TouchPhase::Begin,
-                                    },
-                                    change,
-                                ],
+                                TouchChange {
+                                    id: active.id,
+                                    point: active.origin,
+                                    phase: TouchPhase::Begin,
+                                },
                                 event_loop,
                             );
+                            self.dispatch_preview_touch(change, event_loop);
                             return Some(true);
                         }
                         None
@@ -943,16 +950,14 @@ impl App {
                                 .is_some_and(|e| e.selection().is_empty());
                             if !was_active && !had_sel && still_empty {
                                 self.dispatch_preview_touch(
-                                    &[
-                                        TouchChange {
-                                            id: active.id,
-                                            point: active.origin,
-                                            phase: TouchPhase::Begin,
-                                        },
-                                        change,
-                                    ],
+                                    TouchChange {
+                                        id: active.id,
+                                        point: active.origin,
+                                        phase: TouchPhase::Begin,
+                                    },
                                     event_loop,
                                 );
+                                self.dispatch_preview_touch(change, event_loop);
                             }
                         }
                     }
@@ -997,15 +1002,7 @@ impl App {
                     target,
                     origin: point,
                 });
-                match target {
-                    TextTarget::Field(action) => self.focus_text_action(action),
-                    TextTarget::PreviewOcr => {
-                        self.finish_edit(true);
-                        self.ui.controls.focus(None);
-                        self.update_ime();
-                        self.invalidate_preview_surface();
-                    }
-                }
+                self.focus_text_target(target);
                 return Some(true);
             }
         }
@@ -1036,15 +1033,7 @@ impl App {
                         target,
                         origin: point,
                     });
-                    match target {
-                        TextTarget::Field(action) => self.focus_text_action(action),
-                        TextTarget::PreviewOcr => {
-                            self.finish_edit(true);
-                            self.ui.controls.focus(None);
-                            self.update_ime();
-                            self.invalidate_preview_surface();
-                        }
-                    }
+                    self.focus_text_target(target);
                     return Some(true);
                 }
                 TouchEventResult::Pending => {
@@ -1071,12 +1060,10 @@ impl App {
             && let Some((prev_time, prev_point)) = self.ui.last_preview_tap
             && now.saturating_duration_since(prev_time) <= DOUBLE_TAP_TIMEOUT
             && prev_point.distance(point) <= DOUBLE_TAP_SLOP
-            && let Screen::Editor(editor) = &mut self.screen
-            && editor.begin_preview_text_edit(layout.preview, point, true)
+            && self.begin_preview_text_edit(layout.preview, point, true)
         {
             self.ui.last_preview_tap = None;
             self.cancel_touch_scroll();
-            self.focus_text_action(Action::PreviewText);
             return Some(true);
         }
 

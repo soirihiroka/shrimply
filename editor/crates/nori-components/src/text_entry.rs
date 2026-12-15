@@ -719,6 +719,13 @@ impl TextEntry {
         self.caret
     }
 
+    pub fn caret_window_bounds(&self) -> Option<Rect> {
+        Some(crate::math::transform_rect(
+            self.geometry?.transform,
+            self.caret?,
+        ))
+    }
+
     pub fn text(&self) -> &str {
         &self.current.text
     }
