@@ -1,14 +1,13 @@
 use std::{
     collections::HashMap,
-    io::Cursor,
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
 };
 
-use shrimply_rpc::db::{self, params};
 use shrimply_project_document::project::{
     ItemAddress, Project, Time, VideoItem, VideoItemContent, video_source_time_at,
 };
+use shrimply_rpc::db::{self, params};
 use shrimply_visual_modifiers::{RasterModifierEffect, transparent_fill::TransparentFillModifier};
 use uuid::Uuid;
 
@@ -19,66 +18,16 @@ use crate::modifier_input::{
 
 pub mod analysis;
 
-const CACHE_VERSION: i64 = 3;
+use crate::masks::FILL_CACHE_VERSION as CACHE_VERSION;
 const MEMORY_FRAMES: usize = 64;
 
-pub struct ResolvedMask {
-    pub cache_key: String,
-    pub frame: i64,
-    pub mask: Option<Arc<[u8]>>,
-}
-
+pub use crate::masks::{FillMask as ResolvedMask, transparent_fill as resolve};
+use crate::masks::{decode_mask, packed_mask_len};
 pub(super) fn fill_effect(effect: &RasterModifierEffect) -> Option<&TransparentFillModifier> {
     match effect {
         RasterModifierEffect::TransparentFill(fill) => Some(fill),
         _ => None,
     }
-}
-
-pub fn resolve(
-    project: &Project,
-    address: &ItemAddress,
-    item: &VideoItem,
-    modifier_id: Uuid,
-    modifier_index: usize,
-    position: Time,
-    require_mask: bool,
-) -> Result<Option<ResolvedMask>, String> {
-    let modifier = item
-        .modifiers
-        .get(modifier_index)
-        .ok_or("transparent fill modifier no longer exists")?;
-    let Some(fill) = extract_raster(&modifier.effect, fill_effect) else {
-        return Ok(None);
-    };
-    if fill.points.is_empty() {
-        return Ok(None);
-    }
-    let source_index = project
-        .video_item(address)
-        .and_then(|source| source.modifiers.iter().position(|m| m.id == modifier_id))
-        .ok_or("transparent fill modifier source no longer exists")?;
-    let render_project = render_input_project(project, address, source_index)?;
-    let frame = panko_core::frame_index(position, project.fps)
-        .ok_or("project frame rate must be positive for transparent fill")?;
-    let cache_key = analysis_cache_key(
-        &render_project,
-        address,
-        modifier_id,
-        fill.prompt_signature(),
-    );
-    let (width, height) = (project.canvas_size.width, project.canvas_size.height);
-    let mask = TransparentFillMaskCache::shared().get(&cache_key, frame, width, height)?;
-    if mask.is_none() && require_mask {
-        return Err(format!(
-            "transparent fill mask for project frame {frame} at {width}x{height} is unavailable; analyze it again"
-        ));
-    }
-    Ok(Some(ResolvedMask {
-        cache_key,
-        frame,
-        mask,
-    }))
 }
 
 #[derive(Clone)]
@@ -137,7 +86,13 @@ impl TransparentFillMaskCache {
                     "SELECT masks.png FROM masks INNER JOIN analyses USING (cache_key)
                      WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3
                        AND width = ?4 AND height = ?5",
-                    params![key, frame, CACHE_VERSION, i64::from(width), i64::from(height)],
+                    params![
+                        key,
+                        frame,
+                        CACHE_VERSION,
+                        i64::from(width),
+                        i64::from(height)
+                    ],
                 )
                 .await
                 .map_err(|e| format!("read transparent fill mask cache: {e}"))?
@@ -234,10 +189,6 @@ impl TransparentFillMaskCache {
     }
 }
 
-fn packed_mask_len(width: u32, height: u32) -> usize {
-    (width as usize).div_ceil(8).saturating_mul(height as usize)
-}
-
 pub(super) fn encode_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let expected = packed_mask_len(width, height);
     if mask.len() != expected {
@@ -257,33 +208,6 @@ pub(super) fn encode_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8
         .and_then(|mut writer| writer.write_image_data(mask))
         .map_err(|e| format!("encode transparent fill mask PNG: {e}"))?;
     Ok(encoded)
-}
-
-fn decode_mask(encoded: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let mut reader = png::Decoder::new(Cursor::new(encoded))
-        .read_info()
-        .map_err(|e| format!("decode transparent fill mask PNG header: {e}"))?;
-    let mut mask = vec![
-        0;
-        reader
-            .output_buffer_size()
-            .ok_or("transparent fill mask PNG is too large")?
-    ];
-    let info = reader
-        .next_frame(&mut mask)
-        .map_err(|e| format!("decode transparent fill mask PNG: {e}"))?;
-    if info.width != width
-        || info.height != height
-        || info.color_type != png::ColorType::Grayscale
-        || info.bit_depth != png::BitDepth::One
-    {
-        return Err("transparent fill mask PNG format does not match the frame".into());
-    }
-    mask.truncate(info.buffer_size());
-    if mask.len() != packed_mask_len(width, height) {
-        return Err("transparent fill mask PNG has invalid packed row data".into());
-    }
-    Ok(mask)
 }
 
 pub(super) fn analysis_cache_key(

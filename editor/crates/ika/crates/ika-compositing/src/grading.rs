@@ -180,14 +180,18 @@ pub fn load_lut_cached(path: &str) -> Result<Option<Arc<CubeLut>>, String> {
     }
 
     let text = std::fs::read_to_string(&path_buf).map_err(|error| lut_error(&error))?;
-    let parsed = match path_buf.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("spi1d") => spi::parse_1d(&text),
-        Some(ext) if ext.eq_ignore_ascii_case("spi3d") => spi::parse_3d(&text),
-        _ => CubeLut::parse(&text),
-    }
-    .map(Arc::new);
+    let parsed = parse_lut(&path_buf, &text);
     if let Ok(mut guard) = cache.lock() {
         guard.insert(key, parsed.clone(), 0);
     }
     parsed.map(Some).map_err(|error| lut_error(&error))
+}
+
+pub fn parse_lut(path: &std::path::Path, text: &str) -> Result<Arc<CubeLut>, &'static str> {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("spi1d") => spi::parse_1d(text),
+        Some(ext) if ext.eq_ignore_ascii_case("spi3d") => spi::parse_3d(text),
+        _ => CubeLut::parse(text),
+    }
+    .map(Arc::new)
 }

@@ -136,7 +136,9 @@ impl crate::InspectorController {
             self.beat_detection_loading.replace(loading) != loading || changed
         }
         #[cfg(target_arch = "wasm32")]
-        self.poll_tts()
+        {
+            self.poll_tts() | self.poll_ebi_parameters()
+        }
     }
 
     pub fn poll_metadata(&self) -> bool {

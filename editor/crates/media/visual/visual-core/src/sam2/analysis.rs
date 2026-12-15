@@ -627,7 +627,7 @@ where
     S: ProxyFrameSource + 'static,
     E: FnOnce(String) + Send + 'static,
 {
-    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
+    shrimply_resource_pipeline::process::spawn_background(move || {
         let _claim = claim;
         if !is_current(&job.target, job.run_id) {
             return;

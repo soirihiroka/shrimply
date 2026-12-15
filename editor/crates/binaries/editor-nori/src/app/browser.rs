@@ -1,5 +1,7 @@
 //! File System Access adapters for the launcher's and editor's path actions.
 use super::*;
+use futures_util::{StreamExt, stream};
+use ika::video::WORKER_LANES;
 mod capture;
 pub(super) use capture::recording_sources;
 mod export;
@@ -8,6 +10,7 @@ pub(super) use export::Export;
 use js_sys::{Array, Promise, Reflect};
 use shrimply_media_import::{FileKind, MediaInfo, VisualMediaKind, file_kind};
 use shrimply_project_document::project::{self, ProjectPreparation, creation::NewProject};
+use shrimply_visual_core::imported_masks::{self, Imported};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
@@ -283,6 +286,7 @@ impl App {
             .iter()
             .filter(|(_, asset)| {
                 asset.browser_media::<Vec<u8>>().is_none()
+                    && !bound_modifier(asset)
                     && !editor
                         .media
                         .sources
@@ -319,26 +323,37 @@ impl App {
                 let doc = prepared.document_mut();
                 let key = Self::remember_file(&handle, doc, None).await?;
                 let mut sources = Vec::new();
-                for (name, asset) in doc.asset_files.iter() {
-                    if ebi_data(name, asset.path()) && !transport_stream(asset.path()) {
-                        continue;
-                    }
-                    let stored = stored_file(&key, doc, name).await?;
-                    let result = async {
-                        let file = resolve(stored).await?;
-                        Source::open(file, asset.path().to_owned(), duration).await
-                    }
-                    .await;
-                    match result {
-                        Ok((source, info)) => sources.push(entry(name.clone(), source, info)),
-                        Err(error) => tracing::warn!("Could not open linked media {name}: {error}"),
+                {
+                    let doc = &*doc;
+                    let key = &key;
+                    let linked = doc.asset_files.iter().filter(|(name, asset)| {
+                        !companion_file(name, asset.path()) || transport_stream(asset.path())
+                    });
+                    let mut opening = stream::iter(linked.map(|(name, asset)| async move {
+                        let stored = stored_file(key, doc, name).await?;
+                        let result = async {
+                            let file = resolve(stored).await?;
+                            Source::open(file, asset.path().to_owned(), duration).await
+                        }
+                        .await;
+                        Ok::<_, String>((name, result))
+                    }))
+                    .buffered(WORKER_LANES);
+                    while let Some(opened) = opening.next().await {
+                        let (name, result) = opened?;
+                        match result {
+                            Ok((source, info)) => sources.push(entry(name.clone(), source, info)),
+                            Err(error) => {
+                                tracing::warn!("Could not open linked media {name}: {error}")
+                            }
+                        }
                     }
                 }
                 for (name, _, info) in &sources {
                     Arc::make_mut(&mut doc.asset_files)
                         .insert(name.clone(), info.snapshot.asset().clone());
                 }
-                bind_ebi_resources(&key, doc, &HashMap::new()).await?;
+                bind_project_resources(&key, doc, &HashMap::new()).await?;
                 doc.bind_project_files();
                 Ok((handle, prepared, key, sources))
             },
@@ -620,28 +635,53 @@ fn transport_stream(path: &Path) -> bool {
 }
 
 // A companion file (for example CSV or NumPy) has no timeline decoder.
-fn ebi_data(name: &str, path: &Path) -> bool {
-    name.starts_with("ebi/")
-        && (matches!(
-            file_kind(path),
-            None | Some(FileKind::Visual(VisualMediaKind::Manim))
-        ) || transport_stream(path))
+fn bound_modifier(asset: &project::Asset) -> bool {
+    asset
+        .browser_media::<Arc<ika::compositing::CubeLut>>()
+        .is_some()
+        || asset.browser_media::<Imported>().is_some()
+}
+fn modifier_file(path: &Path) -> bool {
+    imported_masks::accepts(path) || lut_file(path)
+}
+fn lut_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["cube", "spi1d", "spi3d"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+    })
+}
+
+fn companion_file(name: &str, path: &Path) -> bool {
+    modifier_file(path)
+        || name.starts_with("ebi/")
+            && (matches!(
+                file_kind(path),
+                None | Some(FileKind::Visual(VisualMediaKind::Manim))
+            ) || transport_stream(path))
 }
 
 // Ebi resolves data and image dependencies synchronously while preparing a scene.
 // Keep bounded encoded inputs, never a readback of the preview bitmap.
-async fn bind_ebi_resources(
+async fn bind_project_resources(
     key: &str,
     project: &mut project::Project,
     selected: &HashMap<String, File>,
 ) -> Result<(), String> {
-    if project.text_files.iter().next().is_none() {
+    if project.text_files.iter().next().is_none()
+        && !project
+            .asset_files
+            .values()
+            .any(|asset| modifier_file(asset.path()))
+    {
         return Ok(());
     }
     let mut remaining = 64 * 1024 * 1024usize;
     for asset in project.asset_files.values() {
         if let Some(bytes) = asset.browser_media::<Vec<u8>>() {
             remaining = remaining.saturating_sub(bytes.len());
+        } else if bound_modifier(asset) {
+            remaining = remaining.saturating_sub(asset.snapshot()?.len() as usize);
         }
     }
     let files = project.asset_files.clone();
@@ -650,13 +690,14 @@ async fn bind_ebi_resources(
         .iter()
         .filter(|(_, asset)| {
             !asset.has_bound_reader()
+                && !bound_modifier(asset)
                 && asset.browser_media::<Vec<u8>>().is_none()
                 && asset.browser_media::<ika::video::Source>().is_none()
         })
         .collect::<Vec<_>>();
-    pending.sort_by_key(|(name, asset)| !ebi_data(name, asset.path()));
+    pending.sort_by_key(|(name, asset)| !companion_file(name, asset.path()));
     for (name, asset) in pending {
-        if !ebi_data(name, asset.path())
+        if !companion_file(name, asset.path())
             && !matches!(
                 file_kind(asset.path()),
                 Some(FileKind::Visual(
@@ -674,9 +715,9 @@ async fn bind_ebi_resources(
             continue;
         };
         if file.size() > remaining as f64 {
-            if selected.contains_key(name) && ebi_data(name, asset.path()) {
+            if selected.contains_key(name) && companion_file(name, asset.path()) {
                 return Err(format!(
-                    "Ebi data file {name} exceeds the remaining resource budget of {remaining} bytes"
+                    "Data file {name} exceeds the remaining resource budget of {remaining} bytes"
                 ));
             }
             continue;
@@ -694,13 +735,62 @@ async fn bind_ebi_resources(
             continue;
         }
         remaining = remaining.saturating_sub(bytes.len());
-        let backing = Arc::make_mut(&mut project.asset_files)
-            .get_mut(name)
-            .unwrap();
+        let mut backing = asset.clone();
         if !backing.is_bound() {
-            *backing = project::Asset::browser_file(asset.path(), bytes.len() as u64);
+            backing = project::Asset::browser_file(asset.path(), bytes.len() as u64);
         }
-        backing.bind_browser_media(bytes);
+        if imported_masks::accepts(asset.path()) {
+            // Let input and rendering run between batches of mask decodes.
+            let mut start = js_sys::Date::now();
+            let cooperate = async || {
+                if js_sys::Date::now() - start >= 4. {
+                    let timer = Promise::new(&mut |resolve, reject| {
+                        if let Err(e) = web_sys::window()
+                            .unwrap()
+                            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 0)
+                        {
+                            let _ = reject.call1(&JsValue::UNDEFINED, &e);
+                        }
+                    });
+                    JsFuture::from(timer).await.map_err(error)?;
+                    start = js_sys::Date::now();
+                }
+                Ok(())
+            };
+            let saved = if selected.contains_key(name) {
+                None
+            } else {
+                let id = format!("{}:analysis", media_key(key, project, name));
+                let Some(inputs) = lookup(&id).await.map_err(error)?.as_string() else {
+                    tracing::warn!("Relink {name} to validate its analysis inputs");
+                    continue;
+                };
+                Some(serde_json::from_str(&inputs).map_err(|e| e.to_string())?)
+            };
+            match Imported::read(asset.path(), bytes, project, saved, cooperate).await {
+                Ok(cache) => backing.bind_browser_media(cache),
+                Err(e) if selected.contains_key(name) => return Err(e),
+                Err(e) => tracing::warn!("Cannot reopen analysis {name}: {e}"),
+            }
+        } else if lut_file(asset.path()) {
+            let lut = match std::str::from_utf8(&bytes)
+                .map_err(|_| "invalid UTF-8")
+                .and_then(|text| ika::compositing::grading::parse_lut(asset.path(), text))
+            {
+                Ok(lut) => lut,
+                Err(reason) if selected.contains_key(name) => {
+                    return Err(format!("LUT {name}: {reason}"));
+                }
+                Err(reason) => {
+                    tracing::warn!("LUT {name}: {reason}");
+                    continue;
+                }
+            };
+            backing.bind_browser_media(lut);
+        } else {
+            backing.bind_browser_media(bytes);
+        }
+        Arc::make_mut(&mut project.asset_files).insert(name.clone(), backing);
     }
     Ok(())
 }
@@ -771,7 +861,7 @@ impl App {
         let key = self.browser.key.clone();
         self.file_task(
             async move {
-                bind_ebi_resources(&key, &mut doc, &HashMap::new()).await?;
+                bind_project_resources(&key, &mut doc, &HashMap::new()).await?;
                 Ok(doc.asset_files)
             },
             move |app, files| {
@@ -1019,6 +1109,7 @@ impl App {
                 for (value, file, mut path, script) in resolved {
                     // Ordinary media directories often include unrelated text files.
                     if prefix.is_none()
+                        && !modifier_file(&path)
                         && path.components().count() > 1
                         && file_kind(&path).is_none()
                         && !file.type_().starts_with("audio/")
@@ -1033,7 +1124,7 @@ impl App {
                             (!track
                                 && relink.is_none()
                                 && !recorded
-                                && ebi_data(&name, &path)
+                                && companion_file(&name, &path)
                                 && candidate
                                     .text_files
                                     .iter()
@@ -1065,10 +1156,11 @@ impl App {
                         path = PathBuf::from(uuid::Uuid::new_v4().to_string()).join(path);
                     }
                     let input = file.clone();
-                    let data = logical
-                        .as_ref()
-                        .or(relink.as_ref())
-                        .is_some_and(|name| ebi_data(name, &path));
+                    let data = modifier_file(&path)
+                        || logical
+                            .as_ref()
+                            .or(relink.as_ref())
+                            .is_some_and(|name| companion_file(name, &path));
                     let media = if data && !transport_stream(&path) {
                         None
                     } else {
@@ -1087,7 +1179,7 @@ impl App {
                             .asset_files
                             .get(name)
                             .ok_or("Relink target no longer exists")?;
-                        let was_data = if !ebi_data(name, previous.path()) {
+                        let was_data = if !companion_file(name, previous.path()) {
                             Some(false)
                         } else if !transport_stream(previous.path())
                             || previous.browser_media::<Vec<u8>>().is_some()
@@ -1143,8 +1235,18 @@ impl App {
                 if selected.is_empty() && script_entries.is_empty() {
                     return Err("No supported media in the dropped folder".into());
                 }
-                bind_ebi_resources(&key, &mut candidate, &selected).await?;
-                let infos = if track {
+                bind_project_resources(&key, &mut candidate, &selected).await?;
+                // Store the original inputs in the same IndexedDB transaction as
+                // the file. Reopening an edited project must not bless stale masks.
+                for name in selected.keys() {
+                    if let Some(cache) = candidate.asset_files[name].browser_media::<Imported>() {
+                        let id = format!("{}:analysis", media_key(&key, &candidate, name));
+                        let inputs =
+                            serde_json::to_string(&cache.inputs).map_err(|e| e.to_string())?;
+                        bindings.push(&Array::of2(&id.into(), &inputs.into()));
+                    }
+                }
+                let infos = if track && (!entries.is_empty() || !script_entries.is_empty()) {
                     dropped_clips(&candidate, &entries, script_entries, duration)?
                 } else {
                     Vec::new()
@@ -1175,7 +1277,9 @@ impl App {
                     _ => None,
                 };
                 let lost_target = matches!(destination, Some(Destination::Bin));
-                let action = if lost_target {
+                let action = if lost_target
+                    || matches!(action, PathAction::ImportTrack) && infos.is_empty()
+                {
                     PathAction::ImportBin
                 } else {
                     action
@@ -1248,7 +1352,7 @@ impl App {
                     player_state::refresh_project(
                         &editor.session.player_state,
                         player_state::ProjectChange {
-                            video: refresh_media,
+                            video: true,
                             audio: refresh_media,
                             inspector: true,
                             ..Default::default()

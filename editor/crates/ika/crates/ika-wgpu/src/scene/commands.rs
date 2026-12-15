@@ -541,6 +541,7 @@ pub enum LayerEffect {
     #[default]
     Normal,
     Pixel(ika_compositing::PixelEffect),
+    Compute(Arc<ika_compositing::compute::Filter>),
     Blend(LayerBlendMode),
     BlendLinear(LayerBlendMode),
     Composite {
@@ -593,6 +594,7 @@ pub enum LayerEffect {
     /// Keep the destination through the resolved layer’s alpha or luminance.
     Mask {
         luminance: bool,
+        invert: bool,
     },
     /// Apply a four-row RGBA transform to the resolved straight color.
     ColorMatrix {
@@ -626,6 +628,10 @@ pub enum LayerEffect {
 }
 
 impl LayerEffect {
+    pub(crate) fn is_filter(&self) -> bool {
+        matches!(self, Self::Pixel(_) | Self::Compute(_))
+    }
+
     pub(crate) fn is_normal(&self) -> bool {
         matches!(
             self,
@@ -655,7 +661,7 @@ pub trait DrawCommand: Sized {
             Command::Layer {
                 commands, effect, ..
             } => {
-                (effect.is_normal() || matches!(effect, LayerEffect::Pixel(_)))
+                (effect.is_normal() || effect.is_filter())
                     && commands.iter().any(Self::reads_backdrop)
             }
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),

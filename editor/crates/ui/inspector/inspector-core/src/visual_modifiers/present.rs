@@ -111,7 +111,7 @@ pub(super) fn effect_body(
                 b.finish(None)
             }
             RasterModifierEffect::ColorGrading(v) => {
-                color_grading::presentation(v, &item.file, index, modifier_id, runtime)
+                color_grading::presentation(project, v, &item.file, index, modifier_id, runtime)
             }
             RasterModifierEffect::CornerPin(v) => {
                 let mut b = cfg();

@@ -1889,6 +1889,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
+ "tokio",
  "unicode-segmentation",
  "unicode-width 0.2.3",
  "windows-sys 0.61.2",
@@ -1985,6 +1986,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-asset",
+ "shrimply-dependency-queue",
  "url",
  "web-time",
 ]
@@ -2025,6 +2027,7 @@ dependencies = [
  "notify",
  "serde_json",
  "shrimply-asset",
+ "shrimply-dependency-queue",
 ]
 
 [[package]]
@@ -3943,6 +3946,7 @@ dependencies = [
  "shrimply-asset",
  "shrimply-braw",
  "shrimply-codec-ipc",
+ "shrimply-dependency-queue",
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-prores",
@@ -8089,8 +8093,8 @@ dependencies = [
  "notify",
  "reqwest",
  "serde",
+ "shrimply-dependency-queue",
  "shrimply-resource-pipeline",
- "shrimply-rpc",
  "tempfile",
  "tokio",
  "tracing",
@@ -8129,6 +8133,7 @@ dependencies = [
  "shrimply-audio",
  "shrimply-audio-modifiers",
  "shrimply-compute-client",
+ "shrimply-dependency-queue",
  "shrimply-lip-sync",
  "shrimply-media-info",
  "shrimply-path-core",
@@ -8140,6 +8145,7 @@ dependencies = [
  "shrimply-rpc",
  "shrimply-rubberband",
  "tempfile",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -8278,7 +8284,12 @@ dependencies = [
 name = "shrimply-dependency-queue"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "futures-util",
  "serde",
+ "shrimply-resource-pipeline",
+ "shrimply-rpc",
+ "tokio",
 ]
 
 [[package]]
@@ -8328,6 +8339,7 @@ dependencies = [
  "shrimply-audio-engine",
  "shrimply-blender-core",
  "shrimply-compute-client",
+ "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-local-ipc",
@@ -8503,10 +8515,12 @@ dependencies = [
  "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
+ "shrimply-rpc",
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "strum 0.28.0",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -8552,6 +8566,7 @@ dependencies = [
  "shrimply-blender-core",
  "shrimply-components-nori",
  "shrimply-compute-client",
+ "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-i18n",
@@ -8699,6 +8714,7 @@ dependencies = [
  "panko-core",
  "rmp-serde",
  "shrimply-asset",
+ "shrimply-dependency-queue",
  "shrimply-local-ipc",
  "shrimply-manim-ir",
  "shrimply-path-core",
@@ -8742,10 +8758,12 @@ dependencies = [
  "panko-core",
  "pollster",
  "shrimply-asset",
+ "shrimply-dependency-queue",
  "shrimply-manim-bridge",
  "shrimply-manim-ir",
  "shrimply-manim-state",
  "shrimply-project-document",
+ "shrimply-resource-pipeline",
  "tempfile",
  "tracing",
  "uuid",
@@ -8767,6 +8785,7 @@ dependencies = [
  "serde_json",
  "shrimply-3dgs-core",
  "shrimply-blender-core",
+ "shrimply-dependency-queue",
  "shrimply-layered-image-loader",
  "shrimply-media-info",
  "shrimply-pdf",
@@ -9078,6 +9097,7 @@ dependencies = [
  "panko-media",
  "serde",
  "serde_json",
+ "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-background",
  "shrimply-components-nori",
@@ -9099,6 +9119,7 @@ dependencies = [
  "shrimply-project-evaluation",
  "shrimply-property-model",
  "shrimply-render-core",
+ "shrimply-resource-pipeline",
  "shrimply-rpc",
  "shrimply-scene-3d",
  "shrimply-timeline-edit",
@@ -9250,6 +9271,7 @@ dependencies = [
  "serde-value",
  "serde_json",
  "shrimply-asset",
+ "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-media-info",
  "shrimply-path-core",
@@ -9373,6 +9395,7 @@ dependencies = [
 name = "shrimply-resource-pipeline"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "sha2",
  "shrimply-rpc",
 ]
@@ -9512,6 +9535,7 @@ dependencies = [
  "shrimply-audio-engine",
  "shrimply-components-nori",
  "shrimply-compute-client",
+ "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-i18n",
@@ -9711,6 +9735,7 @@ dependencies = [
  "shrimply-background",
  "shrimply-blender-core",
  "shrimply-compute-client",
+ "shrimply-dependency-queue",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
  "shrimply-media-import",
@@ -9733,6 +9758,7 @@ dependencies = [
  "tracing",
  "uuid",
  "vtracer",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

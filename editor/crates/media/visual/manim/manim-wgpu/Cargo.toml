@@ -5,10 +5,12 @@ edition = "2024"
 build = false
 
 [dependencies]
+shrimply-dependency-queue.workspace = true
 ika = { workspace = true, features = ["scene"] }
 hashbrown.workspace = true
 pollster = "1"
 shrimply-asset = { workspace = true }
+shrimply-resource-pipeline.workspace = true
 shrimply-manim-state = { workspace = true }
 shrimply-manim-ir = { workspace = true }
 shrimply-manim-bridge = { workspace = true }

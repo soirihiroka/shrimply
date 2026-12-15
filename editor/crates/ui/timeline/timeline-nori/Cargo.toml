@@ -41,6 +41,7 @@ url.workspace = true
 ika = { workspace = true, features = ["media"] }
 shrimply-video-recording.workspace = true
 shrimply-compute-client = { workspace = true }
+shrimply-dependency-queue.workspace = true
 shrimply-rpc.workspace = true
 tokio.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }

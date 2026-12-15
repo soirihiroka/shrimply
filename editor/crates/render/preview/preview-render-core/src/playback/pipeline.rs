@@ -8,10 +8,8 @@ use std::{
         Arc,
         mpsc::{self, Receiver, TryRecvError},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
-
-const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub type PngCapture = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
 
@@ -57,10 +55,7 @@ enum Stage {
         accuracy: CompositeAccuracy,
         deadline: Instant,
     },
-    AccurateRender {
-        accuracy: CompositeAccuracy,
-        retry: Option<Instant>,
-    },
+    AccurateRender,
     Settle,
     Ocr(OcrJob),
 }
@@ -142,26 +137,9 @@ impl Pipeline {
                 follow_up: Some(follow_up),
             }
         } else {
-            Stage::AccurateRender {
-                accuracy,
-                retry: None,
-            }
+            Stage::AccurateRender
         };
         Some((position, accuracy))
-    }
-
-    pub(super) fn on_loading(&mut self, position: Time, now: Instant) {
-        if self.target.is_none_or(|t| t.position != position) {
-            return;
-        }
-        let retry_at = now + SETTLED_RENDER_RETRY_DELAY;
-        match &mut self.stage {
-            Stage::AccurateDelay { deadline, .. } => *deadline = (*deadline).min(retry_at),
-            Stage::AccurateRender { retry, .. } => {
-                retry.get_or_insert(retry_at);
-            }
-            _ => {}
-        }
     }
 
     fn accurate_delay(&self, accuracy: CompositeAccuracy) -> Stage {
@@ -201,7 +179,7 @@ impl Pipeline {
                 self.capture = capture;
                 self.stage = Stage::Settle;
             }
-            Stage::AccurateRender { .. } if accurate => {
+            Stage::AccurateRender if accurate => {
                 self.capture = capture;
                 self.stage = Stage::Settle;
             }
@@ -249,16 +227,8 @@ impl Pipeline {
     }
 
     pub(super) fn on_error(&mut self) {
-        match &mut self.stage {
-            Stage::InteractiveRender { follow_up } => {
-                let follow_up = *follow_up;
-                self.stage = match follow_up {
-                    Some(accuracy) => self.accurate_delay(accuracy),
-                    None => Stage::Idle,
-                };
-            }
-            Stage::AccurateRender { retry, .. } => *retry = None,
-            _ => {}
+        if let Stage::InteractiveRender { follow_up } = self.stage {
+            self.stage = follow_up.map_or(Stage::Idle, |accuracy| self.accurate_delay(accuracy));
         }
     }
 
@@ -277,19 +247,8 @@ impl Pipeline {
         match &mut self.stage {
             Stage::AccurateDelay { accuracy, deadline } if env.now >= *deadline => {
                 let accuracy = *accuracy;
-                self.stage = Stage::AccurateRender {
-                    accuracy,
-                    retry: None,
-                };
+                self.stage = Stage::AccurateRender;
                 step.render = Some((target.position, accuracy));
-            }
-            Stage::AccurateRender { accuracy, retry }
-                if retry.is_some_and(|deadline| env.now >= deadline) =>
-            {
-                *retry = None;
-                if env.position == target.position {
-                    step.render = Some((target.position, *accuracy));
-                }
             }
             Stage::Settle => {
                 if self.capture.is_none() {

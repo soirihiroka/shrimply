@@ -196,7 +196,6 @@ pub(crate) fn mix_project_range_result(
             start_frame,
             sample_rate,
             scratch,
-            false,
         )?;
     }
     Ok(mixed)
@@ -210,10 +209,10 @@ pub(super) fn mix_project_selected_into(
     sample_rate: u32,
     out: &mut Vec<f32>,
     scratch: &mut MixScratch,
-) {
+) -> Result<(), String> {
     out.resize(frame_count * CHANNELS, 0.0);
     out.fill(0.0);
-    let _ = mix_tracks_into(
+    mix_tracks_into(
         project,
         indices.iter().map(|&i| &project.audio_tracks[i]),
         sessions,
@@ -221,11 +220,9 @@ pub(super) fn mix_project_selected_into(
         start_frame,
         sample_rate,
         scratch,
-        true,
-    );
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn mix_tracks_into<'a>(
     project: &Project,
     tracks: impl Iterator<Item = &'a AudioTrack>,
@@ -234,7 +231,6 @@ fn mix_tracks_into<'a>(
     start_frame: u64,
     sample_rate: u32,
     scratch: &mut MixScratch,
-    ignore_errors: bool,
 ) -> Result<(), String> {
     let end_frame = start_frame.saturating_add((mixed.len() / CHANNELS) as u64);
     for track in tracks {
@@ -273,13 +269,7 @@ fn mix_tracks_into<'a>(
             scratch.track = track_buf;
             res
         };
-        if let Err(error) = result {
-            if ignore_errors {
-                tracing::warn!("Could not mix audio track: {error}");
-            } else {
-                return Err(error);
-            }
-        }
+        result?;
     }
     Ok(())
 }
@@ -374,6 +364,12 @@ fn mix_track_range(
                 .render_processed_item_frames(render_item, overlap_start, needed, &mut item_buf)
                 .map_err(|e| format!("could not render audio item {}: {e}", item.id))
         })();
+        if shrimply_dependency_queue::pending() {
+            // Discard the decoder that observed WouldBlock, including its EOF flag.
+            sessions.remove(&AudioSourceKey::new(render_item));
+            scratch.item = item_buf;
+            return Err("Audio source is loading".into());
+        }
         if let Ok(range) = &rendered {
             let slice = &mut item_buf[range.clone()];
             for transition in [incoming_tx, outgoing_tx].into_iter().flatten() {
@@ -536,7 +532,6 @@ fn mix_folded_sequence_item(
         source_start,
         sample_rate,
         scratch,
-        false,
     );
     scratch.sequence_stack.pop();
     res?;
@@ -559,6 +554,77 @@ fn mix_folded_sequence_item(
     }
     apply_transition_gain(output, item, start_frame, sample_rate);
     Ok(output.len())
+}
+
+/// Prepare a private export snapshot. Retain one seekable temporary file per
+/// remote source so synchronous codecs never have to wait for missing ranges.
+pub async fn prepare_offline(
+    project: &mut Project,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    use super::pneuma;
+    use std::sync::atomic::Ordering;
+    let pending: HashSet<_> = project
+        .all_audio_tracks()
+        .filter(|track| track.enabled)
+        .flat_map(|track| &track.items)
+        .filter(|item| item.enabled && item.uses_file_asset() && !item.file.as_os_str().is_empty())
+        .filter(|item| {
+            item.file.remote() || item.modifiers.iter().any(|m| pneuma::enabled(m).is_some())
+        })
+        .map(|item| item.id)
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut copies = HashMap::<_, std::sync::Arc<tempfile::NamedTempFile>>::new();
+    for item in project
+        .audio_items_mut()
+        .filter(|item| pending.contains(&item.id))
+    {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Export cancelled".into());
+        }
+        let clip = item.clone();
+        let stop = cancelled.clone();
+        let (effective, converted) = shrimply_dependency_queue::prepare(move || {
+            let cached = super::modifier_cache::effective_item(&clip)?;
+            let source = cached.as_ref().unwrap_or(&clip);
+            let stop = stop.clone();
+            let converted = pneuma::source(source, &source.file.snapshot()?, move || {
+                stop.load(Ordering::Acquire)
+            })?;
+            Ok::<_, String>((cached, converted))
+        })
+        .await?;
+        if let Some(cached) = effective {
+            *item = cached;
+        }
+        if let Some(path) = converted {
+            item.file = path.into();
+            item.track_id = 0;
+            item.modifiers
+                .retain(|modifier| pneuma::enabled(modifier).is_none());
+        } else if item.file.remote() {
+            let snapshot = item.file.snapshot()?;
+            let length = snapshot.len();
+            let temp = match copies.entry(snapshot) {
+                Entry::Occupied(entry) => entry.get().clone(),
+                Entry::Vacant(entry) => {
+                    let (temp, _) = entry
+                        .key()
+                        .stage_copy_async(tempfile::NamedTempFile::new, || {
+                            cancelled.load(Ordering::Acquire)
+                        })
+                        .await?;
+                    entry.insert(std::sync::Arc::new(temp)).clone()
+                }
+            };
+            item.file
+                .bind_reader(length, move || Ok(Box::new(temp.reopen()?)));
+        }
+    }
+    Ok(())
 }
 
 pub fn mix_project_offline(
@@ -641,7 +707,6 @@ impl<'a> OfflineProjectMix<'a> {
                 self.timeline_start,
                 self.sample_rate,
                 &mut self.scratch,
-                false,
             )?;
             self.completed = self.completed.saturating_add(frames);
             if !progress(self.completed, self.total_work) {
@@ -663,7 +728,7 @@ impl OfflineAudioRenderer {
     pub(crate) fn new_with_interrupt(
         item: &AudioItem,
         sample_rate: u32,
-        cancelled: impl FnMut() -> bool + Send + 'static,
+        cancelled: impl FnMut() -> bool + Clone + Send + 'static,
     ) -> Result<Self, String> {
         let cached_item = super::modifier_cache::effective_item(item)?;
         let render_item = cached_item.as_ref().unwrap_or(item);
@@ -718,7 +783,7 @@ impl AudioRenderSession {
     fn new_with_interrupt(
         item: &AudioItem,
         sample_rate: u32,
-        cancelled: impl FnMut() -> bool + Send + 'static,
+        cancelled: impl FnMut() -> bool + Clone + Send + 'static,
     ) -> Result<Self, String> {
         let source = match &item.source {
             AudioSource::Generator(generator) => SessionSource::Generator {
@@ -857,10 +922,10 @@ impl AudioDecoderSession {
     fn new(
         item: &AudioItem,
         sample_rate: u32,
-        mut cancelled: impl FnMut() -> bool + Send + 'static,
+        cancelled: impl FnMut() -> bool + Clone + Send + 'static,
     ) -> Result<Self, String> {
         let source = item.file.snapshot()?;
-        let pneuma_source = super::pneuma::source(item, &source, &mut cancelled)?;
+        let pneuma_source = super::pneuma::source(item, &source, cancelled.clone())?;
         let track_id = if pneuma_source.is_some() {
             0
         } else {

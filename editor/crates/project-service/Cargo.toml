@@ -21,6 +21,7 @@ rustls-platform-verifier.workspace = true
 serde-value.workspace = true
 serde_json.workspace = true
 shrimply-asset.workspace = true
+shrimply-dependency-queue.workspace = true
 shrimply-editing-api.workspace = true
 shrimply-media-info.workspace = true
 shrimply-path-core.workspace = true

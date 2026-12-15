@@ -17,8 +17,6 @@ pub(super) struct Clip<'a> {
     pub prefs: &'a preferences::PreferencesSnapshot,
     #[cfg(not(target_arch = "wasm32"))]
     pub main: Option<&'a crate::gpu::VideoFrame>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub main_screen: Option<shrimply_components_nori::MediaScreen>,
     pub gpu: &'a mut Gpu,
     pub scale: f32,
     pub player: player_state::Snapshot,
@@ -105,8 +103,7 @@ impl Clip<'_> {
                     )
                 };
                 match view {
-                    Ok((_, Some(screen))) => ui.draw(screen, bounds),
-                    Ok((view, None)) => ui.painter.canvas().image_view_premultiplied(
+                    Ok(view) => ui.painter.canvas().image_view_premultiplied(
                         ika_rect(bounds),
                         view,
                         1.,
@@ -124,17 +121,14 @@ impl Clip<'_> {
                     self.scale,
                     self.prefs,
                 );
-                let screen = if self.inspection.shared {
-                    self.main_screen
-                } else {
-                    let video = self.inspection.video.as_ref().expect("video target");
-                    if let Some(error) = &video.error {
-                        return ui.label(bounds, error, 13.);
-                    }
-                    video.media.media_status().screen()
-                };
-                if let Some(screen) = screen {
-                    return ui.draw(screen, bounds);
+                if !self.inspection.shared
+                    && let Some(error) = self
+                        .inspection
+                        .video
+                        .as_ref()
+                        .and_then(|video| video.error.as_ref())
+                {
+                    return ui.label(bounds, error, 13.);
                 }
                 match view {
                     Ok(Some((view, sampling))) => ui.painter.canvas().image_view_premultiplied(

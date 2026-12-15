@@ -7,7 +7,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::thread::JoinHandle;
+use tokio::{sync::Notify, task::JoinHandle};
 
 pub enum Update<T> {
     Progress { rows: Vec<Row>, cancelling: bool },
@@ -30,7 +30,8 @@ struct Pending<T> {
 pub struct Job<T = ()> {
     cancelled: Arc<AtomicBool>,
     latest: Arc<Mutex<Pending<T>>>,
-    worker: Option<JoinHandle<()>>,
+    worker: JoinHandle<()>,
+    stop_setup: Arc<Notify>,
     cancellation_reported: bool,
     finished_reported: bool,
 }
@@ -43,57 +44,82 @@ impl<T: Send + 'static> Job<T> {
         + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        Self::spawn_after(
+            |_| std::future::ready(Ok(())),
+            move |(), cancelled, progress| operation(cancelled, progress),
+            wake,
+        )
+    }
+
+    pub(crate) fn spawn_after<
+        I: Send + 'static,
+        F: Future<Output = Result<I, String>> + Send + 'static,
+    >(
+        setup: impl FnOnce(Arc<AtomicBool>) -> F + Send + 'static,
+        operation: impl FnOnce(I, Arc<AtomicBool>, &mut ProgressCallback<'_>) -> Result<T, String>
+        + Send
+        + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new(Pending {
             progress: Some(ExportProgress::SettingUp("Preparing")),
             outcome: None,
         }));
+        let stop_setup = Arc::new(Notify::new());
+        let stop = stop_setup.clone();
         let (pending, flag) = (latest.clone(), cancelled.clone());
-        let worker = std::thread::Builder::new()
-            .name("shrimply-export".into())
-            .spawn(move || {
-                let result = operation(flag.clone(), &mut |progress| {
-                    pending.lock().expect("export progress poisoned").progress = Some(progress);
-                    wake();
-                });
-                pending.lock().expect("export progress poisoned").outcome = Some(match result {
-                    Ok(value) => Outcome::Complete(value),
-                    Err(_) if flag.load(Ordering::Acquire) => Outcome::Cancelled,
-                    Err(error) => Outcome::Failed(error),
-                });
-                wake();
-            })
-            .map_err(|e| format!("Start export worker: {e}"))?;
+        let worker = shrimply_rpc::spawn(async move {
+            let prepared = tokio::select! {
+                result = setup(flag.clone()) => result,
+                () = stop.notified() => Err("Export cancelled".into()),
+            };
+            let wake = Arc::new(wake);
+            let result = match prepared {
+                Err(error) => Err(error),
+                Ok(_) if flag.load(Ordering::Acquire) => Err("Export cancelled".into()),
+                Ok(input) => {
+                    let (pending, flag, wake) = (pending.clone(), flag.clone(), wake.clone());
+                    tokio::task::spawn_blocking(move || {
+                        operation(input, flag, &mut |progress| {
+                            pending.lock().expect("export progress poisoned").progress =
+                                Some(progress);
+                            wake();
+                        })
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+                }
+            };
+            pending.lock().expect("export progress poisoned").outcome = Some(match result {
+                Ok(value) => Outcome::Complete(value),
+                Err(_) if flag.load(Ordering::Acquire) => Outcome::Cancelled,
+                Err(error) => Outcome::Failed(error),
+            });
+            wake();
+        })
+        .map_err(|e| format!("Start export worker: {e}"))?;
         Ok(Self {
             cancelled,
             latest,
-            worker: Some(worker),
+            worker,
+            stop_setup,
             cancellation_reported: false,
             finished_reported: false,
         })
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
     }
 
     pub fn poll(&mut self) -> Option<Update<T>> {
         if self.finished_reported {
             return None;
         }
-        let panicked = self.worker.as_ref().is_some_and(JoinHandle::is_finished)
-            && self
-                .worker
-                .take()
-                .expect("finished export worker")
-                .join()
-                .is_err();
+        let finished = self.worker.is_finished();
         let (outcome, progress) = {
             let mut p = self.latest.lock().expect("export progress poisoned");
             (p.outcome.take(), p.progress.take())
         };
         if let Some(outcome) = outcome.or_else(|| {
-            panicked.then(|| Outcome::Failed("The export worker stopped unexpectedly.".into()))
+            finished.then(|| Outcome::Failed("The export worker stopped unexpectedly.".into()))
         }) {
             self.finished_reported = true;
             return Some(Update::Finished(outcome));
@@ -114,11 +140,15 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+impl<T> Job<T> {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.stop_setup.notify_one();
+    }
+}
+
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        self.cancel();
     }
 }

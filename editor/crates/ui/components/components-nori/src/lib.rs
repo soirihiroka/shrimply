@@ -6,7 +6,7 @@ pub mod layered;
 pub mod layout;
 pub mod math;
 mod media_screen;
-pub use media_screen::{MediaScreen, MediaStatus};
+pub use media_screen::{LoadingDelay, MediaCallback, MediaScreen, MediaStatus};
 pub mod number;
 pub mod performance;
 pub mod presentation;

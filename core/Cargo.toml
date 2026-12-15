@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/asset",
+    "crates/dependency-queue",
     "crates/i18n",
     "crates/ika-fonts",
     "crates/integrations/compute-client",
@@ -47,6 +48,7 @@ ebi-core = { path = "../editor/crates/ebi/crates/ebi-core" }
 ffmpeg-next = "9"
 flate2 = "1"
 fraction = "0.17"
+futures-util = "0.3"
 gltf = { version = "1", features = ["KHR_texture_transform"] }
 hashbrown = { version = "0.17", features = ["serde"] }
 icu_locale = "2"
@@ -95,6 +97,7 @@ shrimply-path-core = { path = "crates/path-core" }
 shrimply-preview-provider-nori = { path = "../editor/crates/ui/preview/preview-provider-nori" }
 shrimply-project-types = { path = "crates/project-types" }
 shrimply-property-model = { path = "crates/property-model" }
+shrimply-dependency-queue = { path = "crates/dependency-queue" }
 shrimply-resource-pipeline = { path = "crates/resource-pipeline" }
 shrimply-rpc = { path = "crates/rpc" }
 shrimply-scene-3d = { path = "crates/media/visual/3d/scene-3d" }

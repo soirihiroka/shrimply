@@ -9,6 +9,7 @@ panko-core.workspace = true
 shrimply-braw = { path = "../../../../../vendor/libcodec/shrimply-braw" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-dependency-queue.workspace = true
 pollster = "1"
 shrimply-asset.workspace = true
 shrimply-media-info.workspace = true

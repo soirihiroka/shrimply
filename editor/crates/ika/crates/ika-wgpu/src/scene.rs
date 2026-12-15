@@ -195,7 +195,7 @@ struct Pass {
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
-    filter: Option<(ika_compositing::PixelEffect, wgpu::TextureView)>,
+    filter: Option<(LayerEffect, wgpu::TextureView)>,
 }
 
 const SCENE_BINDINGS: [u32; 4] = [
@@ -333,6 +333,7 @@ pub struct GpuRenderer {
     transparency: std::cell::OnceCell<(wgpu::RenderPipeline, transparency::Composite)>,
     materials: materials::Renderer,
     meshes: mesh::Renderer,
+    compute_pipeline: std::cell::OnceCell<ika_compositing::compute::Pipeline>,
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -436,6 +437,7 @@ impl GpuRenderer {
             stroke_pipeline: None,
             transparency: Default::default(),
             materials,
+            compute_pipeline: std::cell::OnceCell::new(),
             pixel_pipeline: std::cell::OnceCell::new(),
             scene_layout,
             pipeline_layout: layout,
@@ -950,9 +952,19 @@ impl GpuRenderer {
 
     fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
         if let Some((effect, output)) = &pass.filter {
-            self.pixel_pipeline
-                .get_or_init(|| ika_compositing::PixelPipeline::new(&self.device, self.format))
-                .apply(&self.device, encoder, *effect, &pass.target, output);
+            match effect {
+                LayerEffect::Pixel(pixel) => self
+                    .pixel_pipeline
+                    .get_or_init(|| ika_compositing::PixelPipeline::new(&self.device, self.format))
+                    .apply(&self.device, encoder, *pixel, &pass.target, output),
+                LayerEffect::Compute(filter) => self
+                    .compute_pipeline
+                    .get_or_init(|| {
+                        ika_compositing::compute::Pipeline::new(&self.device, self.format)
+                    })
+                    .apply(&self.device, encoder, filter, &pass.target, output),
+                _ => unreachable!("expected a resolved layer filter"),
+            }
         }
     }
 
@@ -1502,7 +1514,7 @@ impl GpuRenderer {
                     region: child_region,
                     effect,
                 } => {
-                    let inherited = (effect.is_normal() || matches!(effect, LayerEffect::Pixel(_)))
+                    let inherited = (effect.is_normal() || effect.is_filter())
                         && uses_backdrop
                         && commands.iter().any(DrawCommand::reads_backdrop);
                     // Preserve the entire parent sampling domain, including
@@ -1525,9 +1537,16 @@ impl GpuRenderer {
                     } else {
                         child_region
                     };
+                    let source_region = if let LayerEffect::Compute(filter) = &effect {
+                        filter.validate(&self.device, child_target.size)?;
+                        crate::check_dimensions(&self.device, filter.input_size)?;
+                        Region::full(filter.input_size)
+                    } else {
+                        child_target
+                    };
                     let (pass, mut view, mut scratch) = self.collect_layer(
                         commands,
-                        child_target,
+                        source_region,
                         LayerOptions {
                             inherited,
                             depth: depth.then_some(child_region.size),
@@ -1536,8 +1555,10 @@ impl GpuRenderer {
                         frame,
                         encoder,
                     )?;
-                    if let LayerEffect::Pixel(effect) = effect {
-                        effect.validate()?;
+                    if effect.is_filter() {
+                        if let LayerEffect::Pixel(pixel) = &effect {
+                            pixel.validate()?;
+                        }
                         let filter_slot = frame
                             .layer_slots
                             .entry((scratch::Kind::FilteredLayer, child_target.size))

@@ -219,55 +219,55 @@ pub fn analyze(
     ) else {
         return;
     };
-    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
-            let result = run_analysis(
-                project,
-                &camera_address,
-                &source,
-                &server_url,
-                run_id,
-                &cancellation,
-                &compute_cancellation,
-                renderer_factory,
-            );
-            let final_status = if cancellation.is_cancelled() {
-                AnalysisStatus::Cancelled
-            } else {
-                match result {
-                    Ok(track) => {
-                        let sample_count = track.samples.len();
-                        match store_track(camera_item_id, &track) {
-                            Ok(()) => {
-                                let mut store = lock_tracks();
-                                store.database_error = None;
-                                store.tracks.insert(camera_item_id, track);
-                                AnalysisStatus::Ready { sample_count }
-                            }
-                            Err(error) => {
-                                tracing::error!(%camera_item_id, source_track_id = %source.track_id, error, "could not store camera reconstruction");
-                                AnalysisStatus::Failed { error }
-                            }
+    shrimply_resource_pipeline::process::spawn_background(move || {
+        let result = run_analysis(
+            project,
+            &camera_address,
+            &source,
+            &server_url,
+            run_id,
+            &cancellation,
+            &compute_cancellation,
+            renderer_factory,
+        );
+        let final_status = if cancellation.is_cancelled() {
+            AnalysisStatus::Cancelled
+        } else {
+            match result {
+                Ok(track) => {
+                    let sample_count = track.samples.len();
+                    match store_track(camera_item_id, &track) {
+                        Ok(()) => {
+                            let mut store = lock_tracks();
+                            store.database_error = None;
+                            store.tracks.insert(camera_item_id, track);
+                            AnalysisStatus::Ready { sample_count }
                         }
-                    }
-                    Err(error) => {
-                        tracing::error!(%camera_item_id, source_track_id = %source.track_id, error, "camera reconstruction failed");
-                        AnalysisStatus::Failed {
-                            error: display_compute_error(error),
+                        Err(error) => {
+                            tracing::error!(%camera_item_id, source_track_id = %source.track_id, error, "could not store camera reconstruction");
+                            AnalysisStatus::Failed { error }
                         }
                     }
                 }
+                Err(error) => {
+                    tracing::error!(%camera_item_id, source_track_id = %source.track_id, error, "camera reconstruction failed");
+                    AnalysisStatus::Failed {
+                        error: display_compute_error(error),
+                    }
+                }
+            }
+        };
+        JOBS.finish(&camera_item_id, run_id, |current| {
+            let status = if matches!(final_status, AnalysisStatus::Ready { .. })
+                || !current.cancel.is_cancelled()
+            {
+                final_status
+            } else {
+                AnalysisStatus::Cancelled
             };
-            JOBS.finish(&camera_item_id, run_id, |current| {
-                let status = if matches!(final_status, AnalysisStatus::Ready { .. })
-                    || !current.cancel.is_cancelled()
-                {
-                    final_status
-                } else {
-                    AnalysisStatus::Cancelled
-                };
-                Some((status, current.meta))
-            });
+            Some((status, current.meta))
         });
+    });
 }
 
 pub(crate) fn cancel_all() {

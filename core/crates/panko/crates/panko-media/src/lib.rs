@@ -45,7 +45,6 @@ pub enum VolumeValue {
 pub struct FrameVolumeMixer {
     track_count: usize,
     resolver: Arc<VolumeResolver>,
-    deferred_resolver: Option<Arc<VolumeResolver>>,
     resolved: Arc<Mutex<HashMap<Vec<usize>, VolumeValue>>>,
     pending: Arc<AtomicBool>,
     frame: Arc<()>,
@@ -78,33 +77,27 @@ impl FrameVolumeMixer {
         track_count: usize,
         resolver: impl Fn(&[usize]) -> f32 + Send + Sync + 'static,
     ) -> Self {
+        Self::resolving_values(track_count, move |indices| {
+            VolumeValue::Ready(resolver(indices))
+        })
+    }
+
+    pub fn resolving_values(
+        track_count: usize,
+        resolver: impl Fn(&[usize]) -> VolumeValue + Send + Sync + 'static,
+    ) -> Self {
         Self {
             track_count,
-            resolver: Arc::new(move |indices| VolumeValue::Ready(resolver(indices))),
-            deferred_resolver: None,
+            resolver: Arc::new(resolver),
             resolved: Default::default(),
             pending: Default::default(),
             frame: Arc::new(()),
         }
     }
 
-    pub fn with_deferred_resolver(
-        mut self,
-        resolver: impl Fn(&[usize]) -> VolumeValue + Send + Sync + 'static,
-    ) -> Self {
-        self.deferred_resolver = Some(Arc::new(resolver));
-        self
-    }
-
-    /// A nonblocking view shares completed values with the render worker. Each
-    /// preparation gets its own pending flag, so incomplete results cannot become
-    /// accepted geometry and retries can observe newly completed queries.
+    /// Share completed values, but track pending queries separately for each attempt.
     pub fn for_preparation(&self) -> Self {
         Self {
-            resolver: self
-                .deferred_resolver
-                .clone()
-                .unwrap_or_else(|| self.resolver.clone()),
             pending: Default::default(),
             ..self.clone()
         }

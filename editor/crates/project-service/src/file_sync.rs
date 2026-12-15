@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -254,54 +254,80 @@ pub fn same_extension(left: &Path, right: &Path) -> bool {
     ext(left) == ext(right)
 }
 
-pub fn write_local_copy(
+pub async fn write_local_copy(
     asset: &Asset,
     digest: &str,
     path: &Path,
     expected: Option<&AssetSnapshot>,
 ) -> Result<(), String> {
-    let temp = prepare_copy(asset, digest, path, expected)?;
-    persist_copy(temp, path, expected)
+    let temp = prepare_copy(asset, digest, path).await?;
+    let (path, expected) = (path.to_owned(), expected.cloned());
+    tokio::task::spawn_blocking(move || persist_copy(temp, &path, expected.as_ref()))
+        .await
+        .map_err(text)?
 }
 
-pub fn download(asset: &Asset, path: &Path) -> Result<(), String> {
+pub async fn download(asset: &Asset, path: &Path) -> Result<(), String> {
     let digest =
         crate::blob_digest(asset.path()).ok_or("The project file has no uploaded source")?;
-    let path = destination(path)?;
-    let existing = local_snapshot(&path)?;
-    let temp = prepare_copy(asset, digest, &path, existing.as_ref())?;
-    // Only lock locations during the final rename, never during a network transfer.
-    let (root, _locations) = Store::lock_locations()?;
-    if Store::location_in_use(&path, &root)? {
-        return Err("Choose a download location that is not synced to a project file".into());
-    }
-    persist_copy(temp, &path, existing.as_ref())
+    let path = path.to_owned();
+    let (path, existing) = tokio::task::spawn_blocking(move || {
+        let path = destination(&path)?;
+        let existing = local_snapshot(&path)?;
+        Ok::<_, String>((path, existing))
+    })
+    .await
+    .map_err(text)??;
+    let temp = prepare_copy(asset, digest, &path).await?;
+    tokio::task::spawn_blocking(move || {
+        // Never hold the locations lock across the network transfer.
+        let (root, _locations) = Store::lock_locations()?;
+        if Store::location_in_use(&path, &root)? {
+            return Err("Choose a download location that is not synced to a project file".into());
+        }
+        persist_copy(temp, &path, existing.as_ref())
+    })
+    .await
+    .map_err(text)?
 }
 
-fn prepare_copy(
+async fn prepare_copy(
     asset: &Asset,
     digest: &str,
     path: &Path,
-    expected: Option<&AssetSnapshot>,
 ) -> Result<tempfile::NamedTempFile, String> {
     let parent = path.parent().ok_or("The local sync file needs a folder")?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(text)?;
-    let (_, copied) = asset.snapshot()?.copy_verified(temp.as_file_mut())?;
-    if digest != copied {
+    let (temp, blob) = stage_copy(asset, parent).await?;
+    if digest != blob.digest {
         return Err("Downloaded media did not match the server version".into());
     }
-    temp.flush().map_err(text)?;
-    if expected.is_some() {
-        let meta = fs::symlink_metadata(path).map_err(text)?;
-        if !meta.is_file() {
-            return Err("The local sync location is no longer a regular file".into());
-        }
-        temp.as_file()
-            .set_permissions(meta.permissions())
-            .map_err(text)?;
-    }
-    temp.as_file().sync_all().map_err(text)?;
     Ok(temp)
+}
+
+pub async fn stage_copy(
+    asset: &Asset,
+    parent: &Path,
+) -> Result<(tempfile::NamedTempFile, crate::MediaBlob), String> {
+    let (asset, parent) = (asset.clone(), parent.to_owned());
+    let snapshot = tokio::task::spawn_blocking(move || asset.snapshot())
+        .await
+        .map_err(text)??;
+    let (temp, digest) = snapshot
+        .stage_copy_async(move || tempfile::NamedTempFile::new_in(parent), || false)
+        .await?;
+    let temp = tokio::task::spawn_blocking(move || {
+        temp.as_file().sync_all().map_err(text)?;
+        Ok::<_, String>(temp)
+    })
+    .await
+    .map_err(text)??;
+    Ok((
+        temp,
+        crate::MediaBlob {
+            length: snapshot.len(),
+            digest,
+        },
+    ))
 }
 
 fn persist_copy(
@@ -310,6 +336,13 @@ fn persist_copy(
     expected: Option<&AssetSnapshot>,
 ) -> Result<(), String> {
     if let Some(snapshot) = expected {
+        let meta = fs::symlink_metadata(path).map_err(text)?;
+        if !meta.is_file() {
+            return Err("The local sync location is no longer a regular file".into());
+        }
+        temp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(text)?;
         snapshot.verify_current()?;
         temp.persist(path).map_err(text)?;
     } else {

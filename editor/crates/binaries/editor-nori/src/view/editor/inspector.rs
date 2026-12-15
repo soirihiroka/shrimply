@@ -214,8 +214,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             prefs: &editor.render_prefs.borrow(),
             #[cfg(not(target_arch = "wasm32"))]
             main: editor.frame.as_ref(),
-            #[cfg(not(target_arch = "wasm32"))]
-            main_screen: editor.media.media_status().screen(),
             #[cfg(target_arch = "wasm32")]
             media: &mut editor.media,
             timeline: &mut editor.timeline,

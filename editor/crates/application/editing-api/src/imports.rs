@@ -27,42 +27,6 @@ use uuid::Uuid;
 use shrimply_media_import as native;
 pub use shrimply_media_import::{inspect_project_ebi, remux_to_mp4};
 
-/// Run blocking media preparation independently of the editor event loop.
-pub struct ImportPreparation<T>(std::sync::mpsc::Receiver<Result<T, String>>);
-
-impl<T: Send + 'static> ImportPreparation<T> {
-    pub fn start(
-        prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
-    ) -> Result<Self, String> {
-        Self::start_notifying(prepare, || {})
-    }
-
-    pub fn start_notifying(
-        prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
-        notify: impl FnOnce() + Send + 'static,
-    ) -> Result<Self, String> {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let runtime = shrimply_rpc::client_runtime()
-            .map_err(|e| format!("Could not start media import: {e}"))?;
-        runtime.spawn_blocking(move || {
-            if sender.send(prepare()).is_ok() {
-                notify();
-            }
-        });
-        Ok(Self(receiver))
-    }
-
-    pub fn poll(&self) -> Option<Result<T, String>> {
-        match self.0.try_recv() {
-            Ok(result) => Some(result),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Err("Media import worker stopped unexpectedly".into()))
-            }
-        }
-    }
-}
-
 pub struct PreparedEdit {
     pub project: Project,
     mutations: Vec<MutationResult>,
@@ -499,12 +463,19 @@ fn prepare_import_sources(
     project_path: &Path,
     default_duration: Time,
 ) -> Result<Vec<ImportSource>, String> {
-    let is_project_ebi = |e: &ImportEntry| !link && is_ebi(Path::new(&e.source));
-    let regular: Vec<_> = entries
-        .iter()
-        .filter(|e| !is_project_ebi(e))
-        .cloned()
-        .collect();
+    // Ebi inspection can defer on remote inputs. Resolve it before copying regular files.
+    let mut regular = Vec::new();
+    let mut imported = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = Path::new(&entry.source);
+        if !link && is_ebi(path) {
+            let info = import_ebi(prepared, path, copy_root, project_path, default_duration)?;
+            imported.push(Some(Box::new(info)));
+        } else {
+            regular.push(path);
+            imported.push(None);
+        }
+    }
     let mut staged = if regular.is_empty() {
         Vec::new()
     } else {
@@ -513,23 +484,13 @@ fn prepare_import_sources(
         sources
     }
     .into_iter();
-    entries
-        .iter()
-        .map(|entry| {
-            if is_project_ebi(entry) {
-                import_ebi(
-                    prepared,
-                    Path::new(&entry.source),
-                    copy_root,
-                    project_path,
-                    default_duration,
-                )
-                .map(|info| ImportSource::Registered(Box::new(info)))
-            } else {
-                Ok(ImportSource::File(staged.next().expect("file was staged")))
-            }
+    Ok(imported
+        .into_iter()
+        .map(|info| match info {
+            Some(info) => ImportSource::Registered(info),
+            None => ImportSource::File(staged.next().expect("file was staged")),
         })
-        .collect()
+        .collect())
 }
 
 fn inspect_staged_file(
@@ -1224,19 +1185,14 @@ impl Drop for StagedDirectory {
 }
 
 fn stage_sources(
-    entries: &[ImportEntry],
+    paths: &[&Path],
     link: bool,
     copy_root: Option<&str>,
     project_path: &Path,
 ) -> Result<(Vec<SourcePaths>, Option<StagedDirectory>), String> {
-    let sources: Vec<_> = entries
+    let sources: Vec<_> = paths
         .iter()
-        .map(|e| {
-            canonicalize(
-                Path::new(&e.source),
-                &format!("could not resolve {}", e.source),
-            )
-        })
+        .map(|path| canonicalize(path, &format!("could not resolve {}", path.display())))
         .collect::<Result<_, _>>()?;
     if link {
         return Ok((

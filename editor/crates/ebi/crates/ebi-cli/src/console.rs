@@ -14,14 +14,15 @@ use std::{
 
 mod terminal;
 
-pub(crate) fn run(args: &Args, entry: &str, mut sources: FileSources) -> Result<u8, String> {
+pub(crate) async fn run(args: &Args, entry: &str, mut sources: FileSources) -> Result<u8, String> {
     let mut engine = args.engine().with_result();
     if args.path.as_os_str() == "-" {
         let bytes = read_path_bounded(&args.path, engine.limits.max_source_bytes)?;
         sources = sources.with_entry(entry, bytes);
     }
-    let prepared = engine
-        .prepare_json(entry, &sources, &args.sets)
+    let prepared = sources
+        .evaluate(|sources| engine.prepare_json(entry, sources, &args.sets))
+        .await
         .map_err(|e| diagnostic(&e, args.json))?;
     let result = inspect(&prepared.result, engine.limits.data);
     if args.json {
@@ -32,7 +33,7 @@ pub(crate) fn run(args: &Args, entry: &str, mut sources: FileSources) -> Result<
     Ok(0)
 }
 
-pub(crate) fn repl() -> Result<u8, String> {
+pub(crate) async fn repl() -> Result<u8, String> {
     const ENTRY: &str = "<repl>";
     let mut engine = Engine::default().with_repl();
     let files = FileSources::new(".")?;
@@ -144,7 +145,10 @@ pub(crate) fn repl() -> Result<u8, String> {
                 let previous = source.len();
                 source.push_str(&pending);
                 let sources = files.clone().with_entry(ENTRY, source.as_bytes().to_vec());
-                match engine.prepare(ENTRY, &sources, &BTreeMap::new()) {
+                match sources
+                    .evaluate(|sources| engine.prepare(ENTRY, sources, &BTreeMap::new()))
+                    .await
+                {
                     Ok(prepared) if !matches!(prepared.result, Value::Unit) => {
                         let result = inspect(&prepared.result, engine.limits.data);
                         writeln!(output, "{}", Printable(&result)).map_err(line_io)?;

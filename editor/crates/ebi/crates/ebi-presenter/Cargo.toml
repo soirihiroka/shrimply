@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+tokio.workspace = true
 ebi-core.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
 ebi-render.workspace = true

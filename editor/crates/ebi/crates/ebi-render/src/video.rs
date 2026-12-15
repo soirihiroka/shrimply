@@ -69,6 +69,8 @@ fn cursor(root: usize, element: &str) -> String {
 
 #[derive(Default)]
 pub(crate) struct Playback {
+    #[cfg(not(target_arch = "wasm32"))]
+    missing: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) decoder: ika::video::BrowserDecoder,
     #[cfg(not(target_arch = "wasm32"))]
@@ -130,6 +132,7 @@ impl Playback {
                 .expect("video decoder")
                 .sample(source, &cursor, target, time.mode)?
             else {
+                self.missing = true;
                 return Ok(None);
             };
             match sample.rgba {
@@ -168,10 +171,16 @@ impl Playback {
 }
 
 impl Playback {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn missing_frame(&self) -> bool {
+        self.missing
+    }
+
     pub fn begin_frame(&mut self) {
         self.textures.retain(|_, t| t.strong_count() != 0);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.missing = false;
             self.ready
                 .store(false, std::sync::atomic::Ordering::Release);
             if let Some(decoder) = &self.decoder {
@@ -209,6 +218,7 @@ impl Playback {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.decoder = None;
+            self.missing = false;
             self.ready
                 .store(false, std::sync::atomic::Ordering::Release);
         }

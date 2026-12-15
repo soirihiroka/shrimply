@@ -122,7 +122,7 @@ where
                     inputs: inputs.clone(),
                     execute: self.execute,
                 },
-                |job| crate::process::ProcessHost::Parallel.schedule(job),
+                crate::process::spawn_background,
             ),
             inputs,
             jobs: Mutex::new(HashMap::new()),

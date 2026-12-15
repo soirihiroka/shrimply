@@ -20,6 +20,7 @@ const IDLE_WAIT_MS: u64 = 20;
 
 pub(super) enum AudioCommand {
     SetProject(Box<Project>),
+    SourcesReady,
     PlayFrom {
         frame: u64,
         speed: Fraction,
@@ -58,6 +59,7 @@ impl FillMode {
 
 struct WorkerState {
     project: Project,
+    dependencies: shrimply_dependency_queue::Inputs,
     sessions: HashMap<AudioSourceKey, AudioRenderSession>,
     scratch: streaming::MixScratch,
     mode: FillMode,
@@ -73,7 +75,9 @@ impl WorkerState {
 
     fn handle_command(&mut self, command: AudioCommand) -> bool {
         match command {
+            AudioCommand::SourcesReady => {}
             AudioCommand::SetProject(project) => {
+                self.dependencies = Default::default();
                 self.project = *project;
                 streaming::retain_project_sessions(&self.project, &mut self.sessions);
                 self.reset_transport();
@@ -108,7 +112,11 @@ pub(super) fn spawn(
     shared: OutputState,
 ) -> (Sender<AudioCommand>, JoinHandle<()>) {
     let (command_tx, command_rx) = mpsc::channel();
-    let worker = thread::spawn(move || worker_loop(project, sample_rate, shared, command_rx));
+    let notify = command_tx.clone();
+    let wake = Arc::new(move || {
+        let _ = notify.send(AudioCommand::SourcesReady);
+    });
+    let worker = thread::spawn(move || worker_loop(project, sample_rate, shared, command_rx, wake));
     (command_tx, worker)
 }
 
@@ -140,29 +148,35 @@ fn worker_loop(
     sample_rate: u32,
     shared: OutputState,
     command_rx: Receiver<AudioCommand>,
+    wake: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut state = WorkerState {
         project,
+        dependencies: Default::default(),
         sessions: HashMap::new(),
         scratch: streaming::MixScratch::default(),
         mode: FillMode::Idle,
         sample_rate,
         tempo: None,
     };
-    let mut wait_timeout = None;
-    loop {
-        let wait = if matches!(state.mode, FillMode::Idle) {
+    let mut wait = Some(None);
+    while !drain_commands(&mut state, &command_rx, wait) {
+        let dependencies = state.dependencies.clone();
+        let (result, pending) = dependencies.with_wake(wake.clone(), || step(&mut state, &shared));
+        // A range miss can look like decoder EOF. Never commit that chunk or
+        // fail the transport. A completion, seek or stop wakes this same loop.
+        wait = if pending {
             Some(None)
         } else {
-            wait_timeout.take().map(Some)
+            match result {
+                Ok(_) if matches!(state.mode, FillMode::Idle) => Some(None),
+                Ok(timeout) => timeout.map(Some),
+                Err(error) => {
+                    fail_playback(&mut state, &shared, error);
+                    Some(None)
+                }
+            }
         };
-        if drain_commands(&mut state, &command_rx, wait) {
-            return;
-        }
-        match step(&mut state, &shared) {
-            Ok(wait) => wait_timeout = wait,
-            Err(error) => fail_playback(&mut state, &shared, error),
-        }
     }
 }
 
@@ -309,6 +323,7 @@ fn playback_worker_reanchors_tempo_after_missing_device_buffers() {
     transport.cursor_frame.store(cursor, Ordering::Release);
     let mut state = WorkerState {
         project: Project::default(),
+        dependencies: Default::default(),
         sessions: HashMap::new(),
         scratch: streaming::MixScratch::default(),
         mode: FillMode::Play {

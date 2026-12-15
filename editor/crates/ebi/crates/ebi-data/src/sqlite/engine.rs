@@ -52,6 +52,68 @@ impl turso_core::IO for QueryIo {
     }
 }
 
+fn count_instructions(db: &Connection, limits: Limits) -> Arc<AtomicU64> {
+    let steps = Arc::new(AtomicU64::new(0));
+    let used = steps.clone();
+    let max = limits.max_sql_steps;
+    db.set_progress_handler(
+        1,
+        Some(Box::new(move || {
+            used.fetch_add(1, Ordering::Relaxed) >= max
+        })),
+    );
+    steps
+}
+
+/// Open a local SQLite snapshot with the same in-memory IO and deterministic
+/// clock as Ebi queries. No host path or extension loading is needed.
+pub async fn query_snapshot(
+    bytes: Vec<u8>,
+    sql: &str,
+    mut visit: impl FnMut(&turso_core::Row) -> Result<(), String>,
+    mut cooperate: impl AsyncFnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    use turso_core::{Buffer, Completion, IO, OpenFlags};
+    if !bytes.starts_with(b"SQLite format 3\0") || bytes.len() < 100 {
+        return Err("Invalid SQLite snapshot".into());
+    }
+    let io = Arc::new(QueryIo::default());
+    let path = "snapshot.sqlite";
+    let file = io
+        .open_file(path, OpenFlags::Create, false)
+        .map_err(err_str)?;
+    let write = file
+        .pwrite(
+            0,
+            Arc::new(Buffer::new(bytes)),
+            Completion::new_write(|_| {}),
+        )
+        .map_err(err_str)?;
+    io.wait_for_completion(write).map_err(err_str)?;
+    let db = Engine::open(io, path, OpenOptions::new(Arc::new(SqliteDialect)))
+        .and_then(|engine| engine.connect())
+        .map_err(err_str)?;
+    db.set_temp_store(turso_core::TempStore::Memory);
+    db.set_query_only(true);
+    count_instructions(&db, Limits::default());
+    let mut statement = db.prepare(sql).map_err(err_str)?;
+    loop {
+        use turso_core::StepResult;
+        match statement.step().map_err(err_str)? {
+            StepResult::Done => return Ok(()),
+            StepResult::Row => visit(statement.row().expect("row step"))?,
+            StepResult::IO | StepResult::Sleep { .. } | StepResult::Yield => {
+                statement._io().step().map_err(err_str)?;
+            }
+            StepResult::Busy => return Err("SQLite snapshot busy".into()),
+            StepResult::Interrupt => {
+                return Err("SQLite snapshot query exceeded its instruction budget".into());
+            }
+        }
+        cooperate().await?;
+    }
+}
+
 fn input(value: &Value) -> Result<Sql, String> {
     Ok(match value {
         Value::None => Sql::Null,
@@ -338,15 +400,7 @@ impl Database {
             "PRAGMA max_page_count={}",
             (limits.max_bytes / PAGE_BYTES).max(1)
         ))?;
-        let steps = Arc::new(AtomicU64::new(0));
-        let used = steps.clone();
-        let max = limits.max_sql_steps;
-        db.set_progress_handler(
-            1,
-            Some(Box::new(move || {
-                used.fetch_add(1, Ordering::Relaxed) >= max
-            })),
-        );
+        let steps = count_instructions(&db, limits);
         let mut cells = limits.max_values;
         run("BEGIN")?;
         for (name, table) in tables {

@@ -149,8 +149,10 @@ pub fn parameter_key(path: &str) -> Option<&str> {
 }
 
 impl InspectorController {
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_ebi_parameters(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.ebi_reflection.borrow_mut().source.poll();
+        #[cfg(not(target_arch = "wasm32"))]
         self.ebi_reflection.borrow_mut().poll()
     }
 

@@ -412,8 +412,8 @@ fn retained_bytes(items: &[Item]) -> usize {
 fn pick_items(items: &[Item], point: Vec2, luminance: bool) -> Option<f32> {
     let mut depth: Option<f32> = None;
     for item in items {
-        if let Item::Layer(_, _, _, LayerEffect::Mask { luminance }) = item {
-            if item.depth_at(point, *luminance).is_none() {
+        if let Item::Layer(_, _, _, LayerEffect::Mask { luminance, invert }) = item {
+            if item.depth_at(point, *luminance).is_none() != *invert {
                 depth = None;
             }
         } else if let Some(candidate) = item.depth_at(point, luminance) {
@@ -557,6 +557,7 @@ struct Scope {
 }
 
 struct LayerScope {
+    mask: Option<Box<Item>>,
     start: usize,
     opacity: f32,
     effect: LayerEffect,
@@ -655,6 +656,7 @@ impl Canvas {
         let scope = Scope {
             state: recording.state.clone(),
             layer: layer.map(|(opacity, effect, region)| LayerScope {
+                mask: None,
                 start: recording.items.len(),
                 opacity: opacity.clamp(0., 1.),
                 effect,
@@ -669,12 +671,16 @@ impl Canvas {
         let scope = recording.scopes.pop().expect("matching Ika canvas save");
         recording.state = scope.state;
         if let Some(LayerScope {
+            mask,
             start,
             opacity,
             effect,
             region,
         }) = scope.layer
         {
+            if let Some(mask) = mask {
+                recording.items.push(*mask);
+            }
             let children = recording.items.split_off(start);
             let region = region.or_else(|| layer_region(self.size, &children, &effect));
             if let Some(region) = region.filter(|region| !region.size.contains(&0)) {
@@ -722,7 +728,14 @@ impl Canvas {
             &LayerEffect::Normal,
         );
         if let Some(region) = region {
-            self.push_scope(Some((1., LayerEffect::Mask { luminance }, Some(region))));
+            self.push_scope(Some((
+                1.,
+                LayerEffect::Mask {
+                    luminance,
+                    invert: false,
+                },
+                Some(region),
+            )));
             // Content already carries inherited clip coverage.
             self.recording.borrow_mut().state.clips = empty_clips();
             draw_mask();
@@ -730,6 +743,46 @@ impl Canvas {
         }
         self.restore();
         content
+    }
+
+    /// Record the mask first for clients that build a filter stack from
+    /// the outside in. Apply it after the content when the layer restores.
+    pub fn save_masked_layer<T>(
+        &self,
+        luminance: bool,
+        invert: bool,
+        draw: impl FnOnce() -> T,
+    ) -> T {
+        self.save_layer(1.);
+        self.push_scope(Some((
+            1.,
+            LayerEffect::Mask { luminance, invert },
+            Some(Region::full(self.size)),
+        )));
+        self.recording.borrow_mut().state.clips = empty_clips();
+        let result = draw();
+        self.restore();
+        let mut recording = self.recording.borrow_mut();
+        let start = recording
+            .scopes
+            .last()
+            .unwrap()
+            .layer
+            .as_ref()
+            .unwrap()
+            .start;
+        if recording.items.len() > start {
+            let mask = recording.items.pop().unwrap();
+            recording
+                .scopes
+                .last_mut()
+                .unwrap()
+                .layer
+                .as_mut()
+                .unwrap()
+                .mask = Some(Box::new(mask));
+        }
+        result
     }
 
     /// Current local-to-device axis lengths for filters specified in local units.
@@ -1910,7 +1963,7 @@ fn hollow_frame_mesh(outer: Rect, hole: Rect) -> Arc<Mesh> {
 }
 
 fn layer_region(size: [u32; 2], children: &[Item], effect: &LayerEffect) -> Option<Region> {
-    if matches!(effect, LayerEffect::Mask { .. }) {
+    if matches!(effect, LayerEffect::Mask { .. } | LayerEffect::Compute(_)) {
         return Some(Region::full(size));
     }
     let bounds = children

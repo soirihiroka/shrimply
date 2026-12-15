@@ -20,6 +20,7 @@ pub(super) struct PreparedItem<'a> {
     pub clip_transition: Option<ActiveClipTransition>,
     pub morph_peer: Option<uuid::Uuid>,
     pub children: Option<Vec<PreparedItem<'a>>>,
+    pub dependencies: Vec<shrimply_visual_core::raster_modifiers::ExternalDependency>,
     pub video_mask: Option<shrimply_project_document::project::CanvasSize>,
 }
 
@@ -295,7 +296,18 @@ impl Scene {
                     Ok::<_, String>(size)
                 })
                 .transpose()?;
+            let dependencies = shrimply_visual_core::raster_modifiers::external_dependencies(
+                shrimply_visual_core::raster_modifiers::ChainRequest {
+                    project,
+                    address: &address,
+                    item: &item,
+                    position: sample_time,
+                    scope_positions: &item_scope_positions,
+                    require_complete_assets: false,
+                },
+            )?;
             items.push(PreparedItem {
+                dependencies,
                 item,
                 motion_blur_source,
                 address,

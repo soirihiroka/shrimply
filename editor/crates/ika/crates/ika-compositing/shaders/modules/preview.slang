@@ -683,9 +683,10 @@ float stochastic_amount(Nv12LayerParams p, float distance_value) {
                           distance_value);
 }
 
-Color sample_rgba_plain(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
+Color sample_rgba_plain<let SamplerKind : int>(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                         StructuredBuffer<uint> rgba, Nv12LayerParams p,
                         float source_x, float source_y) {
+  int method = SamplerKind < 0 ? int(p.sample_method) : SamplerKind;
   float x = source_x - 0.5f, y = source_y - 0.5f;
   if (p.sample_method == VideoSampleMethod::Nearest)
     return load_rgba(rgba, p, int(floor_f32(x + 0.5f)), int(floor_f32(y + 0.5f)));
@@ -693,15 +694,15 @@ Color sample_rgba_plain(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> u
        p.sample_method == VideoSampleMethod::Bicubic) &&
       x == floor_f32(x) && y == floor_f32(y))
     return load_rgba(rgba, p, int(x), int(y));
-  if (p.sample_method == VideoSampleMethod::Fsr1Easu) {
+  if (method == int(VideoSampleMethod::Fsr1Easu)) {
     Color bilinear = sample_rgba_bilinear_p(rgba, p, x, y);
     return magnifying(p)
                ? color_with_alpha(fsr_easu(y_plane, uv_plane, rgba, p, x, y, false), bilinear.a)
                : bilinear;
   }
-  if (p.sample_method == VideoSampleMethod::NvidiaImageScaling)
+  if (method == int(VideoSampleMethod::NvidiaImageScaling))
     return nis_rgba(y_plane, rgba, p, x, y);
-  if (p.sample_method == VideoSampleMethod::Xbrz)
+  if (method == int(VideoSampleMethod::Xbrz))
     return xbrz_sample(y_plane, uv_plane, rgba, p, x, y, false);
   if (p.sample_method == VideoSampleMethod::Bicubic ||
       p.sample_method == VideoSampleMethod::Mitchell ||
@@ -742,13 +743,13 @@ Color finish_rgba_sample(float4 sum) {
                                    clamp(sum.y, 0.0f, alpha),
                                    clamp(sum.z, 0.0f, alpha), alpha));
 }
-Color sample_rgba_layer(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
+Color sample_rgba_layer<let SamplerKind : int>(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                         StructuredBuffer<uint> rgba, Nv12LayerParams p, float x, float y) {
   float3 points[5];
   uint count = layer_sample_points(p, x, y, points);
   float4 sum = float4(0.0f);
   for (uint i = 0u; i < count; ++i) {
-    Color sample = sample_rgba_plain(y_plane, uv_plane, rgba, p, points[i].x, points[i].y);
+    Color sample = sample_rgba_plain<SamplerKind>(y_plane, uv_plane, rgba, p, points[i].x, points[i].y);
     sum += float4(sample.r, sample.g, sample.b, sample.a) * points[i].z;
   }
   return finish_rgba_sample(sum);
@@ -820,11 +821,7 @@ void composite_layered_image_layer(uint3 id : SV_DispatchThreadID,
                           params.opacity * clipping, params.noise_seed, i);
 }
 
-bool sample_layer(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
-                  StructuredBuffer<uint> rgba, Nv12LayerParams p, Mat3 inverse,
-                  float canvas_x, float canvas_y, out Color result) {
-  result = color(0.0f, 0.0f, 0.0f, 0.0f);
-  float2 source = transform_point2(inverse, float2(canvas_x, canvas_y));
+bool layer_contains(Nv12LayerParams p, float2 source) {
   float left = float(p.source_width) * p.crop.w,
         right = float(p.source_width) * (1.0f - p.crop.y),
         top = float(p.source_height) * p.crop.x,
@@ -835,9 +832,18 @@ bool sample_layer(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plan
        (source.x < left || source.y < top || source.x >= right ||
         source.y >= bottom)))
     return false;
+  return true;
+}
+
+bool sample_layer(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
+                  StructuredBuffer<uint> rgba, Nv12LayerParams p, Mat3 inverse,
+                  float canvas_x, float canvas_y, out Color result) {
+  result = color(0.0f, 0.0f, 0.0f, 0.0f);
+  float2 source = transform_point2(inverse, float2(canvas_x, canvas_y));
+  if (!layer_contains(p, source)) return false;
   result = p.kind == LayerKind::Nv12
                ? sample_nv12_layer(y_plane, uv_plane, rgba, p, source.x, source.y)
-               : sample_rgba_layer(y_plane, uv_plane, rgba, p, source.x, source.y);
+               : sample_rgba_layer<-1>(y_plane, uv_plane, rgba, p, source.x, source.y);
   return true;
 }
 

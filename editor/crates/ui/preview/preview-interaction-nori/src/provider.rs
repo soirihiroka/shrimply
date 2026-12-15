@@ -7,8 +7,8 @@ use shrimply_preview_provider_nori::{
     PreviewTarget, PreviewViewport, Rect, SnapScene,
 };
 use shrimply_project_document::project::{
-    ItemAddress, PAINT_PREVIEW_STATE, PaintPreviewState, Project, TRACKED_CAMERA_PREVIEW, Time,
-    TrackedCameraPreview, VideoItem, VideoItemContent,
+    CanvasSize, ItemAddress, PAINT_PREVIEW_STATE, PaintPreviewState, Project,
+    TRACKED_CAMERA_PREVIEW, Time, TrackedCameraPreview, VideoItem, VideoItemContent,
 };
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
 use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
@@ -461,6 +461,14 @@ pub fn live_frame_bounds(
     frame.bounds_in_clip((item.source_width, item.source_height), !screen)
 }
 
+pub fn item_source_size(item: &VideoItem, canvas: CanvasSize) -> [u32; 2] {
+    if item.source_width > 0 && item.source_height > 0 {
+        [item.source_width, item.source_height]
+    } else {
+        [canvas.width, canvas.height]
+    }
+}
+
 pub(crate) fn item_source_bounds(project: &Project, item: &VideoItem) -> Rect {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -479,11 +487,7 @@ pub(crate) fn item_source_bounds(project: &Project, item: &VideoItem) -> Rect {
             }
         }
     }
-    let (w, h) = if item.source_width > 0 && item.source_height > 0 {
-        (item.source_width, item.source_height)
-    } else {
-        (project.canvas_size.width, project.canvas_size.height)
-    };
+    let [w, h] = item_source_size(item, project.canvas_size);
     Rect::from_min_size(Vec2::ZERO, Vec2::new(w as f32, h as f32).max(Vec2::ONE))
 }
 

@@ -6,6 +6,26 @@ use shrimply_visual_core::generated::{
 };
 use shrimply_visual_modifiers::ModifierEffect;
 
+pub(super) struct Feedback(pub MediaScreen);
+
+impl GeneratedVisual for Feedback {
+    fn record(
+        &self,
+        size: CanvasSize,
+        _: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<ika::gpu::canvas::Canvas, String> {
+        assert!(
+            operations.is_empty(),
+            "feedback is placed by the raster layer"
+        );
+        let size = [size.width, size.height];
+        let canvas = ika::gpu::canvas::Canvas::new(size);
+        self.0.paint(&canvas, size);
+        Ok(canvas)
+    }
+}
+
 pub(super) struct PreparedVector {
     pub frame: GeneratedFrame,
     pub is_vector: bool,

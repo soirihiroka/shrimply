@@ -9,7 +9,7 @@ use std::{path::Path, process::ExitCode};
 
 const USAGE: &str = "Usage: ebi-presenter <deck.ebi>";
 
-fn run() -> Result<(), String> {
+async fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let arg = args.next().ok_or(USAGE)?;
     if args.next().is_some() {
@@ -21,15 +21,16 @@ fn run() -> Result<(), String> {
         ),
         Some("--version" | "-V") => println!("ebi-presenter {}", env!("CARGO_PKG_VERSION")),
         _ => {
-            let (name, player) = Player::open(Path::new(&arg))?;
+            let (name, player) = Player::open(Path::new(&arg)).await?;
             window::run(&format!("{name} — Ebi Presenter"), player)?;
         }
     }
     Ok(())
 }
 
-fn main() -> ExitCode {
-    match run() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

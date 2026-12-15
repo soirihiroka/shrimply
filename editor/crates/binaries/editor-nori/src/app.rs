@@ -1669,8 +1669,8 @@ impl App {
                 }
                 if shrimply_project_document::project::has_unpublished_edits() {
                     let flush = shrimply_project_document::project::request_flush()?;
-                    self.begin_file_op("Saving project…", move || {
-                        Event::CloseFlushed(flush.wait())
+                    self.begin_file_op("Saving project…", async move {
+                        Event::CloseFlushed(nori_signals::run_blocking(move || flush.wait()).await)
                     });
                     return Ok(());
                 }
@@ -1688,7 +1688,7 @@ impl App {
     pub(super) fn begin_file_op(
         &mut self,
         title: &str,
-        work: impl FnOnce() -> Event + Send + 'static,
+        work: impl Future<Output = Event> + Send + 'static,
     ) {
         if self.pending_file_op {
             return;
@@ -1698,9 +1698,12 @@ impl App {
         self.ui.dialog = Some(progress);
         self.pending_file_op = true;
         let proxy = self.proxy.clone();
-        shrimply_rpc::spawn_blocking(move || {
-            let _ = proxy.send_event(work());
-        });
+        if let Err(error) = shrimply_rpc::spawn(async move {
+            let _ = proxy.send_event(work.await);
+        }) {
+            self.finish_file_op();
+            let _ = self.proxy.send_event(Event::ReportError(error.to_string()));
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1739,24 +1742,29 @@ impl App {
         else {
             return self.request_project_save();
         };
-        self.begin_file_op("Saving project copy…", move || {
-            let result = (|| {
-                flush.wait()?;
-                shrimply_editing_runtime::attached::save_copy(&path, &source)?;
-                #[cfg(target_os = "android")]
-                {
-                    shrimply_project_service::catalog::register(&path, &source)?;
-                    Ok((path, None))
-                }
-                #[cfg(not(target_os = "android"))]
-                {
-                    let mut candidate = shrimply_editing_runtime::attached::open(&path, &[], None)
-                        .map_err(|error| error.to_string())?
-                        .expect("opening a new copy cannot relaunch the editor");
-                    candidate.copy_view_state_from(&source);
-                    Ok((path, Some(Box::new(candidate))))
-                }
-            })();
+        self.begin_file_op("Saving project copy…", async move {
+            let result = async {
+                nori_signals::run_blocking(move || flush.wait()).await?;
+                shrimply_editing_runtime::attached::save_copy(&path, &source).await?;
+                nori_signals::run_blocking(move || {
+                    #[cfg(target_os = "android")]
+                    {
+                        shrimply_project_service::catalog::register(&path, &source)?;
+                        Ok((path, None))
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        let mut candidate =
+                            shrimply_editing_runtime::attached::open(&path, &[], None)
+                                .map_err(|error| error.to_string())?
+                                .expect("opening a new copy cannot relaunch the editor");
+                        candidate.copy_view_state_from(&source);
+                        Ok((path, Some(Box::new(candidate))))
+                    }
+                })
+                .await
+            }
+            .await;
             Event::SaveAsFinished(result)
         });
         Ok(())

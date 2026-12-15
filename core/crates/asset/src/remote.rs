@@ -70,6 +70,10 @@ pub async fn load(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod blocking;
+mod http;
 #[cfg(not(target_arch = "wasm32"))]
-pub use blocking::*;
+mod reader;
+#[cfg(not(target_arch = "wasm32"))]
+pub use http::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use reader::Ranges;

@@ -89,7 +89,7 @@ pub(super) async fn check_project_file(
 ) -> Result<Value, String> {
     let project = context.project.borrow().clone();
     let default_duration = preferences::snapshot(context.preferences).default_visual_duration;
-    run_cancellable("Ebi check", &canceled, move || {
+    prepare_cancellable("Ebi check", &canceled, move || {
         imports::inspect_project_ebi(&project, &path, default_duration).map(|info| {
             json!({"path": path, "duration": info.duration, "width": project.canvas_size.width, "height": project.canvas_size.height})
         })

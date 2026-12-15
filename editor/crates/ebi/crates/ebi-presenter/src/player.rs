@@ -16,7 +16,7 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn open(path: &Path) -> Result<(&str, Self), String> {
+    pub async fn open(path: &Path) -> Result<(&str, Self), String> {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -25,8 +25,9 @@ impl Player {
         let sources = FileSources::new(path.parent().ok_or("Ebi source directory is missing")?)?;
         let mut engine = Engine::default();
         engine.preparation = Preparation::Demand;
-        let deck = engine
-            .prepare(name, &sources, &BTreeMap::new())
+        let deck = sources
+            .evaluate(|sources| engine.prepare(name, sources, &BTreeMap::new()))
+            .await
             .and_then(|p| p.presentation())
             .map_err(|e| e.to_string())?;
         let mut renderer = Renderer::default();

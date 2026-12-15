@@ -22,13 +22,13 @@ use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use panko::UVec2;
 use panko_core::Fraction;
 use shrimply_project_document::CanvasSize;
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_resource_pipeline::{JobContext, Pipeline, ProcessHost, Processor, Subscription};
+use shrimply_resource_pipeline::process::ProcessTask;
 
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, AudioItem, CaptionItem, LayerVisibility, LayeredImageItem, Project,
@@ -47,65 +47,15 @@ use shrimply_visual_modifiers::{
 use shrimply_timeline_edit::{ItemKey, TrackKind, insert_sorted, next_group_id};
 
 #[cfg(not(target_arch = "wasm32"))]
-static INSPECTION_CACHE: OnceLock<Mutex<HashMap<InspectionKey, MediaInfo>>> = OnceLock::new();
-#[cfg(not(target_arch = "wasm32"))]
-static INSPECTIONS: OnceLock<Pipeline<InspectionKey, MediaInspector>> = OnceLock::new();
-
-#[cfg(not(target_arch = "wasm32"))]
-const MEDIA_INSPECTION_THREADS: usize = 2;
+type Inspection = ProcessTask<Arc<MediaInfo>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct InspectionKey {
+struct InspectionKey {
     path: PathBuf,
     canvas_width: u32,
     canvas_height: u32,
     default_visual_duration_nanos: i128,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct MediaInspector;
-
-#[cfg(not(target_arch = "wasm32"))]
-fn inspection_cache() -> std::sync::MutexGuard<'static, HashMap<InspectionKey, MediaInfo>> {
-    INSPECTION_CACHE
-        .get_or_init(Mutex::default)
-        .lock()
-        .expect("media inspection cache lock poisoned")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Processor<InspectionKey> for MediaInspector {
-    type Progress = ();
-    type Output = MediaInfo;
-
-    fn process(
-        &self,
-        key: InspectionKey,
-        _context: &JobContext<Self::Progress>,
-    ) -> Result<Self::Output, String> {
-        approve_inspection(&key.path)?;
-        if let Some(info) = inspection_cache()
-            .get(&key)
-            .filter(|info| {
-                file_kind(&key.path) != Some(FileKind::Visual(VisualMediaKind::Ebi))
-                    && info.snapshot.ensure_current().is_ok()
-            })
-            .cloned()
-        {
-            return Ok(info);
-        }
-        let info = inspect(
-            key.path.clone(),
-            CanvasSize {
-                width: key.canvas_width,
-                height: key.canvas_height,
-            },
-            Time::from_nanos_i128(key.default_visual_duration_nanos),
-        )?;
-        inspection_cache().insert(key, info.clone());
-        Ok(info)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -219,20 +169,60 @@ pub fn request_inspection(
     path: PathBuf,
     canvas_size: CanvasSize,
     default_visual_duration: Time,
-) -> Subscription<InspectionKey, (), MediaInfo> {
+) -> Arc<Inspection> {
+    static ACTIVE: OnceLock<Mutex<HashMap<InspectionKey, Weak<Inspection>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<InspectionKey, Arc<MediaInfo>>>> = OnceLock::new();
     let key = InspectionKey {
         path,
         canvas_width: canvas_size.width,
         canvas_height: canvas_size.height,
         default_visual_duration_nanos: default_visual_duration.as_nanos_i128(),
     };
-    INSPECTIONS
-        .get_or_init(|| {
-            let host = ProcessHost::bounded(MEDIA_INSPECTION_THREADS);
-            Pipeline::new(MediaInspector, move |job| host.schedule(job))
-        })
-        .request(key)
-        .1
+    let mut active = ACTIVE
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("active inspections poisoned");
+    if let Some(job) = active.get(&key).and_then(Weak::upgrade)
+        && !job.has_result()
+    {
+        return job;
+    }
+    active.retain(|_, job| job.strong_count() != 0);
+    let request = key.clone();
+    let job = Arc::new(shrimply_dependency_queue::enqueue_setup(
+        "Inspect imported media",
+        move |_| {
+            approve_inspection(&request.path)?;
+            let cache = CACHE.get_or_init(Mutex::default);
+            let reusable = file_kind(&request.path) != Some(FileKind::Visual(VisualMediaKind::Ebi));
+            if reusable {
+                let cached = cache
+                    .lock()
+                    .expect("inspection cache poisoned")
+                    .get(&request)
+                    .cloned();
+                if let Some(info) = cached
+                    && info.snapshot.ensure_current().is_ok()
+                {
+                    return Ok(info);
+                }
+            }
+            let info = Arc::new(inspect(
+                request.path.clone(),
+                canvas_size,
+                default_visual_duration,
+            )?);
+            if reusable && !shrimply_dependency_queue::pending() {
+                cache
+                    .lock()
+                    .expect("inspection cache poisoned")
+                    .insert(request.clone(), info.clone());
+            }
+            Ok(info)
+        },
+    ));
+    active.insert(key, Arc::downgrade(&job));
+    job
 }
 
 fn media_extension(path: &Path) -> Option<&str> {

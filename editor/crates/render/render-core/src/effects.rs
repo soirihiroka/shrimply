@@ -122,17 +122,17 @@ pub enum BufferSlot {
     Scratch,
 }
 
-/// Inline uniform byte buffer (max kernel struct is 44 bytes).
+/// Inline uniform arguments, up to the 20 words of a corner pin.
 #[derive(Clone, Copy)]
 pub struct PackedBytes {
-    buf: [u8; 48],
+    buf: [u8; 80],
     len: u8,
 }
 
 impl PackedBytes {
     const fn new() -> Self {
         Self {
-            buf: [0; 48],
+            buf: [0; 80],
             len: 0,
         }
     }
@@ -162,15 +162,66 @@ impl PackedBytes {
     }
 }
 
+/// Word order follows ColorGradingSettings in ika_types.slang. Reflected
+/// fields account for backend padding before the four-component vectors.
+pub fn grading_settings(e: &crate::ColorGradingSpec) -> Vec<[u8; 4]> {
+    let (lut_size, is_3d, min, inv) = e.lut_layout();
+    let mut words = Vec::new();
+    words.extend(
+        [
+            e.exposure,
+            e.highlight_recovery,
+            e.contrast,
+            e.midpoint,
+            e.highlights,
+            e.shadows,
+            e.saturation,
+            e.lut_intensity,
+        ]
+        .map(f32::to_ne_bytes),
+    );
+    words.extend(e.wb_gains().map(f32::to_ne_bytes));
+    words.extend(
+        [
+            e.input_transfer as u32,
+            e.output_transfer as u32,
+            lut_size,
+            is_3d,
+        ]
+        .map(u32::to_ne_bytes),
+    );
+    for values in [min, inv] {
+        words.extend(values.map(f32::to_ne_bytes));
+    }
+    for [r, g, b] in [e.lift, e.gamma, e.gain, e.offset] {
+        words.extend([r, g, b, 0.].map(f32::to_ne_bytes));
+    }
+    words.extend(
+        [
+            e.hue_shift,
+            e.vibrance,
+            e.mix,
+            e.hue_center,
+            e.hue_range,
+            e.luma_min,
+            e.luma_max,
+        ]
+        .map(f32::to_ne_bytes),
+    );
+    words.extend(
+        [
+            e.input_gamut as u32,
+            e.output_gamut as u32,
+            u32::from(e.lut_before_grade),
+        ]
+        .map(u32::to_ne_bytes),
+    );
+    words
+}
+
 pub enum Value {
     Buffer(BufferSlot),
     Bytes(PackedBytes),
-    ChannelMixer(panko::Mat3),
-    CornerPin {
-        parameters: CornerPin,
-        width: u32,
-        height: u32,
-    },
 }
 
 fn pack(build: impl FnOnce(&mut PackedBytes)) -> Value {
@@ -450,11 +501,15 @@ impl PixelEffect {
                     ("input", Buffer(Input)),
                     (
                         "params",
-                        Value::CornerPin {
-                            parameters,
-                            width,
-                            height,
-                        },
+                        pack(|b| {
+                            for point in parameters.corners {
+                                b.f32s(&point.to_array());
+                            }
+                            b.u32(width)
+                                .u32(height)
+                                .f32s(&parameters.inverse_homography.to_cols_array())
+                                .f32(parameters.perspective);
+                        }),
                     ),
                     ("out", Buffer(Output)),
                     ("out_len", vu64(count)),
@@ -582,7 +637,12 @@ impl PixelEffect {
             Self::ChannelMixer(m) => one(
                 "channel_mixer",
                 io_s(),
-                [("params", Value::ChannelMixer(m))],
+                [(
+                    "params",
+                    pack(|b| {
+                        b.f32s(&m.to_cols_array());
+                    }),
+                )],
             ),
             Self::ColorizeDuotone(p) => one(
                 "colorize_duotone",

@@ -133,11 +133,34 @@ impl Request {
         + Send
         + 'static,
     ) -> Result<Job<Completion>, String> {
-        Job::spawn(
-            move |cancelled, progress| {
-                let started = Instant::now();
-                let path = output::ensure_extension(path, self.extension());
-                crate::ensure_output_is_not_an_asset(&project, &path)?;
+        let started = Instant::now();
+        let path = output::ensure_extension(path, self.extension());
+        let include_audio = match &self {
+            Self::Video(cfg) => cfg.common.include_audio,
+            Self::Audio(_) => true,
+            Self::Subtitles(_) => false,
+        };
+        let audio_only = matches!(self, Self::Audio(_));
+        Job::spawn_after(
+            move |cancelled| async move {
+                let (mut project, path) = tokio::task::spawn_blocking(move || {
+                    crate::ensure_output_is_not_an_asset(&project, &path)?;
+                    let project = if audio_only {
+                        selected_audio.unwrap_or(project)
+                    } else {
+                        project
+                    };
+                    Ok::<_, String>((project, path))
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                if include_audio {
+                    shrimply_audio_engine::streaming::prepare_offline(&mut project, cancelled)
+                        .await?;
+                }
+                Ok((project, path))
+            },
+            move |(project, path), cancelled, progress| {
                 let (paths, title) = match self {
                     Self::Video(mut cfg) => {
                         cfg.common.path = path.clone();
@@ -153,7 +176,6 @@ impl Request {
                         (vec![path], title)
                     }
                     Self::Audio(format) => {
-                        let project = selected_audio.unwrap_or(project);
                         audio::export_with_progress(&project, &path, format, |event| {
                             progress(event);
                             !cancelled.load(Ordering::Acquire)

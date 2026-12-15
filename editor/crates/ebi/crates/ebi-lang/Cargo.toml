@@ -22,8 +22,11 @@ ebi-render = { workspace = true, optional = true }
 url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-dependency-queue.workspace = true
 shrimply-asset.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio.workspace = true
 
 [[bench]]
 name = "headless"

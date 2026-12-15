@@ -96,50 +96,59 @@ impl ClipIndex {
             .seek(SeekFrom::Start(0))
             .map_err(|_| "Failed to rewind BRAW stream")?;
 
-        let mut moov_bytes = None;
-        let mut pos = 0_u64;
+        let mut pos = 0;
         while pos + 8 <= total_len {
-            let mut hdr = [0_u8; 8];
             reader
                 .seek(SeekFrom::Start(pos))
                 .map_err(|_| "Failed to seek atom")?;
+            let mut hdr = [0; 16];
+            let len = (total_len - pos).min(16) as usize;
             reader
-                .read_exact(&mut hdr)
+                .read_exact(&mut hdr[..len])
                 .map_err(|_| "Truncated atom header")?;
-            let raw_size = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
-            let tag = [hdr[4], hdr[5], hdr[6], hdr[7]];
-            let (atom_size, header_size) = match raw_size {
-                0 => (total_len - pos, 8_u64),
-                1 => {
-                    let mut ext = [0_u8; 8];
-                    reader
-                        .read_exact(&mut ext)
-                        .map_err(|_| "Truncated extended atom size")?;
-                    (u64::from_be_bytes(ext), 16_u64)
-                }
-                n => (u64::from(n), 8_u64),
-            };
-            if atom_size < header_size || pos + atom_size > total_len {
-                return Err("Invalid QuickTime atom size");
-            }
-            if &tag == b"moov" {
-                let payload_len = usize::try_from(atom_size - header_size)
-                    .map_err(|_| "moov box exceeds memory limit")?;
-                if payload_len > 64 * 1024 * 1024 {
-                    return Err("moov box exceeds 64 MiB limit");
-                }
-                let mut buf = vec![0_u8; payload_len];
+            let (moov, range) = Self::atom(pos, total_len, &hdr[..len])?;
+            if moov {
+                let mut buf = vec![0; (range.end - range.start) as usize];
+                reader
+                    .seek(SeekFrom::Start(range.start))
+                    .map_err(|_| "Failed to seek moov box")?;
                 reader
                     .read_exact(&mut buf)
                     .map_err(|_| "Failed to read moov box")?;
-                moov_bytes = Some(buf);
-                break;
+                return parse_moov(&buf);
             }
-            pos += atom_size;
+            pos = range.end;
         }
+        Err("Missing moov box in BRAW container")
+    }
 
-        let moov = moov_bytes.ok_or("Missing moov box in BRAW container")?;
-        parse_moov(&moov)
+    /// Walk top-level QuickTime atoms without fetching the video payload.
+    pub fn atom(
+        pos: u64,
+        total_len: u64,
+        header: &[u8],
+    ) -> Result<(bool, std::ops::Range<u64>), &'static str> {
+        let hdr = header.first_chunk::<8>().ok_or("Truncated atom header")?;
+        let (size, offset) = match u32::from_be_bytes(hdr[..4].try_into().unwrap()) {
+            0 => (total_len.saturating_sub(pos), 8),
+            1 => (
+                u64::from_be_bytes(
+                    *header[8..]
+                        .first_chunk::<8>()
+                        .ok_or("Truncated extended atom size")?,
+                ),
+                16,
+            ),
+            n => (u64::from(n), 8),
+        };
+        if size < offset || size > total_len.saturating_sub(pos) {
+            return Err("Invalid QuickTime atom size");
+        }
+        let moov = &hdr[4..] == b"moov";
+        if moov && size - offset > 64 * 1024 * 1024 {
+            return Err("moov box exceeds 64 MiB limit");
+        }
+        Ok((moov, pos + offset..pos + size))
     }
 
     /// Return the rational frame rate as `(numerator, denominator)`.

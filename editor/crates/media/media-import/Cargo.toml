@@ -28,6 +28,7 @@ percent-encoding = "2"
 roxmltree.workspace = true
 serde_json.workspace = true
 shrimply-pdf.workspace = true
+shrimply-dependency-queue.workspace = true
 shrimply-resource-pipeline = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-layered-image-loader.workspace = true

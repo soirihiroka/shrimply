@@ -123,7 +123,6 @@ pub(super) struct PendingRequests {
 pub(crate) struct ExternalContentState {
     drop_preview: Option<drop_preview::DropPreview>,
     pub(crate) imports: crate::import_queue::ImportQueue,
-    pub(crate) downloads: std::collections::VecDeque<crate::external_content::PendingDownload>,
     pub(crate) import_events:
         std::collections::VecDeque<crate::external_content::ExternalImportEvent>,
     pub(crate) owned_files:
@@ -535,7 +534,7 @@ impl Scene {
 
     fn tracks_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.media_refresh.beats.get() || !self.external.downloads.is_empty() {
+        if self.media_refresh.beats.get() {
             return true;
         }
         self.active_caption_speech.is_some()

@@ -244,26 +244,6 @@ impl Drop for ButtonRecord {
     }
 }
 
-#[derive(Clone, Copy)]
-enum RippleAction {
-    Start(Vec2),
-    End,
-    Cancel,
-}
-
-impl ButtonRecord {
-    fn ripple(&mut self, action: RippleAction) {
-        match action {
-            RippleAction::Start(offset) => self.animation.begin_ripple(offset),
-            RippleAction::End => self.animation.end_ripple(),
-            RippleAction::Cancel => self.animation.cancel_ripple(),
-        }
-        if let Some(owner) = self.owner.upgrade() {
-            owner.mark();
-        }
-    }
-}
-
 struct ControlEntry<A> {
     label: Option<Rc<str>>,
     button: Option<ButtonRecord>,
@@ -446,10 +426,12 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         stateful
     }
 
-    fn button_mut(&mut self, depth: usize, action: A) -> Option<&mut ButtonRecord> {
-        self.entries
-            .get_mut(&(depth, action))
-            .and_then(|entry| entry.button.as_mut())
+    fn button_animation_mut(&mut self, depth: usize, action: A) -> Option<&mut Animation> {
+        let button = self.entries.get_mut(&(depth, action))?.button.as_mut()?;
+        if let Some(owner) = button.owner.upgrade() {
+            owner.mark();
+        }
+        Some(&mut button.animation)
     }
 
     fn owner(&self) -> Weak<view::Dirty> {
@@ -766,12 +748,8 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                 jelly.release(Instant::now(), slider);
             }
         }
-        if let Some(button) = previous.and_then(|action| self.button_mut(depth, action)) {
-            button.ripple(if cancel {
-                RippleAction::Cancel
-            } else {
-                RippleAction::End
-            });
+        if let Some(button) = previous.and_then(|action| self.button_animation_mut(depth, action)) {
+            button.end_ripple();
         }
     }
 
@@ -861,9 +839,9 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                         .unwrap_or(Vec2::ZERO);
                     if let Some(button) = self
                         .captured()
-                        .and_then(|action| self.button_mut(self.depth, action))
+                        .and_then(|action| self.button_animation_mut(self.depth, action))
                     {
-                        button.ripple(RippleAction::Start(offset));
+                        button.begin_ripple(offset);
                     }
                 }
             }
@@ -892,10 +870,10 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             if matches!(
                 event,
                 ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
-            ) && let Some(button) = self.button_mut(self.depth, action)
+            ) && let Some(button) = self.button_animation_mut(self.depth, action)
             {
-                button.ripple(RippleAction::Start(Vec2::ZERO));
-                button.ripple(RippleAction::End);
+                button.begin_ripple(Vec2::ZERO);
+                button.end_ripple();
             }
             if let Some(handler) = handler {
                 handler();

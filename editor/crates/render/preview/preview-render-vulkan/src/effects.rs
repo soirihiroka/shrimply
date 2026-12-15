@@ -624,8 +624,7 @@ fn apply_color_grading(
         .as_ref()
         .map(|lut| sources.lut(renderer, lut))
         .transpose()?;
-    let wb = e.wb_gains();
-    let (lut_size, lut_is_3d, dmin, dinv) = e.lut_layout();
+    let settings = shrimply_render_core::effects::grading_settings(e);
     let out = dispatch_rgba(
         renderer,
         size,
@@ -638,66 +637,12 @@ fn apply_color_grading(
                 .set_val("width", size.0)?
                 .set_val("height", size.1)?
                 .set_opt_buffer("lut_data", lut_buf.as_ref())?;
-            for (field, value) in [
-                ("settings.exposure", e.exposure),
-                ("settings.highlight_recovery", e.highlight_recovery),
-                ("settings.contrast", e.contrast),
-                ("settings.midpoint", e.midpoint),
-                ("settings.highlights", e.highlights),
-                ("settings.shadows", e.shadows),
-                ("settings.saturation", e.saturation),
-                ("settings.lut_intensity", e.lut_intensity),
-                ("settings.wb_r", wb[0]),
-                ("settings.wb_g", wb[1]),
-                ("settings.wb_b", wb[2]),
-                ("settings.lut_domain_min_r", dmin[0]),
-                ("settings.lut_domain_min_g", dmin[1]),
-                ("settings.lut_domain_min_b", dmin[2]),
-                ("settings.lut_domain_inv_r", dinv[0]),
-                ("settings.lut_domain_inv_g", dinv[1]),
-                ("settings.lut_domain_inv_b", dinv[2]),
-                ("settings.hue_shift", e.hue_shift),
-                ("settings.vibrance", e.vibrance),
-                ("settings.mix", e.mix),
-                ("settings.hue_center", e.hue_center),
-                ("settings.hue_range", e.hue_range),
-                ("settings.luma_min", e.luma_min),
-                ("settings.luma_max", e.luma_max),
-            ] {
-                args.set(field, &value.to_ne_bytes())?;
-            }
-            for (field, value) in [
-                ("settings.input_transfer", e.input_transfer as u32),
-                ("settings.output_transfer", e.output_transfer as u32),
-                ("settings.lut_size", lut_size),
-                ("settings.lut_is_3d", lut_is_3d),
-                ("settings.input_gamut", e.input_gamut as u32),
-                ("settings.output_gamut", e.output_gamut as u32),
-                ("settings.lut_before_grade", u32::from(e.lut_before_grade)),
-            ] {
-                args.set(field, &value.to_ne_bytes())?;
-            }
-            for (field, [r, g, b]) in [
-                ("settings.lift", e.lift),
-                ("settings.gamma", e.gamma),
-                ("settings.gain", e.gain),
-                ("settings.offset", e.offset),
-            ] {
-                args.set(field, [r, g, b, 0.0].map(f32::to_ne_bytes).as_flattened())?;
-            }
+            args.set("settings", settings.as_flattened())?;
             Ok(())
         },
         submissions,
     )?;
     Ok((state, out))
-}
-
-fn subfield<'a>(buf: &'a mut String, prefix: &str, field: &str) -> &'a str {
-    buf.clear();
-    buf.push_str(prefix);
-    buf.push('.');
-    buf.push_str(field);
-    buf.as_str()
 }
 
 fn apply_pixels(
@@ -719,7 +664,6 @@ fn apply_pixels(
         .and_then(|n| n.checked_mul(size_of::<u32>()))
         .ok_or("Effect buffer size overflow")?;
     let mut stages = Vec::new();
-    let mut name_buf = String::new();
     for effect in effects {
         let output = renderer.allocate(bytes)?;
         let scratch_bytes = bytes
@@ -745,28 +689,6 @@ fn apply_pixels(
                     }
                     Value::Bytes(packed) => {
                         args.set(name, packed.as_slice())?;
-                    }
-                    Value::ChannelMixer(m) => {
-                        args.set_matrix3(subfield(&mut name_buf, name, "matrix"), m)?;
-                    }
-                    Value::CornerPin {
-                        parameters,
-                        width,
-                        height,
-                    } => {
-                        for (i, c) in parameters.corners.iter().enumerate() {
-                            args.set_val(&format!("{name}.corners[{i}]"), c.to_array())?;
-                        }
-                        args.set_val(subfield(&mut name_buf, name, "width"), width)?
-                            .set_val(subfield(&mut name_buf, name, "height"), height)?
-                            .set_matrix3(
-                                subfield(&mut name_buf, name, "inverse_homography"),
-                                parameters.inverse_homography,
-                            )?
-                            .set_val(
-                                subfield(&mut name_buf, name, "perspective"),
-                                parameters.perspective,
-                            )?;
                     }
                 }
             }

@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
+use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde::Serialize;
 
 #[path = "../../../../vendor/cargo-dependency-queue/dependency_queue.rs"]
@@ -12,12 +13,29 @@ use serde::Serialize;
 mod dependency_queue;
 pub use dependency_queue::DependencyQueue;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod inputs;
+#[cfg(not(target_arch = "wasm32"))]
+pub use inputs::{Deferred, Inputs, defer, evaluate, pending, prepare};
+#[cfg(not(target_arch = "wasm32"))]
+mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub use runtime::{enqueue, enqueue_cpu, enqueue_setup};
+
 #[derive(Clone, Copy)]
 pub struct Dependency(usize);
 
 pub struct Output<T>(usize, Arc<Mutex<Option<T>>>);
 
 impl<T> Output<T> {
+    fn writer(&self) -> impl FnOnce(Result<T, String>) -> Result<(), String> + use<T> {
+        let slot = self.1.clone();
+        move |result| {
+            *slot.lock().unwrap() = Some(result?);
+            Ok(())
+        }
+    }
+
     pub fn completion(&self) -> Dependency {
         Dependency(self.0)
     }
@@ -56,13 +74,7 @@ pub struct Scheduler<'a, P> {
 impl<'a, P> Default for Scheduler<'a, P> {
     fn default() -> Self {
         Self {
-            state: State {
-                graph: DependencyQueue::new(),
-                ready: Default::default(),
-                progress: Vec::new(),
-                unfinished: 0,
-                failure: None,
-            },
+            state: State::default(),
             caller: HashMap::new(),
             worker: HashMap::new(),
         }
@@ -77,14 +89,9 @@ impl<'a, P: 'a> Scheduler<'a, P> {
         task: impl FnOnce(&TaskContext<'_, P>) -> Result<T, String> + 'a,
     ) -> Output<T> {
         let out = self.state.register(label, 0, dependencies);
-        let slot = Arc::clone(&out.1);
-        self.caller.insert(
-            out.0,
-            Box::new(move |ctx| {
-                *slot.lock().unwrap() = Some(task(ctx)?);
-                Ok(())
-            }),
-        );
+        let write = out.writer();
+        self.caller
+            .insert(out.0, Box::new(move |ctx| write(task(ctx))));
         out
     }
 
@@ -95,14 +102,9 @@ impl<'a, P: 'a> Scheduler<'a, P> {
         task: impl FnOnce(&TaskContext<'_, P>) -> Result<T, String> + Send + 'a,
     ) -> Output<T> {
         let out = self.state.register(label, 1, dependencies);
-        let slot = Arc::clone(&out.1);
-        self.worker.insert(
-            out.0,
-            Box::new(move |ctx| {
-                *slot.lock().unwrap() = Some(task(ctx)?);
-                Ok(())
-            }),
-        );
+        let write = out.writer();
+        self.worker
+            .insert(out.0, Box::new(move |ctx| write(task(ctx))));
         out
     }
 
@@ -114,9 +116,7 @@ impl<'a, P: 'a> Scheduler<'a, P> {
     where
         P: Send,
     {
-        self.state.graph.queue_finished();
-        self.state.enqueue_ready();
-        progress(&self.state.progress);
+        self.state.begin(&mut progress);
         let worker_count = workers.get().min(self.worker.len());
         let worker = Mutex::new(self.worker);
         let shared: Shared<'_, P> = Mutex::new((self.state, Box::new(progress)));
@@ -151,6 +151,95 @@ impl<'a, P: 'a> Scheduler<'a, P> {
     }
 }
 
+type AsyncOp<'a> = BoxFuture<'a, (usize, Result<(), String>)>;
+
+/// Dependency-ordered futures driven by the caller's executor. Dropping the
+/// run future or failing a task drops all outstanding work.
+#[derive(Default)]
+pub struct AsyncScheduler<'a> {
+    state: State<()>,
+    tasks: Vec<Option<AsyncOp<'a>>>,
+}
+
+impl<'a> AsyncScheduler<'a> {
+    pub fn schedule<T: Send + 'a>(
+        &mut self,
+        label: &'static str,
+        dependencies: impl IntoIterator<Item = Dependency>,
+        task: impl Future<Output = Result<T, String>> + Send + 'a,
+    ) -> Output<T> {
+        let out = self.state.register(label, 0, dependencies);
+        let job = out.0;
+        let write = out.writer();
+        self.tasks.push(Some(Box::pin(async move {
+            let result = AssertUnwindSafe(task)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| Err("A scheduled task panicked".into()));
+            (job, write(result))
+        })));
+        out
+    }
+
+    pub async fn run(
+        mut self,
+        concurrency: NonZeroUsize,
+        mut progress: impl FnMut(&[Progress<()>]) + Send,
+    ) -> Result<(), String> {
+        self.state.begin(&mut progress);
+        let mut active = FuturesUnordered::new();
+        while self.state.unfinished > 0 {
+            while active.len() < concurrency.get()
+                && let Some(job) = self.state.ready[0].pop_front()
+            {
+                self.state.progress[job].status = Status::Running;
+                progress(&self.state.progress);
+                active.push(self.tasks[job].take().expect("ready async task"));
+            }
+            let (job, result) = active
+                .next()
+                .await
+                .expect("unfinished task must be reachable");
+            self.state.finish(job, result);
+            progress(&self.state.progress);
+            if let Some(error) = self.state.failure.take() {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AsyncScheduler<'static> {
+    /// Consume a completed input on a worker without blocking the executor.
+    pub fn then_cpu<I: Send + 'static, T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        input: Output<I>,
+        work: impl FnOnce(I) -> Result<T, String> + Send + 'static,
+    ) -> Output<T> {
+        self.schedule(
+            label,
+            [input.completion()],
+            runtime::cpu(move || work(input.take())),
+        )
+    }
+
+    /// Submit an owned graph as one cancellable job. Child tasks run within its slot.
+    pub fn submit<T: Send + 'static>(
+        self,
+        output: Output<T>,
+    ) -> shrimply_resource_pipeline::process::ProcessTask<T> {
+        let label = self.state.progress[output.0].label;
+        let concurrency = NonZeroUsize::new(self.tasks.len()).expect("graph has an output");
+        enqueue(label, move |_| async move {
+            self.run(concurrency, |_| {}).await?;
+            Ok(output.take())
+        })
+    }
+}
+
 struct State<P> {
     graph: DependencyQueue<usize, (), usize>,
     ready: [VecDeque<usize>; 2],
@@ -159,7 +248,40 @@ struct State<P> {
     failure: Option<String>,
 }
 
+impl<P> Default for State<P> {
+    fn default() -> Self {
+        Self {
+            graph: DependencyQueue::new(),
+            ready: Default::default(),
+            progress: Vec::new(),
+            unfinished: 0,
+            failure: None,
+        }
+    }
+}
+
 impl<P> State<P> {
+    fn begin(&mut self, progress: &mut impl FnMut(&[Progress<P>])) {
+        self.graph.queue_finished();
+        self.enqueue_ready();
+        progress(&self.progress);
+    }
+
+    fn finish(&mut self, job: usize, result: Result<(), String>) {
+        self.unfinished -= 1;
+        match result {
+            Ok(()) => {
+                self.progress[job].status = Status::Complete;
+                self.graph.finish(&job, &());
+                self.enqueue_ready();
+            }
+            Err(error) => {
+                self.progress[job].status = Status::Failed;
+                self.failure.get_or_insert(error);
+            }
+        }
+    }
+
     fn register<T>(
         &mut self,
         label: &'static str,
@@ -255,18 +377,7 @@ fn execute<P>(
 
             let mut g = shared.lock().unwrap();
             let (state, notify) = &mut *g;
-            state.unfinished -= 1;
-            match result {
-                Ok(()) => {
-                    state.progress[job].status = Status::Complete;
-                    state.graph.finish(&job, &());
-                    state.enqueue_ready();
-                }
-                Err(error) => {
-                    state.progress[job].status = Status::Failed;
-                    state.failure.get_or_insert(error);
-                }
-            }
+            state.finish(job, result);
             wake.notify_all();
             notify(&state.progress);
         }

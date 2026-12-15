@@ -29,7 +29,9 @@ pub(super) fn executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let url = format!(
         "https://github.com/astral-sh/uv/releases/download/{VERSION}/uv-x86_64-pc-windows-msvc.zip"
     );
-    let download = shrimply_asset::remote::load(&url, ARCHIVE_BYTES)?;
+    let download = shrimply_dependency_queue::defer(url.clone(), async move {
+        shrimply_asset::remote::load(&url, ARCHIVE_BYTES).await
+    })?;
     if download.fingerprint != ARCHIVE_SHA256 {
         return Err("uv archive checksum mismatch".into());
     }

@@ -1230,9 +1230,12 @@ impl App {
                     self.refresh_catalog();
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                self.begin_file_op("Deleting project…", move || {
-                    Event::ProjectDeleted(launcher::delete_project(&entry))
-                });
+                self.begin_file_op(
+                    "Deleting project…",
+                    nori_signals::run_blocking(move || {
+                        Event::ProjectDeleted(launcher::delete_project(&entry))
+                    }),
+                );
             }
             Command::SettingsApply(command) => self.apply_settings_command(command, None)?,
             Command::ExportSet(key, value) => self.export_set(&key, &value),
@@ -1361,8 +1364,8 @@ impl App {
                 self.load_event(event, event_loop);
             }
             PathAction::MediaSync(sync, MediaSyncAction::Download) => {
-                self.begin_file_op("Downloading…", move || {
-                    Event::MediaDownloaded(sync.download(&path))
+                self.begin_file_op("Downloading…", async move {
+                    Event::MediaDownloaded(sync.download(&path).await)
                 });
             }
             PathAction::MediaSync(sync, _) => {

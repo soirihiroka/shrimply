@@ -13,7 +13,11 @@ use shrimply_project_document::{
     },
     source_events::ClipContext,
 };
-use std::sync::Arc;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 mod frame;
 pub mod inspection;
@@ -30,62 +34,116 @@ struct Revision {
     clip: ClipContext,
     files: BrowserSources,
     viewport: Viewport,
-    snapshot: Snapshot,
+    snapshot: OnceCell<Snapshot>,
+    scene: OnceCell<Result<Scene, String>>,
+}
+
+impl Revision {
+    fn prepare(&self, entry: &str, engine: &mut Engine) -> &Snapshot {
+        self.snapshot.get_or_init(|| {
+            engine.viewport = self.viewport.clone();
+            engine.available_duration = Some(self.clip.time_extent().seconds);
+            let (prepared, diagnostic) =
+                match engine.prepare_json(entry, &self.files, self.clip.parameters()) {
+                    Ok(prepared) => {
+                        frame::publish(&self.clip, &prepared);
+                        (Some(Arc::new(prepared)), None)
+                    }
+                    Err(error) => (None, Some(error)),
+                };
+            Snapshot {
+                prepared,
+                diagnostic,
+                preparing: false,
+            }
+        })
+    }
 }
 
 #[derive(Default)]
 pub struct Preparation {
-    revision: Option<Revision>,
-    engine: Option<Box<Engine>>,
+    revision: Option<Rc<Revision>>,
+    engine: Rc<RefCell<Box<Engine>>>,
+    awaiting_snapshot: bool,
 }
 
 impl Preparation {
-    pub fn snapshot(
+    fn update(
         &mut self,
         item: &VideoItem,
-        viewport: Viewport,
+        viewport: &Viewport,
         files: &ProjectSources,
-    ) -> Result<Snapshot, String> {
+        prepare_scene: bool,
+    ) -> Result<bool, String> {
         let canvas = CanvasSize {
             width: viewport.width,
             height: viewport.height,
         };
         if let Some(current) = &self.revision
             && current.clip.matches(item, canvas)
-            && current.viewport == viewport
+            && current.viewport == *viewport
             && Arc::ptr_eq(&current.files.0.text, &files.text)
             && current.files.0.asset_revision == files.asset_revision
             && Arc::ptr_eq(&current.files.0.assets, &files.assets)
         {
-            return Ok(current.snapshot.clone());
+            return Ok(false);
         }
         let entry = item
             .project_text_path()
-            .ok_or("Ebi source is not embedded in this project")?;
-        let clip = ClipContext::for_item(item, canvas).ok_or("Expected an Ebi clip")?;
-        let files = BrowserSources(files.clone());
-        let engine = self.engine.get_or_insert_with(Default::default);
-        engine.viewport = viewport.clone();
-        engine.available_duration = Some(clip.time_extent().seconds);
-        let (prepared, diagnostic) = match engine.prepare_json(entry, &files, clip.parameters()) {
-            Ok(prepared) => {
-                frame::publish(&clip, &prepared);
-                (Some(Arc::new(prepared)), None)
-            }
-            Err(error) => (None, Some(error)),
-        };
-        let snapshot = Snapshot {
-            prepared,
-            diagnostic,
-            preparing: false,
-        };
-        self.revision = Some(Revision {
-            clip,
-            files,
-            viewport,
-            snapshot: snapshot.clone(),
+            .ok_or("Ebi source is not embedded in this project")?
+            .to_owned();
+        let revision = Rc::new(Revision {
+            clip: ClipContext::for_item(item, canvas).ok_or("Expected an Ebi clip")?,
+            files: BrowserSources(files.clone()),
+            viewport: viewport.clone(),
+            snapshot: OnceCell::new(),
+            scene: OnceCell::new(),
         });
-        Ok(snapshot)
+        let pending = Rc::downgrade(&revision);
+        self.revision = Some(revision);
+        let engine = self.engine.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            // Superseded revisions never publish events or replace the current scene.
+            let Some(revision) = pending.upgrade() else {
+                return;
+            };
+            let state = revision.prepare(&entry, &mut engine.borrow_mut());
+            if prepare_scene && let Some(prepared) = &state.prepared {
+                let _ = revision.scene.set(frame::prepare_scene(prepared, canvas));
+            }
+            shrimply_resource_pipeline::process::notify_change();
+        });
+        Ok(true)
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if self.awaiting_snapshot
+            && self
+                .revision
+                .as_ref()
+                .is_some_and(|revision| revision.snapshot.get().is_some())
+        {
+            self.awaiting_snapshot = false;
+            return true;
+        }
+        false
+    }
+
+    pub fn snapshot(
+        &mut self,
+        item: &VideoItem,
+        viewport: Viewport,
+        files: &ProjectSources,
+    ) -> Result<Snapshot, String> {
+        self.update(item, &viewport, files, false)?;
+        let revision = self.revision.as_ref().expect("Ebi revision");
+        let state = revision.snapshot.get();
+        self.awaiting_snapshot = state.is_none();
+        Ok(state.cloned().unwrap_or(Snapshot {
+            prepared: None,
+            diagnostic: None,
+            preparing: true,
+        }))
     }
 }
 
@@ -93,7 +151,6 @@ impl Preparation {
 pub struct Source {
     preparation: Preparation,
     renderer: Renderer,
-    scene: Option<(String, CanvasSize, Arc<Scene>, bool)>,
     output: Option<wgpu::TextureView>,
     inspection: Option<(Arc<inspection::FrameSource>, Arc<Recording>)>,
     pending: bool,
@@ -146,30 +203,42 @@ impl Source {
         self.pending = false;
         let size = project.canvas_size;
         let viewport = reflection::viewport(size.width, size.height, project.fps);
-        let state =
-            self.preparation
-                .snapshot(item, viewport.clone(), &project.project_sources())?;
-        if let Some(error) = state.diagnostic {
+        if self
+            .preparation
+            .update(item, &viewport, &project.project_sources(), true)?
+        {
+            self.renderer.clear_cache();
+            *self.decoder_mut() = ika::video::BrowserDecoder::for_scene();
+            self.renderer
+                .set_video_webgpu(gpu.device().clone(), gpu.queue().clone(), true);
+        }
+        let revision = self.preparation.revision.as_ref().expect("Ebi revision");
+        let Some(state) = revision.snapshot.get() else {
+            self.pending = true;
+            return Ok(());
+        };
+        if let Some(error) = &state.diagnostic {
             // The inspector displays the diagnostic. Keep the last good frame
             // while the author edits and never encode that frame in its place.
-            return if mode == VideoMode::Export {
+            return if mode == VideoMode::Export || self.view().is_none() {
                 Err(error.to_string())
             } else {
                 Ok(())
             };
         }
-        let prepared = state.prepared.ok_or("Ebi scene is unavailable")?;
+        let prepared = state.prepared.clone().ok_or("Ebi scene is unavailable")?;
         let Some(time) = frame::sample_time(item, position, &prepared) else {
             self.visible = false;
             self.inspection = None;
             return Ok(());
         };
-        if self.scene.is_none() {
-            *self.decoder_mut() = ika::video::BrowserDecoder::for_scene();
-            self.renderer
-                .set_video_webgpu(gpu.device().clone(), gpu.queue().clone(), true);
-        }
-        let recording = self.record_frame(&prepared, time, None, size, mode)?;
+        let scene = revision
+            .scene
+            .get()
+            .expect("prepared Ebi scene")
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let recording = frame::record(&mut self.renderer, scene, time, mode)?;
         self.pending = if mode != VideoMode::Playback {
             self.renderer.video_pending()
         } else {

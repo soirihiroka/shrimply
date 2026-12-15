@@ -79,3 +79,49 @@ pub fn resolve(
         invert: mask.invert,
     }
 }
+
+impl ResolvedShapeAlphaMask {
+    pub fn filter(
+        &self,
+        size: [u32; 2],
+        state: shrimply_render_core::effects::SpatialState,
+        device: panko::Affine2,
+        has_base: bool,
+    ) -> Result<shrimply_render_core::webgpu::compute::Filter, String> {
+        let inverse = branch(state.transform, 1., 1.)?.canvas_to_local
+            * crate::raster_modifiers::affine_matrix(device.inverse());
+        let mut words = Vec::new();
+        words.extend(self.center.to_array().map(f32::to_bits));
+        words.extend(self.size.to_array().map(f32::to_bits));
+        words.push(size[0]);
+        words.extend(inverse.to_cols_array().map(f32::to_bits));
+        words.extend(
+            [
+                state.parameters.source_width as f32,
+                state.parameters.source_height as f32,
+                self.rotation_degrees,
+                self.feather,
+                self.rounding,
+            ]
+            .map(f32::to_bits),
+        );
+        words.extend([
+            self.vertices.len() as u32,
+            self.shape as u32,
+            u32::from(self.invert),
+            u32::from(has_base),
+        ]);
+        let vertices = self
+            .vertices
+            .iter()
+            .flat_map(|v| v.to_array())
+            .flat_map(f32::to_ne_bytes)
+            .collect();
+        Ok(shrimply_render_core::filters::matte(
+            "shape_alpha_mask",
+            size,
+            &words,
+            vertices,
+        ))
+    }
+}

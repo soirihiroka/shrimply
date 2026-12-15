@@ -27,7 +27,7 @@ impl ProjectLink {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use {
-    cache::{MediaCache, MediaReader},
+    cache::MediaCache,
     client::{ProjectClient, RequestError},
     desktop::*,
     shrimply_editing_api::protocol::Presence,

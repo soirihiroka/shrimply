@@ -2,16 +2,17 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    sync::mpsc,
 };
 
 use shrimply_editing_api::imports::dragged_bin_files;
 use shrimply_project_document::project::project_directory;
 
 use super::*;
-use crate::import_queue::{BatchId, Destination, ImportStart, Placement, SourceDeletion};
+use crate::import_queue::{BatchId, Destination, ImportStart, SourceDeletion};
 
-const CLIPBOARD_MEDIA_DIR: &str = "media/clipboard";
+pub(crate) fn clipboard_directory() -> PathBuf {
+    project_directory().join("media/clipboard")
+}
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
 pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
 pub(crate) use shrimply_media_import::OwnedFile;
@@ -44,12 +45,6 @@ pub struct ExternalImportEvent {
     pub retained_paths: Option<Vec<PathBuf>>,
 }
 
-pub(crate) struct PendingDownload {
-    receiver: mpsc::Receiver<Result<(OwnedFile, String), String>>,
-    placement: Placement,
-    batch: BatchId,
-}
-
 fn image_url(text: &str) -> Option<&str> {
     text.lines()
         .map(str::trim)
@@ -78,15 +73,6 @@ pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-fn download_image(url: &str) -> Result<(OwnedFile, String), String> {
-    let source = shrimply_asset::remote::public_source_url(url)?;
-    let response = shrimply_asset::remote::load(url, MAX_CLIPBOARD_IMAGE_BYTES)?;
-    Ok((
-        OwnedFile::new(store_clipboard_image(&response.bytes)?),
-        source,
-    ))
-}
-
 /// URI lists can contain comments and GNOME's copy/cut operation header.
 pub fn uri_paths(text: &str) -> Vec<PathBuf> {
     text.lines()
@@ -111,10 +97,10 @@ pub enum ClipboardContent {
 
 impl ClipboardContent {
     pub fn image(bytes: &[u8]) -> Result<Self, String> {
-        let path = store_clipboard_image(bytes)?;
+        let file = store_clipboard_image(&clipboard_directory(), bytes)?;
         Ok(Self::Files {
-            paths: vec![path.clone()],
-            owned: vec![OwnedFile::new(path)],
+            paths: vec![file.path().to_owned()],
+            owned: vec![file],
         })
     }
 
@@ -133,18 +119,16 @@ impl ClipboardContent {
         validate_dropped_files(&paths)?;
         let mut owned = Vec::new();
         for path in &mut paths {
-            if let Some(staged) = store_clipboard_visual_file(path)?
-                && staged != *path
-            {
-                *path = staged.clone();
-                owned.push(OwnedFile::new(staged));
+            if let Some(staged) = store_clipboard_visual_file(path)? {
+                *path = staged.path().to_owned();
+                owned.push(staged);
             }
         }
         Ok(Self::Files { paths, owned })
     }
 }
 
-pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
+pub(crate) fn store_clipboard_image(directory: &Path, bytes: &[u8]) -> Result<OwnedFile, String> {
     validate_clipboard_image_length(bytes.len())?;
     let invalid = |error| format!("clipboard image is invalid: {error}");
     let extension = match ika::image::codecs::probe_extension(bytes).map_err(invalid)? {
@@ -154,7 +138,7 @@ pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
             "svg"
         }
     };
-    store_clipboard_bytes(bytes, extension)
+    store_clipboard_bytes(directory, bytes, extension)
 }
 
 fn validate_clipboard_image_length(length: usize) -> Result<(), String> {
@@ -167,7 +151,7 @@ fn validate_clipboard_image_length(length: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
+fn store_clipboard_visual_file(path: &Path) -> Result<Option<OwnedFile>, String> {
     use crate::import::VisualMediaKind;
     let Some(kind) = crate::import::image_kind(path) else {
         return Ok(None);
@@ -175,9 +159,9 @@ fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
     if kind == VisualMediaKind::LayeredImage {
         return Ok(None);
     }
-    let directory = project_directory().join(CLIPBOARD_MEDIA_DIR);
+    let directory = clipboard_directory();
     if path.starts_with(&directory) {
-        return Ok(Some(path.to_owned()));
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     File::open(path)
@@ -195,29 +179,31 @@ fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
                 path.display()
             )
         })?;
-    validate_clipboard_image_length(bytes.len())?;
     if matches!(
         kind,
         VisualMediaKind::Image | VisualMediaKind::Gif | VisualMediaKind::Svg
     ) {
-        return store_clipboard_image(&bytes).map(Some);
+        return store_clipboard_image(&directory, &bytes).map(Some);
     }
+    validate_clipboard_image_length(bytes.len())?;
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
         .ok_or("clipboard visual file has no extension")?;
-    store_clipboard_bytes(&bytes, extension).map(Some)
+    store_clipboard_bytes(&directory, &bytes, extension).map(Some)
 }
 
-fn store_clipboard_bytes(bytes: &[u8], extension: &str) -> Result<PathBuf, String> {
-    let directory = project_directory().join(CLIPBOARD_MEDIA_DIR);
-    fs::create_dir_all(&directory)
+fn store_clipboard_bytes(
+    directory: &Path,
+    bytes: &[u8],
+    extension: &str,
+) -> Result<OwnedFile, String> {
+    fs::create_dir_all(directory)
         .map_err(|error| format!("could not create clipboard media directory: {error}"))?;
-    let path = directory.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
-    let partial = OwnedFile::new(path.clone());
-    fs::write(&path, bytes).map_err(|error| format!("could not store clipboard image: {error}"))?;
-    partial.keep();
-    Ok(path)
+    let file = OwnedFile::new(directory.join(format!("{}.{}", uuid::Uuid::new_v4(), extension)));
+    fs::write(file.path(), bytes)
+        .map_err(|error| format!("could not store clipboard image: {error}"))?;
+    Ok(file)
 }
 
 impl crate::scene::Scene {
@@ -292,58 +278,9 @@ impl crate::scene::Scene {
         self.external.imports.confirm_remux(batch, accepted)
     }
 
-    pub(crate) fn download_at(&mut self, url: String, placement: Placement) -> BatchId {
-        let batch = self.external.imports.reserve_batch();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(download_image(&url));
-        });
-        self.external.downloads.push_back(PendingDownload {
-            receiver,
-            placement,
-            batch,
-        });
-        batch
-    }
-
     /// Finish accepted file drops even while the timeline surface is detached.
     pub fn poll_external_content(&mut self) -> bool {
         let mut changed = false;
-        if let Some(download) = self.external.downloads.front() {
-            let received = match download.receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Image download worker stopped unexpectedly".into()))
-                }
-            };
-            if let Some(result) = received {
-                let pending = self
-                    .external
-                    .downloads
-                    .pop_front()
-                    .expect("external download exists");
-                let enqueued = result.and_then(|(file, url)| {
-                    let path = file.path().to_path_buf();
-                    self.external.owned_files.insert(pending.batch, vec![file]);
-                    let project = self.project.borrow();
-                    let destination =
-                        crate::import_queue::destination(&project, pending.placement)?;
-                    self.external.imports.enqueue_batch(
-                        pending.batch,
-                        vec![path],
-                        &project,
-                        destination,
-                        self.default_visual_duration,
-                        project::AssetOrigin::Internet { url },
-                    )
-                });
-                match enqueued {
-                    Ok(_) => changed = true,
-                    Err(error) => self.fail_external_batch(pending.batch, Some(error)),
-                }
-            }
-        }
         while let Some(completion) = {
             let mut project = self.project.borrow_mut();
             self.external.imports.poll(&mut project, self.wake.as_ref())

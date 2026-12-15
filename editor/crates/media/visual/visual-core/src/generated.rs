@@ -11,9 +11,8 @@ use shrimply_visual_modifiers::text_mask::{TextMaskDirection, TextMaskPartialMod
 use std::num::NonZeroU32;
 
 /// Notification that a prepared visual source revision is available.
-pub type SourceWake = std::sync::Arc<dyn Fn() + Send + Sync>;
+pub use shrimply_resource_pipeline::process::Wake as SourceWake;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn sampling(
     configured: shrimply_render_core::VideoSampleMethod,
     content_accurate: bool,

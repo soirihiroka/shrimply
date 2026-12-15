@@ -127,6 +127,7 @@ impl Sync {
             let Ok(slot) = self.store.lock(id) else {
                 continue;
             };
+            let slot = Arc::new(slot);
             let mut binding = match slot.read() {
                 Ok(Some(binding)) => binding,
                 Ok(None) => continue,
@@ -151,7 +152,8 @@ impl Sync {
                     binding.status = Status::Error(error);
                 }
             }
-            if binding != previous
+            if binding.status != Status::Downloading
+                && binding != previous
                 && let Err(error) = slot.write(&binding)
             {
                 tracing::warn!(%id, %error, "Could not save file sync state");
@@ -166,7 +168,7 @@ impl Sync {
         id: Uuid,
         path: &str,
         source: &Asset,
-        slot: &LockedBinding,
+        slot: &Arc<LockedBinding>,
         binding: &mut Binding,
         head: &ProjectVersion,
     ) -> Result<Option<ProjectVersion>, String> {
@@ -228,8 +230,8 @@ impl Sync {
             }
         };
         if local == base || resolution == Some(Resolution::UseServer) {
-            if resolution == Some(Resolution::UseServer)
-                && let (Some(snapshot), Some(local)) = (&snapshot, local)
+            let backup = if resolution == Some(Resolution::UseServer)
+                && let Some(local) = local
             {
                 let name = binding
                     .path
@@ -242,14 +244,42 @@ impl Sync {
                 if let Some(ext) = binding.path.extension() {
                     backup.set_extension(ext);
                 }
-                write_local_copy(snapshot.asset(), local, &backup, None)?;
-            }
+                Some((local.to_owned(), backup))
+            } else {
+                None
+            };
             binding.status = Status::Downloading;
             binding.downloading = Some(server.to_owned());
             slot.write(binding)?;
-            write_local_copy(source, server, &binding.path, snapshot.as_ref())?;
-            self.observed.remove(&id);
-            mark_synced(binding, server);
+            if let Some(observed) = self.observed.get_mut(&id) {
+                observed.retry_at = now + RETRY_INTERVAL;
+            }
+            // Keep the binding locked through the verified rename while other files reconcile.
+            let (source, slot, mut binding, server) = (
+                source.clone(),
+                slot.clone(),
+                binding.clone(),
+                server.to_owned(),
+            );
+            shrimply_rpc::spawn(async move {
+                let result = async {
+                    if let (Some((local, path)), Some(snapshot)) = (backup, &snapshot) {
+                        write_local_copy(snapshot.asset(), &local, &path, None).await?;
+                    }
+                    write_local_copy(&source, &server, &binding.path, snapshot.as_ref()).await
+                }
+                .await;
+                match result {
+                    Ok(()) => mark_synced(&mut binding, &server),
+                    Err(error) => binding.status = Status::Error(error),
+                }
+                shrimply_rpc::spawn_blocking(move || {
+                    if let Err(error) = slot.write(&binding) {
+                        tracing::warn!(%id, %error, "Could not save file sync state");
+                    }
+                });
+            })
+            .map_err(super::text)?;
         } else if let (Some(local), Some(snapshot)) = (local, snapshot) {
             if base != Some(server) && resolution != Some(Resolution::KeepLocal) {
                 binding.status = Status::Conflict {

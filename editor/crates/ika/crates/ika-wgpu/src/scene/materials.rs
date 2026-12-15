@@ -642,7 +642,9 @@ impl Renderer {
         let mut output = Output::Over;
         let mut shader = LAYER;
         match effect {
-            LayerEffect::Pixel(_) => unreachable!("pixel filters resolve with the Ika compositor"),
+            LayerEffect::Pixel(_) | LayerEffect::Compute(_) => {
+                unreachable!("pixel filters resolve with the Ika compositor")
+            }
             LayerEffect::Normal => unreachable!("normal layers use the image pipeline"),
             LayerEffect::Blend(mode) | LayerEffect::BlendLinear(mode) => {
                 inputs[0] = [
@@ -698,9 +700,13 @@ impl Renderer {
                 inputs[0][1] = opacity;
                 output = Output::DestinationOut;
             }
-            LayerEffect::Mask { luminance } => {
+            LayerEffect::Mask { luminance, invert } => {
                 inputs[0] = [8., opacity, flag(*luminance), 0.];
-                output = Output::DestinationIn;
+                output = if *invert {
+                    Output::DestinationOut
+                } else {
+                    Output::DestinationIn
+                };
             }
             LayerEffect::AlphaThreshold { lower, upper } => {
                 inputs[0] = [5., opacity, *lower, *upper];
@@ -1037,6 +1043,8 @@ impl<'a> FlatFrame<'a> {
         } else {
             self.render_msaa(encoder, index_pass, clear, seed, level);
         }
+        self.renderer
+            .apply_filter(encoder, &self.passes[index_pass]);
     }
 
     fn render_1x(
@@ -1060,7 +1068,6 @@ impl<'a> FlatFrame<'a> {
             );
             self.draw_segment(&mut rp, seed.as_ref(), &pass.draws);
             drop(rp);
-            gpu.apply_filter(encoder, pass);
             return;
         };
         let target_tex = pass.target.texture();
@@ -1158,7 +1165,6 @@ impl<'a> FlatFrame<'a> {
                 None => break,
             }
         }
-        gpu.apply_filter(encoder, pass);
     }
 
     fn render_msaa(
@@ -1183,7 +1189,6 @@ impl<'a> FlatFrame<'a> {
             );
             self.draw_segment(&mut rp, seed.as_ref(), &pass.draws);
             drop(rp);
-            gpu.apply_filter(encoder, pass);
             return;
         };
         let mut slot = 0usize;
@@ -1243,7 +1248,6 @@ impl<'a> FlatFrame<'a> {
                 None => break,
             }
         }
-        gpu.apply_filter(encoder, pass);
     }
 
     fn prepare_backdrop_batch(

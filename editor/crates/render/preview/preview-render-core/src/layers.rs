@@ -152,7 +152,7 @@ impl Scene {
                 let frame = match status {
                     Status::Empty => return Ok(None),
                     Status::Loading => {
-                        self.ebi_loading = true;
+                        self.screens.insert(address.clone(), MediaScreen::Loading);
                         return Ok(None);
                     }
                     Status::Failed(frame) | Status::Ready(frame) => frame,
@@ -195,7 +195,13 @@ impl Scene {
                         fps,
                     )?),
                 };
-                let outcome = source.poll(item, project.canvas_size, fps, content_time);
+                let outcome = source.poll(
+                    item,
+                    project.canvas_size,
+                    fps,
+                    content_time,
+                    self.source_waker.as_ref(),
+                );
                 let identity = source.identity();
                 self.manim_updates.extend(source.take_updates());
                 match outcome {
@@ -227,7 +233,7 @@ impl Scene {
                         {
                             self.manim_updates.push(identity.error(None));
                         }
-                        self.generated_pending = true;
+                        self.screens.insert(address.clone(), MediaScreen::Loading);
                         Ok(None)
                     }
                 }
@@ -244,11 +250,12 @@ impl Scene {
                     project.canvas_size,
                     content_time,
                     self.requested_accuracy.content_accurate(),
+                    self.source_waker.as_ref(),
                 )?;
                 let frame = match status {
                     shrimply_visual_core::blender::Status::Empty => return Ok(None),
                     shrimply_visual_core::blender::Status::Loading => {
-                        self.generated_pending = true;
+                        self.screens.insert(address.clone(), MediaScreen::Loading);
                         return Ok(None);
                     }
                     shrimply_visual_core::blender::Status::Ready(frame) => frame,
@@ -488,7 +495,20 @@ impl Scene {
                     | VideoItemContent::Svg
             ) || shrimply_visual_core::vectorize::Plan::modifier_for_item(item)
                 .is_some();
-            let mut vector = vector_source
+            let mask_screen = prepared
+                .dependencies
+                .iter()
+                .filter_map(|dep| self.unavailable_masks.get(dep))
+                .copied()
+                .max();
+            if let Some(screen) = self
+                .media
+                .screen(&address, self.strict_sources)?
+                .max(mask_screen)
+            {
+                self.screens.insert(address.clone(), screen);
+            }
+            let mut vector = (vector_source && !self.screens.contains_key(&address))
                 .then(|| {
                     self.vector(generated::VectorRequest {
                         project,
@@ -618,8 +638,10 @@ impl Scene {
                 .as_ref()
                 .and_then(|v| v.morph_scene(project.canvas_size));
             let vector_effects = vector.as_mut().map(|v| std::mem::take(&mut v.effects));
-            let Some(resolved) = self
-                .resolve_source(
+            let resolved = if self.screens.contains_key(&address) {
+                None
+            } else {
+                match self.resolve_source(
                     project,
                     item,
                     &address,
@@ -633,20 +655,52 @@ impl Scene {
                     render_canvas,
                     vector,
                     children,
-                )
-                .inspect_err(|_| {
-                    // A missing generated source is offline. Keep compiler and renderer
-                    // diagnostics distinct when the source itself can still be read.
-                    self.media_offline = matches!(
-                        item.content,
-                        VideoItemContent::Blender(_)
-                            | VideoItemContent::Manim(_)
-                            | VideoItemContent::Ebi(_)
-                    ) && item.project_text_path().is_none()
-                        && item.file.snapshot().is_err();
-                })?
-            else {
-                // Start other visible generators while this one is still preparing.
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(error)
+                        if !self.strict_sources
+                            && matches!(
+                                item.content,
+                                VideoItemContent::Blender(_)
+                                    | VideoItemContent::Manim(_)
+                                    | VideoItemContent::Ebi(_)
+                            ) =>
+                    {
+                        tracing::warn!(%error, "Generated source unavailable");
+                        self.screens.insert(address.clone(), MediaScreen::Offline);
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            let feedback = self.screens.get(&address).copied();
+            let resolved = if let Some(screen) = feedback {
+                if !capture_host {
+                    raster_transform = transform.matrix();
+                }
+                let [width, height] = item_source_size(item, project.canvas_size);
+                let size = CanvasSize { width, height };
+                ResolvedSource {
+                    source: Source::Generated(Box::new(
+                        shrimply_visual_core::generated::GeneratedFrame {
+                            visual: shrimply_visual_core::generated::Source::Canvas(Box::new(
+                                generated::Feedback(screen),
+                            )),
+                            operations: Vec::new(),
+                            render_size: size,
+                            canvas_size: size,
+                            viewport_raster: false,
+                        },
+                    )),
+                    width,
+                    height,
+                    presentation_time: None,
+                    scale: panko::Vec2::ONE,
+                    raster_transform_extra: None,
+                }
+            } else if let Some(resolved) = resolved {
+                resolved
+            } else {
                 continue;
             };
             if let Some(extra) = resolved.raster_transform_extra {
@@ -655,7 +709,7 @@ impl Scene {
             raster_transform *= Mat3::from_scale(resolved.scale);
             let inverse = shrimply_render_core::math::inverse_affine(raster_transform)
                 .unwrap_or(Mat3::IDENTITY);
-            let stabilization = if item.stabilize_video {
+            let stabilization = if item.stabilize_video && feedback.is_none() {
                 let source_position = resolved
                     .presentation_time
                     .ok_or("Stabilized video frame has no presentation timestamp")?;
@@ -671,7 +725,7 @@ impl Scene {
             } else {
                 None
             };
-            let effects = match vector_effects {
+            let mut effects = match vector_effects {
                 Some(effects) => effects,
                 None => shrimply_visual_core::raster_modifiers::after_source(
                     shrimply_visual_core::raster_modifiers::ChainRequest {
@@ -687,6 +741,11 @@ impl Scene {
                     self.requested_accuracy.content_accurate(),
                 )?,
             };
+            if mask_screen.is_some() {
+                effects.retain(|m| !matches!(&m.operation,
+                    shrimply_visual_core::raster_modifiers::Operation::Mask(mask)
+                    if mask.source.as_ref().is_some_and(|dep| self.unavailable_masks.contains_key(dep))));
+            }
             let parameters = rgba_params(
                 resolved.width,
                 resolved.height,
@@ -704,6 +763,7 @@ impl Scene {
                 stabilization,
                 video_mask: prepared
                     .video_mask
+                    .filter(|_| feedback.is_none())
                     .map(|size| {
                         let Some(media::Frame::Image(image)) =
                             self.media.frame(&address, media::Plane::Alpha)
@@ -855,8 +915,7 @@ impl Scene {
             .any(uses_live_frame)
             && !outgoing.audio_pending
             && !incoming.audio_pending
-            && !self.generated_pending
-            && !self.ebi_loading;
+            && self.screens.is_empty();
         let (outgoing_address, incoming_address) = (outgoing.address, incoming.address);
         let (mut outgoing, mut incoming) = (outgoing.layer, incoming.layer);
         let (w, h) = (project.canvas_size.width, project.canvas_size.height);

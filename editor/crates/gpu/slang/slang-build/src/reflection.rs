@@ -678,10 +678,10 @@ pub fn generate_wgpu_module_with_types(
         .unwrap();
     } else {
         out.push_str(
-        "    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub enum BindingKind {\n        UniformBuffer,\n        StorageBuffer { read_only: bool },\n        Texture2d,\n        StorageTexture2d,\n        Sampler,\n        AccelerationStructure,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct BindingSpec {\n        pub name: &'static str,\n        pub group: u32,\n        pub binding: u32,\n        pub kind: BindingKind,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct FieldSpec {\n        pub name: &'static str,\n        pub offset: usize,\n        pub size: usize,\n        pub is_bool: bool,\n        pub is_unsigned: bool,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct KernelSpec {\n        pub name: &'static str,\n        pub workgroup: [u32; 3],\n        pub uniform_binding: Option<u32>,\n        pub uniform_size: usize,\n        pub bindings: &'static [BindingSpec],\n        pub fields: &'static [FieldSpec],\n    }\n",
+        "    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub enum BindingKind {\n        UniformBuffer,\n        StorageBuffer { read_only: bool },\n        Texture2d,\n        StorageTexture2d,\n        Sampler,\n        AccelerationStructure,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct BindingSpec {\n        pub name: &'static str,\n        pub group: u32,\n        pub binding: u32,\n        pub kind: BindingKind,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct FieldSpec {\n        pub name: &'static str,\n        pub offset: usize,\n        pub size: usize,\n        pub is_bool: bool,\n        pub is_unsigned: bool,\n        pub words: &'static [usize],\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct KernelSpec {\n        pub name: &'static str,\n        pub workgroup: [u32; 3],\n        pub uniform_binding: Option<u32>,\n        pub uniform_size: usize,\n        pub bindings: &'static [BindingSpec],\n        pub fields: &'static [FieldSpec],\n    }\n",
     );
+        out.push_str(include_str!("field.rs"));
     }
-    type UniformFieldLayout = (String, usize, usize, bool, bool);
     let mut binding_rows = String::from("    pub const BINDINGS: &[BindingSpec] = &[\n");
     let mut uniform_fields_by_param: HashMap<&str, (usize, Vec<UniformFieldLayout>)> =
         HashMap::new();
@@ -729,13 +729,7 @@ pub fn generate_wgpu_module_with_types(
         let cname = screaming_snake(pname);
         writeln!(out, "    pub const {cname}_SIZE: usize = {size};").unwrap();
         writeln!(out, "    pub const {cname}_FIELDS: &[FieldSpec] = &[").unwrap();
-        for (fname, offset, fsize, is_bool, is_unsigned) in fields {
-            writeln!(
-                out,
-                "        FieldSpec {{ name: {fname:?}, offset: {offset}, size: {fsize}, is_bool: {is_bool}, is_unsigned: {is_unsigned} }},"
-            )
-            .unwrap();
-        }
+        write_fields(&mut out, fields);
         out.push_str("    ];\n");
     }
 
@@ -824,13 +818,7 @@ pub fn generate_wgpu_module_with_types(
             out.push_str("    ];\n");
             let fields_const = format!("{cname}_FIELDS");
             writeln!(out, "    pub const {fields_const}: &[FieldSpec] = &[").unwrap();
-            for (fname, offset, fsize, is_bool, is_unsigned) in &ep_fields {
-                writeln!(
-                    out,
-                    "        FieldSpec {{ name: {fname:?}, offset: {offset}, size: {fsize}, is_bool: {is_bool}, is_unsigned: {is_unsigned} }},"
-                )
-                .unwrap();
-            }
+            write_fields(&mut out, &ep_fields);
             out.push_str("    ];\n");
             writeln!(
                 kernel_rows,
@@ -920,62 +908,106 @@ fn wgpu_binding_kind_expr(ty: &Value) -> &'static str {
     }
 }
 
+struct UniformFieldLayout {
+    name: String,
+    offset: usize,
+    size: usize,
+    is_bool: bool,
+    is_unsigned: bool,
+    words: Vec<usize>,
+}
+
+fn write_fields(out: &mut String, fields: &[UniformFieldLayout]) {
+    use std::fmt::Write;
+    for UniformFieldLayout {
+        name,
+        offset,
+        size,
+        is_bool,
+        is_unsigned,
+        words,
+    } in fields
+    {
+        writeln!(out,"        FieldSpec {{ name: {name:?}, offset: {offset}, size: {size}, is_bool: {is_bool}, is_unsigned: {is_unsigned}, words: &{words:?} }},").unwrap();
+    }
+}
+
+/// Return the scalar offsets in packed argument order relative to this field.
+/// Slang inserts padding at each struct and array boundary in WGSL uniforms.
 fn collect_flat_fields(
     ty: &Value,
     prefix: &str,
     base_offset: usize,
     total_size: usize,
-    out: &mut Vec<(String, usize, usize, bool, bool)>,
-) {
+    out: &mut Vec<UniformFieldLayout>,
+) -> Vec<usize> {
+    let mut field = UniformFieldLayout {
+        name: prefix.to_owned(),
+        offset: base_offset,
+        size: total_size,
+        is_bool: false,
+        is_unsigned: false,
+        words: Vec::new(),
+    };
+    let mut words = Vec::new();
     match required_string(ty, "kind") {
         "struct" => {
-            if !prefix.is_empty() {
-                out.push((prefix.to_owned(), base_offset, total_size, false, false));
+            for f in required(ty, "fields").as_array().expect("struct fields") {
+                let name = required_string(f, "name");
+                let full = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                let b = required(f, "binding");
+                let offset = required_usize(b, "offset");
+                let children = collect_flat_fields(
+                    required(f, "type"),
+                    &full,
+                    base_offset + offset,
+                    required_usize(b, "size"),
+                    out,
+                );
+                words.extend(children.into_iter().map(|i| i + offset));
             }
-            if let Some(fields) = ty.get("fields").and_then(Value::as_array) {
-                for f in fields {
-                    let fname = required_string(f, "name");
-                    let full = if prefix.is_empty() {
-                        fname.to_owned()
-                    } else {
-                        format!("{prefix}.{fname}")
-                    };
-                    let offset = base_offset + required_usize(required(f, "binding"), "offset");
-                    let fty = required(f, "type");
-                    let fsize = required_usize(required(f, "binding"), "size");
-                    collect_flat_fields(fty, &full, offset, fsize, out);
+        }
+        "array" => {
+            if let (Some(count), Some(stride)) =
+                (ty["elementCount"].as_u64(), ty["uniformStride"].as_u64())
+            {
+                for i in 0..count as usize {
+                    let offset = i * stride as usize;
+                    let children = collect_flat_fields(
+                        required(ty, "elementType"),
+                        &format!("{prefix}[{i}]"),
+                        base_offset + offset,
+                        stride as usize,
+                        out,
+                    );
+                    words.extend(children.into_iter().map(|v| v + offset));
                 }
             }
         }
         "scalar" => {
             let scalar = required_string(ty, "scalarType");
-            let is_bool = scalar == "bool";
-            let is_unsigned = matches!(scalar, "uint32" | "uint16" | "uint8" | "uint64");
-            let size = rust_scalar(scalar).1;
-            out.push((prefix.to_owned(), base_offset, size, is_bool, is_unsigned));
-        }
-        "vector" | "matrix" | "array" => {
-            out.push((prefix.to_owned(), base_offset, total_size, false, false));
-            if required_string(ty, "kind") == "array"
-                && let (Some(count), Some(stride)) = (
-                    ty.get("elementCount").and_then(Value::as_u64),
-                    ty.get("uniformStride").and_then(Value::as_u64),
-                )
-            {
-                let elem = required(ty, "elementType");
-                for i in 0..count as usize {
-                    collect_flat_fields(
-                        elem,
-                        &format!("{prefix}[{i}]"),
-                        base_offset + i * stride as usize,
-                        stride as usize,
-                        out,
-                    );
-                }
+            field.is_bool = scalar == "bool";
+            field.is_unsigned = matches!(scalar, "uint32" | "uint16" | "uint8" | "uint64");
+            field.size = rust_scalar(scalar).1;
+            if field.size == 4 {
+                words.push(0);
             }
         }
-        _ => {}
+        "vector" => words.extend((0..required_usize(ty, "elementCount")).map(|i| 4 * i)),
+        "matrix" => {}
+        _ => return Vec::new(),
     }
+    if !prefix.is_empty() {
+        if words.len() * 4 < field.size {
+            field.words = words.clone();
+        }
+        out.push(field);
+    }
+    words
 }
 
 fn generate_wgpu_structs(

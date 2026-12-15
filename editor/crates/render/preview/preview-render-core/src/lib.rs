@@ -19,6 +19,10 @@ pub mod math;
 #[cfg(not(target_arch = "wasm32"))]
 mod media;
 pub mod playback;
+pub use shrimply_components_nori::MediaScreen;
+pub type MediaScreens = std::collections::HashMap<ItemAddress, MediaScreen>;
+
+pub use shrimply_preview_interaction_nori::provider::item_source_size;
 pub mod scopes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod worker;
@@ -46,9 +50,7 @@ use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_bool, resolve_scalar,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_render_core::{
-    LayerBlendMode, LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod, math::Mat3,
-};
+use shrimply_render_core::{LayerBlendMode, Nv12LayerParams, VideoSampleMethod, math::Mat3};
 
 /// Match the focused visual clip, falling back to the first selected visual clip.
 pub fn scope_clip(
@@ -98,35 +100,7 @@ mod native {
         VectorMorphEndpoint(Box<Layer>),
     }
 
-    pub(crate) fn rgba_params(
-        source_width: u32,
-        source_height: u32,
-        canvas_width: u32,
-        inverse: Mat3,
-        opacity: f32,
-        blend_mode: LayerBlendMode,
-        sample_method: VideoSampleMethod,
-    ) -> Nv12LayerParams {
-        Nv12LayerParams {
-            crop: [0.0; 4],
-            padding: [0.0; 4],
-            y_pitch: 0,
-            uv_pitch: 0,
-            rgba_pitch: source_width * size_of::<u32>() as u32,
-            source_width,
-            source_height,
-            canvas_width,
-            inverse,
-            motion_transform_offset: 0,
-            motion_transform_count: 0,
-            motion_sample_count: 0,
-            opacity,
-            blend_mode,
-            sample_method,
-            address_mode: TextureAddressMode::Transparent,
-            kind: LayerKind::Rgba,
-        }
-    }
+    pub(crate) use shrimply_visual_core::raster_modifiers::rgba_params;
 
     impl Layer {
         pub(crate) fn plain(
@@ -250,7 +224,7 @@ mod native {
         pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
         pub time: Time,
         pub accuracy: CompositeAccuracy,
-        pub loading: bool,
+        pub screens: MediaScreens,
         pub content: FrameContent,
         pub audio_analysis: FrameAudioAnalysis,
         pub layers: Vec<Layer>,
@@ -261,8 +235,7 @@ mod native {
 
     impl FramePlan {
         pub fn can_clear_preview(&self) -> bool {
-            !self.loading
-                && self.content != FrameContent::Live
+            self.content != FrameContent::Live
                 && self.layers.is_empty()
                 && self.external_layers.is_empty()
         }
@@ -323,7 +296,10 @@ mod native {
         pub(crate) paint_caches:
             HashMap<uuid::Uuid, Rc<RefCell<shrimply_paint_render::PaintCache>>>,
         pub(crate) media: media::Media,
-        pub(crate) media_offline: bool,
+        pub(crate) screens: MediaScreens,
+        pub(crate) unavailable_masks:
+            HashMap<shrimply_visual_core::raster_modifiers::ExternalDependency, MediaScreen>,
+        loading_delay: shrimply_components_nori::LoadingDelay,
         pub expressions: TransformExpressionCache,
         pub(crate) requested_accuracy: CompositeAccuracy,
         prepared: Option<(Time, u64, CompositeAccuracy, Option<u64>)>,
@@ -339,13 +315,12 @@ mod native {
         pub(crate) ebi: HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
         pub(crate) ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
         pub(crate) ebi_errors: Vec<String>,
-        pub(crate) ebi_loading: bool,
         pub(crate) ebi_active: HashSet<uuid::Uuid>,
         pub(crate) ebi_sources: shrimply_visual_core::ebi::inspection::FrameSources,
         pub(crate) strict_sources: bool,
         pub(crate) source_waker: Option<shrimply_visual_core::generated::SourceWake>,
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
-        pub(crate) generated_pending: bool,
+        loading: bool,
         pub(crate) blender: HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
         pub(crate) blender_images:
             HashMap<uuid::Uuid, (Arc<shrimply_visual_core::blender::Frame>, Raster)>,
@@ -618,7 +593,7 @@ mod native {
             self.media.needs_update()
                 || self.ebi_needs_update()
                 || self.audio_pending
-                || self.generated_pending
+                || self.loading
                 || self.stabilization_pending
                 || (self.live_recording_active()
                     && self.live_recording_generation
@@ -665,8 +640,9 @@ mod native {
             self.paint_caches.clear();
             self.expressions = TransformExpressionCache::default();
             self.request_project_frame(true);
-            self.ebi_loading = false;
-            self.generated_pending = false;
+            self.screens.clear();
+            self.loading = false;
+            self.loading_delay = Default::default();
             self.blender.clear();
             self.blender_images.clear();
             self.gaussians.clear();
@@ -681,7 +657,6 @@ mod native {
             time: Time,
             accuracy: CompositeAccuracy,
         ) -> Result<Option<FramePlan>, String> {
-            self.media_offline = false;
             let native_fps = shrimply_project_document::project::native_playback_fps();
             retain_items(&mut self.live_frames, project, |i, _| {
                 i.is_live() && i.frame_rate_limit() != native_fps
@@ -741,7 +716,7 @@ mod native {
                 &mut requests,
             )?;
             let mut traversal = DependencyTraversal::default();
-            for (dependency, dependency_audio) in external_dependencies(project, &items, &audio)? {
+            for (dependency, dependency_audio) in external_dependencies(&items, &audio) {
                 self.collect_external_dependency(
                     project,
                     time,
@@ -752,11 +727,10 @@ mod native {
                 )?;
             }
             let dependency_records = traversal.records;
-            if !self
+            let samples_ready = self
                 .media
-                .request(requests, accuracy.continuous_playback().then_some(time))
-                .inspect_err(|_| self.media_offline = true)?
-            {
+                .request(requests, accuracy.continuous_playback().then_some(time))?;
+            if !samples_ready && self.strict_sources {
                 return Ok(None);
             }
             self.live_recording_generation = live_generation;
@@ -784,26 +758,40 @@ mod native {
             );
             if self.prepared == Some(key)
                 && !self.audio_pending
-                && !self.generated_pending
+                && !self.loading
                 && !self.ebi_needs_update()
             {
                 return Ok(None);
             }
-            self.ebi_loading = false;
-            self.generated_pending = false;
+            self.screens.clear();
+            self.loading = false;
             self.stabilization_pending = false;
             self.ebi_active.clear();
             self.ebi_sources = Default::default();
             let mut external_layers = Vec::with_capacity(dependency_records.len());
+            self.unavailable_masks.clear();
+            // Dependencies are in postorder. Pass failures through the graph instead
+            // of ever sampling a feedback graphic as an alpha or luminance mask.
             for dependency in dependency_records {
-                external_layers.push(ExternalLayers {
-                    dependency: dependency.dependency,
-                    layers: self.layers(project, &dependency.audio, dependency.items, None)?,
-                });
+                let layers = self.layers(project, &dependency.audio, dependency.items, None)?;
+                if let Some(screen) = self.screens.values().copied().max() {
+                    self.unavailable_masks.insert(dependency.dependency, screen);
+                    self.screens.clear();
+                } else {
+                    external_layers.push(ExternalLayers {
+                        dependency: dependency.dependency,
+                        layers,
+                    });
+                }
             }
             let live_layer = live_recording.and_then(|(track, frame)| frame.map(|f| (track, f)));
             let layers = self.layers(project, &audio, items, live_layer)?;
-            if self.generated_pending || self.stabilization_pending {
+            self.loading = MediaScreen::loading(&self.screens);
+            if self.loading_delay.hold(self.loading)
+                || self.stabilization_pending
+                || (!samples_ready && self.screens.is_empty())
+                || (self.strict_sources && self.loading)
+            {
                 return Ok(None);
             }
             let failures: Vec<_> = std::iter::once(&audio)
@@ -830,7 +818,7 @@ mod native {
                 ebi_sources: Arc::new(std::mem::take(&mut self.ebi_sources)),
                 time,
                 accuracy,
-                loading: self.ebi_loading,
+                screens: std::mem::take(&mut self.screens),
                 content,
                 audio_analysis: audio,
                 layers,
@@ -871,7 +859,7 @@ mod native {
                 }),
                 requests,
             )?;
-            for (child, child_audio) in external_dependencies(project, &dependency_items, &audio)? {
+            for (child, child_audio) in external_dependencies(&dependency_items, &audio) {
                 self.collect_external_dependency(
                     project,
                     root_time,
@@ -898,38 +886,25 @@ mod native {
     }
 
     fn external_dependencies(
-        project: &Project,
         items: &[items::PreparedItem<'_>],
         audio: &FrameAudioAnalysis,
-    ) -> Result<
-        Vec<(
-            shrimply_visual_core::raster_modifiers::ExternalDependency,
-            FrameAudioAnalysis,
-        )>,
-        String,
-    > {
+    ) -> Vec<(
+        shrimply_visual_core::raster_modifiers::ExternalDependency,
+        FrameAudioAnalysis,
+    )> {
         let mut dependencies = Vec::new();
         for prepared in items {
             let item_audio = prepared.audio.as_ref().unwrap_or(audio);
             if let Some(children) = &prepared.children {
-                for dep in external_dependencies(project, children, item_audio)? {
+                for dep in external_dependencies(children, item_audio) {
                     push_unique(&mut dependencies, dep);
                 }
             }
-            for dep in shrimply_visual_core::raster_modifiers::external_dependencies(
-                shrimply_visual_core::raster_modifiers::ChainRequest {
-                    project,
-                    address: &prepared.address,
-                    item: &prepared.item,
-                    position: prepared.sample_time,
-                    scope_positions: &prepared.scope_positions,
-                    require_complete_assets: false,
-                },
-            )? {
-                push_unique(&mut dependencies, (dep, item_audio.clone()));
+            for dep in &prepared.dependencies {
+                push_unique(&mut dependencies, (dep.clone(), item_audio.clone()));
             }
         }
-        Ok(dependencies)
+        dependencies
     }
 }
 

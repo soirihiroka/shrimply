@@ -255,8 +255,8 @@ mod desktop {
         external_content::OwnedFile,
         project::{Asset, AssetOrigin, AssetSnapshot, CanvasSize},
     };
-    use shrimply_editing_api::imports::{self, ImportPreparation};
-    use shrimply_resource_pipeline::{CancelToken, Event, Subscription, TryNext};
+    use shrimply_editing_api::imports;
+    use shrimply_resource_pipeline::{CancelToken, process::ProcessTask};
     use shrimply_timeline_edit::{TrackKey, TrackKind};
     use std::{
         collections::VecDeque,
@@ -264,30 +264,10 @@ mod desktop {
         sync::{
             Arc,
             atomic::{AtomicU64, Ordering},
-            mpsc,
         },
     };
 
     static NEXT_BATCH: AtomicU64 = AtomicU64::new(0);
-
-    fn poll_inspection(
-        subscription: &mut Subscription<import::InspectionKey, (), import::MediaInfo>,
-    ) -> Option<Result<Arc<import::MediaInfo>, String>> {
-        loop {
-            match subscription.try_next() {
-                TryNext::Empty => return None,
-                TryNext::Event(Event::Progress(_)) => continue,
-                TryNext::Event(Event::Finished(info)) => return Some(Ok(info)),
-                TryNext::Event(Event::Failed(error)) => return Some(Err(error.to_string())),
-                TryNext::Event(Event::Cancelled) => {
-                    return Some(Err("media inspection was cancelled".into()));
-                }
-                TryNext::Closed => {
-                    return Some(Err("media inspection worker stopped unexpectedly".into()));
-                }
-            }
-        }
-    }
 
     #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
     pub struct BatchId(u64);
@@ -328,7 +308,7 @@ mod desktop {
 
     struct Inspection {
         path: PathBuf,
-        subscription: Subscription<import::InspectionKey, (), import::MediaInfo>,
+        job: Arc<ProcessTask<Arc<import::MediaInfo>>>,
         info: Option<Arc<import::MediaInfo>>,
     }
 
@@ -344,9 +324,9 @@ mod desktop {
         Pending {
             sources: Vec<PathBuf>,
         },
-        Remuxing {
+        Preparing {
             sources: Vec<PathBuf>,
-            job: RemuxJob,
+            job: ProcessTask<PreparedFiles>,
         },
         Inspecting {
             inspections: Vec<Inspection>,
@@ -374,7 +354,7 @@ mod desktop {
     }
 
     pub(crate) enum ProjectFileInspection {
-        Pending(ImportPreparation<Vec<InspectedFile>>),
+        Pending(ProcessTask<Vec<InspectedFile>>),
         Ready(Result<Vec<InspectedFile>, String>),
     }
 
@@ -387,36 +367,34 @@ mod desktop {
         ) -> Self {
             let project = project.clone();
             let paths = paths.to_vec();
-            let prepare = move || {
-                let project = project.indexed_assets()?;
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        imports::approve_bin_inspection(&project, &path)?;
-                        let info = imports::inspect_bin_file(&project, &path, duration)
-                            .map_err(|error| format!("{path}: {error}"))?;
-                        let stamp = imports::BinFileStamp::new(&project, path);
-                        Ok(InspectedFile {
-                            info: Arc::new(info),
-                            project_stamp: Some(stamp),
-                            sync_source: None,
+            let job =
+                shrimply_dependency_queue::enqueue_setup("Inspect project media", move |_| {
+                    let project = project.indexed_assets()?;
+                    paths
+                        .iter()
+                        .cloned()
+                        .map(|path| {
+                            imports::approve_bin_inspection(&project, &path)?;
+                            let info = imports::inspect_bin_file(&project, &path, duration)
+                                .map_err(|error| format!("{path}: {error}"))?;
+                            let stamp = imports::BinFileStamp::new(&project, path);
+                            Ok(InspectedFile {
+                                info: Arc::new(info),
+                                project_stamp: Some(stamp),
+                                sync_source: None,
+                            })
                         })
-                    })
-                    .collect()
-            };
-            match ImportPreparation::start_notifying(prepare, move || {
-                if let Some(wake) = wake {
-                    wake();
-                }
-            }) {
-                Ok(job) => Self::Pending(job),
-                Err(error) => Self::Ready(Err(error)),
+                        .collect()
+                });
+            match job.poll_with_wake(wake.as_ref()) {
+                std::task::Poll::Ready(result) => Self::Ready(result),
+                std::task::Poll::Pending => Self::Pending(job),
             }
         }
 
         pub(crate) fn poll(&mut self) -> bool {
             if let Self::Pending(job) = self
-                && let Some(result) = job.poll()
+                && let Some(result) = job.try_take()
             {
                 *self = Self::Ready(result);
                 return true;
@@ -429,17 +407,6 @@ mod desktop {
                 Self::Ready(Ok(files)) => files.first().map(|file| file.info.as_ref()),
                 _ => None,
             }
-        }
-    }
-
-    struct RemuxJob {
-        receiver: mpsc::Receiver<Result<PreparedFiles, String>>,
-        cancellation: CancelToken,
-    }
-
-    impl Drop for RemuxJob {
-        fn drop(&mut self) {
-            self.cancellation.cancel();
         }
     }
 
@@ -487,7 +454,7 @@ mod desktop {
                     .paths
                     .into_iter()
                     .map(|path| Inspection {
-                        subscription: import::request_inspection(
+                        job: import::request_inspection(
                             path.clone(),
                             canvas_size,
                             default_duration,
@@ -535,16 +502,16 @@ mod desktop {
                         }
                     };
                 }
-                Self::Remuxing { job, .. } => match job.receiver.try_recv() {
-                    Ok(Ok(prepared)) => {
-                        *self = Self::inspect(prepared, project.canvas_size, default_duration);
-                    }
-                    Ok(Err(error)) => return Some(Err(error)),
-                    Err(mpsc::TryRecvError::Empty) => return None,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        return Some(Err("Media remux worker stopped unexpectedly".into()));
-                    }
-                },
+                Self::Preparing { job, .. } => {
+                    let std::task::Poll::Ready(result) = job.poll_with_wake(wake) else {
+                        return None;
+                    };
+                    let prepared = match result {
+                        Ok(files) => files,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    *self = Self::inspect(prepared, project.canvas_size, default_duration);
+                }
                 Self::Inspecting { .. } => {}
             }
             let Self::Inspecting { inspections, .. } = self else {
@@ -554,7 +521,7 @@ mod desktop {
                 if inspection.info.is_some() {
                     continue;
                 }
-                match poll_inspection(&mut inspection.subscription)? {
+                match inspection.job.result()? {
                     Ok(info) => {
                         if info.source.path() != inspection.path {
                             return Some(
@@ -608,26 +575,16 @@ mod desktop {
                     });
                     (Vec::new(), batch)
                 }
-                Self::Remuxing { sources, .. } => (
+                Self::Preparing { sources, .. } => (
                     sources,
-                    Err(status.expect_err("remux cannot complete before inspection")),
+                    Err(status.expect_err("preparation cannot complete before inspection")),
                 ),
-                Self::Pending { .. } => unreachable!("unconfirmed remux cannot complete"),
+                Self::Pending { .. } => unreachable!("unstarted import cannot complete"),
             }
         }
     }
 
     impl ImportQueue {
-        pub(crate) fn reserve_batch(&mut self) -> BatchId {
-            BatchId(
-                NEXT_BATCH
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |batch| {
-                        batch.checked_add(1)
-                    })
-                    .expect("import batch counter overflow"),
-            )
-        }
-
         pub(crate) fn enqueue_project_files(
             &mut self,
             project_path: PathBuf,
@@ -636,9 +593,7 @@ mod desktop {
             default_duration: Time,
             preparation: Option<ProjectFileInspection>,
         ) -> BatchId {
-            let batch = self.reserve_batch();
-            self.push_for(
-                batch,
+            self.push(
                 AssetOrigin::Imported,
                 destination.staged_sources(),
                 default_duration,
@@ -651,39 +606,54 @@ mod desktop {
             .batch
         }
 
+        pub(crate) fn enqueue_image(
+            &mut self,
+            url: String,
+            destination: Destination,
+            default_duration: Time,
+        ) -> Result<(), String> {
+            let origin = AssetOrigin::Internet {
+                url: shrimply_asset::remote::public_source_url(&url)?,
+            };
+            use crate::external_content::{
+                MAX_CLIPBOARD_IMAGE_BYTES, clipboard_directory, store_clipboard_image,
+            };
+            let directory = clipboard_directory();
+            let mut graph = shrimply_dependency_queue::AsyncScheduler::default();
+            let download = graph.schedule("Download image", [], async move {
+                shrimply_asset::remote::load(&url, MAX_CLIPBOARD_IMAGE_BYTES).await
+            });
+            let image = graph.then_cpu("Import clipboard image", download, move |image| {
+                let file = store_clipboard_image(&directory, &image.bytes)?;
+                Ok(PreparedFiles {
+                    paths: vec![file.path().to_owned()],
+                    owned_files: vec![file],
+                    ..Default::default()
+                })
+            });
+            self.push(
+                origin,
+                destination.staged_sources(),
+                default_duration,
+                Phase::Preparing {
+                    sources: Vec::new(),
+                    job: graph.submit(image),
+                },
+            );
+            Ok(())
+        }
+
         pub fn enqueue_destination(
             &mut self,
             paths: Vec<PathBuf>,
             project: &Project,
-            destination: Destination,
-            default_duration: Time,
-        ) -> Result<ImportStart, String> {
-            let batch = self.reserve_batch();
-            self.enqueue_batch(
-                batch,
-                paths,
-                project,
-                destination,
-                default_duration,
-                AssetOrigin::Imported,
-            )
-        }
-
-        pub(crate) fn enqueue_batch(
-            &mut self,
-            batch: BatchId,
-            paths: Vec<PathBuf>,
-            project: &Project,
             mut destination: Destination,
             default_duration: Time,
-            origin: AssetOrigin,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
-            destination.sync_sources =
-                destination.sync_sources && origin == AssetOrigin::Imported && shared_project();
-            Ok(self.push_for(
-                batch,
-                origin,
+            destination.sync_sources = destination.sync_sources && shared_project();
+            Ok(self.push(
+                AssetOrigin::Imported,
                 destination,
                 default_duration,
                 Phase::new(paths, project.canvas_size, default_duration),
@@ -726,15 +696,13 @@ mod desktop {
                     .into());
                 }
             }
-            let batch = self.reserve_batch();
             let dest = Destination {
                 target: Target::Tracks(tracks),
                 start,
                 collision: DragCollisionMode::NewTrack,
                 sync_sources: shared_project(),
             };
-            Ok(self.push_for(
-                batch,
+            Ok(self.push(
                 AssetOrigin::Imported,
                 dest,
                 default_duration,
@@ -742,14 +710,20 @@ mod desktop {
             ))
         }
 
-        fn push_for(
+        fn push(
             &mut self,
-            batch: BatchId,
             origin: AssetOrigin,
             destination: Destination,
             default_duration: Time,
             phase: Phase,
         ) -> ImportStart {
+            let batch = BatchId(
+                NEXT_BATCH
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |batch| {
+                        batch.checked_add(1)
+                    })
+                    .expect("import batch counter overflow"),
+            );
             let needs_remux = matches!(phase, Phase::Pending { .. });
             self.pending.push_back(PendingBatch {
                 batch,
@@ -788,21 +762,11 @@ mod desktop {
                 .destination
                 .sync_sources
                 .then(|| project::project_directory().join("media/sync-imports"));
-            let cancellation = CancelToken::default();
-            let worker_cancellation = cancellation.clone();
-            let (sender, receiver) = mpsc::channel();
-            std::thread::Builder::new()
-                .name("media-remux".into())
-                .spawn(move || {
-                    let _ = sender.send(remux_paths(paths, sync_directory, worker_cancellation));
-                })
-                .map_err(|error| format!("Could not start media remux worker: {error}"))?;
-            pending.phase = Phase::Remuxing {
+            pending.phase = Phase::Preparing {
                 sources,
-                job: RemuxJob {
-                    receiver,
-                    cancellation,
-                },
+                job: shrimply_dependency_queue::enqueue_cpu("Remux media", move |ctx| {
+                    remux_paths(paths, sync_directory, ctx.cancellation().clone())
+                }),
             };
             self.pending.insert(index, pending);
             Ok(())

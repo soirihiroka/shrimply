@@ -632,8 +632,13 @@ mod tests {
     #[test]
     fn audio_track_selection_pending_and_random_are_frame_local() {
         let mut eval = evaluation();
-        eval.volume_mixer =
-            FrameVolumeMixer::resolving(3, |tracks| if tracks == [0, 2] { 0.75 } else { 0.25 });
+        eval.volume_mixer = FrameVolumeMixer::resolving_values(3, |tracks| {
+            if tracks == [0, 2] {
+                VolumeValue::Ready(0.75)
+            } else {
+                VolumeValue::Pending
+            }
+        });
         eval.mouth_mixer = FrameMouthMixer::resolving(3, |tracks, item, start, end| {
             assert_eq!(
                 (item, start, end),
@@ -670,10 +675,7 @@ mod tests {
                 .unwrap_err()
                 .contains("loading")
         );
-        eval.volume_mixer = eval
-            .volume_mixer
-            .with_deferred_resolver(|_| VolumeValue::Pending)
-            .for_preparation();
+        eval.volume_mixer = eval.volume_mixer.for_preparation();
         assert!(
             cache
                 .eval_timeline_value_result(&eval, id, "vol([1])", &0.0f32)

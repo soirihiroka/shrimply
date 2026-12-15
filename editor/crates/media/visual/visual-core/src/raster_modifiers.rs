@@ -2,19 +2,89 @@
 use std::sync::Arc;
 
 use crate::vector_modifiers::Eval;
-use shrimply_asset::AssetSnapshot;
+use shrimply_project_document::project::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
-pub use shrimply_render_core::load_lut_cached;
-use shrimply_render_core::{CubeLut, VideoSampleMethod, effects::PixelEffect};
+use shrimply_render_core::CubeLut;
+pub use shrimply_render_core::effects::SpatialState;
+pub use shrimply_render_core::filters;
+pub fn project_lut(project: &Project, path: &str) -> Result<Option<Arc<CubeLut>>, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let name = path.rsplit(['/', '\\']).next().unwrap();
+        let asset = if let Some(asset) = project.asset_files.get(path) {
+            asset
+        } else {
+            let mut matches = project
+                .asset_files
+                .values()
+                .filter(|asset| asset.path().file_name().is_some_and(|f| f == name));
+            let asset = matches
+                .next()
+                .ok_or_else(|| format!("Import {name} in the media bin"))?;
+            if matches.next().is_some() {
+                return Err(format!("Ambiguous LUT name {name}"));
+            }
+            asset
+        };
+        asset
+            .browser_media::<Arc<CubeLut>>()
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| format!("Relink {name} in the media bin"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = project;
+        shrimply_render_core::load_lut_cached(path)
+    }
+}
+use shrimply_render_core::{
+    LayerBlendMode, LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod,
+    effects::PixelEffect, math::Mat3,
+};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
+
+pub fn rgba_params(
+    source_width: u32,
+    source_height: u32,
+    canvas_width: u32,
+    inverse: Mat3,
+    opacity: f32,
+    blend_mode: LayerBlendMode,
+    sample_method: VideoSampleMethod,
+) -> Nv12LayerParams {
+    Nv12LayerParams {
+        crop: [0.0; 4],
+        padding: [0.0; 4],
+        y_pitch: 0,
+        uv_pitch: 0,
+        rgba_pitch: source_width * size_of::<u32>() as u32,
+        source_width,
+        source_height,
+        canvas_width,
+        inverse,
+        motion_transform_offset: 0,
+        motion_transform_count: 0,
+        motion_sample_count: 0,
+        opacity,
+        blend_mode,
+        sample_method,
+        address_mode: TextureAddressMode::Transparent,
+        kind: LayerKind::Rgba,
+    }
+}
 
 pub enum Operation {
     Pixel(PixelEffect),
     Dithering(Dithering),
     ColorGrading(shrimply_render_core::ColorGradingSpec),
-    Sam2Mask(crate::sam2::ResolvedMask),
-    TransparentFillMask(crate::transparent_fill::ResolvedMask),
+    Sam2Mask(crate::masks::Sam2Mask),
+    TransparentFillMask(crate::masks::FillMask),
     Mask(ExternalMask),
     Transform(panko_geometry::ComposedTransform2D),
     Opacity(f32),
@@ -77,8 +147,7 @@ pub struct ExternalMask {
     pub invert: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[derive(Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExternalDependency {
     pub address: ItemAddress,
     pub scope_positions: Vec<Time>,
@@ -235,7 +304,7 @@ pub fn modifier(
         };
     }
     let operation = match &**effect {
-        RasterModifierEffect::Sam2(_) => crate::sam2::resolve(
+        RasterModifierEffect::Sam2(_) => crate::masks::sam2(
             request.project,
             request.address,
             request.item,
@@ -245,7 +314,7 @@ pub fn modifier(
             request.require_complete_assets,
         )?
         .map(Operation::Sam2Mask),
-        RasterModifierEffect::TransparentFill(_) => crate::transparent_fill::resolve(
+        RasterModifierEffect::TransparentFill(_) => crate::masks::transparent_fill(
             request.project,
             request.address,
             request.item,
@@ -320,6 +389,13 @@ pub fn modifier(
             palette: m.palette.iter().map(|c| e.c(c).to_rgba_u32()).collect(),
         })),
         RasterModifierEffect::ColorGrading(m) => {
+            let lookup = |result: Result<Option<Arc<CubeLut>>, String>| {
+                if request.require_complete_assets {
+                    result
+                } else {
+                    Ok(result.ok().flatten())
+                }
+            };
             let (input_transfer, output_transfer, input_gamut, output_gamut, lut) =
                 if m.use_embedded_braw_lut {
                     (
@@ -327,9 +403,7 @@ pub fn modifier(
                         Default::default(),
                         Default::default(),
                         Default::default(),
-                        embedded_braw_lut_for_grade(&request.item.file)
-                            .ok()
-                            .flatten(),
+                        lookup(embedded_braw_lut_for_grade(&request.item.file))?,
                     )
                 } else {
                     (
@@ -337,7 +411,7 @@ pub fn modifier(
                         m.output_transfer,
                         m.input_gamut,
                         m.output_gamut,
-                        load_lut_cached(&m.lut_path).ok().flatten(),
+                        lookup(project_lut(request.project, &m.lut_path))?,
                     )
                 };
             let lift = m.lift.each_ref().map(|v| e.sc(v, -1.0, 1.0));
@@ -385,13 +459,13 @@ pub fn modifier(
     }))
 }
 
-#[cached::proc_macro::cached(
+#[cfg_attr(not(target_arch="wasm32"),cached::proc_macro::cached(
     max_size = 16,
     key = "(AssetSnapshot, Option<usize>)",
     convert = { (source.clone(), source.bound_reader_identity()) },
     sync_writes = "by_key",
     companions = false
-)]
+))]
 pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Option<Arc<CubeLut>>, String> {
     if !source
         .path()
@@ -400,6 +474,10 @@ pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Option<Arc<CubeLut>>, 
     {
         return Err("An embedded BRAW LUT requires a Blackmagic RAW clip".into());
     }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(source) = source.asset().browser_media::<ika::video::Source>() {
+        return source.embedded_lut();
+    }
     source.verify_current()?;
     let mut reader = source.open_reader().map_err(|error| error.to_string())?;
     let lut = shrimply_render_core::read_braw_grading_lut(&mut reader)?;
@@ -407,12 +485,72 @@ pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Option<Arc<CubeLut>>, 
     Ok(lut.map(Arc::new))
 }
 
-pub fn embedded_braw_lut_for_grade(
-    source: &shrimply_asset::Asset,
-) -> Result<Option<Arc<CubeLut>>, String> {
+pub fn embedded_braw_lut_for_grade(source: &Asset) -> Result<Option<Arc<CubeLut>>, String> {
     let source = source.snapshot()?;
+    #[cfg(not(target_arch = "wasm32"))]
     if ika::video::braw_uses_sdk_sidecar(&source) {
         return Ok(None);
     }
     embedded_braw_lut(source)
+}
+
+/// Project-pixel parameters follow the preview render scale. Normalized
+/// coordinates and export at native resolution remain unchanged.
+pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
+    use PixelEffect::*;
+    let factor = scale.max_element();
+    let radius = |r: &mut u32| {
+        if *r > 0 {
+            *r = (*r as f32 * factor).round().max(1.) as u32;
+        }
+    };
+    match &mut effect {
+        GaussianBlur {
+            radius_x, radius_y, ..
+        } => {
+            *radius_x = (*radius_x as f32 * scale.x).round() as u32;
+            *radius_y = (*radius_y as f32 * scale.y).round() as u32;
+        }
+        TransitionBlur(r)
+        | Erode(r)
+        | Dilate(r)
+        | AlphaOutline { radius: r, .. }
+        | Kuwahara { radius: r, .. }
+        | GlowBloom { radius: r, .. }
+        | DirectionalBlur { radius: r, .. }
+        | Sharpen { radius: r, .. } => radius(r),
+        DropShadow(p) => {
+            p.offset *= scale;
+            radius(&mut p.radius);
+        }
+        WaveRipple(p) => {
+            p.amplitude *= factor;
+            p.wavelength *= factor;
+        }
+        DisplacementMap { amount, scale, .. } => {
+            *amount *= factor;
+            *scale *= factor;
+        }
+        ChromaticAberration(offsets) => {
+            for (i, n) in offsets.iter_mut().enumerate() {
+                *n *= scale[i % 2];
+            }
+        }
+        ScanlinesCrt(p) => p.spacing *= scale.y,
+        Halftone(p) => {
+            p.size *= factor;
+            p.channel_offset *= factor;
+        }
+        FilmGrain { size, .. } => *size *= factor,
+        _ => {}
+    }
+    effect
+}
+
+pub fn affine_matrix(transform: panko::Affine2) -> panko::Mat3 {
+    panko::Mat3::from_cols(
+        transform.matrix2.x_axis.extend(0.),
+        transform.matrix2.y_axis.extend(0.),
+        transform.translation.extend(1.),
+    )
 }

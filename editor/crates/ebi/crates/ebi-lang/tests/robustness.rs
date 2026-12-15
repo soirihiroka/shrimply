@@ -242,8 +242,8 @@ fn all_guide_scenes_prepare() {
     }
 }
 
-#[test]
-fn demo_labels_change_at_their_placed_timeline_boundaries() {
+#[tokio::test]
+async fn demo_labels_change_at_their_placed_timeline_boundaries() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE_SCENES);
     let sources = FileSources::new(root).unwrap();
     for (path, id, samples) in [
@@ -276,8 +276,9 @@ fn demo_labels_change_at_their_placed_timeline_boundaries() {
             ],
         ),
     ] {
-        let prepared = Engine::default()
-            .prepare(path, &sources, &BTreeMap::new())
+        let prepared = sources
+            .evaluate(|sources| Engine::default().prepare(path, sources, &BTreeMap::new()))
+            .await
             .unwrap();
         let element = prepared.animation.find(id).unwrap();
         for (time, expected) in samples {

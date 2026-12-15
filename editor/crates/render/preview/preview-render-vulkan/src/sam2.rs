@@ -23,17 +23,14 @@ impl ProxyFrameSource for Sam2ProxyFrameSource {
             self.compositor.sam2_target = Some(request.target.clone());
         }
         self.compositor.sam2_proxy = None;
-        let Some(plan) =
-            self.compositor
-                .prepare_strict(request.project, request.timeline_position, false)?
+        let Some(plan) = self
+            .compositor
+            .prepare_strict(request.project, request.timeline_position)?
         else {
             return Ok(ProxyFrameStatus::Pending);
         };
         let rendered = self.compositor.render_gpu(plan, 0)?;
         rendered.wait()?;
-        if rendered.loading {
-            return Ok(ProxyFrameStatus::Pending);
-        }
         let proxy = self
             .compositor
             .sam2_proxy

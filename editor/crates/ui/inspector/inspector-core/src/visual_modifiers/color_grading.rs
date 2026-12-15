@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub(super) fn presentation(
+    project: &shrimply_project_document::project::Project,
     value: &ColorGradingModifier,
     source: &shrimply_asset::Asset,
     index: usize,
@@ -48,10 +49,9 @@ pub(super) fn presentation(
             .immediate_commit("edit-color-grading-lut")
             .target(modifier_id),
         );
-        #[cfg(not(target_arch = "wasm32"))]
         if !value.lut_path.is_empty() {
             if let Err(error) =
-                shrimply_visual_core::raster_modifiers::load_lut_cached(&value.lut_path)
+                shrimply_visual_core::raster_modifiers::project_lut(project, &value.lut_path)
             {
                 b.add(
                     InspectorControl::new(
@@ -119,9 +119,6 @@ pub(super) fn presentation(
             b.add(sel(b.path(field), label, selection, commit, choices).tooltip(tip));
         }
     }
-    #[cfg(target_arch = "wasm32")]
-    let has_lut = false;
-    #[cfg(not(target_arch = "wasm32"))]
     let has_lut = matches!(
         shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
         Ok(Some(_))
@@ -199,7 +196,6 @@ pub(super) fn set_field(
         }
         "use_embedded_braw_lut" => {
             let next = match text {
-                #[cfg(not(target_arch = "wasm32"))]
                 "true" => item.file.snapshot().and_then(|s| {
                     shrimply_visual_core::raster_modifiers::embedded_braw_lut(s).map(|_| true)
                 }),

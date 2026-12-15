@@ -11,6 +11,7 @@ license = "GPL-3.0-or-later"
 ika = { path = "../ika" }
 nori = { path = "../nori" }
 ika-fonts = { path = "../../../core/crates/ika-fonts" }
+shrimply-dependency-queue = { path = "../../../core/crates/dependency-queue" }
 shrimply-resource-pipeline = { path = "../../../core/crates/resource-pipeline" }
 shrimply-asset = { path = "../../../core/crates/asset" }
 panko = { path = "../../../core/crates/panko" }
@@ -41,6 +42,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 toml = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 turso_core = { version = "=0.8.4", default-features = false, features = ["fs", "json", "uuid"] }
 turso_parser = "=0.8.4"

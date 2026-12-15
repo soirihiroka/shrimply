@@ -2567,6 +2567,7 @@ dependencies = [
  "shrimply-asset",
  "shrimply-braw",
  "shrimply-codec-ipc",
+ "shrimply-dependency-queue",
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-prores",
@@ -5581,8 +5582,8 @@ dependencies = [
  "notify",
  "reqwest",
  "serde",
+ "shrimply-dependency-queue",
  "shrimply-resource-pipeline",
- "shrimply-rpc",
  "tempfile",
  "tokio",
  "tracing",
@@ -5645,6 +5646,18 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "shrimply-dependency-queue"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "futures-util",
+ "serde",
+ "shrimply-resource-pipeline",
+ "shrimply-rpc",
+ "tokio",
 ]
 
 [[package]]
@@ -5894,6 +5907,7 @@ dependencies = [
 name = "shrimply-resource-pipeline"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "sha2",
  "shrimply-rpc",
 ]

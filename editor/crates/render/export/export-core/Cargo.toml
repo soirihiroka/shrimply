@@ -21,6 +21,8 @@ libc.workspace = true
 shrimply-audio-engine = { workspace = true }
 panko-media = { workspace = true }
 shrimply-dependency-queue.workspace = true
+shrimply-rpc.workspace = true
+tokio.workspace = true
 shrimply-visual-core = { workspace = true }
 tempfile.workspace = true
 tracing.workspace = true

@@ -1,64 +1,99 @@
 use crate::{Color, Rect, Vec2};
-use nori_ui::{
-    Component, Frame, ResolvedTheme,
-    canvas::{FontId, TextAnchor},
+use nori_ui::canvas::{FontId, Painter, TextAnchor};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    hash::Hash,
+    rc::Rc,
+    time::Duration,
 };
-use std::{cell::Cell, time::Duration};
 use web_time::Instant;
 
 /// Presentation-only feedback for a preview whose source cannot supply a frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MediaScreen {
     Loading,
     Offline,
 }
 
-/// Keep the last picture through short seeks and ordinary frame delivery.
-/// Superseding requests share the timer until a picture or an error arrives.
-#[derive(Default)]
-pub struct MediaStatus {
-    waiting: Cell<Option<Instant>>,
-    visible: Cell<Option<MediaScreen>>,
+/// Called once per change in the presented clip, including removal (None).
+pub type MediaCallback<K> = Rc<dyn Fn(&K, Option<MediaScreen>)>;
+
+pub struct MediaStatus<K> {
+    pending: Cell<bool>,
+    screens: RefCell<HashMap<K, MediaScreen>>,
+    callback: RefCell<Option<MediaCallback<K>>>,
 }
 
-impl MediaStatus {
-    pub fn request(&self) {
-        if self.waiting.get().is_none() {
-            self.waiting.set(Some(Instant::now()));
+impl<K> Default for MediaStatus<K> {
+    fn default() -> Self {
+        Self {
+            pending: Cell::default(),
+            screens: RefCell::default(),
+            callback: RefCell::default(),
         }
     }
+}
 
-    pub fn update(&self, status: Option<MediaScreen>) {
-        if status == Some(MediaScreen::Loading) {
-            self.request();
-        } else {
-            self.waiting.set(None);
-            self.visible.set(status);
-        }
+impl<K: Eq + Hash + Clone> MediaStatus<K> {
+    pub fn set_callback(&self, callback: Option<MediaCallback<K>>) {
+        self.callback.replace(callback);
+    }
+
+    pub fn request(&self) {
+        self.pending.set(true);
+    }
+
+    pub fn finish_request(&self) {
+        self.pending.set(false);
     }
 
     pub fn pending(&self) -> bool {
-        self.waiting.get().is_some()
+        self.pending.get()
     }
 
-    pub fn poll(&self) {
-        const SHOW_AFTER: Duration = Duration::from_millis(200);
-        if self
-            .waiting
-            .get()
-            .is_some_and(|start| start.elapsed() >= SHOW_AFTER)
-        {
-            self.visible.set(Some(MediaScreen::Loading));
+    pub fn update(&self, screens: &HashMap<K, MediaScreen>) {
+        self.pending.set(MediaScreen::loading(screens));
+        if *self.screens.borrow() == *screens {
+            return;
         }
-    }
-
-    pub fn screen(&self) -> Option<MediaScreen> {
-        self.visible.get()
+        let previous = self.screens.replace(screens.clone());
+        let callback = self.callback.borrow().clone();
+        if let Some(callback) = callback {
+            for (key, screen) in screens {
+                if previous.get(key) != Some(screen) {
+                    callback(key, Some(*screen));
+                }
+            }
+            for key in previous.keys().filter(|key| !screens.contains_key(*key)) {
+                callback(key, None);
+            }
+        }
     }
 }
 
-impl<A> Component<A, ResolvedTheme> for MediaScreen {
-    fn draw(self, ui: &mut Frame<'_, A, ResolvedTheme>, bounds: Rect) {
+/// Debounce only explicit source startup, never ordinary frame latency.
+#[derive(Default)]
+pub struct LoadingDelay(Option<Instant>);
+
+impl LoadingDelay {
+    pub fn hold(&mut self, loading: bool) -> bool {
+        const SHOW_AFTER: Duration = Duration::from_millis(200);
+        if !loading {
+            self.0 = None;
+            return false;
+        }
+        self.0.get_or_insert_with(Instant::now).elapsed() < SHOW_AFTER
+    }
+}
+
+impl MediaScreen {
+    pub fn loading<K>(screens: &HashMap<K, Self>) -> bool {
+        screens.values().any(|s| *s == Self::Loading)
+    }
+
+    pub fn paint(self, canvas: &ika::gpu::canvas::Canvas, [width, height]: [u32; 2]) {
+        let bounds = Rect::from_xywh(0., 0., width as f32, height as f32);
         let side = bounds.size().min_element();
         if side <= 0. {
             return;
@@ -75,7 +110,7 @@ impl<A> Component<A, ResolvedTheme> for MediaScreen {
                 Color::RED5,
             ),
         };
-        let painter = &ui.painter;
+        let painter = &Painter::new(canvas);
         painter.linear_gradient(
             bounds,
             true,
@@ -122,7 +157,6 @@ impl<A> Component<A, ResolvedTheme> for MediaScreen {
             );
             painter.rect_filled(track, 1., Color::LIGHT1.alpha_multiply(0.24));
             painter.rect_filled(nori_ui::progress_bar(track, None), 1., Color::LIGHT1);
-            ui.controls.animating = true;
         }
     }
 }

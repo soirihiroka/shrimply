@@ -52,4 +52,4 @@ pub struct Execution {
 }
 
 mod engine;
-pub use engine::{Database, Databases, query};
+pub use engine::{Database, Databases, query, query_snapshot};

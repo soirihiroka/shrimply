@@ -5,12 +5,18 @@
 //! single revision + wakeup + cancellation + host-scheduling + async task primitive so the
 //! Rust UI stays non-blocking and reacts immediately without busy polling.
 
-use std::collections::VecDeque;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
+
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::{
+    FutureExt,
+    future::{AbortHandle, Abortable},
+};
 
 use crate::CancelToken;
 
@@ -54,10 +60,10 @@ impl ProcessState {
 static PROCESS_REVISION: AtomicU64 = AtomicU64::new(1);
 static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
 
-type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-fn observers() -> &'static Mutex<Vec<(u64, WakeCallback)>> {
-    static OBSERVERS: OnceLock<Mutex<Vec<(u64, WakeCallback)>>> = OnceLock::new();
+fn observers() -> &'static Mutex<Vec<(u64, Wake)>> {
+    static OBSERVERS: OnceLock<Mutex<Vec<(u64, Wake)>>> = OnceLock::new();
     OBSERVERS.get_or_init(Mutex::default)
 }
 
@@ -69,7 +75,7 @@ pub fn revision() -> u64 {
 /// Bump the process revision and wake all registered UI observers (never hold a job lock).
 pub fn notify_change() {
     PROCESS_REVISION.fetch_add(1, Ordering::AcqRel);
-    let callbacks: Vec<WakeCallback> = observers()
+    let callbacks: Vec<Wake> = observers()
         .lock()
         .expect("process observers lock poisoned")
         .iter()
@@ -128,26 +134,25 @@ impl ProcessContext {
 
 struct TaskCompletion<T> {
     result: Option<Result<T, String>>,
-    waker: Option<Waker>,
+    wake: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// Non-blocking, cancellable, `Future`-implementing handle for any local or remote process.
 pub struct ProcessTask<T> {
     cancel: CancelToken,
-    cancel_on_drop: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    abort: Option<AbortHandle>,
     state: Arc<Mutex<ProcessState>>,
     completion: Arc<Mutex<TaskCompletion<T>>>,
 }
 
 impl<T> ProcessTask<T> {
-    /// Cancel the background work automatically if this task handle is dropped before completion.
-    pub fn cancel_on_drop(mut self) -> Self {
-        self.cancel_on_drop = true;
-        self
-    }
-
     pub fn cancel(&self) {
         self.cancel.cancel();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(abort) = &self.abort {
+            abort.abort();
+        }
         let mut guard = self.state.lock().expect("process state lock poisoned");
         if matches!(*guard, ProcessState::Running { .. }) {
             *guard = ProcessState::Cancelling;
@@ -167,6 +172,47 @@ impl<T> ProcessTask<T> {
             .clone()
     }
 
+    fn poll_result(
+        &self,
+        register: impl FnOnce() -> Option<Box<dyn FnOnce() + Send>>,
+    ) -> Poll<Result<T, String>> {
+        let mut guard = self
+            .completion
+            .lock()
+            .expect("process completion lock poisoned");
+        if let Some(result) = guard.result.take() {
+            Poll::Ready(result)
+        } else {
+            guard.wake = register();
+            Poll::Pending
+        }
+    }
+
+    /// A synchronous consumer subscribes atomically with checking the result.
+    pub fn poll_with_wake(&self, wake: Option<&Wake>) -> Poll<Result<T, String>> {
+        self.poll_result(|| wake.cloned().map(|wake| Box::new(move || wake()) as _))
+    }
+
+    pub fn has_result(&self) -> bool {
+        self.completion
+            .lock()
+            .expect("process completion lock poisoned")
+            .result
+            .is_some()
+    }
+
+    /// Subscribers sharing one input can each retain the completed value.
+    pub fn result(&self) -> Option<Result<T, String>>
+    where
+        T: Clone,
+    {
+        self.completion
+            .lock()
+            .expect("process completion lock poisoned")
+            .result
+            .clone()
+    }
+
     pub fn try_take(&self) -> Option<Result<T, String>> {
         self.completion
             .lock()
@@ -178,7 +224,8 @@ impl<T> ProcessTask<T> {
 
 impl<T> Drop for ProcessTask<T> {
     fn drop(&mut self) {
-        if self.cancel_on_drop {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.abort.is_some() {
             self.cancel();
         }
     }
@@ -188,157 +235,95 @@ impl<T> Future for ProcessTask<T> {
     type Output = Result<T, String>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut guard = self
-            .completion
-            .lock()
-            .expect("process completion lock poisoned");
-        if let Some(result) = guard.result.take() {
-            Poll::Ready(result)
+        self.poll_result(|| {
+            let waker = cx.waker().clone();
+            Some(Box::new(move || waker.wake()))
+        })
+    }
+}
+
+fn start<T: Send + 'static>(
+    initial_label: impl Into<String>,
+) -> (
+    ProcessTask<T>,
+    ProcessContext,
+    impl FnOnce(Result<T, String>) + Send + 'static,
+) {
+    let cancel = CancelToken::default();
+    let state = Arc::new(Mutex::new(ProcessState::running(initial_label, 0, 0)));
+    let completion = Arc::new(Mutex::new(TaskCompletion {
+        result: None,
+        wake: None,
+    }));
+    let ctx = ProcessContext {
+        cancel: cancel.clone(),
+        state: state.clone(),
+    };
+    let done = completion.clone();
+    notify_change();
+    let task = ProcessTask {
+        cancel,
+        #[cfg(not(target_arch = "wasm32"))]
+        abort: None,
+        state,
+        completion,
+    };
+    let worker = ctx.clone();
+    (task, worker, move |result: Result<T, String>| {
+        let final_state = if ctx.is_cancelled() {
+            ProcessState::Cancelled
         } else {
-            guard.waker = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    }
-}
-
-type BoxedJob = Box<dyn FnOnce() + Send + 'static>;
-
-/// Execution host controlling concurrency for background processes:
-/// - `Parallel`: every job runs concurrently immediately (e.g. multiple live recordings).
-/// - `Bounded(max)`: up to `max` concurrent jobs with FIFO queueing (`queued()` = `bounded(1)`).
-#[derive(Clone, Default)]
-pub enum ProcessHost {
-    #[default]
-    Parallel,
-    Bounded(Arc<BoundedHost>),
-}
-
-pub struct BoundedHost {
-    max_concurrent: usize,
-    state: Mutex<QueueState>,
-}
-
-struct QueueState {
-    running: usize,
-    pending: VecDeque<BoxedJob>,
-}
-
-impl ProcessHost {
-    /// Serial FIFO execution host (at most one active job at a time, e.g. GPU or exclusive server).
-    pub fn queued() -> Self {
-        Self::bounded(1)
-    }
-
-    /// Concurrency-limited FIFO execution host.
-    pub fn bounded(max_concurrent: usize) -> Self {
-        Self::Bounded(Arc::new(BoundedHost {
-            max_concurrent: max_concurrent.max(1),
-            state: Mutex::new(QueueState {
-                running: 0,
-                pending: VecDeque::new(),
-            }),
-        }))
-    }
-
-    /// Schedule raw background work on this host according to its concurrency policy.
-    pub fn schedule(&self, job: impl FnOnce() + Send + 'static) {
-        match self {
-            Self::Parallel => spawn_background(job),
-            Self::Bounded(host) => host.enqueue(Box::new(job)),
-        }
-    }
-
-    /// Spawn a non-blocking, cancellable, `Future`-implementing job on this host.
-    pub fn spawn<T: Send + 'static>(
-        &self,
-        initial_label: impl Into<String>,
-        work: impl FnOnce(&ProcessContext) -> Result<T, String> + Send + 'static,
-    ) -> ProcessTask<T> {
-        let cancel = CancelToken::default();
-        let state = Arc::new(Mutex::new(ProcessState::running(initial_label, 0, 0)));
-        let completion = Arc::new(Mutex::new(TaskCompletion {
-            result: None,
-            waker: None,
-        }));
-        let ctx = ProcessContext {
-            cancel: cancel.clone(),
-            state: state.clone(),
+            match &result {
+                Ok(_) => ProcessState::Ready,
+                Err(err) => ProcessState::Failed(err.clone()),
+            }
         };
-        let done = completion.clone();
+        *ctx.state.lock().expect("process state lock poisoned") = final_state;
+        let wake = {
+            let mut guard = done.lock().expect("process completion lock poisoned");
+            guard.result = Some(result);
+            guard.wake.take()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
         notify_change();
-        self.schedule(move || {
-            let result = if ctx.is_cancelled() {
-                Err("cancelled".into())
-            } else {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&ctx))) {
-                    Ok(res) => res,
-                    Err(payload) => Err(crate::panic_message(payload)),
-                }
-            };
-            let final_state = if ctx.is_cancelled() {
-                ProcessState::Cancelled
-            } else {
-                match &result {
-                    Ok(_) => ProcessState::Ready,
-                    Err(err) => ProcessState::Failed(err.clone()),
-                }
-            };
-            *ctx.state.lock().expect("process state lock poisoned") = final_state;
-            let waker = {
-                let mut guard = done.lock().expect("process completion lock poisoned");
-                guard.result = Some(result);
-                guard.waker.take()
-            };
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-            notify_change();
-        });
-        ProcessTask {
-            cancel,
-            cancel_on_drop: false,
-            state,
-            completion,
-        }
-    }
+    })
 }
 
-impl BoundedHost {
-    fn enqueue(self: &Arc<Self>, job: BoxedJob) {
-        let spawn_worker = {
-            let mut state = self.state.lock().expect("process host lock poisoned");
-            state.pending.push_back(job);
-            if state.running < self.max_concurrent {
-                state.running += 1;
-                true
-            } else {
-                false
+/// A cancellable task and its unpolled job, for an async executor to schedule.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn async_task<T, F>(
+    initial_label: impl Into<String>,
+    work: impl FnOnce(ProcessContext) -> F + Send + 'static,
+) -> (ProcessTask<T>, impl Future<Output = ()> + Send + 'static)
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    let (mut task, ctx, finish) = start(initial_label);
+    let (abort, registration) = AbortHandle::new_pair();
+    task.abort = Some(abort);
+    let job = async move {
+        let future = AssertUnwindSafe(async move {
+            if ctx.is_cancelled() {
+                return Err("cancelled".into());
             }
+            work(ctx).await
+        })
+        .catch_unwind();
+        let result = match Abortable::new(future, registration).await {
+            Ok(Ok(value)) => value,
+            Ok(Err(panic)) => Err(crate::panic_message(panic)),
+            Err(_) => Err("cancelled".into()),
         };
-        if spawn_worker {
-            let host = self.clone();
-            spawn_background(move || host.worker_loop());
-        }
-    }
-
-    fn worker_loop(&self) {
-        loop {
-            let next = {
-                let mut state = self.state.lock().expect("process host lock poisoned");
-                match state.pending.pop_front() {
-                    Some(job) => job,
-                    None => {
-                        state.running -= 1;
-                        return;
-                    }
-                }
-            };
-            next();
-        }
-    }
+        // A client callback must not take down the process-wide queue.
+        let _ = catch_unwind(AssertUnwindSafe(|| finish(result)));
+    };
+    (task, job)
 }
 
-fn spawn_background(work: impl FnOnce() + Send + 'static) {
+pub fn spawn_background(work: impl FnOnce() + Send + 'static) {
     #[cfg(not(target_arch = "wasm32"))]
     shrimply_rpc::spawn_blocking(work);
     #[cfg(target_arch = "wasm32")]
@@ -350,5 +335,17 @@ pub fn spawn<T: Send + 'static>(
     initial_label: impl Into<String>,
     work: impl FnOnce(&ProcessContext) -> Result<T, String> + Send + 'static,
 ) -> ProcessTask<T> {
-    ProcessHost::Parallel.spawn(initial_label, work)
+    let (task, ctx, finish) = start(initial_label);
+    spawn_background(move || {
+        let result = if ctx.is_cancelled() {
+            Err("cancelled".into())
+        } else {
+            match catch_unwind(AssertUnwindSafe(|| work(&ctx))) {
+                Ok(res) => res,
+                Err(payload) => Err(crate::panic_message(payload)),
+            }
+        };
+        finish(result);
+    });
+    task
 }

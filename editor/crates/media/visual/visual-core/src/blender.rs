@@ -1,7 +1,5 @@
-use std::{
-    path::PathBuf,
-    sync::{Arc, mpsc},
-};
+use shrimply_resource_pipeline::process::ProcessTask;
+use std::{path::PathBuf, sync::Arc, task::Poll};
 
 use panko::Vec2;
 use panko_core::Fraction;
@@ -39,7 +37,7 @@ pub struct Source {
 
 enum SessionState {
     Idle,
-    Opening(mpsc::Receiver<Result<shrimply_blender_core::Session, String>>),
+    Opening(ProcessTask<shrimply_blender_core::Session>),
     Ready(shrimply_blender_core::Session),
     Failed(String),
 }
@@ -52,7 +50,21 @@ fn pick<'a>(preferred: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.close_session();
+    }
+}
+
 impl Source {
+    fn close_session(&mut self) {
+        let session = std::mem::replace(&mut self.session, SessionState::Idle);
+        // Session teardown terminates and reaps the child process.
+        if matches!(session, SessionState::Ready(_) | SessionState::Opening(_)) {
+            shrimply_rpc::spawn_blocking(move || drop(session));
+        }
+    }
+
     pub fn new(item: &VideoItem, canvas_size: CanvasSize) -> Result<Self, String> {
         shrimply_blender_core::require_support()?;
         let VideoItemContent::Blender(blender) = &item.content else {
@@ -76,6 +88,7 @@ impl Source {
         canvas_size: CanvasSize,
         position: panko_core::Time,
         content_accurate: bool,
+        wake: Option<&crate::generated::SourceWake>,
     ) -> Result<Status, String> {
         if !self.matches(item, canvas_size) {
             *self = Self::new(item, canvas_size)?;
@@ -86,30 +99,23 @@ impl Source {
         let Some(source_time) = generated_source_time_at(item, position) else {
             return Ok(Status::Empty);
         };
-        let binary = self
-            .binary
-            .clone()
-            .ok_or("Choose a compatible Blender binary in Preferences")?;
         let session = loop {
             match &mut self.session {
                 SessionState::Idle => {
                     let blend = self.snapshot.path().to_path_buf();
-                    let (tx, rx) = mpsc::channel();
-                    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
-                        let _ = tx.send(shrimply_blender_core::Session::open(&binary, &blend));
-                    });
-                    self.session = SessionState::Opening(rx);
-                    return Ok(Status::Loading);
+                    let binary = self
+                        .binary
+                        .clone()
+                        .ok_or("Choose a compatible Blender binary in Preferences")?;
+                    self.session = SessionState::Opening(shrimply_dependency_queue::enqueue_cpu(
+                        "Open Blender",
+                        move |_| shrimply_blender_core::Session::open(&binary, &blend),
+                    ));
                 }
-                SessionState::Opening(rx) => match rx.try_recv() {
-                    Ok(Ok(s)) => self.session = SessionState::Ready(s),
-                    Ok(Err(e)) => self.session = SessionState::Failed(e),
-                    Err(mpsc::TryRecvError::Empty) => return Ok(Status::Loading),
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        self.session = SessionState::Failed(
-                            "Blender startup worker stopped unexpectedly".into(),
-                        );
-                    }
+                SessionState::Opening(task) => match task.poll_with_wake(wake) {
+                    Poll::Ready(Ok(s)) => self.session = SessionState::Ready(s),
+                    Poll::Ready(Err(e)) => self.session = SessionState::Failed(e),
+                    Poll::Pending => return Ok(Status::Loading),
                 },
                 SessionState::Failed(e) => return Err(e.clone()),
                 SessionState::Ready(session) => break session,
@@ -164,7 +170,7 @@ impl Source {
         }) {
             Ok(rendered) => rendered,
             Err(error) => {
-                self.session = SessionState::Idle;
+                self.close_session();
                 self.frame = None;
                 self.rendered = None;
                 return Err(error);

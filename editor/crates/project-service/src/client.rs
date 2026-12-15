@@ -2,7 +2,6 @@ use std::{
     collections::BTreeMap,
     error::Error as _,
     fmt,
-    fs::File,
     future::Future,
     io::{self, SeekFrom, Write as _},
     net::IpAddr,
@@ -43,16 +42,22 @@ use tonic::{
 use uuid::Uuid;
 
 use crate::{
-    MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse, remove_if_exists, text,
-    write_atomic,
+    MediaCache, ProjectVersion, SyncRequest, SyncResponse, remove_if_exists, text, write_atomic,
 };
 
+const SIGN_IN_REQUIRED: &str =
+    "Sign in to this project server in Settings or with shrimply project login";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 type RpcClient = rpc::project_service_client::ProjectServiceClient<Channel>;
 type Document = BTreeMap<String, Value>;
 
 macro_rules! rpc {
+    (media $self:expr, $bulk:expr, $method:ident, $msg:expr) => {
+        call_async($self.rpc($bulk).$method($self.media_request($msg).await?))
+            .await
+            .map_err(RequestError::from)
+    };
     ($self:expr, $method:ident, $msg:expr) => {
         call($self.rpc(false).$method($self.request($msg)?))
     };
@@ -156,9 +161,7 @@ impl ProjectClient {
     }
 
     fn session_token(&self) -> Result<String, String> {
-        std::fs::read_to_string(&self.session_path).map_err(|_| {
-            "Sign in to this project server in Settings or with shrimply project login".into()
-        })
+        std::fs::read_to_string(&self.session_path).map_err(|_| SIGN_IN_REQUIRED.into())
     }
 
     pub fn sign_in(address: &str, username: &str, password: &str) -> Result<String, String> {
@@ -343,17 +346,14 @@ impl ProjectClient {
     }
 
     fn request<T>(&self, message: T) -> Result<Request<T>, RequestError> {
-        authorized(
-            message,
-            format!(
-                "Bearer {}",
-                self.session_token()
-                    .map_err(|message| RequestError::Rejected {
-                        message,
-                        revision: None
-                    })?
-            ),
-        )
+        bearer_request(message, self.session_token())
+    }
+
+    async fn media_request<T>(&self, message: T) -> Result<Request<T>, RequestError> {
+        let token = tokio::fs::read_to_string(&self.session_path)
+            .await
+            .map_err(|_| SIGN_IN_REQUIRED.into());
+        bearer_request(message, token)
     }
 
     pub fn create(&self, id: Uuid, project: &Project) -> Result<ProjectVersion, RequestError> {
@@ -699,8 +699,8 @@ impl ProjectClient {
         })
     }
 
-    pub fn media_blob(&self, id: Uuid, digest: &str) -> Result<MediaBlob, RequestError> {
-        let blob = rpc!(bulk self, stat_blob, blob_id(id, digest)?)?;
+    pub async fn media_blob(&self, id: Uuid, digest: &str) -> Result<MediaBlob, RequestError> {
+        let blob = rpc!(media self, true, stat_blob, blob_id(id, digest)?)?;
         if blob.digest != digest {
             return Err(invalid_media(
                 "project server did not identify the requested media revision",
@@ -712,27 +712,54 @@ impl ProjectClient {
         })
     }
 
-    pub fn open_media(
+    pub(super) fn bind_asset(
+        &self,
+        asset: &mut shrimply_asset::Asset,
+        project: Uuid,
+        blob: MediaBlob,
+        cache: &MediaCache,
+    ) {
+        let key = shrimply_resource_pipeline::fingerprint::digest(
+            format!("{}\n{}", self.base, blob.digest).as_bytes(),
+        );
+        let (client, digest) = (self.clone(), blob.digest.clone());
+        asset.bind_metadata(move || {
+            let (client, digest) = (client.clone(), digest.clone());
+            async move { client.blob_metadata(project, &digest).await.map_err(text) }
+        });
+        let length = blob.length;
+        let source = Arc::new((self.clone(), blob, cache.clone(), key));
+        asset.bind_remote_reader(length, crate::cache::BLOCK_BYTES, move |start, length| {
+            let source = source.clone();
+            async move {
+                let (client, blob, cache, key) = &*source;
+                cache
+                    .read_block(
+                        key,
+                        start,
+                        length,
+                        client.read_range(project, blob, start, length),
+                    )
+                    .await
+            }
+        });
+    }
+
+    pub(crate) async fn blob_metadata(
         &self,
         id: Uuid,
-        blob: MediaBlob,
-        cache: MediaCache,
-    ) -> Result<MediaReader, RequestError> {
-        MediaReader::new(self.clone(), self.base.as_str(), id, blob, cache)
+        digest: &str,
+    ) -> Result<Vec<u8>, RequestError> {
+        rpc!(media self, false, blob_metadata, blob_id(id, digest)?).map(|m| m.msgpack)
     }
 
-    pub(crate) fn blob_metadata(&self, id: Uuid, digest: &str) -> Result<Vec<u8>, RequestError> {
-        rpc!(self, blob_metadata, blob_id(id, digest)?).map(|m| m.msgpack)
-    }
-
-    pub(crate) fn resolve_http_asset(
+    pub(crate) async fn resolve_http_asset(
         &self,
         id: Uuid,
         url: &str,
         lease: &str,
     ) -> Result<rpc::HttpAsset, RequestError> {
-        rpc!(
-            self,
+        rpc!(media self, false,
             resolve_http_asset,
             rpc::HttpAssetRequest {
                 project: id.to_string(),
@@ -742,15 +769,14 @@ impl ProjectClient {
         )
     }
 
-    pub(crate) fn finish_http_asset(
+    pub(crate) async fn finish_http_asset(
         &self,
         id: Uuid,
         url: &str,
         lease: &str,
         digest: Option<String>,
     ) -> Result<rpc::HttpAsset, RequestError> {
-        rpc!(
-            self,
+        rpc!(media self, false,
             finish_http_asset,
             rpc::HttpAssetCapture {
                 project: id.to_string(),
@@ -761,36 +787,46 @@ impl ProjectClient {
         )
     }
 
-    pub(crate) fn http_assets(&self, id: Uuid) -> Result<Vec<rpc::HttpAsset>, RequestError> {
-        rpc!(self, list_http_assets, project_id(id)).map(|r| r.assets)
+    pub(crate) async fn http_assets(&self, id: Uuid) -> Result<Vec<rpc::HttpAsset>, RequestError> {
+        rpc!(media self, false, list_http_assets, project_id(id)).map(|r| r.assets)
     }
 
-    pub fn upload_file(&self, id: Uuid, path: &Path) -> Result<MediaBlob, RequestError> {
+    pub async fn upload_file(&self, id: Uuid, path: &Path) -> Result<MediaBlob, RequestError> {
         self.upload_named_file(
             id,
             path,
             path.file_name().map(|n| n.to_string_lossy().into_owned()),
         )
+        .await
     }
 
-    pub(crate) fn upload_named_file(
+    pub(crate) async fn upload_named_file(
         &self,
         id: Uuid,
         path: &Path,
         filename: Option<String>,
     ) -> Result<MediaBlob, RequestError> {
-        let mut file = File::open(path)?;
+        let mut file = tokio::fs::File::open(path).await?;
         let mut hash = Writer::default();
-        let length = io::copy(&mut file, &mut hash)?;
+        let mut length = 0;
+        let mut buffer = vec![0; TRANSFER_CHUNK_BYTES];
+        loop {
+            let count = file.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            hash.write_all(&buffer[..count])?;
+            length += count as u64;
+        }
         let blob = MediaBlob {
             digest: hash.finish(),
             length,
         };
-        self.upload_blob(id, path, &blob, filename)?;
+        self.upload_blob(id, path, &blob, filename).await?;
         Ok(blob)
     }
 
-    pub(crate) fn upload_blob(
+    pub(crate) async fn upload_blob(
         &self,
         id: Uuid,
         path: &Path,
@@ -799,7 +835,7 @@ impl ProjectClient {
     ) -> Result<(), RequestError> {
         use rpc::blob_upload::Packet;
         let blob_id = blob_id(id, &blob.digest)?;
-        let mut progress = rpc!(bulk self, upload_progress, blob_id.clone())?;
+        let mut progress = rpc!(media self, true, upload_progress, blob_id.clone())?;
         let mut client = self.rpc(true);
         while !progress.complete {
             let offset = progress.offset;
@@ -818,7 +854,7 @@ impl ProjectClient {
             };
             let read_error = Arc::new(Mutex::new(None));
             let source_error = read_error.clone();
-            progress = run_async(async {
+            progress = {
                 let mut file = tokio::fs::File::open(path).await?;
                 file.seek(SeekFrom::Start(offset)).await?;
                 let chunks = stream::unfold((file, length), move |(mut file, remaining)| {
@@ -841,13 +877,15 @@ impl ProjectClient {
                         ))
                     }
                 });
-                let request = self.request(stream::iter([start]).chain(chunks))?;
+                let request = self
+                    .media_request(stream::iter([start]).chain(chunks))
+                    .await?;
                 let result = client.upload_blob(request).await;
                 if let Some(error) = read_error.lock().expect("media read error").take() {
                     return Err(error.into());
                 }
-                result.map(Response::into_inner).map_err(Into::into)
-            })?;
+                result?.into_inner()
+            };
             if progress.offset <= offset && !progress.complete {
                 return Err(invalid_media("project server did not advance the upload"));
             }
@@ -860,7 +898,7 @@ impl ProjectClient {
         Ok(())
     }
 
-    pub fn read_range(
+    pub async fn read_range(
         &self,
         id: Uuid,
         blob: &MediaBlob,
@@ -877,42 +915,40 @@ impl ProjectClient {
         {
             return Err(invalid_media("invalid media byte range"));
         }
-        let request = self.request(rpc::BlobRange {
-            blob: Some(blob_id(id, &blob.digest)?),
-            offset,
-            length: length as u64,
-            total: blob.length,
-            original_filename: None,
-        })?;
+        let request = self
+            .media_request(rpc::BlobRange {
+                blob: Some(blob_id(id, &blob.digest)?),
+                offset,
+                length: length as u64,
+                total: blob.length,
+                original_filename: None,
+            })
+            .await?;
         let mut client = self.rpc(true);
-        run_async(async {
-            let transfer = async {
-                let mut stream = client.read_blob(request).await?.into_inner();
-                let mut bytes = Vec::with_capacity(length);
-                while let Some(chunk) = stream.message().await? {
-                    if chunk.data.is_empty()
-                        || chunk.data.len() > TRANSFER_CHUNK_BYTES
-                        || chunk.data.len() > length - bytes.len()
-                    {
-                        return Err(invalid_media(
-                            "project server returned an invalid media chunk",
-                        ));
-                    }
-                    bytes.extend_from_slice(&chunk.data);
-                }
-                if bytes.len() != length {
+        let transfer = async {
+            let mut stream = client.read_blob(request).await?.into_inner();
+            let mut bytes = Vec::with_capacity(length);
+            while let Some(chunk) = stream.message().await? {
+                if chunk.data.is_empty()
+                    || chunk.data.len() > TRANSFER_CHUNK_BYTES
+                    || chunk.data.len() > length - bytes.len()
+                {
                     return Err(invalid_media(
-                        "project server returned an incomplete media range",
+                        "project server returned an invalid media chunk",
                     ));
                 }
-                Ok(bytes)
-            };
-            tokio::time::timeout(REQUEST_TIMEOUT, transfer)
-                .await
-                .map_err(|_| {
-                    RequestError::from(Status::deadline_exceeded("media range timed out"))
-                })?
-        })
+                bytes.extend_from_slice(&chunk.data);
+            }
+            if bytes.len() != length {
+                return Err(invalid_media(
+                    "project server returned an incomplete media range",
+                ));
+            }
+            Ok(bytes)
+        };
+        tokio::time::timeout(REQUEST_TIMEOUT, transfer)
+            .await
+            .map_err(|_| RequestError::from(Status::deadline_exceeded("media range timed out")))?
     }
 }
 
@@ -945,18 +981,24 @@ fn is_fallback_connect_error(error: &reqwest::Error) -> bool {
         })
 }
 
-fn run_async<T>(future: impl Future<Output = Result<T, RequestError>>) -> Result<T, RequestError> {
+pub(super) fn run_async<T>(
+    future: impl Future<Output = Result<T, RequestError>>,
+) -> Result<T, RequestError> {
     shrimply_rpc::client_runtime()?.block_on(future)
+}
+
+async fn call_async<T>(
+    future: impl Future<Output = Result<Response<T>, Status>>,
+) -> Result<T, Status> {
+    tokio::time::timeout(REQUEST_TIMEOUT, future)
+        .await
+        .map_err(|_| Status::deadline_exceeded("project server request timed out"))?
+        .map(Response::into_inner)
 }
 
 fn call_raw<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Result<T, Status> {
     let runtime = shrimply_rpc::client_runtime().map_err(|e| Status::unavailable(e.to_string()))?;
-    runtime.block_on(async {
-        tokio::time::timeout(REQUEST_TIMEOUT, future)
-            .await
-            .map_err(|_| Status::deadline_exceeded("project server request timed out"))?
-            .map(Response::into_inner)
-    })
+    runtime.block_on(call_async(future))
 }
 
 fn call<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Result<T, RequestError> {
@@ -974,6 +1016,17 @@ fn revision_id(project: Uuid, revision: u64) -> rpc::RevisionId {
         project: project.to_string(),
         revision,
     }
+}
+
+fn bearer_request<T>(
+    message: T,
+    token: Result<String, String>,
+) -> Result<Request<T>, RequestError> {
+    let token = token.map_err(|message| RequestError::Rejected {
+        message,
+        revision: None,
+    })?;
+    authorized(message, format!("Bearer {token}"))
 }
 
 fn authorized<T>(message: T, credentials: String) -> Result<Request<T>, RequestError> {

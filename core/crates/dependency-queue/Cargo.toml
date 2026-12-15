@@ -1,0 +1,14 @@
+[package]
+name = "shrimply-dependency-queue"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+futures-util.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+async-channel.workspace = true
+shrimply-resource-pipeline.workspace = true
+shrimply-rpc.workspace = true
+tokio.workspace = true

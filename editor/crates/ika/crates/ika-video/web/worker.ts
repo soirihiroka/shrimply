@@ -52,7 +52,7 @@ const context: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGl
 const sources = new Map<number, Source>();
 const sessions = new Map<string, Session>();
 const blocks = new Map<string, Uint8Array>();
-const queued = new Map<string, number>();
+const queued = new Map<number, string>();
 const readAhead = 2 * 1024 * 1024;
 const maxCachedBytes = 64 * 1024 * 1024;
 const smallForwardSeek = 1_000_000;
@@ -844,11 +844,13 @@ context.onmessage = (event: MessageEvent<Request>) => {
     return;
   }
   if (request.type === "cancel" || request.type === "release") {
-    queued.delete(request.cursor);
+    for (const [id, cursor] of queued) {
+      if (cursor === request.cursor) queued.delete(id);
+    }
     if (active?.cursor === request.cursor) active.controller.abort();
     if (request.type === "cancel") return;
   }
-  if (request.type === "sample") queued.set(request.cursor, request.request);
+  if (request.type === "sample") queued.set(request.request, request.cursor);
   queue = queue.then(async () => {
     try {
       const ffmpeg = await module();
@@ -870,8 +872,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
           metadata: await openSource(ffmpeg, request.source, request.input),
         });
       } else {
-        if (queued.get(request.cursor) !== request.request) throw new Error("Video request superseded");
-        queued.delete(request.cursor);
+        if (!queued.delete(request.request)) throw new Error("Video request superseded");
         active = { cursor: request.cursor, sequential: request.mode !== "scrub", controller: new AbortController() };
         await sample(ffmpeg, request);
       }

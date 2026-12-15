@@ -142,12 +142,7 @@ impl Video {
             Some(VideoEvent::Clear { .. }) => self.frame = None,
             _ => {
                 if let Some(message) = update.errors.into_iter().next() {
-                    self.error = self
-                        .media
-                        .media_status()
-                        .screen()
-                        .is_none()
-                        .then_some(message);
+                    self.error = Some(message);
                     return true;
                 }
                 return update.toolbar_changed;

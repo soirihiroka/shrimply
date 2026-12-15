@@ -144,98 +144,105 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     }
 }
 
-pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
+pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
+    use shrimply_project_service::{blob_digest, file_sync::stage_copy};
     let mut project = project.clone();
-    if let Some(media) = RemoteMedia::open(&project::active_project_path())? {
+    let remote = super::run_blocking("Open project media", || {
+        RemoteMedia::open(&project::active_project_path())
+    })
+    .await?;
+    if let Some(media) = remote {
         project.captured_http_assets.extend(
             media
                 .workspace
-                .captured_assets(&media.client, &media.cache)?,
+                .captured_assets(&media.client, &media.cache)
+                .await
+                .map_err(text)?,
         );
     }
-    save_managed_copy(path, project)
-}
-
-fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
-    use shrimply_project_service::{MediaBlob, blob_digest};
-
-    let path = project::normalized_project_path(path);
-    if SharedWorkspace::open(&path)?.is_some() {
-        return Err("Choose a local destination outside shared project workspaces".into());
-    }
-    project.index_assets()?;
-    if project.assets().is_empty() {
-        return project::save_project_copy(&path, &project);
-    }
-
+    let path = path.to_owned();
+    let (path, project, stage) = super::run_blocking("Prepare project copy", move || {
+        let path = project::normalized_project_path(&path);
+        if SharedWorkspace::open(&path)?.is_some() {
+            return Err("Choose a local destination outside shared project workspaces".into());
+        }
+        project.index_assets()?;
+        if project.assets().is_empty() {
+            return Ok((path, project, None));
+        }
+        let media = path.with_extension("media");
+        if media.try_exists().map_err(text)? {
+            return Err(format!(
+                "Choose a destination without an existing media folder at {}",
+                media.display()
+            ));
+        }
+        let parent = path
+            .parent()
+            .ok_or("The project copy needs a parent directory")?;
+        let stage = tempfile::Builder::new()
+            .prefix(".shrimply-media-")
+            .tempdir_in(parent)
+            .map_err(text)?;
+        Ok((path, project, Some(stage)))
+    })
+    .await?;
+    let Some(stage) = stage else {
+        return super::run_blocking("Save project copy", move || {
+            project::save_project_copy(&path, &project)
+        })
+        .await;
+    };
     let media = path.with_extension("media");
-    if media.try_exists().map_err(text)? {
-        return Err(format!(
-            "Choose a destination without an existing media folder at {}",
-            media.display()
-        ));
-    }
-    let parent = path
-        .parent()
-        .ok_or("The project copy needs a parent directory")?;
-    let stage = tempfile::Builder::new()
-        .prefix(".shrimply-media-")
-        .tempdir_in(parent)
-        .map_err(text)?;
     let mut sources = BTreeMap::<PathBuf, PathBuf>::new();
     let mut blobs = BTreeMap::<String, std::ffi::OsString>::new();
-    let mut result = Ok(());
-    project.visit_assets_mut(|asset| {
-        if result.is_err() || asset.path().as_os_str().is_empty() {
-            return;
+    for asset in project.assets() {
+        let source = asset.path();
+        if source.as_os_str().is_empty() || sources.contains_key(source) {
+            continue;
         }
-        result = (|| {
-            let source = asset.path().to_owned();
-            if let Some(dest) = sources.get(&source) {
-                *asset = shrimply_asset::Asset::new(dest);
-                return Ok(());
-            }
-            let snapshot = asset.snapshot()?;
-            let mut file = tempfile::NamedTempFile::new_in(stage.path()).map_err(text)?;
-            let (length, digest) = snapshot.copy_verified(&mut file)?;
-            if blob_digest(&source).is_some_and(|expected| expected != digest) {
-                return Err(format!(
-                    "Media verification failed for {}",
-                    source.display()
-                ));
-            }
-            let filename = match blobs.entry(digest.clone()) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let filename = MediaBlob { digest, length }
-                        .reference_path(&source)
-                        .file_name()
-                        .expect("blob reference has a filename")
-                        .to_owned();
-                    file.as_file().sync_all().map_err(text)?;
-                    file.persist_noclobber(stage.path().join(&filename))
-                        .map_err(text)?;
-                    entry.insert(filename.clone());
-                    filename
-                }
-            };
-            let destination = media.join(filename);
-            *asset = shrimply_asset::Asset::new(&destination);
-            sources.insert(source, destination);
-            Ok(())
-        })();
-    });
-    result?;
-    project.bind_project_files();
-    project.project_http_assets = None;
-    fs::rename(stage.path(), &media).map_err(text)?;
-    if let Err(error) = project::save_project_copy(&path, &project) {
-        if let Err(cleanup) = fs::remove_dir_all(&media) {
-            tracing::warn!(path = %media.display(), %cleanup, "Could not clean up the failed managed copy");
+        let (file, blob) = stage_copy(asset, stage.path()).await?;
+        if blob_digest(source).is_some_and(|expected| expected != blob.digest) {
+            return Err(format!(
+                "Media verification failed for {}",
+                source.display()
+            ));
         }
-        return Err(error);
+        let filename = match blobs.entry(blob.digest.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let filename = blob
+                    .reference_path(source)
+                    .file_name()
+                    .expect("blob reference has a filename")
+                    .to_owned();
+                let destination = stage.path().join(&filename);
+                super::run_blocking("Store project media", move || {
+                    file.persist_noclobber(destination).map(drop).map_err(text)
+                })
+                .await?;
+                entry.insert(filename)
+            }
+        };
+        sources.insert(source.to_owned(), media.join(filename));
     }
-    Ok(())
+    super::run_blocking("Save project copy", move || {
+        let mut project = project;
+        project.visit_assets_mut(|asset| {
+            if let Some(dest) = sources.get(asset.path()) {
+                *asset = shrimply_asset::Asset::new(dest);
+            }
+        });
+        project.project_http_assets = None;
+        fs::rename(stage.path(), &media).map_err(text)?;
+        if let Err(error) = project::save_project_copy(&path, &project) {
+            if let Err(cleanup) = fs::remove_dir_all(&media) {
+                tracing::warn!(path = %media.display(), %cleanup, "Could not clean up the failed managed copy");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }).await
 }
 
 pub fn activate(path: &Path, project: &Project) {

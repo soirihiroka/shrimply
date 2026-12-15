@@ -1031,6 +1031,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
+ "tokio",
  "unicode-segmentation",
  "unicode-width 0.2.3",
  "windows-sys 0.61.2",
@@ -1129,7 +1130,9 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-asset",
+ "shrimply-dependency-queue",
  "tempfile",
+ "tokio",
  "url",
  "web-time",
 ]
@@ -1155,6 +1158,7 @@ dependencies = [
  "panko",
  "panko-core",
  "pollster",
+ "tokio",
  "winit",
 ]
 
@@ -1188,6 +1192,7 @@ dependencies = [
  "png",
  "serde_json",
  "shrimply-asset",
+ "shrimply-dependency-queue",
  "tempfile",
 ]
 
@@ -2583,6 +2588,7 @@ dependencies = [
  "shrimply-asset",
  "shrimply-braw",
  "shrimply-codec-ipc",
+ "shrimply-dependency-queue",
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-prores",
@@ -5631,8 +5637,8 @@ dependencies = [
  "notify",
  "reqwest",
  "serde",
+ "shrimply-dependency-queue",
  "shrimply-resource-pipeline",
- "shrimply-rpc",
  "tempfile",
  "tokio",
  "tracing",
@@ -5651,6 +5657,18 @@ name = "shrimply-codec-ipc"
 version = "0.1.0"
 dependencies = [
  "iceoryx2",
+]
+
+[[package]]
+name = "shrimply-dependency-queue"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "futures-util",
+ "serde",
+ "shrimply-resource-pipeline",
+ "shrimply-rpc",
+ "tokio",
 ]
 
 [[package]]
@@ -5712,6 +5730,7 @@ dependencies = [
 name = "shrimply-resource-pipeline"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "sha2",
  "shrimply-rpc",
 ]

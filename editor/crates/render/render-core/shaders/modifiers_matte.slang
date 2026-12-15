@@ -203,8 +203,12 @@ void transparent_fill_apply_mask(uint3 id : SV_DispatchThreadID, StructuredBuffe
   if (i >= output_count) return;
   uint x = i % params.width, y = i / params.width;
   if (y >= params.height) return;
-  uint byte = load_byte(mask_bits, y * params.stride + x / 8u);
-  output[i] = (byte & (0x80u >> (x % 8u))) != 0u ? 0u : input[i];
+  output[i] = transparent_fill_pixel(input[i],mask_bits,params.stride,x,y);
+}
+
+uint transparent_fill_pixel(uint value, StructuredBuffer<uint> bits,uint stride,uint x,uint y) {
+  uint byte = load_byte(bits,y * stride + x / 8u);
+  return (byte & (0x80u >> (x % 8u))) != 0u ? 0u : value;
 }
 
 // Edge sweeping from 0 to extent as visibility goes 0 to 1, fully past both

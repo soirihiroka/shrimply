@@ -42,7 +42,7 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
     .unwrap();
     assert!(matches!(
         source
-            .poll_in_project(
+            .wait_for_frame(
                 &item,
                 Time::ZERO,
                 canvas,
@@ -68,7 +68,7 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
         .unwrap();
     assert!(matches!(
         source
-            .poll_in_project(
+            .wait_for_frame(
                 &item,
                 Time::ZERO,
                 canvas,
@@ -96,7 +96,7 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
         )
         .unwrap();
     let error = source
-        .poll_in_project(
+        .wait_for_frame(
             &item,
             Time::ZERO,
             canvas,
@@ -162,7 +162,14 @@ fn native_ebi_syntax_error_is_clip_local_when_saved_project_opens() {
     let item = &project.video_tracks[0].items[0];
     let mut source = Source::new(item).unwrap();
     let error = source
-        .poll(item, Time::ZERO, project.canvas_size, project.fps, true)
+        .wait_for_frame(
+            item,
+            Time::ZERO,
+            project.canvas_size,
+            project.fps,
+            true,
+            None,
+        )
         .err()
         .expect("strict render must fail for malformed Ebi");
     assert!(error.contains("scene.ebi"), "{error}");
@@ -173,7 +180,14 @@ fn native_ebi_syntax_error_is_clip_local_when_saved_project_opens() {
     assert!(
         matches!(
             source
-                .poll(item, Time::ZERO, project.canvas_size, project.fps, false)
+                .wait_for_frame(
+                    item,
+                    Time::ZERO,
+                    project.canvas_size,
+                    project.fps,
+                    false,
+                    None
+                )
                 .unwrap(),
             Status::Failed(_)
         ),
@@ -201,7 +215,14 @@ fn native_ebi_syntax_error_is_clip_local_when_saved_project_opens() {
     );
     assert!(matches!(
         source
-            .poll(item, Time::ZERO, project.canvas_size, project.fps, false)
+            .wait_for_frame(
+                item,
+                Time::ZERO,
+                project.canvas_size,
+                project.fps,
+                false,
+                None
+            )
             .unwrap(),
         Status::Ready(_)
     ));
@@ -215,13 +236,27 @@ fn native_ebi_missing_sources_preserve_saved_timeline_on_project_open() {
     let item = &project.video_tracks[0].items[0];
     let mut source = Source::new(item).unwrap();
     let error = source
-        .poll(item, Time::ZERO, project.canvas_size, project.fps, true)
+        .wait_for_frame(
+            item,
+            Time::ZERO,
+            project.canvas_size,
+            project.fps,
+            true,
+            None,
+        )
         .err()
         .expect("strict render must fail for missing source");
     assert!(error.contains("scene.ebi"), "{error}");
     assert!(matches!(
         source
-            .poll(item, Time::ZERO, project.canvas_size, project.fps, false)
+            .wait_for_frame(
+                item,
+                Time::ZERO,
+                project.canvas_size,
+                project.fps,
+                false,
+                None
+            )
             .unwrap(),
         Status::Failed(_)
     ));
@@ -238,13 +273,27 @@ fn native_ebi_missing_source_directory_does_not_prevent_project_open() {
         .expect("a missing source directory must not prevent clip/runtime creation");
     assert!(
         source
-            .poll(item, Time::ZERO, project.canvas_size, project.fps, true)
+            .wait_for_frame(
+                item,
+                Time::ZERO,
+                project.canvas_size,
+                project.fps,
+                true,
+                None
+            )
             .is_err(),
         "strict CLI/export still fails clearly"
     );
     assert!(matches!(
         source
-            .poll(item, Time::ZERO, project.canvas_size, project.fps, false)
+            .wait_for_frame(
+                item,
+                Time::ZERO,
+                project.canvas_size,
+                project.fps,
+                false,
+                None
+            )
             .unwrap(),
         Status::Failed(_)
     ));
@@ -266,7 +315,14 @@ fn native_ebi_missing_source_directory_does_not_prevent_project_open() {
     );
     assert!(matches!(
         source
-            .poll(item, Time::ZERO, project.canvas_size, project.fps, false)
+            .wait_for_frame(
+                item,
+                Time::ZERO,
+                project.canvas_size,
+                project.fps,
+                false,
+                None
+            )
             .unwrap(),
         Status::Ready(_)
     ));

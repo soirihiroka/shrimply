@@ -240,9 +240,6 @@ impl VideoSource<'_> {
                     .as_uvec2()
                     .to_array(),
             ));
-            if media.media_status().screen().is_some() {
-                return Ok(None);
-            }
         }
         let sampling = self.frame.map_or(ImageSampling::Linear, |frame| {
             surface::video_sampling(
@@ -1094,11 +1091,6 @@ impl ProjectPreview<'_> {
         let layout = frame.layout;
         let content = layout.viewport.content_rect.size();
         #[cfg(not(target_arch = "wasm32"))]
-        let media_screen = self
-            .video
-            .media
-            .and_then(|media| media.media_status().screen());
-        #[cfg(not(target_arch = "wasm32"))]
         let image = self.video.view(
             gpu,
             layout.fit.content_rect.size().max(self.minimum_extent),
@@ -1109,7 +1101,7 @@ impl ProjectPreview<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         let video = image.as_ref().map(|(view, sampling)| (view, *sampling));
         #[cfg(target_arch = "wasm32")]
-        let (view, media_screen) = self.media.video.preview(
+        let view = self.media.video.preview(
             &mut self.media.sources.borrow_mut(),
             &project,
             player_state::snapshot(self.player_state),
@@ -1129,18 +1121,14 @@ impl ProjectPreview<'_> {
             );
             Some((view, sampling))
         };
-        let text = self
-            .preview_text
-            .filter(|_| media_screen.is_none())
-            .and_then(|edit| {
-                let info = frame.text_layout(&edit.item, edit.entry.display_or_preedit())?;
-                Some((edit, info))
-            });
+        let text = self.preview_text.and_then(|edit| {
+            let info = frame.text_layout(&edit.item, edit.entry.display_or_preedit())?;
+            Some((edit, info))
+        });
         ui.draw(
             surface::Preview {
                 frame,
                 video,
-                media_screen,
                 captions: CaptionAppearance {
                     preview_rect: layout.surface_rect,
                     font_size: prefs.caption_font_size,

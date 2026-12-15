@@ -35,6 +35,35 @@ impl Drop for Fixture {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
+impl Source {
+    pub(super) fn wait_for_frame(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        strict: bool,
+        files: Option<&ProjectSources>,
+    ) -> Result<Status, String> {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.set_waker(Some(Arc::new(move || {
+            let _ = send.send(());
+        })));
+        let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        loop {
+            match self.poll_in_project(item, position, canvas, rate, strict, files) {
+                Ok(Status::Loading) => receive
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("Ebi preparation timed out"),
+                result => {
+                    self.set_waker(None);
+                    return result;
+                }
+            }
+        }
+    }
+}
+
 fn ready(
     source: &mut Source,
     item: &VideoItem,
@@ -42,12 +71,13 @@ fn ready(
     strict: bool,
 ) -> Arc<Recording> {
     match source
-        .poll(
+        .wait_for_frame(
             item,
             Time::ZERO,
             canvas,
             ebi_core::Fraction::from(30),
             strict,
+            None,
         )
         .unwrap()
     {
@@ -177,12 +207,13 @@ fn native_ebi_failed_preview_keeps_frame_but_new_export_fails() {
     assert!(source.take_error().is_some());
     assert!(
         source
-            .poll(
+            .wait_for_frame(
                 &item,
                 Time::ZERO,
                 canvas,
                 ebi_core::Fraction::from(30),
-                true
+                true,
+                None
             )
             .is_err()
     );

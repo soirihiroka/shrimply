@@ -5,13 +5,14 @@ use crate::{
 };
 use panko_core::Time;
 use shrimply_asset::AssetSnapshot;
+use shrimply_dependency_queue as queue;
 use std::{
     borrow::Borrow,
     collections::{HashMap, VecDeque},
     hash::{Hash, Hasher},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
 };
@@ -97,12 +98,23 @@ struct Cursor {
     generation: Arc<AtomicU64>,
     requested: Option<Target>,
     pending: Option<Request>,
+    range_ready: Option<Arc<AtomicBool>>,
     result: Option<Result<Sample, String>>,
     lookahead: Option<(Time, Option<Time>, Sample)>,
     approximate: bool,
     running: bool,
     running_prefetch: bool,
     seen: u64,
+}
+
+impl Cursor {
+    fn runnable(&self) -> Option<&Request> {
+        self.pending.as_ref().filter(|_| {
+            self.range_ready
+                .as_ref()
+                .is_none_or(|ready| ready.load(Ordering::Acquire))
+        })
+    }
 }
 
 struct CachedFrame {
@@ -395,6 +407,7 @@ impl Decoder {
             slot
         };
         if slot.requested != Some(target) {
+            slot.range_ready = None;
             if mode == Mode::Playback
                 && let Some((start, end, sample)) = slot.lookahead.take()
             {
@@ -504,6 +517,7 @@ impl Drop for Decoder {
 fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
     let (lock, changed) = &*shared;
     let mut sessions: Vec<(CursorKey, Session)> = Vec::new();
+    let dependencies = queue::Inputs::default();
     loop {
         let (key, request) = {
             let mut work = lock.lock().expect("Ika video work");
@@ -519,13 +533,12 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                     .position(|key| {
                         work.cursors
                             .get(key)
-                            .is_some_and(|slot| slot.pending.as_ref().is_some_and(|r| !r.prefetch))
+                            .and_then(Cursor::runnable)
+                            .is_some_and(|r| !r.prefetch)
                     })
                     .or_else(|| {
                         work.order.iter().position(|key| {
-                            work.cursors
-                                .get(key)
-                                .is_some_and(|slot| slot.pending.is_some())
+                            work.cursors.get(key).and_then(Cursor::runnable).is_some()
                         })
                     });
                 if let Some(index) = index {
@@ -533,6 +546,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                     work.order.push_back(key.clone());
                     let slot = work.cursors.get_mut(&key).expect("queued video cursor");
                     let request = slot.pending.take().expect("queued video sample");
+                    slot.range_ready = None;
                     slot.running = true;
                     slot.running_prefetch = request.prefetch;
                     break (key, request);
@@ -540,14 +554,38 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 work = changed.wait(work).expect("Ika video request");
             }
         };
-        let (result, approximate, next_time) =
-            sample(&mut sessions, key.clone(), &request, &backend);
+        let mut decode = || sample(&mut sessions, key.clone(), &request, &backend);
+        let ((result, approximate, next_time), range_ready) =
+            if request.source.asset.asset().remote() {
+                // A range can arrive before the decoder returns. Retain that wake
+                // for this attempt only, even if its cursor is since superseded.
+                let ready = Arc::new(AtomicBool::new(false));
+                let wake: Wake = Arc::new({
+                    let lane = Arc::downgrade(&shared);
+                    let ready = ready.clone();
+                    move || {
+                        if let Some(lane) = lane.upgrade() {
+                            let _work = lane.0.lock().expect("Ika video work");
+                            ready.store(true, Ordering::Release);
+                            lane.1.notify_all();
+                        }
+                    }
+                });
+                let (outcome, pending) = dependencies.with_wake(wake, decode);
+                (outcome, pending.then_some(ready))
+            } else {
+                (decode(), None)
+            };
         let wake = {
             let mut work = lock.lock().expect("Ika video work");
-            if request.control.superseded() {
+            if request.control.superseded() || range_ready.is_some() {
                 if let Some(slot) = work.cursors.get_mut(&key) {
                     slot.running = false;
                     slot.running_prefetch = false;
+                    if !request.control.superseded() && slot.pending.is_none() {
+                        slot.pending = Some(request);
+                        slot.range_ready = range_ready;
+                    }
                 }
                 changed.notify_all();
                 continue;
@@ -698,7 +736,10 @@ fn sample(
             sessions.pop();
         }
         match Session::open(request, backend.clone()).or_else(|error| {
-            if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
+            if matches!(backend, DecoderBackend::Software)
+                || request.control.superseded()
+                || queue::pending()
+            {
                 return Err(error);
             }
             Session::open(request, DecoderBackend::Software)
@@ -708,7 +749,7 @@ fn sample(
         }
     };
     let (result, approximate) = match decode_sample(&mut session, request) {
-        Err(_) if !session.software && !request.control.superseded() => {
+        Err(_) if !session.software && !request.control.superseded() && !queue::pending() => {
             match Session::open(request, DecoderBackend::Software) {
                 Ok(fallback) => {
                     session = fallback;
@@ -724,7 +765,7 @@ fn sample(
         Err(e) => (Err(e), false),
     };
     let next_time = session.decoder.next_frame_time();
-    if result.is_ok() || request.control.superseded() {
+    if !queue::pending() && (result.is_ok() || request.control.superseded()) {
         sessions.insert(0, (key, session));
         let mut hw_count = 0usize;
         sessions.retain(|(_, s)| {

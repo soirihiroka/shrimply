@@ -1,19 +1,18 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
-    io,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
-    thread,
     time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use shrimply_asset::{Asset, ProjectHttpAssets, remote};
+use shrimply_dependency_queue::AsyncScheduler;
 use shrimply_editing_api::protocol::MediaRewrites;
 use shrimply_project_document::project::{self, Project, ProjectChanges};
 use shrimply_project_protocol::PublishRequest;
@@ -22,7 +21,8 @@ use shrimply_rpc::project::Blob;
 use uuid::Uuid;
 
 use crate::{
-    MediaBlob, MediaCache, ProjectClient, ProjectLink, ProjectVersion, RequestError, text,
+    MediaBlob, MediaCache, ProjectClient, ProjectLink, ProjectVersion, RequestError,
+    client::run_async, text,
 };
 
 impl ProjectLink {
@@ -137,24 +137,21 @@ impl SharedWorkspace {
         cache: &MediaCache,
     ) -> Result<(), String> {
         self.bind_document_media(project, client, cache)?;
-        let (workspace, client, cache) = (self.clone(), client.clone(), cache.clone());
+        let project_id = self.link.project_id;
+        let (http, client, cache) = (self.http.clone(), client.clone(), cache.clone());
         project.project_http_assets =
             Some(ProjectHttpAssets::new(self.link.argument(), move |url| {
-                if let Some(asset) = workspace
-                    .http
-                    .lock()
-                    .expect("HTTP media cache poisoned")
-                    .get(url)
-                {
-                    return Ok(asset.clone());
+                let (http, client, cache) = (http.clone(), client.clone(), cache.clone());
+                let url = remote::canonical_url(url);
+                async move {
+                    let url = url?;
+                    if let Some(asset) = http.lock().expect("HTTP media cache poisoned").get(&url) {
+                        return Ok(asset.clone());
+                    }
+                    let asset = capture_http_asset(&client, project_id, &cache, &url).await?;
+                    let mut http = http.lock().expect("HTTP media cache poisoned");
+                    Ok(http.entry(url).or_insert(asset).clone())
                 }
-                let asset = capture_http_asset(&client, workspace.link.project_id, &cache, url)?;
-                workspace
-                    .http
-                    .lock()
-                    .expect("HTTP media cache poisoned")
-                    .insert(url.into(), asset.clone());
-                Ok(asset)
             }));
         Ok(())
     }
@@ -169,15 +166,16 @@ impl SharedWorkspace {
                 .project,
         );
         self.bind_document_media(&mut project, &client, &cache)?;
-        let assets = self.captured_assets(&client, &cache)?;
+        let assets = run_async(self.captured_assets(&client, &cache)).map_err(text)?;
         project.project_http_assets = Some(ProjectHttpAssets::new(
             format!("{}@{revision}", self.link.argument()),
             move |url| {
-                let url = remote::canonical_url(url)?;
-                assets
-                    .get(&url)
-                    .cloned()
-                    .ok_or_else(|| format!("No captured media for {url}"))
+                std::future::ready(remote::canonical_url(url).and_then(|url| {
+                    assets
+                        .get(&url)
+                        .cloned()
+                        .ok_or_else(|| format!("No captured media for {url}"))
+                }))
             },
         ));
         Ok(project)
@@ -189,51 +187,69 @@ impl SharedWorkspace {
         client: &ProjectClient,
         cache: &MediaCache,
     ) -> Result<(), String> {
-        let mut result = Ok(());
+        let id = self.link.project_id;
+        let mut missing = BTreeSet::new();
+        {
+            let media = self.media.lock().expect("shared media indexes poisoned");
+            for asset in project.assets() {
+                if asset.path().as_os_str().is_empty() {
+                    continue;
+                }
+                let digest =
+                    crate::blob_digest(asset.path()).ok_or("Invalid shared media reference")?;
+                if !media.contains_key(digest) {
+                    missing.insert(digest);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            // Bound the RPC fan-out when a large project is opened for the first time.
+            const CONCURRENT_STATS: NonZeroUsize = NonZeroUsize::new(8).unwrap();
+            let mut queue = AsyncScheduler::default();
+            let mut stats = Vec::with_capacity(missing.len());
+            for digest in missing {
+                stats.push(queue.schedule("Read media size", [], async move {
+                    client.media_blob(id, digest).await.map_err(text)
+                }));
+            }
+            run_async(async {
+                queue
+                    .run(CONCURRENT_STATS, |_| {})
+                    .await
+                    .map_err(RequestError::InvalidProject)
+            })
+            .map_err(text)?;
+            let mut media = self.media.lock().expect("shared media indexes poisoned");
+            for stat in stats {
+                let blob = stat.take();
+                media.insert(blob.digest.clone(), blob);
+            }
+        }
+        let media = self.media.lock().expect("shared media indexes poisoned");
         project.visit_assets_mut(|asset| {
-            if result.is_ok() && !asset.path().as_os_str().is_empty() {
-                result = self.bind_blob(client, cache, asset);
+            if let Some(digest) = crate::blob_digest(asset.path()) {
+                let blob = media[digest].clone();
+                client.bind_asset(asset, id, blob, cache);
             }
         });
-        result?;
-        project.bind_project_files();
         Ok(())
     }
 
-    fn bind_blob(
+    pub async fn captured_assets(
         &self,
         client: &ProjectClient,
         cache: &MediaCache,
-        asset: &mut Asset,
-    ) -> Result<(), String> {
-        let digest = crate::blob_digest(asset.path()).ok_or("Invalid shared media reference")?;
-        let mut media = self.media.lock().expect("shared media indexes poisoned");
-        let blob = match media.get(digest) {
-            Some(blob) => blob.clone(),
-            None => {
-                let blob = client
-                    .media_blob(self.link.project_id, digest)
-                    .map_err(text)?;
-                media.insert(digest.to_owned(), blob.clone());
-                blob
-            }
-        };
-        bind_asset(asset, client, self.link.project_id, blob, cache);
-        Ok(())
-    }
-
-    pub fn captured_assets(
-        &self,
-        client: &ProjectClient,
-        cache: &MediaCache,
-    ) -> Result<BTreeMap<String, Asset>, String> {
+    ) -> Result<BTreeMap<String, Asset>, RequestError> {
         client
             .http_assets(self.link.project_id)
-            .map_err(text)?
+            .await?
             .into_iter()
             .map(|entry| {
-                let blob = entry.blob.ok_or("HTTP asset is missing its blob")?;
-                let asset = http_asset(client, self.link.project_id, &entry.url, blob, cache)?;
+                let blob = entry.blob.ok_or_else(|| {
+                    RequestError::InvalidProject("HTTP asset is missing its blob".into())
+                })?;
+                let asset = http_asset(client, self.link.project_id, &entry.url, blob, cache)
+                    .map_err(RequestError::InvalidProject)?;
                 Ok((entry.url, asset))
             })
             .collect()
@@ -361,10 +377,13 @@ impl SharedWorkspace {
             for (source, blob) in staged.uploads {
                 check_canceled(canceled)?;
                 let name = source.file_name().map(|n| n.to_string_lossy().into_owned());
-                client
-                    .upload_blob(id, &staging.path().join(&blob.digest), &blob, name)
-                    .map_err(text)?;
-                let metadata = client.blob_metadata(id, &blob.digest).map_err(text)?;
+                let metadata = run_async(async {
+                    client
+                        .upload_blob(id, &staging.path().join(&blob.digest), &blob, name)
+                        .await?;
+                    client.blob_metadata(id, &blob.digest).await
+                })
+                .map_err(text)?;
                 let info: shrimply_media_info::FileInfo =
                     shrimply_rpc::decode(&metadata).map_err(text)?;
                 if let Some(duration) = info.playback_duration() {
@@ -446,87 +465,81 @@ fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-fn bind_asset(
-    asset: &mut Asset,
-    client: &ProjectClient,
-    project: Uuid,
-    blob: MediaBlob,
-    cache: &MediaCache,
-) {
-    let (digest, meta_client) = (blob.digest.clone(), client.clone());
-    asset.bind_metadata(move || meta_client.blob_metadata(project, &digest).map_err(text));
-    let (client, cache) = (client.clone(), cache.clone());
-    asset.bind_reader(blob.length, move || {
-        Ok(Box::new(
-            client
-                .open_media(project, blob.clone(), cache.clone())
-                .map_err(io::Error::other)?,
-        ))
-    });
-}
-
-fn capture_http_asset(
+async fn capture_http_asset(
     client: &ProjectClient,
     project: Uuid,
     cache: &MediaCache,
     url: &str,
 ) -> Result<Asset, String> {
-    let url = remote::canonical_url(url)?;
     let deadline = Instant::now() + Duration::from_secs(25 * 60);
     let blob = loop {
-        let response = client.resolve_http_asset(project, &url, "").map_err(text)?;
+        let response = client
+            .resolve_http_asset(project, url, "")
+            .await
+            .map_err(text)?;
         if let Some(blob) = response.blob {
             break blob;
         }
         if let Some(lease) = response.lease {
-            break fetch_http_asset(client, project, &url, &lease)?;
+            break fetch_http_asset(client, project, url, &lease).await?;
         }
         if Instant::now() >= deadline {
             return Err("The project server timed out waiting for the HTTP asset capture".into());
         }
-        thread::sleep(Duration::from_millis(500));
+        tokio::time::sleep(Duration::from_millis(500)).await;
     };
-    http_asset(client, project, &url, blob, cache)
+    http_asset(client, project, url, blob, cache)
 }
 
-fn fetch_http_asset(
+async fn fetch_http_asset(
     client: &ProjectClient,
     project: Uuid,
     url: &str,
     lease: &str,
 ) -> Result<Blob, String> {
-    let result = thread::scope(|scope| {
-        let (stop, renew) = mpsc::channel::<()>();
-        scope.spawn(move || {
-            while let Err(mpsc::RecvTimeoutError::Timeout) = renew.recv_timeout(Duration::from_secs(20)) {
-                if matches!(client.resolve_http_asset(project, url, lease), Ok(r) if r.lease.is_none()) {
-                    break;
-                }
+    let renew = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            if matches!(client.resolve_http_asset(project, url, lease).await, Ok(r) if r.lease.is_none())
+            {
+                return;
             }
-        });
-        let result = (|| {
-            let dir = crate::staging_directory()?;
-            let mut file = tempfile::NamedTempFile::new_in(dir.path()).map_err(text)?;
-            remote::copy_once(url, &mut file)?;
-            let source = reqwest::Url::parse(url).map_err(text)?;
-            let filename = Path::new(source.path())
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned());
-            let blob = client
-                .upload_named_file(project, file.path(), filename)
-                .map_err(text)?;
-            client.blob_metadata(project, &blob.digest).map_err(text)?;
-            client
-                .finish_http_asset(project, url, lease, Some(blob.digest))
-                .map_err(text)?
-                .blob
-                .ok_or_else(|| "The project server did not confirm the HTTP asset".to_string())
-        })();
-        drop(stop);
-        result
-    });
+        }
+    };
+    let capture = async {
+        let dir = tokio::task::spawn_blocking(crate::staging_directory)
+            .await
+            .map_err(text)??;
+        let path = dir.path().join("capture");
+        let mut file = tokio::fs::File::create(&path).await.map_err(text)?;
+        remote::copy_once(url, &mut file).await?;
+        drop(file);
+        let source = reqwest::Url::parse(url).map_err(text)?;
+        let filename = Path::new(source.path())
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let blob = client
+            .upload_named_file(project, &path, filename)
+            .await
+            .map_err(text)?;
+        client
+            .blob_metadata(project, &blob.digest)
+            .await
+            .map_err(text)?;
+        client
+            .finish_http_asset(project, url, lease, Some(blob.digest))
+            .await
+            .map_err(text)?
+            .blob
+            .ok_or_else(|| "The project server did not confirm the HTTP asset".to_string())
+    };
+    tokio::pin!(capture);
+    let result = tokio::select! {
+        result = &mut capture => result,
+        () = renew => capture.await,
+    };
     if result.is_err() {
-        let _ = client.finish_http_asset(project, url, lease, None);
+        let _ = client.finish_http_asset(project, url, lease, None).await;
     }
     result
 }
@@ -544,7 +557,7 @@ fn http_asset(
         length: blob.length,
     };
     let mut asset = Asset::new(blob.reference_path(Path::new(url.path())));
-    bind_asset(&mut asset, client, project, blob, cache);
+    client.bind_asset(&mut asset, project, blob, cache);
     Ok(asset)
 }
 

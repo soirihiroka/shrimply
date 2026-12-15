@@ -1,5 +1,5 @@
 use ebi_core::{Geometry, Property, Unit};
-use ebi_lang::{Engine, MemorySources, Sources};
+use ebi_lang::{Engine, MemorySources};
 use std::sync::Arc;
 
 #[test]
@@ -380,8 +380,9 @@ fn images_are_watched_typed_elements_with_layout_and_shared_encoded_assets() {
     assert_eq!(asset.kind, ebi_core::media::Kind::Svg);
 }
 
-#[test]
-fn remote_image_urls_share_one_download_and_remain_pinned_source_dependencies() {
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn remote_image_urls_share_one_download_and_remain_pinned_source_dependencies() {
     use std::{
         io::{BufRead, Write},
         net::TcpListener,
@@ -404,26 +405,14 @@ fn remote_image_urls_share_one_download_and_remain_pinned_source_dependencies() 
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nCache-Control: max-age=60\r\nETag: \"pinned\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
         stream.write_all(body).unwrap();
     });
-    let mut files = MemorySources::default();
-    files.insert("main.ebi",format!("let first=<Image src=\"{url}\"/>\nlet second=<Image src=\"{url}\"/>\nAnimation(children=[first])\nAnimation(children=[second])\nwait(1s)"));
-    struct RemoteSources(MemorySources);
-    impl Sources for RemoteSources {
-        fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-            self.read_snapshot(path)
-                .map(|(bytes, _)| bytes.as_ref().clone())
-        }
-        fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-            if shrimply_asset::remote::is_url(path) {
-                let asset = shrimply_asset::remote::load(path, 4096)?;
-                Ok((asset.bytes.clone(), asset.fingerprint.clone()))
-            } else {
-                self.0.read_snapshot(path)
-            }
-        }
-    }
-    let files = RemoteSources(files);
-    let prepared = Engine::default()
-        .prepare("main.ebi", &files, &Default::default())
+    let files = ebi_lang::FileSources::new(".").unwrap().with_entry(
+        "main.ebi",
+        format!("let first=<Image src=\"{url}\"/>\nlet second=<Image src=\"{url}\"/>\nAnimation(children=[first])\nAnimation(children=[second])\nwait(1s)").into_bytes(),
+    );
+    let mut engine = Engine::default();
+    let prepared = files
+        .evaluate(|sources| engine.prepare("main.ebi", sources, &Default::default()))
+        .await
         .unwrap();
     assert!(prepared.dependencies.contains_key(&url));
     assert_eq!(prepared.statistics.decoded_assets, 1);

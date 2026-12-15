@@ -52,7 +52,8 @@ impl PartialEq for ProjectSources {
     }
 }
 
-type HttpResolver = dyn Fn(&str) -> Result<Asset, String> + Send + Sync;
+type Load<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
+type HttpResolver = dyn Fn(&str) -> Load<Asset> + Send + Sync;
 
 #[derive(Clone)]
 pub struct ProjectHttpAssets {
@@ -61,18 +62,18 @@ pub struct ProjectHttpAssets {
 }
 
 impl ProjectHttpAssets {
-    pub fn new(
+    pub fn new<F: Future<Output = Result<Asset, String>> + Send + 'static>(
         identity: impl Into<Arc<str>>,
-        resolve: impl Fn(&str) -> Result<Asset, String> + Send + Sync + 'static,
+        resolve: impl Fn(&str) -> F + Send + Sync + 'static,
     ) -> Self {
         Self {
             identity: identity.into(),
-            resolve: Arc::new(resolve),
+            resolve: Arc::new(move |url| Box::pin(resolve(url))),
         }
     }
 
-    pub fn resolve(&self, url: &str) -> Result<Asset, String> {
-        (self.resolve)(url)
+    pub async fn resolve(&self, url: &str) -> Result<Asset, String> {
+        (self.resolve)(url).await
     }
 }
 
@@ -91,8 +92,10 @@ impl PartialEq for ProjectHttpAssets {
 impl Eq for ProjectHttpAssets {}
 
 struct MetadataSource {
-    load: Box<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>,
-    loaded: Mutex<Option<Arc<Vec<u8>>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    load: Box<dyn Fn() -> Load<Vec<u8>> + Send + Sync>,
+    #[cfg(not(target_arch = "wasm32"))]
+    loaded: shrimply_dependency_queue::Deferred<Arc<Vec<u8>>>,
 }
 
 /// A random-access asset input, independent of the local filesystem.
@@ -100,6 +103,8 @@ pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 
 struct ReaderSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    remote: Option<Arc<remote::Ranges>>,
     length: u64,
     open: Box<dyn Fn() -> io::Result<Box<dyn ReadSeek>> + Send + Sync>,
 }
@@ -207,32 +212,68 @@ impl Asset {
         open: impl Fn() -> io::Result<Box<dyn ReadSeek>> + Send + Sync + 'static,
     ) {
         self.reader = Some(Arc::new(ReaderSource {
+            #[cfg(not(target_arch = "wasm32"))]
+            remote: None,
             length,
             open: Box::new(open),
         }));
     }
 
-    pub fn bind_metadata(
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bind_remote_reader<F>(
         &mut self,
-        load: impl Fn() -> Result<Vec<u8>, String> + Send + Sync + 'static,
+        length: u64,
+        block_bytes: u64,
+        fetch: impl Fn(u64, usize) -> F + Send + Sync + 'static,
+    ) where
+        F: Future<Output = io::Result<Arc<[u8]>>> + Send + 'static,
+    {
+        let ranges = Arc::new(remote::Ranges::new(length, block_bytes, fetch));
+        self.reader = Some(Arc::new(ReaderSource {
+            remote: Some(ranges.clone()),
+            length,
+            open: Box::new(move || Ok(ranges.reader())),
+        }));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn remote(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.remote.is_some())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retry_failed_inputs(&self) {
+        if let Some(source) = &self.metadata {
+            source.loaded.retry_failed();
+        }
+        if let Some(ranges) = self.reader.as_ref().and_then(|r| r.remote.as_ref()) {
+            ranges.retry_failed();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bind_metadata<F: Future<Output = Result<Vec<u8>, String>> + Send + 'static>(
+        &mut self,
+        load: impl Fn() -> F + Send + Sync + 'static,
     ) {
         self.metadata = Some(Arc::new(MetadataSource {
-            load: Box::new(load),
-            loaded: Mutex::new(None),
+            load: Box::new(move || Box::pin(load())),
+            loaded: Default::default(),
         }));
     }
 
     pub fn bound_metadata(&self) -> Result<Option<Arc<Vec<u8>>>, String> {
-        let Some(source) = &self.metadata else {
-            return Ok(None);
-        };
-        let mut cached = source.loaded.lock().expect("asset metadata cache poisoned");
-        if let Some(metadata) = cached.as_ref() {
-            return Ok(Some(metadata.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(source) = &self.metadata {
+            let metadata = source.loaded.get_or_start(|| {
+                let future = (source.load)();
+                async move { future.await.map(Arc::new) }
+            })?;
+            return metadata
+                .map(Some)
+                .ok_or_else(|| "remote metadata is loading".into());
         }
-        let metadata = Arc::new((source.load)()?);
-        *cached = Some(metadata.clone());
-        Ok(Some(metadata))
+        Ok(None)
     }
 
     pub fn has_bound_metadata(&self) -> bool {
@@ -428,6 +469,76 @@ impl AssetSnapshot {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn stage_copy_async(
+        &self,
+        create: impl FnOnce() -> io::Result<tempfile::NamedTempFile> + Send + 'static,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(tempfile::NamedTempFile, String), String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if cancelled() {
+            return Err("Media copy cancelled".into());
+        }
+        let (temp, file) = tokio::task::spawn_blocking(move || {
+            let temp = create()?;
+            let file = temp.reopen()?;
+            Ok::<_, io::Error>((temp, file))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        let mut destination = tokio::fs::File::from_std(file);
+        let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
+        let length =
+            if let Some(ranges) = self.asset.reader.as_ref().and_then(|r| r.remote.as_ref()) {
+                ranges
+                    .write_to(&mut destination, &mut hash, &mut cancelled)
+                    .await?
+            } else if self.asset.is_bound() {
+                let bytes = self.read_bounded_async(usize::MAX).await?;
+                hash.write_all(&bytes).map_err(|e| e.to_string())?;
+                destination
+                    .write_all(&bytes)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                bytes.len() as u64
+            } else {
+                let mut file = tokio::fs::File::open(self.path())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let mut bytes = vec![0; 128 * 1024];
+                let mut length = 0;
+                loop {
+                    if cancelled() {
+                        return Err("Media copy cancelled".into());
+                    }
+                    let n = file.read(&mut bytes).await.map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.write_all(&bytes[..n]).map_err(|e| e.to_string())?;
+                    destination
+                        .write_all(&bytes[..n])
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    length += n as u64;
+                }
+                length
+            };
+        let snapshot = self.clone();
+        tokio::task::spawn_blocking(move || snapshot.verify_current())
+            .await
+            .map_err(|e| e.to_string())??;
+        if length != self.len() {
+            return Err(format!(
+                "{} changed while copying media",
+                self.path().display()
+            ));
+        }
+        destination.flush().await.map_err(|e| e.to_string())?;
+        Ok((temp, hash.finish()))
+    }
+
     pub fn copy_verified(&self, destination: impl Write) -> Result<(u64, String), String> {
         let source = self.open_reader().map_err(|e| e.to_string())?;
         let (length, digest) = shrimply_resource_pipeline::fingerprint::copy(source, destination)
@@ -444,6 +555,25 @@ impl AssetSnapshot {
 
     pub fn read(&self) -> Result<Vec<u8>, String> {
         self.read_bounded(usize::MAX)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn read_bounded_async(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
+        if let Some(ranges) = self.asset.reader.as_ref().and_then(|r| r.remote.as_ref()) {
+            if self.len() > max_bytes as u64 {
+                return Err(format!("{} exceeds its byte budget", self.path().display()));
+            }
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(self.len() as usize)
+                .map_err(|e| e.to_string())?;
+            ranges.write_to(&mut bytes, io::sink(), || false).await?;
+            return Ok(bytes);
+        }
+        let snapshot = self.clone();
+        tokio::task::spawn_blocking(move || snapshot.read_bounded(max_bytes))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     /// Enforce the limit while reading, including when a watched file grows after the snapshot.

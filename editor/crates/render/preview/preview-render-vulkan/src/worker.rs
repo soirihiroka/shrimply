@@ -9,6 +9,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Frame {
     pub rendered: Buffer,
+    pub screens: shrimply_preview_render_core::MediaScreens,
     pub scope: Option<ScopeFrame>,
     pub width: u32,
     pub height: u32,
@@ -25,6 +26,10 @@ pub struct ScopeFrame {
 }
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
+    fn media_screens(&self) -> &shrimply_preview_render_core::MediaScreens {
+        &self.screens
+    }
+
     fn contains_live_input(&self) -> bool {
         self.content == shrimply_preview_render_core::FrameContent::Live
     }
@@ -67,16 +72,19 @@ impl PendingGpuFrame for PreviewFrame {
         PreviewFrame::wait_timeout(self, timeout)
     }
     fn loading(&self) -> bool {
-        self.rendered.loading
+        shrimply_preview_render_core::MediaScreen::loading(&self.rendered.screens)
     }
     fn settled(&self) -> bool {
-        self.rendered.accuracy.settled(self.rendered.loading)
+        self.rendered
+            .accuracy
+            .settled(!self.rendered.screens.is_empty())
     }
     fn into_frame(self) -> (Frame, FrameAudioAnalysis) {
         let r = self.rendered;
         (
             Frame {
                 rendered: r.buffer,
+                screens: r.screens,
                 scope: r.scope,
                 width: r.width,
                 height: r.height,

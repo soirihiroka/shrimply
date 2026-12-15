@@ -1,9 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, TryRecvError},
+use shrimply_dependency_queue as queue;
+use shrimply_resource_pipeline::process::ProcessTask;
+use std::{
+    sync::{Arc, Mutex},
+    task::Poll,
 };
-use std::thread::{self, JoinHandle};
 
 use panko_core::Fraction;
 use shrimply_asset::AssetSnapshot;
@@ -43,19 +43,8 @@ pub struct Source {
 }
 
 struct CompileJob {
-    cancelled: Arc<AtomicBool>,
-    receiver: Receiver<CompileEvent>,
-    progress: Option<Progress>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl Drop for CompileJob {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            worker.join().expect("Manim compiler thread panicked");
-        }
-    }
+    task: ProcessTask<Compiled>,
+    progress: Arc<Mutex<Option<Progress>>>,
 }
 
 enum CompileState {
@@ -71,11 +60,6 @@ enum Compiled {
         parameters: Vec<ManimParameter>,
     },
     NeedsParameters(Vec<ManimParameter>),
-}
-
-enum CompileEvent {
-    Progress(Progress),
-    Finished(Result<Compiled, String>),
 }
 
 impl Source {
@@ -103,6 +87,7 @@ impl Source {
         canvas_size: CanvasSize,
         fps: Fraction,
         position: Time,
+        wake: Option<&Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Result<CompiledFrame, SourceStatus>, String> {
         self.update_source(item, canvas_size, fps)?;
         let source_time =
@@ -110,18 +95,22 @@ impl Source {
                 .ok_or("Manim source time is outside the clip")?;
         if matches!(self.state, CompileState::Idle) {
             self.start_compile(item);
-        } else {
-            self.receive_compile();
+        }
+        if let CompileState::Loading(job) = &mut self.state
+            && let Poll::Ready(result) = job.task.poll_with_wake(wake)
+        {
+            self.state = match result {
+                Ok(compiled) => CompileState::Compiled(compiled),
+                Err(error) => CompileState::Failed(error),
+            };
         }
         match &self.state {
             CompileState::Idle => unreachable!("Manim compilation was started"),
             CompileState::Loading(job) => {
-                let changed = self.loading_progress != Some(job.progress);
-                self.loading_progress = Some(job.progress);
-                Ok(Err(SourceStatus::Loading {
-                    progress: job.progress,
-                    changed,
-                }))
+                let progress = *job.progress.lock().expect("Manim progress poisoned");
+                let changed = self.loading_progress != Some(progress);
+                self.loading_progress = Some(progress);
+                Ok(Err(SourceStatus::Loading { progress, changed }))
             }
             CompileState::Compiled(Compiled::NeedsParameters(_)) => {
                 Ok(Err(SourceStatus::NeedsParameters))
@@ -243,22 +232,23 @@ impl Source {
             fps: self.fps,
             parameters: self.parameters.clone(),
         };
-        let (sender, receiver) = mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let compiler_cancelled = cancelled.clone();
+        let progress = Arc::new(Mutex::new(None));
+        let latest = progress.clone();
         tracing::info!(
             source = %settings.source.path().display(),
             scene = %settings.scene,
             parameters = settings.parameters.len(),
             "Manim render requested",
         );
-        let worker = thread::spawn(move || {
+        let task = queue::enqueue_setup("Prepare Manim", move |ctx| {
+            if ctx.is_cancelled() {
+                return Err("Manim compilation was cancelled".into());
+            }
             let source = settings.source.path().to_path_buf();
             let scene = settings.scene.clone();
             let started = std::time::Instant::now();
-            let progress_sender = sender.clone();
-            let result = compile(&settings, &compiler_cancelled, move |progress| {
-                let _ = progress_sender.send(CompileEvent::Progress(progress));
+            let result = compile(&settings, ctx.cancellation().flag(), |progress| {
+                *latest.lock().expect("Manim progress poisoned") = Some(progress);
             })
             .and_then(|animation| {
                 let compiled_at = std::time::Instant::now();
@@ -290,7 +280,9 @@ impl Source {
                     elapsed_ms = started.elapsed().as_millis(),
                     "Manim compilation superseded",
                 );
-            } else if let Err(error) = &result {
+            } else if !queue::pending()
+                && let Err(error) = &result
+            {
                 tracing::error!(
                     source = %source.display(),
                     %scene,
@@ -299,37 +291,8 @@ impl Source {
                     "Manim compilation or WGPU preparation failed",
                 );
             }
-            let _ = sender.send(CompileEvent::Finished(result));
+            result
         });
-        self.state = CompileState::Loading(CompileJob {
-            cancelled,
-            receiver,
-            progress: None,
-            worker: Some(worker),
-        });
-    }
-
-    fn receive_compile(&mut self) {
-        let finished = match &mut self.state {
-            CompileState::Loading(job) => loop {
-                match job.receiver.try_recv() {
-                    Ok(CompileEvent::Progress(next)) => job.progress = Some(next),
-                    Ok(CompileEvent::Finished(result)) => break Some(result),
-                    Err(TryRecvError::Empty) => break None,
-                    Err(TryRecvError::Disconnected) => {
-                        break Some(Err(
-                            "Manim compiler stopped without returning an animation".into()
-                        ));
-                    }
-                }
-            },
-            _ => None,
-        };
-        if let Some(finished) = finished {
-            self.state = match finished {
-                Ok(compiled) => CompileState::Compiled(compiled),
-                Err(error) => CompileState::Failed(error),
-            };
-        }
+        self.state = CompileState::Loading(CompileJob { task, progress });
     }
 }

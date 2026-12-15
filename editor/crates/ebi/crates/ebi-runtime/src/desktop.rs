@@ -25,6 +25,7 @@ const SOURCE: u8 = 1 << 0;
 const REFRESH: u8 = 1 << 1;
 const FONTS: u8 = 1 << 2;
 const STOP: u8 = 1 << 3;
+const REMOTE: u8 = 1 << 4;
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -248,7 +249,6 @@ impl Observation {
 
 pub struct Runtime {
     hub: Arc<Hub>,
-    worker: Option<thread::JoinHandle<()>>,
     _font_changes: Option<ebi_data::font::FontChange>,
 }
 
@@ -264,7 +264,6 @@ impl Runtime {
         };
         Self {
             hub: Hub::new(Configuration::default(), snapshot, true),
-            worker: None,
             _font_changes: None,
         }
     }
@@ -356,7 +355,9 @@ impl Runtime {
                 })
             })
             .transpose()?;
-        let worker = thread::Builder::new()
+        // The worker owns its inputs and exits on STOP. Replacing a preview
+        // source must not wait for an in-flight parser to finish.
+        thread::Builder::new()
             .name("ebi-runtime".into())
             .spawn({
                 let hub = hub.clone();
@@ -365,7 +366,6 @@ impl Runtime {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             hub,
-            worker: Some(worker),
             _font_changes: Some(font_changes),
         })
     }
@@ -446,12 +446,8 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.hub.stopping.store(true, Ordering::Release);
+        self.set_waker(None);
         self.hub.pending.mark(STOP);
-        if let Some(worker) = self.worker.take()
-            && worker.thread().id() != thread::current().id()
-        {
-            worker.join().expect("Ebi runtime worker panicked");
-        }
     }
 }
 
@@ -462,6 +458,16 @@ fn run_worker(
     mut raw: Configuration,
     hub: Arc<Hub>,
 ) {
+    let mut dependencies = shrimply_dependency_queue::Inputs::default();
+    let mut waiting = false;
+    let wake: Wake = Arc::new({
+        let hub = Arc::downgrade(&hub);
+        move || {
+            if let Some(hub) = hub.upgrade() {
+                hub.pending.mark(REMOTE);
+            }
+        }
+    });
     let mut session = Session::new(&entry);
     session.engine.preparation = ebi_lang::Preparation::Demand;
     session.engine.limits = limits;
@@ -525,9 +531,21 @@ fn run_worker(
         if let Some((serial, configuration)) = batch.configuration.take() {
             (input_serial, raw) = (serial, configuration);
         }
+        if batch.has(REFRESH)
+            || raw
+                .project_sources
+                .as_ref()
+                .zip(applied.project_sources.as_ref())
+                .is_some_and(|(new, old)| {
+                    new.asset_revision != old.asset_revision || new.http != old.http
+                })
+        {
+            dependencies = Default::default();
+        }
         let source_dirty = batch.has(SOURCE)
             || batch.has(REFRESH)
             || raw.project_sources != applied.project_sources
+            || waiting && (batch.has(REMOTE) || input_dirty)
             || batch.has(FONTS) && session.font_environment_changed();
         if !source_dirty && !input_dirty {
             continue;
@@ -578,13 +596,29 @@ fn run_worker(
                 Some(text) => text,
                 None => watched.as_ref().expect("filesystem runtime has a watcher"),
             };
-            session.poll_with_duration(sources, |duration| {
-                hub.update_snapshot(|s| set_if_changed(&mut s.planned_duration, Some(duration)));
-            })
+            let (outcome, pending) = dependencies.with_wake(wake.clone(), || {
+                session.poll_with_duration(sources, |duration| {
+                    if !hub.stopping.load(Ordering::Acquire) {
+                        hub.update_snapshot(|s| {
+                            set_if_changed(&mut s.planned_duration, Some(duration))
+                        });
+                    }
+                })
+            });
+            waiting = pending;
+            outcome
         };
         applied = raw.clone();
         if hub.stopping.load(Ordering::Acquire) {
             return;
+        }
+        if waiting {
+            hub.update_snapshot(|s| {
+                s.progress.state = State::Running;
+                s.reloading = s.prepared.is_some();
+                set_if_changed(&mut s.preparing, true)
+            });
+            continue;
         }
         hub.commit(
             &entry,

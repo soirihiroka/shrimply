@@ -682,12 +682,12 @@ async fn apply_edit(
     let active_scope = selection_state::active_scope(context.selection);
     let history_label = request.history_label.clone();
     let worker_path = project_path.clone();
-    let mut prepared = run_cancellable("editing API edit", &canceled, move || {
+    let mut prepared = prepare_cancellable("editing API edit", &canceled, move || {
         imports::prepare(
-            project,
+            project.clone(),
             &request,
             playhead_frame,
-            active_scope,
+            active_scope.clone(),
             default_visual_duration,
             &worker_path,
         )
@@ -861,7 +861,22 @@ pub(crate) async fn run_cancellable<T: Send + 'static>(
     canceled: &CancelToken,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    poll_task(label, canceled, None::<fn()>, work).await
+    poll_task(
+        label,
+        canceled,
+        None::<fn()>,
+        process::spawn(label, move |_| work()),
+    )
+    .await
+}
+
+async fn prepare_cancellable<T: Send + 'static>(
+    label: &str,
+    canceled: &CancelToken,
+    mut work: impl FnMut() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let task = shrimply_dependency_queue::enqueue_setup(label, move |_| work());
+    poll_task(label, canceled, None::<fn()>, task).await
 }
 
 pub(crate) async fn run_with_cancel_hook<T: Send + 'static>(
@@ -870,16 +885,21 @@ pub(crate) async fn run_with_cancel_hook<T: Send + 'static>(
     on_cancel: impl FnOnce(),
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    poll_task(label, canceled, Some(on_cancel), work).await
+    poll_task(
+        label,
+        canceled,
+        Some(on_cancel),
+        process::spawn(label, move |_| work()),
+    )
+    .await
 }
 
 async fn poll_task<T: Send + 'static>(
     label: &str,
     canceled: &CancelToken,
     mut on_cancel: Option<impl FnOnce()>,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    mut task: process::ProcessTask<T>,
 ) -> Result<T, String> {
-    let task = process::spawn(label, move |_| work());
     let has_hook = on_cancel.is_some();
     loop {
         if canceled.is_cancelled() {
@@ -891,10 +911,10 @@ async fn poll_task<T: Send + 'static>(
                 hook();
             }
         }
-        if let Some(result) = task.try_take() {
-            return result;
+        tokio::select! {
+            result = &mut task => return result,
+            _ = tokio::time::sleep(CANCELLATION_POLL_INTERVAL) => {}
         }
-        tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
     }
 }
 

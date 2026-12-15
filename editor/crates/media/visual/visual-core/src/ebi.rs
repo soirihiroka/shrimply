@@ -112,13 +112,9 @@ pub struct Source {
     renderer: Renderer,
     video_mode: VideoMode,
     video_backend: Option<VideoBackend>,
-    scene: Option<(String, CanvasSize, Arc<Scene>, bool)>,
-    initial_frame: Option<(ebi_core::Fraction, Arc<Recording>)>,
+    scene: Option<(String, CanvasSize, Scene)>,
     scene_prep: Option<frame::ScenePrep>,
     scene_error: Option<(String, CanvasSize, String)>,
-    last_playback_time: Option<ebi_core::Fraction>,
-    prefetch_expected: bool,
-    prefetch_misses: u8,
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
@@ -174,12 +170,8 @@ impl Source {
             video_mode: VideoMode::Scrub,
             video_backend: None,
             scene: None,
-            initial_frame: None,
             scene_prep: None,
             scene_error: None,
-            last_playback_time: None,
-            prefetch_expected: false,
-            prefetch_misses: 0,
             generation,
             warned_revision: 0,
             error: None,
@@ -201,9 +193,6 @@ impl Source {
                 wake();
             }
         })));
-        if let Some(prep) = &self.scene_prep {
-            prep.set_waker(wake.clone());
-        }
         self.waker = wake;
         self.renderer.set_video_waker(self.waker.clone());
     }
@@ -222,7 +211,7 @@ impl Source {
             || self
                 .scene_prep
                 .as_ref()
-                .is_some_and(frame::ScenePrep::has_result)
+                .is_some_and(|prep| prep.task.has_result())
         {
             return true;
         }
@@ -351,10 +340,9 @@ impl Source {
                 prepared
             }
         };
-        let Some(time) = sample_time(item, position, &prepared) else {
-            return Ok(());
-        };
-        let _ = self.ensure_scene_async(&prepared, time, canvas);
+        if sample_time(item, position, &prepared).is_some() {
+            self.poll_scene(&prepared, canvas)?;
+        }
         Ok(())
     }
 
@@ -374,25 +362,21 @@ impl Source {
         let (prepared_export, refreshed_state) =
             self.refresh_project_inner(item, canvas, rate, strict, files)?;
         if let Some(prepared) = prepared_export {
+            if !self.poll_scene(&prepared, canvas)? {
+                return Ok(Status::Loading);
+            }
             return self
-                .record_frame(&prepared, position.seconds, None, canvas, VideoMode::Export)
+                .record_frame(position.seconds, VideoMode::Export)
                 .map(Status::Ready);
         }
         let mut latest_state = None;
         let prepared = if let Some(prepared) = self.export.as_ref().filter(|_| strict).cloned() {
             prepared
         } else {
-            // Exports wait for preparation; interactive preview never blocks on compilation.
-            let state = if strict {
-                wait_for_preparation(
-                    &self.runtime,
-                    None,
-                    Instant::now() + PREPARATION_TIMEOUT,
-                    "Ebi preparation",
-                )?
-            } else {
-                refreshed_state.unwrap_or_else(|| self.runtime.snapshot())
-            };
+            let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
+            if strict && state.preparing {
+                return Ok(Status::Loading);
+            }
             if state.revision != self.warned_revision
                 && let Some(prepared) = &state.prepared
             {
@@ -439,23 +423,13 @@ impl Source {
         } else {
             self.video_mode
         };
-        let next_time =
-            (mode == VideoMode::Playback && !strict && rate > ebi_core::Fraction::from(0))
-                .then(|| {
-                    let next_pos = Time {
-                        seconds: position.seconds + (ebi_core::Fraction::from(1) / rate),
-                    };
-                    sample_time(item, next_pos, &prepared).filter(|&next| next != time)
-                })
-                .flatten();
-        let frame = if !strict && self.waker.is_some() {
-            match self.record_frame_async(&prepared, time, next_time, canvas, mode)? {
-                Some(frame) => frame,
-                None => return Ok(Status::Loading),
-            }
-        } else {
-            self.record_frame(&prepared, time, next_time, canvas, mode)?
-        };
+        if !self.poll_scene(&prepared, canvas)? {
+            return Ok(Status::Loading);
+        }
+        let frame = self.record_frame(time, mode)?;
+        if !strict && self.renderer.video_missing_frame() {
+            return Ok(Status::Loading);
+        }
         if !strict
             && let Some(state) = latest_state.as_ref()
             && !state.preparing

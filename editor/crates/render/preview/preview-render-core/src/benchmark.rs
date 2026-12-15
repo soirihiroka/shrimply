@@ -178,6 +178,12 @@ pub fn run<F: Send + 'static>(
                         }
                         Event::Render(VideoEvent::Frame {
                             position: rendered,
+                            settled: false,
+                            loading: false,
+                            ..
+                        }) if rendered == position => return Err("Benchmark media offline".into()),
+                        Event::Render(VideoEvent::Frame {
+                            position: rendered,
                             frame,
                             settled: true,
                             ..

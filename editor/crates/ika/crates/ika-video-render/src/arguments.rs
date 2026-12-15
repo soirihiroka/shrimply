@@ -40,34 +40,7 @@ impl Arguments {
             .iter()
             .find(|f| f.name == name)
             .ok_or_else(|| format!("Unknown {} argument {name}", self.kernel.name))?;
-        let slot = &mut self.uniform_bytes[field.offset..field.offset + field.size];
-        if (field.is_bool || field.is_unsigned)
-            && field.size == size_of::<u32>()
-            && bytes.len() == 1
-        {
-            slot.copy_from_slice(&u32::from(bytes[0]).to_ne_bytes());
-            return Ok(self);
-        }
-        if field.is_unsigned && field.size == size_of::<u32>() && bytes.len() == size_of::<u64>() {
-            let value = u64::from_ne_bytes(bytes.try_into().expect("64-bit argument"));
-            let value = u32::try_from(value).map_err(|_| {
-                format!(
-                    "{} argument {name} exceeds 32-bit index range",
-                    self.kernel.name
-                )
-            })?;
-            slot.copy_from_slice(&value.to_ne_bytes());
-            return Ok(self);
-        }
-        if field.size != bytes.len() {
-            return Err(format!(
-                "{} argument {name} requires {} bytes, received {}",
-                self.kernel.name,
-                field.size,
-                bytes.len()
-            ));
-        }
-        slot.copy_from_slice(bytes);
+        field.write(self.kernel.name, &mut self.uniform_bytes, bytes)?;
         Ok(self)
     }
 
@@ -80,33 +53,9 @@ impl Arguments {
         name: &str,
         matrix: shrimply_render_core::math::Mat3,
     ) -> Result<&mut Self, String> {
-        for (axis, column) in [
-            ("x_axis", matrix.x_axis),
-            ("y_axis", matrix.y_axis),
-            ("z_axis", matrix.z_axis),
-        ] {
-            let field = self
-                .kernel
-                .fields
-                .iter()
-                .find(|f| {
-                    f.name
-                        .strip_prefix(name)
-                        .and_then(|rest| rest.strip_prefix('.'))
-                        == Some(axis)
-                })
-                .ok_or_else(|| format!("Missing matrix argument {name}.{axis}"))?;
-            let bytes = column.extend(0.0).to_array().map(f32::to_ne_bytes);
-            let flat = bytes.as_flattened();
-            if field.size > flat.len() {
-                return Err(format!(
-                    "{} argument {name}.{axis} requires {} bytes",
-                    self.kernel.name, field.size
-                ));
-            }
-            self.uniform_bytes[field.offset..field.offset + field.size]
-                .copy_from_slice(&flat[..field.size]);
-        }
-        Ok(self)
+        self.set(
+            name,
+            matrix.to_cols_array().map(f32::to_ne_bytes).as_flattened(),
+        )
     }
 }

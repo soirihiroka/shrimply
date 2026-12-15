@@ -90,7 +90,7 @@ mod desktop {
             VideoCommandSender, VideoEvent,
         },
     };
-    use shrimply_components_nori::{MediaScreen, MediaStatus};
+    use shrimply_components_nori::MediaStatus;
     use shrimply_playback_performance as playback_performance;
     use shrimply_preferences_core as preferences_store;
     use shrimply_preview_interaction_nori::ocr;
@@ -112,6 +112,7 @@ mod desktop {
     pub use pipeline::PngCapture;
 
     pub trait PreviewFrameCapture {
+        fn media_screens(&self) -> &crate::MediaScreens;
         fn png_capture(&self) -> PngCapture;
         fn contains_live_input(&self) -> bool;
         fn text_capture(&self) -> Option<PngCapture> {
@@ -136,7 +137,7 @@ mod desktop {
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
         displayed_position: Cell<Option<Time>>,
-        media_status: MediaStatus,
+        media_status: MediaStatus<ItemAddress>,
         toolbar: RefCell<toolbar::Toolbar>,
         expected_revision: Cell<u64>,
         latest_revision: Rc<Cell<u64>>,
@@ -410,14 +411,13 @@ mod desktop {
             mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
         ) -> PreviewMediaUpdate<F> {
             let status = &self.inner.media_status;
-            let previous = status.screen();
             let mut update = PreviewMediaUpdate {
                 visual: None,
                 toolbar_changed: false,
                 running: true,
                 errors: Vec::new(),
             };
-            let (mut render_loading, mut loading_position) = (None, None);
+            let mut render_loading = None;
             let expected_revision = self.inner.expected_revision.get();
             loop {
                 let event = match self.inner.video_rx.borrow().try_recv() {
@@ -429,47 +429,26 @@ mod desktop {
                     }
                 };
                 match event {
-                    event @ VideoEvent::Frame {
-                        position,
+                    event @ (VideoEvent::Frame {
                         revision,
-                        settled,
-                        loading,
                         render_generation,
                         ..
-                    } if self
+                    }
+                    | VideoEvent::Clear {
+                        revision,
+                        render_generation,
+                        ..
+                    }) if self
                         .inner
                         .video_tx
                         .render_generation_is_current(render_generation) =>
                     {
-                        loading_position = if loading {
-                            Some(position)
-                        } else if settled {
-                            None
-                        } else {
-                            loading_position
-                        };
-                        render_loading = Some(!settled);
                         if revision >= expected_revision {
                             update.visual = Some(event);
                         } else {
                             shrimply_profiling::increment(
                                 "Preview / Stale project frames discarded",
                             );
-                        }
-                    }
-                    event @ VideoEvent::Clear {
-                        revision,
-                        render_generation,
-                        ..
-                    } if self
-                        .inner
-                        .video_tx
-                        .render_generation_is_current(render_generation) =>
-                    {
-                        loading_position = None;
-                        render_loading = Some(false);
-                        if revision >= expected_revision {
-                            update.visual = Some(event);
                         }
                     }
                     VideoEvent::Manim(u) => {
@@ -485,15 +464,8 @@ mod desktop {
                         .inner
                         .video_tx
                         .render_generation_is_current(render_generation) => {}
-                    VideoEvent::RenderError {
-                        media_offline,
-                        error,
-                        ..
-                    } => {
-                        status.update(media_offline.then_some(MediaScreen::Offline));
-                        if media_offline {
-                            update.visual = None;
-                        }
+                    VideoEvent::RenderError { error, .. } => {
+                        status.finish_request();
                         update.errors.push(error);
                     }
                     VideoEvent::Error(error) => update.errors.push(error),
@@ -505,7 +477,6 @@ mod desktop {
                 let mut accepted = false;
                 with_surface(&mut |surface| {
                     accepted = match event {
-                        VideoEvent::Frame { loading: true, .. } => true,
                         VideoEvent::Frame {
                             audio_analysis,
                             position,
@@ -555,10 +526,8 @@ mod desktop {
                                 .then(|| frame.text_capture())
                                 .flatten();
                             pipeline.on_frame(*position, *revision, *accuracy, *settled, capture);
-                            status.update(loading.then_some(MediaScreen::Loading));
-                            if *loading {
-                                update.visual = None;
-                            }
+                            render_loading =
+                                Some(*loading || !*settled && frame.media_screens().is_empty());
                         }
                         VideoEvent::Clear {
                             position,
@@ -568,7 +537,7 @@ mod desktop {
                         } => {
                             render_elapsed = Some(*elapsed);
                             pipeline.on_clear(*position, *revision);
-                            status.update(None);
+                            render_loading = Some(false);
                         }
                         _ => {}
                     }
@@ -576,10 +545,12 @@ mod desktop {
                     update.visual = None;
                 }
             }
-            let now = Instant::now();
-            if let Some(pos) = loading_position {
-                self.inner.pipeline.borrow_mut().on_loading(pos, now);
+            match &update.visual {
+                Some(VideoEvent::Frame { frame, .. }) => status.update(frame.media_screens()),
+                Some(VideoEvent::Clear { .. }) => status.update(&Default::default()),
+                _ => {}
             }
+            let now = Instant::now();
             if !update.errors.is_empty() {
                 for error in &update.errors {
                     tracing::error!(%error, "video compositor error");
@@ -664,22 +635,19 @@ mod desktop {
                         player.playback_speed,
                     ),
                 );
-            if update.running && self.inner.visible.get() {
-                status.poll();
-            } else {
-                status.update(None);
+            if !update.running || !self.inner.visible.get() {
+                status.update(&Default::default());
             }
             update.toolbar_changed =
                 self.inner
                     .toolbar
                     .borrow_mut()
                     .update(render_loading, render_elapsed, lagging)
-                    || text_changed
-                    || previous != status.screen();
+                    || text_changed;
             update
         }
 
-        pub fn media_status(&self) -> &MediaStatus {
+        pub fn media_status(&self) -> &MediaStatus<ItemAddress> {
             &self.inner.media_status
         }
 
@@ -728,7 +696,7 @@ mod desktop {
                 self.request_current_frame();
             } else {
                 self.inner.pipeline.borrow_mut().clear();
-                self.inner.media_status.update(None);
+                self.inner.media_status.update(&Default::default());
             }
         }
 

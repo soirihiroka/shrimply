@@ -111,7 +111,7 @@ where
     ) else {
         return Err("transparent fill analysis is already running".into());
     };
-    shrimply_resource_pipeline::ProcessHost::Parallel.schedule(move || {
+    shrimply_resource_pipeline::process::spawn_background(move || {
         let result = crate::workers::begin_rendering()
             .and_then(|_r| analyze_inner(input, run_id, &cancelled, &mut source()?));
         JOBS.finish(&identity, run_id, |job| {

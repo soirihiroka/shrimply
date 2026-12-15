@@ -51,13 +51,7 @@ impl Button {
 
     pub fn end_ripple(&mut self) {
         if let Some(ripple) = &mut self.ripple {
-            ripple.end(Instant::now(), false);
-        }
-    }
-
-    pub fn cancel_ripple(&mut self) {
-        if let Some(ripple) = &mut self.ripple {
-            ripple.end(Instant::now(), true);
+            ripple.end(Instant::now());
         }
     }
 
@@ -83,7 +77,7 @@ impl Button {
             Event::Cancelled => {
                 self.hovered = false;
                 self.pressed = false;
-                self.cancel_ripple();
+                self.end_ripple();
             }
             Event::Pressed => {}
         }
@@ -175,7 +169,7 @@ impl Button {
         };
         if appearance.ripple {
             if !pressed && let Some(ripple) = &mut self.ripple {
-                ripple.end(clock(), false);
+                ripple.end(clock());
             }
         } else {
             self.ripple = None;

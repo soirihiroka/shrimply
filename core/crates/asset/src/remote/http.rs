@@ -4,7 +4,7 @@ use reqwest::{Client, header, redirect::Policy};
 use shrimply_resource_pipeline::{cache::Cache, fingerprint};
 use std::{
     hash::Hash,
-    io::{self, Read, Seek, SeekFrom},
+    io,
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -13,8 +13,8 @@ use std::{
     time::Instant,
 };
 
-const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 128;
+pub(super) const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const MAX_ENTRIES: usize = 128;
 const DEFAULT_MAX_AGE: Duration = Duration::from_secs(30);
 const MAX_MAX_AGE: Duration = Duration::from_secs(86_400);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -94,13 +94,13 @@ pub fn clear_cache() {
     RANGES.clear();
 }
 
-pub fn load(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
-    shrimply_rpc::block_on(request_async(url, max_bytes, false)).map_err(|e| e.to_string())?
+pub async fn load(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
+    request_async(url, max_bytes, false).await
 }
 
 /// Hosts can explicitly revalidate; remote resources are never polled by file watchers.
-pub fn refresh(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
-    shrimply_rpc::block_on(request_async(url, max_bytes, true)).map_err(|e| e.to_string())?
+pub async fn refresh(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
+    request_async(url, max_bytes, true).await
 }
 
 async fn read_response_limited(
@@ -119,31 +119,37 @@ async fn read_response_limited(
 }
 
 /// Fetch the complete response for a project server capture.
-pub fn copy_once(url: &str, mut destination: impl io::Write) -> Result<u64, String> {
+pub async fn copy_once(
+    url: &str,
+    mut destination: impl tokio::io::AsyncWrite + Unpin,
+) -> Result<u64, String> {
+    use tokio::io::AsyncWriteExt;
     let url = normalized_url(url)?;
     let client = client()?.clone();
-    shrimply_rpc::block_on(async move {
-        let mut response = client
-            .get(url)
-            .header(header::ACCEPT_ENCODING, "identity")
-            .timeout(CAPTURE_TIMEOUT)
-            .send()
+
+    let mut response = client
+        .get(url)
+        .header(header::ACCEPT_ENCODING, "identity")
+        .timeout(CAPTURE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!(
+            "HTTP {} while capturing a complete resource",
+            response.status()
+        ));
+    }
+    let mut total = 0_u64;
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        destination
+            .write_all(&chunk)
             .await
-            .map_err(|e| e.without_url().to_string())?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(format!(
-                "HTTP {} while capturing a complete resource",
-                response.status()
-            ));
-        }
-        let mut total = 0_u64;
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-            destination.write_all(&chunk).map_err(|e| e.to_string())?;
-            total += chunk.len() as u64;
-        }
-        Ok(total)
-    })
-    .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        total += chunk.len() as u64;
+    }
+    destination.flush().await.map_err(|e| e.to_string())?;
+    Ok(total)
 }
 
 /// Expire an observed URL without network I/O.
@@ -409,7 +415,7 @@ fn probe_key(url: Arc<str>) -> RangeKey {
 }
 
 struct Range {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     length: u64,
     validator: Option<header::HeaderValue>,
     expires: Instant,
@@ -423,16 +429,12 @@ struct Revision {
     validator: Option<header::HeaderValue>,
 }
 
-struct RangeReader {
-    source: Arc<Revision>,
-    position: u64,
-    block: Option<(u64, Arc<Range>)>,
-}
-
 /// Open a finite HTTP asset that supports byte ranges.
-pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
+pub async fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
     let url: Arc<str> = canonical_url(url)?.into();
-    let probe = load_range(probe_key(url.clone()), None).map_err(|e| e.to_string())?;
+    let probe = load_range(probe_key(url.clone()), None)
+        .await
+        .map_err(|e| e.to_string())?;
     let identity: Arc<str> = match &probe.validator {
         Some(v) => format!("{}:{}", probe.length, fingerprint::digest(v.as_bytes())).into(),
         None => format!("unvalidated-{}", probe.unvalidated_revision).into(),
@@ -444,22 +446,26 @@ pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
         length: probe.length,
         validator: probe.validator.clone(),
     });
-    asset.bind_reader(source.length, move || {
-        Ok(Box::new(RangeReader {
-            source: source.clone(),
-            position: 0,
-            block: None,
-        }))
+    asset.bind_remote_reader(source.length, BLOCK_BYTES, move |start, length| {
+        let source = source.clone();
+        async move {
+            let key = RangeKey {
+                url: source.url.clone(),
+                revision: Some(source.identity.clone()),
+                start,
+                end: start + length as u64 - 1,
+            };
+            let block = load_range(key, source.validator.clone()).await?;
+            if block.length != source.length {
+                return Err(io::Error::other("video source changed size during read"));
+            }
+            Ok(block.bytes.clone())
+        }
     });
     asset.snapshot()
 }
 
-fn load_range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Result<Arc<Range>> {
-    let validator_owned = validator.cloned();
-    shrimply_rpc::block_on(load_range_async(key, validator_owned))?
-}
-
-async fn load_range_async(
+async fn load_range(
     key: RangeKey,
     validator: Option<header::HeaderValue>,
 ) -> io::Result<Arc<Range>> {
@@ -527,7 +533,7 @@ async fn load_range_async(
         0
     };
     let data = Arc::new(Range {
-        bytes,
+        bytes: bytes.into(),
         length: total,
         validator: observed,
         expires,
@@ -537,58 +543,11 @@ async fn load_range_async(
     Ok(data)
 }
 
-impl Read for RangeReader {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        if output.is_empty() || self.position >= self.source.length {
-            return Ok(0);
-        }
-        let start = self.position / BLOCK_BYTES * BLOCK_BYTES;
-        if self
-            .block
-            .as_ref()
-            .is_none_or(|(offset, _)| start != *offset)
-        {
-            let end = start.saturating_add(BLOCK_BYTES).min(self.source.length) - 1;
-            let block = load_range(
-                RangeKey {
-                    url: self.source.url.clone(),
-                    revision: Some(self.source.identity.clone()),
-                    start,
-                    end,
-                },
-                self.source.validator.as_ref(),
-            )?;
-            if block.length != self.source.length {
-                return Err(io::Error::other("video source changed size during read"));
-            }
-            self.block = Some((start, block));
-        }
-        let available = &self.block.as_ref().expect("range was loaded").1.bytes
-            [(self.position - start) as usize..];
-        let read = output.len().min(available.len());
-        output[..read].copy_from_slice(&available[..read]);
-        self.position += read as u64;
-        Ok(read)
-    }
-}
-
-impl Seek for RangeReader {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.position = match position {
-            SeekFrom::Start(position) => Some(position),
-            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
-            SeekFrom::End(offset) => self.source.length.checked_add_signed(offset),
-        }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid video seek"))?;
-        Ok(self.position)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
-        io::{BufRead, BufReader, Seek, SeekFrom, Write},
+        io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
         net::{TcpListener, TcpStream},
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -605,15 +564,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn remote_video_reuses_probes_and_both_ranges_with_unquoted_etags() {
-        exercise_range_cache("ETag: bare-etag\r\nAge: 26000\r\n");
+    #[tokio::test]
+    async fn remote_video_reuses_probes_and_both_ranges_with_unquoted_etags() {
+        exercise_range_cache("ETag: bare-etag\r\nAge: 26000\r\n").await;
         exercise_range_cache(
             "ETag: W/\"weak-etag\"\r\nCache-Control: public, max-age=31536000\r\nAge: 30000\r\n",
-        );
+        )
+        .await;
     }
 
-    fn exercise_range_cache(headers: &'static str) {
+    async fn exercise_range_cache(headers: &'static str) {
         const BLOCK: u64 = 2 * 1024 * 1024;
         let length = BLOCK + 5;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -633,20 +593,25 @@ mod tests {
             }
         });
         for _ in 0..2 {
-            let asset = open_seekable(&url).unwrap();
-            let mut reader = asset.open_reader().unwrap();
-            for (position, expected) in [(0, 7), (BLOCK, 9), (0, 7)] {
-                reader.seek(SeekFrom::Start(position)).unwrap();
-                let mut byte = [0];
-                reader.read_exact(&mut byte).unwrap();
-                assert_eq!(byte, [expected]);
-            }
+            let asset = open_seekable(&url).await.unwrap();
+            super::super::prepare(move || -> io::Result<()> {
+                let mut reader = asset.open_reader().unwrap();
+                for (position, expected) in [(0, 7), (BLOCK, 9), (0, 7)] {
+                    reader.seek(SeekFrom::Start(position)).unwrap();
+                    let mut byte = [0];
+                    reader.read_exact(&mut byte)?;
+                    assert_eq!(byte, [expected]);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
         }
         server.join().unwrap();
     }
 
-    #[test]
-    fn remote_images_share_downloads_and_revalidate_etags_without_polling() {
+    #[tokio::test]
+    async fn remote_images_share_downloads_and_revalidate_etags_without_polling() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/image.svg", listener.local_addr().unwrap());
         let version = Arc::new(AtomicUsize::new(1));
@@ -670,18 +635,18 @@ mod tests {
                 }
             }
         });
-        let first = load(&url, 4096).unwrap();
-        let again = load(&url, 4096).unwrap();
+        let first = load(&url, 4096).await.unwrap();
+        let again = load(&url, 4096).await.unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert!(
-            load(&url, 1).is_err(),
+            load(&url, 1).await.is_err(),
             "cached bodies still obey each caller's limit"
         );
-        let unchanged = refresh(&url, 4096).unwrap();
+        let unchanged = refresh(&url, 4096).await.unwrap();
         assert!(Arc::ptr_eq(&first.bytes, &unchanged.bytes));
         version.store(2, Ordering::SeqCst);
-        let changed = refresh(&url, 4096).unwrap();
+        let changed = refresh(&url, 4096).await.unwrap();
         assert_ne!(changed.fingerprint, first.fingerprint);
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         server.join().unwrap();

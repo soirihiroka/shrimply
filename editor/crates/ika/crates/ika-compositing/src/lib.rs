@@ -1,6 +1,8 @@
 //! GPU compositing and pixel effects shared by Ika renderers.
 
 #[cfg(feature = "gpu")]
+pub mod compute;
+#[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "gpu")]
 pub mod wgpu_util;

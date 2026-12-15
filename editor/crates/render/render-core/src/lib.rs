@@ -1,5 +1,7 @@
 #[cfg(feature = "shaders")]
 pub mod effects;
+#[cfg(feature = "webgpu")]
+pub mod filters;
 pub mod math;
 pub const PREVIEW_FRAMES_IN_FLIGHT: usize = 2;
 

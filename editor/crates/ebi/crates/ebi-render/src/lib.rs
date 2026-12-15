@@ -532,7 +532,6 @@ impl Renderer {
         self.video.end_frame();
         ready
     }
-    #[cfg(target_arch = "wasm32")]
     pub fn video_missing_frame(&self) -> bool {
         self.video.missing_frame()
     }

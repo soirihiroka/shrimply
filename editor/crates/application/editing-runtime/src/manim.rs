@@ -57,7 +57,7 @@ pub(super) async fn get_manim_clip(
     let address = &request.address;
     let snap = snapshot_manim(&live.borrow(), address, "get_manim_clip")?;
     let source = snap.source.clone();
-    let scenes = run_cancellable("Manim scene discovery", &canceled, move || {
+    let scenes = prepare_cancellable("Manim scene discovery", &canceled, move || {
         shrimply_manim_bridge::discover_scenes(&source)
     })
     .await?;
@@ -104,7 +104,7 @@ pub(super) async fn set_manim_clip(
     };
     if let Some(scene) = &request.scene {
         let source = snap.source.clone();
-        let scenes = run_cancellable("Manim scene discovery", &canceled, move || {
+        let scenes = prepare_cancellable("Manim scene discovery", &canceled, move || {
             shrimply_manim_bridge::discover_scenes(&source)
         })
         .await?;

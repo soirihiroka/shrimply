@@ -4,23 +4,22 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use shrimply_rpc::db::{self, params};
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
+use shrimply_rpc::db::{self, params};
 use shrimply_visual_modifiers::{RasterModifierEffect, sam2::Sam2Modifier};
 use uuid::Uuid;
 
 use crate::modifier_input::{
-    MaskCache, extract_raster, find_raster_modifier, for_each_raster_modifier, render_input_hash,
+    MaskCache, find_raster_modifier, for_each_raster_modifier, render_input_hash,
     render_input_project,
 };
 
 pub mod analysis;
 
-pub const MASK_SIZE: u32 = 256;
+pub use crate::masks::{MASK_LOGIT_QUANTIZATION_SCALE, MASK_SIZE};
 pub const MODEL_SIZE: u32 = 1024;
-pub const MASK_LOGIT_QUANTIZATION_SCALE: f32 = 16.0;
 const MASK_PIXELS: usize = MASK_SIZE as usize * MASK_SIZE as usize;
-const MASK_CACHE_VERSION: i64 = 6;
+use crate::masks::MASK_CACHE_VERSION;
 const MASK_MEMORY_FRAMES: usize = 64;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS masks (
@@ -36,67 +35,13 @@ CREATE TABLE IF NOT EXISTS analyses (
     completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );";
 
-pub struct ResolvedMask {
-    pub target: analysis::AnalysisTarget,
-    pub modifier_id: Uuid,
-    pub cache_key: String,
-    pub frame: i64,
-    pub threshold: f32,
-    pub softness: f32,
-    pub invert: bool,
-    pub mask: Option<Arc<[i8]>>,
-}
+pub use crate::masks::{Sam2Mask as ResolvedMask, sam2 as resolve};
 
 pub(super) fn sam2_effect(effect: &RasterModifierEffect) -> Option<&Sam2Modifier> {
     match effect {
         RasterModifierEffect::Sam2(m) => Some(m),
         _ => None,
     }
-}
-
-pub fn resolve(
-    project: &Project,
-    address: &ItemAddress,
-    item: &VideoItem,
-    position: Time,
-    modifier_id: Uuid,
-    modifier_index: usize,
-    require_mask: bool,
-) -> Result<Option<ResolvedMask>, String> {
-    let modifier = item
-        .modifiers
-        .get(modifier_index)
-        .ok_or("SAM2 modifier no longer exists")?;
-    let Some(modifier) = extract_raster(&modifier.effect, sam2_effect) else {
-        return Ok(None);
-    };
-    if modifier.points.is_empty() && modifier.box_prompt.is_none() {
-        return Ok(None);
-    }
-    let frame = panko_core::frame_index(position, project.fps)
-        .ok_or("project frame rate must be positive for SAM2 video tracking")?;
-    let frame_position = panko_core::time_from_frame(frame as u64, project.fps)
-        .ok_or("project frame rate must be positive for SAM2 video tracking")?;
-    let prompt_time = shrimply_project_document::project::generated_item_time(item, frame_position)
-        .unwrap_or(Time::ZERO);
-    let cache_key = cache_key(project, address, modifier_id, modifier_index, modifier)?;
-    let mask = Sam2MaskCache::shared().get(&cache_key, frame);
-    if mask.is_none() && require_mask {
-        return Err("Segment Anything 2 mask is unavailable; analyze it again".into());
-    }
-    Ok(Some(ResolvedMask {
-        target: analysis::AnalysisTarget {
-            address: address.clone(),
-            modifier_id,
-        },
-        modifier_id,
-        cache_key,
-        frame,
-        threshold: modifier.threshold.value_at(prompt_time),
-        softness: modifier.softness.value_at(prompt_time).max(0.0),
-        invert: modifier.invert,
-        mask,
-    }))
 }
 
 pub fn invalidate_item_analysis(

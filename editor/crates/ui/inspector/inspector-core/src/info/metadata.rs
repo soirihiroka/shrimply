@@ -1,10 +1,10 @@
-use std::{
-    path::PathBuf,
-    sync::{Arc, mpsc},
-    thread,
-};
+use std::{path::PathBuf, sync::Arc};
 
-use super::{InspectorMedia, MediaInfoPresentation};
+use shrimply_resource_pipeline::process::ProcessTask;
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::InspectorMedia;
+use super::MediaInfoPresentation;
 
 #[derive(Debug)]
 pub struct Thumbnail {
@@ -38,8 +38,9 @@ pub struct CachedMetadata {
     pub video_stream_count: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub enum MetadataState {
+    #[default]
     Loading,
     Ready(Arc<CachedMetadata>),
     Failed(String),
@@ -52,29 +53,12 @@ struct Key {
     remote_generation: Option<u64>,
 }
 
-type Response = (Key, Result<Arc<CachedMetadata>, String>);
-
+#[derive(Default)]
 pub struct Metadata {
-    sender: mpsc::Sender<Response>,
-    receiver: mpsc::Receiver<Response>,
     active: Option<Key>,
-    pending: Vec<Key>,
+    pending: Vec<(Key, ProcessTask<Arc<CachedMetadata>>)>,
     state: MetadataState,
     remote_generation: u64,
-}
-
-impl Default for Metadata {
-    fn default() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self {
-            sender,
-            receiver,
-            active: None,
-            pending: Vec::new(),
-            state: MetadataState::Loading,
-            remote_generation: 0,
-        }
-    }
 }
 
 impl Metadata {
@@ -84,16 +68,19 @@ impl Metadata {
 
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((key, result)) = self.receiver.try_recv() {
-            self.pending.retain(|pending| pending != &key);
-            if self.active.as_ref() == Some(&key) {
+        self.pending.retain(|(key, task)| {
+            let Some(result) = task.try_take() else {
+                return true;
+            };
+            if self.active.as_ref() == Some(key) {
                 self.state = match result {
                     Ok(info) => MetadataState::Ready(info),
                     Err(error) => MetadataState::Failed(error),
                 };
                 changed = true;
             }
-        }
+            false
+        });
         changed
     }
 
@@ -120,12 +107,13 @@ impl Metadata {
             self.active = Some(key.clone());
             self.state = MetadataState::Loading;
         }
-        if matches!(self.state, MetadataState::Loading) && !self.pending.contains(&key) {
-            self.pending.push(key.clone());
-            let sender = self.sender.clone();
+        if matches!(self.state, MetadataState::Loading)
+            && !self.pending.iter().any(|(pending, _)| pending == &key)
+        {
             let asset = media.asset.clone();
-            thread::spawn(move || {
-                let result = shrimply_media_info::inspect(&asset).map(|info| {
+            asset.retry_failed_inputs();
+            let task = shrimply_dependency_queue::enqueue_setup("Inspect media", move |_| {
+                shrimply_media_info::inspect(&asset).map(|info| {
                     let mut presentation = super::media_info_presentation(&info, format_date);
                     let artwork = presentation
                         .artwork
@@ -146,9 +134,9 @@ impl Metadata {
                         audio_stream_count: stream_count("audio"),
                         video_stream_count: stream_count("video"),
                     })
-                });
-                let _ = sender.send((key, result));
+                })
             });
+            self.pending.push((key, task));
         }
         Some(self.state.clone())
     }

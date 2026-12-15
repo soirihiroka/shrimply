@@ -19,6 +19,7 @@ tracing.workspace = true
 shrimply-path-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+shrimply-dependency-queue.workspace = true
 shrimply-resource-pipeline.workspace = true
 tempfile.workspace = true
 zip.workspace = true

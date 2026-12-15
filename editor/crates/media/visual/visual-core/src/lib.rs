@@ -6,14 +6,19 @@ macro_rules! native_mods {
     };
 }
 
+pub mod alpha_mask;
 pub mod background;
 pub mod blur;
 pub mod clip_transition;
 pub mod color_effects;
 pub mod generated;
+#[cfg(target_arch = "wasm32")]
+pub mod imported_masks;
+pub mod masks;
 pub mod modifiers;
 pub mod motion_blur;
 pub mod paint;
+pub mod raster_modifiers;
 pub mod sequence;
 pub mod shape;
 pub mod text;
@@ -28,7 +33,6 @@ pub mod vector_morph;
 pub mod ebi;
 
 native_mods! {
-    pub mod alpha_mask;
     pub mod blender;
     pub mod camera_reconstruction;
     pub mod ebi;
@@ -37,7 +41,6 @@ native_mods! {
     pub mod modifier_cache;
     pub mod modifier_input;
     pub mod obj;
-    pub mod raster_modifiers;
     pub mod raster_morph;
     pub mod sam2;
     pub mod stabilization;

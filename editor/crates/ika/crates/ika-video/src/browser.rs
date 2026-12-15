@@ -16,7 +16,7 @@ use wgpu::ExternalImageSource;
 
 type Reply = Result<JsValue, String>;
 type Requests = Rc<RefCell<HashMap<u32, oneshot::Sender<Reply>>>>;
-const WORKER_LANES: usize = 2;
+pub const WORKER_LANES: usize = 2;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -310,6 +310,7 @@ struct OpenSource {
     audio: bool,
     prores_depth: u32,
     braw: bool,
+    lut: Result<Option<Arc<shrimply_braw::CubeLut>>, &'static str>,
     premultiplied: bool,
 }
 
@@ -331,7 +332,43 @@ impl PartialEq for Source {
     }
 }
 
+async fn braw_lut(input: &JsValue) -> Result<Option<Arc<shrimply_braw::CubeLut>>, &'static str> {
+    use shrimply_braw::ClipIndex;
+    let file = input
+        .dyn_ref::<web_sys::Blob>()
+        .ok_or("Missing BRAW file")?;
+    let read = async |start: u64, end: u64| {
+        let chunk = file
+            .slice_with_f64_and_f64(start as f64, end as f64)
+            .map_err(|_| "Invalid BRAW range")?;
+        let data = js_sys::futures::JsFuture::from(chunk.array_buffer())
+            .await
+            .map_err(|_| "Cannot read BRAW metadata")?;
+        Ok::<_, &str>(Uint8Array::new(&data).to_vec())
+    };
+    let len = file.size() as u64;
+    let mut pos = 0;
+    while pos + 8 <= len {
+        let header = read(pos, (pos + 16).min(len)).await?;
+        let (moov, range) = ClipIndex::atom(pos, len, &header)?;
+        if moov {
+            let data = read(pos, range.end).await?;
+            let metadata = ClipIndex::parse(&mut std::io::Cursor::new(data))?.metadata;
+            return metadata
+                .embedded_lut
+                .map(Arc::new)
+                .map(Some)
+                .ok_or("This BRAW clip has no embedded LUT");
+        }
+        pos = range.end;
+    }
+    Err("Missing moov box in BRAW container")
+}
+
 impl Source {
+    pub fn embedded_lut(&self) -> Result<Option<Arc<shrimply_braw::CubeLut>>, String> {
+        self.0.lut.clone().map_err(str::to_owned)
+    }
     pub async fn probe(input: JsValue) -> Result<Self, String> {
         // Keep the decoder and demuxer for each source on one lane.
         let lane = NEXT_LANE.with(|next| next.replace((next.get() + 1) % WORKER_LANES));
@@ -365,6 +402,11 @@ impl Source {
             audio: flag(&metadata, "audio"),
             prores_depth: integer(&metadata, "proresDepth").unwrap_or(0),
             braw: flag(&metadata, "braw"),
+            lut: if flag(&metadata, "braw") {
+                braw_lut(&input).await
+            } else {
+                Ok(None)
+            },
             premultiplied: flag(&metadata, "premultiplied"),
         })))
     }
@@ -607,6 +649,7 @@ struct Cursor {
     queued: Option<PendingFrame>,
     current: Option<DecodedSample>,
     lookahead: Option<DecodedSample>,
+    ahead: Option<(f64, PendingFrame)>,
     playback_time: Option<f64>,
     last_error: Option<String>,
     prores_rejected: bool,
@@ -719,6 +762,12 @@ impl BrowserDecoder {
             .any(|slot| slot.queued.is_some() || slot.approximate_at.is_some())
     }
 
+    pub fn has_sample(&self, consumer: &str) -> bool {
+        self.slots
+            .get(consumer)
+            .is_some_and(|slot| slot.current.is_some())
+    }
+
     pub fn missing_frame(&self) -> bool {
         self.missing
     }
@@ -801,20 +850,32 @@ impl BrowserDecoder {
         }
         slot.seen = true;
         let micros = source_micros(time)?;
-        let next = next.map(source_micros).transpose()?;
+        let next_time = next;
+        let next = next_time.map(source_micros).transpose()?;
         let playback = mode == Mode::Playback;
         if !playback {
+            if slot.ahead.take().is_some() {
+                cancel(&worker, &slot.worker_key, false);
+                slot.queued = None;
+                slot.target = None;
+            }
             slot.lookahead = None;
         } else if (slot.playback_time.is_some_and(|previous| micros < previous)
             || slot.playback_time.is_none()
                 && matches!(slot.target, Some((time, Mode::Scrub)) if time != micros))
             && slot.target != Some((micros, mode))
-            && slot.queued.take().is_some()
+            && (slot.queued.take().is_some() || slot.ahead.is_some())
         {
             cancel(&worker, &slot.worker_key, false);
+            slot.ahead = None;
             slot.target = None;
             slot.approximate_at = None;
             slot.refining = false;
+        }
+        if slot.ahead.as_ref().is_some_and(|(at, _)| *at == micros) {
+            slot.queued = slot.ahead.take().map(|(_, reply)| reply);
+            slot.target = Some((micros, mode));
+            slot.lookahead = None;
         }
         let advancing = playback && slot.playback_time.is_some_and(|time| time < micros);
         slot.playback_time = playback.then_some(micros);
@@ -1047,18 +1108,50 @@ impl BrowserDecoder {
                     }
                 }
             }
-            if let Some(previous) = &slot.current {
-                set(&sample, "previous", &JsValue::from_f64(previous.timestamp))?;
-            }
             SESSIONS.with_borrow_mut(|sessions| {
                 sessions.retain(|(_, key)| *key != slot.worker_key);
                 sessions.push_back((slot.lane, slot.worker_key.clone()));
                 trim_sessions(sessions);
             });
-            let pending = worker.send(next_id(), &sample)?;
+            // Keep one extra worker reply for sequential WebCodecs playback.
+            // Promote it only for the exact requested timestamp. Dropping an
+            // unused reply closes its transferable without a GPU import.
+            slot.queued = Some(match slot.ahead.take() {
+                Some((at, pending)) if at == request_time => pending,
+                other => {
+                    if other.is_some() {
+                        cancel(&worker, &slot.worker_key, false);
+                    }
+                    if let Some(previous) = &slot.current {
+                        set(&sample, "previous", &JsValue::from_f64(previous.timestamp))?;
+                    }
+                    PendingFrame(worker.send(next_id(), &sample)?)
+                }
+            });
             slot.target = Some((request_time, mode));
             slot.last_error = None;
-            slot.queued = Some(PendingFrame(pending));
+            if playback
+                && self.require_current
+                && exact
+                && next == Some(request_time)
+                && let Some(next) = next_time.filter(|next| *next > time)
+                && let Some(DecodedSample {
+                    frame: BrowserSample::Hardware(frame),
+                    ..
+                }) = &slot.current
+                && matches!(frame.data(), BrowserVideo::External(_))
+            {
+                let after = next.saturating_add(next.saturating_sub(time));
+                if after < source.metadata().duration {
+                    let at = source_micros(after)?;
+                    set(&sample, "time", &at.into())?;
+                    // The next request may select a different frame for VFR media.
+                    set(&sample, "previous", &JsValue::UNDEFINED)?;
+                    if let Ok(reply) = worker.send(next_id(), &sample) {
+                        slot.ahead = Some((at, PendingFrame(reply)));
+                    }
+                }
+            }
         }
         if let Some(error) = &slot.last_error {
             return Err(error.clone());

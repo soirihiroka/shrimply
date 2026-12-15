@@ -47,7 +47,8 @@ pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
     run_with_video_export(arguments, None)
 }
 
-pub fn run_with_video_export(
+#[tokio::main(flavor = "current_thread")]
+pub async fn run_with_video_export(
     arguments: Vec<std::ffi::OsString>,
     video_export: Option<NativeExport>,
 ) -> u8 {
@@ -65,7 +66,7 @@ pub fn run_with_video_export(
     }
     let json = argv.iter().any(|v| v == "--json");
     let (result, fail_code) = match parse(argv) {
-        Ok(args) => (execute(args, video_export), 1),
+        Ok(args) => (execute(args, video_export).await, 1),
         Err(error) => (Err(error), 2),
     };
     result.unwrap_or_else(|error| {
@@ -241,9 +242,9 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     Ok(args)
 }
 
-fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String> {
+async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String> {
     match args.command.as_str() {
-        "repl" => return console::repl(),
+        "repl" => return console::repl().await,
         "fmt" => return source_format::run(&args),
         _ => {}
     }
@@ -254,7 +255,7 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         .and_then(|v| v.to_str())
         .ok_or("script filename must be UTF-8")?;
     match args.command.as_str() {
-        "run" => return console::run(&args, entry, sources),
+        "run" => return console::run(&args, entry, sources).await,
         "watch" => return watch(&args, entry, &sources),
         _ => {}
     }
@@ -283,8 +284,9 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         );
     }
     if args.command == "duration" {
-        let r = engine
-            .duration_json(entry, &sources, &args.sets)
+        let r = sources
+            .evaluate(|sources| engine.duration_json(entry, sources, &args.sets))
+            .await
             .map_err(diag)?;
         return finish_report(
             &args,
@@ -311,8 +313,9 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         );
     }
 
-    let prepared = engine
-        .prepare_json(entry, &sources, &args.sets)
+    let prepared = sources
+        .evaluate(|sources| engine.prepare_json(entry, sources, &args.sets))
+        .await
         .map_err(diag)?;
     if args.command == "check" {
         let render_err = |msg| {

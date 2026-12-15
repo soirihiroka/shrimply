@@ -9,7 +9,10 @@ use std::{
     sync::Arc,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use {ebi_core::cache::Cache, shrimply_asset::remote, std::sync::Mutex};
+use {
+    ebi_core::cache::Cache, shrimply_asset::remote, shrimply_dependency_queue as queue,
+    std::sync::Mutex,
+};
 
 pub use ebi_core::SourceLocation;
 
@@ -131,10 +134,13 @@ fn open_remote_video(
     path: &str,
     http: Option<&shrimply_asset::ProjectHttpAssets>,
 ) -> Result<shrimply_asset::AssetSnapshot, String> {
-    match http {
-        Some(http) => http.resolve(path)?.snapshot(),
-        None => remote::open_seekable(path),
-    }
+    let (path, http) = (path.to_owned(), http.cloned());
+    queue::defer(format!("{http:?}:{path}"), async move {
+        match http {
+            Some(http) => http.resolve(&path).await?.snapshot(),
+            None => remote::open_seekable(&path).await,
+        }
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -142,19 +148,31 @@ fn load_remote(
     path: &str,
     max_bytes: usize,
     http: Option<&shrimply_asset::ProjectHttpAssets>,
-    fetch: impl FnOnce(&str, usize) -> Result<Arc<remote::Download>, String>,
+    files: Option<&FileSources>,
 ) -> Result<SourceSnapshot, String> {
+    let google_font = is_google_font_resource(path);
     if let Some(http) = http
-        && !is_google_font_resource(path)
+        && !google_font
     {
-        return Ok(snapshot_bytes(
-            http.resolve(path)?.snapshot()?.read_bounded(max_bytes)?,
-        ));
+        let (path, http) = (path.to_owned(), http.clone());
+        return queue::defer(format!("{http:?}:{max_bytes}:{path}"), async move {
+            http.resolve(&path)
+                .await?
+                .snapshot()?
+                .read_bounded_async(max_bytes)
+                .await
+                .map(snapshot_bytes)
+        });
     }
-    let download = if is_google_font_resource(path) {
-        remote::load(path, max_bytes)?
+    let download = if let Some(files) = files
+        && !google_font
+    {
+        files.download(path)?
     } else {
-        fetch(path, max_bytes)?
+        let path = path.to_owned();
+        queue::defer(format!("load:{max_bytes}:{path}"), async move {
+            remote::load(&path, max_bytes).await
+        })?
     };
     Ok((download.bytes.clone(), download.fingerprint.clone()))
 }
@@ -224,7 +242,7 @@ impl Sources for TextSources {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if is_google_font_resource(path) {
-            return load_remote(path, MAX_REMOTE_BYTES, None, remote::load);
+            return load_remote(path, MAX_REMOTE_BYTES, None, None);
         }
         Err(format!("project text resource {path:?} does not exist"))
     }
@@ -251,13 +269,24 @@ impl Sources for shrimply_asset::ProjectSources {
             return Ok(snapshot_bytes(text.as_bytes().to_vec()));
         }
         if let Some(asset) = self.assets.get(path) {
-            return asset
-                .snapshot()?
-                .read_bounded(MAX_REMOTE_BYTES)
-                .map(snapshot_bytes);
+            let snapshot = asset.snapshot()?;
+            if asset.remote() {
+                let key = format!(
+                    "bound:{:?}:{}:{path}",
+                    asset.bound_reader_identity(),
+                    self.asset_revision
+                );
+                return queue::defer(key, async move {
+                    snapshot
+                        .read_bounded_async(MAX_REMOTE_BYTES)
+                        .await
+                        .map(snapshot_bytes)
+                });
+            }
+            return snapshot.read_bounded(MAX_REMOTE_BYTES).map(snapshot_bytes);
         }
         if is_remote(path) {
-            return load_remote(path, MAX_REMOTE_BYTES, self.http.as_ref(), remote::load);
+            return load_remote(path, MAX_REMOTE_BYTES, self.http.as_ref(), None);
         }
         Err(format!("project resource {path:?} does not exist"))
     }
@@ -296,6 +325,12 @@ impl FileSources {
             entry: None,
             project_http: None,
         })
+    }
+
+    /// Evaluate on the command thread, yielding while remote inputs load.
+    /// Only the computation is retried. Keep external side effects outside it.
+    pub async fn evaluate<T>(&self, mut work: impl FnMut(&Self) -> T) -> T {
+        queue::evaluate(|| work(self)).await
     }
 
     /// Supply an in-memory entry while resolving its resources from the same root.
@@ -340,7 +375,10 @@ impl FileSources {
             return Ok(download);
         }
         // Revalidate on first use in this source session, then pin the bytes across edits.
-        let download = remote::refresh(&url, self.max_bytes)?;
+        let (path, max_bytes) = (url.clone(), self.max_bytes);
+        let download = queue::defer(format!("refresh:{max_bytes}:{path}"), async move {
+            remote::refresh(&path, max_bytes).await
+        })?;
         let size = std::mem::size_of::<remote::Download>()
             + url.len()
             + download.bytes.len()
@@ -373,14 +411,8 @@ impl FileSources {
         {
             return Some(Ok(snapshot.clone()));
         }
-        is_remote(path).then(|| {
-            load_remote(
-                path,
-                self.max_bytes,
-                self.project_http.as_ref(),
-                |url, _| self.download(url),
-            )
-        })
+        is_remote(path)
+            .then(|| load_remote(path, self.max_bytes, self.project_http.as_ref(), Some(self)))
     }
 }
 #[cfg(not(target_arch = "wasm32"))]

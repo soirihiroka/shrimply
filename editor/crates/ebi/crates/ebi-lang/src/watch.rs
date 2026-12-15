@@ -210,7 +210,6 @@ impl Session {
         if !changed {
             return Reload::Unchanged;
         }
-        self.previous_overrides = overrides;
         let mut planning_performance = vec![];
         let mut planning_micros = 0;
         let cold = self.current.is_none();
@@ -249,6 +248,14 @@ impl Session {
                 prepared.performance.extend(planning_performance);
                 prepared
             });
+        // A codec may swallow a short read or return a partial scene. Never
+        // publish it, even when the dependency fingerprint hasn't changed.
+        #[cfg(not(target_arch = "wasm32"))]
+        if shrimply_dependency_queue::pending() {
+            self.previous_overrides.clear();
+            return Reload::Unchanged;
+        }
+        self.previous_overrides = overrides;
         match prepared {
             Ok(prepared) => {
                 self.last_error = None;

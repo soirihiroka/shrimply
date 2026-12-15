@@ -40,7 +40,7 @@ pub struct Rendered {
     pub height: u32,
     pub scaled_preview: bool,
     pub audio_analysis: FrameAudioAnalysis,
-    pub loading: bool,
+    pub screens: shrimply_preview_render_core::MediaScreens,
     content: FrameContent,
     pub accuracy: CompositeAccuracy,
     _submissions: Vec<Submission>,
@@ -166,7 +166,6 @@ impl Compositor {
         &mut self,
         project: &Project,
         position: Time,
-        require_ready: bool,
     ) -> Result<Option<FramePlan>, String> {
         self.scene.set_strict_sources(true);
         self.scene.request_frame();
@@ -174,11 +173,7 @@ impl Compositor {
         self.scene.set_strict_sources(false);
         let plan = plan?;
         shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
-        Ok(if require_ready {
-            plan.filter(|p| !p.loading && p.accuracy.content_accurate())
-        } else {
-            plan
-        })
+        Ok(plan)
     }
 
     pub fn render(&mut self, plan: FramePlan) -> Result<PreviewFrame, String> {
@@ -212,7 +207,7 @@ impl Compositor {
         target: CaptureTarget,
     ) -> Result<Option<Vec<u8>>, String> {
         self.scene.set_capture_target(Some(target));
-        let Some(plan) = self.prepare_strict(project, position, true)? else {
+        let Some(plan) = self.prepare_strict(project, position)? else {
             return Ok(None);
         };
         let rendered = self.render_gpu(plan, 0)?;
@@ -241,7 +236,7 @@ impl Compositor {
             if cancelled.load(Ordering::Acquire) {
                 return Err("Export cancelled".into());
             }
-            if let Some(plan) = self.prepare_strict(project, position, true)? {
+            if let Some(plan) = self.prepare_strict(project, position)? {
                 return Ok(plan);
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -249,23 +244,6 @@ impl Compositor {
     }
 
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
-        if plan.loading {
-            let buffer = self.renderer.allocate(4)?;
-            return Ok(Rendered {
-                ebi_sources: plan.ebi_sources,
-                buffer,
-                scope: None,
-                width: 1,
-                height: 1,
-                scaled_preview: false,
-                audio_analysis: plan.audio_analysis,
-                loading: true,
-                content: plan.content,
-                accuracy: plan.accuracy,
-                _submissions: Vec::new(),
-                video_producer: None,
-            });
-        }
         self.renderer.begin_frame_encoder();
         match self.render_gpu_inner(plan, background) {
             Ok(rendered) => Ok(rendered),
@@ -381,7 +359,7 @@ impl Compositor {
             height: output.1,
             scaled_preview,
             audio_analysis: plan.audio_analysis,
-            loading: plan.loading,
+            screens: plan.screens,
             content: plan.content,
             accuracy: plan.accuracy,
             _submissions: submissions,

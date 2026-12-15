@@ -1,22 +1,20 @@
-use std::{
-    borrow::Cow,
-    collections::VecDeque,
-    path::{Path, PathBuf},
-};
+use std::{borrow::Cow, path::Path};
 
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_editing_api::imports::{self, ImportPreparation, PreparedEdit};
+use shrimply_editing_api::imports::{self, PreparedEdit};
 use shrimply_editor_state::player_state::ProjectChange;
-use shrimply_project_document::project::{
-    self, AssetOrigin, CanvasSize, Project, ProjectChanges, Time,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::ProjectChanges;
+use shrimply_project_document::project::{self, AssetOrigin, CanvasSize, Project};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_service::{
     SharedWorkspace, blob_digest,
     file_sync::{self, Binding, Resolution, Status, Store, same_extension},
 };
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
+use shrimply_resource_pipeline::process::ProcessTask;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
@@ -233,9 +231,9 @@ impl MediaFileSync {
         self.store.select_location(self.id, path)
     }
 
-    pub fn download(&self, path: &Path) -> Result<(), String> {
+    pub async fn download(&self, path: &Path) -> Result<(), String> {
         self.check_location(path)?;
-        file_sync::download(&self.original, path)
+        file_sync::download(&self.original, path).await
     }
 
     pub fn update(&self, action: MediaSyncAction) -> Result<(), String> {
@@ -277,30 +275,11 @@ fn sync_store() -> Option<(PathBuf, Store)> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type BinEdit = Box<dyn FnOnce(Project, &Path, Time) -> Result<PreparedEdit, String> + Send>;
-#[cfg(not(target_arch = "wasm32"))]
-type PreparedBinEdit = ImportPreparation<(PreparedEdit, ProjectChanges)>;
-
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct BinImports {
     project_path: Option<PathBuf>,
-    queued: VecDeque<BinEdit>,
-    active: Option<PreparedBinEdit>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl BinImports {
-    fn queue(&mut self, prepare: BinEdit) {
-        let path = project::active_project_path();
-        if self.project_path.as_ref() != Some(&path) {
-            *self = Self {
-                project_path: Some(path),
-                ..Self::default()
-            };
-        }
-        self.queued.push_back(prepare);
-    }
+    queued: VecDeque<Vec<PathBuf>>,
+    active: Option<ProcessTask<(PreparedEdit, ProjectChanges)>>,
 }
 
 impl crate::InspectorController {
@@ -376,26 +355,19 @@ impl crate::InspectorController {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn add_bin_files<S: AsRef<Path> + Send + 'static>(
-        &self,
-        files: Vec<S>,
-    ) -> Result<(), String> {
-        self.add_bin_files_from(move || Ok(files))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn add_bin_files_from<S: AsRef<Path> + Send + 'static>(
-        &self,
-        files: impl FnOnce() -> Result<Vec<S>, String> + Send + 'static,
-    ) -> Result<(), String> {
+    pub fn add_bin_files(&self, files: Vec<PathBuf>) -> Result<(), String> {
         if self.target() != crate::InspectorTarget::MediaBin {
             return Err("Open the Media Bin before importing files".into());
         }
-        self.bin_imports
-            .borrow_mut()
-            .queue(Box::new(move |project, path, duration| {
-                imports::add_bin_files(project, &files()?, path, duration)
-            }));
+        let mut imports = self.bin_imports.borrow_mut();
+        let path = project::active_project_path();
+        if imports.project_path.as_ref() != Some(&path) {
+            *imports = BinImports {
+                project_path: Some(path),
+                ..BinImports::default()
+            };
+        }
+        imports.queued.push_back(files);
         Ok(())
     }
 
@@ -405,21 +377,29 @@ impl crate::InspectorController {
             return None;
         }
         let mut imports = self.bin_imports.borrow_mut();
-        let path = imports.project_path.clone()?;
-        if path != project::active_project_path() {
+        let origin = imports.project_path.as_ref()?;
+        let path = project::active_project_path();
+        if origin != &path {
             *imports = BinImports::default();
             return None;
         }
         if let Some(active) = &imports.active {
-            let result = active.poll()?;
+            let result = active.try_take()?;
             imports.active = None;
+            if imports.queued.is_empty() {
+                imports.project_path = None;
+            }
             drop(imports);
             return Some(result.and_then(|(mut edit, changes)| {
                 {
                     let project = self.project.borrow();
                     let mut candidate = changes.apply(&project).map_err(|e| e.to_string())?;
-                    candidate.asset_import_sources =
-                        std::mem::take(&mut edit.project.asset_import_sources);
+                    candidate
+                        .asset_import_sources
+                        .clone_from(&project.asset_import_sources);
+                    candidate
+                        .asset_import_sources
+                        .append(&mut edit.project.asset_import_sources);
                     edit.project = candidate;
                     edit.project.asset_source_revision = project.asset_source_revision;
                 }
@@ -427,24 +407,24 @@ impl crate::InspectorController {
                 Ok(())
             }));
         }
-        let prepare = imports.queued.pop_front()?;
-        let project = self.project.borrow().clone();
+        let files = imports.queued.pop_front()?;
+        let mut project = self.project.borrow().clone();
+        // Return only new source bindings so concurrent imports survive the merge.
+        project.asset_import_sources.clear();
         let duration = self.preferences.as_ref().map_or(
             shrimply_editor_state::preferences::DEFAULT_VISUAL_DURATION,
             |v| shrimply_editor_state::preferences::snapshot(v).default_visual_duration,
         );
-        match ImportPreparation::start(move || {
-            let edit = prepare(project.clone(), &path, duration)?;
-            let changes =
-                ProjectChanges::between(&project, &edit.project).map_err(|e| e.to_string())?;
-            Ok((edit, changes))
-        }) {
-            Ok(active) => {
-                imports.active = Some(active);
-                None
-            }
-            Err(error) => Some(Err(error)),
-        }
+        imports.active = Some(shrimply_dependency_queue::enqueue_setup(
+            "Add to Media Bin",
+            move |_| {
+                let edit = imports::add_bin_files(project.clone(), &files, &path, duration)?;
+                let changes =
+                    ProjectChanges::between(&project, &edit.project).map_err(|e| e.to_string())?;
+                Ok((edit, changes))
+            },
+        ));
+        None
     }
 
     pub(crate) fn create_ebi_bin_file(&self) -> Result<(), String> {

@@ -385,8 +385,13 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         let text = match crate::external_content::classify_external_text(text) {
             crate::external_content::ExternalText::ImageUrl(url) => {
-                self.download_at(url, placement);
-                return Ok(());
+                let destination =
+                    crate::import_queue::destination(&self.project.borrow(), placement)?;
+                return self.external.imports.enqueue_image(
+                    url,
+                    destination,
+                    self.default_visual_duration,
+                );
             }
             crate::external_content::ExternalText::Text(text) => text,
         };
