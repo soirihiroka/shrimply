@@ -1555,6 +1555,11 @@ impl App {
             gpu.present(&canvas, clear, notify)
         };
         self.gpu = Some(gpu);
+        #[cfg(target_arch = "wasm32")]
+        if (self.ui.last_frame.is_none() || self.ui.retry_present) && matches!(presented, Ok(true))
+        {
+            crate::startup_status().set_attribute("hidden", "").unwrap();
+        }
         self.ui.last_frame = Some(frame_start);
         self.ui.deferred_redraw = false;
         self.ui.retry_present = matches!(presented, Ok(false));
@@ -1566,6 +1571,8 @@ impl App {
             "Nori presented frame"
         );
         if let Err(error) = presented {
+            #[cfg(target_arch = "wasm32")]
+            crate::startup_error(&error);
             self.error = Some(error);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2137,6 +2144,8 @@ impl ApplicationHandler<Event> for App {
         let window = match window::create(event_loop, editing) {
             Ok(window) => window,
             Err(error) => {
+                #[cfg(target_arch = "wasm32")]
+                crate::startup_error(&error.to_string());
                 self.error = Some(error.to_string());
                 event_loop.exit();
                 return;

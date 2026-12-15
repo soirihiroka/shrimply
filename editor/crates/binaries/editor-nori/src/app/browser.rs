@@ -20,6 +20,16 @@ extern "C" {
     #[wasm_bindgen(catch)]
     pub(super) async fn pick(name: &str, project: bool, multiple: bool)
     -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = browserFile)]
+    async fn browser_file(name: &str) -> Result<Handle, JsValue>;
+    #[wasm_bindgen(js_name = canPickSave)]
+    pub(super) fn can_pick_save() -> bool;
+    #[wasm_bindgen(catch, js_name = projectHandle)]
+    async fn project_handle(file: &JsValue) -> Result<Handle, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn download(handle: &Handle) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch, js_name = finishOutput)]
+    async fn finish_output(handle: &Handle, save: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
     async fn recent() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
@@ -39,6 +49,8 @@ extern "C" {
     async fn store_files(bindings: &Array, remove: bool) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = removeProject)]
     async fn remove_project(key: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = readClipboard)]
+    pub(super) async fn read_clipboard() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = sampleColor)]
     async fn sample_color() -> Result<JsValue, JsValue>;
 }
@@ -96,6 +108,15 @@ async fn save_if_dirty() -> Result<(), String> {
         project::save().await?;
     }
     Ok(())
+}
+
+async fn prepare_selected(file: JsValue) -> Result<(Handle, ProjectPreparation), String> {
+    let handle = project_handle(&file).await.map_err(error)?;
+    let result = prepare(handle.clone()).await;
+    if result.is_err() {
+        finish_output(&handle, false).await.map_err(error)?;
+    }
+    result
 }
 
 async fn prepare(handle: Handle) -> Result<(Handle, ProjectPreparation), String> {
@@ -345,7 +366,13 @@ impl App {
                         let project =
                             NewProject::from_settings(&request.name, size, fps, &request.tags)?
                                 .into_document();
-                        let handle = pick_handle(&format!("{}.shrimp", project.name), true).await?;
+                        let name =
+                            format!("{}.shrimp", project::creation::filename_stem(&project.name));
+                        let handle = if request.in_browser {
+                            browser_file(&name).await.map_err(error)?
+                        } else {
+                            pick_handle(&name, true).await?
+                        };
                         save_if_dirty().await?;
                         let p = project::create_project_file(handle.clone(), project).await?;
                         Ok((handle, ProjectPreparation::Ready(p)))
@@ -356,11 +383,7 @@ impl App {
             PathAction::Open => self.file_task(
                 async {
                     let selected = pick("", true, false).await.map_err(picker_error)?;
-                    let handle = Array::from(&selected)
-                        .get(0)
-                        .dyn_into::<Handle>()
-                        .map_err(error)?;
-                    prepare(handle).await
+                    prepare_selected(Array::from(&selected).get(0)).await
                 },
                 Self::open_file,
             ),
@@ -376,7 +399,11 @@ impl App {
                             return Ok((handle, old));
                         }
                         let key = project::save_to(Some(handle.clone()), async |target, doc| {
-                            Self::remember_file(target, doc, Some(&old)).await
+                            let key = Self::remember_file(target, doc, Some(&old)).await?;
+                            if !can_pick_save() {
+                                download(target).await.map_err(error)?;
+                            }
+                            Ok(key)
                         })
                         .await?;
                         Ok((handle, key))
@@ -452,10 +479,12 @@ impl App {
                             }
                             let files = Array::from(&files);
                             if files.length() == 1
-                                && let Some(handle) = files.get(0).dyn_ref::<Handle>().cloned()
-                                && project::is_project_path(Path::new(&handle.name()))
+                                && let Ok(name) = Reflect::get(&files.get(0), &"name".into())
+                                && name
+                                    .as_string()
+                                    .is_some_and(|s| project::is_project_path(Path::new(&s)))
                             {
-                                app.file_task(prepare(handle), Self::open_file);
+                                app.file_task(prepare_selected(files.get(0)), Self::open_file);
                                 return Ok(());
                             }
                             if !matches!(app.screen, Screen::Editor(_)) {
@@ -466,14 +495,24 @@ impl App {
                                 .layout()
                                 .and_then(|layout| layout.tracks)
                                 .filter(|bounds| bounds.contains(point));
+                            let placement = if let Some(rect) = tracks {
+                                let timeline = &app.active_editor()?.timeline;
+                                let point = point - rect.min;
+                                if !timeline.external_drop_target(point) {
+                                    return Err("Drop media on a timeline track".into());
+                                }
+                                Some(timeline.external_placement(Some(point)))
+                            } else {
+                                None
+                            };
                             app.import_files(
-                                if tracks.is_some() {
+                                if placement.is_some() {
                                     PathAction::ImportTrack
                                 } else {
                                     PathAction::ImportBin
                                 },
                                 files,
-                                tracks.map(|rect| point - rect.min),
+                                placement,
                                 None,
                             )
                         },
@@ -792,22 +831,47 @@ impl App {
         )
     }
 
+    pub(super) fn paste_browser_content(
+        &mut self,
+        paste: &shrimply_timeline_nori::scene::ClipboardPaste,
+        content: JsValue,
+    ) -> Result<(), String> {
+        let timeline = &mut self.active_editor()?.timeline;
+        if let Some(text) = content.as_string() {
+            return timeline.paste_text_at(paste, text);
+        }
+        let placement = timeline.check_paste(paste)?;
+        self.import_files(
+            PathAction::ImportTrack,
+            Array::of1(&content),
+            Some(placement),
+            None,
+        )
+    }
+
+    // Binding keys include the new asset ID or a unique relink path.
+    fn reject_import(&mut self, bindings: Array, reason: String) -> Result<(), String> {
+        if bindings.length() == 0 {
+            return Err(reason);
+        }
+        self.file_task(
+            async move { store_files(&bindings, true).await.map_err(error) },
+            move |_, _| Err(reason),
+        );
+        Ok(())
+    }
+
     fn import_files(
         &mut self,
         action: PathAction,
         files: Array,
-        point: Option<Vec2>,
+        placement: Option<shrimply_timeline_nori::import_queue::Placement>,
         recording: Option<capture::Recording>,
     ) -> Result<(), String> {
         if files.length() == 0 {
             return Ok(());
         }
         let key = self.browser.key.clone();
-        if let Some(point) = point
-            && !self.active_editor()?.timeline.external_drop_target(point)
-        {
-            return Err("Drop media on a timeline track".into());
-        }
         if matches!(
             action,
             PathAction::SpeechAudio(_) | PathAction::CaptionAudio(_)
@@ -845,6 +909,7 @@ impl App {
         let recorded = recording.is_some();
         let track = matches!(action, PathAction::ImportTrack);
         let duration = self.active_editor()?.timeline.default_visual_duration;
+        let revision = project::history_revision();
         let mut candidate = self.active_editor()?.session.project.borrow().clone();
         let relink = if let PathAction::Relink(path) = &action {
             Some(path.clone())
@@ -1024,10 +1089,16 @@ impl App {
             },
             move |app, (candidate, entries, infos, bindings)| {
                 use capture::Destination;
+                if project::history_revision() != revision {
+                    return app.reject_import(
+                        bindings,
+                        "Project changed during import. Please try again.".into(),
+                    );
+                }
                 let destination = recording.map(|rec| rec.destination(&candidate));
                 let targets = match &destination {
                     Some(Destination::Track(req)) => Some((vec![req.key], req.position)),
-                    None if point.is_none() && matches!(action, PathAction::ImportTrack) => {
+                    None if placement.is_none() && matches!(action, PathAction::ImportTrack) => {
                         let req = app.pending_add.take().ok_or("Import target expired")?;
                         Some((req.import_targets, req.position))
                     }
@@ -1078,7 +1149,7 @@ impl App {
                                 match editor.timeline.import_media(
                                     candidate,
                                     infos,
-                                    point,
+                                    placement,
                                     targets
                                         .as_ref()
                                         .map(|(keys, time)| (keys.as_slice(), *time)),
@@ -1089,21 +1160,7 @@ impl App {
                                         fallback
                                     }
                                     Err(e) => {
-                                        // Track drops allocate fresh asset IDs. Undo their
-                                        // IndexedDB writes if placement rejected the edit.
-                                        if bindings.length() != 0 {
-                                            app.file_task(
-                                                async move {
-                                                    store_files(&bindings, true)
-                                                        .await
-                                                        .map_err(error)?;
-                                                    Err(e)
-                                                },
-                                                |_, ()| Ok(()),
-                                            );
-                                            return Ok(());
-                                        }
-                                        return Err(e);
+                                        return app.reject_import(bindings, e);
                                     }
                                 }
                             }

@@ -3,7 +3,12 @@ use super::*;
 mod audio;
 mod composition;
 pub use composition::{Pass, Video};
-use ika::{gpu::wgpu, video};
+use ika::{
+    gpu::{canvas::Bitmap, wgpu},
+    image::codecs,
+    svg::Svg,
+    video,
+};
 use panko_core::Time;
 use shrimply_media_import::{self as import, FileKind, MediaInfo, VisualMediaKind};
 use shrimply_project_document::project::{self, Project};
@@ -12,10 +17,46 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{File, ImageBitmap};
 
+enum Still {
+    Browser(ImageBitmap),
+    Texture(wgpu::TextureView),
+    Raster(Bitmap),
+    Svg(Box<Svg>),
+}
+
+impl Still {
+    async fn open(file: &File, svg: bool) -> Result<(Self, [u32; 2]), String> {
+        if !svg
+            && let Ok(promise) = web_sys::window()
+                .unwrap()
+                .create_image_bitmap_with_blob(file)
+            && let Ok(value) = JsFuture::from(promise).await
+        {
+            let bitmap: ImageBitmap = value.unchecked_into();
+            let size = [bitmap.width(), bitmap.height()];
+            return Ok((Self::Browser(bitmap), size));
+        }
+        if file.size() > codecs::MAX_SOURCE_BYTES as f64 {
+            return Err("Image exceeds the decoder byte limit".into());
+        }
+        let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
+        let bytes = js_sys::Uint8Array::new(&data).to_vec();
+        if svg {
+            let svg = Svg::parse(&bytes)?;
+            let size = svg.natural_size().map(|side| side.ceil() as u32);
+            codecs::validate_size(size, codecs::MAX_PIXELS)?;
+            return Ok((Self::Svg(Box::new(svg)), size));
+        }
+        let image = codecs::decode(&bytes, codecs::MAX_PIXELS)?
+            .ok_or_else(|| format!("Cannot decode {}", file.name()))?;
+        let size = image.size();
+        Ok((Self::Raster(Bitmap::new(size, image.rgba8()?)?), size))
+    }
+}
+
 pub struct Source {
     video: Option<video::Source>,
-    image: Option<ImageBitmap>,
-    texture: Option<wgpu::TextureView>,
+    image: Option<Still>,
     audio: Option<web_sys::AudioBuffer>,
     peaks: Option<(u32, waveform::Waveform)>,
     stream: Option<String>,
@@ -47,7 +88,6 @@ impl Source {
         let mut source = Self {
             video: None,
             image: None,
-            texture: None,
             audio: None,
             peaks: None,
             stream: None,
@@ -58,19 +98,11 @@ impl Source {
         let mut caption_cues = Vec::new();
         let mut asset = project::Asset::browser_file(&path, file.size() as u64);
         let visual_kind = match kind {
-            FileKind::Visual(VisualMediaKind::Image | VisualMediaKind::Svg) => {
-                let bitmap: ImageBitmap = JsFuture::from(
-                    web_sys::window()
-                        .unwrap()
-                        .create_image_bitmap_with_blob(&file)
-                        .map_err(error)?,
-                )
-                .await
-                .map_err(error)?
-                .unchecked_into();
-                size = Some([bitmap.width(), bitmap.height()]);
-                source.image = Some(bitmap);
-                Some(VisualMediaKind::Image)
+            FileKind::Visual(kind @ (VisualMediaKind::Image | VisualMediaKind::Svg)) => {
+                let (image, dimensions) = Still::open(&file, kind == VisualMediaKind::Svg).await?;
+                size = Some(dimensions);
+                source.image = Some(image);
+                Some(kind)
             }
             FileKind::Visual(
                 VisualMediaKind::Video | VisualMediaKind::AnimatedImage | VisualMediaKind::Gif,
@@ -84,7 +116,10 @@ impl Source {
                 }
                 asset.bind_browser_media(video.clone());
                 source.video = Some(video);
-                Some(VisualMediaKind::Video)
+                Some(match kind {
+                    FileKind::Visual(kind) => kind,
+                    _ => VisualMediaKind::Video,
+                })
             }
             FileKind::Audio => {
                 let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;

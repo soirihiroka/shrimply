@@ -862,6 +862,7 @@ impl Composition<'_> {
             let sampling = match method {
                 VideoSampleMethod::Nearest => ImageSampling::Nearest,
                 VideoSampleMethod::Bilinear => ImageSampling::Linear,
+                VideoSampleMethod::Mitchell => ImageSampling::Bicubic,
                 _ if exporting && method != VideoSampleMethod::Bicubic => {
                     return Err(format!("{method:?} sampling is unavailable for export"));
                 }
@@ -991,9 +992,10 @@ impl Composition<'_> {
                 }
                 _ => {}
             }
-            let source = self.sources.get_mut(item.file.path()).filter(|source| {
-                source.video.is_some() || source.image.is_some() || source.texture.is_some()
-            });
+            let source = self
+                .sources
+                .get_mut(item.file.path())
+                .filter(|source| source.video.is_some() || source.image.is_some());
             let Some(source) = source else {
                 if exporting {
                     return Err(format!(
@@ -1046,15 +1048,14 @@ impl Composition<'_> {
                         continue;
                     }
                 }
-            } else if let Some(bitmap) = &source.image {
+            } else if let Some(Still::Browser(bitmap)) = &source.image {
                 let texture = ika::gpu::copy_external_rgba(
                     self.gpu.device(),
                     self.gpu.queue(),
                     &wgpu::ExternalImageSource::ImageBitmap(bitmap.clone()),
                 )?;
-                source.texture = Some(texture.create_view(&Default::default()));
                 bitmap.close();
-                source.image = None;
+                source.image = Some(Still::Texture(texture.create_view(&Default::default())));
             }
             let orientation = if let Some(BrowserSample::Hardware(frame)) = &frame
                 && frame.rotation() != 0
@@ -1107,11 +1108,17 @@ impl Composition<'_> {
                     };
                     canvas.image_sampled(rect, bitmap, opacity, sampling);
                 }
-                None => {
-                    if let Some(view) = &source.texture {
-                        canvas.image_view(rect, view, opacity, sampling);
+                None => match source.image.as_ref().expect("still image") {
+                    Still::Texture(view) => canvas.image_view(rect, view, opacity, sampling),
+                    Still::Raster(bitmap) => canvas.image_sampled(rect, bitmap, opacity, sampling),
+                    Still::Svg(svg) => {
+                        if let Err(error) = svg.draw(canvas, rect, opacity) {
+                            canvas.restore();
+                            return Err(error);
+                        }
                     }
-                }
+                    Still::Browser(_) => unreachable!("uploaded before drawing"),
+                },
             }
             canvas.restore();
         }

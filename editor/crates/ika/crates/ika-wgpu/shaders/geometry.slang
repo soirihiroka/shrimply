@@ -66,6 +66,9 @@ float4 shade_image(float4 pixel, Paint paint, float opacity) {
 }
 
 float4 shade(Vertex input) {
+    // WebGPU requires derivatives before per-fragment branches and clip discards.
+    let uv_dx = ddx(input.uv);
+    let uv_dy = ddy(input.uv);
     let draw = draws[input.draw];
     let opacity = geometry_opacity_paint(input.position.xy, draw);
     let mode = draw.image.x & 0xffu;
@@ -93,8 +96,6 @@ float4 shade(Vertex input) {
         return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
     }
     if (mode == 4u) {
-        let uv_dx = ddx(input.uv);
-        let uv_dy = ddy(input.uv);
         let sample_color = image.SampleGrad(image_sampler, input.uv, uv_dx, uv_dy);
         return shade_image(premultiplied ? sample_color : premultiply_rgba(sample_color), draw, opacity);
     }

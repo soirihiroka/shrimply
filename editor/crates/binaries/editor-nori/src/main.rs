@@ -76,24 +76,48 @@ fn main() {
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    std::panic::set_hook(Box::new(|e| {
-        web_sys::console::error_1(&e.to_string().into())
-    }));
+    std::panic::set_hook(Box::new(|error| startup_error(&error.to_string())));
     wasm_bindgen_futures::spawn_local(async {
-        ika::video::configure_worker("./ika-video-worker.js".into()).expect("Ika video worker");
-        let gpu = gpu::Gpu::for_canvas(canvas())
-            .await
-            .expect("WebGPU is required by Shrimply");
-        use shrimply_inspector_core::font_cache::activate_browser_family;
-        for family in ["Noto Sans", "Urbanist", "JetBrains Mono"] {
-            activate_browser_family(family)
-                .await
-                .expect("Load bundled editor font");
+        if let Err(error) = launch().await {
+            startup_error(&error);
         }
-        ika::fonts::portable::configure_web_fonts("Noto Sans", "JetBrains Mono");
-        app::run(gpu).expect("launch Shrimply");
     });
 }
+
+#[cfg(target_arch = "wasm32")]
+async fn launch() -> Result<(), String> {
+    use shrimply_inspector_core::font_cache::activate_browser_family;
+    ika::video::configure_worker("./ika-video-worker.js".into())?;
+    let gpu = gpu::Gpu::for_canvas(canvas()).await.map_err(|e| {
+        format!(
+            "WebGPU initialization failed. Check hardware acceleration and browser support. {e}"
+        )
+    })?;
+    for family in ["Noto Sans", "Urbanist", "JetBrains Mono"] {
+        activate_browser_family(family).await?;
+    }
+    ika::fonts::portable::configure_web_fonts("Noto Sans", "JetBrains Mono");
+    app::run(gpu).map(drop)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn startup_status() -> web_sys::Element {
+    web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .get_element_by_id("startup")
+        .expect("startup status")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn startup_error(error: &str) {
+    web_sys::console::error_1(&error.into());
+    let status = startup_status();
+    status.set_text_content(Some(error));
+    status.remove_attribute("hidden").unwrap();
+}
+
 #[cfg(target_arch = "wasm32")]
 fn canvas() -> web_sys::HtmlCanvasElement {
     use wasm_bindgen::JsCast;

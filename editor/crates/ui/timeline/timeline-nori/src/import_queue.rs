@@ -215,7 +215,7 @@ impl crate::scene::Scene {
         &mut self,
         project: Project,
         files: Vec<Arc<import::MediaInfo>>,
-        point: Option<crate::Vec2>,
+        placement: Option<Placement>,
         tracks: Option<(&[crate::TrackKey], Time)>,
     ) -> Result<(), String> {
         let destination = if let Some((keys, start)) = tracks {
@@ -234,7 +234,7 @@ impl crate::scene::Scene {
                 collision: DragCollisionMode::NewTrack,
             }
         } else {
-            destination(&project, self.external_placement(point))?
+            destination(&project, placement.ok_or("Missing import placement")?)?
         };
         let (candidate, imported) =
             apply_ready(project, destination, files, |_, info| Ok((true, info)))?;

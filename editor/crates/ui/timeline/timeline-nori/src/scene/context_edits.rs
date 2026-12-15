@@ -5,7 +5,7 @@ use crate::timeline_operation::SequenceTimeline;
 pub struct ClipboardPaste {
     clipboard: Option<Rc<TimelineClipboard>>,
     project: std::rc::Weak<RefCell<Project>>,
-    pub(crate) placement: crate::import_queue::Placement,
+    placement: crate::import_queue::Placement,
     scope: project::SequenceScopeId,
 }
 
@@ -141,22 +141,24 @@ impl Scene {
         }
     }
 
-    pub(crate) fn check_paste(&self, paste: &ClipboardPaste) -> Result<(), String> {
+    pub fn check_paste(
+        &self,
+        paste: &ClipboardPaste,
+    ) -> Result<crate::import_queue::Placement, String> {
         if !paste.project.ptr_eq(&Rc::downgrade(&self.project)) {
             return Err("The project changed while reading the clipboard".into());
         }
-        Ok(())
+        Ok(paste.placement)
     }
 
     pub fn paste_clipboard(&mut self, paste: &ClipboardPaste) -> Result<(), String> {
-        self.check_paste(paste)?;
+        let placement = self.check_paste(paste)?;
         let clipboard = paste
             .clipboard
             .as_ref()
             .ok_or("Timeline clipboard is empty")?;
         let mut edited = self.project.borrow().clone();
-        let selection =
-            items::paste_items(&mut edited, clipboard, &paste.scope, paste.placement.start);
+        let selection = items::paste_items(&mut edited, clipboard, &paste.scope, placement.start);
         if selection.is_empty() {
             return Err("Timeline clipboard could not be pasted into this scope".into());
         }
@@ -379,16 +381,16 @@ impl Scene {
         if text == crate::TIMELINE_CLIPBOARD_MARKER {
             return self.paste_clipboard(paste);
         }
-        self.check_paste(paste)?;
+        let placement = self.check_paste(paste)?;
         #[cfg(not(target_arch = "wasm32"))]
         let text = match crate::external_content::classify_external_text(text) {
             crate::external_content::ExternalText::ImageUrl(url) => {
-                self.download_at(url, paste.placement);
+                self.download_at(url, placement);
                 return Ok(());
             }
             crate::external_content::ExternalText::Text(text) => text,
         };
-        self.insert_text_at_playhead(text, paste.placement.start)
+        self.insert_text_at_playhead(text, placement.start)
             .then_some(())
             .ok_or_else(|| "Text cannot be inserted at this timeline position".into())
     }

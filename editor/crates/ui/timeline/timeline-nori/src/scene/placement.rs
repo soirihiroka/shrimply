@@ -30,7 +30,7 @@ fn project_drop_row(project: &Project, y: f64) -> Result<Option<usize>, &'static
 }
 
 impl Scene {
-    pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
+    pub fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
             Some(point) => {
                 let start = crate::math::time_at_x(self.view, point.x.into());
@@ -168,6 +168,11 @@ impl Scene {
                     .ok_or_else(|| format!("Missing project file {path}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.import_media(project, files, Some(point), None)
+        self.import_media(
+            project,
+            files,
+            Some(self.external_placement(Some(point))),
+            None,
+        )
     }
 }

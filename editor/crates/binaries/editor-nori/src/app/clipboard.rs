@@ -75,19 +75,28 @@ impl Request {
             }
             Self::Paste(paste) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                let content = nori_signals::run_blocking(read).await?;
+                {
+                    let content = nori_signals::run_blocking(read).await?;
+                    done(Box::new(move |app| {
+                        if let Some(started) = app
+                            .active_editor()?
+                            .timeline
+                            .paste_content(&paste, content)?
+                        {
+                            app.confirm_remux(started);
+                        }
+                        Ok(())
+                    }));
+                }
                 #[cfg(target_arch = "wasm32")]
-                let content = browser::clipboard_text().await?;
-                done(Box::new(move |app| {
-                    let editor = app.active_editor()?;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(started) = editor.timeline.paste_content(&paste, content)? {
-                        app.confirm_remux(started);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    editor.timeline.paste_text_at(&paste, content)?;
-                    Ok(())
-                }));
+                {
+                    let content = browser::read_clipboard()
+                        .await
+                        .map_err(crate::editor::browser::error)?;
+                    done(Box::new(move |app| {
+                        app.paste_browser_content(&paste, content)
+                    }));
+                }
             }
         }
         Ok(())
