@@ -119,7 +119,13 @@ impl Draw {
     }
 
     fn is_solid_fast(&self) -> bool {
-        matches!(self.kind, DrawKind::Geometry { solid_fast: true, .. })
+        matches!(
+            self.kind,
+            DrawKind::Geometry {
+                solid_fast: true,
+                ..
+            }
+        )
     }
 
     fn material(&self) -> Option<&materials::Prepared> {
@@ -719,14 +725,7 @@ impl GpuRenderer {
         // Child render passes resolve before the parent draws their textures.
         let mut root = Vec::with_capacity(commands.len());
         let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
-        self.collect(
-            commands,
-            region,
-            uses_backdrop,
-            frame,
-            &mut root,
-            encoder,
-        )?;
+        self.collect(commands, region, uses_backdrop, frame, &mut root, encoder)?;
         check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
             depth: None,

@@ -120,47 +120,33 @@ impl Scene {
             VideoItemContent::Ebi(_) => {
                 self.ebi_active.insert(item.id);
                 let files = item.project_text_path().map(|_| project.project_sources());
-                let source = match self.ebi.entry(item.id) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let mut source = shrimply_visual_core::ebi::Source::for_project(
-                            item,
-                            shrimply_visual_core::ebi::Viewport {
-                                width: project.canvas_size.width,
-                                height: project.canvas_size.height,
-                                rate: project.fps,
-                                ..Default::default()
-                            },
-                            files.as_ref(),
-                        )?;
-                        if let Some(backend) = &self.ebi_video_backend {
-                            source.set_video_backend(backend.clone());
-                        }
-                        source.set_waker(self.source_waker.clone());
-                        entry.insert(source)
-                    }
-                };
                 use shrimply_visual_core::ebi::{Status, VideoMode};
-                source.set_video_mode(if self.requested_accuracy.continuous_playback() {
+                let mode = if self.requested_accuracy.continuous_playback() {
                     VideoMode::Playback
                 } else {
                     VideoMode::Scrub
-                });
-                let status = {
-                    let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
-                    source.poll_in_project(
-                        item,
-                        sample_time,
-                        project.canvas_size,
-                        project.fps,
-                        self.strict_sources,
-                        files.as_ref(),
-                    )?
                 };
-                if let Some(error) = source.take_error() {
+                let strict = self.strict_sources;
+                let (status, error, token) = {
+                    let source = self.ebi_source_mut(project, item, files.as_ref())?;
+                    source.set_video_mode(mode);
+                    let status = {
+                        let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
+                        source.poll_in_project(
+                            item,
+                            sample_time,
+                            project.canvas_size,
+                            project.fps,
+                            strict,
+                            files.as_ref(),
+                        )?
+                    };
+                    (status, source.take_error(), source.inspection())
+                };
+                if let Some(error) = error {
                     self.ebi_errors.push(error);
                 }
-                if let Some(token) = source.inspection() {
+                if let Some(token) = token {
                     self.ebi_sources.insert(address.clone(), token);
                 }
                 let frame = match status {

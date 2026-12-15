@@ -170,9 +170,7 @@ open class NoriActivity : NativeActivity() {
                 }
                 startActivity(intent)
             }
-            "project" -> return if (this is EditorActivity || intent.getStringExtra("project")?.startsWith("benchmark:") == true) intent.getStringExtra("project") else null
-            "benchLog" -> android.util.Log.i("ShrimplyBench", data)
-            "benchDir" -> return getExternalFilesDir(null)?.absolutePath
+            "project" -> return if (this is EditorActivity) intent.getStringExtra("project") else null
             "dialog" -> return nextDialog.also { nextDialog = null }
             "openEditor" -> runOnUiThread {
                 startActivityForResult(Intent(this, EditorActivity::class.java).putExtra("project", data), EDITOR)

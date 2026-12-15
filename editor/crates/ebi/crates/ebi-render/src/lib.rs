@@ -133,9 +133,7 @@ impl Recording {
         let backdrop = commands
             .iter()
             .any(ika::gpu::scene::DrawCommand::reads_backdrop);
-        let preserves_opaque_alpha = commands
-            .iter()
-            .all(draw::Command::preserves_opaque_alpha);
+        let preserves_opaque_alpha = commands.iter().all(draw::Command::preserves_opaque_alpha);
         Self {
             width,
             height,

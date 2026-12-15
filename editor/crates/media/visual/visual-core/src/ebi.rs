@@ -116,6 +116,9 @@ pub struct Source {
     initial_frame: Option<(ebi_core::Fraction, Arc<Recording>)>,
     scene_prep: Option<frame::ScenePrep>,
     scene_error: Option<(String, CanvasSize, String)>,
+    last_playback_time: Option<ebi_core::Fraction>,
+    prefetch_expected: bool,
+    prefetch_misses: u8,
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
@@ -174,6 +177,9 @@ impl Source {
             initial_frame: None,
             scene_prep: None,
             scene_error: None,
+            last_playback_time: None,
+            prefetch_expected: false,
+            prefetch_misses: 0,
             generation,
             warned_revision: 0,
             error: None,
@@ -310,6 +316,46 @@ impl Source {
     ) -> Result<Option<Arc<Prepared>>, String> {
         self.refresh_project_inner(item, canvas, rate, strict, files)
             .map(|(prepared, _)| prepared)
+    }
+
+    pub fn is_scene_ready(&self, canvas: CanvasSize) -> bool {
+        let state = self.runtime.snapshot();
+        let Some(prepared) = state.prepared.as_deref() else {
+            return !state.preparing && state.diagnostic.is_some();
+        };
+        self.scene_matches(&prepared.fingerprint, canvas)
+            || self
+                .scene_error
+                .as_ref()
+                .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
+    }
+
+    /// Non-blocking lookahead warm-up for an upcoming Ebi clip during continuous playback.
+    pub fn prewarm_in_project(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        files: Option<&ProjectSources>,
+    ) -> Result<(), String> {
+        let (prepared_export, refreshed_state) =
+            self.refresh_project_inner(item, canvas, rate, false, files)?;
+        let prepared = match prepared_export {
+            Some(prepared) => prepared,
+            None => {
+                let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
+                let Some(prepared) = state.prepared else {
+                    return Ok(());
+                };
+                prepared
+            }
+        };
+        let Some(time) = sample_time(item, position, &prepared) else {
+            return Ok(());
+        };
+        let _ = self.ensure_scene_async(&prepared, time, canvas);
+        Ok(())
     }
 
     pub fn poll_in_project(

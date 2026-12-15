@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 const PREVIEW_DISPLAY_SURFACES: usize = shrimply_render_core::PREVIEW_FRAMES_IN_FLIGHT;
 const GPU_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const SOURCE_POLL_INTERVAL: Duration = Duration::from_millis(32);
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProjectInvalidation {
@@ -456,7 +457,7 @@ pub fn run_gpu_worker<C, F>(
                 }
             }
         } else if request.is_some() {
-            match channels.command_rx.recv_timeout(GPU_POLL_INTERVAL) {
+            match channels.command_rx.recv_timeout(SOURCE_POLL_INTERVAL) {
                 Ok(cmd) => Some(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     retry_wait = false;
@@ -626,13 +627,17 @@ pub fn run_gpu_worker<C, F>(
             } else {
                 let _ = channels.event_tx.send(event);
             }
-            if !loading && request.is_some_and(|r| r.id == current.id) && !compositor.needs_update()
-            {
-                request = None;
+            if request.is_some_and(|r| r.id == current.id) {
+                if loading {
+                    retry_wait = true;
+                } else if !compositor.needs_update() {
+                    request = None;
+                }
             }
         }
         let Some(current) = request else { continue };
-        if (current.accuracy.realtime_playback() && !pending.is_empty())
+        if retry_wait
+            || (current.accuracy.realtime_playback() && !pending.is_empty())
             || pending.len() >= PREVIEW_DISPLAY_SURFACES
             || pending.iter().any(|p| p.request.id == current.id)
         {

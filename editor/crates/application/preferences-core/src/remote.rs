@@ -2,7 +2,6 @@
 
 use panko::Color;
 use panko_core::fraction_scaled_integer;
-use serde_json::Value;
 use shrimply_i18n::text;
 use shrimply_project_document::project::FontFamily;
 
@@ -96,7 +95,7 @@ pub enum CopilotCommand {
     },
     Message {
         login: u64,
-        id: Value,
+        id: serde_json::Value,
         choice: Option<usize>,
     },
     SetInline(bool),

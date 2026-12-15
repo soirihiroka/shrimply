@@ -249,6 +249,23 @@ impl Compositor {
     }
 
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
+        if plan.loading {
+            let buffer = self.renderer.allocate(4)?;
+            return Ok(Rendered {
+                ebi_sources: plan.ebi_sources,
+                buffer,
+                scope: None,
+                width: 1,
+                height: 1,
+                scaled_preview: false,
+                audio_analysis: plan.audio_analysis,
+                loading: true,
+                content: plan.content,
+                accuracy: plan.accuracy,
+                _submissions: Vec::new(),
+                video_producer: None,
+            });
+        }
         self.renderer.begin_frame_encoder();
         match self.render_gpu_inner(plan, background) {
             Ok(rendered) => Ok(rendered),

@@ -445,6 +445,18 @@ impl Media {
             .requested
             .iter()
             .all(|r| r.accuracy.continuous_playback());
+        let accepts_stale_scrub = |accuracy: CompositeAccuracy| {
+            !accuracy.continuous_playback()
+                && (!accuracy.time_accurate()
+                    || (accuracy.local_scrub() && !accuracy.content_accurate()))
+        };
+        let interactive_scrub = !requests.is_empty()
+            && !self.requested.is_empty()
+            && requests.iter().all(|r| accepts_stale_scrub(r.accuracy))
+            && self
+                .requested
+                .iter()
+                .all(|r| accepts_stale_scrub(r.accuracy));
         let epoch = self.shared.epoch.load(Ordering::Relaxed);
         let mut slots = self.shared.lock();
         if rewound {
@@ -465,7 +477,10 @@ impl Media {
             }
         }
         if changed {
-            if rewound || sources_changed || !continuous || !was_continuous {
+            let keep_in_flight = !rewound
+                && !sources_changed
+                && ((continuous && was_continuous) || interactive_scrub);
+            if !keep_in_flight {
                 self.shared.generation.fetch_add(1, Ordering::Relaxed);
                 self.error = None;
             }
@@ -478,8 +493,8 @@ impl Media {
         }
         let ready = requests.iter().all(|req| {
             self.frames.get(&req.id).is_some_and(|(done, _)| {
-                !req.accuracy.time_accurate()
-                    || req.accuracy.realtime_playback()
+                req.accuracy.realtime_playback()
+                    || accepts_stale_scrub(req.accuracy)
                     || done.matches_decode(req)
             })
         });
@@ -1388,5 +1403,47 @@ mod playback_tests {
                 .request(vec![next], Some(Time::from_fraction(3, 60)))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn interactive_scrub_keeps_in_flight_decode_until_cut_or_settle() {
+        let shared = Arc::new(Shared::default());
+        let mut media = media_without_worker(shared.clone());
+        let mut req = request("first.mp4");
+        req.accuracy = CompositeAccuracy::LOCAL_TIME_ACCURATE;
+        req.time = Time::from_fraction(10, 60);
+        assert!(!media.request(vec![req.clone()], None).unwrap());
+        let scrub_gen = shared.generation.load(Ordering::Relaxed);
+
+        // Moving within the same clip keeps the in-flight decode alive while coalescing pending.
+        req.time = Time::from_fraction(15, 60);
+        assert!(!media.request(vec![req.clone()], None).unwrap());
+        assert_eq!(shared.generation.load(Ordering::Relaxed), scrub_gen);
+
+        // Completing the earlier frame delivers a displayable scrub frame immediately.
+        let frame = Frame::static_raster(
+            Raster::from_rgba8([1, 1], [0; 4]).unwrap(),
+            Some(Time::from_fraction(10, 60)),
+        );
+        shared.slots.lock().unwrap().completed = Some(Completed {
+            epoch: 0,
+            generation: scrub_gen,
+            frames: Ok(HashMap::from([(
+                req.id.clone(),
+                (
+                    Request {
+                        time: Time::from_fraction(10, 60),
+                        ..req.clone()
+                    },
+                    frame,
+                ),
+            )])),
+        });
+        assert!(media.request(vec![req.clone()], None).unwrap());
+
+        // Settling to content-accurate bumps generation for exact decoding.
+        req.accuracy = CompositeAccuracy::LOCAL_FULLY_ACCURATE;
+        assert!(!media.request(vec![req,], None).unwrap());
+        assert_ne!(shared.generation.load(Ordering::Relaxed), scrub_gen);
     }
 }

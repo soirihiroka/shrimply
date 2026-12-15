@@ -123,13 +123,11 @@ mod prep {
         }
 
         /// Take a prefetched Ebi command recording if already ready or in-flight for
-        /// `(scene, time)`, and immediately enqueue the next playback frame so Ebi
-        /// layout/recording overlaps GPU encoding and rasterization on the next frame.
-        pub(super) fn take_or_schedule_prefetch(
+        /// `(scene, time)`.
+        pub(super) fn take_prefetch(
             &self,
             scene: &Arc<Scene>,
             time: ebi_core::Fraction,
-            next_time: Option<ebi_core::Fraction>,
         ) -> Option<Result<Arc<Recording>, String>> {
             let scene_id = Arc::as_ptr(scene) as usize;
             let mut state = self.shared.state.lock().expect("Ebi scene prep poisoned");
@@ -140,7 +138,7 @@ mod prep {
                     .wait(state)
                     .expect("Ebi scene prep poisoned");
             }
-            let hit = if state
+            if state
                 .prefetch_result
                 .as_ref()
                 .is_some_and(|(id, t, _)| *id == scene_id && *t == time)
@@ -148,23 +146,37 @@ mod prep {
                 state.prefetch_result.take().map(|(_, _, r)| r)
             } else {
                 None
-            };
-            if let Some(nt) = next_time
-                && state.pending.is_none()
-                && state.in_flight.is_none()
-                && state.prefetch_in_flight != Some((scene_id, nt))
-                && !state
-                    .prefetch_result
-                    .as_ref()
-                    .is_some_and(|(id, t, _)| *id == scene_id && *t == nt)
-            {
-                state.prefetch_pending = Some(PrefetchJob {
-                    scene: scene.clone(),
-                    time: nt,
-                });
-                self.shared.wake.notify_one();
             }
-            hit
+        }
+
+        /// Enqueue a background prefetch for `(scene, next_time)` if the prep worker is idle.
+        /// Returns `true` when `next_time` is now queued or already ready.
+        pub(super) fn schedule_prefetch(
+            &self,
+            scene: &Arc<Scene>,
+            next_time: ebi_core::Fraction,
+        ) -> bool {
+            let scene_id = Arc::as_ptr(scene) as usize;
+            let mut state = self.shared.state.lock().expect("Ebi scene prep poisoned");
+            if state.pending.is_some() || state.in_flight.is_some() {
+                return false;
+            }
+            if state
+                .prefetch_result
+                .as_ref()
+                .is_some_and(|(id, t, _)| *id == scene_id && *t == next_time)
+            {
+                return true;
+            }
+            if state.prefetch_in_flight.is_some() {
+                return false;
+            }
+            state.prefetch_pending = Some(PrefetchJob {
+                scene: scene.clone(),
+                time: next_time,
+            });
+            self.shared.wake.notify_one();
+            true
         }
     }
 
@@ -300,7 +312,7 @@ pub(super) use prep::ScenePrep;
 use prep::{PrepJob, PrepKey, PreparedScene};
 
 impl Source {
-    fn scene_matches(&self, fingerprint: &str, canvas: CanvasSize) -> bool {
+    pub(super) fn scene_matches(&self, fingerprint: &str, canvas: CanvasSize) -> bool {
         self.scene
             .as_ref()
             .is_some_and(|(current, size, _, _)| *size == canvas && current == fingerprint)
@@ -317,6 +329,9 @@ impl Source {
             ready.has_video,
         ));
         self.initial_frame = ready.initial_frame;
+        self.last_playback_time = None;
+        self.prefetch_expected = false;
+        self.prefetch_misses = 0;
     }
 
     fn record_prepared_scene(
@@ -328,20 +343,46 @@ impl Source {
         #[cfg(target_arch = "wasm32")]
         let _ = next_time;
         #[cfg(not(target_arch = "wasm32"))]
+        if mode != VideoMode::Playback {
+            self.last_playback_time = None;
+            self.prefetch_expected = false;
+            self.prefetch_misses = 0;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let predicted_next = if mode == VideoMode::Playback {
+            let predicted = match (self.last_playback_time, next_time) {
+                (Some(prev), Some(step_next)) if time > prev => {
+                    let observed = time - prev;
+                    let base = step_next - time;
+                    let max_step = base + base + base + base;
+                    (base > ebi_core::Fraction::from(0) && observed <= max_step)
+                        .then_some(time + observed)
+                }
+                (Some(_), _) => None,
+                (None, nt) => nt,
+            };
+            self.last_playback_time = Some(time);
+            predicted
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some((cached_time, recording)) = self.initial_frame.take()
             && mode != VideoMode::Export
             && cached_time == time
         {
             if mode == VideoMode::Playback
                 && let Some((_, _, scene, false)) = &self.scene
-                && let Some(nt) = next_time
+                && let Some(nt) = predicted_next
             {
+                self.prefetch_misses = 0;
                 if self.scene_prep.is_none() {
                     self.scene_prep = Some(ScenePrep::new(self.waker.clone())?);
                 }
-                if let Some(prep) = &self.scene_prep {
-                    let _ = prep.take_or_schedule_prefetch(scene, time, Some(nt));
-                }
+                self.prefetch_expected = self
+                    .scene_prep
+                    .as_ref()
+                    .is_some_and(|prep| prep.schedule_prefetch(scene, nt));
             }
             return Ok(recording);
         }
@@ -353,10 +394,34 @@ impl Source {
             if self.scene_prep.is_none() {
                 self.scene_prep = Some(ScenePrep::new(self.waker.clone())?);
             }
-            if let Some(prep) = &self.scene_prep
-                && let Some(prefetched) = prep.take_or_schedule_prefetch(&scene, time, next_time)
-            {
+            let hit = self
+                .scene_prep
+                .as_ref()
+                .and_then(|prep| prep.take_prefetch(&scene, time));
+            if let Some(prefetched) = hit {
+                self.prefetch_misses = 0;
+                self.prefetch_expected = predicted_next.is_some_and(|nt| {
+                    self.scene_prep
+                        .as_ref()
+                        .is_some_and(|prep| prep.schedule_prefetch(&scene, nt))
+                });
                 return prefetched;
+            }
+            if self.prefetch_expected {
+                self.prefetch_misses = self.prefetch_misses.saturating_add(1);
+                self.prefetch_expected = false;
+            }
+            if self.prefetch_misses >= 2 {
+                // After 2 consecutive misses, skip one frame of prefetching and reset
+                // once a clean forward stride is observed so playback can recover cleanly.
+                if predicted_next.is_some() {
+                    self.prefetch_misses = 0;
+                }
+            } else if let Some(nt) = predicted_next {
+                self.prefetch_expected = self
+                    .scene_prep
+                    .as_ref()
+                    .is_some_and(|prep| prep.schedule_prefetch(&scene, nt));
             }
         }
         let scene = &self.scene.as_ref().expect("prepared Ebi scene").2;
@@ -407,19 +472,17 @@ impl Source {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn record_frame_async(
+    pub(super) fn ensure_scene_async(
         &mut self,
         prepared: &Arc<Prepared>,
         time: ebi_core::Fraction,
-        next_time: Option<ebi_core::Fraction>,
         canvas: CanvasSize,
-        mode: VideoMode,
-    ) -> Result<Option<Arc<Recording>>, String> {
+    ) -> Result<bool, String> {
         if self.scene_matches(&prepared.fingerprint, canvas) {
             if let Some(prep) = &self.scene_prep {
                 let _ = prep.take_result();
             }
-            return self.record_prepared_scene(time, next_time, mode).map(Some);
+            return Ok(true);
         }
         if let Some((fingerprint, size, error)) = &self.scene_error
             && *size == canvas
@@ -431,7 +494,7 @@ impl Source {
         if self.scene_prep.is_none() {
             self.scene_prep = Some(ScenePrep::new(self.waker.clone())?);
         }
-        let outcome = self
+        let Some(outcome) = self
             .scene_prep
             .as_ref()
             .expect("Ebi scene prep")
@@ -442,20 +505,35 @@ impl Source {
                 },
                 prepared: prepared.clone(),
                 warm_time: time,
-            });
-        let Some(outcome) = outcome else {
-            return Ok(None);
+            })
+        else {
+            return Ok(false);
         };
         match outcome {
             Ok(ready) => {
                 self.install_prepared_scene(ready);
-                self.record_prepared_scene(time, next_time, mode).map(Some)
+                Ok(true)
             }
             Err(error) => {
                 self.scene_error = Some((prepared.fingerprint.clone(), canvas, error.clone()));
                 Err(error)
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn record_frame_async(
+        &mut self,
+        prepared: &Arc<Prepared>,
+        time: ebi_core::Fraction,
+        next_time: Option<ebi_core::Fraction>,
+        canvas: CanvasSize,
+        mode: VideoMode,
+    ) -> Result<Option<Arc<Recording>>, String> {
+        if !self.ensure_scene_async(prepared, time, canvas)? {
+            return Ok(None);
+        }
+        self.record_prepared_scene(time, next_time, mode).map(Some)
     }
 }
 

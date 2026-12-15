@@ -738,9 +738,12 @@ impl Renderer {
                     },
                 );
             } else {
-                self.device
-                    .compositor()
-                    .pack_rgba(&self.device.device, encoder, source, output.raw());
+                self.device.compositor().pack_rgba(
+                    &self.device.device,
+                    encoder,
+                    source,
+                    output.raw(),
+                );
             }
             if let Some(keepalive) = keepalive {
                 keepalive.push(output.clone());

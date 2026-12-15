@@ -532,6 +532,82 @@ mod native {
             true
         }
 
+        pub(crate) fn ebi_source_mut(
+            &mut self,
+            project: &Project,
+            item: &shrimply_project_document::VideoItem,
+            files: Option<&shrimply_project_document::project::ProjectSources>,
+        ) -> Result<&mut shrimply_visual_core::ebi::Source, String> {
+            use std::collections::hash_map::Entry;
+            Ok(match self.ebi.entry(item.id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let mut source = shrimply_visual_core::ebi::Source::for_project(
+                        item,
+                        shrimply_visual_core::ebi::Viewport {
+                            width: project.canvas_size.width,
+                            height: project.canvas_size.height,
+                            rate: project.fps,
+                            ..Default::default()
+                        },
+                        files,
+                    )?;
+                    if let Some(backend) = &self.ebi_video_backend {
+                        source.set_video_backend(backend.clone());
+                    }
+                    source.set_waker(self.source_waker.clone());
+                    entry.insert(source)
+                }
+            })
+        }
+
+        /// Pre-warm at most one upcoming Ebi clip starting within 3 seconds ahead of
+        /// continuous playback so compilation and scene preparation finish off-thread
+        /// before the playhead enters the clip.
+        fn prewarm_upcoming_ebi(&mut self, project: &Project, time: Time) {
+            const EBI_PREWARM_LOOKAHEAD_SECONDS: i64 = 3;
+            let horizon = time.saturating_add(Time::from_seconds(EBI_PREWARM_LOOKAHEAD_SECONDS));
+            let mut next_item: Option<&shrimply_project_document::VideoItem> = None;
+            for track in &project.video_tracks {
+                if !track.enabled {
+                    continue;
+                }
+                for item in &track.items {
+                    if !matches!(item.content, VideoItemContent::Ebi(_))
+                        || item.start <= time
+                        || item.start > horizon
+                        || Some(item.id) == self.excluded_item_id
+                    {
+                        continue;
+                    }
+                    if self
+                        .ebi
+                        .get(&item.id)
+                        .is_some_and(|src| src.is_scene_ready(project.canvas_size))
+                    {
+                        continue;
+                    }
+                    if next_item.is_none_or(|best| item.start < best.start) {
+                        next_item = Some(item);
+                    }
+                }
+            }
+            let Some(item) = next_item else {
+                return;
+            };
+            let files = item.project_text_path().map(|_| project.project_sources());
+            let Ok(source) = self.ebi_source_mut(project, item, files.as_ref()) else {
+                return;
+            };
+            let _ = source.prewarm_in_project(
+                item,
+                item.start,
+                project.canvas_size,
+                project.fps,
+                files.as_ref(),
+            );
+        }
+
         fn ebi_needs_update(&self) -> bool {
             self.ebi
                 .iter()
@@ -742,6 +818,12 @@ mod native {
                 .any(FrameAudioAnalysis::pending);
             if self.audio_pending && accuracy.content_accurate() {
                 return Ok(None);
+            }
+            if accuracy.continuous_playback()
+                && !self.strict_sources
+                && self.capture_target.is_none()
+            {
+                self.prewarm_upcoming_ebi(project, time);
             }
             self.prepared = Some(key);
             Ok(Some(FramePlan {

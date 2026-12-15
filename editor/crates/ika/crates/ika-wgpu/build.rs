@@ -20,7 +20,13 @@ fn compile() {
     for (module, entries, emit_bindings) in [
         (
             "geometry",
-            &["vertex", "fragment", "solid_fragment", "spatial_opaque", "translucent"][..],
+            &[
+                "vertex",
+                "fragment",
+                "solid_fragment",
+                "spatial_opaque",
+                "translucent",
+            ][..],
             true,
         ),
         (

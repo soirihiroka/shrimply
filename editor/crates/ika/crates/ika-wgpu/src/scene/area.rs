@@ -1025,7 +1025,8 @@ impl FrameData {
             && local_h > 0.
             && local_w <= 2048.
             && local_h <= 1024.
-            && ((local_w <= LOCAL_MAX_WIDTH && fill.edges.len() <= 64) || (fill.edges.len() <= 48 && local_h <= 512.))
+            && ((local_w <= LOCAL_MAX_WIDTH && fill.edges.len() <= 64)
+                || (fill.edges.len() <= 48 && local_h <= 512.))
         {
             let sx0 = shift.x.floor().clamp(0., size.x);
             let sx1 = (shift.x + local_w + 1e-3).ceil().clamp(0., size.x);

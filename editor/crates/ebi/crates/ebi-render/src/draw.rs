@@ -359,7 +359,6 @@ impl Command {
             Self::Replay(recording) => recording.preserves_opaque_alpha,
         }
     }
-
 }
 
 impl render::DrawCommand for Command {
