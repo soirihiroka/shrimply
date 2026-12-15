@@ -1220,6 +1220,14 @@ impl Canvas {
         self.draw_shadow(bounds, Vec2::ZERO, color, [0., 0., -1., 2.]);
     }
 
+    /// A continuous focus ring has independent inner and outer curvatures.
+    pub fn continuous_border(&self, bounds: Rect, radii: [f32; 2], width: f32, color: Color) {
+        let [outer, inner] = radii;
+        if width > 0. {
+            self.draw_shadow(bounds, Vec2::ZERO, color, [outer, width, inner, 3.]);
+        }
+    }
+
     /// Shadow cast by the four-point inner ring of a lifted control.
     pub fn capsule_ring_shadow(&self, bounds: Rect, point: f32, inset: f32, color: Color) {
         let radius = 0.5 * bounds.width().min(bounds.height());
@@ -1253,7 +1261,7 @@ impl Canvas {
             ],
             backdrop: None,
         };
-        if sigma < 0. {
+        if sigma < 0. || shape[3] == 3. {
             self.material(bounds, None, material);
             return;
         }

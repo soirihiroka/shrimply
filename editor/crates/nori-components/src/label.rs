@@ -9,8 +9,6 @@ use crate::{
 use ika_fonts::typography::HeadingLevel;
 use std::rc::Rc;
 
-const SUBTITLE_ALPHA: f32 = 0.62;
-
 #[derive(Clone, Copy)]
 #[must_use]
 pub struct Label<'a> {
@@ -93,7 +91,7 @@ impl<'a> Label<'a> {
             hbar(bounds, top + title_h, sub_h),
             self.subtitle,
             supporting,
-            color.alpha_multiply(SUBTITLE_ALPHA),
+            color.alpha_multiply(painter.dim_opacity),
         );
     }
 }
@@ -200,7 +198,7 @@ impl WrappedLabel {
         painter.draw_text(origin, &self.title, color);
         if let Some(subtitle) = &self.subtitle {
             origin.y += self.title.size.y + Self::GAP;
-            painter.draw_text(origin, subtitle, color.alpha_multiply(SUBTITLE_ALPHA));
+            painter.draw_text(origin, subtitle, color.alpha_multiply(painter.dim_opacity));
         }
     }
 }

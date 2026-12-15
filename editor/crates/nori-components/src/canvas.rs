@@ -592,6 +592,7 @@ pub struct Painter<'a> {
     continuous: bool,
     glass_labels: bool,
     dark: bool,
+    pub(crate) dim_opacity: f32,
     pub(crate) label_transform: Option<Affine2>,
     pub(crate) label_blend: Option<(Color, GlyphBlend)>,
 }
@@ -604,6 +605,7 @@ impl<'a> Painter<'a> {
             continuous: false,
             glass_labels: false,
             dark: false,
+            dim_opacity: 0.62,
             label_transform: None,
             label_blend: None,
         }
@@ -616,7 +618,9 @@ impl<'a> Painter<'a> {
     pub(crate) fn with_theme(mut self, theme: &impl crate::Theme) -> Self {
         self.continuous = theme.continuous_corners();
         self.glass_labels = theme.header_style().glass_actions;
-        self.dark = theme.palette().dark;
+        let palette = theme.palette();
+        self.dark = palette.dark;
+        self.dim_opacity = palette.dim_opacity;
         self
     }
 

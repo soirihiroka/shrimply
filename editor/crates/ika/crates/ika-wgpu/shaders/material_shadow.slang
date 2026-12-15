@@ -44,6 +44,16 @@ float capsule_shadow(float2 local, float sigma) {
 float4 material(SurfaceInput input) {
     let ink = param(0u);
     let shape = param(1u);
+    if (shape.w == 3.0) {
+        let bounds = param(2u);
+        let extent = (bounds.zw - bounds.xy) * 0.5;
+        let p = input.local - bounds.xy - extent;
+        let outer = glass_profile(p, extent, shape.x, false).z;
+        let inner = glass_profile(p, extent - shape.y, shape.z, false).z;
+        let pixel = max(length(ddx(p)), 1e-5);
+        let coverage = saturate(0.5 - outer / pixel) - saturate(0.5 - inner / pixel);
+        return float4(ink.rgb, ink.a * coverage);
+    }
     let edge = shadow_edge(input.local);
     let aa = max(fwidth(edge), 0.0001);
     // A negative sigma draws an inset stroke or an expanded mask.

@@ -950,14 +950,21 @@ impl DemoState {
                     },
                 );
 
+                // Adwaita paints each border one logical pixel inside its pane.
+                let adwaita = style == Style::Adwaita;
+                let sidebar_edge = |ui: &Frame<'_, Action, ResolvedTheme>, x, active: bool| {
+                    let edge = Rect::from_xywh(x, bounds.top(), 1., bounds.height());
+                    if adwaita && !active {
+                        ui.painter.rect_filled(edge, 0., ui.colors().sidebar_border);
+                    } else {
+                        ui.divider(edge, active);
+                    }
+                };
                 // Trailing ToolRail
                 if let Some(rail_rect) = rail_bounds {
                     ui.painter
                         .rect_filled(rail_rect, 0., ui.colors().sidebar);
-                    ui.divider(
-                        Rect::from_xywh(rail_rect.left(), rail_rect.top(), 1.0, rail_rect.height()),
-                        false,
-                    );
+                    sidebar_edge(&ui, rail_rect.left(), false);
                     let content_rect = Rect::from_min_max(
                         vec2(rail_rect.left(), rail_rect.top() + top_bar_h),
                         rail_rect.max,
@@ -979,7 +986,11 @@ impl DemoState {
 
                 // SplitView Sidebar (painted last if overlay, or beside detail)
                 self.sidebar_bounds = if panes.split.leading.width() > 1.0 {
-                    let sidebar_bg = ui.colors().sidebar;
+                    let sidebar_bg = if adwaita && panes.overlay {
+                        ui.colors().background
+                    } else {
+                        ui.colors().sidebar
+                    };
                     panes.paint(&mut ui, sidebar_bg);
                     draw_sidebar(
                         &mut ui,
@@ -995,9 +1006,14 @@ impl DemoState {
                     None
                 };
 
-                self.split_hit = panes
-                    .handle()
-                    .map(|split| ui.resize_handle(split, self.dragging_split));
+                self.split_hit = panes.handle().map(|split| {
+                    if adwaita {
+                        sidebar_edge(&ui, split.leading.right() - 1., self.dragging_split);
+                        split.hit_bounds()
+                    } else {
+                        ui.resize_handle(split, self.dragging_split)
+                    }
+                });
 
                 // Active Modal (AlertDialog or Sheet, animated open & close via ModalState)
                 if let Some(&modal_kind) = self.modal.current() {
@@ -1230,18 +1246,19 @@ impl DemoState {
                     if let Some(ar) = arrow {
                         widget = widget.arrow_anchor(ar);
                     }
-                    match kind {
-                        DropdownKind::CommandMenu | DropdownKind::CardMenu(_) if style != Style::LiquidGlass => {
+                    match (kind, style) {
+                        (DropdownKind::CommandMenu, Style::MaterialExpressive)
+                        | (DropdownKind::CardMenu(_), Style::Adwaita | Style::MaterialExpressive) => {
                             widget = widget.context_menu().stable_labels();
                         }
-                        DropdownKind::Combo | DropdownKind::CommandMenu | DropdownKind::CardMenu(_) => widget = widget.stable_labels(),
-                        DropdownKind::Searchable => {
+                        (DropdownKind::Searchable, _) => {
                             widget = widget.searchable(
                                 "Filter presets…",
                                 Action::DropdownSearch,
                                 Action::DropdownClearSearch,
                             );
                         }
+                        _ => widget = widget.stable_labels(),
                     }
                     widget.show(&mut ui, bounds, &mut dropdown.state);
                 }
@@ -1272,14 +1289,25 @@ fn draw_project_card(ui: &mut Frame<'_, Action, ResolvedTheme>, idx: usize, card
         "video-x-generic-symbolic",
         "audio-x-generic-symbolic",
     ];
-    let badge_colors = [
-        Color::from_rgb8(0x00, 0x7a, 0xff),
-        Color::from_rgb8(0x34, 0xc7, 0x59),
-        Color::from_rgb8(0xff, 0x95, 0x00),
-        Color::from_rgb8(0xff, 0x3b, 0x30),
-        Color::from_rgb8(0xaf, 0x52, 0xde),
-        Color::from_rgb8(0xff, 0x2d, 0x55),
-    ];
+    let badge_colors = if ui.theme.style == Style::Adwaita {
+        [
+            Color::ACCENT_BLUE,
+            Color::ACCENT_GREEN,
+            Color::ACCENT_ORANGE,
+            Color::ACCENT_RED,
+            Color::ACCENT_PURPLE,
+            Color::ACCENT_PINK,
+        ]
+    } else {
+        [
+            Color::from_rgb8(0x00, 0x7a, 0xff),
+            Color::from_rgb8(0x34, 0xc7, 0x59),
+            Color::from_rgb8(0xff, 0x95, 0x00),
+            Color::from_rgb8(0xff, 0x3b, 0x30),
+            Color::from_rgb8(0xaf, 0x52, 0xde),
+            Color::from_rgb8(0xff, 0x2d, 0x55),
+        ]
+    };
     let title = format!("Project Card {}", idx + 1);
     let badge = badge_colors[idx % badge_colors.len()];
     let icon_name = icons[idx % icons.len()];
@@ -1373,7 +1401,13 @@ fn draw_sidebar(
         .paint_row(
             &ui.painter,
             footer,
-            ui.colors().on_sidebar.alpha_multiply(0.50),
+            ui.colors()
+                .on_sidebar
+                .alpha_multiply(if ui.theme.style == Style::Adwaita {
+                    ui.colors().dim_opacity
+                } else {
+                    0.50
+                }),
         );
 }
 
@@ -1737,7 +1771,10 @@ fn draw_scroll_content(
     let behavior = ui.theme.scroll_behavior();
     scroll.set_extent(total_height, view.content.height());
     let offset = scroll.displaced_offset(behavior);
-    let muted_fg = ui.colors().foreground.alpha_multiply(0.62);
+    let muted_fg = ui
+        .colors()
+        .foreground
+        .alpha_multiply(ui.colors().dim_opacity);
 
     let section_heading = |ui: &Frame<'_, Action, ResolvedTheme>, y: f32, text: &str| {
         Label::new(text)
@@ -1837,17 +1874,21 @@ fn draw_scroll_content(
             section_heading(ui, y, "BUTTONS & ACTION GROUPS");
             y += 24.0;
             let showcase = Rect::from_xywh(x0, y, content_width, 68.0);
-            ui.painter.linear_gradient(
-                showcase,
-                false,
-                ika::draw::Corners::Round(ui.colors().list_radius),
-                [
-                    (0.0, Color::from_rgb8(0xff, 0x5f, 0x6d)),
-                    (0.35, Color::from_rgb8(0xff, 0xc3, 0x71)),
-                    (0.68, Color::from_rgb8(0x36, 0xd1, 0xdc)),
-                    (1.0, Color::from_rgb8(0x5b, 0x86, 0xe5)),
-                ],
-            );
+            if style == Style::Adwaita {
+                ui.painter.rect_filled(showcase, ui.colors().list_radius, ui.colors().list_surface);
+            } else {
+                ui.painter.linear_gradient(
+                    showcase,
+                    false,
+                    ika::draw::Corners::Round(ui.colors().list_radius),
+                    [
+                        (0.0, Color::from_rgb8(0xff, 0x5f, 0x6d)),
+                        (0.35, Color::from_rgb8(0xff, 0xc3, 0x71)),
+                        (0.68, Color::from_rgb8(0x36, 0xd1, 0xdc)),
+                        (1.0, Color::from_rgb8(0x5b, 0x86, 0xe5)),
+                    ],
+                );
+            }
             let by = y + 16.0;
             let group_box = Rect::from_xywh(x0 + 16.0, by, 110.0, 36.0);
             ui.action_group(group_box, |ui, r| {

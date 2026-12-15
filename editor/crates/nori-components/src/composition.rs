@@ -1686,7 +1686,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 && let ButtonSurface::Fill(fill) = visual.surface
                 && let Some(overlay) = draw.plain_overlay()
             {
-                canvas.continuous_capsule(rect, fill.alpha_multiply(surface_opacity));
+                // The two AppKit layers have independent edge coverage.
+                // Combining their alphas before rasterization thins the ends.
+                let (base, top) = match style.variant {
+                    nori_theme::ButtonVariant::Contained if fill.a == 1. => (fill.a, 0.75),
+                    nori_theme::ButtonVariant::Surface
+                        if style.color == nori_theme::ButtonColor::Neutral && !state.disabled =>
+                    {
+                        (12. / 255., 0.03)
+                    }
+                    _ => (fill.a, 0.),
+                };
+                for alpha in [base, top] {
+                    canvas.continuous_capsule(rect, fill.with_alpha(alpha * surface_opacity));
+                }
                 if !overlay.is_transparent() {
                     canvas.continuous_capsule(rect, overlay.alpha_multiply(opacity));
                 } else if progress.is_none() && fill.a * surface_opacity == 1. {

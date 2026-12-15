@@ -269,11 +269,20 @@ impl Modal {
         let back_scrim = self
             .back_preview
             .map_or(1.0, |b| 1.0 - 0.15 * b.interpolated());
-        frame.painter.rect_filled(
-            parent,
-            0.0,
-            style.scrim.alpha_multiply(scrim_opacity * back_scrim),
-        );
+        let dim = scrim_opacity * back_scrim;
+        if dim > 0. {
+            if let Some(tints) = style.scrim_tints {
+                let scrim = ika::gpu::scene::materials::Glass::scrim(tints, style.scrim, dim);
+                frame
+                    .painter
+                    .canvas()
+                    .material(ika_rect(parent), None, scrim);
+            } else {
+                frame
+                    .painter
+                    .rect_filled(parent, 0., style.scrim.alpha_multiply(dim));
+            }
+        }
         let palette = frame.colors();
         let radius = self.alert.map_or(palette.dialog_radius, |a| a.0);
         let (scale, slide) = if compact {

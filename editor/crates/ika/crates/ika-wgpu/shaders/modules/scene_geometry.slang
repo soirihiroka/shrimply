@@ -1,3 +1,10 @@
+// Round normalized channels to the binary16 significand without requiring
+// optional shader-f16 support. Nonzero UNORM8 inputs are normal in binary16.
+float3 half_channels(float3 value) {
+    let bits = asuint(value);
+    return asfloat((bits + 0xfffu + ((bits >> 13u) & 1u)) & 0xffffe000u);
+}
+
 struct Vertex {
     float4 position : SV_Position;
     [[vk::location(0)]] noperspective float2 local : TEXCOORD0;

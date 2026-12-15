@@ -117,6 +117,7 @@ pub struct Palette {
     pub popover: Color,
     pub on_popover: Color,
     pub foreground: Color,
+    pub dim_opacity: f32,
     pub panel: Color,
     pub dialog: Color,
     pub surface: Color,
@@ -233,6 +234,8 @@ pub struct ModalStyle {
     pub motion: Timing,
     pub exit: Timing,
     pub shadow: f32,
+    /// Parent tint layers, applied before the dimming scrim.
+    pub scrim_tints: Option<[Color; 2]>,
     pub scrim: Color,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
@@ -250,6 +253,7 @@ impl ModalStyle {
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
+        scrim_tints: None,
         scrim: Color {
             a: 0.38,
             ..Color::BLACK

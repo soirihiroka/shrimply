@@ -4,13 +4,6 @@ import color;
 import ika_types;
 #include "scene_vertex.slang"
 
-// Round normalized channels to the binary16 significand without requiring
-// optional shader-f16 support. Nonzero UNORM8 inputs are normal in binary16.
-float3 half_channels(float3 value) {
-    let bits = asuint(value);
-    return asfloat((bits + 0xfffu + ((bits >> 13u) & 1u)) & 0xffffe000u);
-}
-
 float3 pixel_area_subpixel(float2 position, float2 range, float2 shift, bool vertical, bool even_odd) {
     let origin = floor(position);
     let base = uint(round(range.x));

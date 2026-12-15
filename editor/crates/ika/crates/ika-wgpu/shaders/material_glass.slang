@@ -378,6 +378,15 @@ float4 lifted_handle(SurfaceInput input, float2 p, float2 extent, float4 tint, f
     return float4(result.rgb / max(result.a, 1e-5), result.a);
 }
 
+// Window layers blend with half-precision destination color and round
+// to UNORM8 between passes, including where a dimmer covers a flat fill.
+float4 scrim_layer(float4 dst, float4 ink, float opacity) {
+    let alpha = floor(ink.a * opacity * 255.0 + 0.5) / 255.0;
+    if (alpha <= 0.0) return dst;
+    let rgb = half_channels(ink.rgb * alpha + half_channels(dst.rgb) * half_channels(float3(1.0 - alpha)));
+    return round(float4(rgb, alpha + dst.a * (1.0 - alpha)) * 255.0) / 255.0;
+}
+
 float4 material(SurfaceInput input) {
     let tint = clamp(param(0u), float4(0.), float4(1.));
     let options = param(1u);
@@ -386,6 +395,12 @@ float4 material(SurfaceInput input) {
     let abs_refraction = abs(refraction);
     let size = input.bounds.zw - input.bounds.xy;
     let flags = param(2u);
+    if (flags.x == 5.0) {
+        let base = scrim_layer(backdrop(input.pixel), tint, flags.y);
+        let adapted = scrim_layer(base, options, flags.y);
+        let dimmed = scrim_layer(adapted, param(3u), flags.y);
+        return float4(dimmed.rgb / max(dimmed.a, 1e-5), dimmed.a);
+    }
     let strength = clamp(flags.z, 0.0, 1.0);
 
     let half_size = 0.5 * size;

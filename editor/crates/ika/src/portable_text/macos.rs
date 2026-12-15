@@ -90,16 +90,23 @@ pub(super) fn system_glyphs<B: portable::Brush>(
         right = right.max(pos.x + bbox.origin.x + bbox.size.width);
         top = top.max(pos.y + bbox.origin.y + bbox.size.height);
     }
+    // A centered line of one run was aligned with the rounded width.
+    // Keep its midpoint fixed when restoring the fractional advances.
+    let shift = if raster.centered {
+        (adjustment - f64::from(raster.phase)) * 0.5
+    } else {
+        0.
+    };
     let scale = f64::from(scale);
-    let x = (left * scale).floor() - 1.;
+    let x = ((left - shift) * scale).floor() - 1.;
     let y = (bottom * scale).floor() - 1.;
-    let w = ((right * scale).ceil() + 1. - x) as usize;
+    let w = (((right - shift) * scale).ceil() + 1. - x) as usize;
     let h = ((top * scale).ceil() + 1. - y) as usize;
     if w > max_dimension || h > max_dimension || w * h * 4 > *remaining {
         return Ok(None);
     }
     for p in &mut positions {
-        p.x -= x / scale;
+        p.x -= x / scale + shift;
         p.y -= y / scale;
     }
     let mut pixels = vec![0u8; w * h * 4];

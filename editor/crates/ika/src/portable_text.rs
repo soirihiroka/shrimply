@@ -37,6 +37,7 @@ enum TextRun {
 struct SystemRaster {
     smoothing: Color,
     phase: f32,
+    centered: bool,
 }
 
 pub struct PreparedParagraph {
@@ -119,7 +120,13 @@ impl PreparedParagraph {
                     _ if dark => Color::WHITE,
                     _ => Color::BLACK,
                 };
-                Some(SystemRaster { smoothing, phase })
+                let centered = paragraph.alignment() == Some(portable::Alignment::Center)
+                    && paragraph.lines().all(|line| line.len() == 1);
+                Some(SystemRaster {
+                    smoothing,
+                    phase,
+                    centered,
+                })
             }
             _ => None,
         };

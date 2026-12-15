@@ -25,6 +25,21 @@ pub struct Glass {
 }
 
 impl Glass {
+    /// Composite a modal's background, adaptive tint and dimming scrim
+    /// over the same backdrop snapshot.
+    pub fn scrim(tints: [Color; 2], dim: Color, opacity: f32) -> Material<'static> {
+        material(
+            GLASS,
+            &[
+                tints[0].to_array(),
+                tints[1].to_array(),
+                [5., opacity, 0., 0.],
+                dim.to_array(),
+            ],
+            Some(Backdrop::Raw),
+        )
+    }
+
     /// Refract across a capsule with smoothly animated optical strength in `0..=1`
     /// and optional chromatic dispersion (`0..=1`; 0 for sliders, >0 for switches).
     pub fn lens_with_dispersion(self, strength: f32, dispersion: f32) -> Material<'static> {

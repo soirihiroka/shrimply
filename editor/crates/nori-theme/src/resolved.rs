@@ -62,6 +62,8 @@ impl ResolvedTheme {
             dark: colors.dark,
             background: colors.window_bg,
             foreground: colors.window_fg,
+            // libadwaita's --dim-opacity is relative to the inherited foreground.
+            dim_opacity: if style == Style::Adwaita { 0.55 } else { 0.62 },
             sidebar: colors.sidebar_bg,
             on_sidebar: colors.sidebar_fg,
             sidebar_border: if style == Style::LiquidGlass {
@@ -683,12 +685,18 @@ impl crate::Theme for ResolvedTheme {
     fn modal_style(&self) -> crate::ModalStyle {
         let mut style = self.style.modal_style();
         if self.style == Style::LiquidGlass {
-            // Sheets and alerts dim and desaturate the parent before filtering.
-            style.scrim = if self.colors.dark {
-                crate::rgb(0x171717).alpha_multiply(0.61)
+            // AppKit draws the window background, a faint adaptive tint in
+            // dark mode, then black. Each pass rounds to the target format.
+            style.scrim_tints = Some(if self.colors.dark {
+                // Neutral fallback for the wallpaper-dependent chameleon layer,
+                // measured with the native gray ramp in sRGB.
+                [
+                    crate::rgb(0x1e1e1e).with_alpha(0.5),
+                    Color::new(0.4, 0.4, 0.4, 0.025),
+                ]
             } else {
-                crate::rgb(0xaaaaaa).alpha_multiply(0.60)
-            };
+                [Color::WHITE.with_alpha(0.5), Color::TRANSPARENT]
+            });
         }
         style
     }

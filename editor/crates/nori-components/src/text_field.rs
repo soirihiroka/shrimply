@@ -222,16 +222,16 @@ impl<'a> TextField<'a> {
             style.horizontal_padding = 6. + outset;
             let (background, border) = if frame.colors().dark {
                 (
-                    Color::from_rgb8(22, 22, 22).alpha_multiply(0.84),
+                    Color::from_rgb8(22, 22, 22),
                     Color::<f32>::WHITE.alpha_multiply(0.047),
                 )
             } else {
                 (
-                    Color::<f32>::WHITE.alpha_multiply(0.85),
+                    Color::<f32>::WHITE,
                     Color::<f32>::BLACK.alpha_multiply(0.08),
                 )
             };
-            style.background = background;
+            style.background = background.alpha_multiply(0.85);
             style.border = border;
             style.placeholder = style.icon;
             self.alert_style = Some(style);
@@ -377,8 +377,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                         .painter
                         .stroke_inside(inner.outset(Vec2::ONE), 7., 1., style.border);
                     let ring = bounds.outset(Vec2::splat((1. - focus_t) * 5.));
-                    let outer = frame.painter.corners(ring, style.horizontal_padding);
-                    frame.field_focus(ring, [outer; 2], style, focus_t);
+                    let radius = style.horizontal_padding;
+                    frame.painter.canvas().continuous_border(
+                        ika_rect(ring),
+                        [radius, radius - inset.x * focus_t],
+                        style.focus_width * focus_t,
+                        style.focus.alpha_multiply(focus_t),
+                    );
                 } else {
                     frame.paint_entry(bounds, style, self.background, focus_t, 1.);
                 }
@@ -419,7 +424,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                 )
             } else {
                 (
-                    Color::<f32>::WHITE.lerp(accent, 0.30),
+                    Color::<f32>::WHITE.lerp(accent, 76. / 255.),
                     Color::BLACK,
                     style.focused_label,
                 )
