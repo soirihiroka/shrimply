@@ -99,6 +99,7 @@ pub fn draw_overshoot(
 pub struct ScrollViewEffects {
     effect: ScrollEffect,
     animation: Option<(std::time::Duration, bool)>,
+    speed: f32,
     exit_elapsed: Option<std::time::Duration>,
 }
 
@@ -107,6 +108,7 @@ impl ScrollViewEffects {
         Self {
             effect,
             animation: None,
+            speed: 0.,
             exit_elapsed: None,
         }
     }
@@ -119,6 +121,7 @@ impl ScrollViewEffects {
                 refreshing: (refreshing || list.is_refresh_dismissing()) && list.offset() <= 1.,
             },
             animation: list.refresh_animation(),
+            speed: list.refresh_speed(),
             exit_elapsed: list.refresh_exit_elapsed(),
         }
     }
@@ -164,54 +167,28 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for ScrollViewEff
             .animation
             .unwrap_or_else(|| (activity_elapsed(), false));
         if matches!(glyph, RefreshGlyph::RadialBars) {
-            const DEADZONE: f32 = 0.15;
-            if !refreshing && progress <= DEADZONE {
-                return;
-            }
-            let reveal = if refreshing {
-                1.0
-            } else {
-                ((progress - DEADZONE) / (1.0 - DEADZONE)).clamp(0.0, 1.0)
-            };
-            // The list rebounds faster than the wheel turns. Let the wheel
-            // shrink into the top edge over the full rebound.
-            let travel = if pull_refresh && let Some(exit) = self.exit_elapsed {
-                let t = exit
-                    .div_duration_f32(frame.theme.scroll_behavior().rebound.duration)
-                    .min(1.);
-                travel.max(diameter * (1. - t * t))
-            } else {
-                travel
-            };
-            let scale = if refreshing {
-                (travel / (diameter * 1.4).max(1.0)).clamp(0., 1.)
-            } else {
-                0.76 + 0.24 * reveal
-            };
-            if scale <= 0.05 {
-                return;
-            }
             let center = vec2(bounds.center().x, bounds.top() + travel * 0.5);
-            if pull_refresh {
+            if pull_refresh || refreshing && self.animation.is_some() {
                 frame.controls.animating = true;
                 crate::spinner::refresh_wheel(
                     clipped.canvas(),
                     center,
-                    diameter * scale,
-                    foreground.alpha_multiply(scale),
+                    diameter,
+                    foreground,
                     elapsed,
+                    self.speed,
                     self.exit_elapsed,
                 );
-                return;
+            } else {
+                crate::spinner::draw_radial_bars(
+                    clipped.canvas(),
+                    center,
+                    diameter,
+                    foreground,
+                    elapsed,
+                    (!refreshing).then_some((progress, progress >= 1.)),
+                );
             }
-            crate::spinner::draw_radial_bars(
-                clipped.canvas(),
-                center,
-                diameter * scale,
-                foreground.alpha_multiply(if refreshing { scale } else { 1.0 }),
-                elapsed,
-                (!refreshing).then_some((reveal, progress >= 1.)),
-            );
             return;
         }
         let center = vec2(bounds.center().x, bounds.top() + travel - diameter * 0.5);

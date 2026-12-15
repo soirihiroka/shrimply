@@ -154,7 +154,7 @@ float4 glass_fill(float4 ray, float2 pixel, float2 outside, float scale, float l
     return lip > 0.0 ? lerp(filled, glass_sample(outside, glass_lod(4.0 * scale)), lip * 0.60009765625) : filled;
 }
 
-float3 frosted_face(float4 sample, bool dark, float frost, float ceiling, out float luma) {
+float3 frosted_face(float4 sample, bool dark, float frost, float ceiling, bool alert, out float luma) {
     let rgb = sample.rgb / max(sample.a, 1e-5);
     luma = dot(rgb, REC709_LUMA);
     let compression = saturate(luma * (1.0 - ceiling));
@@ -171,9 +171,18 @@ float3 frosted_face(float4 sample, bool dark, float frost, float ceiling, out fl
         dot(rgba, float4(-0.1211548, 0.7924805, -0.0411682, 0.3999023)),
         dot(rgba, float4(-0.1212158, -0.4077148, 1.1591797, 0.3999023))
     );
+    // The alert uses the same chroma transform. The clear white
+    // point drops from 1.03 to 0.96, or black from 0.125 to 0.08.
+    let y = dot(color, REC709_LUMA);
+    let face = alert ? clear - (dark ? 0.045 * (1.0 - y) : 0.07 * y) : clear;
     let high = max(0.0, frost - 0.5);
     let amount = dark ? high : 0.4 * frost + 0.2 * high;
-    return lerp(clear, float3(dark ? 0.25 * high : 1.0), amount);
+    return lerp(face, float3(dark ? 0.25 * high : 1.0), amount);
+}
+
+float3 glass_rim(float3 background, float vertical, bool dark, float luma) {
+    let end_shade = 0.71 - 0.46 * background + (dark ? 0.29 : 0.0) * saturate(2.0 * luma - 1.0);
+    return lerp(end_shade, dark ? float3(0.0) : 0.23 - 0.15 * background, vertical);
 }
 
 // Toolbar glass combines the focused ray with a diffuse fill. Filtering
@@ -230,7 +239,7 @@ float4 interactive_glass(SurfaceInput input, float2 p, float2 half_size, float4 
     let frost = param(1u).x;
     let sample = glass_fill(inner, input.pixel, outside, 1.0 / pixel, lip, dark, frost);
     float luma;
-    float3 body = frosted_face(sample, dark, frost, dark ? 0.60 : 0.94, luma);
+    float3 body = frosted_face(sample, dark, frost, dark ? 0.60 : 0.94, false, luma);
     let prominent = tint.a > 0.75;
     let vertical = abs(normal.y);
     float3 contour = 0.0;
@@ -254,8 +263,7 @@ float4 interactive_glass(SurfaceInput input, float2 p, float2 half_size, float4 
     let ring = saturate(0.5 - (sdf.z - 0.5) / aa) - coverage;
     let original = backdrop(input.pixel);
     let background = original.rgb / max(original.a, 1e-5);
-    let end_shade = 0.71 - 0.46 * background + (dark ? 0.29 : 0.0) * saturate(2.0 * luma - 1.0);
-    let shade = lerp(end_shade, dark ? float3(0.0) : 0.23 - 0.15 * background, vertical);
+    let shade = glass_rim(background, vertical, dark, luma);
     let alpha = sample.a + tint.a * (1.0 - sample.a);
     let stroke = prominent && !dark ? float4(contour, 1.0)
                                     : original - float4(original.rgb * shade, 0.0);
@@ -411,15 +419,16 @@ float4 material(SurfaceInput input) {
 
     let continuous = options.w > 0.5;
     let menu = flags.x == 3.0;
-    if (flags.x > 0.5 && !menu) return lifted_handle(input, p, half_size, tint, flags);
+    let alert = flags.x == 4.0;
+    if (flags.x > 0.5 && !menu && !alert) return lifted_handle(input, p, half_size, tint, flags);
     let pointer = param(3u).zw;
     float4 bounds = input.bounds;
-    if (menu) bounds += float4(flags.z, flags.z, -flags.z, -flags.z);
+    if (menu || alert) bounds += float4(flags.z, flags.z, -flags.z, -flags.z);
     bounds.y -= min(pointer.y, 0.0);
     bounds.w -= max(pointer.y, 0.0);
     let extent = 0.5 * (bounds.zw - bounds.xy);
     let half_extent = min(extent.x, extent.y);
-    let shape = menu || pointer.y != 0.0
+    let shape = menu || alert || pointer.y != 0.0
         ? popover_edge(input.local, bounds, options.z, pointer)
         : float3(0.0, 0.0, box_edge(input.local, bounds, options.z, continuous));
     let edge = shape.z;
@@ -430,7 +439,7 @@ float4 material(SurfaceInput input) {
     let normal = derivative / magnitude;
     let inset = max(-edge, 0.0);
     let pixels_inside = inset / magnitude;
-    if (menu) {
+    if (menu || alert) {
         let appearance = param(3u).x;
         let frost = param(3u).y;
         let radius = min(half_extent, 60.0);
@@ -438,15 +447,35 @@ float4 material(SurfaceInput input) {
         let outer = 0.5 * radius * glass_falloff(inset, 0.4 * radius);
         let inside = input.pixel - normal * (inner / magnitude);
         let outside = input.pixel + normal * (outer / magnitude);
-        let lip = saturate(1.0 - inset);
+        let lip = alert ? 0.0 : saturate(1.0 - inset);
         let depth = saturate((inset + inner - 1.0) / max(radius - 1.0, 1.0));
-        let focus = lerp(0.17077637, 0.34155273, depth);
+        let focus = alert ? 0.64160156 : lerp(0.17077637, 0.34155273, depth);
         let focused = glass_sample(inside, glass_lod(4.0 * focus / magnitude));
         let dark = appearance < 0.0;
         let sample = glass_fill(focused, input.pixel, outside, 1.0 / magnitude, lip, dark, frost);
         let ceiling = dark ? max(0.35, 0.45 - 0.2 * frost) : 0.94;
         float luma;
-        let face = frosted_face(sample, dark, frost, ceiling, luma);
+        let face = frosted_face(sample, dark, frost, ceiling, alert, luma);
+        let aa = max(fwidth(edge), 1e-5);
+        let cover = saturate(0.5 - edge / aa);
+        let outer_cover = saturate(0.5 - (edge - 0.5) / aa);
+        let original = backdrop(input.pixel);
+        let bg = original.rgb / max(original.a, 1e-5);
+        // Alerts have no outer ray, bleed, or ring shadow.
+        if (alert) {
+            // The window composite changes luminance and chroma again
+            // after filtering. Fit against complete SwiftUI window captures.
+            let y = dot(face, REC709_LUMA);
+            let composite = dark ? 0.93 * face + 0.0425
+                                 : 1.06 * y + 0.915 * (face - y);
+            let shade = (dark ? 0.004 : 0.02) * exp(-inset * 0.13);
+            let vertical = abs(normal.y);
+            let body = lerp(tint.rgb, composite - shade, sample.a);
+            let lit = glass_light(saturate(body), vertical, inset, appearance, true, false);
+            let stroke = original * float4(1.0 - glass_rim(bg, vertical, dark, luma), 1.0);
+            let mixed = lerp(original, stroke, outer_cover) + cover * (float4(lit, 1.0) - stroke);
+            return float4(mixed.rgb / max(mixed.a, 1e-5), mixed.a);
+        }
         // The broad ray gathers color from outside the silhouette. Its
         // contribution falls off with the fourth power of face luminance.
         let reach = 0.7 * radius;
@@ -461,15 +490,10 @@ float4 material(SurfaceInput input) {
         let color = lerp(tint.rgb, lerp(face, tint_bleed, amount), sample.a);
         let shifted = popover_edge(input.local - float2(0.0, 8.0), bounds, options.z, pointer).z;
         let lit = surface_light(color * ring_transmission(shifted), abs(normal.y), inset);
-        let aa = max(fwidth(edge), 1e-5);
-        let cover = saturate(0.5 - edge / aa);
-        let outer_cover = saturate(0.5 - (edge - 0.5) / aa);
-        let original = backdrop(input.pixel);
-        let bg = original.rgb / max(original.a, 1e-5);
         let spread = dark ? 0.258789 : -0.275637;
         let key = saturate((abs(normal.x) - spread) / (1.0 - spread));
         let gain = key / (1.0 + 0.5 * (1.0 - key));
-        let film = lerp(bg, min(bg, frosted_face(original, dark, frost, ceiling, luma)), gain);
+        let film = lerp(bg, min(bg, frosted_face(original, dark, frost, ceiling, false, luma)), gain);
         let stroke = film * (1.0 - 0.25 * gain * (3.0 - 2.0 * film));
         // The separate popup is masked after filtering the parent snapshot.
         let ink = lerp(stroke, lit, cover / max(outer_cover, 1e-5));
@@ -480,27 +504,13 @@ float4 material(SurfaceInput input) {
     // beyond the silhouette. The first point looks outward, then the
     // shoulder bends inward. Blur support extends past both sample sites.
     let action = param(3u).x;
-    let alert = param(3u).z;
     float4 sample_color;
     float nz;
-    if (action != 0.0 || alert != 0.0) {
+    if (action != 0.0) {
         let inner = min(half_extent, 60.0);
         let height = min(0.5 * inner, 20.0);
         let inward = min(inner / magnitude, abs_refraction) * glass_falloff(inset, height);
         let face = frosted_backdrop(input.pixel - normal * inward);
-        if (alert != 0.0) {
-            // The alert filter has zero outer-ray opacity. Its wide blur
-            // still includes colors outside the rounded outline.
-            sample_color = lerp(face, frosted_backdrop(input.pixel), 0.641667);
-            let color = sample_color.a > 0.0 ? sample_color.rgb / sample_color.a : tint.rgb;
-            let luma = dot(color, REC709_LUMA);
-            let vibrant = color + (color - luma) * (alert > 0.0 ? 0.81 : 0.72);
-            // In dark mode the dimmed parent still lifts the midtones.
-            let lift = alert < 0.0 ? 0.025 * smoothstep(0.11, 0.22, luma) : 0.0;
-            let body = lerp(vibrant, tint.rgb, tint.a) + lift;
-            let shade = (alert > 0.0 ? 0.02 : 0.004) * exp(-inset * 0.13);
-            return float4(glass_light(saturate(body - shade), abs(normal.y), inset, alert, true, false), 1.0);
-        }
         let outer = min(max(16.0, 0.5 * inner) / magnitude, abs_refraction);
         let outward = outer * glass_falloff(inset, 16.0);
         let lip = saturate(1.0 - inset);

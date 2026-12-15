@@ -672,6 +672,22 @@ impl<'a> Painter<'a> {
         }
     }
 
+    pub(crate) fn popover_shadows(
+        &self,
+        shape: ika::gpu::scene::materials::Popover,
+        body: ika::draw::Rect,
+        layers: &[(f32, f32, f32, f32)],
+    ) {
+        for &(y, spread, blur, alpha) in layers {
+            let pad = Canvas::shadow_padding(vec2(0., y), spread, blur);
+            self.canvas.material(
+                body.inflate(pad, pad),
+                Corners::Round(0.),
+                shape.shadow(Color::<f32>::BLACK.alpha_multiply(alpha), y, spread, blur),
+            );
+        }
+    }
+
     pub(crate) fn offset_shadows(
         &self,
         rect: Rect,

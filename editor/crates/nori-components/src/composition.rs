@@ -1831,9 +1831,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color) {
         // A translucent host may have native vibrancy behind only part of
         // the window. Keep its hard boundary out of the filtered overlay.
-        self.paint_surface(bounds, radius, fill, self.theme.glass_style(), |glass| {
-            glass.overlay(self.colors().dark)
-        });
+        self.paint_surface(bounds, radius, fill, self.theme.glass_style(), false);
     }
 
     pub(crate) fn paint_surface(
@@ -1842,13 +1840,23 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         radius: f32,
         fill: Color,
         glass: Option<nori_theme::GlassStyle>,
-        material: impl FnOnce(ika::gpu::scene::materials::Glass) -> ika::gpu::scene::Material<'static>,
+        alert: bool,
     ) {
         if let Some(style) = glass {
             let canvas = self.painter.canvas();
-            let corners = self.painter.corners(bounds, radius);
+            // The SDF constructs the continuous corner from its design radius.
+            let corners = if alert {
+                ika::draw::Corners::Round(radius)
+            } else {
+                self.painter.corners(bounds, radius)
+            };
             let glass = glass_material(canvas, corners, style, bounds.size().min_element());
-            canvas.material(ika_rect(bounds), corners, material(glass));
+            let dark = self.colors().dark;
+            if alert {
+                paint_interactive(canvas, ika_rect(bounds), glass.alert(dark, style.frost));
+            } else {
+                canvas.material(ika_rect(bounds), corners, glass.overlay(dark));
+            }
         } else {
             self.painter.rect_filled(bounds, radius, fill);
         }

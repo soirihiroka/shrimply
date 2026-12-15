@@ -215,22 +215,25 @@ impl<'a> TextField<'a> {
         label: &str,
     ) {
         if frame.theme.header_style().glass_actions {
-            let mut style = frame.theme.entry_style(false);
-            // The focus ring surrounds the 24 pt bezel. The text starts 6 pt inside.
-            bounds = bounds.outset(vec2(style.focus_width - 12., style.focus_width));
-            style.horizontal_padding = 6. + style.focus_width;
-            let dark = frame.colors().dark;
-            style.background = if dark {
-                Color::from_rgb8(22, 22, 22).alpha_multiply(0.84)
+            let mut style = frame.theme.entry_style(true);
+            // The 3.5 pt ring straddles the bezel by half a point.
+            let outset = style.focus_width - 0.5;
+            bounds = bounds.outset(vec2(outset - 12., outset));
+            style.horizontal_padding = 6. + outset;
+            let (background, border) = if frame.colors().dark {
+                (
+                    Color::from_rgb8(22, 22, 22).alpha_multiply(0.84),
+                    Color::<f32>::WHITE.alpha_multiply(0.047),
+                )
             } else {
-                Color::<f32>::WHITE.alpha_multiply(0.85)
+                (
+                    Color::<f32>::WHITE.alpha_multiply(0.85),
+                    Color::<f32>::BLACK.alpha_multiply(0.08),
+                )
             };
-            style.focus = if dark {
-                Color::from_rgb8(28, 168, 255).alpha_multiply(0.50)
-            } else {
-                frame.colors().primary.alpha_multiply(0.50)
-            };
-            style.placeholder = frame.colors().foreground.alpha_multiply(0.5);
+            style.background = background;
+            style.border = border;
+            style.placeholder = style.icon;
             self.alert_style = Some(style);
             if self.entry.geometry.is_none() {
                 self.entry.select_all();
@@ -367,15 +370,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                 let focus_t = self.focus_progress.unwrap_or(f32::from(self.focused));
                 if self.alert_style.is_some() {
                     let background = self.background.unwrap_or(style.background);
-                    let inset = Vec2::splat(style.focus_width);
+                    let inset = Vec2::splat(style.focus_width - 0.5);
                     let inner = bounds.outset(-inset);
                     frame.painter.rect_filled(inner, 6., background);
-                    frame.painter.stroke_inside(
-                        inner,
-                        6.,
-                        1.,
-                        style.border.alpha_multiply(1. - focus_t),
-                    );
+                    frame
+                        .painter
+                        .stroke_inside(inner.outset(Vec2::ONE), 7., 1., style.border);
                     let ring = bounds.outset(Vec2::splat((1. - focus_t) * 5.));
                     let outer = frame.painter.corners(ring, style.horizontal_padding);
                     frame.field_focus(ring, [outer; 2], style, focus_t);
@@ -408,12 +408,21 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             }
             cursor_alpha
         };
-        let (selection_bg, selection_fg, caret) = if self.alert_style.is_some() || glass_search {
+        let centered_caret = self.alert_style.is_some() || glass_search;
+        let (selection_bg, selection_fg, caret) = if centered_caret {
             let accent = frame.colors().primary;
             if palette.dark {
-                (Color::from_rgb8(63, 99, 139), Color::WHITE, accent)
+                (
+                    Color::from_rgb8(63, 99, 139),
+                    Color::WHITE,
+                    style.focused_label,
+                )
             } else {
-                (Color::<f32>::WHITE.lerp(accent, 0.30), Color::BLACK, accent)
+                (
+                    Color::<f32>::WHITE.lerp(accent, 0.30),
+                    Color::BLACK,
+                    style.focused_label,
+                )
             }
         } else {
             (
@@ -454,12 +463,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                 round_mask: frame.theme.header_style().glass_actions,
                 selection_bg,
                 selection_fg,
-                caret: if glass_search {
-                    style.focused_label
-                } else {
-                    caret
-                },
-                glass_search,
+                caret,
+                centered_caret,
             },
         );
         if let Some(at) = self.entry.touch_deadline() {

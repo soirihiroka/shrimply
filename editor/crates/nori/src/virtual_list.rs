@@ -76,11 +76,14 @@ struct ScrollVelocity {
 }
 
 impl ScrollVelocity {
-    fn record(&mut self, now: Instant, delta: f32) {
-        let dt = self
-            .last
+    fn interval(&self, now: Instant) -> Option<f32> {
+        self.last
             .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
-            .filter(|&dt| dt > 0.0 && dt < 0.1);
+            .filter(|&dt| dt > 0.0 && dt < 0.1)
+    }
+
+    fn record(&mut self, now: Instant, delta: f32) {
+        let dt = self.interval(now);
         let instant = match dt {
             Some(dt) => delta / dt.max(1.0 / 240.0),
             None => delta * 60.0,
@@ -121,6 +124,8 @@ pub struct VirtualList {
     refresh_rest: f32,
     refresh_pull: bool,
     refresh_trigger: Option<Instant>,
+    refresh_speed: f32,
+    refresh_origin: Option<f32>,
     refresh_held: bool,
     refresh_started: Option<(Instant, bool)>,
     refresh_dismissing: Option<Instant>,
@@ -359,13 +364,14 @@ impl VirtualList {
         if !self.refresh_pull || self.bounce.is_some() || self.is_refresh_dismissing() {
             return 0.;
         }
-        // UIRefreshControl arms at 92, 129 and 173⅓ pt for 460, 650 and
-        // 874 pt viewports. Keep the theme minimum for very short views.
-        let mut threshold = self.behavior.refresh_threshold;
+        let distance = self.overscroll();
         if self.behavior.displace_content {
-            threshold = threshold.max(self.viewport * 0.198);
+            let Some(origin) = self.refresh_origin else {
+                return 0.;
+            };
+            return nori_theme::RefreshIndicator::pull_progress(self.viewport, origin, distance);
         }
-        (self.overscroll() / threshold.max(1.)).clamp(0., 1.)
+        (distance / self.behavior.refresh_threshold.max(1.)).clamp(0., 1.)
     }
 
     /// Effective scroll offset including elastic content displacement when enabled.
@@ -404,6 +410,11 @@ impl VirtualList {
             .map(|(start, pull)| (start.elapsed(), pull))
     }
 
+    /// Pan speed in points per second immediately before activation.
+    pub fn refresh_speed(&self) -> f32 {
+        self.refresh_speed
+    }
+
     /// Signed vertical scale delta. A top pull assigned to refresh belongs
     /// exclusively to its indicator, while a fling always stretches the list.
     pub fn stretch(&self) -> f32 {
@@ -439,20 +450,21 @@ impl VirtualList {
             && (!self.refresh_held || self.refresh_trigger.is_some())
         {
             let pull = self.refresh_trigger.take();
+            if pull.is_none() {
+                self.refresh_speed = 0.;
+            }
             self.refresh_started = Some((pull.unwrap_or(now), pull.is_some()));
         }
         self.refresh_rest = rest;
         if self.pull == 0.0 {
-            let timing = self
-                .behavior
-                .swipe_refresh
-                .map_or(self.behavior.rebound, |swipe| {
-                    if self.is_refresh_dismissing() {
-                        swipe.scale_down
-                    } else {
-                        swipe.settle
-                    }
-                });
+            let timing = match (self.behavior.swipe_refresh, self.is_refresh_dismissing()) {
+                (Some(swipe), true) => swipe.scale_down,
+                (Some(swipe), false) => swipe.settle,
+                (None, true) if self.behavior.displace_content => {
+                    nori_theme::RefreshIndicator::DISMISS
+                }
+                _ => self.behavior.rebound,
+            };
             self.rebound = Transition::new(f64::from(current));
             self.rebound.advance(now, f64::from(rest), timing);
         }
@@ -479,11 +491,20 @@ impl VirtualList {
         self.behavior.pull_multiplier
     }
 
+    fn free_pull(&self, distance: f32) -> f32 {
+        if self.refresh_pull {
+            distance.clamp(0., nori_theme::RefreshIndicator::FREE_PULL)
+        } else {
+            0.
+        }
+    }
+
     pub fn overscroll(&self) -> f32 {
         if self.pull != 0.0 {
             if self.behavior.displace_content {
-                nori_theme::rubber_band(
-                    self.pull,
+                let free = self.free_pull(-self.pull);
+                free + nori_theme::rubber_band(
+                    self.pull + free,
                     self.rubber_band_limit(),
                     self.behavior.pull_multiplier,
                 )
@@ -638,13 +659,10 @@ impl VirtualList {
         if !delta.is_finite() || !self.limit.is_finite() {
             return false;
         }
-        if delta != 0.0 {
-            self.overlay.slider.reveal();
-            self.velocity.record(Instant::now(), delta);
-        }
         let old = self.offset;
         self.momentum_absorbed = false;
         if gesture && self.pull == 0.0 {
+            self.refresh_origin = None;
             let current = self.overscroll();
             // Neither a fling's stretch nor a closing overlay is drag distance.
             let ignore_overlay = !self.behavior.displace_content
@@ -652,11 +670,15 @@ impl VirtualList {
                     || (current > 0. && refresh && !self.refresh_pull));
             if !ignore_overlay && (current - self.refresh_rest).abs() > 0.05 {
                 self.pull = if self.behavior.displace_content {
+                    // Invert with the incoming gesture's travel and limit,
+                    // including when taking over a momentum bounce.
+                    self.refresh_pull = refresh && current > 0.;
+                    let free = self.free_pull(current);
                     nori_theme::rubber_band_inverse(
-                        current,
+                        current - free,
                         self.rubber_band_limit(),
                         self.behavior.pull_multiplier,
-                    )
+                    ) - free
                 } else {
                     -current / self.pull_rate().max(0.01)
                 };
@@ -689,16 +711,36 @@ impl VirtualList {
             0.0
         };
         if !self.refresh_held {
+            if !self.refresh_pull {
+                self.refresh_origin = None;
+            } else if self.behavior.displace_content && self.refresh_origin.is_none() {
+                // A pan that skips the entry interval never starts the wheel.
+                let distance = self.overscroll();
+                if distance > 5. && distance < nori_theme::RefreshIndicator::FREE_PULL {
+                    self.refresh_origin = Some(distance);
+                }
+            }
             self.arm_refresh(self.behavior.displace_content && self.pull_progress() >= 1.);
+        }
+        if delta != 0.0 {
+            self.overlay.slider.reveal();
+            self.velocity.record(Instant::now(), delta);
         }
         self.offset != old
     }
 
     fn arm_refresh(&mut self, armed: bool) {
-        if armed {
-            self.refresh_trigger.get_or_insert_with(Instant::now);
-        } else {
+        if !armed {
             self.refresh_trigger = None;
+        } else if self.refresh_trigger.is_none() {
+            // UIRefreshControl reads the previous pan sample, before the
+            // event which crosses the threshold updates the recognizer.
+            let now = Instant::now();
+            self.refresh_speed = self
+                .velocity
+                .interval(now)
+                .map_or(0., |_| self.velocity.rate.abs());
+            self.refresh_trigger = Some(now);
         }
     }
 

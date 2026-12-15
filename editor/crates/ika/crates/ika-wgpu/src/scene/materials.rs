@@ -506,6 +506,7 @@ impl Renderer {
         let scale = axes.x_axis.length().max(axes.y_axis.length());
         let interactive = is_glass && !has_uv_clip && inputs[2][0] < 0.;
         let menu = is_glass && !has_uv_clip && inputs[2][0] == 3.;
+        let alert = is_glass && !has_uv_clip && inputs[2][0] == 4.;
         // Interactive glass stores a resting radius in points, with an
         // independent 16pt outer ray, even when filtering is disabled.
         let lens_displacement = if interactive && inputs[3][0] != 0. {
@@ -518,7 +519,7 @@ impl Renderer {
             Some(Backdrop::Gaussian {
                 sigma,
                 displacement,
-            }) if sigma > 0. && (interactive || menu) => {
+            }) if sigma > 0. && (interactive || menu || alert) => {
                 // Half-resolution glass samples a 6.4pt fill. Menus also sample
                 // the wider color bleed, at 40% of the 70% bleed distance.
                 let displacement = displacement.max(lens_displacement);

@@ -319,9 +319,7 @@ impl Modal {
                 if self.opaque_surface {
                     frame.painter.rect_filled(shell, radius, fill);
                 } else if let Some((_, style)) = self.alert {
-                    frame.paint_surface(shell, radius, fill, style, |glass| {
-                        glass.alert(palette.dark)
-                    });
+                    frame.paint_surface(shell, radius, fill, style, true);
                 } else {
                     frame.overlay_surface(shell, radius, fill);
                 }
@@ -347,12 +345,22 @@ impl Modal {
                             (0., 1., 0., 0.05),
                         ]
                     };
-                    frame.painter.offset_shadows(
-                        shell,
-                        radius,
-                        Color::<f32>::from(Color::from_rgb_u32(0x000006)),
-                        &layers,
-                    );
+                    if !self.opaque_surface && matches!(self.alert, Some((_, Some(_)))) {
+                        let shape = ika::gpu::scene::materials::Popover {
+                            panel: ika_rect(shell),
+                            radius,
+                            center: 0.,
+                            inset: 0.,
+                        };
+                        frame.painter.popover_shadows(shape, shape.panel, &layers);
+                    } else {
+                        frame.painter.offset_shadows(
+                            shell,
+                            radius,
+                            Color::<f32>::from(Color::from_rgb_u32(0x000006)),
+                            &layers,
+                        );
+                    }
                 }
                 if !glass {
                     frame.painter.stroke_inside(

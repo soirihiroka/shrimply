@@ -118,6 +118,7 @@ pub struct EntryGeometry {
 pub struct TextEntry {
     revision: u64,
     password: bool,
+    system_mask: bool,
     read_only: bool,
     max_length: Option<usize>,
     pub(crate) geometry: Option<EntryGeometry>,
@@ -420,6 +421,9 @@ fn word_step(text: &str, index: usize, dir: i32) -> usize {
 }
 
 const BULLET: &str = "•";
+// SF Pro’s mediumsmallblackcircle. Both masks use three UTF-8 bytes
+// per character, preserving the cursor and selection offset mapping.
+const SYSTEM_MASK: &str = "\u{f79a}";
 const MASK_64: &str = "••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••";
 
 #[derive(Clone, Copy)]
@@ -439,6 +443,7 @@ impl TextEntry {
         Self {
             revision: next_revision(),
             password: false,
+            system_mask: false,
             read_only: false,
             max_length: None,
             geometry: None,
@@ -643,18 +648,31 @@ impl TextEntry {
         self.password
     }
     pub fn display_text(&self) -> std::borrow::Cow<'_, str> {
-        Self::display(self.text(), self.password)
+        // Accessibility and automation always use the standard bullet.
+        self.display(self.text(), false)
     }
-    fn display(text: &str, password: bool) -> std::borrow::Cow<'_, str> {
-        if !password {
+
+    fn layout_text(&self) -> std::borrow::Cow<'_, str> {
+        self.display(self.text(), self.system_mask)
+    }
+
+    fn display<'a>(&self, text: &'a str, system_mask: bool) -> std::borrow::Cow<'a, str> {
+        if !self.password {
             return text.into();
         }
+        static SYSTEM_MASK_64: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| SYSTEM_MASK.repeat(64));
+        let mask = if system_mask {
+            SYSTEM_MASK_64.as_str()
+        } else {
+            MASK_64
+        };
         let count = text.chars().count();
         let bytes = count * BULLET.len();
-        if bytes <= MASK_64.len() {
-            MASK_64[..bytes].into()
+        if bytes <= mask.len() {
+            mask[..bytes].into()
         } else {
-            BULLET.repeat(count).into()
+            mask[..BULLET.len()].repeat(count).into()
         }
     }
     fn byte_index(&self, character: usize) -> usize {
@@ -1128,7 +1146,7 @@ impl TextEntry {
     }
 
     fn cursor_at(&self, entry: Rect, position: Vec2) -> (usize, Affinity, Vec2) {
-        let text = self.display_text();
+        let text = self.layout_text();
         let layout = self.active_paragraph(&text);
         let local = position - self.origin(entry, layout.height());
         if let Some(v) = layout.vertical() {
@@ -1315,7 +1333,7 @@ impl TextEntry {
         if range.is_empty() {
             return Vec::new();
         }
-        let text = self.display_text();
+        let text = self.layout_text();
         let layout = self.active_paragraph(&text);
         let origin = self.origin(content, layout.height());
         if let Some(v) = layout.vertical() {
@@ -1394,7 +1412,7 @@ impl TextEntry {
         if let Some(pos) = &self.positioned {
             return pos.caret_anchor(content, byte, at_end);
         }
-        let text = self.display_text();
+        let text = self.layout_text();
         let layout = self.active_paragraph(&text);
         let origin = self.origin(content, layout.height());
         if let Some(v) = layout.vertical() {
@@ -1745,7 +1763,7 @@ impl TextEntry {
                     && !self.read_only
                     && (!in_scroll || delta.x.abs() > delta.y.abs())
                 {
-                    let width = self.layout(&self.display_text()).size.x;
+                    let width = self.layout(&self.layout_text()).size.x;
                     if width > geometry.content.width() {
                         let local_origin = inv.transform_point2(origin);
                         let max_offset = (width - geometry.content.width() + 1.0).max(0.0);
@@ -1764,7 +1782,7 @@ impl TextEntry {
                 TouchEventResult::ReleasedToScroll
             }
             touch::TouchMode::HorizontalPan { last_local_x } => {
-                let width = self.layout(&self.display_text()).size.x;
+                let width = self.layout(&self.layout_text()).size.x;
                 let max_offset = (width - geometry.content.width() + 1.0).max(0.0);
                 self.offset = (self.offset - (local.x - last_local_x)).clamp(0.0, max_offset);
                 self.revision = next_revision();
@@ -2138,7 +2156,18 @@ impl TextEntry {
     pub(crate) fn draw(&mut self, painter: &Painter<'_>, bounds: Rect, style: EntryStyle<'_>) {
         let font = style.font;
         font.sync_style(&mut self.font);
-        let round_mask = self.password && style.round_mask;
+        #[cfg(target_os = "macos")]
+        {
+            use ika_fonts::portable::{glyph_runs, is_system_face};
+            // The code point is private to the system font. Keep the
+            // geometric mask for custom fonts and other platforms.
+            self.system_mask = self.password
+                && style.round_mask
+                && glyph_runs(&self.layout(SYSTEM_MASK).paragraph, None)
+                    .next()
+                    .is_some_and(|run| is_system_face(&run) && run.glyphs().any(|g| g.id != 0));
+        }
+        let round_mask = self.password && style.round_mask && !self.system_mask;
         if round_mask {
             // NSSecureTextField uses a 5/8 em advance. Keep hit testing,
             // scrolling and selection on exactly the same pitch as the dots.
@@ -2159,7 +2188,7 @@ impl TextEntry {
             painter.draw_ellipsized(bounds, style.placeholder, font, style.placeholder_color);
             return;
         }
-        let masked = Self::display(text, self.password);
+        let masked = self.display(text, self.system_mask);
         let layout = self.layout(&masked);
         let at = |offset, affinity| {
             Cursor::from_byte_index(
@@ -2221,8 +2250,13 @@ impl TextEntry {
             return;
         }
         let x = (origin.x + caret).clamp(bounds.left(), bounds.right() - 1.0);
-        let (left, width) = if style.glass_search {
-            (x - 1., 2.)
+        let (left, width) = if style.centered_caret {
+            let left = if needs_clip {
+                (x - 1.).max(bounds.left())
+            } else {
+                x - 1.
+            };
+            (left, 2.)
         } else {
             (x, 1.)
         };
@@ -2269,7 +2303,7 @@ pub(crate) struct EntryStyle<'a> {
     pub focused: bool,
     pub foreground: Color,
     pub round_mask: bool,
-    pub glass_search: bool,
+    pub centered_caret: bool,
     pub caret: Color,
     pub selection_bg: Color,
     pub selection_fg: Color,

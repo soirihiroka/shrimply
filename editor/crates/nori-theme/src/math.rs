@@ -116,12 +116,15 @@ pub const GLASS_TRACK: Timing = Timing {
 // The 12 frames of lift and drag release at 60 Hz follow ease-in-out.
 pub const SWITCH_LIFT: Timing = Timing {
     duration: Duration::from_millis(200),
-    easing: |t| {
-        f64::from(panko_interpolation::cubic_bezier(
-            t as f32, 0.42, 0., 0.58, 1.,
-        ))
-    },
+    easing: ease_in_out,
 };
+
+pub(crate) fn ease_in_out(t: f64) -> f64 {
+    f64::from(panko_interpolation::cubic_bezier(
+        t as f32, 0.42, 0., 0.58, 1.,
+    ))
+}
+
 // Slider lift and collapse use the same 300 Hz integrator as button
 // feedback. The measured first five ticks reach 6.124% of full lift.
 pub const GLASS_LIFT: Timing = Timing {
@@ -313,13 +316,47 @@ impl GlassMotion {
     }
 }
 
-/// A brief half-turn when armed and at dismissal. The exit completes before
-/// the shrinking wheel disappears into the edge of the scroll view.
+impl crate::RefreshIndicator {
+    /// UIRefreshControl reserves this much free pan before applying resistance,
+    /// independent of the wheel size used for painting.
+    pub const FREE_PULL: f32 = 60.;
+
+    /// Across 300 and 402 pt widths the trigger scales with viewport height
+    /// down to 372 pt. Reveal starts at the first tracked pan sample, while
+    /// activation uses absolute displacement from the content edge.
+    pub fn pull_progress(viewport: f32, origin: f32, distance: f32) -> f32 {
+        let threshold = viewport.max(372.) * (225. / 1136.);
+        if distance >= threshold {
+            1.
+        } else {
+            ((distance - origin) / threshold).max(0.)
+        }
+    }
+
+    /// UIRefreshControl shrinks the replicator as the inset collapses.
+    pub const DISMISS: Timing = Timing {
+        duration: Duration::from_millis(300),
+        easing: ease_in_out,
+    };
+
+    /// Measured from UIRefreshControl spring stiffness across nine pulls.
+    /// Programmatic activation has no pan and uses stiffness 5.
+    pub fn turn(elapsed: Duration, speed: f32) -> f32 {
+        if elapsed >= Duration::from_secs(4) {
+            return 1.;
+        }
+        let stiffness = (f64::from(speed) * (29. / 600.)).max(5.);
+        critical(stiffness.sqrt() * elapsed.as_secs_f64()) as f32
+    }
+}
+
+/// Programmatic activation or the separate dismissal turn.
 pub fn refresh_spin_progress(elapsed: Duration, exiting: bool) -> f32 {
-    let duration = Duration::from_millis(if exiting { 240 } else { 260 });
-    let t = elapsed.div_duration_f32(duration).min(1.);
-    // Peak one third of the way through the duration, then slow to a stop.
-    t + t * t * (1. - t)
+    if exiting {
+        crate::RefreshIndicator::DISMISS.sample(0., 1., elapsed).0 as f32
+    } else {
+        crate::RefreshIndicator::turn(elapsed, 0.)
+    }
 }
 
 fn smoothstep(t: f64) -> f64 {

@@ -5,7 +5,7 @@ use ika::{
     gpu::canvas::Canvas,
 };
 
-use super::canvas::{Color, Rect, Vec2, ika_rect, vec2};
+use super::canvas::{Affine2, Color, Rect, Vec2, ika_rect, vec2};
 
 /// Indeterminate activity that only requests animation while mounted.
 pub struct Spinner(pub Duration);
@@ -149,8 +149,10 @@ pub fn draw_radial_bars(
     };
     draw_spokes(canvas, center, diameter, color, spoke, 0., |index| {
         if let Some((reveal, armed)) = pull_reveal {
-            let spoke = (reveal * SPOKES - index).clamp(0.0, 1.0);
-            spoke * if armed { 0.62 } else { 0.42 }
+            // The layer's opacity rises while its per-instance alpha offset
+            // approaches zero, revealing clockwise spokes from twelve o'clock.
+            let opacity = if armed { 1. } else { reveal };
+            opacity * (1. - (1. - opacity) * index).max(0.)
         } else {
             let age = (head - index).rem_euclid(SPOKES);
             0.10 + 0.46 * (1.0 - age / SPOKES)
@@ -163,31 +165,46 @@ const SPOKES: f32 = 8.;
 // uses 11 × 30 pixel spokes on a 90 pixel wheel at 3×.
 const REFRESH_SPOKE: (f32, f32) = (11. / 90., 1. / 3.);
 
-/// Rotate once when armed and again on dismissal. Between them, only opacity cycles.
+/// The outer spring runs uninterrupted from activation. Dismissal replaces
+/// the repeating spoke phase with a turn and scale on the inner layer.
 pub(crate) fn refresh_wheel(
     canvas: &Canvas,
     center: Vec2,
     diameter: f32,
     color: Color,
     elapsed: Duration,
+    speed: f32,
     exit_elapsed: Option<Duration>,
 ) {
-    let fade = nori_theme::refresh_spin_progress(elapsed, false);
-    let head = (elapsed.subsec_millis() / 125) as f32;
+    let fade = nori_theme::RefreshIndicator::turn(elapsed, speed);
+    let head = if exit_elapsed.is_some() {
+        0.
+    } else {
+        (elapsed.subsec_millis() / 125) as f32
+    };
     let exit = exit_elapsed.map_or(0., |t| nori_theme::refresh_spin_progress(t, true));
-    let angle = std::f32::consts::PI * (fade + exit);
+    let angle = (std::f32::consts::PI - 0.01) * (fade + exit);
+    // Transform the complete wheel so the round caps shrink with it.
+    let scale = crate::math::lerp(1., 0.001, exit);
+    canvas.save();
+    canvas.transform(Affine2::from_scale_angle_translation(
+        Vec2::splat(scale),
+        0.,
+        center,
+    ));
     draw_spokes(
         canvas,
-        center,
+        Vec2::ZERO,
         diameter,
         color,
         REFRESH_SPOKE,
         angle,
         |index| {
             let step = (index - head).rem_euclid(SPOKES);
-            crate::math::lerp(0.62, 0.36 * step / (SPOKES - 1.), fade)
+            crate::math::lerp(1., 0.08 * step, fade)
         },
     );
+    canvas.restore();
 }
 
 fn draw_spokes(

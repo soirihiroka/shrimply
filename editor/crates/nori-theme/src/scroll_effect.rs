@@ -75,6 +75,11 @@ pub struct RefreshIndicator {
     pub glyph: RefreshGlyph,
 }
 
+impl RefreshIndicator {
+    /// The native wheel stays centered in a two-diameter content inset.
+    pub const RADIAL_INSET: f32 = 2. * crate::SpinnerStyle::Radial.default_diameter();
+}
+
 pub(crate) fn resolve(
     effect: ScrollEffect,
     behavior: ScrollBehavior,
@@ -115,6 +120,12 @@ pub(crate) fn resolve(
                     travel
                 };
                 (position, travel / base_travel)
+            } else if matches!(glyph, RefreshGlyph::RadialBars) {
+                // The wheel stays centered in its inset as the content moves.
+                (
+                    base_travel,
+                    crate::math::ease_in_out(f64::from(progress)) as f32,
+                )
             } else if behavior.displace_content {
                 (effect.overscroll.max(0.0), progress)
             } else {

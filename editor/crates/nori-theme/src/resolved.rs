@@ -743,9 +743,13 @@ impl crate::Theme for ResolvedTheme {
         let (surface, foreground, glyph, metrics) = match self.style {
             Style::LiquidGlass => (
                 Color::TRANSPARENT,
-                colors.foreground,
+                // UIRefreshControl multiplies the spoke and replicator tints.
+                crate::rgb(if self.colors.dark { 0xd9d9eb } else { 0x0e0e12 }).with_alpha(0.6),
                 RefreshGlyph::RadialBars,
-                Some((48., self.spinner_style().default_diameter())),
+                Some((
+                    crate::RefreshIndicator::RADIAL_INSET,
+                    self.spinner_style().default_diameter(),
+                )),
             ),
             Style::Adwaita => (
                 colors.popover,

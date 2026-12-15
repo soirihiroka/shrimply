@@ -36,7 +36,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         style: &DropdownStyle,
     ) {
         use ika::draw::Corners;
-        use ika::gpu::canvas::Canvas;
 
         let canvas = self.painter.canvas();
         let glass_shape = style.glass_size.is_some();
@@ -102,14 +101,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             paint();
         }
         if glass_shape {
-            for &(y, spread, blur, alpha) in style.shadows {
-                let pad = Canvas::shadow_padding(vec2(0., y), spread, blur);
-                canvas.material(
-                    body.inflate(pad, pad),
-                    Corners::Round(0.),
-                    shape.shadow(Color::<f32>::BLACK.alpha_multiply(alpha), y, spread, blur),
-                );
-            }
+            self.painter.popover_shadows(shape, body, style.shadows);
             if style.glass.is_none() {
                 canvas.material(body, Corners::Round(0.), shape.ink(style.border, 0.5));
             }

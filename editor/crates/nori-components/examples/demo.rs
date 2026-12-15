@@ -816,7 +816,8 @@ impl DemoState {
         }
         let refreshing = self.refreshing();
         self.scroll.set_scroll_behavior(behavior);
-        self.scroll.set_refreshing(refreshing, 44.);
+        self.scroll
+            .set_refreshing(refreshing, nori_theme::RefreshIndicator::RADIAL_INSET);
         let window_active = self.effective_active();
         self.controls.window_active = window_active;
         self.controls.modal_top_inset = if self.style == Style::LiquidGlass

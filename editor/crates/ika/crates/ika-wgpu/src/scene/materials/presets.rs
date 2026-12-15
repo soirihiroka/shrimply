@@ -56,9 +56,9 @@ impl Glass {
         m
     }
 
-    pub fn alert(self, dark: bool) -> Material<'static> {
-        let mut m = self.material();
-        m.inputs[3][2] = if dark { -1. } else { 1. };
+    pub fn alert(self, dark: bool, frost: f32) -> Material<'static> {
+        let mut m = self.action(dark, frost);
+        m.inputs[2] = [4., 0., Self::INTERACTIVE_PADDING, 0.];
         m
     }
 
@@ -157,10 +157,8 @@ impl Glass {
         pointer: Option<Popover>,
         masked: bool,
     ) -> Material<'static> {
-        let mut m = self.material();
+        let mut m = self.action(dark, frost);
         m.inputs[2] = [3., f32::from(masked), Self::INTERACTIVE_PADDING, 0.];
-        m.inputs[3][0] = if dark { -1. } else { 1. };
-        m.inputs[3][1] = frost.clamp(0., 1.);
         if let Some(p) = pointer {
             m.inputs[3][2] = p.center;
             m.inputs[3][3] = p.inset;

@@ -67,7 +67,7 @@ pub(super) fn draw(
         layout.settings,
     );
     projects.set_scroll_behavior(behavior);
-    projects.set_refreshing(refreshing, layout.source_stride);
+    projects.set_refreshing(refreshing, nori_ui::theme::RefreshIndicator::RADIAL_INSET);
     ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
     let rev = *projects_rev;
