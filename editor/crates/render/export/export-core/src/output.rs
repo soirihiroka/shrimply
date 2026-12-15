@@ -1,9 +1,15 @@
 use shrimply_project_document::project::Project;
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::CString;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn temporary_sibling(path: &Path) -> Result<tempfile::TempPath, std::io::Error> {
     tempfile::Builder::new()
         .prefix(".shrimply-export-")
@@ -12,6 +18,7 @@ pub(crate) fn temporary_sibling(path: &Path) -> Result<tempfile::TempPath, std::
 }
 
 /// Publish only a complete PNG, keeping the previous file on cancellation or error.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_frame(path: &Path, png: &[u8], cancelled: &AtomicBool) -> Result<(), String> {
     let mut file = tempfile::Builder::new()
         .prefix(".shrimply-frame-")
@@ -28,12 +35,14 @@ pub fn save_frame(path: &Path, png: &[u8], cancelled: &AtomicBool) -> Result<(),
         .map_err(|e| format!("Could not save the frame: {e}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn destination_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn needs_global_header(container: &str) -> Result<bool, String> {
     use ffmpeg_next::sys;
     let name = CString::new(container).map_err(|e| e.to_string())?;

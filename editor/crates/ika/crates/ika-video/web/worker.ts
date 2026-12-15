@@ -53,7 +53,6 @@ const blocks = new Map<string, Uint8Array>();
 const queued = new Map<string, number>();
 const readAhead = 2 * 1024 * 1024;
 const maxCachedBytes = 64 * 1024 * 1024;
-const scrubSeek = 250_000;
 const smallForwardSeek = 1_000_000;
 const maximumSessions = 4;
 const decodeBatch = 6;
@@ -513,15 +512,16 @@ async function grainFrame(ffmpeg: Module, handle: number, slot: number, frame: V
   return bytes;
 }
 
-async function fill(ffmpeg: Module, session: Session, previous?: number, fastSeek = false) {
+async function fill(ffmpeg: Module, session: Session, previous?: number, fastSeek?: { previous?: number }) {
   const start = performance.now();
   let batch = 0;
   while (true) {
     abortIfSuperseded();
     if (session.failure) throw new Error(session.failure);
-    const selected = fastSeek && session.frames.length > 0
-      ? session.frames[0]
-      : closest(session, start, previous);
+    // Seeking within one GOP can return the picture already displayed.
+    // Keep decoding until there is something new to show.
+    const keyframe = fastSeek && session.frames[0]?.time !== fastSeek.previous ? session.frames[0] : undefined;
+    const selected = keyframe ?? closest(session, start, previous);
     if (selected) {
       // Decoder callbacks can evict the successor while copyTo is pending.
       const next = Math.min(
@@ -529,7 +529,7 @@ async function fill(ffmpeg: Module, session: Session, previous?: number, fastSee
           (session.eof ? Infinity : selected.time),
         session.discardedTimestamp ?? Infinity,
       );
-      const approximate = fastSeek && selected.time < session.target;
+      const approximate = !!keyframe && selected.time < session.target;
       return { selected, next, approximate };
     }
     if (session.eof) throw new Error("No video frame covers the requested time");
@@ -681,16 +681,15 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     request.time < (session.discardedTimestamp ?? Infinity);
   const rewind = request.time < session.target &&
     (session.mode !== "scrub" || request.time < (session.frames[0]?.time ?? Infinity));
-  const forwardThreshold = session.mode === "scrub" ? scrubSeek : smallForwardSeek;
   const seek = !continuingRefine && (session.needsSeek || modeChanged || rewind ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     (behind ? call(ffmpeg, "ika_video_can_advance", session.context, previous, request.time) !== 0
-      : advance > forwardThreshold));
+      : advance > smallForwardSeek));
   session.target = request.time;
   session.needsSeek = false;
   session.pendingRefine = undefined;
   try {
-    const fastSeek = request.mode === "scrub" && !accurate && seek && !session.prores && !session.braw;
+    const fastSeek = request.mode === "scrub" && !accurate && seek && !session.prores && !session.braw ? request : undefined;
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session, session.prores || session.braw);
     else trimHistory(ffmpeg, session);

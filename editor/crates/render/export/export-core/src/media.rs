@@ -1,18 +1,23 @@
 use crate::captions::{self as captions, CaptionFormat, ExportMode};
 use crate::{
     audio,
-    job::{Job, ProgressCallback},
-    output,
     video::{
-        self, ExportProgress,
+        self,
         settings::{self, Configuration, Encoders},
     },
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    job::{Job, ProgressCallback},
+    output,
+    video::ExportProgress,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use shrimply_project_document::Project;
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -112,6 +117,7 @@ impl Request {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start(
         self,
         project: Project,

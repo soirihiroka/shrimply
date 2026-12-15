@@ -35,6 +35,8 @@ export async function editorRuntimeKey() {
     "external/winit.patch",
     "packaging/winit.py",
     "packaging/nori-web-font.py",
+    "packaging/nori-web-codecs.py",
+    "packaging/native_sources.py",
     "docs/editor-web.ts",
     "docs/wasm-tools.ts",
     "docs/source/_static/shrimply.svg",

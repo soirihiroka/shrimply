@@ -121,7 +121,8 @@ pub struct Video {
     status: MediaStatus,
     isolated: nori_ui::Surface,
     plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
-    last_playback_frame: Option<Instant>,
+    last_preview: Option<(Time, Instant)>,
+    scrub_images: Vec<u32>,
     pub(in crate::editor) performance: Option<performance::SharedCollector>,
     request_id: u64,
     target: Option<InspectorTarget>,
@@ -403,8 +404,38 @@ impl Video {
                 })
                 .err();
             let loading = self.pending();
-            let elapsed = if state.playing && !loading && self.render_error.is_none() {
-                if let Some(collector) = &self.performance {
+            // Keep the clock running while a seek waits on the decoder. A
+            // pending draw reuses the previous texture and isn't a new frame.
+            let moving = state.playing || state.scrubbing;
+            if !moving {
+                self.last_preview = None;
+                self.scrub_images.clear();
+            }
+            let complete = !self.status.pending() && self.render_error.is_none();
+            let new_picture = if state.scrubbing && complete && !self.samples.frames.is_empty() {
+                // The worker can keep returning the last decoded picture as
+                // the pointer moves. Count new pictures, including cache hits.
+                let ids = self.samples.frames.values().filter_map(|sample| {
+                    match sample.as_ref().ok()? {
+                        BrowserSample::Hardware(frame) => Some(frame.id()),
+                        BrowserSample::Software { id, .. } => Some(*id),
+                    }
+                });
+                let changed = ids.clone().ne(self.scrub_images.iter().copied());
+                if changed {
+                    self.scrub_images.clear();
+                    self.scrub_images.extend(ids);
+                }
+                changed
+            } else {
+                self.last_preview
+                    .is_none_or(|(pos, _)| pos != state.position)
+            };
+            let elapsed = if moving && complete && new_picture {
+                if state.playing
+                    && !state.scrubbing
+                    && let Some(collector) = &self.performance
+                {
                     self.request_id = self.request_id.wrapping_add(1);
                     let request_id = self.request_id;
                     let position = state.position;
@@ -430,11 +461,10 @@ impl Video {
                     });
                 }
                 let now = Instant::now();
-                self.last_playback_frame
-                    .replace(now)
-                    .map(|previous| now.duration_since(previous))
+                self.last_preview
+                    .replace((state.position, now))
+                    .map(|(_, previous)| now.duration_since(previous))
             } else {
-                self.last_playback_frame = None;
                 None
             };
             self.toolbar.update(Some(loading), elapsed, false);

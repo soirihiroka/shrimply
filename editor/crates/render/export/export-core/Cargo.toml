@@ -4,20 +4,22 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ffmpeg-next.workspace = true
-ika-video.workspace = true
 quick-xml.workspace = true
-libc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 strum = { workspace = true, features = ["derive"] }
 shrimply-i18n.workspace = true
 shrimply-aac.workspace = true
-shrimply-audio-engine = { workspace = true }
 panko = { workspace = true, features = ["gif"] }
 panko-core = { workspace = true }
-panko-media = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ffmpeg-next.workspace = true
+ika-video.workspace = true
+libc.workspace = true
+shrimply-audio-engine = { workspace = true }
+panko-media = { workspace = true }
 shrimply-dependency-queue.workspace = true
 shrimply-visual-core = { workspace = true }
 tempfile.workspace = true
@@ -29,7 +31,7 @@ ika-video-render = { workspace = true, features = ["android-media"] }
 shrimply-visual-frame.workspace = true
 ndk = { version = "0.9", default-features = false }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 ika-video-render = { workspace = true, default-features = true }
 shrimply-preview-render-core.workspace = true
 shrimply-preview-render-vulkan.workspace = true

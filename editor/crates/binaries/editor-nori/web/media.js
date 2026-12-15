@@ -150,8 +150,9 @@ async function stretch(codec, source, spec, offset, rate, duration, loopEnd, sig
     }
 }
 
-async function mix(codec, tracks, decoded, duration, signal) {
-    const context = new OfflineAudioContext(2, Math.ceil(duration * 48000), 48000)
+async function mix(tracks, decoded, duration, hz, signal) {
+    let codec
+    const context = new OfflineAudioContext(2, Math.ceil(duration * hz), hz)
     for (const [source, start, end, offset, rate, levels, loopEnd, tempo] of tracks) {
         signal.throwIfAborted()
         const node = context.createBufferSource()
@@ -162,6 +163,7 @@ async function mix(codec, tracks, decoded, duration, signal) {
         const buffer = decoded.get(source) ?? source
         let adjusted
         if (tempo) {
+            codec ??= await (await import(new URL("ika-encode.js",document.baseURI))).default()
             const [spec, parentRate, key] = tempo
             adjusted = await stretch(codec, buffer, spec, offset, rate / parentRate, (end - start) * parentRate, loopEnd, signal)
             if (adjusted) decoded.set(key, adjusted)
@@ -182,49 +184,39 @@ async function mix(codec, tracks, decoded, duration, signal) {
     return context.startRendering()
 }
 
-export async function encode(handle, size, fps, bitrate, tracks, decoded, duration) {
-    const job = {handle, cursor:0, pending:0, frames:0, packets:0}
-    let codec
-    const fail = error => { job.error ??= error }
-    const output = index => (chunk) => {
-        if (job.error) return
-        const ptr = codec._malloc(chunk.byteLength)
-        try {
-            if (!ptr) throw new Error("Insufficient packet memory")
-            chunk.copyTo(codec.HEAPU8.subarray(ptr,ptr+chunk.byteLength))
-            if (codec._ika_mux_packet(job.mux,index,chunk.type==="key",ptr,chunk.byteLength,
-                    chunk.timestamp,chunk.duration ?? 0,job.buffer?.length ?? 0)<0) throw new Error("WebM packet write failed")
-            if (size && index===0) job.packets++
-        } catch (error) { fail(error) }
-        finally { codec._free(ptr) }
+export async function encode(handle, size, json, subtitles, helpers, tracks, decoded, duration) {
+    const settings = JSON.parse(json)
+    const job = {handle, helpers, settings, cursor:0, pending:0, packets:0, opened:Promise.withResolvers(), finished:Promise.withResolvers()}
+    const fail = error => {
+        job.error ??= error
+        job.opened.reject(error)
+        job.finished.reject(error)
     }
+    job.finished.promise.catch(()=>{}) // observed on finalization or cancellation
     try {
-        const {default: load} = await import(new URL("ika-ffmpeg.js", document.baseURI))
-        codec = job.codec = await load()
-        if (size) {
-            const config = {codec:"vp8", width:size[0], height:size[1], framerate:fps, bitrate}
-            if (!(await VideoEncoder.isConfigSupported(config)).supported)
-                throw new Error("VP8 encoding unavailable at this resolution")
-            job.video = new VideoEncoder({output:output(0), error:fail})
-            job.video.configure(config)
-        }
-        if (tracks.length) {
-            job.audio = new AudioEncoder({output:output(size?1:0), error:fail})
-            job.audio.configure({codec:"opus", sampleRate:48000, numberOfChannels:2, bitrate:128000})
-        }
         job.writer = await handle.createWritable()
-        codec.ikaPosition = 0
-        codec.ikaWrite = data => {
-            job.pending++
-            job.writer.write({type:"write",position:codec.ikaPosition,data})
-                .catch(fail).finally(()=>job.pending--)
-            codec.ikaPosition += data.length
+        const worker = job.worker = new Worker(new URL("ika-export.js",document.baseURI),{type:"module"})
+        worker.onerror = event => fail(new Error(event.message || "Could not load export worker"))
+        worker.onmessage = ({data}) => {
+            switch (data.type) {
+            case "opened": job.block = data.block; job.opened.resolve(); break
+            case "processed": job.pending--; break
+            case "finished": job.finished.resolve(); break
+            case "error": fail(new Error(data.message)); break
+            case "write":
+                job.pending++
+                job.writer.write(data).catch(fail).finally(()=>job.pending--)
+                break
+            }
         }
-        job.mux = codec._ika_mux_open(size?.[0] ?? 0,size?.[1] ?? 0,!!job.audio)
-        if (!job.mux) throw new Error("Could not open the WebM muxer")
-        if (job.audio) {
+        worker.postMessage({type:"open",size,settings,subtitles})
+        await job.opened.promise
+        if (settings.video==="gif")
+            job.surface = new OffscreenCanvas(...size).getContext("2d",{willReadFrequently:true})
+        if (settings.audio) {
             job.mixer = new AbortController()
-            mix(codec, tracks, decoded, duration, job.mixer.signal).then(buffer => { job.buffer = buffer }, fail)
+            mix(tracks,decoded,duration,settings.audio_sample_rate,job.mixer.signal)
+                .then(buffer => { job.buffer = buffer }, fail)
         }
         return job
     } catch (error) {
@@ -235,53 +227,83 @@ export async function encode(handle, size, fps, bitrate, tracks, decoded, durati
 
 export function ready(job) {
     if (job.error) throw job.error
-    if (job.audio && !job.buffer) return false
-    return job.pending<16 && (job.video?.encodeQueueSize ?? 0)<4 && (job.audio?.encodeQueueSize ?? 0)<16
+    return (!job.mixer || job.buffer) && job.pending<3
 }
 
-export function submit(job, canvas, timestamp, end) {
+export function submit(job, canvas, end) {
+    const message = {end}
+    const transfer = []
     if (canvas) {
-        // A WebGPU canvas can hand WebCodecs an empty back buffer. Transfer
-        // ownership of the finished texture before taking the next frame.
         const image = canvas.transferToImageBitmap()
-        try {
-            const frame = new VideoFrame(image, {alpha:"discard",timestamp,duration:end-timestamp})
-            try { job.video.encode(frame,{keyFrame:job.frames++ % 120===0}) }
-            finally { frame.close() }
-        } finally { image.close() }
+        if (job.surface) {
+            try {
+                job.surface.globalCompositeOperation = "copy"
+                job.surface.drawImage(image,0,0)
+                const {width,height} = image
+                const rgba = job.surface.getImageData(0,0,width,height).data
+                message.pixels = job.helpers.gif(rgba,width,height,job.settings.gif_palette_colors)
+                transfer.push(message.pixels.buffer)
+            } finally { image.close() }
+        } else {
+            message.image = image
+            transfer.push(image)
+        }
     }
-    const {buffer}=job
-    // One Opus packet covers 20 ms at 48 kHz.
-    while (buffer && job.cursor < buffer.length && job.cursor*1e6 < end*buffer.sampleRate) {
-        const data = new Float32Array(2*960)
-        for (let channel=0;channel<2;channel++)
-            buffer.copyFromChannel(data.subarray(channel*960,(channel+1)*960),channel,job.cursor)
-        const samples = new AudioData({format:"f32-planar",sampleRate:buffer.sampleRate,
-            numberOfChannels:2,numberOfFrames:960,timestamp:job.cursor*1e6/buffer.sampleRate,data})
-        try { job.audio.encode(samples) }
-        finally { samples.close() }
-        job.cursor+=960
+    const {buffer, block} = job
+    if (buffer && job.cursor<buffer.length) {
+        const limit = Math.min(buffer.length, Math.ceil(end*buffer.sampleRate/(block*1e6))*block)
+        const samples = new Float32Array((limit-job.cursor)*2)
+        for (let c=0;c<2;c++) {
+            const channel = buffer.getChannelData(c)
+            for (let i=job.cursor;i<limit;i++) samples[(i-job.cursor)*2+c] = channel[i]
+        }
+        if (job.settings.aac) {
+            message.aac = []
+            const encodeBlock = input => {
+                const data = job.helpers.aac_block(input)
+                if (!data) return
+                const start = (job.packets++ - 1)*block
+                message.aac.push([start,Math.min(block,buffer.length-start),data])
+                transfer.push(data.buffer)
+            }
+            for (let i=0;i<samples.length;i+=block*2) encodeBlock(samples.subarray(i,i+block*2))
+            if (limit===buffer.length) {
+                while ((job.packets-1)*block<limit) encodeBlock(new Float32Array())
+            }
+        } else if (samples.length) {
+            message.samples = samples
+            transfer.push(samples.buffer)
+        }
+        job.cursor = limit
     }
+    job.pending++
+    job.worker.postMessage(message,transfer)
 }
 
 export async function finish(job,save) {
     try {
-        if (!save) {
-            job.mixer?.abort()
-            return
-        }
-        await Promise.all([job.video?.flush(),job.audio?.flush()])
+        if (!save) return
         if (job.error) throw job.error
-        if (job.video && (!job.frames || job.frames!==job.packets)) throw new Error("Incomplete video export")
-        if (job.codec._ika_mux_finish(job.mux)<0) throw new Error("WebM finalization failed")
+        job.worker.postMessage({type:"finish"})
+        await job.finished.promise
         await job.writer.close()
         job.writer=null
         await finishOutput(job.handle, true)
     } finally {
-        for (const encoder of [job.video,job.audio]) if (encoder && encoder.state!=="closed") encoder.close()
-        if (job.mux) job.codec._ika_mux_close(job.mux)
+        job.mixer?.abort()
+        job.worker?.terminate()
+        job.helpers.free()
         if (job.writer) await job.writer.abort().catch(()=>{})
         await finishOutput(job.handle, false)
+    }
+}
+
+export async function save_blob(handle, data) {
+    try {
+        await (await data).stream().pipeTo(await handle.createWritable())
+        await finishOutput(handle, true)
+    } finally {
+        await finishOutput(handle, false)
     }
 }
 
@@ -305,11 +327,5 @@ export async function save_png({handle, image, write}, canvas) {
         image.resolve(png)
         return write
     }
-    try {
-        const data = await png
-        await data.stream().pipeTo(await handle.createWritable())
-        await finishOutput(handle, true)
-    } finally {
-        await finishOutput(handle, false)
-    }
+    return save_blob(handle,png)
 }

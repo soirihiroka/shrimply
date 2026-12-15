@@ -163,6 +163,7 @@ impl Encoders {
             VideoEncoder::iter()
                 .filter(|&e| match e.kind() {
                     EncoderKind::Gif => true,
+                    #[cfg(not(target_arch = "wasm32"))]
                     EncoderKind::Software => {
                         ffmpeg_next::codec::encoder::find_by_name(e.format().ffmpeg).is_some()
                     }

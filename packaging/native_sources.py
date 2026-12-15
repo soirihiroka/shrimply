@@ -8,6 +8,20 @@ import tempfile
 import urllib.request
 
 
+OPUS_VERSION = "1.6.1"
+OPUS_SHA256 = "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+LAME_VERSION = "3.100"
+LAME_SHA256 = "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e"
+OGG_VERSION = "1.3.6"
+OGG_SHA256 = "5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061"
+VORBIS_VERSION = "1.3.7"
+VORBIS_SHA256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
+VPX_VERSION = "1.15.2"
+VPX_SHA256 = "26fcd3db88045dee380e581862a6ef106f49b74b6396ee95c2993a260b4636aa"
+X264_REVISION = "b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
+X264_SHA256 = "cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9"
+X265_VERSION = "4.3"
+X265_SHA256 = "fb157f809b74dabbef5002af99489fcaebb4d0073724beffdaaf2be15cbaf7ac"
 FFMPEG = Path(__file__).resolve().parents[1] / "external/ffmpeg"
 
 
@@ -95,3 +109,31 @@ def ffmpeg_source(cache, *patches):
                                    cwd=extracted, check=True)
                 extracted.rename(directory)
     return directory
+
+
+def ogg_source(sources):
+    return source(sources, f"libogg-{OGG_VERSION}", f"https://downloads.xiph.org/releases/ogg/libogg-{OGG_VERSION}.tar.xz", OGG_SHA256)
+
+
+def vorbis_source(sources):
+    return source(sources, f"libvorbis-{VORBIS_VERSION}", f"https://downloads.xiph.org/releases/vorbis/libvorbis-{VORBIS_VERSION}.tar.xz", VORBIS_SHA256)
+
+
+def lame_source(sources):
+    return source(sources, f"lame-{LAME_VERSION}", f"https://deb.debian.org/debian/pool/main/l/lame/lame_{LAME_VERSION}.orig.tar.gz", LAME_SHA256)
+
+
+def opus_source(sources):
+    return source(sources, f"opus-{OPUS_VERSION}", f"https://downloads.xiph.org/releases/opus/opus-{OPUS_VERSION}.tar.gz", OPUS_SHA256)
+
+
+def vpx_source(sources):
+    return source(sources, f"libvpx-{VPX_VERSION}", f"https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v{VPX_VERSION}", VPX_SHA256)
+
+
+def x264_source(sources):
+    return source(sources, f"x264-{X264_REVISION}", f"https://code.videolan.org/videolan/x264/-/archive/{X264_REVISION}/x264-{X264_REVISION}.tar.gz", X264_SHA256)
+
+
+def x265_source(sources):
+    return source(sources, f"x265-{X265_VERSION}", f"https://codeload.github.com/Multicorewareinc/x265/tar.gz/refs/tags/{X265_VERSION}", X265_SHA256)

@@ -1,8 +1,7 @@
 use super::{ExportContainer, check_cancelled, mux::StagedTrack, packets, progress::Work};
 use ffmpeg_next as ffmpeg;
-use panko_core::time_ticks;
 use shrimply_dependency_queue::TaskContext;
-use shrimply_project_document::{Project, caption::markup};
+use shrimply_project_document::Project;
 use std::{path::Path, sync::atomic::AtomicBool};
 
 const SUBTITLE_TICKS: u32 = 1_000;
@@ -58,27 +57,16 @@ pub(super) fn stage(
         let mut prev_end = 0;
         for item in &track.items {
             check_cancelled(cancelled)?;
-            let text = markup::plain_text(&item.text);
-            if text.trim().is_empty() {
+            let Some(crate::captions::SubtitleSample { start, end, data }) =
+                crate::captions::subtitle_sample(
+                    item,
+                    prev_end,
+                    codec == ffmpeg::codec::Id::MOV_TEXT,
+                )?
+            else {
                 continue;
-            }
-            let start = time_ticks(item.start, SUBTITLE_TICKS)
-                .and_then(|t| i64::try_from(t).ok())
-                .ok_or("Subtitle start out of range")?
-                .max(prev_end);
-            let end = time_ticks(item.end, SUBTITLE_TICKS)
-                .and_then(|t| i64::try_from(t).ok())
-                .ok_or("Subtitle end out of range")?
-                .max(start.checked_add(1).ok_or("Subtitle end out of range")?);
-            let mut packet = if codec == ffmpeg::codec::Id::MOV_TEXT {
-                let len = u16::try_from(text.len())
-                    .map_err(|_| "MP4 subtitle text exceeds the sample limit")?;
-                let mut sample = len.to_be_bytes().to_vec();
-                sample.extend_from_slice(text.as_bytes());
-                ffmpeg::Packet::copy(&sample)
-            } else {
-                ffmpeg::Packet::copy(crate::captions::escape_cue_text(&text).as_bytes())
             };
+            let mut packet = ffmpeg::Packet::copy(&data);
             packet.set_pts(Some(start));
             packet.set_dts(Some(start));
             packet.set_duration(end - start);
@@ -116,7 +104,7 @@ fn parameters(codec: ffmpeg::codec::Id) -> Result<ffmpeg::codec::Parameters, Str
         .subtitle()
         .map_err(|e| e.to_string())?;
     encoder.set_time_base(ffmpeg::Rational(1, SUBTITLE_TICKS as i32));
-    let header = c"[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Sans-serif,18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n";
+    let header = crate::captions::MOV_TEXT_HEADER;
     unsafe {
         let ctx = &mut *encoder.as_mut_ptr();
         ctx.subtitle_header = ffmpeg::sys::av_strdup(header.as_ptr()).cast();

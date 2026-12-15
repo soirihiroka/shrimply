@@ -1,19 +1,38 @@
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod audio;
+#[cfg(target_arch = "wasm32")]
+#[path = "audio/formats.rs"]
 pub mod audio;
 pub mod captions;
+#[cfg(target_arch = "wasm32")]
+pub mod video {
+    mod formats;
+    pub use formats::*;
+    pub mod settings;
+}
+#[cfg(target_arch = "wasm32")]
+pub use {panko::quantize_gif_rgba, shrimply_aac};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod job;
 pub mod media;
 pub mod output;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod video;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub mod vulkan;
 
+#[cfg(not(target_arch = "wasm32"))]
 use ffmpeg_next::sys;
+#[cfg(not(target_arch = "wasm32"))]
 use panko_media as math;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::{AssetSnapshot, Project};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_packet(
     output: &mut ffmpeg_next::format::context::Output,
     mut packet: ffmpeg_next::Packet,
@@ -26,6 +45,7 @@ pub(crate) fn write_packet(
     packet.write_interleaved(output)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn set_extradata(
     parameters: &mut sys::AVCodecParameters,
     bytes: &[u8],
@@ -47,6 +67,7 @@ pub(crate) unsafe fn set_extradata(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn snapshot_assets(project: &Project) -> Result<Vec<AssetSnapshot>, String> {
     let mut assets: Vec<_> = project
         .timeline_assets()
@@ -67,14 +88,17 @@ pub fn snapshot_assets(project: &Project) -> Result<Vec<AssetSnapshot>, String> 
     Ok(assets)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn ensure_assets_current(assets: &[AssetSnapshot]) -> Result<(), String> {
     assets.iter().try_for_each(AssetSnapshot::ensure_current)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn verify_assets_current(assets: &[AssetSnapshot]) -> Result<(), String> {
     assets.iter().try_for_each(AssetSnapshot::verify_current)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn ensure_output_is_not_an_asset(project: &Project, output: &Path) -> Result<(), String> {
     let resolve = |p: &Path| {
         p.canonicalize().or_else(|e| {

@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// WebCodecs supplies compressed packets. AVIO writes into a File System Access transaction.
+// One FFmpeg instance per export worker. AVIO writes into a seekable browser transaction.
 #include <emscripten.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/mem.h>
 #include <libavutil/intreadwrite.h>
+#include <libavutil/mem.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+#include <libswscale/swscale.h>
+
+static AVFormatContext *format;
+static AVCodecContext *video, *audio;
+static AVStream *picture, *sound;
+static struct SwsContext *scaler;
+static AVFrame *frame;
+static AVPacket *packet;
 
 EM_JS(int, output_bytes, (const uint8_t *data, int size), {
     Module.ikaWrite(HEAPU8.slice(data, data + size));
@@ -24,95 +34,229 @@ static int64_t seek_output(void *opaque, int64_t offset, int whence) {
     return position_output(offset, whence);
 }
 
-EMSCRIPTEN_KEEPALIVE void ika_mux_close(AVFormatContext *format) {
-    if (!format) return;
-    if (format->pb) {
-        av_freep(&format->pb->buffer);
-        avio_context_free(&format->pb);
-    }
-    avformat_free_context(format);
+EMSCRIPTEN_KEEPALIVE const char *ika_mux_error(int error) {
+    static char detail[AV_ERROR_MAX_STRING_SIZE];
+    av_strerror(error, detail, sizeof(detail));
+    return detail;
 }
 
-EMSCRIPTEN_KEEPALIVE AVFormatContext *ika_mux_open(int width, int height, int audio) {
-    AVFormatContext *format = NULL;
-    if (avformat_alloc_output_context2(&format, NULL, "webm", NULL) < 0) return NULL;
-    if (width) {
-        AVStream *video = avformat_new_stream(format, NULL);
-        if (!video) goto fail;
-        video->time_base = AV_TIME_BASE_Q;
-        video->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
-        video->codecpar->codec_id = AV_CODEC_ID_VP8;
-        video->codecpar->width = width;
-        video->codecpar->height = height;
-    }
-    if (audio) {
-        AVStream *sound = avformat_new_stream(format, NULL);
-        if (!sound) goto fail;
-        sound->time_base = AV_TIME_BASE_Q;
-        AVCodecParameters *par = sound->codecpar;
-        par->codec_type = AVMEDIA_TYPE_AUDIO;
-        par->codec_id = AV_CODEC_ID_OPUS;
-        par->sample_rate = 48000;
-        av_channel_layout_default(&par->ch_layout, 2);
-        par->extradata_size = 19;
-        par->extradata = av_mallocz(par->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
-        if (!par->extradata) goto fail;
-        memcpy(par->extradata, "OpusHead\x01\x02\x38\x01\x80\xbb", 14);
-        par->initial_padding = 312;
-    }
+EMSCRIPTEN_KEEPALIVE int ika_mux_open(const char *name) {
+    int ret = avformat_alloc_output_context2(&format, NULL, name, NULL);
+    if (ret < 0) return ret;
+    frame = av_frame_alloc();
+    packet = av_packet_alloc();
     const int capacity = 65536;
     unsigned char *buffer = av_malloc(capacity);
-    if (!buffer) goto fail;
+    if (!frame || !packet || !buffer) return AVERROR(ENOMEM);
     format->pb = avio_alloc_context(buffer, capacity, 1, NULL, NULL, write_packet, seek_output);
-    if (!format->pb) {
-        av_free(buffer);
-        goto fail;
-    }
-    if (avformat_write_header(format, NULL) < 0) goto fail;
-    return format;
-fail:
-    ika_mux_close(format);
-    return NULL;
+    if (!format->pb) return AVERROR(ENOMEM);
+    format->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+    return 0;
 }
 
-EMSCRIPTEN_KEEPALIVE int ika_mux_packet(AVFormatContext *format, int index, int key,
-                                        const uint8_t *data, int size, double pts, double duration,
-                                        double audio_samples) {
-    AVPacket packet = {0};
-    packet.pts = packet.dts = pts;
-    packet.duration = duration;
-    packet.stream_index = index;
-    packet.flags = key ? AV_PKT_FLAG_KEY : 0;
-    packet.data = (uint8_t *)data;
-    packet.size = size;
-    AVStream *stream = format->streams[index];
-    av_packet_rescale_ts(&packet, AV_TIME_BASE_Q, stream->time_base);
-    const AVCodecParameters *par = stream->codecpar;
-    if (par->codec_type == AVMEDIA_TYPE_AUDIO) {
-        // WebCodecs timestamps the first Opus packet at zero. Matroska adds
-        // CodecDelay to packet timestamps, and needs the final discard in samples.
-        AVRational samples = {1, par->sample_rate};
-        // Opus has variable packet lengths. Leave codecpar.frame_size unset so
-        // avformat does not replace a zero-length trailing packet with 20 ms.
-        const int frame_samples = 960;
-        const int64_t start = av_rescale_q(pts, AV_TIME_BASE_Q, samples);
-        const int64_t remaining = (int64_t)audio_samples + par->initial_padding - start;
-        if (remaining <= 0) return 0;
-        packet.pts -= av_rescale_q(par->initial_padding, samples, stream->time_base);
-        packet.dts = packet.pts;
-        const int64_t end = FFMIN(start + frame_samples, (int64_t)audio_samples);
-        packet.duration = FFMAX(0, av_rescale_q(end, samples, stream->time_base) -
-                                  av_rescale_q(start, samples, stream->time_base));
-        if (remaining < frame_samples) {
-            uint8_t *skip = av_packet_new_side_data(&packet, AV_PKT_DATA_SKIP_SAMPLES, 10);
-            if (!skip) return AVERROR(ENOMEM);
-            memset(skip, 0, 10);
-            AV_WL32(skip + 4, frame_samples - remaining);
+static int open_encoder(AVCodecContext *ctx, AVStream *stream, const char *settings) {
+    AVDictionary *options = NULL;
+    ctx->thread_count = 1;
+    if (format->oformat->flags & AVFMT_GLOBALHEADER) ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    int ret = av_dict_parse_string(&options, settings, "=", ";", 0);
+    if (ret >= 0) ret = avcodec_open2(ctx, ctx->codec, &options);
+    if (ret >= 0 && av_dict_count(options)) ret = AVERROR_OPTION_NOT_FOUND;
+    av_dict_free(&options);
+    if (ret < 0) return ret;
+    stream->time_base = ctx->time_base;
+    return avcodec_parameters_from_context(stream->codecpar, ctx);
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_video(const char *name, const char *pixel, int width, int height,
+                                      int num, int den, const char *settings) {
+    const AVCodec *codec = avcodec_find_encoder_by_name(name);
+    if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+    picture = avformat_new_stream(format, NULL);
+    video = avcodec_alloc_context3(codec);
+    if (!video || !picture) return AVERROR(ENOMEM);
+    picture->avg_frame_rate = video->framerate = (AVRational){num, den};
+    video->time_base = av_inv_q(video->framerate);
+    video->width = width;
+    video->height = height;
+    video->pix_fmt = av_get_pix_fmt(pixel);
+    if (video->pix_fmt != AV_PIX_FMT_PAL8) {
+        scaler = sws_getContext(width, height, AV_PIX_FMT_RGBA, width, height,
+                                video->pix_fmt, SWS_BILINEAR, NULL, NULL, NULL);
+        if (!scaler) return AVERROR(EINVAL);
+        if (!(av_pix_fmt_desc_get(video->pix_fmt)->flags & AV_PIX_FMT_FLAG_RGB)) {
+            video->colorspace = AVCOL_SPC_BT709;
+            video->color_primaries = AVCOL_PRI_BT709;
+            video->color_trc = AVCOL_TRC_BT709;
+            video->color_range = AVCOL_RANGE_MPEG;
+            const int *matrix = sws_getCoefficients(SWS_CS_ITU709);
+            int ret = sws_setColorspaceDetails(scaler, matrix, 1, matrix, 0, 0, 1<<16, 1<<16);
+            if (ret < 0) return ret;
         }
     }
-    return av_interleaved_write_frame(format, &packet);
+    int ret = open_encoder(video, picture, settings);
+    if (ret >= 0 && codec->id == AV_CODEC_ID_HEVC) {
+        // AVI only lists HEVC in its unofficial tag table. Without a
+        // FourCC readers treat the compressed packets as raw bitmaps.
+        const char *mux = format->oformat->name;
+        if (!strcmp(mux, "avi")) picture->codecpar->codec_tag = MKTAG('H','E','V','C');
+        if (!strcmp(mux, "mp4") || !strcmp(mux, "mov"))
+            picture->codecpar->codec_tag = MKTAG('h','v','c','1');
+    }
+    return ret;
 }
 
-EMSCRIPTEN_KEEPALIVE int ika_mux_finish(AVFormatContext *format) {
-    return av_write_trailer(format);
+EMSCRIPTEN_KEEPALIVE int ika_mux_audio(const char *name, int rate, int bitrate, const char *settings,
+                                      int aac_config) {
+    sound = avformat_new_stream(format, NULL);
+    if (!sound) return AVERROR(ENOMEM);
+    sound->time_base = (AVRational){1, rate};
+    if (aac_config) {
+        // Shrimply AAC supplies encoded access units and AudioSpecificConfig.
+        AVCodecParameters *par = sound->codecpar;
+        par->codec_type = AVMEDIA_TYPE_AUDIO;
+        par->codec_id = AV_CODEC_ID_AAC;
+        par->profile = AV_PROFILE_AAC_LOW;
+        par->bit_rate = bitrate;
+        par->sample_rate = rate;
+        par->initial_padding = par->frame_size = 1024;
+        av_channel_layout_default(&par->ch_layout, 2);
+        par->extradata = av_mallocz(2 + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!par->extradata) return AVERROR(ENOMEM);
+        par->extradata_size = 2;
+        AV_WB16(par->extradata, aac_config);
+        return par->frame_size;
+    }
+    const AVCodec *codec = avcodec_find_encoder_by_name(name);
+    if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+    audio = avcodec_alloc_context3(codec);
+    if (!audio) return AVERROR(ENOMEM);
+    av_channel_layout_default(&audio->ch_layout, 2);
+    audio->sample_rate = rate;
+    audio->time_base = sound->time_base;
+    switch (codec->id) {
+    case AV_CODEC_ID_PCM_S16LE: case AV_CODEC_ID_FLAC:
+        audio->sample_fmt = AV_SAMPLE_FMT_S16;
+        break;
+    default:
+        audio->sample_fmt = codec->id == AV_CODEC_ID_OPUS ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_FLTP;
+        audio->bit_rate = bitrate;
+    }
+    int ret = open_encoder(audio, sound, settings);
+    if (ret < 0) return ret;
+    return audio->frame_size ? audio->frame_size : 4096;
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_subtitle(const char *language, const char *header) {
+    AVStream *stream = avformat_new_stream(format, NULL);
+    if (!stream) return AVERROR(ENOMEM);
+    stream->time_base = (AVRational){1, 1000};
+    if (*language) av_dict_set(&stream->metadata, "language", language, 0);
+    if (*header) {
+        const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_MOV_TEXT);
+        if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+        AVCodecContext *ctx = avcodec_alloc_context3(codec);
+        if (!ctx) return AVERROR(ENOMEM);
+        ctx->time_base = stream->time_base;
+        ctx->subtitle_header = (uint8_t *)av_strdup(header);
+        if (!ctx->subtitle_header) return AVERROR(ENOMEM);
+        ctx->subtitle_header_size = strlen(header);
+        int ret = open_encoder(ctx, stream, "");
+        avcodec_free_context(&ctx);
+        if (ret < 0) return ret;
+    } else {
+        stream->codecpar->codec_type = AVMEDIA_TYPE_SUBTITLE;
+        stream->codecpar->codec_id = !strcmp(format->oformat->name,"webm")
+            ? AV_CODEC_ID_WEBVTT : AV_CODEC_ID_SUBRIP;
+    }
+    return stream->index;
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_start(int repeat) {
+    if (!strcmp(format->oformat->name,"apng")) av_opt_set_int(format->priv_data,"plays",repeat ? 0 : 1,0);
+    if (!strcmp(format->oformat->name,"gif")) av_opt_set_int(format->priv_data,"loop",repeat ? 0 : -1,0);
+    return avformat_write_header(format, NULL);
+}
+
+static int write_encoded(AVStream *stream, AVRational time_base) {
+    packet->stream_index = stream->index;
+    av_packet_rescale_ts(packet, time_base, stream->time_base);
+    return av_interleaved_write_frame(format, packet);
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_packet(int index, uint8_t *data, int size, double start, double duration) {
+    AVStream *stream = index < 0 ? sound : format->streams[index];
+    int ret = av_new_packet(packet, size);
+    if (ret < 0) return ret;
+    memcpy(packet->data, data, size);
+    packet->pts = packet->dts = start;
+    packet->duration = duration;
+    packet->flags = AV_PKT_FLAG_KEY;
+    if (index < 0 && (start < 0 || duration < sound->codecpar->frame_size)) {
+        uint8_t *skip = av_packet_new_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, 10);
+        if (!skip) return AVERROR(ENOMEM);
+        memset(skip, 0, 10);
+        AV_WL32(skip, start < 0 ? (int)-start : 0);
+        AV_WL32(skip + 4, sound->codecpar->frame_size - (int)duration);
+    }
+    return write_encoded(stream, (AVRational){1, index < 0 ? sound->codecpar->sample_rate : 1000});
+}
+
+static int encode(AVCodecContext *ctx, AVStream *stream, AVFrame *input) {
+    int ret = avcodec_send_frame(ctx, input);
+    if (input) av_frame_unref(input);
+    if (ret < 0) return ret;
+    while ((ret = avcodec_receive_packet(ctx, packet)) >= 0) {
+        if (ctx == video && !packet->duration) packet->duration = 1;
+        ret = write_encoded(stream, ctx->time_base);
+        if (ret < 0) return ret;
+    }
+    return ret == AVERROR(EAGAIN) || ret == AVERROR_EOF ? 0 : ret;
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_picture(const uint8_t *data, int index) {
+    frame->format = video->pix_fmt;
+    frame->width = video->width;
+    frame->height = video->height;
+    frame->pts = index;
+    frame->duration = 1;
+    int ret = av_frame_get_buffer(frame, 0);
+    if (ret < 0) return ret;
+    if (video->pix_fmt == AV_PIX_FMT_PAL8) {
+        for (int y = 0; y < video->height; y++)
+            memcpy(frame->data[0] + y * frame->linesize[0], data + y * video->width, video->width);
+        memcpy(frame->data[1], data + video->width * video->height, AVPALETTE_SIZE);
+    } else {
+        const uint8_t *planes[4] = {data};
+        int strides[4] = {video->width * 4};
+        ret = sws_scale(scaler, planes, strides, 0, video->height, frame->data, frame->linesize);
+        if (ret < 0) return ret;
+    }
+    return encode(video, picture, frame);
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_samples(const float *input, int count, double start) {
+    frame->format = audio->sample_fmt;
+    frame->sample_rate = audio->sample_rate;
+    frame->ch_layout = audio->ch_layout;
+    frame->nb_samples = count;
+    frame->pts = start;
+    int ret = av_frame_get_buffer(frame, 0);
+    if (ret < 0) return ret;
+    for (int i = 0; i < count * 2; i++) {
+        float sample = av_clipf(input[i], -1, 1);
+        if (audio->sample_fmt == AV_SAMPLE_FMT_FLTP)
+            ((float *)frame->data[i%2])[i/2] = sample;
+        else if (audio->sample_fmt == AV_SAMPLE_FMT_FLT)
+            ((float *)frame->data[0])[i] = sample;
+        else
+            ((int16_t *)frame->data[0])[i] = lrintf(sample * INT16_MAX);
+    }
+    return encode(audio, sound, frame);
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_mux_finish(void) {
+    int ret = video ? encode(video, picture, NULL) : 0;
+    if (ret >= 0 && audio) ret = encode(audio, sound, NULL);
+    if (ret >= 0) ret = av_write_trailer(format);
+    return ret;
 }

@@ -696,16 +696,14 @@ pub(crate) fn normalize(
         } else {
             "audio_bitrate_kbps"
         };
-        let bitrate = values[key]
-            .as_u64()
-            .ok_or("Invalid audio bitrate")?
-            .to_string();
+        let bitrate = values[key].as_u64().ok_or("Invalid audio bitrate")?;
+        let selected = bitrate.to_string();
         if !field
             .choices
             .as_ref()
             .expect("choices")
             .iter()
-            .any(|c| c.value == bitrate)
+            .any(|c| c.value == selected)
         {
             return Err("The selected audio bitrate is unavailable".into());
         }

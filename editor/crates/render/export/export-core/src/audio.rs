@@ -1,130 +1,15 @@
 use crate::video::ExportProgress;
 use ffmpeg_next::{self as ffmpeg, format::Sample, format::sample::Type, packet::Mut as _, sys};
 use libc::EAGAIN;
-use serde::{Deserialize, Serialize};
 use shrimply_audio_engine::streaming;
 use shrimply_project_document::project::{AssetSnapshot, Project};
 use std::{collections::VecDeque, path::Path, time::Instant};
 
 const CHANNELS: usize = 2;
-pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
-pub const DEFAULT_BITRATE_KBPS: u32 = 192;
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpusBitrateMode {
-    #[default]
-    Variable,
-    Constrained,
-    Constant,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Bitrate {
-    Range([u32; 3]),
-    Choices(&'static [u32]),
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Codec {
-    #[default]
-    Opus,
-    ShrimplyAac,
-    Aac,
-    #[cfg(target_os = "macos")]
-    AudioToolboxAac,
-    Pcm,
-    Flac,
-    Mp3,
-    Vorbis,
-}
-
-const MP3_BITRATES: &[u32] = &[
-    32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
-];
+mod formats;
+pub use formats::*;
 
 impl Codec {
-    fn info(
-        self,
-    ) -> (
-        &'static str,
-        Option<(&'static str, Sample)>,
-        Option<Bitrate>,
-    ) {
-        let range = Some(Bitrate::Range([32, 512, 8]));
-        match self {
-            Self::Opus => ("Opus", Some(("libopus", Sample::F32(Type::Packed))), range),
-            Self::ShrimplyAac => ("Shrimply AAC", None, range),
-            Self::Aac => ("AAC", Some(("aac", Sample::F32(Type::Planar))), range),
-            #[cfg(target_os = "macos")]
-            Self::AudioToolboxAac => (
-                "AudioToolbox AAC",
-                Some(("aac_at", Sample::I16(Type::Packed))),
-                range,
-            ),
-            Self::Pcm => (
-                "PCM (16-bit)",
-                Some(("pcm_s16le", Sample::I16(Type::Packed))),
-                None,
-            ),
-            Self::Flac => ("FLAC", Some(("flac", Sample::I16(Type::Packed))), None),
-            Self::Mp3 => (
-                "MP3",
-                Some(("libmp3lame", Sample::F32(Type::Planar))),
-                Some(Bitrate::Choices(MP3_BITRATES)),
-            ),
-            Self::Vorbis => (
-                "Vorbis",
-                Some(("libvorbis", Sample::F32(Type::Planar))),
-                Some(Bitrate::Range([64, 256, 8])),
-            ),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        self.info().0
-    }
-    pub(crate) fn bitrate(self) -> Option<Bitrate> {
-        self.info().2
-    }
-    pub(crate) fn available(self) -> bool {
-        self.info()
-            .1
-            .is_none_or(|(name, _)| ffmpeg::codec::encoder::find_by_name(name).is_some())
-    }
-
-    pub(crate) fn sample_rates(self) -> Vec<u32> {
-        let rates = self
-            .info()
-            .1
-            .and_then(|(n, _)| ffmpeg::codec::encoder::find_by_name(n))
-            .and_then(|c| c.audio().ok())
-            .and_then(|c| c.rates());
-        if self == Self::Opus {
-            return rates.map_or_else(
-                || vec![DEFAULT_SAMPLE_RATE],
-                |r| r.map(|v| v as u32).collect(),
-            );
-        }
-        let advertised: &[u32] = match self {
-            Self::Mp3 => &[32_000, 44_100, DEFAULT_SAMPLE_RATE],
-            Self::Vorbis => &[44_100, DEFAULT_SAMPLE_RATE],
-            _ => &[44_100, DEFAULT_SAMPLE_RATE, 96_000],
-        };
-        rates.map_or_else(
-            || advertised.to_vec(),
-            |r| {
-                let supported: Vec<_> = r.map(|v| v as u32).collect();
-                advertised
-                    .iter()
-                    .copied()
-                    .filter(|v| supported.contains(v))
-                    .collect()
-            },
-        )
-    }
-
     pub(crate) fn open(
         self,
         sample_rate: u32,
@@ -163,7 +48,7 @@ impl Codec {
             .map_err(|e| format!("Configure {} audio encoder: {e}", codec.name()))?;
         encoder.set_rate(sample_rate as i32);
         encoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::STEREO);
-        encoder.set_format(sample_format);
+        encoder.set_format(sample_format.into());
         encoder.set_time_base(ffmpeg::Rational(1, sample_rate as i32));
         if bitrate_control.is_some() {
             encoder.set_bit_rate(bitrate as usize);
@@ -175,62 +60,6 @@ impl Codec {
             .open_as_with(codec, options)
             .map(Encoder::Ffmpeg)
             .map_err(|e| format!("Open {} audio encoder: {e}", codec.name()))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub enum Format {
-    Wav,
-    Flac,
-    Mp3,
-    Ogg,
-    #[default]
-    Opus,
-}
-
-impl Format {
-    pub const ALL: [Self; 5] = [Self::Opus, Self::Wav, Self::Flac, Self::Mp3, Self::Ogg];
-
-    fn info(self) -> (&'static str, &'static str, &'static str, &'static [Codec]) {
-        use Codec::*;
-        match self {
-            Self::Wav => ("wav", "WAV", "wav", &[Pcm]),
-            Self::Flac => ("flac", "FLAC", "flac", &[Flac]),
-            Self::Mp3 => ("mp3", "MP3", "mp3", &[Mp3]),
-            Self::Ogg => ("ogg", "Ogg", "ogg", &[Vorbis, Opus, Flac]),
-            Self::Opus => ("opus", "Opus", "ogg", &[Opus]),
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        self.info().0
-    }
-    pub fn label(self) -> &'static str {
-        self.info().1
-    }
-    pub fn audio_codecs(self) -> &'static [Codec] {
-        self.info().3
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct ExportSettings {
-    pub format: Format,
-    pub codec: Codec,
-    pub sample_rate: u32,
-    pub bitrate_kbps: u32,
-    pub opus_bitrate_mode: OpusBitrateMode,
-}
-
-impl From<Format> for ExportSettings {
-    fn from(format: Format) -> Self {
-        Self {
-            format,
-            codec: format.audio_codecs()[0],
-            sample_rate: DEFAULT_SAMPLE_RATE,
-            bitrate_kbps: DEFAULT_BITRATE_KBPS,
-            opus_bitrate_mode: OpusBitrateMode::default(),
-        }
     }
 }
 
@@ -260,7 +89,7 @@ pub fn export_with_progress(
     if total_frames == 0 {
         return Err("The selected audio has no duration.".into());
     }
-    let muxer = format.info().2;
+    let muxer = format.muxer();
     let temporary = crate::output::temporary_sibling(path)
         .map_err(|e| format!("Could not prepare audio export: {e}"))?;
     let mut rate = crate::video::progress::Rate::new();

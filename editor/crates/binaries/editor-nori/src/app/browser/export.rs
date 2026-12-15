@@ -1,7 +1,10 @@
 use super::*;
 use ika::gpu::{canvas::Canvas, scene::SurfacePresenter, wgpu};
 use panko_core::Time;
-use serde_json::{Value, json};
+use serde_json::json;
+use shrimply_export_core::{
+    audio, captions, media::Request, quantize_gif_rgba, shrimply_aac as aac,
+};
 use web_sys::OffscreenCanvas;
 
 #[wasm_bindgen(module = "/web/media.js")]
@@ -10,21 +13,19 @@ extern "C" {
     async fn encode(
         handle: Handle,
         size: Option<js_sys::Array>,
-        fps: f64,
-        bitrate: u32,
+        settings: &str,
+        subtitles: Array,
+        helpers: ExportHelpers,
         tracks: js_sys::Array,
         decoded: &js_sys::Map,
         duration: f64,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
+    async fn save_blob(handle: Handle, data: web_sys::Blob) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch)]
     fn ready(job: &JsValue) -> Result<bool, JsValue>;
     #[wasm_bindgen(catch)]
-    fn submit(
-        job: &JsValue,
-        canvas: Option<&OffscreenCanvas>,
-        timestamp: f64,
-        end: f64,
-    ) -> Result<(), JsValue>;
+    fn submit(job: &JsValue, canvas: Option<&OffscreenCanvas>, end: f64) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
     fn png_output(handle: Option<Handle>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
@@ -33,23 +34,60 @@ extern "C" {
     async fn finish(job: JsValue, save: bool) -> Result<(), JsValue>;
 }
 
-impl crate::app::export::Page {
-    pub(in crate::app) fn browser_schema(&self) -> Value {
-        let video = self.selected_audio.is_none();
-        let bitrate = &self.values["bitrate"];
-        let rate = bitrate
-            .as_u64()
-            .or_else(|| bitrate.as_str()?.parse().ok())
-            .unwrap_or(8)
-            .clamp(1, 100);
-        json!({"title":"Export WebM","filename":format!("{}.webm",self.project.name),"submit_label":"Export",
-        "groups":[{"label":"Video","visible":video}],"fields":[{"id":"bitrate","widget":"number","label":"Bitrate (Mbps)","value":rate,"range":[1,100,1],"visible":video,"group":"Video"}],
-        "values":{"bitrate":rate}})
+// Reuse the same quantizer and independent AAC-LC encoder as native export.
+#[wasm_bindgen]
+pub struct ExportHelpers {
+    aac: Option<Box<aac::Encoder>>,
+}
+
+#[wasm_bindgen]
+impl ExportHelpers {
+    pub fn gif(&self, rgba: &[u8], width: usize, height: usize, colors: u16) -> Vec<u8> {
+        let mut pixels = quantize_gif_rgba(rgba, width, height, colors);
+        pixels
+            .indices
+            .extend(pixels.palette.into_iter().flat_map(u32::to_le_bytes));
+        pixels.indices
+    }
+
+    pub fn aac_block(&mut self, samples: &[f32]) -> Option<Vec<u8>> {
+        let mut block = [[0.; 2]; aac::FRAME_SAMPLES];
+        block[..samples.len() / 2].copy_from_slice(samples.as_chunks::<2>().0);
+        self.aac.as_mut().expect("AAC encoder").encode(&block)
     }
 }
 
+fn subtitle_tracks(project: &project::Project, mov: bool) -> Result<Array, String> {
+    let tracks = Array::new();
+    for track in captions::exportable_tracks(project) {
+        let samples = Array::new();
+        let mut end = 0;
+        for item in &track.items {
+            if let Some(cue) = captions::subtitle_sample(item, end, mov)? {
+                end = cue.end;
+                samples.push(&Array::of3(
+                    &(cue.start as f64).into(),
+                    &((end - cue.start) as f64).into(),
+                    &js_sys::Uint8Array::from(&cue.data[..]),
+                ));
+            }
+        }
+        tracks.push(&Array::of2(
+            &track.language.as_deref().unwrap_or_default().into(),
+            &samples,
+        ));
+    }
+    Ok(tracks)
+}
+
 enum Output {
-    WebM { job: JsValue, decoded: js_sys::Map },
+    Media {
+        job: JsValue,
+        decoded: js_sys::Map,
+        clear: Color,
+        fps: panko_core::Fraction,
+        frame: u64,
+    },
     Png(JsValue),
 }
 
@@ -75,23 +113,111 @@ impl App {
             return Err("Stop recording before exporting".into());
         }
         let filename = page.filename.clone();
-        let project = page
-            .selected_audio
-            .as_ref()
-            .unwrap_or(&page.project)
-            .clone();
+        let request = page.request()?;
+        let extension = request.extension();
+        let inputs = self.export_inputs(&page.project);
+        if let Request::Subtitles(settings) = request {
+            let outputs = captions::prepare_export(&page.project, Path::new(&filename), settings)?;
+            self.file_task(
+                async move {
+                    let separate = outputs.len() > 1;
+                    for output in outputs {
+                        let name = output.path.to_str().ok_or("Invalid subtitle filename")?;
+                        let blob = web_sys::Blob::new_with_str_sequence(&Array::of1(
+                            &output.content.into(),
+                        ))
+                        .map_err(error)?;
+                        if separate {
+                            // A browser gesture can open only one native save picker.
+                            let file = File::new_with_blob_sequence(&Array::of1(&blob), name)
+                                .map_err(error)?;
+                            download_file(&file).map_err(error)?;
+                        } else {
+                            let handle = output_file(name, extension, inputs.clone()).await?;
+                            save_blob(handle, blob).await.map_err(error)?;
+                        }
+                    }
+                    Ok(())
+                },
+                |app, ()| {
+                    app.ui.dialog = None;
+                    Ok(())
+                },
+            );
+            return Ok(());
+        }
+        let mut options = page.values.clone();
+        let mut subtitles = Array::new();
+        let video = matches!(request, Request::Video(_));
+        let project = if video {
+            &page.project
+        } else {
+            page.selected_audio.as_ref().unwrap_or(&page.project)
+        }
+        .clone();
         let duration = project.duration();
         if duration <= Time::ZERO {
             return Err("Nothing to export".into());
         }
-        let bitrate =
-            page.values["bitrate"].as_u64().expect("normalized bitrate") as u32 * 1_000_000;
-        let video = page.selected_audio.is_none();
-        let inputs = self.export_inputs(&page.project);
-        let media = &self.active_editor()?.media;
-        let audio = media.export_audio(&project)?;
-        if !video && audio.length() == 0 {
-            return Err("No enabled audio selected".into());
+        let (fps, alpha, audio) = match request {
+            Request::Video(config) => {
+                let s = config.common;
+                let muxer = s.container.muxer();
+                options["muxer"] = json!(muxer);
+                options["video"] = json!(s.video_encoder.format().ffmpeg);
+                options["gop"] = json!(shrimply_export_core::video::video_gop(&s));
+                options["max_bitrate_kbps"] = json!(s.max_bitrate_kbps);
+                options["alpha"] = json!(s.background_alpha < 255);
+                if s.include_subtitles {
+                    let mov = matches!(muxer, "mov" | "mp4");
+                    subtitles = subtitle_tracks(&project, mov)?;
+                    if mov {
+                        options["header"] = json!(captions::MOV_TEXT_HEADER.to_str().unwrap());
+                    }
+                }
+                (
+                    s.fps,
+                    s.background_alpha,
+                    s.include_audio.then_some((
+                        s.audio_encoder,
+                        s.audio_sample_rate,
+                        s.audio_bitrate_kbps,
+                    )),
+                )
+            }
+            Request::Audio(s) => {
+                options["muxer"] = json!(s.format.muxer());
+                (
+                    project.fps,
+                    255,
+                    Some((s.codec, s.sample_rate, s.bitrate_kbps)),
+                )
+            }
+            Request::Subtitles(_) => unreachable!(),
+        };
+        let clear = Color::from_rgba8(0, 0, 0, alpha);
+        options["rate"] = json!([
+            project::fraction_numerator(fps),
+            project::fraction_denominator(fps)
+        ]);
+        let mut helpers = ExportHelpers { aac: None };
+        let mut tracks = Array::new();
+        if let Some((codec, rate, kbps)) = audio {
+            tracks = self.active_editor()?.media.export_audio(&project)?;
+            if tracks.length() == 0 {
+                if !video {
+                    return Err("No enabled audio selected".into());
+                }
+            } else {
+                if codec == audio::Codec::ShrimplyAac {
+                    let encoder = Box::new(aac::Encoder::new(rate, kbps * 1000)?);
+                    options["aac"] = json!(u16::from_be_bytes(encoder.configuration()));
+                    helpers.aac = Some(encoder);
+                }
+                options["audio"] = json!(codec.ffmpeg_name().unwrap_or("shrimply_aac"));
+                options["audio_bitrate_kbps"] = json!(kbps);
+                options["audio_sample_rate"] = json!(rate);
+            }
         }
         let size = video.then(|| {
             Array::of2(
@@ -99,18 +225,18 @@ impl App {
                 &project.canvas_size.height.into(),
             )
         });
-        let fps = panko_core::fraction_as_f64(project.fps);
         let video = video.then(|| self.output_surface(&project)).transpose()?;
         self.file_task(
             async move {
-                let handle = output_file(&filename, "webm", inputs).await?;
+                let handle = output_file(&filename, extension, inputs).await?;
                 let decoded = js_sys::Map::new();
                 let job = encode(
                     handle,
                     size,
-                    fps,
-                    bitrate,
-                    audio,
+                    &options.to_string(),
+                    subtitles,
+                    helpers,
+                    tracks,
                     &decoded,
                     duration.as_secs_f64(),
                 )
@@ -126,7 +252,13 @@ impl App {
                     next: Time::ZERO,
                     duration,
                     last_update: Instant::now(),
-                    output: Output::WebM { job, decoded },
+                    output: Output::Media {
+                        job,
+                        decoded,
+                        clear,
+                        fps,
+                        frame: 0,
+                    },
                 });
                 Ok(())
             },
@@ -227,7 +359,7 @@ impl App {
         self.file_task(
             async move {
                 match export.output {
-                    Output::WebM { job, .. } => finish(job, save).await.map_err(error),
+                    Output::Media { job, .. } => finish(job, save).await.map_err(error),
                     Output::Png(destination) => {
                         let (element, _surface) = export.video.expect("image output surface");
                         save_png(destination, save.then_some(&element))
@@ -278,11 +410,16 @@ impl App {
         };
         let mut state = player_state::snapshot(&editor.session.player_state);
         let (decoded, clear) = match &export.output {
-            Output::WebM { job, decoded } => {
+            Output::Media {
+                job,
+                decoded,
+                clear,
+                ..
+            } => {
                 if !ready(job).map_err(error)? {
                     return Ok(false);
                 }
-                (Some(decoded), Color::BLACK)
+                (Some(decoded), *clear)
             }
             Output::Png(_) => {
                 if editor.media.analysis_pending() {
@@ -312,10 +449,11 @@ impl App {
             if export.render.pending() {
                 return Ok(false);
             }
-            if project
-                .caption_tracks
-                .iter()
-                .any(|t| t.enabled && !t.items.is_empty())
+            if decoded.is_none()
+                && project
+                    .caption_tracks
+                    .iter()
+                    .any(|t| t.enabled && !t.items.is_empty())
             {
                 use shrimply_preview_interaction_nori::captions::{self, CaptionAppearance};
                 let prefs = preferences::snapshot(&self.preferences);
@@ -335,18 +473,27 @@ impl App {
                 return Ok(false);
             }
         }
-        let Output::WebM { job, .. } = &export.output else {
+        let Output::Media {
+            job, fps, frame, ..
+        } = &mut export.output
+        else {
             return Ok(true);
         };
-        export.next = state
-            .position
-            .saturating_add(project.frame_step())
-            .min(export.duration);
+        *frame += 1;
+        export.next = if export.video.is_some() {
+            panko_core::time_from_frame(*frame, *fps).ok_or("Export timestamp overflow")?
+        } else {
+            state.position.saturating_add(Time::from_fraction(1, 2))
+        }
+        .min(export.duration);
         submit(
             job,
             export.video.as_ref().map(|v| &v.0),
-            (state.position.as_nanos_i128() / 1000) as f64,
-            (export.next.as_nanos_i128() / 1000) as f64,
+            if export.next == export.duration {
+                f64::INFINITY
+            } else {
+                (export.next.as_nanos_i128() / 1000) as f64
+            },
         )
         .map_err(error)?;
         Ok(false)

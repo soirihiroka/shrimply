@@ -165,3 +165,41 @@ pub fn write_export(outputs: Vec<CaptionOutput>) -> Result<Vec<PathBuf>, String>
     }
     Ok(written)
 }
+
+pub const MOV_TEXT_HEADER: &std::ffi::CStr = c"[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Sans-serif,18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n";
+
+pub struct SubtitleSample {
+    pub start: i64,
+    pub end: i64,
+    pub data: Vec<u8>,
+}
+
+pub fn subtitle_sample(
+    item: &CaptionItem,
+    prev_end: i64,
+    mov_text: bool,
+) -> Result<Option<SubtitleSample>, String> {
+    let text = markup::plain_text(&item.text);
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let start = time_ticks(item.start, MILLIS_PER_SECOND)
+        .and_then(|t| i64::try_from(t).ok())
+        .ok_or("Subtitle start out of range")?
+        .max(prev_end);
+    let end = time_ticks(item.end, MILLIS_PER_SECOND)
+        .and_then(|t| i64::try_from(t).ok())
+        .ok_or("Subtitle end out of range")?
+        .max(start.checked_add(1).ok_or("Subtitle end out of range")?);
+    let data = if mov_text {
+        let len =
+            u16::try_from(text.len()).map_err(|_| "MP4 subtitle text exceeds the sample limit")?;
+        let mut sample = len.to_be_bytes().to_vec();
+        sample.extend_from_slice(text.as_bytes());
+        sample
+    } else {
+        escape_cue_text(&text).into_bytes()
+    };
+
+    Ok(Some(SubtitleSample { start, end, data }))
+}

@@ -16,16 +16,20 @@ fn items(value: &Value) -> &[Value] {
 }
 #[cfg(target_os = "android")]
 use shrimply_export_core::android as backend;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_export_core::project;
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 use shrimply_export_core::vulkan as backend;
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_export_core::{
-    media::Request,
-    project::{self, Project},
-    video::settings::schema_for,
-};
+use shrimply_export_core::{media::Request, project::Project, video::settings::schema_for};
 #[cfg(target_arch = "wasm32")]
-use shrimply_project_document::project::Project;
+mod backend {
+    use shrimply_export_core::video::settings::Encoders;
+    pub fn settings_backend() -> &'static Encoders {
+        static ENCODERS: std::sync::LazyLock<Encoders> =
+            std::sync::LazyLock::new(|| Encoders::probe(|_| true));
+        &ENCODERS
+    }
+}
 
 pub(super) struct Page {
     pub(super) project: Project,
@@ -34,9 +38,8 @@ pub(super) struct Page {
     pub(super) filename: String,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Page {
-    fn request(&self) -> Result<Request, String> {
+    pub(super) fn request(&self) -> Result<Request, String> {
         Request::parse(&self.project, &self.values, backend::settings_backend())
     }
 }
@@ -47,14 +50,11 @@ impl Dialog {
         if let Some((id, value)) = change {
             page.values[id] = value.clone();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         let mut schema = schema_for(
             &page.project,
             backend::settings_backend(),
             Some(&page.values),
         );
-        #[cfg(target_arch = "wasm32")]
-        let mut schema = page.browser_schema();
         self.title = text(&schema, "title").into();
         page.filename = text(&schema, "filename").into();
         page.values = schema["values"].take();
