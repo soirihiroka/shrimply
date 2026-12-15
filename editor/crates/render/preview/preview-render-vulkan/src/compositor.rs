@@ -358,6 +358,7 @@ fn render_layer(
         return Ok(rendered);
     }
     let mut generated_region = None;
+    let mut generated_opaque = false;
     let buffer = match &layer.source {
         Source::Image(image) => compositor.sources.image(&compositor.renderer, image)?,
         Source::LivePreview(frame) => match &frame.pixels {
@@ -374,13 +375,14 @@ fn render_layer(
         Source::Generated(frame) => {
             let extent = layer
                 .canvas_extent(viewport_canvas.unwrap_or(true) && frame.canvas_bounds_supported());
-            let (buffer, region) = crate::ebi::render_generated(
+            let (buffer, region, opaque) = crate::ebi::render_generated(
                 &mut compositor.renderer,
                 &mut compositor.ebi_gpu,
                 frame,
                 extent,
                 submissions,
             )?;
+            generated_opaque = opaque;
             generated_region = (extent != CanvasExtent::Full).then_some(region);
             buffer
         }
@@ -407,7 +409,7 @@ fn render_layer(
             &mut compositor.layered_sources,
             submissions,
             |renderer, frame, subs| {
-                let (buf, region) = crate::ebi::render_generated(
+                let (buf, region, _) = crate::ebi::render_generated(
                     renderer,
                     &mut compositor.ebi_gpu,
                     frame,
@@ -460,7 +462,7 @@ fn render_layer(
             },
             submissions,
         )?;
-        if matches!(layer.source, Source::Video(_)) && !layer.has_effects() {
+        if (matches!(layer.source, Source::Video(_)) || generated_opaque) && !layer.has_effects() {
             parameters.kind = LayerKind::RgbaOpaque;
         }
         (parameters, buffer)

@@ -20,7 +20,7 @@ pub(super) fn render_generated(
     frame: &GeneratedFrame,
     extent: CanvasExtent,
     submissions: &mut Vec<Submission>,
-) -> Result<(Buffer, Region), String> {
+) -> Result<(Buffer, Region, bool), String> {
     let state = output.get_or_insert_with(|| Output {
         ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
         canvases: CanvasCache::default(),
@@ -28,8 +28,8 @@ pub(super) fn render_generated(
         uses_in_batch: 0,
     });
     let key = frame.canvas_key(extent);
-    if let Some(cached) = state.canvases.get(key.as_ref()) {
-        return Ok(cached);
+    if let Some((buffer, region)) = state.canvases.get(key.as_ref()) {
+        return Ok((buffer, region, false));
     }
     let batch_gen = renderer.batch_generation();
     if state.batch_gen != batch_gen {
@@ -43,10 +43,13 @@ pub(super) fn render_generated(
         state.uses_in_batch = 0;
     }
     state.uses_in_batch += 1;
-    let (view, region) = match &frame.visual {
+    let (view, region, opaque) = match &frame.visual {
         Source::Canvas(_) => {
             let (canvas, region) = frame.record_canvas(extent)?.expect("generated canvas");
-            (state.ebi.record_canvas_region(&canvas, region)?, region)
+            let view = renderer.encode_with_batch("Ika canvas frame", |encoder| {
+                state.ebi.encode_canvas_region(encoder, &canvas, region)
+            })?;
+            (view, region, false)
         }
         Source::Ebi(visual) => {
             let frames = visual.video_frames();
@@ -62,28 +65,35 @@ pub(super) fn render_generated(
                 };
                 inputs.push((input.frame.id(), view));
             }
-            let view = {
+            let (view, opaque) = {
                 let _m = shrimply_profiling::measure("Vulkan rendering / Ebi render_premultiplied");
-                state.ebi.render_premultiplied(
-                    visual,
-                    frame.render_size,
-                    frame.canvas_size,
-                    &frame.operations,
-                    inputs,
-                )?
+                renderer.encode_with_batch("Ika Ebi frame", |encoder| {
+                    state.ebi.encode_premultiplied(
+                        encoder,
+                        visual,
+                        frame.render_size,
+                        frame.canvas_size,
+                        &frame.operations,
+                        inputs,
+                    )
+                })?
             };
             let size = frame.render_size;
-            (view, Region::full([size.width.max(1), size.height.max(1)]))
+            (
+                view,
+                Region::full([size.width.max(1), size.height.max(1)]),
+                opaque,
+            )
         }
     };
     let (buffer, submission) = {
         let _m = shrimply_profiling::measure("Vulkan rendering / Ebi pack_texture_view");
-        renderer.pack_texture_view(&view)?
+        renderer.pack_texture_view_opaque(&view, opaque)?
     };
     submissions.push(submission);
-    let result = (buffer, region);
+    let result = (buffer.clone(), region);
     state.canvases.insert(key, &result, result.0.len());
-    Ok(result)
+    Ok((buffer, region, opaque))
 }
 
 pub(super) struct Output {

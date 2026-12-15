@@ -190,3 +190,11 @@ float4 spatial_opaque(Vertex input) : SV_Target {
 Transparency translucent(Vertex input) {
     return spatial_translucent_color(shade(input), input.position.z);
 }
+
+[shader("fragment")]
+float4 solid_fragment(Vertex input) : SV_Target {
+    let draw = draws[input.draw];
+    let c = stops[draw.stops.x].color;
+    let a = c.a * draw.axis_opacity.w;
+    return float4(c.rgb * a, a);
+}

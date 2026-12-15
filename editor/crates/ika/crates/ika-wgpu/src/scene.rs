@@ -87,6 +87,7 @@ enum DrawKind {
     Geometry {
         texture: Arc<wgpu::BindGroup>,
         coverage: Coverage,
+        solid_fast: bool,
     },
     Stroke {
         path: Arc<CachedStroke>,
@@ -115,6 +116,10 @@ impl Draw {
                 unreachable!("materials render in flat layers")
             }
         }
+    }
+
+    fn is_solid_fast(&self) -> bool {
+        matches!(self.kind, DrawKind::Geometry { solid_fast: true, .. })
     }
 
     fn material(&self) -> Option<&materials::Prepared> {
@@ -308,6 +313,7 @@ pub struct GpuRenderer {
     format: wgpu::TextureFormat,
     geometry_shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
+    solid_pipeline: wgpu::RenderPipeline,
     backdrop_composite: std::cell::OnceCell<wgpu::RenderPipeline>,
     spatial_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     stroke_pipeline: Option<wgpu::RenderPipeline>,
@@ -367,6 +373,17 @@ impl GpuRenderer {
             format,
             gpu::texture_binding(true, false),
         );
+        let solid_pipeline = gpu::render_pipeline(
+            &device,
+            "Ika solid geometry",
+            Some(&layout),
+            &geometry_shader,
+            ("vertex", "solid_fragment"),
+            Some(Vertex::LAYOUT),
+            None,
+            &[Some(color_target(format))],
+            FLAT_SAMPLES,
+        );
         let clamp = [AddressMode::ClampToEdge; 2];
         let sampler = gpu::sampler(&device, "Ika nearest image", false, false, clamp);
         let linear_sampler = gpu::sampler(&device, "Ika linear image", true, false, clamp);
@@ -400,6 +417,7 @@ impl GpuRenderer {
             format,
             geometry_shader,
             pipeline,
+            solid_pipeline,
             backdrop_composite: Default::default(),
             spatial_pipeline: Default::default(),
             stroke_pipeline: None,
@@ -579,6 +597,35 @@ impl GpuRenderer {
         clear: wgpu::Color,
         textures: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ika frame"),
+            });
+        self.encode_with_inputs_into(&mut encoder, size, commands, target, clear, textures)?;
+        self.submit(encoder)
+    }
+
+    pub fn encode_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> Result<(), String> {
+        self.encode_region_into(encoder, Region::full(size), commands, target, clear)
+    }
+
+    pub fn encode_with_inputs_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+        textures: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
+    ) -> Result<(), String> {
         for (id, view) in textures {
             let normalized = matches!(
                 view.texture().format(),
@@ -586,7 +633,7 @@ impl GpuRenderer {
             );
             self.input_textures.insert(id, (view, normalized));
         }
-        let result = self.render(size, commands, target, clear);
+        let result = self.encode_into(encoder, size, commands, target, clear);
         self.input_textures.clear();
         result
     }
@@ -623,9 +670,26 @@ impl GpuRenderer {
         target: &wgpu::TextureView,
         clear: wgpu::Color,
     ) -> Result<wgpu::CommandEncoder, String> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ika frame"),
+            });
+        self.encode_region_into(&mut encoder, region, commands, target, clear)?;
+        Ok(encoder)
+    }
+
+    pub fn encode_region_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        region: Region,
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> Result<(), String> {
         self.sync_cache_budget();
         let mut frame = std::mem::take(&mut self.frame);
-        let result = self.encode_frame(region, commands, target, clear, &mut frame);
+        let result = self.encode_frame(encoder, region, commands, target, clear, &mut frame);
         // Keep only TextureView bind groups referenced in this frame so transient
         // views drop promptly while steady textures reuse their BindGroup.
         self.prev_texture_bindings.clear();
@@ -641,23 +705,19 @@ impl GpuRenderer {
 
     fn encode_frame(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         region: Region,
         commands: &[impl DrawCommand],
         target: &wgpu::TextureView,
         clear: wgpu::Color,
         frame: &mut FrameData,
-    ) -> Result<wgpu::CommandEncoder, String> {
+    ) -> Result<(), String> {
         let size = region.size;
         crate::check_dimensions(&self.device, size)?;
         self.materials.begin_frame();
         self.meshes.begin_frame();
         // Child render passes resolve before the parent draws their textures.
         let mut root = Vec::with_capacity(commands.len());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Ika frame"),
-            });
         let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
         self.collect(
             commands,
@@ -665,7 +725,7 @@ impl GpuRenderer {
             uses_backdrop,
             frame,
             &mut root,
-            &mut encoder,
+            encoder,
         )?;
         check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
@@ -760,7 +820,7 @@ impl GpuRenderer {
                 wgpu::Color::TRANSPARENT
             };
             let Some([width, height]) = pass.depth else {
-                flat.render(&mut encoder, index_pass, clear, None, 0);
+                flat.render(encoder, index_pass, clear, None, 0);
                 continue;
             };
             let translucent = pass
@@ -797,7 +857,7 @@ impl GpuRenderer {
                     store,
                 ))];
                 let mut gpu_pass = gpu::render_pass(
-                    &mut encoder,
+                    encoder,
                     "Ika layer",
                     &color,
                     Some(gpu::depth_attachment(&depth.view, LoadOp::Clear(1.), store)),
@@ -831,7 +891,7 @@ impl GpuRenderer {
                 {
                     let color = layer.attachments();
                     let mut gpu_pass = gpu::render_pass(
-                        &mut encoder,
+                        encoder,
                         "Ika translucent geometry",
                         &color,
                         Some(gpu::depth_attachment(
@@ -853,16 +913,16 @@ impl GpuRenderer {
                 }
                 composite.draw(
                     &self.device,
-                    &mut encoder,
+                    encoder,
                     &layer,
                     &msaa.view,
                     &pass.target,
                     [width, height],
                 );
             }
-            self.apply_filter(&mut encoder, pass);
+            self.apply_filter(encoder, pass);
         }
-        Ok(encoder)
+        Ok(())
     }
 
     fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
@@ -967,6 +1027,7 @@ impl GpuRenderer {
                             indices,
                             self.white.clone(),
                             coverage,
+                            false,
                             materials::geometry_screen_rect(geometry, region),
                         );
                         continue;
@@ -1106,7 +1167,16 @@ impl GpuRenderer {
                             (group, 1, None)
                         }
                     };
+                    let paints_before = frame.paints.len();
                     let indices = push(frame, mode, uv)?;
+                    let solid_fast = !indices.is_empty()
+                        && frame.paints.len() > paints_before
+                        && frame.paints[paints_before..].iter().all(|p| {
+                            p.image[0] == 0
+                                && p.stops[1] <= p.stops[0] + 1
+                                && p.clips[0] == p.clips[1]
+                                && p.normal[3] == 0.0
+                        });
                     let coverage = if mode == 3 && geometry.depth.is_some() {
                         Coverage::Mixed
                     } else {
@@ -1117,6 +1187,7 @@ impl GpuRenderer {
                         indices,
                         image,
                         coverage,
+                        solid_fast,
                         materials::geometry_screen_rect(geometry, region),
                     );
                 }
@@ -1334,6 +1405,7 @@ impl GpuRenderer {
                         indices,
                         image,
                         coverage,
+                        false,
                         materials::geometry_screen_rect(geometry, region),
                     );
                 }
@@ -1463,6 +1535,7 @@ impl GpuRenderer {
                             frame.composite(opacity, region, child_region, child_target)?,
                             image,
                             Coverage::Opaque,
+                            false,
                             materials::region_rect_in_pass(region, child_region, 2),
                         );
                     }
@@ -1933,6 +2006,7 @@ fn append_draw(
     indices: Range<u32>,
     texture: Arc<wgpu::BindGroup>,
     coverage: Coverage,
+    solid_fast: bool,
     screen_bounds: [u32; 4],
 ) {
     if indices.is_empty() {
@@ -1942,17 +2016,23 @@ fn append_draw(
         && let DrawKind::Geometry {
             texture: previous,
             coverage: previous_coverage,
+            solid_fast: previous_solid,
         } = &last.kind
         && Arc::ptr_eq(previous, &texture)
         && last.indices.end == indices.start
         && *previous_coverage == coverage
+        && *previous_solid == solid_fast
     {
         last.indices.end = indices.end;
         last.screen_bounds = materials::rect_union(last.screen_bounds, screen_bounds);
     } else {
         draws.push(Draw {
             indices,
-            kind: DrawKind::Geometry { texture, coverage },
+            kind: DrawKind::Geometry {
+                texture,
+                coverage,
+                solid_fast,
+            },
             screen_bounds,
         });
     }

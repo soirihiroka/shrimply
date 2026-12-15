@@ -317,11 +317,26 @@ impl Compositor {
                     &mut submissions,
                 )?;
             }
-            effects::composite_into(
+            let layer0_exclusive = !layers.is_empty()
+                && plan.layers.first().is_some_and(|layer| {
+                    matches!(
+                        &layer.source,
+                        Source::Generated(frame)
+                            if !frame.canvas_bounds_supported()
+                                && frame
+                                    .canvas_key(shrimply_visual_core::generated::CanvasExtent::Full)
+                                    .is_none()
+                    )
+                })
+                && scope
+                    .as_ref()
+                    .is_none_or(|(_, b)| b.raw_id() != layers[0].1.raw_id());
+            effects::composite_into_in_place(
                 &mut self.renderer,
                 &layers,
                 output,
                 background,
+                layer0_exclusive,
                 &mut submissions,
             )?
         };

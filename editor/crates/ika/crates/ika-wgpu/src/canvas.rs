@@ -1418,6 +1418,22 @@ impl Canvas {
         renderer.render(self.size, &self.recorded()?.items, target, gpu_color(clear))
     }
 
+    pub fn encode_into(
+        &self,
+        renderer: &mut GpuRenderer,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clear: Color,
+    ) -> Result<(), String> {
+        renderer.encode_into(
+            encoder,
+            self.size,
+            &self.recorded()?.items,
+            target,
+            gpu_color(clear),
+        )
+    }
+
     pub(crate) fn render_with_copy(
         &self,
         renderer: &mut GpuRenderer,
@@ -1465,6 +1481,30 @@ impl Canvas {
             return Err("Backdrop-dependent Ika recordings require a full target".into());
         }
         renderer.render_region(region, &recording.items, target, wgpu::Color::TRANSPARENT)
+    }
+
+    pub fn encode_region_into(
+        &self,
+        renderer: &mut GpuRenderer,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        region: Region,
+    ) -> Result<(), String> {
+        let texture = target.texture();
+        if !region.fits(self.size) || region.size != [texture.width(), texture.height()] {
+            return Err("Ika recording region and render target dimensions do not match".into());
+        }
+        let recording = self.recorded()?;
+        if region != Region::full(self.size) && reads_backdrop(&recording.items) {
+            return Err("Backdrop-dependent Ika recordings require a full target".into());
+        }
+        renderer.encode_region_into(
+            encoder,
+            region,
+            &recording.items,
+            target,
+            wgpu::Color::TRANSPARENT,
+        )
     }
 
     /// Read an RGBA frame with straight alpha.

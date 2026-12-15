@@ -351,6 +351,17 @@ pub(crate) enum Command {
     Replay(Arc<Recording>),
 }
 
+impl Command {
+    pub(crate) fn preserves_opaque_alpha(&self) -> bool {
+        match self {
+            Self::Draw(draw) => !matches!(&draw.payload, Payload::Surface(_)),
+            Self::Canvas { .. } | Self::Mesh(..) | Self::Layer { .. } => true,
+            Self::Replay(recording) => recording.preserves_opaque_alpha,
+        }
+    }
+
+}
+
 impl render::DrawCommand for Command {
     fn draw_command(&self) -> render::Command<'_, Self> {
         match self {

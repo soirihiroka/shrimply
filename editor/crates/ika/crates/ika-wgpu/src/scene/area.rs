@@ -9,7 +9,8 @@ use std::{
     sync::Arc,
 };
 
-const WIDTH: usize = 64;
+const WIDTH: usize = 16;
+const LOCAL_MAX_WIDTH: f32 = 48.;
 const ROWS: usize = 4;
 const MAX_EDGES: usize = 32 * 1024 * 1024 / size_of::<[f32; 4]>();
 const HAS_EDGE: u32 = 1;
@@ -1024,7 +1025,7 @@ impl FrameData {
             && local_h > 0.
             && local_w <= 2048.
             && local_h <= 1024.
-            && (local_w <= WIDTH as f32 || (fill.edges.len() <= 48 && local_h <= 512.))
+            && ((local_w <= LOCAL_MAX_WIDTH && fill.edges.len() <= 64) || (fill.edges.len() <= 48 && local_h <= 512.))
         {
             let sx0 = shift.x.floor().clamp(0., size.x);
             let sx1 = (shift.x + local_w + 1e-3).ceil().clamp(0., size.x);

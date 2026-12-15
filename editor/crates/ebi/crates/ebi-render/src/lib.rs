@@ -108,6 +108,8 @@ pub struct Recording {
     work: usize,
     bytes: usize,
     has_video: bool,
+    pub(crate) clear: [f32; 4],
+    pub(crate) preserves_opaque_alpha: bool,
     pub(crate) backdrop: bool,
     pub(crate) commands: Vec<draw::Command>,
     element_tree: OnceLock<Arc<[RenderedElement]>>,
@@ -120,6 +122,7 @@ impl Recording {
         work: usize,
         commands: Vec<draw::Command>,
         has_video: bool,
+        clear: [f32; 4],
     ) -> Self {
         let mut seen_textures = Vec::new();
         let bytes = std::mem::size_of::<Self>()
@@ -130,6 +133,9 @@ impl Recording {
         let backdrop = commands
             .iter()
             .any(ika::gpu::scene::DrawCommand::reads_backdrop);
+        let preserves_opaque_alpha = commands
+            .iter()
+            .all(draw::Command::preserves_opaque_alpha);
         Self {
             width,
             height,
@@ -137,10 +143,16 @@ impl Recording {
             work,
             bytes,
             has_video,
+            clear,
+            preserves_opaque_alpha,
             backdrop,
             commands,
             element_tree: OnceLock::new(),
         }
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        self.clear[3] >= 1.0 && self.preserves_opaque_alpha
     }
 
     pub fn overlay(base: Arc<Self>, overlay: Arc<Self>) -> Result<Self, String> {
@@ -151,7 +163,19 @@ impl Recording {
             .work
             .checked_add(overlay.work)
             .ok_or("Ebi overlay work overflow")?;
+        if overlay.clear[3] >= 1.0 {
+            return Ok(Self::new(
+                overlay.width,
+                overlay.height,
+                Instant::now(),
+                overlay.work,
+                vec![draw::Command::Replay(overlay.clone())],
+                overlay.has_video,
+                overlay.clear,
+            ));
+        }
         let has_video = base.has_video || overlay.has_video;
+        let clear = base.clear;
         Ok(Self::new(
             base.width,
             base.height,
@@ -159,6 +183,7 @@ impl Recording {
             work,
             vec![draw::Command::Replay(base), draw::Command::Replay(overlay)],
             has_video,
+            clear,
         ))
     }
 
@@ -280,6 +305,7 @@ impl Renderer {
             options.max_work - drawing.work,
             drawing.commands,
             has_video,
+            [0.0; 4],
         ))
     }
 
@@ -544,7 +570,7 @@ impl Renderer {
             let _ = self.video.prewarm(scene, time, false);
         }
         self.video.end_frame();
-        let (work, commands) = drawn?;
+        let (work, commands, clear) = drawn?;
         let recording = Arc::new(Recording::new(
             options.width,
             options.height,
@@ -552,6 +578,7 @@ impl Renderer {
             work,
             commands,
             scene.has_video,
+            clear,
         ));
         if !scene.has_video {
             self.recordings

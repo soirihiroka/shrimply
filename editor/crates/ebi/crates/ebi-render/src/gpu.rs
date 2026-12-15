@@ -6,6 +6,16 @@ use ika::gpu::{canvas::Canvas, scene};
 pub use ika::gpu::wgpu;
 
 impl Recording {
+    pub fn clear_color(&self) -> wgpu::Color {
+        let [r, g, b, a] = self.clear;
+        wgpu::Color {
+            r: f64::from(r * a),
+            g: f64::from(g * a),
+            b: f64::from(b * a),
+            a: f64::from(a),
+        }
+    }
+
     /// Submit to the host's existing Ika pipeline and resource caches.
     pub fn render_on(
         &self,
@@ -16,7 +26,7 @@ impl Recording {
             [self.width, self.height],
             &self.commands,
             target,
-            wgpu::Color::TRANSPARENT,
+            self.clear_color(),
         )
     }
 }
@@ -89,7 +99,58 @@ impl GpuRenderer {
             [recording.width, recording.height],
             &recording.commands,
             target,
-            wgpu::Color::TRANSPARENT,
+            recording.clear_color(),
+            inputs,
+        )
+    }
+
+    pub fn encode_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        recording: &Recording,
+        target: &wgpu::TextureView,
+    ) -> Result<(), String> {
+        self.0.encode_into(
+            encoder,
+            [recording.width, recording.height],
+            &recording.commands,
+            target,
+            recording.clear_color(),
+        )
+    }
+
+    pub fn encode_canvas_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        canvas: &Canvas,
+        target: &wgpu::TextureView,
+    ) -> Result<(), String> {
+        canvas.encode_into(&mut self.0, encoder, target, panko::Color::TRANSPARENT)
+    }
+
+    pub fn encode_canvas_region_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        canvas: &Canvas,
+        target: &wgpu::TextureView,
+        region: scene::Region,
+    ) -> Result<(), String> {
+        canvas.encode_region_into(&mut self.0, encoder, target, region)
+    }
+
+    pub fn encode_with_inputs_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        recording: &Recording,
+        target: &wgpu::TextureView,
+        inputs: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
+    ) -> Result<(), String> {
+        self.0.encode_with_inputs_into(
+            encoder,
+            [recording.width, recording.height],
+            &recording.commands,
+            target,
+            recording.clear_color(),
             inputs,
         )
     }
@@ -122,7 +183,7 @@ impl GpuRenderer {
         let (readback, _) = self.0.copy_frame(
             [recording.width, recording.height],
             &recording.commands,
-            wgpu::Color::TRANSPARENT,
+            recording.clear_color(),
         )?;
         readback.ready().await?;
         readback.into_straight_pixels()
@@ -146,10 +207,12 @@ pub(crate) fn read_frame(
 ) -> Result<crate::Frame, String> {
     let started = crate::Instant::now();
     let [width, height] = [recording.width, recording.height];
-    let clear = if opaque {
+    let clear = if recording.clear[3] >= 1.0 {
+        recording.clear_color()
+    } else if opaque {
         wgpu::Color::BLACK
     } else {
-        wgpu::Color::TRANSPARENT
+        recording.clear_color()
     };
     let readback = scene::copy_headless_frame([width, height], &recording.commands, clear)?;
     let rgba = if opaque {

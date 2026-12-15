@@ -1300,6 +1300,7 @@ impl<'a> FlatFrame<'a> {
                         texture: backdrop
                             .image_bind(|| gpu.bind_image(&gpu.sampler, &backdrop.view)),
                         coverage: Coverage::Opaque,
+                        solid_fast: false,
                     },
                     screen_bounds: [0; 4],
                 };
@@ -1493,8 +1494,13 @@ impl<'a> FlatFrame<'a> {
             if let Some(material) = draw.material() {
                 self.draw_material(pass, state, draw, material, None, None);
             } else {
+                let pipeline = if draw.is_solid_fast() {
+                    &self.renderer.solid_pipeline
+                } else {
+                    &self.renderer.pipeline
+                };
                 self.buffers
-                    .draw_one(pass, state, &self.renderer.pipeline, draw, None, false);
+                    .draw_one(pass, state, pipeline, draw, None, false);
             }
         }
     }

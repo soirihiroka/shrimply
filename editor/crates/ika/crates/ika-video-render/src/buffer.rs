@@ -48,7 +48,7 @@ impl Buffer {
         self.0.id
     }
 
-    pub(crate) fn raw_id(&self) -> u64 {
+    pub fn raw_id(&self) -> u64 {
         self.0
             .raw
             .as_ref()

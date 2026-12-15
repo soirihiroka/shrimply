@@ -623,6 +623,27 @@ impl Renderer {
         created
     }
 
+    pub fn encode_with_batch<T>(
+        &self,
+        label: &str,
+        encode: impl FnOnce(&mut wgpu::CommandEncoder) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self.batch.lock().expect("frame batch poisoned");
+        if let Some(batch) = guard.as_mut() {
+            let (encoder, _) = batch.encoder_and_keepalive(&self.device.device);
+            return encode(encoder);
+        }
+        drop(guard);
+        let mut encoder = self
+            .device
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let result = encode(&mut encoder)?;
+        let _ = Submission::submit(self.device.clone(), encoder.finish());
+        self.reset_uniform_cursor();
+        Ok(result)
+    }
+
     pub(crate) fn with_encoder(
         &self,
         label: &str,
@@ -673,16 +694,54 @@ impl Renderer {
         &self,
         source: &wgpu::TextureView,
     ) -> Result<(Buffer, Submission), String> {
-        let size = source.texture().size();
+        self.pack_texture_view_opaque(source, false)
+    }
+
+    pub fn pack_texture_view_opaque(
+        &self,
+        source: &wgpu::TextureView,
+        opaque: bool,
+    ) -> Result<(Buffer, Submission), String> {
+        let texture = source.texture();
+        let size = texture.size();
         let output = self.allocate(checked_rgba_bytes(
             size.width,
             size.height,
             "Packed texture",
         )?)?;
+        let bytes_per_row = size.width.saturating_mul(4);
+        let direct_dma = opaque
+            && texture.format() == wgpu::TextureFormat::Rgba8Unorm
+            && texture.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            && bytes_per_row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let submission = self.with_encoder("Ika pack texture", |encoder, keepalive| {
-            self.device
-                .compositor()
-                .pack_rgba(&self.device.device, encoder, source, output.raw());
+            if direct_dma {
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: output.raw(),
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(bytes_per_row),
+                            rows_per_image: Some(size.height),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: size.width,
+                        height: size.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            } else {
+                self.device
+                    .compositor()
+                    .pack_rgba(&self.device.device, encoder, source, output.raw());
+            }
             if let Some(keepalive) = keepalive {
                 keepalive.push(output.clone());
             }
@@ -1098,6 +1157,23 @@ impl Renderer {
         self.composite_buffers_with_transforms(layers, &[], width, height, background)
     }
 
+    pub fn composite_buffers_in_place(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        width: u32,
+        height: u32,
+        background: u32,
+        layer0_exclusive: bool,
+    ) -> Result<Frame, String> {
+        self.composite_region_inner(
+            layers,
+            &[],
+            Region::full([width, height]),
+            background,
+            layer0_exclusive,
+        )
+    }
+
     pub fn composite_buffers_with_transforms(
         &mut self,
         layers: &[(Nv12LayerParams, Buffer)],
@@ -1121,15 +1197,26 @@ impl Renderer {
         region: Region,
         background: u32,
     ) -> Result<Frame, String> {
+        self.composite_region_inner(layers, transforms, region, background, false)
+    }
+
+    fn composite_region_inner(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        transforms: &[panko::Mat3],
+        region: Region,
+        background: u32,
+        layer0_exclusive: bool,
+    ) -> Result<Frame, String> {
         let [width, height] = region.size;
         let bytes = checked_rgba_bytes(width, height, "Composite output")?;
-        let output = self.allocate(bytes)?;
         let count = width * height;
         let visible: Vec<&(Nv12LayerParams, Buffer)> = layers
             .iter()
             .filter(|(p, _)| p.opacity > 0.0 && p.source_width > 0 && p.source_height > 0)
             .collect();
         if visible.is_empty() {
+            let output = self.allocate(bytes)?;
             let mut args = self.arguments("clear_canvas")?;
             args.set_buffer("output", &output)?
                 .set_val("output_count", count)?
@@ -1177,6 +1264,17 @@ impl Renderer {
                 && p.sample_method.samples_texel_centers_exactly()
                 && buf.len() >= bytes
         });
+        let layer0_in_place = layer0_direct_copy
+            && layer0_exclusive
+            && std::ptr::eq(visible[0], &layers[0])
+            && !visible[1..]
+                .iter()
+                .any(|(_, b)| b.raw_id() == visible[0].1.raw_id());
+        let output = if layer0_in_place {
+            visible[0].1.clone()
+        } else {
+            self.allocate(bytes)?
+        };
         let mut stages = Vec::with_capacity(visible.len());
         let start_index = if layer0_direct_copy { 1 } else { 0 };
         for (index, (params, buffer)) in visible.iter().enumerate().skip(start_index) {
@@ -1251,7 +1349,9 @@ impl Renderer {
                 .set_val("background", background)?;
             stages.push((args, [dst_w as usize, dst_h as usize, 1]));
         }
-        let submission = if layer0_direct_copy {
+        let submission = if layer0_in_place {
+            self.dispatch_batch_extents(stages.iter().map(|(args, extent)| (args, *extent)))?
+        } else if layer0_direct_copy {
             let src_buf = visible[0].1.clone();
             let active: Vec<_> = stages
                 .iter()

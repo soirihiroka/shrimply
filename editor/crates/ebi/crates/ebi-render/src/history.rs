@@ -122,18 +122,21 @@ impl Renderer {
         options: &Options,
         time: ebi_core::Fraction,
         mode: crate::VideoMode,
-    ) -> Result<(usize, Vec<draw::Command>), String> {
+    ) -> Result<(usize, Vec<draw::Command>, [f32; 4]), String> {
         let context = draw::Context::new(options)?;
         let mut drawing = draw::Drawing::new(self, options.max_work);
         let bounds = crate::geometry::rect_size([
             to_f64(options.logical_width)? as f32,
             to_f64(options.logical_height)? as f32,
         ]);
-        drawing.background(
-            &context,
-            bounds,
-            &scene.animation.sample_background(key.state.time)?,
-        )?;
+        let bg = scene.animation.sample_background(key.state.time)?;
+        let bg_srgba = bg.srgba()?;
+        let clear = if bg_srgba[3] <= 0.0 || bg_srgba[3] >= 1.0 {
+            bg_srgba
+        } else {
+            drawing.background(&context, bounds, &bg)?;
+            [0.0; 4]
+        };
         #[cfg(target_arch = "wasm32")]
         let next_time = (scene.has_video && mode == crate::VideoMode::Playback)
             .then(|| ebi_core::math::arithmetic("+", time, scene.animation.frame_time(1)?))
@@ -168,7 +171,7 @@ impl Renderer {
                 drawing.element(&context, element, Reveal::default())?;
             }
         }
-        Ok((options.max_work - drawing.work, drawing.commands))
+        Ok((options.max_work - drawing.work, drawing.commands, clear))
     }
 }
 
