@@ -10,7 +10,7 @@ use shrimply_rubberband::{BLOCK_SIZE as PITCH_BLOCK_SIZE, LiveShifter, Shift, Wi
 
 use super::CHANNELS;
 
-mod denoise;
+pub(crate) mod denoise;
 use denoise::{DeepFilterNetState, RnnoiseState};
 
 pub(super) struct Processor {
@@ -78,6 +78,10 @@ impl Processor {
                     )),
                 },
                 Eff::Pitch(v) => EffectState::Pitch(Box::new(PitchState::new(sr, v))),
+                #[cfg(target_arch = "wasm32")]
+                Eff::VoiceChange(_) => {
+                    return Err("Voice change requires the Pneuma compute service".into());
+                }
                 effect => EffectState::Builtin(Box::new(BuiltinDspState::new(effect, sr))),
             });
         }

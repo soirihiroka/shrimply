@@ -515,6 +515,7 @@ fn volume_worker_loop(
                     revision: next_rev,
                 } => {
                     sessions.clear();
+                    scratch = MixScratch::default();
                     inputs = queue::Inputs::default();
                     cache_jobs.clear();
                     waiting_cache.clear();
@@ -576,13 +577,14 @@ fn volume_worker_loop(
                     "volume selection exceeds project tracks"
                 );
                 let mut fallback_sessions = HashMap::new();
-                let active_sessions = if project
+                let mut fallback_scratch = MixScratch::default();
+                let (active_sessions, active_scratch) = if project
                     .as_ref()
                     .is_some_and(|prev| Arc::ptr_eq(prev, &req.project))
                 {
-                    &mut sessions
+                    (&mut sessions, &mut scratch)
                 } else {
-                    &mut fallback_sessions
+                    (&mut fallback_sessions, &mut fallback_scratch)
                 };
                 let (result, pending) = inputs.with_wake(wake.clone(), || {
                     mix_project_selected_into(
@@ -592,7 +594,7 @@ fn volume_worker_loop(
                         (req.start_frame, req.frame_count),
                         sample_rate,
                         &mut mix_buf,
-                        &mut scratch,
+                        active_scratch,
                     )
                 });
                 if pending {

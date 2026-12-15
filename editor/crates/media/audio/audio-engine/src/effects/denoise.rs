@@ -1,5 +1,5 @@
-use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 
 use df::tract::{DfParams, DfTract, RuntimeParams};
 use ndarray::Array2;
@@ -8,8 +8,28 @@ use shrimply_project_document::project::Time;
 
 use super::{CHANNELS, for_each_frame, lerp};
 
-thread_local! {
-    static DEEP_FILTER_TEMPLATE: RefCell<Option<Result<DfTract, String>>> = const { RefCell::new(None) };
+// Tract releases per-thread packed matrices when a session is dropped.
+// Keep the pristine plan out of thread-local teardown and clone for each clip.
+static DEEP_FILTER_TEMPLATE: OnceLock<Result<Mutex<DfTract>, String>> = OnceLock::new();
+
+fn build_model(params: DfParams) -> Result<DfTract, String> {
+    DfTract::new(params, &RuntimeParams::default_with_ch(CHANNELS)).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn needs_model(project: &crate::project::Project) -> bool {
+    use shrimply_audio_modifiers::{AudioModifierEffect, DenoiseEngine};
+    project.all_audio_tracks().filter(|track| track.enabled)
+        .flat_map(|track| &track.items).filter(|item|item.enabled)
+        .flat_map(|item| &item.modifiers)
+        .any(|m| m.enabled && matches!(&m.effect,AudioModifierEffect::Denoise(v) if matches!(v.engine,DenoiseEngine::DeepFilterNet)))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_model(bytes: &[u8]) -> Result<(), String> {
+    let model = build_model(DfParams::from_bytes(bytes).map_err(|e| e.to_string())?)?;
+    DEEP_FILTER_TEMPLATE.get_or_init(|| Ok(Mutex::new(model)));
+    Ok(())
 }
 
 struct BlockQueue {
@@ -154,18 +174,19 @@ pub(super) struct DeepFilterNetState {
 
 impl DeepFilterNetState {
     pub(super) fn new(sample_rate: u32) -> Result<Self, String> {
-        let model = DEEP_FILTER_TEMPLATE.with(|template| {
-            template
-                .borrow_mut()
-                .get_or_insert_with(|| {
-                    DfTract::new(
-                        DfParams::default(),
-                        &RuntimeParams::default_with_ch(CHANNELS),
-                    )
-                    .map_err(|e| e.to_string())
-                })
-                .clone()
-        })?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let template =
+            DEEP_FILTER_TEMPLATE.get_or_init(|| build_model(DfParams::default()).map(Mutex::new));
+        #[cfg(target_arch = "wasm32")]
+        let template = DEEP_FILTER_TEMPLATE
+            .get()
+            .ok_or("DeepFilterNet weights are still loading")?;
+        let model = template
+            .as_ref()
+            .map_err(Clone::clone)?
+            .lock()
+            .unwrap()
+            .clone();
         if model.sr != sample_rate as usize {
             return Err(format!(
                 "DeepFilterNet requires {} Hz audio, got {sample_rate} Hz",

@@ -106,7 +106,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "FilePropertyBag", "Url", "Storage", "Location", "AudioContext", "AnalyserNode", "ChannelSplitterNode", "HtmlAudioElement", "AudioBuffer","MediaStreamAudioDestinationNode","MediaElementAudioSourceNode", "AudioContextState", "AudioNode", "AudioDestinationNode", "AudioBufferSourceNode","AudioParam","GainNode","AudioScheduledSourceNode","ClipboardEvent","DataTransfer", "FileSystemFileHandle", "Clipboard", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
+web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "FilePropertyBag", "Url", "Storage", "Location", "AbortController","AbortSignal","AudioContext", "AnalyserNode", "ChannelSplitterNode", "HtmlAudioElement", "AudioBuffer","MediaStreamAudioDestinationNode","MediaElementAudioSourceNode", "AudioContextState", "AudioNode", "AudioDestinationNode", "AudioBufferSourceNode","AudioParam","GainNode","AudioScheduledSourceNode","ClipboardEvent","DataTransfer", "FileSystemFileHandle", "Clipboard", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", windows, target_os = "macos"))'.dependencies]
 shrimply-project-document = { workspace = true, features = ["preview"] }

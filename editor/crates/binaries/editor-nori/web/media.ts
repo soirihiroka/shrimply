@@ -4,19 +4,34 @@ import type { Frame, Open, Settings } from "./export-types.js";
 import { finishOutput } from "./files.js";
 import type { Codec } from "./ika-encode.js";
 
+export async function denoiseWeights() {
+  const load = async (name: string) => {
+    const response = await fetch(new URL(name, import.meta.url));
+    if (!response.ok) throw new Error(`DeepFilterNet download failed (${response.status})`);
+    return response;
+  };
+  const digest = await (await load("denoise.sha256")).text();
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("Invalid DeepFilterNet checksum");
+  const parts = await Promise.all(
+    [0, 1].map(async (index) => (await load(`denoise-${digest}.${index}`)).arrayBuffer()),
+  );
+  const model = await new Blob(parts).arrayBuffer();
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", model));
+  if (Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("") !== digest)
+    throw new Error("DeepFilterNet checksum mismatch");
+  return new Uint8Array(model);
+}
+
+type TempoInput = (source: AudioBuffer, start: bigint, frames: number) => Float32Array<ArrayBuffer>;
 type Track = [
-  AudioBuffer | string,
-  number,
-  number,
-  number,
-  number,
-  [number, number][],
-  number?,
-  [string, number, string]?,
+  id: string,
+  source: AudioBuffer | string | null,
+  tempo?: [spec: string, rate: number, duration: number, key: string, read: TempoInput],
 ];
 type Decoded = Map<string, AudioBuffer>;
 type Helpers = {
   gif: (rgba: Uint8ClampedArray, width: number, height: number, colors: number) => Uint8Array<ArrayBuffer>;
+  mix_block: (decoded: Decoded, start: bigint, frames: number) => Float32Array<ArrayBuffer>;
   aac_block: (input: Float32Array) => Uint8Array<ArrayBuffer> | undefined;
   free: () => void;
 };
@@ -28,7 +43,8 @@ type Job = {
   worker: Worker;
   surface?: OffscreenCanvasRenderingContext2D;
   mixer?: AbortController;
-  buffer?: AudioBuffer;
+  decoded?: Decoded;
+  audioFrames: number;
   block: number;
   cursor: number;
   pending: number;
@@ -215,33 +231,25 @@ async function stretch(
   codec: Codec,
   source: AudioBuffer,
   spec: string,
-  offset: number,
   rate: number,
   duration: number,
-  loopEnd: number,
+  read: TempoInput,
   signal: AbortSignal,
 ) {
   const hz = source.sampleRate;
-  if (source.numberOfChannels > 2) {
-    const stereo = new OfflineAudioContext(2, source.length, hz);
-    const input = stereo.createBufferSource();
-    input.buffer = source;
-    input.connect(stereo.destination);
-    input.start();
-    source = await stereo.startRendering();
-  }
   const output = new AudioBuffer({ numberOfChannels: 2, sampleRate: hz, length: Math.ceil(duration * hz) });
-  const limit = loopEnd ? Math.min(source.length, Math.round(loopEnd * hz)) : source.length;
-  let pos = Math.round(offset * hz),
+  let pos = 0,
     written = 0;
   let remaining = Math.ceil(duration * rate * hz);
   const filter = codec.ccall("ika_tempo_open", "number", ["number", "string"], [hz, spec]);
   if (!filter) throw new Error("Could not initialize pitch-preserving audio");
   try {
     codec.ikaReadAudio = (left, right) => {
-      source.copyFromChannel(left, 0, pos);
-      if (source.numberOfChannels === 1) right.set(left);
-      else source.copyFromChannel(right, 1, pos);
+      const samples = read(source, BigInt(pos), left.length);
+      for (let i = 0; i < left.length; i++) {
+        left[i] = samples[2 * i];
+        right[i] = samples[2 * i + 1];
+      }
     };
     codec.ikaWriteAudio = (left, right) => {
       if (written >= output.length) return;
@@ -252,8 +260,7 @@ async function stretch(
     let yieldAt = performance.now() + 8;
     while (true) {
       signal.throwIfAborted();
-      if (loopEnd && limit) pos %= limit;
-      const count = Math.max(0, Math.min(8192, remaining, limit - pos));
+      const count = Math.min(8192, remaining);
       if (codec._ika_tempo_process(filter, count) < 0) throw new Error("Audio tempo filter failed");
       if (!count || written >= output.length) break;
       pos += count;
@@ -273,48 +280,38 @@ async function stretch(
   }
 }
 
-async function mix(tracks: Track[], decoded: Decoded, duration: number, hz: number, signal: AbortSignal) {
+export async function decodeTracks(tracks: Track[], decoded: Decoded, hz: number, signal: AbortSignal) {
   let codec: Codec | undefined;
-  const context = new OfflineAudioContext(2, Math.ceil(duration * hz), hz);
-  for (const [source, start, end, offset, rate, levels, loopEnd = 0, tempo] of tracks) {
+  const context = new OfflineAudioContext(2, 1, hz);
+  for (const [id, source, tempo] of tracks) {
     signal.throwIfAborted();
-    const node = context.createBufferSource();
-    if (typeof source === "string" && !decoded.has(source)) {
+    if (!source) continue; // Generators render directly in the shared mixer.
+    let buffer = typeof source === "string" ? decoded.get(source) : source;
+    if (!buffer && typeof source === "string") {
       const response = await fetch(source, { signal });
-      decoded.set(source, await context.decodeAudioData(await response.arrayBuffer()));
+      if (!response.ok) throw new Error("Could not load audio");
+      buffer = await context.decodeAudioData(await response.arrayBuffer());
     }
-    const buffer = typeof source === "string" ? decoded.get(source) : source;
     if (!buffer) throw new Error("Missing decoded audio");
-    let adjusted: AudioBuffer | null = null;
+    if (buffer.numberOfChannels > 2) {
+      const stereo = new OfflineAudioContext(2, buffer.length, buffer.sampleRate);
+      const input = stereo.createBufferSource();
+      input.buffer = buffer;
+      input.connect(stereo.destination);
+      input.start();
+      buffer = await stereo.startRendering();
+    }
+
+    decoded.set(id, buffer);
+    if (typeof source === "string") decoded.set(source, buffer);
     if (tempo) {
       codec ??= await (await import("./ika-encode.js")).default();
-      const [spec, parentRate, key] = tempo;
-      adjusted = await stretch(
-        codec,
-        buffer,
-        spec,
-        offset,
-        rate / parentRate,
-        (end - start) * parentRate,
-        loopEnd,
-        signal,
-      );
+      const [spec, rate, duration, key, read] = tempo;
+      const adjusted = await stretch(codec, buffer, spec, rate, duration, read, signal);
       if (adjusted) decoded.set(key, adjusted);
     }
-    node.buffer = adjusted ?? buffer;
-    if (loopEnd && !adjusted) {
-      node.loop = true;
-      node.loopEnd = loopEnd;
-    }
-    node.playbackRate.value = adjusted && tempo ? tempo[1] : rate;
-    const gain = context.createGain();
-    for (const [time, value] of levels) gain.gain.setValueAtTime(value, time);
-    node.connect(gain).connect(context.destination);
-    node.start(start, adjusted ? 0 : offset);
-    node.stop(end);
   }
-  signal.throwIfAborted();
-  return context.startRendering();
+  return decoded;
 }
 
 export async function encode(
@@ -355,6 +352,7 @@ export async function encode(
       settings,
       writer,
       worker,
+      audioFrames: settings.audio ? Math.ceil(duration * settings.audio_sample_rate) : 0,
       block: 0,
       cursor: 0,
       pending: 0,
@@ -403,8 +401,8 @@ export async function encode(
     }
     if (settings.audio) {
       job.mixer = new AbortController();
-      mix(tracks, decoded, duration, settings.audio_sample_rate, job.mixer.signal).then((buffer) => {
-        job.buffer = buffer;
+      decodeTracks(tracks, decoded, settings.audio_sample_rate, job.mixer.signal).then((buffers) => {
+        job.decoded = buffers;
       }, fail);
     }
     return job;
@@ -416,7 +414,7 @@ export async function encode(
 
 export function ready(job: Job) {
   if (job.error) throw job.error;
-  return (!job.mixer || job.buffer) && job.pending < 3;
+  return (!job.mixer || job.decoded) && job.pending < 3;
 }
 
 export function submit(job: Job, canvas: OffscreenCanvas | undefined, end: number) {
@@ -445,14 +443,13 @@ export function submit(job: Job, canvas: OffscreenCanvas | undefined, end: numbe
       transfer.push(image);
     }
   }
-  const { buffer, block } = job;
-  if (buffer && job.cursor < buffer.length) {
-    const limit = Math.min(buffer.length, Math.ceil((end * buffer.sampleRate) / (block * 1e6)) * block);
-    const samples = new Float32Array((limit - job.cursor) * 2);
-    for (let c = 0; c < 2; c++) {
-      const channel = buffer.getChannelData(c);
-      for (let i = job.cursor; i < limit; i++) samples[(i - job.cursor) * 2 + c] = channel[i];
-    }
+  const { decoded, block, audioFrames } = job;
+  if (decoded && job.cursor < audioFrames) {
+    const limit = Math.min(
+      audioFrames,
+      Math.ceil((end * job.settings.audio_sample_rate) / (block * 1e6)) * block,
+    );
+    const samples = job.helpers.mix_block(decoded, BigInt(job.cursor), limit - job.cursor);
     if (job.settings.aac) {
       const packets: NonNullable<Frame["aac"]> = [];
       message.aac = packets;
@@ -460,11 +457,11 @@ export function submit(job: Job, canvas: OffscreenCanvas | undefined, end: numbe
         const data = job.helpers.aac_block(input);
         if (!data) return;
         const start = (job.packets++ - 1) * block;
-        packets.push([start, Math.min(block, buffer.length - start), data]);
+        packets.push([start, Math.min(block, audioFrames - start), data]);
         transfer.push(data.buffer);
       };
       for (let i = 0; i < samples.length; i += block * 2) encodeBlock(samples.subarray(i, i + block * 2));
-      if (limit === buffer.length) {
+      if (limit === audioFrames) {
         while ((job.packets - 1) * block < limit) encodeBlock(new Float32Array());
       }
     } else if (samples.length) {

@@ -428,8 +428,13 @@ impl DfTract {
                 .into_tvalue()
         ))?;
 
-        let mut lsnr = enc_emb.pop().unwrap().into_tensor();
-        let lsnr = *lsnr.to_scalar_mut::<f32>()?;
+        // The encoder returns one local SNR per channel. Both stages run on
+        // the entire batch, so make a single decision from their mean in dB.
+        let lsnr = enc_emb.pop().context("Missing encoder SNR")?.into_tensor();
+        let lsnr = lsnr
+            .to_plain_array_view::<f32>()?
+            .mean()
+            .context("Empty encoder SNR")?;
         let c0 = enc_emb.pop().unwrap();
         let emb = enc_emb.pop().unwrap();
 

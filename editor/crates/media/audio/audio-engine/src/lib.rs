@@ -7,8 +7,10 @@ pub mod beat;
 mod beat_math;
 #[cfg(not(target_arch = "wasm32"))]
 mod codec;
-#[cfg(not(target_arch = "wasm32"))]
 mod effects;
+#[cfg(target_arch = "wasm32")]
+pub use effects::denoise::{load_model, needs_model};
+pub mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod modifier_cache;
 #[cfg(not(target_arch = "wasm32"))]

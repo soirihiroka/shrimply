@@ -1,4 +1,4 @@
-"""Cache verified copies of the Nori and Ebi web fonts and their licenses in the static site."""
+"""Stage fonts, licenses and optional audio model data for the web editor."""
 
 from hashlib import sha256
 from pathlib import Path
@@ -23,3 +23,13 @@ for name, remote, digest in (
     if sha256(data).hexdigest() != digest:
         raise ValueError(f"Unexpected font resource checksum for {name}")
     path.write_bytes(data)
+
+# Serve model weights separately so ordinary projects do not download them.
+# Two halves of the current 35 MiB model fit the 25 MiB per-file Pages limit.
+(Path(argv[1]) / "DeepFilterNet-LICENSE").write_bytes(Path("vendor/deepfilternet/LICENSE-MIT").read_bytes())
+model = Path("vendor/deepfilternet/models/DeepFilterNet3_ll_onnx.tar.gz").read_bytes()
+digest = sha256(model).hexdigest()
+middle = len(model) // 2
+for index, part in enumerate((model[:middle], model[middle:])):
+    (Path(argv[1]) / f"denoise-{digest}.{index}").write_bytes(part)
+(Path(argv[1]) / "denoise.sha256").write_text(digest)

@@ -41,7 +41,7 @@ export async function editorRuntimeKey() {
     "rust-toolchain.toml",
     "external/winit.patch",
     "packaging/winit.py",
-    "packaging/nori-web-font.py",
+    "packaging/nori-web-assets.py",
     "packaging/nori-web-codecs.py",
     "packaging/native_sources.py",
     "docs/editor-web.ts",

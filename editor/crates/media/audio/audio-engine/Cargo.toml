@@ -15,6 +15,8 @@ libc.workspace = true
 ndarray.workspace = true
 nnnoiseless.workspace = true
 rayon.workspace = true
+shrimply-rubberband.workspace = true
+deep_filter.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shrimply-audio-modifiers = { workspace = true, features = ["dsp"] }
@@ -40,11 +42,9 @@ ndk-context = { version = "0.1", optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-dependency-queue.workspace = true
 cpal = { workspace = true, optional = true }
-deep_filter.workspace = true
 ffmpeg-next.workspace = true
 shrimply-lip-sync = { workspace = true }
 shrimply-audio = { workspace = true }
 shrimply-rpc.workspace = true
 tokio.workspace = true
-shrimply-rubberband.workspace = true
 shrimply-compute-client = { workspace = true }

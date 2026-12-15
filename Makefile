@@ -270,7 +270,7 @@ nori-web: | prepare-winit
 	$(MAKE) -C editor/crates/ika/crates/ika-video web EDITOR_EXPORT=1 BUILD="$(abspath $(NORI_WEB_DIR))/codec" OUTPUT="$(abspath $(NORI_WEB_OUT))"
 	cd $(NORI_BROWSER) && bun install --frozen-lockfile && bun run lint && bun run tsc --outDir "$(abspath $(NORI_WEB_OUT))" && bun run tsc -p tsconfig.worker.json --outDir "$(abspath $(NORI_WEB_OUT))"
 	cp $(NORI_BROWSER)/index.html docs/source/_static/shrimply.svg editor/crates/ika-icons/catalogs/*-LICENSE "$(NORI_WEB_OUT)/"
-	uv run --no-project --python 3.13 python packaging/nori-web-font.py "$(NORI_WEB_OUT)"
+	uv run --no-project --python 3.13 python packaging/nori-web-assets.py "$(NORI_WEB_OUT)"
 
 dev-nori-web: nori-web
 	uv run --no-project --python 3.13 python -m http.server 8080 --bind 127.0.0.1 --directory "$(NORI_WEB_OUT)"

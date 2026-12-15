@@ -1,5 +1,6 @@
+pub(crate) use super::mixer::MixScratch;
+use super::mixer::{ItemProcessor, Sources, contiguous_source_range, mix_tracks_into};
 use std::collections::VecDeque;
-use std::hash::Hasher;
 
 use ffmpeg_next as ffmpeg;
 use hashbrown::{HashMap, HashSet, hash_map::Entry};
@@ -7,13 +8,10 @@ use libc::EAGAIN;
 use panko_core::{Fraction, time_from_sample_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_project_document::project::{
-    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioItem,
-    AudioSource, AudioSpeedMethod, AudioTrack, Project, RepeatStrategy, SequenceReference, Time,
-    audio_source_time_at, default_playback_speed, fraction_denominator, fraction_numerator,
-    playback_speed_is_negative, playback_speed_is_zero, playback_speed_or_default,
-    scaled_time_delta,
+    AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, Project, Time, audio_source_time_at,
+    default_playback_speed, fraction_denominator, fraction_numerator, playback_speed_is_negative,
+    playback_speed_is_zero, playback_speed_or_default,
 };
-use shrimply_property_model::timeline_value::TimelineBase;
 
 use super::{CHANNELS, codec};
 
@@ -46,11 +44,8 @@ impl AudioSourceKey {
 
 pub struct AudioRenderSession {
     source: SessionSource,
+    processor: ItemProcessor,
     sample_rate: u32,
-    modifier_hash: u64,
-    effects: super::effects::Processor,
-    processed_until_frame: Option<u64>,
-    effect_input_until_frame: Option<u64>,
 }
 
 enum SessionSource {
@@ -149,13 +144,6 @@ enum AudioDecoderBackend {
     Ffmpeg(Box<FfmpegState>),
 }
 
-#[derive(Default)]
-pub(crate) struct MixScratch {
-    track: Vec<f32>,
-    item: Vec<f32>,
-    sequence_stack: Vec<uuid::Uuid>,
-}
-
 pub fn mix_project_range(
     project: &Project,
     sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
@@ -223,337 +211,40 @@ pub(super) fn mix_project_selected_into(
     )
 }
 
-fn mix_tracks_into<'a>(
-    project: &Project,
-    tracks: impl Iterator<Item = &'a AudioTrack>,
-    sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
-    mixed: &mut [f32],
-    start_frame: u64,
-    sample_rate: u32,
-    scratch: &mut MixScratch,
-) -> Result<(), String> {
-    let end_frame = start_frame.saturating_add((mixed.len() / CHANNELS) as u64);
-    for track in tracks {
-        if !track.enabled {
-            continue;
-        }
-        let gain_db = track
-            .gain_db
-            .clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB);
-        let result = if gain_db == 0.0 {
-            mix_track_range(
-                project,
-                track,
-                sessions,
-                mixed,
-                start_frame,
-                end_frame,
-                sample_rate,
-                scratch,
-            )
-        } else {
-            let mut track_buf = std::mem::take(&mut scratch.track);
-            track_buf.resize(mixed.len(), 0.0);
-            track_buf.fill(0.0);
-            let res = mix_track_range(
-                project,
-                track,
-                sessions,
-                &mut track_buf,
-                start_frame,
-                end_frame,
-                sample_rate,
-                scratch,
-            );
-            mix_samples_scaled(mixed, 0, &track_buf, super::effects::db_gain(gain_db));
-            scratch.track = track_buf;
-            res
+impl Sources for HashMap<AudioSourceKey, AudioRenderSession> {
+    fn render(
+        &mut self,
+        item: &AudioItem,
+        overlap_start: u64,
+        needed: usize,
+        sample_rate: u32,
+        item_buf: &mut Vec<f32>,
+    ) -> Result<std::ops::Range<usize>, String> {
+        let session = match self.entry(AudioSourceKey::new(item)) {
+            Entry::Occupied(entry) => {
+                shrimply_profiling::increment("Volume decoder cache / Hit");
+                entry.into_mut()
+            }
+            Entry::Vacant(entry) => {
+                shrimply_profiling::increment("Volume decoder cache / Miss");
+                let _m = shrimply_profiling::measure("Volume sampling / Open decoder");
+                let session = AudioRenderSession::new_with_interrupt(item, sample_rate, || false)
+                    .map_err(|e| format!("could not open audio item {}: {e}", item.id))?;
+                entry.insert(session)
+            }
         };
-        result?;
-    }
-    Ok(())
-}
 
-#[allow(clippy::too_many_arguments)]
-fn mix_track_range(
-    project: &Project,
-    track: &AudioTrack,
-    sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
-    mixed: &mut [f32],
-    start_frame: u64,
-    end_frame: u64,
-    sample_rate: u32,
-    scratch: &mut MixScratch,
-) -> Result<(), String> {
-    if !track.enabled {
-        return Ok(());
-    }
-    for (item_index, item) in track.items.iter().enumerate() {
-        if !item.enabled {
-            continue;
-        }
-        let (incoming_tx, outgoing_tx) = audio_clip_transitions_for_item(&track.items, item_index);
-        let effective_start = incoming_tx.map_or(item.start, |t| {
-            item.start
-                .saturating_sub(crate::math::clip_transition_half_duration(t.duration))
-        });
-        let effective_end = outgoing_tx.map_or(item.end, |t| {
-            item.end
-                .saturating_add(crate::math::clip_transition_half_duration(t.duration))
-        });
-        let overlap_start = start_frame.max(effective_start.as_sample_frame(sample_rate));
-        let overlap_end = end_frame.min(effective_end.as_sample_frame(sample_rate));
-        if overlap_start >= overlap_end {
-            continue;
-        }
-        let extended_item = ((incoming_tx.is_some() || outgoing_tx.is_some())
-            && (overlap_start < item.start.as_sample_frame(sample_rate)
-                || overlap_end > item.end.as_sample_frame(sample_rate)))
-        .then(|| {
-            let mut value = item.clone();
-            value.repeat_strategy = RepeatStrategy::Empty;
-            if overlap_end > item.end.as_sample_frame(sample_rate) {
-                value.end = effective_end;
-            }
-            value
-        });
-        let render_item = extended_item.as_ref().unwrap_or(item);
-        let cached_item = super::modifier_cache::effective_item(render_item)?;
-        let render_item = cached_item.as_ref().unwrap_or(render_item);
-        if !matches!(
-            render_item.source,
-            AudioSource::FoldedSequence(_) | AudioSource::Generator(_)
-        ) && render_item.file.as_os_str().is_empty()
-        {
-            continue;
-        }
-
-        let mut item_buf = std::mem::take(&mut scratch.item);
-        let rendered = (|| -> Result<std::ops::Range<usize>, String> {
-            if let AudioSource::FoldedSequence(reference) = &render_item.source {
-                return mix_folded_sequence_item(
-                    project,
-                    render_item,
-                    *reference,
-                    sessions,
-                    overlap_start,
-                    overlap_end,
-                    sample_rate,
-                    scratch,
-                    &mut item_buf,
-                )
-                .map(|len| 0..len);
-            }
-            let session = match sessions.entry(AudioSourceKey::new(render_item)) {
-                Entry::Occupied(entry) => {
-                    shrimply_profiling::increment("Volume decoder cache / Hit");
-                    entry.into_mut()
-                }
-                Entry::Vacant(entry) => {
-                    shrimply_profiling::increment("Volume decoder cache / Miss");
-                    let _m = shrimply_profiling::measure("Volume sampling / Open decoder");
-                    let session =
-                        AudioRenderSession::new_with_interrupt(render_item, sample_rate, || false)
-                            .map_err(|e| format!("could not open audio item {}: {e}", item.id))?;
-                    entry.insert(session)
-                }
-            };
-            let needed = overlap_end.saturating_sub(overlap_start) as usize;
-            let _m = shrimply_profiling::measure("Volume sampling / Decode item");
-            session
-                .render_processed_item_frames(render_item, overlap_start, needed, &mut item_buf)
-                .map_err(|e| format!("could not render audio item {}: {e}", item.id))
-        })();
+        let _m = shrimply_profiling::measure("Volume sampling / Decode item");
+        let rendered = session
+            .render_processed_item_frames(item, overlap_start, needed, item_buf)
+            .map_err(|e| format!("could not render audio item {}: {e}", item.id));
         if shrimply_dependency_queue::pending() {
-            // Discard the decoder that observed WouldBlock, including its EOF flag.
-            sessions.remove(&AudioSourceKey::new(render_item));
-            scratch.item = item_buf;
+            // Discard a decoder that observed WouldBlock, including its EOF flag.
+            self.remove(&AudioSourceKey::new(item));
             return Err("Audio source is loading".into());
         }
-        if let Ok(range) = &rendered {
-            let slice = &mut item_buf[range.clone()];
-            for transition in [incoming_tx, outgoing_tx].into_iter().flatten() {
-                apply_audio_clip_transition_gain(slice, transition, overlap_start, sample_rate);
-            }
-            mix_samples_scaled(
-                mixed,
-                overlap_start.saturating_sub(start_frame) as usize,
-                slice,
-                1.0,
-            );
-        }
-        scratch.item = item_buf;
-        rendered?;
+        rendered
     }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct ActiveAudioClipTransition {
-    cut: Time,
-    duration: Time,
-    curve: AudioClipTransitionCurve,
-    incoming: bool,
-}
-
-fn audio_clip_transitions_for_item(
-    items: &[AudioItem],
-    item_index: usize,
-) -> (
-    Option<ActiveAudioClipTransition>,
-    Option<ActiveAudioClipTransition>,
-) {
-    let item = &items[item_index];
-    let link = |from: &AudioItem, to: &AudioItem, incoming: bool| {
-        let t = from.transitions.to_next.as_ref()?;
-        (t.target_item_id == to.id && from.end == to.start).then_some(ActiveAudioClipTransition {
-            cut: to.start,
-            duration: t.duration,
-            curve: t.curve,
-            incoming,
-        })
-    };
-    let incoming = item_index
-        .checked_sub(1)
-        .and_then(|i| items.get(i))
-        .and_then(|prev| link(prev, item, true));
-    let outgoing = items
-        .get(item_index + 1)
-        .and_then(|next| link(item, next, false));
-    (incoming, outgoing)
-}
-
-fn apply_audio_clip_transition_gain(
-    samples: &mut [f32],
-    transition: ActiveAudioClipTransition,
-    timeline_start_frame: u64,
-    sample_rate: u32,
-) {
-    let half = crate::math::clip_transition_half_duration(transition.duration);
-    let transition_start = transition
-        .cut
-        .saturating_sub(half)
-        .as_sample_frame(sample_rate);
-    let transition_frames = transition.duration.as_sample_frame(sample_rate).max(1);
-    let transition_end = transition_start.saturating_add(transition_frames);
-    let chunks = samples.as_chunks_mut::<CHANNELS>().0;
-    let skip = transition_start
-        .saturating_sub(timeline_start_frame)
-        .min(chunks.len() as u64) as usize;
-    let end = transition_end
-        .saturating_sub(timeline_start_frame)
-        .min(chunks.len() as u64) as usize;
-    let inv_frames = 1.0 / transition_frames as f32;
-    for (offset, ch) in chunks[skip..end].iter_mut().enumerate() {
-        let timeline_frame = timeline_start_frame.saturating_add((skip + offset) as u64);
-        let progress = timeline_frame.saturating_sub(transition_start) as f32 * inv_frames;
-        let (outgoing, incoming) =
-            crate::math::audio_clip_transition_gains(transition.curve, progress);
-        let gain = if transition.incoming {
-            incoming
-        } else {
-            outgoing
-        };
-        ch[0] *= gain;
-        ch[1] *= gain;
-    }
-    if !transition.incoming && end < chunks.len() {
-        chunks[end..].fill([0.0; CHANNELS]);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn mix_folded_sequence_item(
-    project: &Project,
-    item: &AudioItem,
-    reference: SequenceReference,
-    sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
-    start_frame: u64,
-    end_frame: u64,
-    sample_rate: u32,
-    scratch: &mut MixScratch,
-    output: &mut Vec<f32>,
-) -> Result<usize, String> {
-    if scratch.sequence_stack.contains(&reference.sequence_id) {
-        return Err(format!(
-            "cyclic folded sequence reference involving {}",
-            reference.sequence_id
-        ));
-    }
-    let sequence = project
-        .folded_sequence(reference.sequence_id)
-        .ok_or_else(|| format!("missing folded sequence {}", reference.sequence_id))?;
-    let frame_count = end_frame.saturating_sub(start_frame) as usize;
-    let timeline_start = time_from_sample_frame(start_frame, sample_rate);
-    let timeline_end = time_from_sample_frame(end_frame, sample_rate);
-
-    let contiguous_start = (timeline_start >= item.start
-        && !playback_speed_is_zero(item.playback_speed)
-        && playback_speed_or_default(item.playback_speed) == default_playback_speed())
-    .then(|| contiguous_source_range(item, timeline_start, timeline_end))
-    .flatten()
-    .map(|(start, _)| start.as_sample_frame(sample_rate));
-
-    let (source_start, source_count, remapped) = if let Some(start) = contiguous_start {
-        (start, frame_count, None)
-    } else {
-        let source_frames: Vec<_> = (start_frame..end_frame)
-            .map(|frame| {
-                audio_source_time_at(item, time_from_sample_frame(frame, sample_rate))
-                    .map(|time| time.as_sample_frame(sample_rate))
-            })
-            .collect();
-        let Some(start) = source_frames.iter().flatten().copied().min() else {
-            output.resize(frame_count * CHANNELS, 0.0);
-            output.fill(0.0);
-            return Ok(frame_count * CHANNELS);
-        };
-        let end = source_frames
-            .iter()
-            .flatten()
-            .copied()
-            .max()
-            .unwrap_or(start)
-            .saturating_add(1);
-        (
-            start,
-            end.saturating_sub(start) as usize,
-            Some(source_frames),
-        )
-    };
-    scratch.sequence_stack.push(reference.sequence_id);
-    output.resize(source_count * CHANNELS, 0.0);
-    output.fill(0.0);
-    let res = mix_tracks_into(
-        project,
-        sequence.audio_tracks.iter(),
-        sessions,
-        output,
-        source_start,
-        sample_rate,
-        scratch,
-    );
-    scratch.sequence_stack.pop();
-    res?;
-    if let Some(source_frames) = remapped {
-        let mut remapped_out = vec![0.0; source_frames.len() * CHANNELS];
-        for (frame, source) in source_frames.into_iter().enumerate() {
-            if let Some(src) = source {
-                let src = src.saturating_sub(source_start) as usize * CHANNELS;
-                if src + 1 < output.len() {
-                    remapped_out[frame * CHANNELS..frame * CHANNELS + CHANNELS]
-                        .copy_from_slice(&output[src..src + CHANNELS]);
-                }
-            }
-        }
-        *output = remapped_out;
-    }
-    if modifier_hash(item) != 0 {
-        let local_start = timeline_start.saturating_sub(item.start);
-        super::effects::Processor::new(item, sample_rate)?.process(output, item, local_start)?;
-    }
-    apply_transition_gain(output, item, start_frame, sample_rate);
-    Ok(output.len())
 }
 
 /// Prepare a private export snapshot. Retain one seekable temporary file per
@@ -698,7 +389,6 @@ impl<'a> OfflineProjectMix<'a> {
         let end = self.timeline_start + frames;
         let mut mixed = vec![0.0; frames as usize * CHANNELS];
         for (track, sessions) in &mut self.tracks {
-            self.scratch.sequence_stack.clear();
             mix_tracks_into(
                 self.project,
                 std::iter::once(*track),
@@ -768,17 +458,6 @@ pub(crate) fn retain_project_sessions(
     sessions.retain(|key, _| active.contains(key));
 }
 
-fn modifier_hash(item: &AudioItem) -> u64 {
-    if item.modifiers.is_empty()
-        && item.gain.decibels.expression.is_none()
-        && matches!(item.gain.decibels.base, TimelineBase::Const(db) if db == 0.0)
-    {
-        0
-    } else {
-        shrimply_project_document::settings_hasher(&(&item.gain, &item.modifiers)).finish() | 1
-    }
-}
-
 impl AudioRenderSession {
     fn new_with_interrupt(
         item: &AudioItem,
@@ -804,10 +483,7 @@ impl AudioRenderSession {
         Ok(Self {
             source,
             sample_rate,
-            modifier_hash: modifier_hash(item),
-            effects: super::effects::Processor::new(item, sample_rate)?,
-            processed_until_frame: None,
-            effect_input_until_frame: None,
+            processor: ItemProcessor::new(item, sample_rate)?,
         })
     }
 
@@ -833,88 +509,48 @@ impl AudioRenderSession {
             dec.source.ensure_current()?;
         }
 
-        let mod_hash = modifier_hash(item);
         let source_changed = matches!(
             (&self.source, &item.source),
             (SessionSource::Generator { settings, .. }, AudioSource::Generator(next)) if settings != next
         );
-        let discontinuous = source_changed
-            || self.modifier_hash != mod_hash
-            || self.processed_until_frame != Some(timeline_start_frame);
-        if discontinuous {
-            shrimply_profiling::increment("Volume sampling / Discontinuity");
-            {
-                let _m = shrimply_profiling::measure("Volume sampling / Reinitialize effects");
-                self.effects = super::effects::Processor::new(item, self.sample_rate)?;
-            }
-            self.modifier_hash = mod_hash;
-            if let (SessionSource::Generator { settings, state }, AudioSource::Generator(next)) =
-                (&mut self.source, &item.source)
-            {
-                if source_changed {
-                    settings.clone_from(next);
+
+        self.processor.render(
+            item,
+            timeline_start_frame,
+            frame_count,
+            samples,
+            source_changed,
+            |input_start, input_frames, samples, discontinuous| {
+                match (&mut self.source, &item.source) {
+                    (
+                        SessionSource::Generator { state, settings },
+                        AudioSource::Generator(generator),
+                    ) => {
+                        if source_changed {
+                            settings.clone_from(generator);
+                        }
+                        if discontinuous {
+                            *state = super::Generator::default();
+                        }
+                        state.render::<CHANNELS>(
+                            generator,
+                            item,
+                            self.sample_rate,
+                            input_start,
+                            input_frames,
+                            samples,
+                        )
+                    }
+                    (SessionSource::Decoder(dec), _) => {
+                        let _m = shrimply_profiling::measure("Volume sampling / Decode samples");
+                        dec.decode_item_frames_padded(item, input_start, input_frames, samples)?;
+                    }
+                    _ => return Err("audio render session source changed unexpectedly".to_string()),
                 }
-                *state = super::Generator::default();
-            }
-        } else {
-            shrimply_profiling::increment("Volume sampling / Continuous");
-        }
 
-        let latency = self.effects.latency_frames();
-        let item_start = item.start.as_sample_frame(self.sample_rate);
-        let warmup = if discontinuous {
-            self.effects
-                .warmup_frames()
-                .min(timeline_start_frame.saturating_sub(item_start) as usize)
-        } else {
-            0
-        };
-        let extra_latency = if discontinuous { latency } else { 0 };
-        let input_start = if discontinuous {
-            timeline_start_frame.saturating_sub(warmup as u64)
-        } else {
-            self.effect_input_until_frame
-                .unwrap_or(timeline_start_frame)
-        };
-        let input_frames = frame_count
-            .saturating_add(warmup)
-            .saturating_add(extra_latency);
-
-        match (&mut self.source, &item.source) {
-            (SessionSource::Generator { state, .. }, AudioSource::Generator(generator)) => state
-                .render::<CHANNELS>(
-                generator,
-                item,
-                self.sample_rate,
-                input_start,
-                input_frames,
-                samples,
-            ),
-            (SessionSource::Decoder(dec), _) => {
-                let _m = shrimply_profiling::measure("Volume sampling / Decode samples");
-                dec.decode_item_frames_padded(item, input_start, input_frames, samples)?;
-            }
-            _ => return Err("audio render session source changed unexpectedly".to_string()),
-        }
-
-        let local_start =
-            time_from_sample_frame(input_start, self.sample_rate).saturating_sub(item.start);
-        {
-            let _m = shrimply_profiling::measure("Volume sampling / Apply effects");
-            self.effects.process(samples, item, local_start)?;
-        }
-        apply_transition_gain(samples, item, input_start, self.sample_rate);
-
-        let discard = warmup
-            .saturating_add(extra_latency)
-            .saturating_mul(CHANNELS);
-        let end = discard.saturating_add(frame_count * CHANNELS);
-        if samples.len() < end {
-            samples.resize(end, 0.0);
-        }
-        self.processed_until_frame = Some(timeline_start_frame.saturating_add(frame_count as u64));
-        self.effect_input_until_frame = Some(input_start.saturating_add(input_frames as u64));
-        Ok(discard..end)
+                Ok(())
+            },
+        )
     }
 }
 
@@ -1322,68 +958,6 @@ fn decoded_start_frame(
     u64::try_from(total.saturating_add(den / 2).checked_div(den)?).ok()
 }
 
-fn mix_samples_scaled(mixed: &mut [f32], destination_frame: usize, samples: &[f32], gain: f32) {
-    let dst = destination_frame * CHANNELS;
-    let len = mixed.len().saturating_sub(dst).min(samples.len()) / CHANNELS * CHANNELS;
-    if gain == 1.0 {
-        for (d, &s) in mixed[dst..dst + len].iter_mut().zip(&samples[..len]) {
-            *d += s;
-        }
-    } else {
-        for (d, &s) in mixed[dst..dst + len].iter_mut().zip(&samples[..len]) {
-            *d += s * gain;
-        }
-    }
-}
-
-fn apply_transition_gain(
-    samples: &mut [f32],
-    item: &AudioItem,
-    timeline_start_frame: u64,
-    sample_rate: u32,
-) {
-    let chunks = samples.as_chunks_mut::<CHANNELS>().0;
-    if chunks.is_empty() {
-        return;
-    }
-    let chunk_end_frame = timeline_start_frame.saturating_add(chunks.len() as u64);
-    let mut apply_range = |start: Time, end: Time| {
-        let s = start
-            .as_sample_frame(sample_rate)
-            .max(timeline_start_frame)
-            .min(chunk_end_frame);
-        let e = end
-            .as_sample_frame(sample_rate)
-            .saturating_add(1)
-            .max(timeline_start_frame)
-            .min(chunk_end_frame);
-        let lo = (s - timeline_start_frame) as usize;
-        let hi = (e - timeline_start_frame) as usize;
-        for (i, ch) in chunks[lo..hi].iter_mut().enumerate() {
-            let pos = time_from_sample_frame(s + i as u64, sample_rate);
-            let gain = item.transition_gain(pos);
-            ch[0] *= gain;
-            ch[1] *= gain;
-        }
-    };
-    if let Some(t) = item
-        .transitions
-        .intro
-        .as_ref()
-        .filter(|t| t.duration > Time::ZERO)
-    {
-        apply_range(item.start, item.start.saturating_add(t.duration));
-    }
-    if let Some(t) = item
-        .transitions
-        .outro
-        .as_ref()
-        .filter(|t| t.duration > Time::ZERO)
-    {
-        apply_range(item.end.saturating_sub(t.duration), item.end);
-    }
-}
-
 pub(crate) fn scaled_frame_count(frames: usize, playback_speed: Fraction) -> usize {
     let num = u128::from(fraction_numerator(playback_speed).unsigned_abs().max(1));
     let den = u128::from(fraction_denominator(playback_speed).unsigned_abs().max(1));
@@ -1391,31 +965,6 @@ pub(crate) fn scaled_frame_count(frames: usize, playback_speed: Fraction) -> usi
         .saturating_mul(num)
         .div_ceil(den)
         .min(usize::MAX as u128) as usize
-}
-
-fn contiguous_source_range(
-    item: &AudioItem,
-    timeline_start: Time,
-    timeline_end: Time,
-) -> Option<(Time, Time)> {
-    let map = |t: Time| {
-        item.time_offset.saturating_add(scaled_time_delta(
-            t.saturating_sub(item.start),
-            item.playback_speed,
-        ))
-    };
-    let (start, end) = (map(timeline_start), map(timeline_end));
-    let ordered = if playback_speed_is_negative(item.playback_speed) {
-        start >= end
-    } else {
-        start <= end
-    };
-    (start >= Time::ZERO
-        && start < item.source_duration
-        && end >= Time::ZERO
-        && end <= item.source_duration
-        && ordered)
-        .then_some((start, end))
 }
 
 fn naive_speed_samples(

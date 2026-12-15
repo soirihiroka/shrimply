@@ -79,6 +79,7 @@ impl WorkerState {
             AudioCommand::SetProject(project) => {
                 self.dependencies = Default::default();
                 self.project = *project;
+                self.scratch = Default::default();
                 streaming::retain_project_sessions(&self.project, &mut self.sessions);
                 self.reset_transport();
             }

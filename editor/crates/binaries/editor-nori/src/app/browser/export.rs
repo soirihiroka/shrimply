@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::browser::AudioMix;
 use ika::gpu::{canvas::Canvas, scene::SurfacePresenter, wgpu};
 use panko_core::Time;
 use serde_json::json;
@@ -38,6 +39,7 @@ extern "C" {
 #[wasm_bindgen]
 pub struct ExportHelpers {
     aac: Option<Box<aac::Encoder>>,
+    audio: Option<AudioMix>,
 }
 
 #[wasm_bindgen]
@@ -48,6 +50,19 @@ impl ExportHelpers {
             .indices
             .extend(pixels.palette.into_iter().flat_map(u32::to_le_bytes));
         pixels.indices
+    }
+
+    pub fn mix_block(
+        &mut self,
+        decoded: &js_sys::Map,
+        start: u64,
+        frames: usize,
+    ) -> Result<Vec<f32>, JsValue> {
+        Ok(self
+            .audio
+            .as_mut()
+            .ok_or("Missing audio mix")?
+            .render(decoded, start, frames)?)
     }
 
     pub fn aac_block(&mut self, samples: &[f32]) -> Option<Vec<u8>> {
@@ -200,15 +215,20 @@ impl App {
             project::fraction_numerator(fps),
             project::fraction_denominator(fps)
         ]);
-        let mut helpers = ExportHelpers { aac: None };
+        let mut helpers = ExportHelpers {
+            aac: None,
+            audio: None,
+        };
         let mut tracks = Array::new();
         if let Some((codec, rate, kbps)) = audio {
-            tracks = self.active_editor()?.media.export_audio(&project)?;
+            let mut mix = AudioMix::new(&project, rate);
+            tracks = self.active_editor()?.media.export_audio(&mut mix)?;
             if tracks.length() == 0 {
                 if !video {
                     return Err("No enabled audio selected".into());
                 }
             } else {
+                helpers.audio = Some(mix);
                 if codec == audio::Codec::ShrimplyAac {
                     let encoder = Box::new(aac::Encoder::new(rate, kbps * 1000)?);
                     options["aac"] = json!(u16::from_be_bytes(encoder.configuration()));
@@ -226,9 +246,17 @@ impl App {
             )
         });
         let video = video.then(|| self.output_surface(&project)).transpose()?;
+        // A video-only export can still evaluate vol() on processed audio.
+        let model = crate::editor::browser::prepare_model(&project);
         self.file_task(
             async move {
                 let handle = output_file(&filename, extension, inputs).await?;
+                if let Some(model) = model
+                    && let Err(e) = model.await
+                {
+                    finish_output(&handle, false).await.map_err(error)?;
+                    return Err(e);
+                }
                 let decoded = js_sys::Map::new();
                 let job = encode(
                     handle,
@@ -338,7 +366,7 @@ impl App {
     fn start_export(&mut self, export: Export) {
         if let Screen::Editor(editor) = &mut self.screen {
             player_state::set_playing(&editor.session.player_state, false);
-            editor.media.stop_audio();
+            editor.media.pause_audio();
         }
         self.export = Some(export);
         self.ui.dialog = Some(Dialog::export_progress());
@@ -421,13 +449,14 @@ impl App {
                 }
                 (Some(decoded), *clear)
             }
-            Output::Png(_) => {
-                if editor.media.analysis_pending() {
-                    return Ok(false);
-                }
-                (None, Color::TRANSPARENT)
-            }
+            Output::Png(_) => (None, Color::TRANSPARENT),
         };
+        if export.video.is_some()
+            && decoded.is_none_or(|map| map.size() == 0)
+            && !editor.media.analysis_ready(project, state)?
+        {
+            return Ok(false);
+        }
         state.position = export.next;
         if state.position >= export.duration {
             return Ok(true);

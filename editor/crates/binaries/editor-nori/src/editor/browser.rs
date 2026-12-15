@@ -1,6 +1,7 @@
 //! Browser media sources for the shared Nori preview.
 use super::*;
 mod audio;
+pub(crate) use audio::{AudioMix, prepare_model};
 mod composition;
 pub use composition::{Pass, Video};
 use ika::{
@@ -179,6 +180,7 @@ impl Drop for Source {
 #[derive(Default)]
 pub struct SourceMap {
     pub files: HashMap<PathBuf, Source>,
+    prepared: Option<js_sys::Map>,
     generated: HashMap<uuid::Uuid, (Box<project::AudioGenerator>, Sound)>,
 }
 
@@ -191,6 +193,7 @@ pub struct Media {
     playing: HashMap<project::ItemAddress, audio::Voice>,
     primed: HashMap<project::ItemAddress, web_sys::HtmlAudioElement>,
     output: Option<audio::Output>,
+    mixed: Option<audio::Playback>,
     decoding: Option<audio::Soundtrack>,
     audio_state: Option<player_state::Snapshot>,
 }

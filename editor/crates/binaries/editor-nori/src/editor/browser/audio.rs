@@ -1,6 +1,54 @@
 //! Web Audio playback, waveform peaks and the offline mix use the same clip timing.
 use super::*;
+use futures_util::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared},
+};
 use shrimply_timeline_nori::audio::{self as engine, beat, spectrogram};
+
+#[wasm_bindgen::prelude::wasm_bindgen(raw_module = "./media.js")]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = decodeTracks)]
+    fn decode_tracks(
+        tracks: &js_sys::Array,
+        decoded: &js_sys::Map,
+        hz: u32,
+        signal: &web_sys::AbortSignal,
+    ) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = denoiseWeights)]
+    async fn denoise_weights() -> Result<js_sys::Uint8Array, JsValue>;
+}
+
+type AudioLoad = Shared<LocalBoxFuture<'static, Result<(), String>>>;
+thread_local! {
+    static MODEL: std::cell::RefCell<Option<AudioLoad>> = const {std::cell::RefCell::new(None)};
+}
+
+// Playback and export may overlap while the model is first requested.
+pub(crate) fn prepare_model(project: &Project) -> Option<AudioLoad> {
+    if !engine::needs_model(project) {
+        return None;
+    }
+    Some(MODEL.with_borrow_mut(|slot| {
+        slot.get_or_insert_with(|| {
+            let loading = async {
+                let bytes = denoise_weights().await.map_err(error)?;
+                engine::load_model(&bytes.to_vec())
+            }
+            .boxed_local()
+            .shared();
+            let task = loading.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(e) = task.await {
+                    MODEL.with_borrow_mut(Option::take);
+                    tracing::warn!(%e,"Loading DeepFilterNet");
+                }
+            });
+            loading
+        })
+        .clone()
+    }))
+}
 
 pub(super) async fn decode(data: JsValue) -> Result<web_sys::AudioBuffer, String> {
     let context = AUDIO.with(Clone::clone)?;
@@ -27,8 +75,20 @@ fn pcm_bytes(buffer: &web_sys::AudioBuffer) -> u64 {
 }
 
 impl Media {
-    pub fn analysis_pending(&self) -> bool {
-        self.decoding.is_some()
+    pub fn analysis_ready(
+        &mut self,
+        project: &Project,
+        mut state: player_state::Snapshot,
+    ) -> Result<bool, String> {
+        if self.decoding.is_some() {
+            return Ok(false);
+        }
+        // A soundtrack may have just finished decoding while playback was
+        // paused for export. Rebuild the same mix a preview would use.
+        state.playing = false;
+        state.playback_speed = project::default_playback_speed();
+        self.audio(project, state)?;
+        self.mix_ready()
     }
 
     // decodeAudioData needs the entire container. Never block video import on
@@ -347,12 +407,14 @@ impl Editor {
             }
         }
         self.scope.suspend();
+        self.media.audio_state = None;
         self.media.video.invalidate();
         if let Some(video) = self.inspection.as_mut().and_then(|i| i.video.as_mut()) {
             video.invalidate();
         }
         let project = self.session.project.borrow();
         self.media.request_soundtrack(&project);
+        drop(prepare_model(&project));
         let density = waveform::chunks_per_second(project.fps);
         let mut sources = self.media.sources.borrow_mut();
         // Keep playback buffers independent of the optional soundtrack analysis cache.
@@ -477,6 +539,7 @@ fn source_time(item: &project::AudioItem, time: Time) -> Option<Time> {
 }
 
 struct AudioClip<'a> {
+    index: usize,
     track: &'a project::AudioTrack,
     item: &'a project::AudioItem,
     parents: Vec<(&'a project::AudioTrack, &'a project::AudioItem)>,
@@ -495,7 +558,12 @@ impl<'a> AudioClip<'a> {
             clips: &mut Vec<AudioClip<'a>>,
         ) -> Result<(), String> {
             for track in tracks.iter().filter(|t| t.enabled) {
-                for item in track.items.iter().filter(|item| item.enabled) {
+                for (index, item) in track
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.enabled)
+                {
                     if position.is_some_and(|t| !(item.start..item.end).contains(&t)) {
                         continue;
                     }
@@ -504,24 +572,6 @@ impl<'a> AudioClip<'a> {
                         track_id: track.id,
                         item_id: item.id,
                     };
-                    if position.is_none() {
-                        if !parents.is_empty() && project.projected_item_times(&address()).is_none()
-                        {
-                            continue;
-                        }
-                        if item.transitions.to_next.is_some()
-                            || item.track_id != 0
-                            || item.modifiers.iter().any(|m| m.enabled)
-                        {
-                            return Err("Audio crossfades, alternate streams and modifiers are unavailable for export".into());
-                        }
-                        if !matches!(item.source, project::AudioSource::Generator(_))
-                            && (item.repeat_strategy == project::RepeatStrategy::PingPong
-                                || project::playback_speed_is_negative(item.playback_speed))
-                        {
-                            return Err("Reverse audio export is unavailable".into());
-                        }
-                    }
                     if let project::AudioSource::FoldedSequence(reference) = &item.source {
                         if parents.iter().any(|(_, parent)| parent.id == item.id) {
                             return Err("Cyclic folded audio sequence".into());
@@ -536,25 +586,14 @@ impl<'a> AudioClip<'a> {
                                 };
                                 Some(offset)
                             }
-                            None => {
-                                if item.repeat_strategy == project::RepeatStrategy::Repeat
-                                    && item.time_offset.saturating_add(project::scaled_time_delta(
-                                        item.end.saturating_sub(item.start),
-                                        item.playback_speed,
-                                    )) > item.source_duration
-                                {
-                                    return Err(
-                                        "Looping folded audio is unavailable for export".into()
-                                    );
-                                }
-                                None
-                            }
+                            None => None,
                         };
                         parents.push((track, item));
                         walk(project, &sequence.audio_tracks, time, parents, clips)?;
                         parents.pop();
                     } else {
                         clips.push(AudioClip {
+                            index,
                             track,
                             item,
                             parents: parents.clone(),
@@ -576,26 +615,48 @@ impl<'a> AudioClip<'a> {
         Ok(clips)
     }
 
-    fn speed(&self) -> panko_core::Fraction {
-        source_speed(self.item) * self.parent_speed()
+    fn inputs(project: &'a Project) -> Result<impl Iterator<Item = Self>, String> {
+        let mut seen = std::collections::HashSet::new();
+        Ok(Self::collect(project, None)?
+            .into_iter()
+            .filter(move |c| seen.insert(c.item.id)))
     }
 
-    fn parent_speed(&self) -> panko_core::Fraction {
+    fn prepare(&self, data: &JsValue, tempo: &mut Vec<(uuid::Uuid, Time)>) -> js_sys::Array {
+        use js_sys::Array;
+        let item = self.item;
+        let clip = Array::of2(&item.id.to_string().into(), data);
+        if let Some(key) = tempo_key(item) {
+            let speed = source_speed(item).abs();
+            let timing = engine::mixer::clip_timing(&self.track.items, self.index);
+            let mut input = item.clone();
+            if timing.start != item.start || timing.end != item.end {
+                input.repeat_strategy = project::RepeatStrategy::Empty;
+            }
+            let read = wasm_bindgen::closure::Closure::<
+                dyn Fn(web_sys::AudioBuffer, u64, usize) -> Vec<f32>,
+            >::new(move |source, first, frames| {
+                tempo_input(&input, timing.start, &source, first, frames)
+            });
+            let spec = Array::of5(
+                &engine::atempo_spec(speed).into(),
+                &panko_core::fraction_as_f64(speed).into(),
+                &timing.end.saturating_sub(timing.start).as_secs_f64().into(),
+                &key,
+                &read.into_js_value(),
+            );
+            tempo.push((item.id, timing.start));
+            clip.push(&spec);
+        }
+        clip
+    }
+
+    fn speed(&self) -> panko_core::Fraction {
         self.parents
             .iter()
-            .fold(panko_core::Fraction::from(1), |speed, (_, parent)| {
+            .fold(source_speed(self.item), |speed, (_, parent)| {
                 speed * parent.playback_speed
             })
-    }
-
-    // The same source can appear at different offsets and rates in folded
-    // sequences. Only adjusted PCM needs a per-instance export cache key.
-    fn tempo_key(&self) -> Option<JsValue> {
-        (self.item.speed_method == project::AudioSpeedMethod::PreservePitch
-            && source_speed(self.item) != panko_core::Fraction::from(1))
-        .then(|| {
-            JsValue::from_str(&serde_json::to_string(&self.address).expect("audio item address"))
-        })
     }
 
     fn sample(&self, mut time: Time) -> Option<(Time, f32)> {
@@ -628,7 +689,11 @@ impl Media {
     }
 
     pub fn audio_peaks(&mut self) -> [f32; 2] {
-        let Some(output) = self.output.as_mut().filter(|_| !self.playing.is_empty()) else {
+        let Some(output) = self
+            .output
+            .as_mut()
+            .filter(|_| self.mixed.is_some() || !self.playing.is_empty())
+        else {
             return [0.; 2];
         };
         output.meters.each_ref().map(|meter| {
@@ -640,79 +705,66 @@ impl Media {
         })
     }
 
+    pub fn pause_audio(&mut self) {
+        self.playing.clear();
+        if let Some(mixed) = &mut self.mixed {
+            mixed.stop();
+        }
+    }
+
+    fn mix_ready(&mut self) -> Result<bool, String> {
+        let Some(mixed) = &mut self.mixed else {
+            return Ok(true);
+        };
+        let Some(loading) = &mixed.loading else {
+            return Ok(true);
+        };
+        let Some(result) = loading.clone().now_or_never() else {
+            return Ok(false);
+        };
+        if let Err(e) = result {
+            self.stop_audio();
+            return Err(e);
+        }
+        mixed.loading = None;
+        Ok(true)
+    }
+
     pub fn stop_audio(&mut self) {
         self.playing.clear();
         self.primed.clear();
+        self.mixed = None;
         self.audio_state = None;
     }
 
-    pub fn export_audio(&self, project: &Project) -> Result<js_sys::Array, String> {
+    pub fn export_audio(&self, mix: &mut AudioMix) -> Result<js_sys::Array, String> {
         use js_sys::Array;
         let sources = self.sources.borrow();
         let tracks = Array::new();
-        for audio in AudioClip::collect(project, None)? {
+        for audio in AudioClip::inputs(&mix.project)? {
             let item = audio.item;
-            let Some((start, end)) = project.projected_item_times(&audio.address) else {
-                continue;
+            if item.track_id != 0 {
+                return Err(format!(
+                    "Cannot select audio stream {} in {}",
+                    item.track_id,
+                    item.file.display()
+                ));
+            }
+            let data = if matches!(item.source, project::AudioSource::Generator(_)) {
+                JsValue::NULL
+            } else {
+                sources
+                    .sound(item)
+                    .and_then(|source| {
+                        source
+                            .audio
+                            .clone()
+                            .map(JsValue::from)
+                            .or_else(|| source.stream.as_deref().map(JsValue::from_str))
+                    })
+                    .ok_or_else(|| format!("Audio is offline: {}", item.file.display()))?
             };
-            let data = sources
-                .sound(item)
-                .and_then(|source| {
-                    source
-                        .audio
-                        .clone()
-                        .map(JsValue::from)
-                        .or_else(|| source.stream.as_deref().map(JsValue::from_str))
-                })
-                .ok_or_else(|| {
-                    if matches!(item.source, project::AudioSource::Generator(_)) {
-                        format!(
-                            "Generated audio at {:.2}s is unavailable. Check the browser audio memory budget.",
-                            start.as_secs_f64()
-                        )
-                    } else {
-                        format!("Audio is offline or requires rendering: {}", item.file.display())
-                    }
-                })?;
-            let (offset, _) = audio.sample(start).ok_or("Audio has no source time")?;
-            let rate = audio.speed();
-            let speed = panko_core::fraction_as_f64(rate);
-            if speed <= 0. {
-                return Err("Audio export requires positive speed".into());
-            }
-            let levels = Array::new();
-            let mut time = start;
-            let mut previous = None;
-            while time < end {
-                let volume = audio.sample(time).map_or(0., |(_, gain)| gain);
-                if previous != Some(volume) {
-                    levels.push(&Array::of2(&time.as_secs_f64().into(), &volume.into()));
-                    previous = Some(volume);
-                }
-                time = time.saturating_add(project.frame_step());
-            }
-            let clip = Array::of5(
-                &data,
-                &start.as_secs_f64().into(),
-                &end.as_secs_f64().into(),
-                &offset.as_secs_f64().into(),
-                &speed.into(),
-            );
-            clip.push(&levels);
-            if !matches!(item.source, project::AudioSource::Generator(_))
-                && item.repeat_strategy == project::RepeatStrategy::Repeat
-            {
-                clip.push(&item.source_duration.as_secs_f64().into());
-            }
-            if let Some(key) = audio.tempo_key() {
-                // Native resamples folded parents after the leaf's tempo filter.
-                let parent_rate = panko_core::fraction_as_f64(audio.parent_speed());
-                let spec = shrimply_timeline_nori::audio::atempo_spec(item.playback_speed);
-                clip.set(
-                    7,
-                    Array::of3(&spec.into(), &parent_rate.into(), &key).into(),
-                );
-            }
+            let clip = audio.prepare(&data, &mut mix.tempo);
             tracks.push(&clip);
         }
         Ok(tracks)
@@ -728,8 +780,38 @@ impl Media {
         if self.audio_state == Some(state) {
             return Ok(());
         }
+        let changed = self.audio_state.is_none_or(|old| {
+            old.revision != state.revision || old.playback_speed != state.playback_speed
+        });
+        if changed {
+            self.mixed = None;
+            let mut sources = self.sources.borrow_mut();
+            sources.prepared = None;
+            if state.playback_speed == project::default_playback_speed() {
+                self.mixed = Playback::new(project, &sources)?;
+                sources.prepared = self
+                    .mixed
+                    .as_ref()
+                    .filter(|m| !m.mix.tempo.is_empty())
+                    .map(|m| m.decoded.clone());
+            }
+        }
         if !state.playing {
+            self.pause_audio();
+        } else if !self.mix_ready()? {
             self.playing.clear();
+            self.audio_state = Some(state);
+            return Ok(());
+        } else if let Some(mixed) = &mut self.mixed {
+            if changed || self.audio_state.is_none_or(|old| !old.playing) {
+                self.playing.clear();
+            }
+            self.audio_state = Some(state);
+            let context = AUDIO.with(Clone::clone)?;
+            mixed.schedule(&context, &mut self.output, state)?;
+            if mixed.streamed.is_empty() {
+                return Ok(());
+            }
         }
         let mut primed = std::mem::take(&mut self.primed);
         let time = state.position;
@@ -737,6 +819,13 @@ impl Media {
         let mut active = Vec::new();
         for audio in AudioClip::collect(project, Some(time))? {
             let item = audio.item;
+            if self
+                .mixed
+                .as_ref()
+                .is_some_and(|m| !m.streamed.contains(&item.id))
+            {
+                continue;
+            }
             let Some(source) = sources.sound(item) else {
                 continue;
             };
@@ -842,11 +931,7 @@ impl Media {
             }
             let gain = context.create_gain().map_err(error)?;
             gain.gain().set_value(volume);
-            if self.output.is_none() {
-                self.output = Some(Output::new(&context).map_err(error)?);
-            }
-            gain.connect_with_audio_node(&self.output.as_ref().unwrap().mix)
-                .map_err(error)?;
+            connect(&context, &mut self.output, &gain)?;
             let input = if let Some(buffer) = buffer {
                 let node = context.create_buffer_source().map_err(error)?;
                 node.set_buffer(Some(buffer));
@@ -886,6 +971,419 @@ impl Media {
     }
 }
 
+fn connect(
+    context: &web_sys::AudioContext,
+    output: &mut Option<Output>,
+    node: &web_sys::AudioNode,
+) -> Result<(), String> {
+    if output.is_none() {
+        *output = Some(Output::new(context).map_err(error)?);
+    }
+    node.connect_with_audio_node(&output.as_ref().unwrap().mix)
+        .map_err(error)?;
+    Ok(())
+}
+
+// Streaming elements and browser pitch preservation remain useful for long
+// files. When PCM is resident, schedule only short blocks of the desktop mix.
+pub(super) struct Playback {
+    streamed: std::collections::HashSet<uuid::Uuid>,
+    loading: Option<AudioLoad>,
+    cancel: Option<web_sys::AbortController>,
+    mix: AudioMix,
+    decoded: js_sys::Map,
+    queued: Vec<(f64, web_sys::AudioBufferSourceNode)>,
+    next_frame: u64,
+    until: f64,
+    failure: PlaybackError,
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.abort();
+        }
+        self.stop();
+    }
+}
+
+impl Playback {
+    fn new(project: &Project, sources: &SourceMap) -> Result<Option<Self>, String> {
+        if !project.audio_items().any(|item| {
+            item.enabled
+                && (item.transitions.to_next.is_some()
+                    || item.modifiers.iter().any(|m| m.enabled)
+                    || project::playback_speed_is_negative(item.playback_speed)
+                    || item.repeat_strategy == project::RepeatStrategy::PingPong)
+        }) {
+            return Ok(None);
+        }
+        let decoded = js_sys::Map::new();
+        let mut streamed = std::collections::HashSet::new();
+        let mut mix = AudioMix::new(project, spectrogram::SAMPLE_RATE);
+        let mut available = PCM_BUDGET;
+        let tracks = js_sys::Array::new();
+        for clip in AudioClip::inputs(project)? {
+            let item = clip.item;
+            if !item.uses_file_asset() {
+                continue;
+            }
+            let Some(buffer) = sources
+                .sound(item)
+                .and_then(|s| s.audio.as_ref())
+                .filter(|b| b.number_of_channels() <= 2 && item.track_id == 0)
+            else {
+                streamed.insert(item.id);
+                continue;
+            };
+            if tempo_key(item).is_some() {
+                let timing = engine::mixer::clip_timing(&clip.track.items, clip.index);
+                let bytes = timing
+                    .end
+                    .saturating_sub(timing.start)
+                    .as_sample_frame(buffer.sample_rate() as u32)
+                    .saturating_mul(8);
+                if bytes > available {
+                    streamed.insert(item.id);
+                    continue;
+                }
+                available -= bytes;
+                tracks.push(&clip.prepare(buffer, &mut mix.tempo));
+            } else {
+                decoded.set(&item.id.to_string().into(), buffer);
+            }
+        }
+        if !streamed.is_empty() {
+            for item in mix
+                .project
+                .audio_items_mut()
+                .filter(|i| streamed.contains(&i.id))
+            {
+                item.enabled = false;
+            }
+        }
+        let mut loading = prepare_model(&mix.project);
+        let mut cancel = None;
+        if tracks.length() != 0 {
+            let controller = web_sys::AbortController::new().map_err(error)?;
+            let ready = JsFuture::from(
+                decode_tracks(&tracks, &decoded, mix.rate, &controller.signal()).map_err(error)?,
+            );
+            cancel = Some(controller);
+            loading = Some(
+                async move {
+                    if let Some(model) = loading {
+                        model.await?;
+                    }
+                    ready.await.map_err(error)?;
+                    Ok(())
+                }
+                .boxed_local()
+                .shared(),
+            );
+        }
+        Ok(Some(Self {
+            loading,
+            cancel,
+            mix,
+            streamed,
+            decoded,
+            queued: Vec::new(),
+            next_frame: 0,
+            until: 0.,
+            failure: Default::default(),
+        }))
+    }
+    fn stop(&mut self) {
+        for (_, node) in self.queued.drain(..) {
+            let _ = web_sys::AudioScheduledSourceNode::stop(&node);
+        }
+    }
+
+    fn schedule(
+        &mut self,
+        context: &web_sys::AudioContext,
+        output: &mut Option<Output>,
+        state: player_state::Snapshot,
+    ) -> Result<(), String> {
+        if let Some(failure) = self.failure.borrow_mut().take() {
+            return Err(failure);
+        }
+        let now = context.current_time();
+        let rate = self.mix.rate;
+        let current = state.position.as_sample_frame(rate);
+        let end = state.duration.as_sample_frame(rate);
+        let block = u64::from(rate) / 20;
+        self.queued.retain(|(until, _)| *until > now);
+        let ahead = ((self.until - now).max(0.) * f64::from(rate)).round() as u64;
+        if self.queued.is_empty()
+            || self.next_frame.abs_diff(current.saturating_add(ahead)) > 2 * block
+        {
+            self.stop();
+            self.next_frame = current;
+            self.until = now;
+            if context.state() == web_sys::AudioContextState::Suspended {
+                watch_playback(context.resume().map_err(error)?, &self.failure);
+            }
+        }
+        while self.next_frame < end && self.until - now < 0.1 {
+            let count = block.min(end - self.next_frame) as usize;
+            let samples = self.mix.render(&self.decoded, self.next_frame, count)?;
+            let buffer = context
+                .create_buffer(2, count as u32, rate as f32)
+                .map_err(error)?;
+            let mut channel = vec![0.; count];
+            for side in 0..2 {
+                for (dst, src) in channel.iter_mut().zip(samples.as_chunks::<2>().0) {
+                    *dst = src[side];
+                }
+                buffer
+                    .copy_to_channel(&channel, side as i32)
+                    .map_err(error)?;
+            }
+            let node = context.create_buffer_source().map_err(error)?;
+            node.set_buffer(Some(&buffer));
+            connect(context, output, &node)?;
+            let scheduled = self.until;
+            self.next_frame += count as u64;
+            self.until += buffer.duration();
+            // A slow effect can miss the start of its block. Never replay
+            // expired samples on top of the following scheduled block.
+            let when = context.current_time().max(scheduled);
+            if when >= self.until {
+                continue;
+            }
+            node.start_with_when_and_grain_offset(when, when - scheduled)
+                .map_err(error)?;
+            self.queued.push((self.until, node));
+        }
+        Ok(())
+    }
+}
+
+fn tempo_key(item: &project::AudioItem) -> Option<JsValue> {
+    (item.speed_method == project::AudioSpeedMethod::PreservePitch
+        && !project::playback_speed_is_zero(source_speed(item))
+        && source_speed(item).abs() != project::default_playback_speed())
+    .then(|| format!("tempo:{}", item.id).into())
+}
+
+// Keep only per-clip decoder state. The same track mixer used by desktop
+// renders the next encoder block, even for hour-long timelines.
+pub(crate) struct AudioMix {
+    project: Project,
+    rate: u32,
+    scratch: engine::mixer::MixScratch,
+    tracks: Vec<Inputs>,
+    tempo: Vec<(uuid::Uuid, Time)>,
+}
+
+#[derive(Default)]
+struct Inputs {
+    clips: HashMap<uuid::Uuid, (engine::mixer::ItemProcessor, InputBuffer)>,
+    channel: Vec<f32>,
+}
+
+enum InputBuffer {
+    Generator(engine::Generator),
+    Pcm {
+        buffer: web_sys::AudioBuffer,
+        adjusted: Option<Time>,
+    },
+}
+
+fn audio_snapshot(project: &Project) -> Project {
+    Project {
+        fps: project.fps,
+        audio_tracks: project.audio_tracks.clone(),
+        folded_sequences: project
+            .folded_sequences
+            .iter()
+            .map(|s| project::FoldedSequence {
+                id: s.id,
+                audio_tracks: s.audio_tracks.clone(),
+                video_tracks: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+// Feed FFmpeg at source speed, following the same timeline mapping as the
+// native decoder for reverse, ping-pong and the handles around a cut.
+fn tempo_input(
+    item: &project::AudioItem,
+    start: Time,
+    buffer: &web_sys::AudioBuffer,
+    first: u64,
+    frames: usize,
+) -> Vec<f32> {
+    let hz = buffer.sample_rate() as u32;
+    let speed = source_speed(item).abs();
+    let spans = math::spans(
+        panko_core::time_from_sample_frame(first, hz),
+        frames,
+        hz,
+        project::default_playback_speed(),
+        |delta| {
+            let time = start.saturating_add(project::unscaled_time_delta(delta, speed));
+            Some((source_time(item, time)?, 1.))
+        },
+    );
+    let mut samples = vec![0.; frames * 2];
+    math::mix_window(
+        samples.as_chunks_mut::<2>().0,
+        &mut Vec::new(),
+        buffer,
+        &spans,
+        hz,
+    );
+    samples
+}
+
+impl AudioMix {
+    pub(crate) fn new(project: &Project, rate: u32) -> Self {
+        Self {
+            project: audio_snapshot(project),
+            rate,
+            scratch: Default::default(),
+            tempo: Vec::new(),
+            tracks: project
+                .audio_tracks
+                .iter()
+                .map(|_| Inputs::default())
+                .collect(),
+        }
+    }
+
+    pub(crate) fn render(
+        &mut self,
+        decoded: &js_sys::Map,
+        start: u64,
+        frames: usize,
+    ) -> Result<Vec<f32>, String> {
+        let mut mixed = vec![0.; frames * 2];
+        for (track, inputs) in self.project.audio_tracks.iter().zip(&mut self.tracks) {
+            engine::mixer::mix_tracks_into(
+                &self.project,
+                std::iter::once(track),
+                &mut Decoder(inputs, Buffers::Decoded(decoded, &self.tempo)),
+                &mut mixed,
+                start,
+                self.rate,
+                &mut self.scratch,
+            )?;
+        }
+        Ok(mixed)
+    }
+}
+
+enum Buffers<'a> {
+    Decoded(&'a js_sys::Map, &'a [(uuid::Uuid, Time)]),
+    Resident(&'a [(uuid::Uuid, web_sys::AudioBuffer, Option<Time>)]),
+}
+
+struct Decoder<'a>(&'a mut Inputs, Buffers<'a>);
+
+impl engine::mixer::Sources for Decoder<'_> {
+    fn render(
+        &mut self,
+        item: &project::AudioItem,
+        start: u64,
+        frames: usize,
+        rate: u32,
+        samples: &mut Vec<f32>,
+    ) -> Result<std::ops::Range<usize>, String> {
+        use std::collections::hash_map::Entry;
+        let Decoder(inputs, buffers) = self;
+        let (processor, input) = match inputs.clips.entry(item.id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let input = if matches!(item.source, project::AudioSource::Generator(_)) {
+                    InputBuffer::Generator(engine::Generator::default())
+                } else {
+                    let (buffer, adjusted) = match buffers {
+                        Buffers::Resident(audio) => {
+                            let Some((_, buffer, origin)) =
+                                audio.iter().find(|(id, ..)| *id == item.id)
+                            else {
+                                // A streamed element has no PCM for volume analysis.
+                                return Ok(0..0);
+                            };
+                            (buffer.clone(), *origin)
+                        }
+                        Buffers::Decoded(decoded, tempo) => {
+                            let adjusted = tempo_key(item).filter(|key| decoded.has(key));
+                            let origin = adjusted.as_ref().and_then(|_| {
+                                tempo.iter().find(|(id, _)| *id == item.id).map(|(_, t)| *t)
+                            });
+                            let key = adjusted.unwrap_or_else(|| item.id.to_string().into());
+                            let buffer = decoded
+                                .get(&key)
+                                .dyn_into::<web_sys::AudioBuffer>()
+                                .map_err(|_| {
+                                    format!("No decoded audio for {}", item.file.display())
+                                })?;
+                            (buffer, origin)
+                        }
+                    };
+                    InputBuffer::Pcm { buffer, adjusted }
+                };
+                e.insert((engine::mixer::ItemProcessor::new(item, rate)?, input))
+            }
+        };
+        processor.render(
+            item,
+            start,
+            frames,
+            samples,
+            false,
+            |first, len, samples, reset| {
+                match input {
+                    InputBuffer::Generator(state) => {
+                        if reset {
+                            *state = Default::default();
+                        }
+                        let project::AudioSource::Generator(generator) = &item.source else {
+                            return Err("Audio generator was replaced".into());
+                        };
+                        state.render::<2>(generator, item, rate, first, len, samples);
+                    }
+                    InputBuffer::Pcm { buffer, adjusted } => {
+                        samples.resize(len * 2, 0.);
+                        samples.fill(0.);
+                        let start = panko_core::time_from_sample_frame(first, rate);
+                        let speed = if adjusted.is_some() {
+                            project::default_playback_speed()
+                        } else {
+                            source_speed(item)
+                        };
+                        let spans = math::spans(start, len, rate, speed, |time| {
+                            if time >= item.end {
+                                return None;
+                            }
+                            let offset = if let Some(origin) = *adjusted {
+                                (time >= origin).then(|| time.saturating_sub(origin))?
+                            } else {
+                                source_time(item, time)?
+                            };
+                            Some((offset, 1.))
+                        });
+                        math::mix_window(
+                            samples.as_chunks_mut::<2>().0,
+                            &mut inputs.channel,
+                            buffer,
+                            &spans,
+                            rate,
+                        );
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
 fn audio_volume(track: &project::AudioTrack, item: &project::AudioItem, time: Time) -> f32 {
     panko_media::math::audio::decibels_to_amplitude(track.gain_db) * item_gain(item, time)
 }
@@ -905,65 +1403,68 @@ pub(super) fn analysis(
     decoded: Option<&js_sys::Map>,
 ) -> Result<shrimply_project_evaluation::FrameAudioAnalysis, String> {
     let count = project.audio_tracks.len();
-    let frames = panko_media::timeline_sample_frame_spans(
-        position,
-        project.fps,
-        spectrogram::SAMPLE_RATE,
-        1,
-    )
-    .map_or(0, |spans| (spans[0].1 - spans[0].0) as usize);
-    let mut inputs = Vec::new();
-    for clip in AudioClip::collect(project, Some(position))? {
-        let adjusted = decoded
-            .and_then(|map| clip.tempo_key().map(|key| map.get(&key)))
-            .filter(|value| !value.is_undefined());
-        let (buffer, spans) = if let Some(buffer) = adjusted {
-            let Some((start, _)) = project.projected_item_times(&clip.address) else {
-                continue;
-            };
-            let rate = clip.parent_speed();
-            let spans = math::spans(position, frames, rate, |time| {
-                let (_, gain) = clip.sample(time)?;
-                Some((
-                    project::scaled_time_delta(time.saturating_sub(start), rate),
-                    gain,
-                ))
-            });
-            (buffer.unchecked_into(), spans)
-        } else {
-            let Some(buffer) = sources.sound(clip.item).and_then(|source| {
-                if let (Some(map), Some(url)) = (decoded, &source.stream) {
-                    let value = map.get(&JsValue::from_str(url));
-                    if !value.is_undefined() {
-                        return Some(value.unchecked_into());
-                    }
-                }
-                source.audio.clone()
-            }) else {
-                continue;
-            };
-            (
-                buffer,
-                math::spans(position, frames, clip.speed(), |time| clip.sample(time)),
-            )
-        };
-        let root = clip.parents.first().map_or(clip.track, |(track, _)| *track);
-        let index = project
-            .audio_tracks
+    use panko_media::VolumeValue;
+    let rate = spectrogram::SAMPLE_RATE;
+    let Some(spans) = panko_media::timeline_sample_frame_spans(position, project.fps, rate, 1)
+        .filter(|_| {
+            project
+                .audio_tracks
+                .iter()
+                .any(|track| track.enabled && !track.items.is_empty())
+        })
+    else {
+        return Ok(shrimply_project_evaluation::FrameAudioAnalysis::silent(
+            count,
+        ));
+    };
+    let (start, end) = spans[0];
+    // TrackItems is shared. Keep the snapshot read-only so normal playback
+    // never deep-copies clips just to create the lazy expression resolver.
+    let snapshot = audio_snapshot(project);
+    let mut resident = Vec::new();
+    let decoded = decoded.filter(|map| map.size() != 0);
+    let prepared = decoded.or(sources.prepared.as_ref());
+    for track in snapshot.all_audio_tracks().filter(|track| track.enabled) {
+        for (index, item) in track
+            .items
             .iter()
-            .position(|t| t.id == root.id)
-            .expect("audio root track");
-        inputs.push((index, buffer, spans));
-    }
-    let volume = panko_media::FrameVolumeMixer::resolving(count, move |indices| {
-        let mut mix = vec![[0.; 2]; frames];
-        let mut channel = Vec::new();
-        for (index, buffer, spans) in &inputs {
-            if indices.contains(index) {
-                math::mix_window(&mut mix, &mut channel, buffer, spans);
+            .enumerate()
+            .filter(|(_, item)| item.enabled && item.uses_file_asset())
+        {
+            if let Some(buffer) = prepared.and_then(|map| {
+                let key = tempo_key(item)?;
+                map.get(&key).dyn_into::<web_sys::AudioBuffer>().ok()
+            }) {
+                let start = engine::mixer::clip_timing(&track.items, index).start;
+                resident.push((item.id, buffer, Some(start)));
+            } else if let Some(buffer) = decoded
+                .and_then(|map| {
+                    map.get(&item.id.to_string().into())
+                        .dyn_into::<web_sys::AudioBuffer>()
+                        .ok()
+                })
+                .or_else(|| sources.sound(item)?.audio.clone())
+            {
+                resident.push((item.id, buffer, None));
             }
         }
-        panko_media::peak_amplitude(mix.as_flattened())
+    }
+    let volume = panko_media::FrameVolumeMixer::resolving_values(count, move |indices| {
+        let buffers = Buffers::Resident(&resident);
+        let mut mixed = vec![0.; 2 * (end - start) as usize];
+        let mut inputs = Inputs::default();
+        match engine::mixer::mix_tracks_into(
+            &snapshot,
+            indices.iter().map(|&i| &snapshot.audio_tracks[i]),
+            &mut Decoder(&mut inputs, buffers),
+            &mut mixed,
+            start,
+            rate,
+            &mut Default::default(),
+        ) {
+            Ok(()) => VolumeValue::Ready(panko_media::peak_amplitude(&mixed)),
+            Err(e) => VolumeValue::Failed(e),
+        }
     });
     Ok(shrimply_project_evaluation::FrameAudioAnalysis {
         volume,
@@ -994,12 +1495,12 @@ impl Media {
         if frames == 0 {
             return Ok(None);
         }
-        let spans = math::spans(start, frames, source_speed(item), |time| {
+        let spans = math::spans(start, frames, rate, source_speed(item), |time| {
             Some((source_time(item, time)?, item_gain(item, time)))
         });
         let mut samples = vec![[0.; 2]; frames];
         let mut channel = Vec::new();
-        math::mix_window(&mut samples, &mut channel, buffer, &spans);
+        math::mix_window(&mut samples, &mut channel, buffer, &spans, rate);
         Ok(Some(samples.into()))
     }
 }
@@ -1021,10 +1522,10 @@ mod math {
     pub(super) fn spans(
         start: Time,
         frames: usize,
+        rate: u32,
         speed: panko_core::Fraction,
         sample: impl Fn(Time) -> Option<(Time, f32)>,
     ) -> Vec<Span> {
-        let rate = spectrogram::SAMPLE_RATE;
         let at =
             |i: usize| sample(start.saturating_add(Time::from_fraction(i as i64, i64::from(rate))));
         let mut result = Vec::new();
@@ -1058,7 +1559,7 @@ mod math {
                         });
                         break;
                     }
-                } else if len == 1 || begin.is_none() && last.is_none() {
+                } else if len == 1 {
                     break;
                 }
                 len /= 2;
@@ -1073,12 +1574,13 @@ mod math {
         channel: &mut Vec<f32>,
         buffer: &web_sys::AudioBuffer,
         spans: &[Span],
+        output_rate: u32,
     ) {
         let rate = buffer.sample_rate();
         for span in spans {
             let mix = &mut output[span.range.clone()];
             let start = span.offset.as_secs_f64() * f64::from(rate);
-            let step = span.speed * f64::from(rate) / f64::from(spectrogram::SAMPLE_RATE);
+            let step = span.speed * f64::from(rate) / f64::from(output_rate);
             let last = start + (mix.len() - 1) as f64 * step;
             let first = start.min(last).floor() as u64;
             let end = (start.max(last).ceil() as u64)
