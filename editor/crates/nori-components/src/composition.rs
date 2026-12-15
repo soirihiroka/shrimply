@@ -148,6 +148,7 @@ pub(crate) struct FrameScope<A> {
     pub(crate) modal_transform: Affine2,
     pub(crate) row_radii: [f32; 2],
     pub(crate) action_group: Option<Rect>,
+    pub(crate) alert: bool,
     pub(crate) activation_area: Option<(A, Rect)>,
     pub(crate) foreground: Option<Color>,
     pub(crate) passive: bool,
@@ -162,6 +163,7 @@ impl<A> Default for FrameScope<A> {
             modal_transform: Affine2::IDENTITY,
             row_radii: [0.; 2],
             action_group: None,
+            alert: false,
             activation_area: None,
             foreground: None,
             passive: false,
@@ -275,6 +277,7 @@ impl<A> GlassPress<A> {
 
 /// Draw the face, its scaled content and the two contact lights in that order.
 pub(crate) struct ButtonEffects {
+    pub(crate) label_background: Option<u32>,
     bounds: Rect,
     scale: f32,
     point: Vec2,
@@ -286,6 +289,7 @@ impl ButtonEffects {
     fn idle(bounds: Rect) -> Self {
         Self {
             bounds,
+            label_background: None,
             scale: 1.,
             point: Vec2::ZERO,
             glow: 0.,
@@ -1481,6 +1485,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             point,
             glow,
             spread,
+            ..
         } = effects;
         if scale == 1. {
             draw(self);
@@ -1562,6 +1567,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             self.controls.animating |= running;
             let point = self.surface_transform().inverse().transform_point2(point);
             return ButtonEffects {
+                label_background: None,
                 bounds: Rect::from_center_size(bounds.center(), bounds.size() * scale),
                 scale,
                 point,
@@ -1635,8 +1641,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             && opacity == 1.;
         let segment =
             grouped.filter(|_| matches!(self.theme.action_surface(), ButtonSurface::Glass(_)));
+        let custom_feedback = interactive || segment.is_some();
         let mut animation_state = state;
-        if interactive || segment.is_some() {
+        if custom_feedback {
             animation_state.pressed = false;
             animation_state.hovered = false;
         }
@@ -1671,15 +1678,34 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let canvas = self.painter.canvas();
         let rect = ika_rect(draw.bounds);
         if opacity > 0. {
-            paint_button_surface(
-                canvas,
-                rect,
-                corners,
-                visual.surface,
-                opacity * visual.surface_opacity,
-                dark,
-                placement,
-            );
+            let surface_opacity = opacity * visual.surface_opacity;
+            if self.controls.scope.alert
+                && self.theme.header_style().glass_actions
+                && button.radius == Radius::Full
+                && !custom_feedback
+                && let ButtonSurface::Fill(fill) = visual.surface
+                && let Some(overlay) = draw.plain_overlay()
+            {
+                canvas.continuous_capsule(rect, fill.alpha_multiply(surface_opacity));
+                if !overlay.is_transparent() {
+                    canvas.continuous_capsule(rect, overlay.alpha_multiply(opacity));
+                } else if progress.is_none() && fill.a * surface_opacity == 1. {
+                    effects.label_background = Some(fill.to_rgba_u32());
+                }
+            } else {
+                paint_button_surface(
+                    canvas,
+                    rect,
+                    corners,
+                    visual.surface,
+                    surface_opacity,
+                    dark,
+                    placement,
+                );
+                if !custom_feedback {
+                    draw.paint_state(canvas, corners, opacity);
+                }
+            }
             if let Some(group) = segment {
                 // Hover and press share the same plate. The group's transform
                 // scales this layer and the symbol around the same pivot.
@@ -1695,8 +1721,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                         );
                     }
                 }
-            } else if !interactive {
-                draw.paint_state(canvas, corners, opacity);
             }
             if let Some(color) = visual.focus {
                 canvas.outline(rect, corners, 2., color.alpha_multiply(opacity));

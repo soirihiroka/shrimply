@@ -51,6 +51,10 @@ impl AlertDialog {
         style.response_height = style
             .response_height
             .max(FontId::label().line_height() + 8.);
+        let mut label_font = FontId::label();
+        if theme.header_style().glass_actions {
+            label_font = label_font.glass_action(style.response_height, false);
+        }
         let (mut count, mut natural) = (0, 60_f32);
         for (label, icon) in responses {
             let leading = if icon {
@@ -58,7 +62,7 @@ impl AlertDialog {
             } else {
                 0.
             };
-            natural = natural.max(FontId::label().width(label).ceil() + leading);
+            natural = natural.max(label_font.width(label).ceil() + leading);
             count += 1;
         }
         assert!(count > 0, "an alert requires a close response");

@@ -201,6 +201,11 @@ impl Button {
 }
 
 impl Draw {
+    /// A plain state layer can follow the control's own silhouette.
+    pub fn plain_overlay(&self) -> Option<Color> {
+        self.ripple.is_none().then_some(self.background)
+    }
+
     pub fn paint_state(
         &self,
         canvas: &ika::gpu::canvas::Canvas,

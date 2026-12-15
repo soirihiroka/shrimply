@@ -584,7 +584,7 @@ impl crate::Theme for ResolvedTheme {
                                 label.alpha_multiply(if disabled { 0.5 } else { 1. }),
                             )
                         } else if input.style.color == ButtonColor::Error {
-                            let red = crate::rgb(if dark { 0xff1e17 } else { 0xff383c });
+                            let red = crate::rgb(if dark { 0xf01e14 } else { 0xff383c });
                             let opacity = if disabled { 0.3 } else { 1. };
                             (
                                 self.palette.error.alpha_multiply(0.25 * opacity),

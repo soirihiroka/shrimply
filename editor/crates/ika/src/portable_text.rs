@@ -35,7 +35,7 @@ enum TextRun {
 
 #[derive(Clone, Copy, PartialEq)]
 struct SystemRaster {
-    dark: bool,
+    smoothing: Color,
     phase: f32,
 }
 
@@ -111,7 +111,16 @@ impl PreparedParagraph {
         mut max_bytes: usize,
     ) -> Result<(), String> {
         let system = match paint {
-            TextPaint::System { dark, phase, .. } => Some(SystemRaster { dark, phase }),
+            TextPaint::System {
+                dark, phase, blend, ..
+            } => {
+                let smoothing = match blend {
+                    crate::gpu::canvas::GlyphBlend::Tinted(_) => color.with_alpha(1.),
+                    _ if dark => Color::WHITE,
+                    _ => Color::BLACK,
+                };
+                Some(SystemRaster { smoothing, phase })
+            }
             _ => None,
         };
         Self::draw_with(cache, canvas, color, paint, system, |scale| {

@@ -143,9 +143,9 @@ pub fn draw_radial_bars(
     let step = (elapsed.as_secs_f32() / 0.8).fract() * 24.;
     let head = step.floor() / 3.;
     let spoke = if pull_reveal.is_some() {
-        REFRESH_SPOKE
+        refresh_spoke(diameter, canvas.pixel_scale().x)
     } else {
-        (0.125, 0.297)
+        ((diameter * 0.125).max(1.25), diameter * 0.297, 0.)
     };
     draw_spokes(canvas, center, diameter, color, spoke, 0., |index| {
         if let Some((reveal, armed)) = pull_reveal {
@@ -161,9 +161,19 @@ pub fn draw_radial_bars(
 }
 
 const SPOKES: f32 = 8.;
-// Width and full length as fractions of the diameter. UIRefreshControl
-// uses 11 × 30 pixel spokes on a 90 pixel wheel at 3×.
-const REFRESH_SPOKE: (f32, f32) = (11. / 90., 1. / 3.);
+
+// The 2× and 3× wheels have 7 and 11 pixel spokes. Their leading
+// edges snap before replication, so odd widths rotate half a pixel
+// clockwise from the radial axis.
+fn refresh_spoke(diameter: f32, scale: f32) -> (f32, f32, f32) {
+    let scale = scale.max(f32::EPSILON);
+    let pixels = (diameter * scale * 0.12).round().max(1.);
+    (
+        pixels / scale,
+        diameter / 3.,
+        (pixels * 0.5).fract() / scale,
+    )
+}
 
 /// The outer spring runs uninterrupted from activation. Dismissal replaces
 /// the repeating spoke phase with a turn and scale on the inner layer.
@@ -184,6 +194,7 @@ pub(crate) fn refresh_wheel(
     };
     let exit = exit_elapsed.map_or(0., |t| nori_theme::refresh_spin_progress(t, true));
     let angle = (std::f32::consts::PI - 0.01) * (fade + exit);
+    let spoke = refresh_spoke(diameter, canvas.pixel_scale().x);
     // Transform the complete wheel so the round caps shrink with it.
     let scale = crate::math::lerp(1., 0.001, exit);
     canvas.save();
@@ -192,18 +203,10 @@ pub(crate) fn refresh_wheel(
         0.,
         center,
     ));
-    draw_spokes(
-        canvas,
-        Vec2::ZERO,
-        diameter,
-        color,
-        REFRESH_SPOKE,
-        angle,
-        |index| {
-            let step = (index - head).rem_euclid(SPOKES);
-            crate::math::lerp(1., 0.08 * step, fade)
-        },
-    );
+    draw_spokes(canvas, Vec2::ZERO, diameter, color, spoke, angle, |index| {
+        let step = (index - head).rem_euclid(SPOKES);
+        crate::math::lerp(1., 0.08 * step, fade)
+    });
     canvas.restore();
 }
 
@@ -212,7 +215,7 @@ fn draw_spokes(
     center: Vec2,
     diameter: f32,
     color: Color,
-    (width, length): (f32, f32),
+    (width, length, offset): (f32, f32, f32),
     rotation: f32,
     alpha: impl Fn(f32) -> f32,
 ) {
@@ -220,9 +223,8 @@ fn draw_spokes(
         return;
     }
     let radius = diameter * 0.5;
-    let width = (diameter * width).max(1.25);
     let cap = width * 0.5;
-    let inner = (radius - diameter * length + cap).min(radius);
+    let inner = (radius - length + cap).min(radius);
     let outer = (radius - cap).max(inner);
     let stroke = StrokeOptions::default()
         .with_line_width(width)
@@ -234,6 +236,7 @@ fn draw_spokes(
         }
         let angle = rotation + std::f32::consts::TAU * index as f32 / SPOKES;
         let dir = vec2(angle.sin(), -angle.cos());
+        let center = center + vec2(-dir.y, dir.x) * offset;
         let start = center + dir * inner;
         let end = center + dir * outer;
         let mut builder = Path::builder();

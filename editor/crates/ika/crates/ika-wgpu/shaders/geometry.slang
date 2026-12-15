@@ -4,6 +4,13 @@ import color;
 import ika_types;
 #include "scene_vertex.slang"
 
+// Round normalized channels to the binary16 significand without requiring
+// optional shader-f16 support. Nonzero UNORM8 inputs are normal in binary16.
+float3 half_channels(float3 value) {
+    let bits = asuint(value);
+    return asfloat((bits + 0xfffu + ((bits >> 13u) & 1u)) & 0xffffe000u);
+}
+
 float3 pixel_area_subpixel(float2 position, float2 range, float2 shift, bool vertical, bool even_odd) {
     let origin = floor(position);
     let base = uint(round(range.x));
@@ -74,7 +81,7 @@ float4 shade(Vertex input) {
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
-    if (mode >= 13u && mode <= 15u) {
+    if (mode >= 13u && mode <= 16u) {
         // System glyphs quantize ink coverage before the layer fades.
         let ink = stops[draw.stops.x].color;
         let coverage = image.SampleLevel(image_sampler, input.uv, 0.0).r;
@@ -86,6 +93,15 @@ float4 shade(Vertex input) {
         if (mode == 15u) {
             // Prominent glass retains 5/16 of the backdrop and adds 15/16.
             return float4(float3(0.9375), 1.0 - 0.3125) * (alpha * opacity);
+        }
+        if (mode == 16u && alpha > 0.0) {
+            // A solid backdrop lets us reproduce a half-float compositor
+            // without a second render target. Preserve coverage for clipping.
+            let rgb = float3((draw.image.x >> uint3(8u, 16u, 24u)) & 255u) / 255.0;
+            let a = half_channels(float3(alpha));
+            let dst = half_channels(rgb);
+            let composed = half_channels(half_channels(ink.rgb * a) + dst * half_channels(1.0 - a));
+            return float4(composed - rgb * (1.0 - alpha), alpha) * opacity;
         }
         return float4(ink.rgb, 1.0) * (alpha * opacity);
     }

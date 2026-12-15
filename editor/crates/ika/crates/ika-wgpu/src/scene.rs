@@ -1171,6 +1171,9 @@ impl GpuRenderer {
                             (
                                 self.image_binding(&mask, false, ImageSampling::Linear),
                                 match blend {
+                                    GlyphBlend::Tinted(Some(rgb)) if geometry.depth.is_none() => {
+                                        16 | (rgb << 8)
+                                    }
                                     GlyphBlend::PlusDarker if geometry.depth.is_none() => 14,
                                     GlyphBlend::Prominent if geometry.depth.is_none() => 15,
                                     _ => 13,

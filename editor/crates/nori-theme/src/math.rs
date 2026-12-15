@@ -339,6 +339,15 @@ impl crate::RefreshIndicator {
         easing: ease_in_out,
     };
 
+    /// Estimate the input speed from unevenly spaced scroll deltas. Time
+    /// weighting keeps a coalesced event and its short successor from
+    /// counting as two equally long intervals. The filter time constant
+    /// is an estimate from recorded pan velocities.
+    pub fn pan_speed(previous: f32, delta: f32, interval: f32) -> f32 {
+        const TAU: f32 = 1. / 15.;
+        (previous * TAU + delta) / (TAU + interval)
+    }
+
     /// Measured from UIRefreshControl spring stiffness across nine pulls.
     /// Programmatic activation has no pan and uses stiffness 5.
     pub fn turn(elapsed: Duration, speed: f32) -> f32 {

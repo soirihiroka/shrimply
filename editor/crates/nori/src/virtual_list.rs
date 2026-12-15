@@ -73,6 +73,7 @@ impl EdgeBounce {
 struct ScrollVelocity {
     last: Option<Instant>,
     rate: f32,
+    pan: f32,
 }
 
 impl ScrollVelocity {
@@ -88,6 +89,9 @@ impl ScrollVelocity {
             Some(dt) => delta / dt.max(1.0 / 240.0),
             None => delta * 60.0,
         };
+        self.pan = dt.map_or(instant, |dt| {
+            nori_theme::RefreshIndicator::pan_speed(self.pan, delta, dt)
+        });
         self.rate = if dt.is_some() {
             self.rate * 0.4 + instant * 0.6
         } else {
@@ -97,8 +101,7 @@ impl ScrollVelocity {
     }
 
     fn clear(&mut self) {
-        self.last = None;
-        self.rate = 0.0;
+        *self = Self::default();
     }
 
     fn impact(&self, overflow: f32) -> f32 {
@@ -739,7 +742,7 @@ impl VirtualList {
             self.refresh_speed = self
                 .velocity
                 .interval(now)
-                .map_or(0., |_| self.velocity.rate.abs());
+                .map_or(0., |_| self.velocity.pan.abs());
             self.refresh_trigger = Some(now);
         }
     }

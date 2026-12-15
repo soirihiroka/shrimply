@@ -127,9 +127,10 @@ pub(super) fn system_glyphs<B: portable::Brush>(
     CGContext::set_should_subpixel_position_fonts(c, true);
     CGContext::set_allows_font_subpixel_quantization(c, true);
     CGContext::set_should_subpixel_quantize_fonts(c, true);
-    // The appearance controls smoothing even for light ink on a tinted button.
-    let gray = if raster.dark { 1. } else { 0. };
-    CGContext::set_rgb_fill_color(c, gray, gray, gray, 1.);
+    // Core Text's coverage depends on the fill ink. Alpha is applied
+    // separately by the GPU when compositing the cached mask.
+    let ink = raster.smoothing;
+    CGContext::set_rgb_fill_color(c, ink.r.into(), ink.g.into(), ink.b.into(), 1.);
     // SAFETY: ids and positions contain the same nonzero number of elements.
     unsafe {
         font.draw_glyphs(

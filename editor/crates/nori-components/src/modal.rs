@@ -326,7 +326,7 @@ impl Modal {
                 let canvas = frame.painter.canvas();
                 canvas.save();
                 canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
-                draw(frame, surface);
+                frame.with_scope(|s| s.alert = is_alert, |frame| draw(frame, surface));
                 frame.painter.canvas().restore();
                 // Draw exterior shadows AFTER overlay_surface AND sheet/dialog content
                 // so neither glass refraction nor bottom scroll edge-pocket blur can

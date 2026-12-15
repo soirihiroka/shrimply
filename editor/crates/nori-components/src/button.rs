@@ -165,21 +165,27 @@ impl<'a, A> Button<'a, A> {
     ) where
         A: Copy + Eq + Hash,
     {
-        let font = if self.glass_button(&frame.theme) {
+        let glass = self.glass_button(&frame.theme);
+        let response =
+            glass && frame.controls.scope.alert && self.style.variant != ButtonVariant::Action;
+        let font = if glass {
             self.font.glass_action(
                 bounds.height(),
-                self.style.variant == ButtonVariant::Contained,
+                self.style.variant == ButtonVariant::Contained && !response,
             )
         } else {
             self.font
         };
         let style = self.style;
         let (content, foreground, effects) = frame.paint_button(self, bounds);
+        let background = effects.label_background;
         if frame.is_visible(bounds) {
             frame.with_button_effects(effects, |frame| {
                 // Custom children may use their own ink or nest another button.
                 let previous = frame.painter.label_blend.take();
-                if style.variant == ButtonVariant::Action
+                if response && style.color != ButtonColor::Neutral {
+                    frame.painter.label_blend = Some((foreground, GlyphBlend::Tinted(background)));
+                } else if style.variant == ButtonVariant::Action
                     && frame.controls.scope.action_group.is_none()
                     && !frame.theme.glass_settings().reduce_transparency
                 {

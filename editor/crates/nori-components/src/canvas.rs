@@ -919,7 +919,16 @@ impl<'a> Painter<'a> {
             .label_transform
             .unwrap_or_else(|| self.canvas.local_to_device());
         let aligned = transform.matrix2.x_axis.y == 0.0 && transform.matrix2.y_axis.x == 0.0;
+        let blend = self
+            .label_blend
+            .filter(|(ink, _)| *ink == color)
+            .map_or(GlyphBlend::Normal, |(_, blend)| blend);
         let mut origin = origin;
+        // AppKit centers tinted alert text a quarter point to the right.
+        // Move the glyphs only, leaving the icon and hit target in place.
+        if matches!(blend, GlyphBlend::Tinted(_)) {
+            origin.x += 0.25;
+        }
         if aligned && transform.matrix2.y_axis.y > 0. {
             // Round the baseline before the button's presentation transform.
             let baseline = transform
@@ -958,10 +967,7 @@ impl<'a> Painter<'a> {
                     scale,
                     dark: self.dark,
                     phase: (x - x.round()) / scale,
-                    blend: self
-                        .label_blend
-                        .filter(|(ink, _)| *ink == color)
-                        .map_or(GlyphBlend::Normal, |(_, blend)| blend),
+                    blend,
                 }
             } else {
                 lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg))

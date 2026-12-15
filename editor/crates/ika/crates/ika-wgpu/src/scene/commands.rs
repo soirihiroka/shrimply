@@ -401,6 +401,9 @@ pub enum GlyphBlend {
     Normal,
     PlusDarker,
     Prominent,
+    /// Smooth with the actual ink. An opaque solid fill, when known,
+    /// supplies the RGB bytes for half-precision source-over.
+    Tinted(Option<u32>),
 }
 
 pub enum Image<'a> {
