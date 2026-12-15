@@ -242,10 +242,14 @@ impl Modal {
             self.exit_elapsed,
             self.sheet_pull.unwrap_or_default(),
         );
+        // A finished exit must leave the parent's hit targets and focus intact.
+        if self.exit_elapsed.is_some() && !animating {
+            return (surface, false);
+        }
         let progress = progress as f32;
         let attached =
             !is_alert && !compact && matches!(style.transition, ModalTransition::SlideFromTop);
-        frame.controls.sheet_visible |= attached && (self.exit_elapsed.is_none() || animating);
+        frame.controls.sheet_visible |= attached;
         // Native sheets fade in over the first half of their descent, then
         // fade out continuously on dismissal. The parent dims independently.
         let opacity = if attached {
@@ -274,14 +278,10 @@ impl Modal {
         } else {
             match style.transition {
                 ModalTransition::SlideFromTop => {
-                    // AppKit translates sheets by 32 pt regardless of their height.
-                    // Keep the leading edge clear of the native window controls.
-                    let clearance = (surface.top() - parent.top() - frame.controls.modal_top_inset)
-                        .clamp(0., 32.);
-                    // Window movement is quantized to whole points. Opacity
-                    // and parent dimming keep the continuous linear clock.
+                    // The title bar constrains the resting position only. During
+                    // the transition AppKit moves over it in whole-point steps.
                     let position = nori::animation::ease_in_out_sine(progress);
-                    (1., (-clearance * (1. - position)).floor().max(-clearance))
+                    (1., (32. * (position - 1.)).floor())
                 }
                 ModalTransition::Zoom(from) => (lerp(from, 1., progress), 0.),
                 ModalTransition::ZoomIn(from) => (lerp(from, 1., opened as f32), 0.),
@@ -386,10 +386,8 @@ impl<T> Default for ModalState<T> {
 
 impl<T> ModalState<T> {
     pub fn open(&mut self, value: T) {
-        self.content = Some(value);
+        self.open_settled(value);
         self.opened_at = Some(Instant::now());
-        self.closing_at = None;
-        self.surface = None;
     }
 
     /// Open already settled (skips the entrance animation, e.g. for snapshots).
@@ -401,12 +399,15 @@ impl<T> ModalState<T> {
     }
 
     pub fn close(&mut self) -> bool {
-        if self.content.is_some() && self.closing_at.is_none() {
-            self.closing_at = Some(Instant::now());
-            true
-        } else {
-            false
+        if !self.is_open() {
+            return false;
         }
+        if self.surface.is_none() {
+            *self = Self::default();
+        } else {
+            self.closing_at = Some(Instant::now());
+        }
+        true
     }
 
     pub fn dismiss_at(&mut self, point: Vec2) -> bool {
@@ -442,15 +443,24 @@ impl<T> ModalState<T> {
             return;
         }
         let closing = self.closing_at.is_some();
-        let opened = self
-            .opened_at
-            .map_or(Duration::from_secs(10), |t| t.elapsed());
+        let first_frame = self.surface.is_none() && self.opened_at.is_some();
+        let opened = if first_frame {
+            Duration::ZERO
+        } else {
+            self.opened_at
+                .map_or(Duration::from_secs(10), |t| t.elapsed())
+        };
         let modal = modal
             .opening_elapsed(opened)
             .exit_elapsed(self.closing_at.map(|t| t.elapsed()));
         let (surface, animating) = modal.show_inner(frame, parent, pointer, |ui, panel| {
             ui.with_input(!closing, |ui| draw(ui, panel));
         });
+        // Text shaping and resource preparation on a cold frame can outlast
+        // the animation. Start the clock once the first frame is built.
+        if first_frame {
+            self.opened_at = Some(Instant::now());
+        }
         self.surface = Some(surface);
         if closing && !animating {
             self.content = None;

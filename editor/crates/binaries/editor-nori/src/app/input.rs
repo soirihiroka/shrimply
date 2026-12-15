@@ -525,6 +525,9 @@ impl App {
         press: bool,
         native: bool,
     ) {
+        if press && self.ui.exiting_dialog.is_some() {
+            return;
+        }
         if press {
             self.finish_trackpad(true);
             self.cancel_touch_scroll();
@@ -1122,6 +1125,9 @@ impl App {
         input: TimelineScrollInput,
         source: nori_ui::ScrollInput,
     ) {
+        if self.ui.exiting_dialog.is_some() {
+            return;
+        }
         let wheel = matches!(input, TimelineScrollInput::Wheel);
         let graph_delta = if wheel { delta / SCROLL_LINE } else { delta };
         if let Some((action, amount)) =
@@ -1784,6 +1790,9 @@ impl App {
         text: Option<&str>,
         repeat: bool,
     ) {
+        if self.ui.exiting_dialog.is_some() {
+            return;
+        }
         if self.is_revision() {
             self.revision_key(event_loop, key, repeat);
             return;
@@ -2459,7 +2468,9 @@ impl App {
     pub(super) fn scroll_lists(
         &mut self,
     ) -> impl Iterator<Item = (&'static str, &mut nori_ui::VirtualList)> {
-        let lists = if let Some(popup) = self.ui.active_dropdown_mut() {
+        let lists = if self.ui.exiting_dialog.is_some() {
+            [None, None, None]
+        } else if let Some(popup) = self.ui.active_dropdown_mut() {
             [Some(("Options", &mut popup.state.list)), None, None]
         } else if let Some(dialog) = &mut self.ui.dialog {
             [

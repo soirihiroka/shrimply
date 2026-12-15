@@ -151,7 +151,7 @@ pub fn draw(
         painter,
         scratch,
         theme,
-        pointer: if app.ui.dialog.is_some() {
+        pointer: if app.ui.dialog.is_some() || app.ui.exiting_dialog.is_some() {
             Default::default()
         } else {
             app.ui.pointer
@@ -352,6 +352,8 @@ pub fn draw(
                 nodes,
                 appearance,
             );
+            // Resource loading and initial layout precede the entrance.
+            dialog.opened_at.get_or_insert_with(web_time::Instant::now);
         };
         if !ready && app.ui.dialog.is_some() {
             ui.controls.modal();
@@ -387,12 +389,14 @@ pub fn draw(
             app.ui.exiting_dialog = None;
         }
         if let Some(dialog) = &mut app.ui.exiting_dialog {
-            if dialog.closed_at.is_some_and(|closed| {
-                closed.elapsed() < nori_ui::Theme::modal_style(&theme).exit.duration
-            }) {
-                ui.without_input(|ui| {
-                    show_dialog(dialog, &mut app.screen, ui, Default::default(), None);
-                });
+            // Sheets and alerts have different exit durations. Modal stops
+            // producing a surface on the first frame after its own transition.
+            dialog.modal_bounds = None;
+            ui.without_input(|ui| {
+                show_dialog(dialog, &mut app.screen, ui, Default::default(), None);
+            });
+            if dialog.modal_bounds.is_some() {
+                ui.controls.modal();
             } else {
                 app.ui.exiting_dialog = None;
             }
@@ -562,7 +566,9 @@ pub fn draw(
     ui.finish(content_bounds);
     #[cfg(target_os = "macos")]
     window.set_sheet_visible(ui.controls.sheet_visible);
-    if let Some(action) = app.ui.restore_dropdown_focus.take().or(popup_focus) {
+    if app.ui.exiting_dialog.is_none()
+        && let Some(action) = app.ui.restore_dropdown_focus.take().or(popup_focus)
+    {
         ui.controls.focus(Some(action));
     }
     if let Some(scroll) = app.ui.gesture.auto_scroll() {

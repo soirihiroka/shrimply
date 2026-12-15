@@ -506,7 +506,7 @@ pub struct Dialog {
     pub(crate) focus_order: Vec<FocusTarget>,
     pub(crate) settings_section: Option<(usize, Option<usize>)>,
     pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
-    pub(crate) opened_at: Instant,
+    pub(crate) opened_at: Option<Instant>,
     pub(crate) closed_at: Option<Instant>,
     pub(crate) form: Option<Box<settings::form::Form>>,
     pub(crate) fonts: Option<Box<fonts::Fonts>>,
@@ -523,6 +523,10 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    pub(crate) fn opening_elapsed(&self) -> Duration {
+        self.opened_at.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
     fn visible_title(&self) -> &str {
         if self.navigation == nori_ui::NavigationPage::Sidebar
             && let Some(panel) = self.panel.as_ref().filter(|panel| !panel.pages.is_empty())
@@ -560,7 +564,7 @@ impl Dialog {
             focus_order: Vec::new(),
             settings_section: None,
             modal_bounds: None,
-            opened_at: Instant::now(),
+            opened_at: None,
             closed_at: None,
             form: None,
             fonts: None,
@@ -928,7 +932,7 @@ impl WindowState {
     }
 
     pub(super) fn no_overlay(&self) -> bool {
-        self.dialog.is_none() && self.dropdown.is_none()
+        self.dialog.is_none() && self.exiting_dialog.is_none() && self.dropdown.is_none()
     }
 
     pub(super) fn active_dropdown(&self) -> Option<&dropdown::Popup> {

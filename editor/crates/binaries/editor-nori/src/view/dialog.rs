@@ -12,7 +12,7 @@ pub(super) fn modal(dialog: &Dialog, size: Vec2) -> Modal {
 
 fn modal_timing(dialog: &Dialog, modal: Modal) -> Modal {
     modal
-        .opening_elapsed(dialog.opened_at.elapsed())
+        .opening_elapsed(dialog.opening_elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
         .back_preview(dialog.back_preview)
 }

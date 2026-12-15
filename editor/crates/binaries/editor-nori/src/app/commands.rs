@@ -812,7 +812,7 @@ impl App {
             }
             dialog.closed_at = Some(Instant::now());
         }
-        self.ui.exiting_dialog = closing;
+        self.ui.exiting_dialog = closing.filter(|dialog| dialog.opened_at.is_some());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

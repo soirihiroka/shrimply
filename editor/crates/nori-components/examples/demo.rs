@@ -2448,7 +2448,7 @@ impl ApplicationHandler for App {
                         self.request_redraw();
                         return;
                     }
-                    // Click outside open dropdown or modal dismisses it cleanly.
+                    // An attached sheet consumes clicks on its parent without dismissing.
                     if pressed
                         && let Some(dropdown) = &self.state.dropdown
                         && dropdown.state.bounds.is_some_and(|b| !b.contains(point))
@@ -2457,7 +2457,10 @@ impl ApplicationHandler for App {
                         self.request_redraw();
                         return;
                     }
-                    if pressed && self.state.modal.dismiss_at(point) {
+                    if pressed
+                        && !self.state.controls.sheet_visible
+                        && self.state.modal.dismiss_at(point)
+                    {
                         self.request_redraw();
                         return;
                     }
@@ -2725,11 +2728,12 @@ impl ApplicationHandler for App {
                 canvas.restore();
 
                 let clear = self.state.theme().colors.window_bg;
-                let _ = gpu
+                let presented = gpu
                     .presenter
-                    .present_with(&mut gpu.renderer, &canvas, clear, || {});
+                    .present_with(&mut gpu.renderer, &canvas, clear, || {})
+                    .expect("present Nori demo");
 
-                if self.state.controls.animating || self.state.refreshing() {
+                if !presented || self.state.controls.animating || self.state.refreshing() {
                     self.redraw_deadline = None;
                     host.native().request_redraw();
                 } else if let Some(deadline) = self.state.controls.next_redraw() {

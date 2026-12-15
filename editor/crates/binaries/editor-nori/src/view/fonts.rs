@@ -49,6 +49,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
     super::dialog::modal(dialog, vec2(1180., 760.))
         .opaque()
         .show(ui, body, pointer, |ui, bounds| {
+            let elapsed = dialog.opening_elapsed();
             let fonts = dialog.fonts.as_mut().expect("font browser");
             dialog.modal_bounds = Some(ui.surface_bounds(bounds));
             let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
@@ -99,7 +100,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 families.len(),
                 key,
             );
-            let elapsed = dialog.opened_at.elapsed();
             let specimens = visible
                 .clone()
                 .map(|i| fonts.loader.specimen(&key(i)))
