@@ -662,7 +662,7 @@ impl App {
                 .ui
                 .controls
                 .dispatch(ControlEvent::MiddlePress(position))
-                .or_else(|| self.canvas_press(position, button, true, false));
+                .or_else(|| self.canvas_press(position, button, true, 1));
             if let Some(scroll) = result.auto_scroll(position, || self.scroll_axes(position)) {
                 self.ui.gesture = Gesture::AutoScroll(scroll);
                 self.set_cursor(CursorIcon::AllScroll);
@@ -855,6 +855,7 @@ impl App {
             }
         }
         if primary {
+            let mut skip_controls = false;
             if press {
                 let hit = self.ui.controls.hit(position);
                 if !on_toolbar
@@ -869,80 +870,87 @@ impl App {
                 if !on_toolbar && self.text_press(position) {
                     return;
                 }
+                skip_controls = !on_toolbar && hit == Some(Action::PreviewText);
             } else {
                 self.drag_picker(position);
             }
-            match self.ui.controls.dispatch(control_event) {
-                Dispatch::Activate(action) => {
-                    self.activate(action, event_loop);
-                    return;
-                }
-                Dispatch::Handled => {
-                    if press && self.drag_picker(position) {
+            if !skip_controls {
+                match self.ui.controls.dispatch(control_event) {
+                    Dispatch::Activate(action) => {
+                        self.activate(action, event_loop);
                         return;
                     }
-                    if press {
-                        match self.ui.controls.captured() {
-                            Some(Action::Property(index, axis))
-                                if let Screen::Editor(editor) = &mut self.screen =>
-                            {
-                                if let Some(scrub) = property::Scrub::begin(
-                                    editor,
-                                    self.inspector_tab,
-                                    index,
-                                    axis,
-                                    position.x,
-                                ) {
-                                    self.ui.gesture = Gesture::Scrub {
-                                        scrub: Box::new(scrub),
-                                        lock: None,
-                                    };
-                                }
-                            }
-                            Some(Action::MediaFile(index))
-                                if let Screen::Editor(editor) = &mut self.screen =>
-                            {
-                                self.ui.drag.cancel();
-                                if let Some((_, files)) = editor.document.media_bin()
-                                    && let Some(file) = files.get(index)
-                                {
-                                    self.ui.drag.arm(file.path.clone(), position);
-                                }
-                            }
-                            Some(action @ (Action::Previous(_) | Action::Next(_))) => {
-                                self.ui.gesture =
-                                    Gesture::StepRepeat(action, Instant::now() + STEP_REPEAT_TICK);
-                                self.activate(action, event_loop);
-                            }
-                            Some(Action::Seek(player)) => {
-                                self.ui.controls.focus(Some(Action::Seek(player)));
-                                if let Some(seek) = self
-                                    .transport(player)
-                                    .map(|transport| transport.begin_seek(player))
-                                {
-                                    self.ui.gesture = Gesture::Seek(seek);
-                                }
-                                self.seek_at(position);
-                            }
-                            _ => {}
+                    Dispatch::Handled => {
+                        if press && self.drag_picker(position) {
+                            return;
                         }
+                        if press {
+                            match self.ui.controls.captured() {
+                                Some(Action::Property(index, axis))
+                                    if let Screen::Editor(editor) = &mut self.screen =>
+                                {
+                                    if let Some(scrub) = property::Scrub::begin(
+                                        editor,
+                                        self.inspector_tab,
+                                        index,
+                                        axis,
+                                        position.x,
+                                    ) {
+                                        self.ui.gesture = Gesture::Scrub {
+                                            scrub: Box::new(scrub),
+                                            lock: None,
+                                        };
+                                    }
+                                }
+                                Some(Action::MediaFile(index))
+                                    if let Screen::Editor(editor) = &mut self.screen =>
+                                {
+                                    self.ui.drag.cancel();
+                                    if let Some((_, files)) = editor.document.media_bin()
+                                        && let Some(file) = files.get(index)
+                                    {
+                                        self.ui.drag.arm(file.path.clone(), position);
+                                    }
+                                }
+                                Some(action @ (Action::Previous(_) | Action::Next(_))) => {
+                                    self.ui.gesture = Gesture::StepRepeat(
+                                        action,
+                                        Instant::now() + STEP_REPEAT_TICK,
+                                    );
+                                    self.activate(action, event_loop);
+                                }
+                                Some(Action::Seek(player)) => {
+                                    self.ui.controls.focus(Some(Action::Seek(player)));
+                                    if let Some(seek) = self
+                                        .transport(player)
+                                        .map(|transport| transport.begin_seek(player))
+                                    {
+                                        self.ui.gesture = Gesture::Seek(seek);
+                                    }
+                                    self.seek_at(position);
+                                }
+                                _ => {}
+                            }
+                        }
+                        return;
                     }
-                    return;
+                    Dispatch::Ignored if press && on_toolbar => return,
+                    Dispatch::Ignored => {}
                 }
-                Dispatch::Ignored if press && on_toolbar => return,
-                Dispatch::Ignored => {}
             }
         }
         if self.ui.dialog.is_some() || self.ui.presenter.is_some() {
             return;
         }
-        let double = primary
-            && press
-            && self
-                .click_settings()
-                .click_count(&mut self.ui.last_press, position, 2)
-                == 2;
-        self.canvas_press(position, button, press, double);
+        let clicks = if primary && press {
+            u32::from(
+                self.click_settings()
+                    .click_count(&mut self.ui.last_press, position, 3),
+            )
+        } else {
+            1
+        };
+        self.canvas_press(position, button, press, clicks);
     }
 
     fn canvas_press(
@@ -950,12 +958,13 @@ impl App {
         position: Vec2,
         button: MouseButton,
         press: bool,
-        double: bool,
+        clicks: u32,
     ) -> Dispatch<Action> {
         if self.ui.dialog.is_some() || self.popup_active() {
             return Dispatch::Ignored;
         }
         let primary = button == MouseButton::Left;
+        let double = clicks == 2;
         let Some(layout) = self.layout() else {
             return Dispatch::Ignored;
         };
@@ -965,11 +974,8 @@ impl App {
             _ => PreviewButton::Other(0),
         };
         let modifiers = self.timeline_modifiers();
-        let preview_input = self.preview_input(
-            position - layout.preview.min,
-            preview_button,
-            if double { 2 } else { 1 },
-        );
+        let preview_input =
+            self.preview_input(position - layout.preview.min, preview_button, clicks);
         let Screen::Editor(editor) = &mut self.screen else {
             return Dispatch::Ignored;
         };
@@ -1565,7 +1571,13 @@ impl App {
                 if !self.ui.no_overlay() {
                     return None;
                 }
-                if owner.is_none() && self.ui.controls.hit(point).is_some() {
+                if owner.is_none()
+                    && self
+                        .ui
+                        .controls
+                        .hit(point)
+                        .is_some_and(|a| a != Action::PreviewText)
+                {
                     None
                 } else if layout.tracks.is_some_and(|bounds| bounds.contains(point)) {
                     Some(Pane::Timeline)

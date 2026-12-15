@@ -4,7 +4,7 @@ use super::{
 };
 use nori::input::{TouchChange, TouchPhase};
 use nori_ui::text_entry::{
-    Movement, TOUCH_HIT_SLOP, ToolbarCapabilities, ToolbarItem, TouchEventResult, draw_text_overlay,
+    Movement, ToolbarCapabilities, ToolbarItem, TouchEventResult, draw_text_overlay,
 };
 use panko::Vec2;
 use shrimply_components_nori::Rect;
@@ -136,10 +136,13 @@ impl App {
         match event {
             Ime::Commit(text) => self.text(&text),
             Ime::Preedit(text, cursor) if self.accepts_text() => {
+                let was_composing = self.text_field().is_some_and(TextField::composing);
                 if let Some(field) = self.input_field() {
                     field.set_preedit(&text, cursor);
                 }
-                if self.ui.controls.focused() == Some(Action::PreviewText) {
+                if (was_composing || !text.is_empty())
+                    && self.ui.controls.focused() == Some(Action::PreviewText)
+                {
                     self.text_changed();
                 }
             }
@@ -519,11 +522,7 @@ impl App {
 
     pub(super) fn text_hit(&self, position: Vec2) -> Option<Action> {
         let preview_hit = || {
-            let slop = if self.ui.touch_pointer.is_some() {
-                TOUCH_HIT_SLOP
-            } else {
-                4.0
-            };
+            let touch = self.ui.touch_pointer.is_some();
             self.ui.no_overlay()
                 && matches!(
                     &self.screen,
@@ -531,7 +530,7 @@ impl App {
                         if editor
                             .preview_text
                             .as_ref()
-                            .is_some_and(|edit| edit.contains_window_point(position, slop))
+                            .is_some_and(|edit| edit.contains_window_point(position, touch))
                 )
         };
         if let Some(hit) = self.ui.controls.hit(position) {
@@ -586,6 +585,7 @@ impl App {
         let Some(geometry) = field.geometry() else {
             return false;
         };
+        let was_composing = field.composing();
         field.press_at(
             geometry.content,
             geometry.transform.inverse().transform_point2(position),
@@ -593,6 +593,9 @@ impl App {
             shift,
             allow_scrollbar,
         );
+        if was_composing && action == Action::PreviewText {
+            self.text_changed();
+        }
         self.ui.entry_press = sequence;
         true
     }
@@ -674,6 +677,7 @@ impl App {
             false
         };
         if started {
+            self.ui.entry_press = Default::default();
             self.focus_text_action(Action::PreviewText);
         }
         started
@@ -764,10 +768,6 @@ impl App {
             && editor.is_preview_playing()
         {
             self.finish_edit(true);
-            if self.ui.controls.focused() == Some(Action::PreviewText) {
-                self.ui.controls.focus(None);
-                self.update_ime();
-            }
             changed = true;
         }
         if let Some(active) = self.ui.touch_text {

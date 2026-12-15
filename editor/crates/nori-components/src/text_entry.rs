@@ -341,8 +341,10 @@ fn vertical_span_at(v: &VerticalLayout, text: &str, local: Vec2, paragraph: bool
         return 0..text.len();
     };
     if paragraph {
-        return clamp_char_boundary(text, col.range.start)
-            ..clamp_char_boundary(text, col.range.end);
+        let idx = clamp_char_boundary(text, col.range.start);
+        let start = text[..idx].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[idx..].find('\n').map_or(text.len(), |i| idx + i);
+        return start..end;
     }
     let hit_start = col
         .clusters
@@ -1273,7 +1275,7 @@ impl TextEntry {
                 paragraph,
             }) => {
                 if let Some(word) = self.local_span_at(entry, position, paragraph, f32::INFINITY) {
-                    if index < start {
+                    if word.start < start {
                         self.set_selection(word.start, end);
                     } else {
                         self.set_selection(word.end, start);

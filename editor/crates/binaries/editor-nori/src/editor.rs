@@ -97,6 +97,7 @@ pub struct PreviewTextEdit {
     pub entry: crate::app::TextField,
     pub item_bounds: Rect,
     pub item_to_window: panko::Mat3,
+    pub clip_window: Rect,
     pub vertical: bool,
     pub dirty: bool,
 }
@@ -113,6 +114,7 @@ impl PreviewTextEdit {
         self.vertical = info.paragraph.is_vertical();
         self.item_bounds = info.item_bounds;
         self.item_to_window = panko::Mat3::from_translation(origin) * info.item_to_preview;
+        self.clip_window = clip_window;
         self.entry.set_external_layout(
             info.paragraph,
             info.paragraph_bounds,
@@ -171,16 +173,44 @@ impl PreviewTextEdit {
         }
     }
 
-    pub fn contains_window_point(&self, window_point: Vec2, slop: f32) -> bool {
+    pub fn hit_slop(touch: bool) -> f32 {
+        if touch {
+            nori_ui::text_entry::TOUCH_HIT_SLOP
+        } else {
+            4.0
+        }
+    }
+
+    fn contains_item_point(
+        item_bounds: Rect,
+        item_to_window: panko::Mat3,
+        window_point: Vec2,
+        slop_px: f32,
+    ) -> bool {
+        let inv = item_to_window.inverse();
+        if !inv.is_finite() {
+            return false;
+        }
+        let local_slop = Vec2::new(
+            Vec2::new(inv.x_axis.x, inv.y_axis.x).length(),
+            Vec2::new(inv.x_axis.y, inv.y_axis.y).length(),
+        ) * slop_px;
+        item_bounds
+            .outset(local_slop)
+            .contains(inv.transform_point2(window_point))
+    }
+
+    pub fn contains_window_point(&self, window_point: Vec2, touch: bool) -> bool {
         if self.entry.hit_handle(window_point).is_some() {
             return true;
         }
-        let inv = self.item_to_window.inverse();
-        inv.is_finite()
-            && self
-                .item_bounds
-                .outset(Vec2::splat(slop))
-                .contains(inv.transform_point2(window_point))
+        self.clip_window.contains(window_point)
+            && Self::contains_item_point(
+                self.item_bounds,
+                self.item_to_window,
+                window_point,
+                Self::hit_slop(touch),
+            )
     }
 }
 
@@ -747,18 +777,12 @@ impl Editor {
         };
         let item_to_window =
             panko::Mat3::from_translation(preview_bounds.min) * info.item_to_preview;
-        let inv = item_to_window.inverse();
-        let slop = if touch {
-            nori_ui::text_entry::TOUCH_HIT_SLOP
-        } else {
-            4.0
-        };
-        if !inv.is_finite()
-            || !info
-                .item_bounds
-                .outset(Vec2::splat(slop))
-                .contains(inv.transform_point2(window_point))
-        {
+        if !PreviewTextEdit::contains_item_point(
+            info.item_bounds,
+            item_to_window,
+            window_point,
+            PreviewTextEdit::hit_slop(touch),
+        ) {
             return false;
         }
         let vertical = info.paragraph.is_vertical();
@@ -789,7 +813,6 @@ impl Editor {
         } else {
             let local = to_window.inverse().transform_point2(window_point);
             entry.press_at(info.paragraph_bounds, local, 1, false, false);
-            entry.release();
         }
         self.preview_text = Some(PreviewTextEdit {
             item: address,
@@ -798,6 +821,7 @@ impl Editor {
             entry,
             item_bounds: info.item_bounds,
             item_to_window,
+            clip_window: preview_bounds,
             vertical,
             dirty: false,
         });
