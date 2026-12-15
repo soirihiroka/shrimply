@@ -1,0 +1,41 @@
+export type Settings = {
+  video?: string;
+  muxer: string;
+  rate: [number, number];
+  bitrate_kbps: number;
+  max_bitrate_kbps: number;
+  keyframe_interval_seconds: number;
+  rate_control: string;
+  gop: number;
+  crf: number;
+  constant_qp: number;
+  b_frames: number;
+  prores_profile: string;
+  alpha: boolean;
+  audio?: string;
+  audio_sample_rate: number;
+  audio_bitrate_kbps: number;
+  opus_bitrate_mode: "variable" | "constrained" | "constant";
+  aac?: number;
+  header?: string;
+  loop_animation: boolean;
+  gif_palette_colors: number;
+  web?: VideoEncoderConfig & { hevc?: { format: "annexb" } };
+  webProfile?: string;
+  hardwareAcceleration?: HardwareAcceleration;
+  latencyMode?: LatencyMode;
+};
+export type Packet = [number, number, Uint8Array<ArrayBuffer>];
+export type Open = {
+  type: "open";
+  settings: Settings;
+  size: [number, number] | undefined;
+  subtitles: [string, Packet[]][];
+};
+export type Frame = {
+  end: number;
+  image?: ImageBitmap | VideoFrame;
+  pixels?: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>;
+  samples?: Float32Array<ArrayBuffer>;
+  aac?: Packet[];
+};

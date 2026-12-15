@@ -70,6 +70,7 @@ static VIEWING: LazyLock<ViewingConditions> = LazyLock::new(|| {
 pub struct Expressive {
     pub surface: Color,
     pub surface_bright: Color,
+    pub surface_container_high: Color,
     pub surface_container_highest: Color,
     pub outline: Color,
     pub surface_container: Color,
@@ -108,6 +109,7 @@ impl Expressive {
             on_surface: role(8.0, 10.0, 90.0),
             on_surface_variant: role(12.0, 30.0, 80.0),
             outline: role(12.0, 50.0, 60.0),
+            surface_container_high: role(8.0, 92.0, 17.0),
             surface_container_highest: role(8.0, 90.0, 22.0),
             outline_variant: role(12.0, 80.0, 30.0),
             primary: role(40.0, 40.0, 80.0),

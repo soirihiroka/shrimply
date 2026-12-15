@@ -325,6 +325,14 @@ impl Context {
             }
         }
         let collection = &mut self.fonts.collection;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(id) = collection.family_id("Noto Sans JP") {
+            for tag in [*b"Hani", *b"Hira", *b"Kana", *b"Zyyy"] {
+                let script = parley::fontique::Script::from_bytes(tag);
+                collection.set_fallbacks(script, [id].into_iter());
+                collection.set_fallbacks((script, "ja"), [id].into_iter());
+            }
+        }
         let defaults = DEFAULTS.get();
         if let Some((sans, _)) = defaults {
             set_generic(collection, GenericFamily::SystemUi, &[sans.as_str()], &[]);

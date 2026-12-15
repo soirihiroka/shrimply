@@ -209,8 +209,12 @@ pub enum Screen {
 }
 
 pub enum Event {
+    #[cfg(target_arch = "wasm32")]
+    BrowserIme(winit::event::Ime),
     #[cfg(not(target_arch = "wasm32"))]
     Accessibility(access::Event),
+    #[cfg(target_os = "android")]
+    FrameReady,
     #[cfg(target_os = "android")]
     Back,
     #[cfg(target_os = "android")]
@@ -876,6 +880,8 @@ pub(crate) struct WindowState {
     #[cfg(target_os = "android")]
     pub(crate) back_gesture: Option<BackGesture>,
     #[cfg(target_os = "android")]
+    android_frame_pending: bool,
+    #[cfg(target_os = "android")]
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
     android_system_bars_dark: Option<bool>,
@@ -1327,10 +1333,6 @@ impl App {
         self.window_preferences.as_ref().and_then(|p| p.dark)
     }
 
-    pub fn maximized(&self) -> bool {
-        self.window().is_maximized()
-    }
-
     fn logical_size(&self) -> Vec2 {
         let window = self.window();
         let size = window.inner_size().to_logical::<f32>(window.scale_factor());
@@ -1556,6 +1558,46 @@ impl App {
         #[cfg(target_os = "android")]
         self.sync_android_chrome();
         let recording_time = frame_start.elapsed();
+        #[cfg(target_os = "android")]
+        if self
+            .ui
+            .last_frame
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(400))
+        {
+            use ika::gpu::wgpu;
+            let r = &mut gpu.renderer;
+            let view = ika::gpu::texture_2d(
+                r.device(),
+                "Bench",
+                canvas.size(),
+                r.format(),
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+            .create_view(&Default::default());
+            let wait = |r: &ika::gpu::scene::GpuRenderer| {
+                r.device()
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+            };
+            canvas.render(r, &view, clear).unwrap();
+            wait(r);
+            let timer = Instant::now();
+            for _ in 0..20 {
+                canvas.render(r, &view, clear).unwrap();
+            }
+            let queued = timer.elapsed().as_micros();
+            wait(r);
+            eprintln!(
+                "XBench {} {} {}",
+                recording_time.as_micros(),
+                queued / 20,
+                timer.elapsed().as_micros() / 20
+            );
+        }
         let native = self.window_host().surface_handle();
         let notify = || native.pre_present_notify();
         let presented = if let Some(presenter) = &mut self.ui.presenter {
@@ -1569,6 +1611,11 @@ impl App {
         {
             crate::startup_status().set_attribute("hidden", "").unwrap();
         }
+        eprintln!(
+            "XFrame {} {}",
+            recording_time.as_micros(),
+            frame_start.elapsed().as_micros()
+        );
         self.ui.last_frame = Some(frame_start);
         self.ui.deferred_redraw = false;
         self.ui.retry_present = matches!(presented, Ok(false));
@@ -1860,6 +1907,16 @@ impl App {
         }
     }
 
+    // Winit has no Android monitor refresh rate. Coalesce touch samples and
+    // animation work into one Choreographer callback, only while needed.
+    #[cfg(target_os = "android")]
+    fn request_android_frame(&mut self) {
+        if !self.ui.occluded && !self.ui.android_frame_pending {
+            nori_sys::android::call("requestFrame", "").expect("schedule display frame");
+            self.ui.android_frame_pending = true;
+        }
+    }
+
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
@@ -1880,7 +1937,11 @@ impl App {
             }
             redraw = true;
         }
-        redraw |= self.advance_scroll();
+        if cfg!(target_os = "android") && self.ui.touch_scroll.animating() {
+            paced = true;
+        } else {
+            redraw |= self.advance_scroll();
+        }
         redraw |= self.poll_text_touch();
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2034,19 +2095,17 @@ impl App {
         } else {
             self.ui.refresh_interval
         };
-        // Pace animation/deadline redraws to the display refresh interval on all
-        // platforms so cursor fades, spinners, and transitions never spin-loop or
-        // overfill the swapchain. Immediate state changes still redraw right away
-        // (paced on Android where pending_redraw overrides WaitUntil).
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
+        #[cfg(target_os = "android")]
+        if redraw || paced {
+            self.request_android_frame();
+        }
+        #[cfg(not(target_os = "android"))]
         if !self.ui.occluded {
-            let defer_immediate = cfg!(target_os = "android") && now < frame_due;
-            if redraw && !defer_immediate {
+            if redraw || (paced && now >= frame_due) {
                 self.window().request_redraw();
-            } else if (redraw || paced) && now < frame_due {
-                self.ui.deferred_redraw = true;
             } else if paced {
-                self.window().request_redraw();
+                self.ui.deferred_redraw = true;
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -2085,7 +2144,7 @@ impl App {
         .flatten()
         .filter(|at| *at > now)
         .min();
-        let next = if animating || self.ui.deferred_redraw {
+        let next = if !cfg!(target_os = "android") && (animating || self.ui.deferred_redraw) {
             let target = frame_due.max(now + Duration::from_millis(1));
             Some(scheduled.map_or(target, |at| at.min(target)))
         } else if let Some(poll) = self.idle_poll_interval() {
@@ -2122,6 +2181,8 @@ impl ApplicationHandler<Event> for App {
         if self.ui.window.is_some() {
             self.cancel_input();
         }
+        self.ui.android_frame_pending = false;
+        self.ui.occluded = true;
         if let Some(gpu) = &mut self.gpu {
             gpu.suspend();
         }
@@ -2139,6 +2200,7 @@ impl ApplicationHandler<Event> for App {
                     event_loop.exit();
                     return;
                 }
+                self.ui.occluded = false;
                 self.ui.sync_refresh_interval(true);
                 self.sync_android_insets();
                 self.sync_android_chrome();
@@ -2211,7 +2273,7 @@ impl ApplicationHandler<Event> for App {
         #[cfg(target_arch = "wasm32")]
         {
             self.ui = self.attach_window(event_loop, window, false);
-            self.install_drops();
+            self.install_browser_input();
         }
         self.reactive.flush();
         #[cfg(not(target_arch = "wasm32"))]
@@ -2252,7 +2314,6 @@ impl ApplicationHandler<Event> for App {
             self.load_event(event, event_loop);
         }
         if matches!(self.screen, Screen::Launcher(_)) {
-            self.ui.controls.focus(Some(Action::Search));
             #[cfg(target_arch = "wasm32")]
             self.refresh_catalog();
             #[cfg(not(target_arch = "wasm32"))]
@@ -2295,6 +2356,11 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         match event {
+            #[cfg(target_arch = "wasm32")]
+            Event::BrowserIme(event) => {
+                self.dispatch_window_event(event_loop, WindowEvent::Ime(event));
+                return;
+            }
             Event::FlushSignals => {
                 self.reactive.flush();
                 return;
@@ -2309,6 +2375,16 @@ impl ApplicationHandler<Event> for App {
                     return;
                 }
                 self.accessibility(event, event_loop)
+            }
+            #[cfg(target_os = "android")]
+            Event::FrameReady => {
+                self.ui.android_frame_pending = false;
+                if self.ui.occluded {
+                    return;
+                }
+                if self.ui.touch_scroll.animating() {
+                    self.advance_scroll();
+                }
             }
             #[cfg(target_os = "android")]
             Event::Back => self.navigate_back(event_loop),
@@ -2675,6 +2751,11 @@ impl App {
             WindowEvent::PinchGesture { delta, phase, .. } => self.trackpad_pinch(delta, phase),
             WindowEvent::Touch(touch) => {
                 if !self.touch(self.window_host().touch_change(touch), event_loop) {
+                    return;
+                }
+                #[cfg(target_os = "android")]
+                {
+                    self.request_android_frame();
                     return;
                 }
             }

@@ -18,7 +18,7 @@ use crate::{
 };
 use ika_fonts::portable::{Affinity, Cursor, Selection, ShapedParagraph, VerticalLayout};
 use std::{ops::Range, time::Duration};
-use touch::{HANDLE_FADE_DELAY, LONG_PRESS_TIMEOUT, TOUCH_SLOP};
+use touch::{HANDLE_FADE_DELAY, LONG_PRESS_TIMEOUT};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Default)]
@@ -1756,7 +1756,7 @@ impl TextEntry {
                 origin, in_scroll, ..
             } => {
                 let delta = window_point - origin;
-                if delta.length() < TOUCH_SLOP {
+                if delta.length() < nori_input::touch_slop() {
                     return TouchEventResult::Pending;
                 }
                 if !self.is_positioned()
@@ -1800,7 +1800,7 @@ impl TextEntry {
                 offset,
                 mut moved,
             } => {
-                moved |= window_point.distance(origin) >= TOUCH_SLOP;
+                moved |= window_point.distance(origin) >= nori_input::touch_slop();
                 let target = local + offset;
                 if let Some((index, affinity)) =
                     self.local_cursor_at(geometry.content, target, f32::INFINITY)

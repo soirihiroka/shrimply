@@ -575,6 +575,12 @@ impl WindowHost {
         false
     }
 
+    pub fn fills_surface(&self) -> bool {
+        cfg!(target_arch = "wasm32")
+            || self.native.is_maximized()
+            || self.native.fullscreen().is_some()
+    }
+
     pub fn inset(&self) -> f32 {
         #[cfg(target_os = "linux")]
         {
@@ -583,7 +589,7 @@ impl WindowHost {
                 return inset as f32;
             }
         }
-        if self.native.is_maximized() || self.native.fullscreen().is_some() {
+        if self.fills_surface() {
             0.0
         } else {
             self.client_gutter

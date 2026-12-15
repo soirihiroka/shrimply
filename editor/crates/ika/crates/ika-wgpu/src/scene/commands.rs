@@ -601,6 +601,8 @@ pub enum LayerEffect {
     },
     /// Move the resolved layer by a device-space vector, clearing newly exposed pixels.
     Offset(Vec2),
+    /// Signed normalized vertical edge stretch, positive at the top.
+    Stretch(f32),
     /// Gaussian sampling along the resolved layer's device-space direction.
     DirectionalBlur {
         sigma: Vec2,
@@ -627,10 +629,7 @@ impl LayerEffect {
     pub(crate) fn is_normal(&self) -> bool {
         matches!(
             self,
-            Self::Normal
-                | Self::Blend(
-                    LayerBlendMode::PassThrough | LayerBlendMode::Normal | LayerBlendMode::Dissolve
-                )
+            Self::Normal | Self::Blend(LayerBlendMode::PassThrough | LayerBlendMode::Normal)
         )
     }
 

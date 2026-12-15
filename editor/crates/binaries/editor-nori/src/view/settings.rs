@@ -1124,12 +1124,14 @@ fn draw_page(
             };
             let inset = Vec2::splat(-group_gap / 2.);
             if stable && let Some(mount) = ui.controls.mount() {
-                group.layer.get_or_insert_with(|| mount.layer()).draw_local(
-                    ui,
-                    ink,
-                    &(appearance, draft),
-                    |ui, local_ink| paint(ui, local_ink.outset(inset)),
-                );
+                let layer = group.layer.get_or_insert_with(|| mount.layer());
+                let props = (appearance, draft);
+                // Editable rows need window coordinates for selection and IME placement.
+                if draft.is_some() {
+                    layer.draw(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
+                } else {
+                    layer.draw_local(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
+                }
             } else {
                 group.layer = None;
                 paint(ui, bounds);

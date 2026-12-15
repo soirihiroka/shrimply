@@ -26,7 +26,7 @@ mod backend {
     use shrimply_export_core::video::settings::Encoders;
     use wasm_bindgen::prelude::*;
 
-    #[wasm_bindgen(module = "/web/media.js")]
+    #[wasm_bindgen(raw_module = "./media.js")]
     extern "C" {
         fn web_encoders() -> Option<String>;
     }

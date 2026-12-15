@@ -236,6 +236,7 @@ pub struct ModalStyle {
     pub shadow: f32,
     /// Parent tint layers, applied before the dimming scrim.
     pub scrim_tints: Option<[Color; 2]>,
+    pub border: Color,
     pub scrim: Color,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
@@ -254,6 +255,10 @@ impl ModalStyle {
         },
         shadow: 7.0,
         scrim_tints: None,
+        border: Color {
+            a: 0.07,
+            ..Color::WHITE
+        },
         scrim: Color {
             a: 0.38,
             ..Color::BLACK

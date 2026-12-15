@@ -145,9 +145,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
             #[cfg(target_arch = "wasm32")]
             waveforms: &scene.waveforms,
             waveform_demand: &scene.waveform_demand,
-            #[cfg(not(target_arch = "wasm32"))]
             beats: &scene.beats.map,
-            #[cfg(not(target_arch = "wasm32"))]
             beat_grid_enabled: scene.beat_grid_enabled,
             selected_items: &selected_items,
             selected_nested_items: &selected_nested_items,

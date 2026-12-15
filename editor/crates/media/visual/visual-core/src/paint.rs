@@ -16,13 +16,15 @@ use shrimply_project_evaluation::{
 
 const DRAWING_STROKE_PHASE: f32 = 0.8;
 
+pub type Cache = Rc<RefCell<render::PaintCache>>;
+
 pub fn prepare(
     canvas_size: CanvasSize,
     item: &VideoItem,
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
     expressions: &mut TransformExpressionCache,
-    cache: Rc<RefCell<render::PaintCache>>,
+    cache: Cache,
 ) -> Result<PreparedPaint, String> {
     let VideoItemContent::Paint(paint) = &item.content else {
         return Err("paint renderer received a non-paint visual".into());
@@ -115,7 +117,7 @@ pub fn prepare(
 
 pub struct PreparedPaint {
     pub canvas_size: CanvasSize,
-    cache: Rc<RefCell<render::PaintCache>>,
+    cache: Cache,
     prepared: render::PreparedPaintFrame,
     pub evaluation: VisualEvaluation,
     palette: Vec<render::ResolvedPaintPaletteEntry>,
@@ -145,11 +147,22 @@ impl GeneratedVisual for PreparedPaint {
         operations: &[VectorOperation],
     ) -> Result<ika::gpu::canvas::Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
+        generated::VectorDrawing::draw_on(self, &canvas, operations)?;
+        Ok(canvas)
+    }
+}
+
+impl generated::VectorDrawing for PreparedPaint {
+    fn draw_on(
+        &self,
+        canvas: &ika::gpu::canvas::Canvas,
+        operations: &[VectorOperation],
+    ) -> Result<(), String> {
         let shaky = crate::vector_effects::shaky_paths(operations);
-        generated::draw_ika_operations(&canvas, operations, &mut || {
+        generated::draw_ika_operations(canvas, operations, &mut || {
             render::draw(
                 &mut self.cache.borrow_mut(),
-                &canvas,
+                canvas,
                 &self.prepared,
                 render::ResolvedPaintAppearance {
                     palette: &self.palette,
@@ -160,8 +173,7 @@ impl GeneratedVisual for PreparedPaint {
                 },
                 &shaky,
             )
-        })?;
-        Ok(canvas)
+        })
     }
 }
 

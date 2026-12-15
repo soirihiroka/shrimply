@@ -147,6 +147,8 @@ export async function stagePages() {
   }
 
   const compressed = Bun.gzipSync(await Bun.file(wasmPath).bytes(), { level: 9 });
+  // An HTTP cache can retain one chunk while revalidating another across releases.
+  const version = Bun.hash(compressed).toString(16);
   const parts: string[] = [];
   if (compressed.byteLength <= chunkBytes) {
     const name = wasmFile + ".gz";
@@ -160,7 +162,8 @@ export async function stagePages() {
     }
   }
 
-  const index = renderHostedIndex(await Bun.file(indexPath).text(), parts);
+  const index = renderHostedIndex(await Bun.file(indexPath).text(), parts.map(part => `${part}?v=${version}`))
+    .replace("./shrimply-nori.js", `./shrimply-nori.js?v=${version}`);
   await Bun.write(join(pagesDir, "index.html"), index);
 
   for (const relative of new Bun.Glob("**/*").scanSync({ cwd: pagesDir, onlyFiles: true })) {

@@ -128,6 +128,7 @@ pub struct Video {
     request_id: u64,
     target: Option<InspectorTarget>,
     decoder: Option<video::BrowserDecoder>,
+    paint: HashMap<uuid::Uuid, shrimply_visual_core::paint::Cache>,
     expressions: shrimply_project_evaluation::TransformExpressionCache,
     samples: Decoded,
     generator: Option<shrimply_visual_core::background::Generator>,
@@ -163,6 +164,7 @@ impl Video {
 
     pub(super) fn invalidate(&mut self) {
         self.rendered = None;
+        self.paint.clear();
     }
 
     pub(crate) fn decoders(&self) -> impl Iterator<Item = &video::BrowserDecoder> {
@@ -219,7 +221,7 @@ impl Video {
     // frame. It must never seek or advance the playback decoder.
     pub(in crate::editor) fn plot(
         &mut self,
-        sources: &mut HashMap<PathBuf, Source>,
+        sources: &mut SourceMap,
         project: &Project,
         selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
         gpu: &mut GpuRenderer,
@@ -365,7 +367,7 @@ impl Video {
 
     pub fn preview(
         &mut self,
-        sources: &mut HashMap<PathBuf, Source>,
+        sources: &mut SourceMap,
         project: &Project,
         mut state: player_state::Snapshot,
         renderer: &mut GpuRenderer,
@@ -518,7 +520,7 @@ impl Video {
 
     pub fn draw(
         &mut self,
-        sources: &mut HashMap<PathBuf, Source>,
+        sources: &mut SourceMap,
         project: &Project,
         state: player_state::Snapshot,
         canvas: &Canvas,
@@ -534,16 +536,16 @@ impl Video {
         } else {
             video::Mode::Scrub
         };
+        let decoded_audio = if let Pass::Export(map) = pass {
+            map
+        } else {
+            None
+        };
         let audio = match pass {
             Pass::Scope(_) => self.analysis.as_ref(),
             Pass::Inspect(parent) => parent.analysis.as_ref(),
             Pass::Preview | Pass::Export(_) => {
-                let decoded = if let Pass::Export(map) = pass {
-                    map
-                } else {
-                    None
-                };
-                self.analysis = Some(audio::analysis(project, sources, now, decoded)?);
+                self.analysis = Some(audio::analysis(project, sources, now, decoded_audio)?);
                 self.analysis.as_ref()
             }
         }
@@ -601,6 +603,8 @@ impl Video {
             samples,
             scope_depth,
             audio,
+            decoded_audio,
+            paint: &mut self.paint,
             expressions: &mut self.expressions,
             ancestors: std::mem::take(&mut self.ancestors),
             path: std::mem::take(&mut self.path),
@@ -641,7 +645,7 @@ impl Video {
                     {
                         return None;
                     }
-                    let video = sources.get(item.file.path())?.video.as_ref()?;
+                    let video = sources.files.get(item.file.path())?.video.as_ref()?;
                     let held = shrimply_visual_core::clip_transition::held_item(
                         item,
                         start,
@@ -714,11 +718,13 @@ struct Composition<'a> {
     gpu: &'a mut GpuRenderer,
     project: &'a Project,
     audio: &'a shrimply_project_evaluation::FrameAudioAnalysis,
-    sources: &'a mut HashMap<PathBuf, Source>,
+    decoded_audio: Option<&'a js_sys::Map>,
+    sources: &'a mut SourceMap,
     mode: video::Mode,
     target: Option<Selection<'a>>,
     samples: Samples<'a>,
     scope_depth: Option<usize>,
+    paint: &'a mut HashMap<uuid::Uuid, shrimply_visual_core::paint::Cache>,
     expressions: &'a mut shrimply_project_evaluation::TransformExpressionCache,
     ancestors: Vec<uuid::Uuid>,
     path: String,
@@ -805,13 +811,9 @@ impl Composition<'_> {
             if exporting {
                 if item.alpha_mask_video.is_some()
                     || item.compositing.alpha_mask.is_some()
-                    || item.motion_blur.enabled
                     || item.stabilization_method() != project::VideoStabilizationMethod::Off
                 {
-                    return Err(
-                        "Alpha masks, motion blur and stabilization require native rendering"
-                            .into(),
-                    );
+                    return Err("Alpha masks and stabilization require native rendering".into());
                 }
             }
             let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
@@ -922,7 +924,9 @@ impl Composition<'_> {
                         && !(matches!(modifier.effect, ModifierEffect::Vector(_))
                             && matches!(
                                 item.content,
-                                VideoItemContent::Text(_) | VideoItemContent::Shape(_)
+                                VideoItemContent::Text(_)
+                                    | VideoItemContent::Shape(_)
+                                    | VideoItemContent::Paint(_)
                             ))
                     {
                         return Err("Unsupported visual modifier".into());
@@ -961,8 +965,38 @@ impl Composition<'_> {
                 _ if self.mode != video::Mode::Playback => ImageSampling::Bicubic,
                 _ => ImageSampling::Linear,
             };
+            use shrimply_visual_core::motion_blur;
+            let blur = if !isolated && item.motion_blur.enabled {
+                motion_blur::relative_transforms(
+                    motion_blur::Request {
+                        project,
+                        item,
+                        position: sample_time,
+                        current: transform.composed(),
+                        content_accurate: self.mode != video::Mode::Playback,
+                    },
+                    self.expressions,
+                    |position| {
+                        audio::analysis(project, self.sources, position, self.decoded_audio)
+                            .expect("validated audio timeline")
+                    },
+                )
+                .map(|transforms| {
+                    ika::gpu::canvas::Operation::MotionBlur(
+                        transforms.into_iter().map(|sample| sample.matrix).collect(),
+                    )
+                })
+            } else {
+                None
+            };
+            if blur.is_some() {
+                // Add shutter samples to a transparent layer, then blend the result once.
+                layers.push(1., LayerEffect::Normal);
+            }
+            canvas.draw_operations(blur.as_slice(), || {
+                let mut layers = Layers { canvas, count:0 };
             match &item.content {
-                VideoItemContent::Shape(_) | VideoItemContent::Text(_) => {
+                VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_) => {
                     use ika::gpu::canvas::Operation;
                     let mut operations = Vec::new();
                     for modifier in item
@@ -982,11 +1016,13 @@ impl Composition<'_> {
                     let prepared = generated::prepare_vector(
                         size,
                         item,
-                        evaluation,
+                        evaluation.clone(),
                         generated::transition(item, now, false),
                         self.expressions,
-                        masks,
-                        false,
+                        generated::VectorOptions {
+                            masks, morph_endpoint:false,
+                            paint_cache: || self.paint.entry(item.id).or_default().clone(),
+                        },
                     )?;
                     operations.insert(
                         0,
@@ -996,7 +1032,7 @@ impl Composition<'_> {
                         operations.insert(0, Operation::Opacity(opacity).into());
                     }
                     prepared.visual.draw_on(canvas, &operations)?;
-                    continue;
+                    return Ok(());
                 }
                 VideoItemContent::FoldedSequence(reference) => {
                     if blend == project::LayerBlendMode::PassThrough && opacity == 1. {
@@ -1008,7 +1044,7 @@ impl Composition<'_> {
                     canvas.concat(matrix);
                     canvas.clip_rect(rect, Corners::Round(0.));
                     self.folded(item, *reference, sample_time)?;
-                    continue;
+                    return Ok(());
                 }
                 VideoItemContent::Ebi(_) => {
                     format_key(&mut self.key, &self.path, item.id);
@@ -1039,12 +1075,12 @@ impl Composition<'_> {
                         canvas.concat(matrix);
                         canvas.image_view_premultiplied(canvas_bounds, view, opacity, sampling);
                     }
-                    continue;
+                    return Ok(());
                 }
                 VideoItemContent::Background(background) => {
                     use shrimply_visual_core::background;
                     let Some(time) = project::generated_item_time(item, sample_time) else {
-                        continue;
+                        return Ok(());
                     };
                     layers.count += 1;
                     canvas.save();
@@ -1054,7 +1090,7 @@ impl Composition<'_> {
                         && let Some(view) = decoded.backgrounds.get(self.key.as_str())
                     {
                         canvas.image_view(canvas_bounds, view, opacity, sampling);
-                        continue;
+                        return Ok(());
                     }
                     let resolved = background::resolve(background, &evaluation, self.expressions);
                     if let shrimply_background::BackgroundGenerator::SolidColor(solid) =
@@ -1080,12 +1116,12 @@ impl Composition<'_> {
                         canvas.image_view(canvas_bounds, output, opacity, sampling);
                         decoded.backgrounds.insert(self.key.clone(), output.clone());
                     }
-                    continue;
+                    return Ok(());
                 }
                 _ => {}
             }
             let source = self
-                .sources
+                .sources.files
                 .get_mut(item.file.path())
                 .filter(|source| source.video.is_some() || source.image.is_some());
             let Some(source) = source else {
@@ -1096,7 +1132,7 @@ impl Composition<'_> {
                     ));
                 }
                 self.screen = Some(MediaScreen::Offline);
-                continue;
+                return Ok(());
             };
             canvas.save();
             layers.count += 1;
@@ -1105,6 +1141,7 @@ impl Composition<'_> {
             if let Some(video) = &source.video {
                 format_key(&mut self.key, &self.path, item.id);
                 let sample = match &mut self.samples {
+                    Samples::Decode { decoded, .. } if decoded.frames.contains_key(self.key.as_str()) => decoded.frames[self.key.as_str()].clone(),
                     Samples::Decode {
                         decoder: slot,
                         decoded,
@@ -1113,7 +1150,7 @@ impl Composition<'_> {
                         let decoder = slot.get_or_insert_with(|| playback_decoder(self.gpu));
                         let Some((target, next)) = sample_times(item, now, project.frame_step())
                         else {
-                            continue;
+                            return Ok(());
                         };
                         decoder.preview_scale = Some(canvas.pixel_scale().max_element());
                         let sample = match decoder.sample(video, &self.key, target, next, self.mode)
@@ -1130,7 +1167,7 @@ impl Composition<'_> {
                     }
                     Samples::Replay(decoded) => {
                         let Some(sample) = decoded.frames.get(self.key.as_str()) else {
-                            continue;
+                            return Ok(());
                         };
                         sample.clone()
                     }
@@ -1141,7 +1178,7 @@ impl Composition<'_> {
                         if self.screen != Some(MediaScreen::Offline) {
                             self.screen = Some(screen);
                         }
-                        continue;
+                        return Ok(());
                     }
                 }
             } else if let Some(Still::Browser(bitmap)) = &source.image {
@@ -1209,6 +1246,8 @@ impl Composition<'_> {
                     Still::Browser(_) => unreachable!("uploaded before drawing"),
                 },
             }
+            Ok(())
+            })?;
         }
         Ok(())
     }

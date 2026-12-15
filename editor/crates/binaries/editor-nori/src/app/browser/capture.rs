@@ -5,7 +5,7 @@ use shrimply_project_types::LiveDeviceDescriptor;
 use shrimply_timeline_nori::{scene::TrackRecordingRequest, selection_state};
 use std::cell::Cell;
 
-#[wasm_bindgen(module = "/web/media.js")]
+#[wasm_bindgen(raw_module = "./media.js")]
 extern "C" {
     #[wasm_bindgen(js_name=watchDevices)]
     fn watch_devices(cb: &Closure<dyn Fn(String)>);
@@ -86,6 +86,7 @@ pub(super) enum Recording {
         applied: Rc<Cell<bool>>,
         revision: u64,
         original: Timing,
+        started: Option<web_time::Instant>,
     },
     Bin,
 }
@@ -198,9 +199,12 @@ impl App {
                     let Screen::Editor(editor) = &mut app.screen else {
                         return Ok(());
                     };
-                    let track = match &app.browser.recording {
+                    let track = match &mut app.browser.recording {
                         Some(Recording::Track(track, _)) => track.clone(),
-                        Some(Recording::Live { address, .. }) => {
+                        Some(Recording::Live {
+                            address, started, ..
+                        }) => {
+                            *started = Some(web_time::Instant::now());
                             live_state::set_recordings(
                                 [(
                                     address.item_id(),
@@ -259,11 +263,28 @@ impl App {
         };
         if let Some(Recording::Live {
             address,
+            started: Some(start),
+            original,
+            ..
+        }) = &self.browser.recording
+            && original.duration > Time::ZERO
+        {
+            let progress =
+                panko_core::time_ratio_f64(Time::from_duration(start.elapsed()), original.duration)
+                    .min(1.);
+            if live_state::recording_progress(address.item_id()) != Some(progress) {
+                live_state::set_recording_progress(address.item_id(), progress);
+                self.window().request_redraw();
+            }
+        }
+        if let Some(Recording::Live {
+            address,
             device,
             settings,
             applied,
             revision,
             original,
+            ..
         }) = &mut self.browser.recording
             && *revision != project::history_revision()
         {
@@ -331,6 +352,7 @@ impl App {
                         settings: manual_settings(source),
                         applied: Rc::new(Cell::new(true)),
                         revision: project::history_revision(),
+                        started: None,
                         original,
                     },
                     source.device.device_id.clone().unwrap_or_default(),

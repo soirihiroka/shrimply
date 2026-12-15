@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "WebWorker", "WebWorker.Iterable"]
+  },
+  "files": ["ika-export.ts", "ika-encode.d.ts"]
+}

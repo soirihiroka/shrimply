@@ -6,11 +6,11 @@ use libc::EAGAIN;
 use panko_core::{Fraction, time_from_sample_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_project_document::project::{
-    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioGenerator,
-    AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, AudioWaveform, Project, RepeatStrategy,
-    SequenceReference, Time, audio_source_time_at, default_playback_speed, fraction_denominator,
-    fraction_numerator, playback_speed_is_negative, playback_speed_is_zero,
-    playback_speed_or_default, scaled_time_delta,
+    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioItem,
+    AudioSource, AudioSpeedMethod, AudioTrack, Project, RepeatStrategy, SequenceReference, Time,
+    audio_source_time_at, default_playback_speed, fraction_denominator, fraction_numerator,
+    playback_speed_is_negative, playback_speed_is_zero, playback_speed_or_default,
+    scaled_time_delta,
 };
 use shrimply_property_model::timeline_value::TimelineBase;
 
@@ -56,8 +56,7 @@ enum SessionSource {
     Decoder(Box<AudioDecoderSession>),
     Generator {
         source_hash: u64,
-        next_source_frame: Option<u64>,
-        phase: f32,
+        state: super::Generator,
     },
 }
 
@@ -723,8 +722,7 @@ impl AudioRenderSession {
         let source = match &item.source {
             AudioSource::Generator(generator) => SessionSource::Generator {
                 source_hash: super::json_hash(generator),
-                next_source_frame: None,
-                phase: 0.0,
+                state: super::Generator::default(),
             },
             AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_) => {
                 SessionSource::Decoder(Box::new(AudioDecoderSession::new(
@@ -790,15 +788,13 @@ impl AudioRenderSession {
             self.modifier_hash = mod_hash;
             if let (
                 SessionSource::Generator {
-                    source_hash,
-                    next_source_frame,
-                    ..
+                    source_hash, state, ..
                 },
                 Some(next),
             ) = (&mut self.source, gen_hash)
             {
                 *source_hash = next;
-                *next_source_frame = None;
+                *state = super::Generator::default();
             }
         } else {
             shrimply_profiling::increment("Volume sampling / Continuous");
@@ -825,19 +821,11 @@ impl AudioRenderSession {
             .saturating_add(extra_latency);
 
         match (&mut self.source, &item.source) {
-            (
-                SessionSource::Generator {
-                    next_source_frame,
-                    phase,
-                    ..
-                },
-                AudioSource::Generator(generator),
-            ) => generate_frames(
+            (SessionSource::Generator { state, .. }, AudioSource::Generator(generator)) => state
+                .render::<CHANNELS>(
                 generator,
                 item,
                 self.sample_rate,
-                next_source_frame,
-                phase,
                 input_start,
                 input_frames,
                 samples,
@@ -868,82 +856,6 @@ impl AudioRenderSession {
         self.effect_input_until_frame = Some(input_start.saturating_add(input_frames as u64));
         Ok(discard..end)
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn generate_frames(
-    generator: &AudioGenerator,
-    item: &AudioItem,
-    sample_rate: u32,
-    next_source_frame: &mut Option<u64>,
-    phase: &mut f32,
-    start_frame: u64,
-    frame_count: usize,
-    output: &mut Vec<f32>,
-) {
-    if *next_source_frame != Some(start_frame) {
-        *phase = 0.0;
-    }
-    let item_start = item.start.as_sample_frame(sample_rate);
-    let sr = sample_rate.max(1);
-    let max_freq = sample_rate as f32 * 0.45;
-    let freq_step = |t| generator.frequency_hz.value_at(t).clamp(1.0, max_freq) / sr as f32;
-    let seed_at = |t| generator.seed.value_at(t).round().max(0.0) as u32;
-    let fixed = [
-        &generator.frequency_hz,
-        &generator.pulse_width,
-        &generator.seed,
-    ]
-    .into_iter()
-    .all(|v| matches!(v.base, TimelineBase::Const(_)) && v.expression.is_none())
-    .then(|| {
-        (
-            freq_step(Time::ZERO),
-            generator.pulse_width.value_at(Time::ZERO),
-            seed_at(Time::ZERO),
-        )
-    });
-    output.clear();
-    output.reserve(frame_count.saturating_mul(CHANNELS));
-    macro_rules! fill_wave {
-        ($eval:expr) => {
-            for frame in 0..frame_count {
-                let timeline_frame = start_frame.saturating_add(frame as u64);
-                let local_frame = (i128::from(timeline_frame) - i128::from(item_start))
-                    .clamp(i128::from(i64::MIN), i128::from(i64::MAX))
-                    as i64;
-                let (step, pulse_width, seed) = fixed.unwrap_or_else(|| {
-                    let t = Time::from_fraction(local_frame, i64::from(sr));
-                    (freq_step(t), generator.pulse_width.value_at(t), seed_at(t))
-                });
-                let sample = $eval(*phase, step, pulse_width, seed, local_frame);
-                *phase = (*phase + step).fract();
-                output.extend([sample, sample]);
-            }
-        };
-    }
-    match generator.waveform {
-        AudioWaveform::Sine => fill_wave!(|p, _, _, _, _| crate::math::audio_sine_sample(p)),
-        AudioWaveform::SquarePulse => {
-            fill_wave!(|p, s, pw, _, _| crate::math::audio_square_pulse_sample(p, s, pw));
-        }
-        AudioWaveform::Triangle => {
-            fill_wave!(|p, _, _, _, _| crate::math::audio_triangle_sample(p));
-        }
-        AudioWaveform::Sawtooth => {
-            fill_wave!(|p, s, _, _, _| crate::math::audio_sawtooth_sample(p, s));
-        }
-        AudioWaveform::WhiteNoise => {
-            fill_wave!(|_, _, _, seed, f| crate::math::audio_white_noise_sample(seed, f));
-        }
-        AudioWaveform::PinkNoise => {
-            fill_wave!(|_, _, _, seed, f| crate::math::audio_pink_noise_sample(seed, f));
-        }
-        AudioWaveform::BrownNoise => {
-            fill_wave!(|_, _, _, seed, f| crate::math::audio_brown_noise_sample(seed, f));
-        }
-    }
-    *next_source_frame = Some(start_frame.saturating_add(frame_count as u64));
 }
 
 impl AudioDecoderSession {

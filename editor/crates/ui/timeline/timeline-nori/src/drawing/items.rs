@@ -109,18 +109,14 @@ pub fn draw_video_overlays(
     recording: bool,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        draw_live_playback_lock(
-            draw.painter,
-            item,
-            rect(clip_x, y, clip_width, TRACK_HEIGHT),
-        );
-        if recording && item.is_live() {
-            draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
-        }
+    draw_live_playback_lock(
+        draw.painter,
+        item,
+        rect(clip_x, y, clip_width, TRACK_HEIGHT),
+    );
+    if recording && item.is_live() {
+        draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = (clip_x, clip_width, recording);
     draw_source_events(draw, item, range, events, y);
 }
 
@@ -358,7 +354,6 @@ pub fn draw_audio_clip(
         selected,
         detailed,
     );
-    #[cfg(not(target_arch = "wasm32"))]
     if !skip_waveform && detailed {
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }

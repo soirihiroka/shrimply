@@ -41,6 +41,9 @@ impl ResolvedTheme {
                 Color::BLACK
             };
         }
+        if let Some(roles) = tokens.material_roles {
+            colors.dialog_bg = roles.surface_container_high;
+        }
         Self::resolve(style, tokens, colors)
     }
 
@@ -263,7 +266,16 @@ impl crate::Theme for ResolvedTheme {
                 Color::<f32>::WHITE.alpha_multiply(0.1),
             )
         } else {
-            self.palette.tooltip_colors()
+            let (fill, ink, border) = self.palette.tooltip_colors();
+            (
+                fill,
+                ink,
+                if self.material.is_some() {
+                    Color::TRANSPARENT
+                } else {
+                    border
+                },
+            )
         }
     }
 
@@ -396,13 +408,9 @@ impl crate::Theme for ResolvedTheme {
                 entry.horizontal_padding = 16.;
                 entry.icon_gap = 12.;
                 if let Some(roles) = self.material {
-                    entry.background = if self.colors.dark {
-                        roles.surface_container_highest
-                    } else {
-                        Color::WHITE
-                    };
-                    entry.border = roles.outline.alpha_multiply(0.58);
-                    entry.focus = roles.primary;
+                    // AndroidX SearchBarTokens uses a filled capsule and a caret.
+                    entry.background = roles.surface_container_high;
+                    entry.focus = Color::TRANSPARENT;
                     entry.icon = roles.on_surface_variant;
                     entry.placeholder = roles.on_surface_variant;
                 }
@@ -449,6 +457,9 @@ impl crate::Theme for ResolvedTheme {
     }
 
     fn action_surface(&self) -> ButtonSurface {
+        if let Some(roles) = self.material {
+            return ButtonSurface::Fill(roles.surface_container_highest);
+        }
         if self.style == Style::LiquidGlass {
             if self.active_window
                 && let Some(glass) = self.glass_style()
@@ -708,11 +719,6 @@ impl crate::Theme for ResolvedTheme {
         match self.style {
             Style::Adwaita => {}
             Style::MaterialExpressive => {
-                if let Some(roles) = self.material {
-                    style.surface = roles.surface_container_low;
-                    style.foreground = roles.on_surface;
-                }
-                style.border = self.colors.window_fg.alpha_multiply(0.08);
                 style.motion = self.button_appearance.spatial_timing;
                 style.exit = self.button_appearance.timing;
             }

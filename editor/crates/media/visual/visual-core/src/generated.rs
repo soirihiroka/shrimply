@@ -400,20 +400,30 @@ pub struct PreparedVector {
     pub morph_scene: Option<crate::vector_morph::MorphScene>,
 }
 
+pub struct VectorOptions<F> {
+    pub masks: Vec<TextMaskOperation>,
+    pub morph_endpoint: bool,
+    pub paint_cache: F,
+}
+
 pub fn prepare_vector(
     native: CanvasSize,
     item: &VideoItem,
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
     expressions: &mut TransformExpressionCache,
-    masks: Vec<TextMaskOperation>,
-    morph_endpoint: bool,
+    options: VectorOptions<impl FnOnce() -> crate::paint::Cache>,
 ) -> Result<PreparedVector, String> {
+    let VectorOptions {
+        masks,
+        morph_endpoint,
+        paint_cache,
+    } = options;
+    if !masks.is_empty() && !matches!(item.content, VideoItemContent::Text(_)) {
+        return Err("TextMask requires a text source".into());
+    }
     let (visual, offset, morph_scene): (Box<dyn VectorDrawing>, _, _) = match &item.content {
         VideoItemContent::Shape(_) => {
-            if !masks.is_empty() {
-                return Err("TextMask requires a text source".into());
-            }
             let shape = crate::shape::prepare(native, item, evaluation, transition, expressions);
             let offset = panko_geometry::ComposedTransform2D {
                 matrix: panko::Mat3::from_translation(-shape.content_offset),
@@ -433,7 +443,22 @@ pub fn prepare_vector(
                 morph_scene,
             )
         }
-        _ => return Err("Expected a shape or text item".into()),
+        VideoItemContent::Paint(_) => {
+            let paint = crate::paint::prepare(
+                native,
+                item,
+                evaluation,
+                transition,
+                expressions,
+                paint_cache(),
+            )?;
+            let morph_scene = morph_endpoint.then(|| paint.morph_scene()).flatten();
+            let offset = panko_geometry::ComposedTransform2D {
+                matrix: panko::Mat3::IDENTITY,
+            };
+            (Box::new(paint), offset, morph_scene)
+        }
+        _ => return Err("Expected a shape, paint or text item".into()),
     };
     Ok(PreparedVector {
         visual,

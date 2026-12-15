@@ -1,13 +1,7 @@
 //! Touch scrolling with a fixed gesture owner, click suppression and fling.
 //! Trackpads already supply momentum as pixel deltas and bypass this recognizer.
-use crate::{
-    Instant, Vec2,
-    math::{fling, touch_dragged},
-};
+use crate::{Instant, Rect, Vec2, math::fling, touch_slop};
 use std::time::Duration;
-
-// AOSP ViewConfiguration.TAP_TIMEOUT (100ms): delay pressed feedback inside scrolling containers.
-const TAP_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct TouchScroll {
@@ -19,9 +13,18 @@ struct Contact {
     last: Vec2,
     dragging: bool,
     pressed: bool,
-    started_at: Instant,
+    press_at: Instant,
+    tap_bounds: Option<Rect>,
     motion: Motion,
 }
+impl Contact {
+    fn can_tap(&self, point: Vec2) -> bool {
+        !self.dragging
+            && (point.y - self.motion.origin.y).abs() <= touch_slop()
+            && self.tap_bounds.is_none_or(|bounds| bounds.contains(point))
+    }
+}
+
 struct Motion {
     origin: Vec2,
     velocity: Vec2,
@@ -29,14 +32,15 @@ struct Motion {
 }
 
 impl TouchScroll {
-    pub fn begin(&mut self, id: u64, origin: Vec2, now: Instant) {
+    pub fn begin(&mut self, id: u64, origin: Vec2, now: Instant, target: Option<Rect>) {
         self.kinetic = None;
         self.contact = Some(Contact {
             id,
             last: origin,
             dragging: false,
             pressed: false,
-            started_at: now,
+            press_at: now + crate::tap_timeout(),
+            tap_bounds: target.map(|bounds| bounds.expand(touch_slop())),
             motion: Motion {
                 origin,
                 velocity: Vec2::ZERO,
@@ -50,16 +54,17 @@ impl TouchScroll {
     /// Next wake deadline for AOSP View.CheckForTap delayed press feedback.
     pub fn tap_deadline(&self) -> Option<Instant> {
         let contact = self.contact.as_ref()?;
-        (!contact.dragging && !contact.pressed).then_some(contact.started_at + TAP_TIMEOUT)
+        (!contact.dragging && !contact.pressed && contact.tap_bounds.is_some())
+            .then_some(contact.press_at)
     }
-    /// Fires once after TAP_TIMEOUT if the finger stayed inside touch slop.
+    /// Fires once while a tap is still possible.
     pub fn poll_press(&mut self, now: Instant) -> Option<Vec2> {
-        let contact = self.contact.as_mut()?;
-        if !contact.dragging && !contact.pressed && now >= contact.started_at + TAP_TIMEOUT {
-            contact.pressed = true;
-            return Some(contact.motion.origin);
+        if now < self.tap_deadline()? {
+            return None;
         }
-        None
+        let contact = self.contact.as_mut()?;
+        contact.pressed = true;
+        Some(contact.motion.origin)
     }
     /// Returns true if delayed pressed feedback had already been shown and clears it.
     pub fn take_pressed(&mut self) -> bool {
@@ -73,17 +78,24 @@ impl TouchScroll {
         let contact = self.contact.as_ref()?;
         let origin = contact.motion.origin;
         let delta = (point - origin).abs();
-        (!contact.dragging && delta.x > delta.y && touch_dragged(origin, point)).then_some(origin)
+        (!contact.dragging && delta.x > delta.y && delta.x > touch_slop()).then_some(origin)
     }
 
     pub fn motion(&mut self, point: Vec2, now: Instant) -> Option<(Vec2, Vec2)> {
         let contact = self.contact.as_mut()?;
-        let motion = &mut contact.motion;
-        contact.dragging |= touch_dragged(motion.origin, point);
-        if !contact.dragging {
+        // ScrollView intercepts on its own axis. Horizontal motion within
+        // a row remains a tap unless a draggable child has claimed it.
+        if contact.can_tap(point) {
             return None;
         }
-        let delta = point - contact.last;
+        let motion = &mut contact.motion;
+        let mut delta = point - contact.last;
+        if !contact.dragging {
+            let slop = touch_slop();
+            contact.dragging = true;
+            delta.y -= delta.y.clamp(-slop, slop);
+        }
+        delta.x = 0.;
         let elapsed = now.saturating_duration_since(motion.time).as_secs_f32();
         if elapsed > 0. {
             let velocity = delta / elapsed.max(1. / 240.);
@@ -101,14 +113,14 @@ impl TouchScroll {
         .then_some(contact.motion.velocity)
     }
 
-    /// A tap is returned only if the contact never left the slop region.
-    pub fn end(&mut self, cancelled: bool, now: Instant) -> Option<Vec2> {
+    /// The final sample may arrive without a preceding move.
+    pub fn end(&mut self, point: Vec2, cancelled: bool, now: Instant) -> Option<Vec2> {
         let fling = self.release_velocity(now).is_some();
         let contact = self.contact.take()?;
         if cancelled {
             return None;
         }
-        if !contact.dragging {
+        if contact.can_tap(point) {
             return Some(contact.motion.origin);
         }
         if fling {

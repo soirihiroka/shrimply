@@ -15,7 +15,17 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::File;
 use web_sys::FileSystemFileHandle as Handle;
 
-#[wasm_bindgen(module = "/web/files.js")]
+#[wasm_bindgen(raw_module = "./ime.js")]
+extern "C" {
+    fn install(
+        canvas: &web_sys::HtmlCanvasElement,
+        send: &Closure<dyn Fn(String, bool)>,
+        fullscreen: &Closure<dyn Fn(bool)>,
+    );
+    pub(super) fn input_method(enabled: bool, password: bool, x: f32, y: f32, height: f32);
+}
+
+#[wasm_bindgen(raw_module = "./files.js")]
 extern "C" {
     #[wasm_bindgen(catch)]
     pub(super) async fn pick(name: &str, project: bool, multiple: bool)
@@ -61,7 +71,7 @@ extern "C" {
 
 impl Choice {
     pub(super) fn download(sources: &Sources, path: &Path) -> Option<Self> {
-        let file = sources.borrow().get(path)?.file.clone();
+        let file = sources.borrow().files.get(path)?.file.clone();
         Some(
             Self::new(shrimply_i18n::text("Download"), Command::Download(file))
                 .selector("download"),
@@ -273,7 +283,12 @@ impl App {
             .iter()
             .filter(|(_, asset)| {
                 asset.browser_media::<Vec<u8>>().is_none()
-                    && !editor.media.sources.borrow().contains_key(asset.path())
+                    && !editor
+                        .media
+                        .sources
+                        .borrow()
+                        .files
+                        .contains_key(asset.path())
             })
             .map(|(name, _)| name.as_str())
             .collect();
@@ -456,7 +471,7 @@ impl App {
             }
             app.browser.current = None;
             app.ui.dialog = None;
-            app.ui.controls.focus(Some(Action::Search));
+            app.ui.controls.focus(None);
             let proxy = app.proxy.clone();
             app.screen =
                 Screen::Launcher(Box::new(LauncherScreen::new(&app.reactive, move || {
@@ -467,7 +482,31 @@ impl App {
         });
     }
 
-    pub(super) fn install_drops(&self) {
+    pub(super) fn install_browser_input(&self) {
+        use winit::event::Ime;
+        let proxy = self.proxy.clone();
+        let send = Closure::<dyn Fn(String, bool)>::new(move |text: String, commit: bool| {
+            let event = if commit && !text.is_empty() {
+                Ime::Commit(text)
+            } else {
+                let end = text.len();
+                Ime::Preedit(text, Some((end, end)))
+            };
+            let _ = proxy.send_event(Event::BrowserIme(event));
+        });
+        let done = self.complete_later();
+        let fullscreen = Closure::<dyn Fn(bool)>::new(move |active| {
+            done(Box::new(move |app| {
+                if let Screen::Editor(editor) = &mut app.screen {
+                    editor.fullscreen = active;
+                    editor.reveal_controls();
+                }
+                Ok(())
+            }));
+        });
+        install(&crate::canvas(), &send, &fullscreen);
+        fullscreen.forget();
+        send.forget();
         let guard = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
             if project::has_unpublished_edits() {
                 event.prevent_default();
@@ -709,7 +748,11 @@ impl Editor {
             if info.source.has_bound_reader() {
                 project::media_stored(&path);
             }
-            self.media.sources.borrow_mut().insert(path.clone(), source);
+            self.media
+                .sources
+                .borrow_mut()
+                .files
+                .insert(path.clone(), source);
             self.timeline.media_info.insert(path, info);
         }
         if let Err(error) = self.sync_browser_waveforms(true) {
@@ -759,7 +802,13 @@ impl App {
         let project = editor.session.project.borrow();
         let mut pending = Vec::new();
         for (name, asset) in project.asset_files.iter() {
-            if asset.has_bound_reader() && !editor.media.sources.borrow().contains_key(asset.path())
+            if asset.has_bound_reader()
+                && !editor
+                    .media
+                    .sources
+                    .borrow()
+                    .files
+                    .contains_key(asset.path())
             {
                 let bytes = asset.read()?;
                 let options = web_sys::FilePropertyBag::new();

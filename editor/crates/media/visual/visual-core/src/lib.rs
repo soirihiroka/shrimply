@@ -11,6 +11,8 @@ pub mod blur;
 pub mod clip_transition;
 pub mod color_effects;
 pub mod generated;
+pub mod motion_blur;
+pub mod paint;
 pub mod sequence;
 pub mod shape;
 pub mod text;
@@ -34,9 +36,7 @@ native_mods! {
     pub mod modifier_cache;
     pub mod modifier_input;
     pub mod modifiers;
-    pub mod motion_blur;
     pub mod obj;
-    pub mod paint;
     pub mod raster_modifiers;
     pub mod raster_morph;
     pub mod sam2;

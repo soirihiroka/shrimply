@@ -10,7 +10,7 @@ compositing = ["dep:ika-compositing"]
 draw = ["dep:ika-2d"]
 draw-svg = ["draw", "ika-2d/svg"]
 fonts = ["dep:ika-fonts"]
-portable-text = ["dep:objc2-app-kit", "dep:objc2-core-text", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "fonts", "ika-fonts/system", "image", "scene", "draw", "dep:panko", "dep:shrimply-resource-pipeline"]
+portable-text = ["dep:ab_glyph_rasterizer", "dep:objc2-app-kit", "dep:objc2-core-text", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "fonts", "ika-fonts/system", "image", "scene", "draw", "dep:panko", "dep:shrimply-resource-pipeline"]
 gpu = ["dep:ika-wgpu"]
 icons = ["dep:ika-icons"]
 icon-draw = ["icons", "draw-svg", "scene", "dep:usvg", "dep:panko", "dep:shrimply-resource-pipeline"]
@@ -44,6 +44,9 @@ ika-video = { path = "crates/ika-video", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ab_glyph_rasterizer = { version = "0.1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { workspace = true, features = ["dx12", "vulkan"], optional = true }

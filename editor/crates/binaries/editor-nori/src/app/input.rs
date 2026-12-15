@@ -1081,11 +1081,10 @@ impl App {
 
     pub(super) fn advance_scroll(&mut self) -> bool {
         let now = Instant::now();
-        if self.ui.touch_text.is_none()
-            && let Some(origin) = self.ui.touch_scroll.poll_press(now)
-        {
+        if let Some(origin) = self.ui.touch_scroll.poll_press(now) {
             self.ui.pointer.position = Some(origin);
             self.ui.pointer.pressed = true;
+            self.ui.controls.motion(origin, true);
             self.ui.controls.dispatch(ControlEvent::Press(origin));
             return true;
         }
@@ -1095,6 +1094,13 @@ impl App {
                 return false;
             }
             self.pan(origin, delta, nori_ui::ScrollInput::Momentum);
+            // Once the edge absorbs the fling, only its own spring needs frames.
+            if self
+                .scroll_target(Some(origin))
+                .is_some_and(|list| list.limit() == 0. || list.overscroll() != 0.)
+            {
+                self.ui.touch_scroll = Default::default();
+            }
             return true;
         }
         let Some(origin) = self
@@ -1536,7 +1542,7 @@ impl App {
                     let tap = self
                         .ui
                         .touch_scroll
-                        .end(cancelled || dismiss.is_some(), now);
+                        .end(point, cancelled || dismiss.is_some(), now);
                     if dismiss == Some(true) {
                         self.close_dropdown();
                     }
@@ -1620,7 +1626,11 @@ impl App {
                         .swipe
                         .begin(popup.state.bottom_sheet && popup.state.list.offset == 0.);
                 }
-                self.ui.touch_scroll.begin(id, point, now);
+                let target =
+                    nori::input::Dispatcher::target_at(self.ui.controls.targets().iter(), point)
+                        .filter(|t| !t.disabled)
+                        .map(|t| t.bounds);
+                self.ui.touch_scroll.begin(id, point, now, target);
                 return false;
             } else {
                 self.ui.touch_pointer = Some(id);

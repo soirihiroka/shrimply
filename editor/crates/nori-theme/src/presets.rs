@@ -226,6 +226,7 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
     },
     modal: ModalStyle {
         bottom_sheet: math::material_bottom_sheet,
+        border: Color::TRANSPARENT,
         // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
         transition: ModalTransition::ZoomIn(0.8),
         motion: Timing {

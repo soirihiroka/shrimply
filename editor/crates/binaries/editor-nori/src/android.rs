@@ -19,6 +19,10 @@ fn send(event: app::Event) {
     }
 }
 
+pub fn frame_ready() {
+    send(app::Event::FrameReady);
+}
+
 pub fn request_back() {
     send(app::Event::Back);
 }

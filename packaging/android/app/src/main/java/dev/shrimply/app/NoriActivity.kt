@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.MimeTypeMap
@@ -69,6 +70,7 @@ open class NoriActivity : NativeActivity() {
         videoEncoderNames: String,
     )
 
+    private external fun frameReady()
     private external fun requestBack()
     private external fun backProgress(progress: Float, swipeEdge: Int, touchY: Float)
     private external fun backCancel()
@@ -130,6 +132,11 @@ open class NoriActivity : NativeActivity() {
             "dark" -> return resources.configuration.isNightModeActive.toString()
             "accent" -> return hexColor(android.R.color.system_accent1_500)
             "materialPalette" -> return materialPalette()
+            "requestFrame" -> window.decorView.postOnAnimation { frameReady() }
+            "touchSettings" -> {
+                val slop = ViewConfiguration.get(this).scaledTouchSlop / resources.displayMetrics.density
+                return JSONArray(listOf(slop, ViewConfiguration.getTapTimeout())).toString()
+            }
             "insets" -> {
                 val resolved = window.decorView.rootWindowInsets?.let {
                     resolveInsets(it, window.decorView.width)
@@ -300,6 +307,7 @@ open class NoriActivity : NativeActivity() {
             android.R.color.system_on_secondary_container_light,
             android.R.color.system_primary_container_light,
             android.R.color.system_on_primary_container_light,
+            android.R.color.system_surface_container_high_light,
         )
         val dark = intArrayOf(
             android.R.color.system_surface_dark,
@@ -317,6 +325,7 @@ open class NoriActivity : NativeActivity() {
             android.R.color.system_on_secondary_container_dark,
             android.R.color.system_primary_container_dark,
             android.R.color.system_on_primary_container_dark,
+            android.R.color.system_surface_container_high_dark,
         )
         return JSONArray(listOf(scheme(light), scheme(dark))).toString()
     }

@@ -163,6 +163,10 @@ impl PreparedFill {
         self.bounds
     }
 
+    pub fn edges(&self) -> &[[f32; 4]] {
+        &self.edges
+    }
+
     pub fn work(&self) -> usize {
         self.edges.len()
     }

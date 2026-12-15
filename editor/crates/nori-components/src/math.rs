@@ -492,19 +492,6 @@ pub(crate) fn magnifier_bounds(
     Rect::from_min_size(origin, size)
 }
 
-pub(crate) fn scroll_transform(viewport: Rect, stretch: f32) -> Affine2 {
-    let anchor = if stretch > 0. {
-        viewport.top()
-    } else {
-        viewport.bottom()
-    };
-    Affine2::from_scale_angle_translation(
-        vec2(1., 1. + stretch.abs()),
-        0.,
-        vec2(0., -anchor * stretch.abs()),
-    )
-}
-
 /// Material ButtonGroupDefaults.ExpandedRatio, limited by neighbor padding.
 pub(crate) fn expand_segment(slots: &mut [Rect], index: usize, press: f32) {
     let last = slots.len() - 1;

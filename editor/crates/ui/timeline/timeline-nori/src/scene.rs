@@ -130,26 +130,30 @@ pub(crate) struct ExternalContentState {
         HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct BeatState {
     map: BeatMap,
     revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     updates: mpsc::Receiver<(uuid::Uuid, audio::beat::BeatUpdate)>,
+    #[cfg(not(target_arch = "wasm32"))]
     cancel: Arc<AtomicBool>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl BeatState {
     fn new() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let (_, updates) = mpsc::channel();
         Self {
             map: BeatMap::new(),
             revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             updates,
+            #[cfg(not(target_arch = "wasm32"))]
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok((key, update)) = self.updates.try_recv() {
@@ -160,6 +164,7 @@ impl BeatState {
         changed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn reload(&mut self, snapshot: Project, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
         self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -229,7 +234,6 @@ pub struct Scene {
     waveform_demand: RefCell<hashbrown::HashSet<uuid::Uuid>>,
     #[cfg(not(target_arch = "wasm32"))]
     waveforms: waveforms::Waveforms,
-    #[cfg(not(target_arch = "wasm32"))]
     beats: BeatState,
     #[cfg(target_arch = "wasm32")]
     pub waveforms: WaveformMap,
@@ -264,7 +268,6 @@ struct MediaRefresh {
     redraw: Cell<bool>,
     preferences: Cell<bool>,
     waveforms: Cell<bool>,
-    #[cfg(not(target_arch = "wasm32"))]
     beats: Cell<bool>,
 }
 
@@ -352,7 +355,6 @@ impl Scene {
     ) -> Self {
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
-            #[cfg(not(target_arch = "wasm32"))]
             beats: Cell::new(true),
             ..Default::default()
         });
@@ -378,7 +380,6 @@ impl Scene {
                 {
                     request.waveforms.set(true);
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 if change.audio || change.audio_beats {
                     request.beats.set(true);
                 }
@@ -469,7 +470,6 @@ impl Scene {
             waveform_demand: RefCell::new(hashbrown::HashSet::new()),
             #[cfg(not(target_arch = "wasm32"))]
             waveforms: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             beats: BeatState::new(),
             #[cfg(target_arch = "wasm32")]
             waveforms: WaveformMap::new(),
@@ -563,7 +563,6 @@ impl Scene {
                 folded_drag: self.drags.folded_drag.as_ref(),
                 dragged_group: self.drags.dragged_group.as_ref(),
                 resize_drag: self.drags.resize_drag.as_ref(),
-                #[cfg(not(target_arch = "wasm32"))]
                 beats: (self.beat_grid_enabled && self.snap_enabled).then_some((
                     &self.beats.map,
                     self.beats.revision,
@@ -610,14 +609,25 @@ impl Scene {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn refresh_waveforms(&mut self, attached: bool, decoded: bool) -> Option<&mut WaveformMap> {
-        if self.media_refresh.waveforms.replace(false) || attached {
-            self.waveforms.clear();
-        } else if !decoded {
+    pub fn refresh_waveforms(
+        &mut self,
+        attached: bool,
+        decoded: bool,
+    ) -> Option<(&mut WaveformMap, &mut BeatMap)> {
+        let waves = self.media_refresh.waveforms.replace(false) || attached;
+        let beats = self.media_refresh.beats.replace(false) || attached;
+        if !waves && !beats && !decoded {
             return None;
         }
+        if waves {
+            self.waveforms.clear();
+        }
+        if beats {
+            self.beats.map.clear();
+        }
+        self.beats.revision = self.beats.revision.wrapping_add(1);
         self.media_refresh.redraw.set(true);
-        Some(&mut self.waveforms)
+        Some((&mut self.waveforms, &mut self.beats.map))
     }
 
     pub fn inspect_waveform(&mut self, id: Option<uuid::Uuid>) -> WaveformState<'_> {

@@ -9,7 +9,6 @@ use panko_geometry::Rect;
 pub use nori_input::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 // AOSP Editor.InsertionHandleView.DELAY_BEFORE_HANDLE_FADES_OUT (4000ms).
 pub const HANDLE_FADE_DELAY: Duration = Duration::from_millis(4000);
-pub use nori_input::TOUCH_SLOP;
 
 // AOSP Material text_select_handle_*_mtrl (22dp) and text_handle_min_size (40dp).
 pub const HANDLE_VISUAL_SIZE: f32 = 22.0;

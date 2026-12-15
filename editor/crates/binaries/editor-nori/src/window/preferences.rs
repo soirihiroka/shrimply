@@ -166,6 +166,12 @@ impl Preferences {
 
     #[cfg(target_os = "android")]
     pub fn reload(&mut self) {
+        let settings = nori_sys::android::call("touchSettings", "")
+            .expect("read Android touch settings")
+            .expect("missing Android touch settings");
+        let (slop, timeout): (f32, u64) =
+            serde_json::from_str(&settings).expect("Android touch settings");
+        nori::input::set_touch_settings(slop, std::time::Duration::from_millis(timeout));
         self.dark = nori_sys::android::call("dark", "")
             .ok()
             .flatten()
@@ -415,7 +421,7 @@ fn windows_accent(settings: &windows::UI::ViewManagement::UISettings) -> Option<
 
 #[cfg(target_os = "android")]
 fn parse_android_material(json: &str) -> Option<[Expressive; 2]> {
-    const ROLES: usize = 15;
+    const ROLES: usize = 16;
     let schemes: [[String; ROLES]; 2] = serde_json::from_str(json).ok()?;
     let parse_scheme = |values: &[String; ROLES]| -> Option<Expressive> {
         let mut parsed = [Color::TRANSPARENT; ROLES];
@@ -439,6 +445,7 @@ fn parse_android_material(json: &str) -> Option<[Expressive; 2]> {
             on_secondary_container: parsed[12],
             primary_container: parsed[13],
             on_primary_container: parsed[14],
+            surface_container_high: parsed[15],
         })
     };
     Some([parse_scheme(&schemes[0])?, parse_scheme(&schemes[1])?])

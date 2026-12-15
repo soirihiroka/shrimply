@@ -177,7 +177,6 @@ pub mod math;
 pub mod scene;
 pub mod selection;
 pub mod tools;
-#[cfg(not(target_arch = "wasm32"))]
 use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
 use project::{AudioItem, Project, Time, TransitionSide, VideoItemContent};
@@ -185,7 +184,6 @@ use renderer::{FontId, Painter, Rect, Stroke, Vec2, vec2};
 use shrimply_playback_performance as playback_performance;
 use shrimply_timeline_edit::TrackGap;
 pub use shrimply_timeline_edit::TrackKey;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod beat_grid;
 pub mod dragging;
 pub mod draw_state;

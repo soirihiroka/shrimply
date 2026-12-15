@@ -29,7 +29,7 @@ enum TextRun {
         color: Color,
     },
     Bitmap(Bitmap, Rect),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     System(crate::gpu::canvas::GlyphMask, Rect),
 }
 
@@ -100,6 +100,44 @@ pub enum TextPaint {
     },
     Subpixel(SubpixelOrder, Color),
     ColorGlyphs,
+}
+
+// Cache device-resolution coverage for UI labels. A moving label then needs
+// one tinted quad per run, without recomputing winding in the fragment shader.
+#[cfg(target_os = "android")]
+fn glyph_mask(
+    fill: &PreparedFill,
+    scale: f32,
+    remaining: &mut usize,
+) -> Result<Option<TextRun>, String> {
+    use ab_glyph_rasterizer::{Rasterizer, point};
+    let bounds = fill.bounds();
+    // Include transparent texels for bilinear sampling during translations.
+    let min = (Vec2::from_array(bounds.min.to_array()) * scale).floor() - Vec2::ONE;
+    let max = (Vec2::from_array(bounds.max.to_array()) * scale).ceil() + Vec2::ONE;
+    let size = (max - min).as_uvec2();
+    let limit = crate::gpu::wgpu::Limits::downlevel_defaults().max_texture_dimension_2d;
+    if size.min_element() == 0 || size.max_element() > limit {
+        return Ok(None);
+    }
+    let [w, h] = size.to_array().map(|v| v as usize);
+    if w * h > *remaining {
+        return Ok(None);
+    }
+    *remaining -= w * h;
+    let mut raster = Rasterizer::new(w, h);
+    let local = |x: f32, y: f32| point(x * scale - min.x, y * scale - min.y);
+    for &[x, y, u, v] in fill.edges() {
+        raster.draw_line(local(x, y), local(u, v));
+    }
+    let mut pixels = vec![0; w * h];
+    raster.for_each_pixel(|i, coverage| pixels[i] = (coverage * f32::from(u8::MAX)).round() as u8);
+    let mask = crate::gpu::canvas::GlyphMask::new(size.to_array(), pixels)?;
+    let bounds = Rect::new(
+        (min / scale).to_array().into(),
+        (max / scale).to_array().into(),
+    );
+    Ok(Some(TextRun::System(mask, bounds)))
 }
 
 impl PreparedParagraph {
@@ -238,7 +276,7 @@ impl PreparedParagraph {
                     let ink = layer_color.with_alpha(layer_color.a * color.a);
                     canvas.fill_prepared(fill, ink);
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "android"))]
                 TextRun::System(mask, bounds) => {
                     let TextPaint::System { blend, .. } = paint else {
                         unreachable!("system glyphs require a system label")
@@ -368,6 +406,16 @@ impl PreparedParagraph {
             }
             Ok(())
         })?;
+        #[cfg(target_os = "android")]
+        if system.is_some() {
+            for run in &mut runs {
+                if let TextRun::Outline(fill) = run
+                    && let Some(mask) = glyph_mask(fill, scale, remaining)?
+                {
+                    *run = mask;
+                }
+            }
+        }
         Ok(Self {
             scale,
             runs,

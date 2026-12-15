@@ -217,7 +217,8 @@ fn mouth_audio_revision(project: &Project) -> u64 {
         &mut hasher,
         &(&project.audio_tracks, &project.folded_sequences),
     );
-    for asset in crate::project_audio_items(project)
+    for asset in project
+        .audio_items()
         .filter(|item| item.uses_file_asset())
         .filter_map(|item| item.file.snapshot().ok())
     {
