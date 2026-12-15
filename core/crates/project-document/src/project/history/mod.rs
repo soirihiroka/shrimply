@@ -272,6 +272,4 @@ use native::{HistorySender, HistoryStorage, queue_project, start_history_worker}
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
-use browser::queue_project;
-#[cfg(target_arch = "wasm32")]
 pub use browser::*;

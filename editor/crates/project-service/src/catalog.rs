@@ -79,6 +79,7 @@ pub fn register(
     register_metadata(path, &project.name, &project.tags)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn register_metadata(path: &Path, name: &str, tags: &[String]) -> Result<(), String> {
     if SharedWorkspace::open(path)?.is_some()
         || shrimply_path_core::cache_directory().is_ok_and(|cache| path.starts_with(cache))

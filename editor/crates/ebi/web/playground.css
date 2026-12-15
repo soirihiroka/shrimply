@@ -1,4 +1,5 @@
 .ebi-widget[hidden], .ebi-widget [hidden] { display: none !important; }
+.ebi-widget, .ebi-color-dialog { --ebi-font-mono: var(--font-mono, "JetBrains Mono", ui-monospace, monospace); }
 
 #standalone {
   width: min(48rem, calc(100% - 2rem));
@@ -16,7 +17,6 @@
   --ebi-border: light-dark(rgb(0 0 6 / 15%), rgb(255 255 255 / 15%));
   --ebi-accent: light-dark(#3584e4, #78aeed);
   --ebi-row-radius: 9px;
-  --ebi-font-mono: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
   --muted: var(--ebi-muted);
   color: var(--ebi-text);
   min-inline-size: 0;

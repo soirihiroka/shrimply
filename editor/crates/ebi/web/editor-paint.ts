@@ -22,12 +22,6 @@ type TextContext = CanvasRenderingContext2D & { lang?: string };
 let fontVersion = 0;
 let fontsObserved = false;
 
-function observeFonts() {
-  if (fontsObserved || typeof document === "undefined" || !document.fonts) return;
-  fontsObserved = true;
-  document.fonts.addEventListener("loadingdone", () => { fontVersion++; });
-}
-
 export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: AbortSignal, repaint: (relayout?: boolean) => void, createGpu?: () => Promise<EditorGpu | undefined>) {
   const context = canvas.getContext("2d", { willReadFrequently: true })! as TextContext;
   const colors = new Map<string, Uint8Array>();
@@ -196,9 +190,12 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
 
   syncLang();
   configureText(context);
-  observeFonts();
   const fonts = document.fonts;
   if (fonts) {
+    if (!fontsObserved) {
+      fontsObserved = true;
+      fonts.addEventListener("loadingdone", () => { fontVersion++; });
+    }
     let pending = false;
     const refresh = () => {
       if (pending || signal.aborted) return;
@@ -213,10 +210,9 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
     };
     fonts.addEventListener("loadingdone", refresh, { signal });
     if (!fonts.check(font, "a")) {
-      const initialVersion = fontVersion;
       void fonts.load(font, "a").then((faces) => {
         if (!faces.length) return;
-        if (fontVersion === initialVersion) fontVersion++;
+        fontVersion++;
         refresh();
       }, () => {});
     }

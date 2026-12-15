@@ -111,10 +111,8 @@ type TextUpdate = Event & {
 
 export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void, createGpu?: () => Promise<EditorGpu | undefined>) {
   const paint = editorPaint(canvas, editorFont, signal, (relayout) => {
-    if (relayout) {
-      layoutRevision = undefined;
-      refreshHover();
-    } else draw();
+    if (relayout) layoutRevision = undefined;
+    draw();
   }, createGpu);
   const viewport = canvas.parentElement!;
   const scroller = viewport.parentElement!;
