@@ -17,7 +17,7 @@ type Source = {
   prefetch?: { start: number; abort: AbortController; ready: Promise<void> };
 };
 type Metadata = { audio: number; width: number; height: number; rotation: number; duration: number; proresDepth: number; braw: number; premultiplied: number };
-type Frame = { time: number; grain?: number; decoded: number | VideoFrame | Uint8Array };
+type Frame = { time: number; preview?: ImageBitmap; grain?: number; decoded: number | VideoFrame | Uint8Array };
 type Session = {
   source: number;
   context: number;
@@ -42,7 +42,7 @@ type Request =
   | { type: "clearCache" }
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; accurate?: boolean; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; accurate?: boolean; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number]; previewScale?: number }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -213,6 +213,7 @@ function check(result: number, message: string) {
 }
 
 function release(ffmpeg: Module, session: Session, frame: Frame) {
+  frame.preview?.close();
   if (frame.grain !== undefined) session.grain!.free.push(frame.grain);
   if (typeof frame.decoded === "number") call(ffmpeg, "ika_frame_release", frame.decoded);
   else if (!(frame.decoded instanceof Uint8Array)) frame.decoded.close();
@@ -522,7 +523,11 @@ async function fill(ffmpeg: Module, session: Session, previous?: number, fastSee
     // Keep decoding until there is something new to show.
     const keyframe = fastSeek && session.frames[0]?.time !== fastSeek.previous ? session.frames[0] : undefined;
     const selected = keyframe ?? closest(session, start, previous);
-    if (selected) {
+    // Feed one packet per playback tick before the decoded queue runs dry.
+    // Waiting for the last frame causes periodic stalls on reordered streams.
+    const refill = session.mode === "playback" && session.codec && !session.eof && !batch &&
+      session.frames.length < decodeBatch && session.codec.decodeQueueSize < decodeBatch;
+    if (selected && !refill) {
       // Decoder callbacks can evict the successor while copyTo is pending.
       const next = Math.min(
         session.frames.find((frame) => frame.time > selected.time)?.time ??
@@ -755,7 +760,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       }
       // Some WebGPU implementations accept ImageBitmap but not VideoFrame.
       // Let the browser wrap the decoded frame without drawing a second canvas.
-      if (!session.bitmapContext) {
+      if (!request.previewScale && !session.bitmapContext) {
         let bitmap: ImageBitmap | undefined;
         try {
           bitmap = await createImageBitmap(selected.decoded);
@@ -770,15 +775,31 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
         }
         abortIfSuperseded();
       }
-      const videoCanvas = session.bitmapContext ??=
-        new OffscreenCanvas(displayWidth, displayHeight).getContext("2d") ?? undefined;
-      if (!videoCanvas) throw new Error("Could not create a canvas for uploading video to WebGPU");
-      const canvas = videoCanvas.canvas;
-      if (canvas.width !== displayWidth) canvas.width = displayWidth;
-      if (canvas.height !== displayHeight) canvas.height = displayHeight;
-      videoCanvas.drawImage(selected.decoded, 0, 0);
-      const bitmap = canvas.transferToImageBitmap();
-      context.postMessage({ ...result, video: bitmap }, [bitmap]);
+      const scale = request.previewScale ?? 1;
+      const width = Math.ceil(displayWidth * scale);
+      const height = Math.ceil(displayHeight * scale);
+      const ctx = session.bitmapContext ??= new OffscreenCanvas(width, height).getContext("2d") ?? undefined;
+      if (!ctx) throw new Error("Could not create a canvas for uploading video to WebGPU");
+      const canvas = ctx.canvas;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      const prepare = (frame: VideoFrame) => {
+        ctx.drawImage(frame, 0, 0, width, height);
+        return canvas.transferToImageBitmap();
+      };
+      let bitmap = selected.preview;
+      selected.preview = undefined;
+      if (bitmap && (bitmap.width !== width || bitmap.height !== height)) {
+        bitmap.close();
+        bitmap = undefined;
+      }
+      bitmap ??= prepare(selected.decoded);
+      context.postMessage({ ...result, video: bitmap, reduced: Number(scale < 1) }, [bitmap]);
+      // Prepare the next display-sized upload while the compositor draws this one.
+      const following = request.previewScale && session.frames.find(frame => frame.time === next);
+      if (following && !following.preview && following.decoded instanceof VideoFrame) {
+        following.preview = prepare(following.decoded);
+      }
     }
   } catch (error) {
     if (active?.controller.signal.aborted && !ffmpeg.ikaReadFailure) {

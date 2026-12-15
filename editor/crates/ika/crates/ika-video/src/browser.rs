@@ -364,6 +364,7 @@ impl Source {
 
 pub struct BrowserFrame {
     data: BrowserVideo,
+    reduced: bool,
     imported: Option<wgpu::ExternalTexture>,
     id: u32,
     rotation: i32,
@@ -548,6 +549,10 @@ pub struct BrowserDecoder {
     scrub_cache: ScrubCache,
     preview: bool,
     requires_copy_support: bool,
+    /// Display pixel scale for the ImageBitmap playback fallback only.
+    pub preview_scale: Option<f32>,
+    /// Keep a composed frame together while the playback clock allows a retry.
+    pub require_current: bool,
 }
 
 struct VideoGpu {
@@ -843,7 +848,8 @@ impl BrowserDecoder {
                             } else {
                                 // A slow worker can stay a tick behind indefinitely. Present a
                                 // newly arrived forward-playback frame once while catching up.
-                                late_frame = advancing
+                                late_frame = !self.require_current
+                                    && advancing
                                     && requested_mode == Some(Mode::Playback)
                                     && requested_at.is_some_and(|time| {
                                         time <= micros
@@ -885,6 +891,16 @@ impl BrowserDecoder {
                 Ok(None) => {}
                 Err(_) => return Err("Ika video worker disconnected".into()),
             }
+        }
+        // A paused or exported frame must never inherit playback downsampling.
+        if !playback
+            && let Some(DecodedSample {
+                frame: BrowserSample::Hardware(frame),
+                ..
+            }) = &slot.current
+            && frame.reduced
+        {
+            slot.current = None;
         }
         if let Some(lookahead) = &slot.lookahead {
             if lookahead.covers(micros) {
@@ -1001,6 +1017,14 @@ impl BrowserDecoder {
                         &JsValue::from_f64(super::FRAME_PIXEL_BUDGET as f64),
                     );
                     set(&sample, "bitmapLimits", &limits)?;
+                    if playback
+                        && self.preview
+                        && let Some(scale) = self.preview_scale
+                        && scale > 0.
+                        && scale < 1.
+                    {
+                        set(&sample, "previewScale", &scale.into())?;
+                    }
                 }
             }
             if let Some(previous) = &slot.current {
@@ -1014,7 +1038,7 @@ impl BrowserDecoder {
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
         }
-        if playback && !self.preview && !exact && !late_frame
+        if playback && !exact && (self.require_current || !self.preview && !late_frame)
             || mode == Mode::Export && slot.queued.is_some()
         {
             return Ok(None);
@@ -1183,6 +1207,7 @@ impl DecodedSample {
         let frame = if let Some(data) = video {
             BrowserSample::Hardware(Rc::new(BrowserFrame {
                 data,
+                reduced: flag(&reply, "reduced"),
                 imported,
                 id: next_id(),
                 rotation: source.metadata().rotation,

@@ -117,6 +117,7 @@ pub struct Video {
     composite: nori_ui::Surface,
     pub toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
     rendered: Option<(player_state::Snapshot, [u32; 2])>,
+    requested: Option<player_state::Snapshot>,
     render_error: Option<String>,
     status: MediaStatus,
     isolated: nori_ui::Surface,
@@ -201,9 +202,10 @@ impl Video {
         project: &Project,
         state: player_state::Snapshot,
     ) -> Option<(&wgpu::TextureView, Option<MediaScreen>)> {
-        if self.rendered.is_none_or(|(last, _)| last != state) {
+        if self.requested != Some(state) {
             return None;
         }
+        let (state, _) = self.rendered?;
         let selection = target_selection(target, true)?;
         let active = sequence::active_tracks(&project.video_tracks, state.position, None);
         if active.iter().all(|item| selection.includes(item, 0)) {
@@ -365,18 +367,49 @@ impl Video {
         &mut self,
         sources: &mut HashMap<PathBuf, Source>,
         project: &Project,
-        state: player_state::Snapshot,
+        mut state: player_state::Snapshot,
         renderer: &mut GpuRenderer,
         pixels: Vec2,
         parent: Option<&Video>,
     ) -> Result<(&wgpu::TextureView, Option<MediaScreen>), String> {
+        self.requested = Some(state);
+        let shared = parent.filter(|video| {
+            video.requested == Some(state) && video.rendered.is_some() && video.view().is_some()
+        });
+        // A delayed browser callback often arrives just before a short one.
+        // Drain consecutive frames within a bounded window, then follow the
+        // project clock immediately on larger stalls, seeks and speed changes.
+        let mut require_current = false;
+        if let Some((presented, _)) = shared.and_then(|video| video.rendered) {
+            state = presented;
+        } else if state.playing
+            && !state.scrubbing
+            && state.playback_speed == 1_u64.into()
+            && let Some((last, _)) = self.rendered
+            && last.playing
+            && !last.scrubbing
+            && last.revision == state.revision
+            && last.playback_speed == state.playback_speed
+        {
+            // Retry a missing layer before advancing the rest of the composite.
+            let next = if self.status.pending() {
+                last.position
+            } else {
+                last.position.saturating_add(project.frame_step())
+            };
+            require_current = state.position >= last.position
+                && state.position.saturating_sub(next) <= Time::from_fraction(1, 20);
+            if require_current {
+                state.position = state.position.min(next);
+            }
+        }
+        if let Some(decoder) = self.decoder.as_mut() {
+            decoder.require_current = require_current;
+        }
         // Use project coordinates, independent of panel size, zoom and pan.
         let canvas = project.canvas_size;
         let size = pixels.ceil().max(Vec2::ONE).as_uvec2().to_array();
         let size = [size[0].min(canvas.width), size[1].min(canvas.height)];
-        let shared = parent.filter(|video| {
-            video.rendered.is_some_and(|(last, _)| last == state) && video.view().is_some()
-        });
         if shared.is_some() {
             self.release_decoder();
         }
@@ -619,9 +652,9 @@ impl Video {
                 })
                 .min_by_key(|(start, ..)| *start);
             if let Some((_, id, video, target, next)) = upcoming {
-                self.decoder
-                    .get_or_insert_with(|| playback_decoder(gpu))
-                    .prewarm(video, &id.to_string(), target, next.unwrap_or(target));
+                let decoder = self.decoder.get_or_insert_with(|| playback_decoder(gpu));
+                decoder.preview_scale = None;
+                decoder.prewarm(video, &id.to_string(), target, next.unwrap_or(target));
             }
         }
         if matches!(pass, Pass::Preview | Pass::Export(_)) {
@@ -1065,6 +1098,9 @@ impl Composition<'_> {
                 self.screen = Some(MediaScreen::Offline);
                 continue;
             };
+            canvas.save();
+            layers.count += 1;
+            canvas.concat(matrix);
             let mut frame = None;
             if let Some(video) = &source.video {
                 format_key(&mut self.key, &self.path, item.id);
@@ -1079,6 +1115,7 @@ impl Composition<'_> {
                         else {
                             continue;
                         };
+                        decoder.preview_scale = Some(canvas.pixel_scale().max_element());
                         let sample = match decoder.sample(video, &self.key, target, next, self.mode)
                         {
                             Ok(sample) => sample.ok_or(MediaScreen::Loading),
@@ -1126,8 +1163,6 @@ impl Composition<'_> {
             } else {
                 None
             };
-            canvas.save();
-            canvas.concat(matrix);
             let rect = if let Some((placement, size)) = orientation {
                 canvas.transform(placement);
                 ika_rect(Rect::from_center_size(Vec2::ZERO, size))
@@ -1170,16 +1205,10 @@ impl Composition<'_> {
                 None => match source.image.as_ref().expect("still image") {
                     Still::Texture(view) => canvas.image_view(rect, view, opacity, sampling),
                     Still::Raster(bitmap) => canvas.image_sampled(rect, bitmap, opacity, sampling),
-                    Still::Svg(svg) => {
-                        if let Err(error) = svg.draw(canvas, rect, opacity) {
-                            canvas.restore();
-                            return Err(error);
-                        }
-                    }
+                    Still::Svg(svg) => svg.draw(canvas, rect, opacity)?,
                     Still::Browser(_) => unreachable!("uploaded before drawing"),
                 },
             }
-            canvas.restore();
         }
         Ok(())
     }
