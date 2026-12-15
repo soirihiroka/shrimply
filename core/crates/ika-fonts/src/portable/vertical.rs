@@ -6,8 +6,8 @@
 use std::{ops::Range, sync::Arc};
 
 use harfrust::{
-    Buffer, ClusterLevel, Direction, Feature, Font as HarfFont, Language, ShapeOptions,
-    ShaperFont, Tag,
+    Buffer, ClusterLevel, Direction, Feature, Font as HarfFont, Language, ShapeOptions, ShaperFont,
+    Tag,
 };
 use parley::{Alignment, FontData};
 use skrifa::instance::NormalizedCoord;
@@ -298,12 +298,8 @@ pub(crate) fn shape_vertical(
                         bottom_y: c.bottom_y - origin_y,
                     });
                 }
-                let col_range = clusters
-                    .first()
-                    .map_or(line_range.start, |c| c.range.start)
-                    ..clusters
-                        .last()
-                        .map_or(line_range.end, |c| c.range.end);
+                let col_range = clusters.first().map_or(line_range.start, |c| c.range.start)
+                    ..clusters.last().map_or(line_range.end, |c| c.range.end);
                 let col_height = clusters.last().map_or(font_size, |c| c.bottom_y);
                 pending_columns.push(PendingColumn {
                     range: col_range,

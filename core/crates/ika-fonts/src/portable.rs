@@ -15,9 +15,9 @@ pub use layout::{
     LayoutOptions, configure_default_families, configure_locale, epoch, family_available, layout,
     layout_with, register_font_faces,
 };
-pub use vertical::{VerticalCluster, VerticalColumn, VerticalGlyph, VerticalLayout};
 pub use parley::layout::{Affinity, Alignment, Cursor, Selection};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
+pub use vertical::{VerticalCluster, VerticalColumn, VerticalGlyph, VerticalLayout};
 
 use crate::{ShapedText, TextSegment, typography};
 pub use parley::{Brush, GlyphRun, Layout};

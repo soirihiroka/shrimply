@@ -93,7 +93,12 @@ impl PositionedText {
         quad.map(|p| bounds.min + Vec2::from(p) * bounds.size())
     }
 
-    fn line_at(&self, bounds: Rect, point: Vec2, max_dist: f32) -> Option<(usize, &LineSpan, [Vec2; 4])> {
+    fn line_at(
+        &self,
+        bounds: Rect,
+        point: Vec2,
+        max_dist: f32,
+    ) -> Option<(usize, &LineSpan, [Vec2; 4])> {
         self.lines
             .iter()
             .enumerate()
@@ -148,9 +153,9 @@ impl PositionedText {
         })?;
         let line_text = &text[line.bytes.clone()];
         let target_offset = line.tokens[tok_idx].bytes.start - line.bytes.start;
-        let (start, word) = line_text.split_word_bound_indices().find(|&(s, w)| {
-            (s..s + w.len()).contains(&target_offset) && !w.trim().is_empty()
-        })?;
+        let (start, word) = line_text
+            .split_word_bound_indices()
+            .find(|&(s, w)| (s..s + w.len()).contains(&target_offset) && !w.trim().is_empty())?;
         let word_start = line.bytes.start + start;
         let word_end = word_start + word.len();
         let first = line
@@ -166,7 +171,10 @@ impl PositionedText {
         (first < last).then_some(first..last)
     }
 
-    fn selected_ranges(&self, range: Range<usize>) -> impl Iterator<Item = (&LineSpan, Range<usize>)> {
+    fn selected_ranges(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (&LineSpan, Range<usize>)> {
         let empty = range.is_empty();
         self.lines.iter().filter_map(move |line| {
             if empty || line.bytes.end <= range.start || line.bytes.start >= range.end {
@@ -252,7 +260,12 @@ impl PositionedText {
         ))
     }
 
-    pub(crate) fn caret_anchor(&self, bounds: Rect, byte: usize, at_end: bool) -> Option<CaretAnchor> {
+    pub(crate) fn caret_anchor(
+        &self,
+        bounds: Rect,
+        byte: usize,
+        at_end: bool,
+    ) -> Option<CaretAnchor> {
         let line = self
             .lines
             .iter()

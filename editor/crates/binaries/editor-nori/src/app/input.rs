@@ -1041,9 +1041,7 @@ impl App {
             && layout.preview_contains(position)
         {
             self.pane_focus = Some(Pane::Preview);
-            if primary
-                && double
-                && editor.begin_preview_text_edit(layout.preview, position, false)
+            if primary && double && editor.begin_preview_text_edit(layout.preview, position, false)
             {
                 self.focus_text_action(Action::PreviewText);
                 return Dispatch::Handled;
@@ -1079,7 +1077,7 @@ impl App {
         self.scroll_at(position, delta, input);
     }
 
-    fn scroll_axes(&mut self, position: Vec2) -> Option<ScrollAxes> {
+    pub(super) fn scroll_axes(&mut self, position: Vec2) -> Option<ScrollAxes> {
         if self
             .text_hit(position)
             .and_then(|a| self.text_field_for(Some(a)))
@@ -1435,7 +1433,7 @@ impl App {
         true
     }
 
-    fn projects_at(&self, point: Vec2) -> bool {
+    pub(super) fn projects_at(&self, point: Vec2) -> bool {
         self.ui.no_overlay()
             && matches!(self.screen, Screen::Launcher(_))
             && self
@@ -1723,7 +1721,6 @@ impl App {
                             | Action::Picker(PickerAction::Adjust(_))
                     )
                 )
-
             {
                 if let Some(popup) = &mut self.ui.dropdown {
                     popup
@@ -1756,17 +1753,16 @@ impl App {
                         self.ui.last_preview_tap = None;
                     }
                     Phase::Move => {
-                        if self
-                            .ui
-                            .last_preview_tap
-                            .is_some_and(|(_, origin)| origin.distance(point) > nori_ui::text_entry::DOUBLE_TAP_SLOP)
-                        {
+                        if self.ui.last_preview_tap.is_some_and(|(_, origin)| {
+                            origin.distance(point) > nori_ui::text_entry::DOUBLE_TAP_SLOP
+                        }) {
                             self.ui.last_preview_tap = None;
                         }
                     }
                     Phase::End => {
                         if let Some((_, origin)) = self.ui.last_preview_tap {
-                            self.ui.last_preview_tap = (origin.distance(point) <= nori_ui::text_entry::DOUBLE_TAP_SLOP)
+                            self.ui.last_preview_tap = (origin.distance(point)
+                                <= nori_ui::text_entry::DOUBLE_TAP_SLOP)
                                 .then_some((now, origin));
                         }
                     }
@@ -1774,14 +1770,15 @@ impl App {
                 self.dispatch_preview_touch(&[change], event_loop);
             } else if let Some(layout) = self.layout()
                 && let Screen::Editor(editor) = &mut self.screen
+                && let Some(bounds) = layout.tracks
             {
-                if let Some(bounds) = layout.tracks {
-                    editor.timeline.event(TimelineEvent::Touch(vec![TouchChange {
+                editor
+                    .timeline
+                    .event(TimelineEvent::Touch(vec![TouchChange {
                         id: touch.id,
                         point: point - bounds.min,
                         phase,
                     }]));
-                }
             }
             return true;
         }

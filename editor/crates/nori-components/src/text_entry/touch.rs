@@ -145,9 +145,7 @@ pub struct OverlaySnapshot {
 
 impl OverlaySnapshot {
     pub fn has_handles(&self) -> bool {
-        self.start_handle.is_some()
-            || self.end_handle.is_some()
-            || self.insertion_handle.is_some()
+        self.start_handle.is_some() || self.end_handle.is_some() || self.insertion_handle.is_some()
     }
 
     pub fn translated(self, delta: Vec2) -> Self {
@@ -236,9 +234,9 @@ impl TouchState {
             TouchMode::Pending { started, .. } => Some(started + LONG_PRESS_TIMEOUT),
             _ => None,
         };
-        let fade = self
-            .insertion_fade_at
-            .filter(|_| self.show_handles && !self.show_toolbar && matches!(self.mode, TouchMode::Idle));
+        let fade = self.insertion_fade_at.filter(|_| {
+            self.show_handles && !self.show_toolbar && matches!(self.mode, TouchMode::Idle)
+        });
         long_press.into_iter().chain(fade).min()
     }
 

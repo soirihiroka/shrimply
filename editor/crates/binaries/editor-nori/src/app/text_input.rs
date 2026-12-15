@@ -524,8 +524,10 @@ impl App {
 
     pub(super) fn text_hit(&self, position: Vec2) -> Option<Action> {
         if let Some(hit) = self.ui.controls.hit(position) {
-            return (hit.is_named_text() || hit == Action::Entry || self.text_action() == Some(hit))
-                .then_some(hit);
+            return (hit.is_named_text()
+                || hit == Action::Entry
+                || self.text_action() == Some(hit))
+            .then_some(hit);
         }
         if self.ui.no_overlay()
             && let Screen::Editor(editor) = &self.screen
@@ -636,7 +638,10 @@ impl App {
             out.push((shrimply_i18n::text("Copy"), TextToolbarAction::Copy));
         }
         if ocr && caps.copy {
-            out.push((shrimply_i18n::text("Highlight"), TextToolbarAction::Highlight));
+            out.push((
+                shrimply_i18n::text("Highlight"),
+                TextToolbarAction::Highlight,
+            ));
         }
         if caps.paste {
             out.push((shrimply_i18n::text("Paste"), TextToolbarAction::Paste));
@@ -682,7 +687,10 @@ impl App {
         }
         self.ui.controls.focus(Some(action));
         if self.ui.dialog.is_none()
-            && matches!(action, Action::InspectorText(_) | Action::ExpressionText(..))
+            && matches!(
+                action,
+                Action::InspectorText(_) | Action::ExpressionText(..)
+            )
         {
             self.pane_focus = Some(Pane::Inspector);
         }
@@ -820,9 +828,9 @@ impl App {
                     if let Some(redo) = output.history {
                         self.project_action(
                             if redo {
-                                crate::project_menu::Action::Redo
+                                super::project_menu::Action::Redo
                             } else {
-                                crate::project_menu::Action::Undo
+                                super::project_menu::Action::Undo
                             },
                             event_loop,
                         );
@@ -1063,14 +1071,13 @@ impl App {
             && let Some((prev_time, prev_point)) = self.ui.last_preview_tap
             && now.saturating_duration_since(prev_time) <= DOUBLE_TAP_TIMEOUT
             && prev_point.distance(point) <= DOUBLE_TAP_SLOP
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.begin_preview_text_edit(layout.preview, point, true)
         {
-            let started = matches!(&mut self.screen, Screen::Editor(editor) if editor.begin_preview_text_edit(layout.preview, point, true));
-            if started {
-                self.ui.last_preview_tap = None;
-                self.cancel_touch_scroll();
-                self.focus_text_action(Action::PreviewText);
-                return Some(true);
-            }
+            self.ui.last_preview_tap = None;
+            self.cancel_touch_scroll();
+            self.focus_text_action(Action::PreviewText);
+            return Some(true);
         }
 
         self.dismiss_text_overlays();

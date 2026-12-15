@@ -240,42 +240,42 @@ fn build(key: &Key) -> Result<TextLayout, String> {
     let mut bounds = draw::rect_size([shaped.width(), shaped.height()]);
     let mut color_path = Path::builder();
     shaped.visit_clusters(|range, glyph| {
-            if clusters
-                .last()
-                .is_none_or(|(index, _)| *index != range.start)
-            {
-                clusters.push((range.start, Path::builder()));
+        if clusters
+            .last()
+            .is_none_or(|(index, _)| *index != range.start)
+        {
+            clusters.push((range.start, Path::builder()));
+        }
+        let (_, cluster) = clusters.last_mut().expect("current text cluster");
+        let mut append = |path: Path| {
+            if !path.as_slice().is_empty() {
+                bounds = bounds.union(&draw::bounds(&path));
+                cluster.extend_from_paths(&[path.as_slice()]);
             }
-            let (_, cluster) = clusters.last_mut().expect("current text cluster");
-            let mut append = |path: Path| {
-                if !path.as_slice().is_empty() {
-                    bounds = bounds.union(&draw::bounds(&path));
-                    cluster.extend_from_paths(&[path.as_slice()]);
-                }
-            };
-            match glyph {
-                PositionedGlyph::Outline(g) => append(draw::transform_path(
-                    draw::outline(&g.outline()?),
-                    Affine2::from_translation(Vec2::from_array(g.position)),
-                )),
-                PositionedGlyph::Raster(g) => {
-                    let mut append_color = |path: Path| {
-                        color_path.extend_from_paths(&[path.as_slice()]);
-                        append(path);
-                    };
-                    match RasterPaint::resolve(&g)? {
-                        RasterPaint::Bitmap(image, rect) => {
-                            append_color(bitmap_silhouette(&image, rect))
-                        }
-                        RasterPaint::Layers(layers) => {
-                            for layer in layers {
-                                append_color(draw::outline(&layer.outline));
-                            }
-                        }
-                        RasterPaint::Outline(path) => append(draw::outline(&path)),
+        };
+        match glyph {
+            PositionedGlyph::Outline(g) => append(draw::transform_path(
+                draw::outline(&g.outline()?),
+                Affine2::from_translation(Vec2::from_array(g.position)),
+            )),
+            PositionedGlyph::Raster(g) => {
+                let mut append_color = |path: Path| {
+                    color_path.extend_from_paths(&[path.as_slice()]);
+                    append(path);
+                };
+                match RasterPaint::resolve(&g)? {
+                    RasterPaint::Bitmap(image, rect) => {
+                        append_color(bitmap_silhouette(&image, rect))
                     }
+                    RasterPaint::Layers(layers) => {
+                        for layer in layers {
+                            append_color(draw::outline(&layer.outline));
+                        }
+                    }
+                    RasterPaint::Outline(path) => append(draw::outline(&path)),
                 }
             }
+        }
         Ok(())
     })?;
     let transform = Affine2::from_translation(-Vec2::new(bounds.min.x, bounds.min.y));

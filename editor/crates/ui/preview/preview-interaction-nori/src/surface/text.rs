@@ -84,9 +84,8 @@ impl Surface {
         layout: Layout,
         event: PointerEvent<'_>,
     ) -> Option<PreviewResponse> {
-        let is_mouse = |i: PointerInput| {
-            i.button == PointerButton::Primary && i.tool == PointerTool::Mouse
-        };
+        let is_mouse =
+            |i: PointerInput| i.button == PointerButton::Primary && i.tool == PointerTool::Mouse;
         if self.selecting_text() {
             let redraw = match event {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
@@ -134,10 +133,10 @@ impl Surface {
                 })
             }
             PointerEvent::Begin(input)
-                if input.button == PointerButton::Primary
-                    && input.tool == PointerTool::Touch =>
+                if input.button == PointerButton::Primary && input.tool == PointerTool::Touch =>
             {
-                self.frame_pending |= selection.clear();
+                let cleared = selection.clear();
+                self.frame_pending |= cleared;
                 None
             }
             PointerEvent::Begin(input)
@@ -145,10 +144,11 @@ impl Surface {
                     && matches!(input.modifiers, Modifiers::NONE | Modifiers::SHIFT) =>
             {
                 let (extend, pos) = (input.modifiers == Modifiers::SHIFT, input.sample.position);
-                self.frame_pending |= !extend && selection.clear();
-                if inside_text_preview(layout, pos)
-                    && selection.begin(layout.viewport, pos, input.click_count, extend)
-                {
+                let cleared = !extend && selection.clear();
+                let began = inside_text_preview(layout, pos)
+                    && selection.begin(layout.viewport, pos, input.click_count, extend);
+                self.frame_pending |= cleared;
+                if began {
                     self.sequence = PointerSequence::Text;
                     Some(PreviewResponse {
                         cursor: CursorUpdate::Set(Cursor::Text),

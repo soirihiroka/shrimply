@@ -105,11 +105,9 @@ impl PreparedParagraph {
             portable::ShapedParagraph::Horizontal(p) => {
                 Self::new(portable::glyph_runs(p, None), scale, &mut max_bytes)
             }
-            portable::ShapedParagraph::Vertical(_) => Self::from_visitor(
-                scale,
-                &mut max_bytes,
-                |visit| paragraph.visit_glyphs(visit),
-            ),
+            portable::ShapedParagraph::Vertical(_) => {
+                Self::from_visitor(scale, &mut max_bytes, |visit| paragraph.visit_glyphs(visit))
+            }
         })
     }
 
@@ -214,13 +212,8 @@ impl PreparedParagraph {
                     charge(remaining, saved.1)?;
                     batch.push(&saved.0, pos)
                 } else {
-                    let saved = push_glyph(
-                        batch,
-                        &g.outline_hinted(scale)?,
-                        scale,
-                        pos,
-                        remaining,
-                    )?;
+                    let saved =
+                        push_glyph(batch, &g.outline_hinted(scale)?, scale, pos, remaining)?;
                     let bytes = saved.0.retained_bytes() + key.0.retained_bytes();
                     cache.insert(key, Arc::new(saved), bytes);
                     Ok(())
@@ -260,7 +253,9 @@ impl PreparedParagraph {
     fn from_visitor(
         scale: f32,
         remaining: &mut usize,
-        visit: impl FnOnce(&mut dyn FnMut(PositionedGlyph<'_>) -> Result<(), String>) -> Result<(), String>,
+        visit: impl FnOnce(
+            &mut dyn FnMut(PositionedGlyph<'_>) -> Result<(), String>,
+        ) -> Result<(), String>,
     ) -> Result<Self, String> {
         let mut runs = Vec::new();
         let mut batch = CoverageBatch::default();
@@ -289,12 +284,7 @@ impl PreparedParagraph {
             for group in groups {
                 portable::visit_glyphs(&group, |glyph| {
                     Self::push_positioned_glyph(
-                        cache,
-                        &mut runs,
-                        &mut batch,
-                        glyph,
-                        scale,
-                        remaining,
+                        cache, &mut runs, &mut batch, glyph, scale, remaining,
                     )
                 })?;
                 if let Some(fill) = std::mem::take(&mut batch).finish() {

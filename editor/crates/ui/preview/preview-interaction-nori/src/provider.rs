@@ -561,7 +561,10 @@ pub(crate) fn text_item_layout(
     );
     drop(expr);
     let mut source_bounds = HashMap::with_capacity(1);
-    source_bounds.insert(item.id, Rect::from_min_size(Vec2::ZERO, layout.size.max(Vec2::ONE)));
+    source_bounds.insert(
+        item.id,
+        Rect::from_min_size(Vec2::ZERO, layout.size.max(Vec2::ONE)),
+    );
     let context = EvalContext {
         evaluation: &evaluation,
         timeline_position: position,
@@ -582,11 +585,14 @@ pub(crate) fn text_item_layout(
             panko::Vec3::new(layout_tf.matrix2.y_axis.x, layout_tf.matrix2.y_axis.y, 0.0),
             panko::Vec3::new(layout_tf.translation.x, layout_tf.translation.y, 1.0),
         );
-    let paragraph_to_preview = panko::Affine2::from_cols(
-        para_mat.x_axis.truncate(),
-        para_mat.y_axis.truncate(),
-        para_mat.z_axis.truncate(),
-    );
+    let paragraph_to_preview = panko::Affine2::from_cols_array(&[
+        para_mat.x_axis.x,
+        para_mat.x_axis.y,
+        para_mat.y_axis.x,
+        para_mat.y_axis.y,
+        para_mat.z_axis.x,
+        para_mat.z_axis.y,
+    ]);
     let inv = layout_tf.inverse();
     let corners = [
         Vec2::ZERO,

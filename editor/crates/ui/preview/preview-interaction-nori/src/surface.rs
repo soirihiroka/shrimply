@@ -5,10 +5,10 @@ use std::{
     rc::{Rc, Weak},
 };
 
+pub use crate::provider::PreviewTextLayout;
 use ika::draw::Corners;
 use panko::Vec2;
 use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput, TrackpadGesture};
-pub use crate::provider::PreviewTextLayout;
 pub use shrimply_paint_edit_nori::toolbar as paint_toolbar;
 pub use shrimply_preview_provider_nori::canvas::{
     Appearance as BackgroundAppearance, draw_background,
@@ -765,7 +765,7 @@ impl Surface {
     ) -> Result<InteractionResponse, String> {
         self.synchronize_history();
         let mut output = InteractionResponse::default();
-        let (layout, prep) = self.ensure(project, selected, clock, cfg)?;
+        let (_, prep) = self.ensure(project, selected, clock, cfg)?;
         output.response.merge(prep);
         let touch_input = |position| PointerInput {
             sample: PointerSample {

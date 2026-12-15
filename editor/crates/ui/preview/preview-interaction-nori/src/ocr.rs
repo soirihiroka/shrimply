@@ -134,8 +134,13 @@ impl Selection {
     }
 
     pub fn begin(&mut self, vp: PreviewViewport, point: Vec2, clicks: u32, extend: bool) -> bool {
-        self.entry
-            .press_hit(vp.content_rect, point, clicks.clamp(1, 3) as u8, extend, false)
+        self.entry.press_hit(
+            vp.content_rect,
+            point,
+            clicks.clamp(1, 3) as u8,
+            extend,
+            false,
+        )
     }
 
     pub fn extend(&mut self, vp: PreviewViewport, point: Vec2) -> bool {

@@ -105,12 +105,20 @@ fn draw_handle(canvas: &Canvas, anchor: CaretAnchor, kind: HandleKind, color: Co
     canvas.blur(2.5, || {
         canvas.save();
         canvas.translate(vec2(0.0, 2.0));
-        canvas.fill(&path, Color::<f32>::BLACK.alpha_multiply(0.28), FillRule::NonZero);
+        canvas.fill(
+            &path,
+            Color::<f32>::BLACK.alpha_multiply(0.28),
+            FillRule::NonZero,
+        );
         canvas.restore();
     });
     canvas.save();
     canvas.translate(vec2(0.0, 0.75));
-    canvas.fill(&path, Color::<f32>::BLACK.alpha_multiply(0.14), FillRule::NonZero);
+    canvas.fill(
+        &path,
+        Color::<f32>::BLACK.alpha_multiply(0.14),
+        FillRule::NonZero,
+    );
     canvas.restore();
 
     // Subtle top-lit Material shading along the teardrop axis.
@@ -134,6 +142,7 @@ fn draw_handle(canvas: &Canvas, anchor: CaretAnchor, kind: HandleKind, color: Co
         &path,
         Brush::linear(stops, axis, Default::default()),
         FillRule::NonZero,
+        None,
     );
     canvas.stroke(
         &path,
@@ -175,11 +184,7 @@ fn teardrop_path(anchor: CaretAnchor, kind: HandleKind) -> Path {
     b.begin(map(0.0, 0.0));
     b.line_to(map(0.0, r));
     b.cubic_bezier_to(map(0.0, r + k), map(-r + k, 2.0 * r), map(-r, 2.0 * r));
-    b.cubic_bezier_to(
-        map(-r - k, 2.0 * r),
-        map(-2.0 * r, r + k),
-        map(-2.0 * r, r),
-    );
+    b.cubic_bezier_to(map(-r - k, 2.0 * r), map(-2.0 * r, r + k), map(-2.0 * r, r));
     b.cubic_bezier_to(map(-2.0 * r, r - k), map(-r - k, 0.0), map(-r, 0.0));
     b.line_to(map(0.0, 0.0));
     b.end(true);
@@ -216,7 +221,9 @@ fn draw_magnifier<A: Copy + Eq + Hash, T: Theme>(
             backdrop: Some(Backdrop::Raw),
         },
     );
-    frame.painter.stroke_inside(bounds, radius, 1.0, style.border);
+    frame
+        .painter
+        .stroke_inside(bounds, radius, 1.0, style.border);
 }
 
 fn draw_floating_toolbar<A: Copy + Eq + Hash, T: Theme>(
@@ -248,7 +255,9 @@ fn draw_floating_toolbar<A: Copy + Eq + Hash, T: Theme>(
         .painter
         .offset_shadows(panel, radius, Color::<f32>::BLACK, style.shadows);
     frame.paint_surface(panel, radius, style.surface, style.glass, false);
-    frame.painter.stroke_inside(panel, radius, 1.0, style.border);
+    frame
+        .painter
+        .stroke_inside(panel, radius, 1.0, style.border);
 
     let button_h = (size.y - 8.0).max(28.0);
     let button_y = panel.top() + (size.y - button_h) * 0.5;

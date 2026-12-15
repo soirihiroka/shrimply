@@ -631,7 +631,10 @@ impl Editor {
         let _ = self.finish_preview_text_edit(true);
         let address = {
             let project = self.session.project.borrow();
-            timeline::selection_state::focused_video_address(&self.session.selection_state, &project)
+            timeline::selection_state::focused_video_address(
+                &self.session.selection_state,
+                &project,
+            )
         };
         let Some(address) = address else {
             return false;
@@ -682,8 +685,7 @@ impl Editor {
         }
         let vertical = info.paragraph.is_vertical();
         let mut entry = crate::app::TextField::new(info.text).multiline();
-        let to_window =
-            Affine2::from_translation(preview_bounds.min) * info.paragraph_to_preview;
+        let to_window = Affine2::from_translation(preview_bounds.min) * info.paragraph_to_preview;
         entry.set_external_layout(info.paragraph, info.paragraph_bounds, to_window);
         if touch {
             use nori::input::{TouchChange, TouchPhase};
@@ -762,11 +764,8 @@ impl Editor {
             self.inspector
                 .commit_basic_control(&edit.target, &edit.control)
         } else {
-            self.inspector.set_basic_control_value(
-                &edit.target,
-                &edit.control,
-                &edit.control.value,
-            )
+            self.inspector
+                .set_basic_control_value(&edit.target, &edit.control, &edit.control.value)
         }
     }
 
@@ -821,7 +820,9 @@ impl Editor {
         let mut candidate = self.session.project.borrow().clone();
         let items = {
             let Some(selection) = self.surface.recognized_text(clock) else {
-                return Err(shrimply_i18n::text("Select text again on the current frame").into_owned());
+                return Err(
+                    shrimply_i18n::text("Select text again on the current frame").into_owned(),
+                );
             };
             selection.insert_highlights(&mut candidate, clock.position, duration, color)?
         };
@@ -1084,7 +1085,7 @@ impl ProjectPreview<'_> {
                 },
                 None,
                 |canvas| {
-                    if let (Some(edit), Some(info)) = (preview_text.as_deref_mut(), text_layout) {
+                    if let (Some(edit), Some(info)) = (preview_text.as_mut(), text_layout) {
                         let to_window =
                             Affine2::from_translation(bounds.min) * info.paragraph_to_preview;
                         edit.vertical = info.paragraph.is_vertical();

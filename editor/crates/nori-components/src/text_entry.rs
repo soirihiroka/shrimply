@@ -17,9 +17,9 @@ use crate::{
     next_revision,
 };
 use ika_fonts::portable::{Affinity, Cursor, Selection, ShapedParagraph, VerticalLayout};
+use std::{ops::Range, time::Duration};
 use touch::{HANDLE_FADE_DELAY, LONG_PRESS_TIMEOUT, TOUCH_SLOP};
 use unicode_segmentation::UnicodeSegmentation;
-use std::{ops::Range, time::Duration};
 
 #[derive(Clone, Copy, Default)]
 pub struct CursorTimer(Option<(Instant, bool)>);
@@ -287,7 +287,9 @@ fn vertical_selection_rects(v: &VerticalLayout, range: Range<usize>) -> Vec<Rect
                 vec2(col.min_x, top),
                 vec2(col.max_x, bottom),
             ));
-        } else if col.clusters.is_empty() && range.start <= col.range.start && range.end > col.range.end
+        } else if col.clusters.is_empty()
+            && range.start <= col.range.start
+            && range.end > col.range.end
         {
             rects.push(Rect::from_min_max(
                 vec2(col.min_x, col.min_y),
@@ -1178,7 +1180,11 @@ impl TextEntry {
         let Some((index, affinity)) = self.local_cursor_at(entry, position, f32::INFINITY) else {
             return false;
         };
-        let before = (self.current.cursor, self.current.anchor, self.current.affinity);
+        let before = (
+            self.current.cursor,
+            self.current.anchor,
+            self.current.affinity,
+        );
         match self.gesture {
             Some(SelectionGesture::Characters) => {
                 if self.current.cursor != index || self.current.affinity != affinity {
@@ -1206,7 +1212,12 @@ impl TextEntry {
             }
             _ => {}
         }
-        before != (self.current.cursor, self.current.anchor, self.current.affinity)
+        before
+            != (
+                self.current.cursor,
+                self.current.anchor,
+                self.current.affinity,
+            )
     }
 
     pub fn release(&mut self) {
@@ -1411,8 +1422,7 @@ impl TextEntry {
 
     pub fn toolbar_capabilities(&self) -> ToolbarCapabilities {
         let has_selection = !self.selected_text().is_empty();
-        let all_selected =
-            !self.text().is_empty() && self.selection() == (0..self.text().len());
+        let all_selected = !self.text().is_empty() && self.selection() == (0..self.text().len());
         ToolbarCapabilities {
             cut: !self.read_only && !self.password && has_selection,
             copy: !self.password && has_selection,
@@ -1426,19 +1436,16 @@ impl TextEntry {
         let dragging_accelerator =
             matches!(self.touch.mode, touch::TouchMode::DragAccelerator { .. });
         let show_handles = self.touch.show_handles && !dragging_accelerator;
-        let show_toolbar = self.touch.show_toolbar
-            && !self.touch.is_dragging()
-            && !dragging_accelerator;
+        let show_toolbar =
+            self.touch.show_toolbar && !self.touch.is_dragging() && !dragging_accelerator;
         // Compute magnifier dynamically from current layout/scroll state to avoid 1-frame lag.
         let magnifier = if self.touch.magnifier_active {
             let local_anchor = match self.touch.mode {
                 touch::TouchMode::Handle { kind, .. } => match kind {
-                    HandleKind::Start => self
-                        .local_handle_anchors(geometry.content)
-                        .map(|(s, _)| s),
-                    HandleKind::End => self
-                        .local_handle_anchors(geometry.content)
-                        .map(|(_, e)| e),
+                    HandleKind::Start => {
+                        self.local_handle_anchors(geometry.content).map(|(s, _)| s)
+                    }
+                    HandleKind::End => self.local_handle_anchors(geometry.content).map(|(_, e)| e),
                     HandleKind::Insertion => self.local_caret_anchor(
                         geometry.content,
                         self.current.cursor,
@@ -1992,9 +1999,8 @@ impl TextEntry {
 
         let (caret_a, caret_b, sel_rects, preedit_bars) = match shaped.as_ref() {
             ShapedParagraph::Horizontal(paragraph) => {
-                let at = |offset: usize, aff| {
-                    Cursor::from_byte_index(paragraph, offset.min(len), aff)
-                };
+                let at =
+                    |offset: usize, aff| Cursor::from_byte_index(paragraph, offset.min(len), aff);
                 let line = at(cursor, affinity).geometry(paragraph, 0.);
                 let sel = if anchor != cursor {
                     Selection::new(at(anchor, anchor_affinity), at(cursor, affinity))
@@ -2019,7 +2025,12 @@ impl TextEntry {
                     )
                     .geometry(paragraph)
                     .into_iter()
-                    .map(|(r, _)| (vec2(r.x0 as f32, r.y1 as f32), vec2(r.x1 as f32, r.y1 as f32)))
+                    .map(|(r, _)| {
+                        (
+                            vec2(r.x0 as f32, r.y1 as f32),
+                            vec2(r.x1 as f32, r.y1 as f32),
+                        )
+                    })
                     .collect()
                 });
                 (
@@ -2030,13 +2041,12 @@ impl TextEntry {
                 )
             }
             ShapedParagraph::Vertical(vlayout) => {
-                let caret = vertical_caret_anchor(vlayout, cursor.min(len), false).unwrap_or(
-                    CaretAnchor {
+                let caret =
+                    vertical_caret_anchor(vlayout, cursor.min(len), false).unwrap_or(CaretAnchor {
                         top: Vec2::ZERO,
                         bottom: Vec2::ZERO,
                         is_rtl: false,
-                    },
-                );
+                    });
                 let range = anchor.min(cursor).min(len)..anchor.max(cursor).min(len);
                 let sel = vertical_selection_rects(vlayout, range);
                 // Vertical CJK IME preedit bar runs along the right side of the marked column.
@@ -2114,12 +2124,12 @@ impl TextEntry {
         let layout = self.layout(&masked);
         let at = |offset, affinity| {
             Cursor::from_byte_index(
-                layout.paragraph(),
+                &layout.paragraph,
                 Self::to_display_offset(text, offset, self.password),
                 affinity,
             )
         };
-        let line = at(cursor, affinity).geometry(layout.paragraph(), 0.);
+        let line = at(cursor, affinity).geometry(&layout.paragraph, 0.);
         let caret = line.x0 as f32;
         if let Some(list) = &mut self.multiline {
             list.set_extent(layout.size.y, bounds.height());
@@ -2161,7 +2171,7 @@ impl TextEntry {
                 .then_some(area);
         let range_rects = |start, end| {
             Selection::new(start, end)
-                .geometry(layout.paragraph())
+                .geometry(&layout.paragraph)
                 .into_iter()
                 .map(move |(r, _)| {
                     Rect::from_xywh(

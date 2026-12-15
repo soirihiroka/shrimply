@@ -328,6 +328,7 @@ impl App {
                 );
             }
             Action::TextToolbar(action) => self.activate_floating_text_toolbar(action),
+            Action::PreviewText => {}
             Action::TextSelection => {
                 let prefs = &self.active_editor()?.session.preferences;
                 preferences::set_preview_ocr_enabled(
