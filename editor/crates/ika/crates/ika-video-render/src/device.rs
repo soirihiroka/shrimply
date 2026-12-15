@@ -16,9 +16,9 @@ static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_RAW_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "renderer")]
-const BUFFER_POOL_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const BUFFER_POOL_MAX_BYTES: u64 = 128 * 1024 * 1024;
 #[cfg(feature = "renderer")]
-const BUFFER_POOL_MAX_COUNT: usize = 96;
+const BUFFER_POOL_MAX_COUNT: usize = 32;
 #[cfg(feature = "renderer")]
 const BUFFER_POOL_GRANULARITY: u64 = 64 * 1024;
 #[cfg(feature = "renderer")]

@@ -419,7 +419,7 @@ impl GpuRenderer {
             sampled_tiles: Cache::new(16 * 1024 * 1024, 256),
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
-            retained_layers: Cache::new(128 * 1024 * 1024, 512),
+            retained_layers: Cache::new(64 * 1024 * 1024, 256),
             prev_texture_bindings: Vec::new(),
             input_textures: HashMap::new(),
             shader_digests: HashMap::new(),
@@ -429,7 +429,7 @@ impl GpuRenderer {
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
-            shader_targets: Cache::new(64 * 1024 * 1024, 256),
+            shader_targets: Cache::new(32 * 1024 * 1024, 128),
             scratch: scratch::Scratch::default(),
             meshes,
         }

@@ -527,12 +527,23 @@ mod pipeline_cache_store {
             })
     }
 
+    fn cache_supported(adapter: &wgpu::Adapter) -> bool {
+        let info = adapter.get_info();
+        // Match Chromium's gpu_driver_bug_list: older Qualcomm Adreno 6xx Vulkan
+        // drivers can corrupt or panic inside libllvm-qgl/kgsl when reloading
+        // persisted monolithic VkPipelineCache blobs.
+        !(info.vendor == 0x5143 && info.name.contains("Adreno (TM) 6"))
+    }
+
     pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
+        if !cache_supported(adapter) {
+            return wgpu::Features::empty();
+        }
         adapter.features() & wgpu::Features::PIPELINE_CACHE
     }
 
     pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path) {
-        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        if !cache_supported(adapter) || !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return;
         }
         let Some(key) = wgpu::util::pipeline_cache_key(&adapter.get_info()) else {

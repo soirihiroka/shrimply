@@ -118,7 +118,17 @@ pub fn android_main(activity: winit::platform::android::activity::AndroidApp) {
     if let Ok(Some(spec)) = nori_sys::android::call("project", "")
         && let Some(rest) = spec.strip_prefix("benchmark:")
     {
-        run_android_benchmark(rest);
+        let rest = rest.to_owned();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = done.clone();
+        let worker = std::thread::spawn(move || {
+            run_android_benchmark(&rest);
+            done_flag.store(true, std::sync::atomic::Ordering::Release);
+        });
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            activity.poll_events(Some(std::time::Duration::from_millis(20)), |_| {});
+        }
+        let _ = worker.join();
         nori_sys::android::detach();
         return;
     }

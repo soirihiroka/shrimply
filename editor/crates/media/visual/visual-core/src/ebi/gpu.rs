@@ -28,7 +28,7 @@ impl Default for Target {
     fn default() -> Self {
         Self {
             current: None,
-            views: Cache::new(64 * 1024 * 1024, 8),
+            views: Cache::new(32 * 1024 * 1024, 6),
         }
     }
 }

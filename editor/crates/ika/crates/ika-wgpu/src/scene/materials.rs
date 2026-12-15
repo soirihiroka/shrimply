@@ -803,14 +803,15 @@ impl Renderer {
         layer: Option<wgpu::TextureView>,
         values: Option<wgpu::Buffer>,
     ) -> Result<Prepared, String> {
-        if source.len() > SHADER_LIMIT
+        let builtin = builtin_index(source);
+        if (builtin.is_none() && source.len() > SHADER_LIMIT)
             || !blur_sigma.is_finite()
             || inputs.iter().flatten().any(|v| !v.is_finite())
         {
             return Err("surface shader source or inputs exceed their limits".into());
         }
         let backdrop = output == Output::Replace;
-        let pipeline = if let Some(index) = builtin_index(source) {
+        let pipeline = if let Some(index) = builtin {
             get_builtin(
                 &self.builtins,
                 device,

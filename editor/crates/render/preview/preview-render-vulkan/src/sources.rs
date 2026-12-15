@@ -10,9 +10,9 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-const IMAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
-const IMAGE_CACHE_ENTRIES: usize = 64;
-const BACKGROUND_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const IMAGE_CACHE_ENTRIES: usize = 48;
+const BACKGROUND_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const BACKGROUND_CACHE_ENTRIES: usize = 8;
 
 /// Frame-scoped cache that retains only entries touched during the current frame.

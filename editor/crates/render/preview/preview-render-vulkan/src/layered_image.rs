@@ -11,9 +11,9 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-const DOC_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const DOC_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const DOC_CACHE_ENTRIES: usize = 8;
-const FLAT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const FLAT_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const FLAT_CACHE_ENTRIES: usize = 16;
 
 #[derive(Clone, PartialEq, Eq, Hash)]

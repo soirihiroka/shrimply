@@ -64,15 +64,22 @@ impl SubmissionState {
         self.done.store(true, Ordering::Release);
     }
 
-    fn attach_submit(self: &Arc<Self>, device: &Device, command_buffer: wgpu::CommandBuffer) {
+    fn attach_submit(
+        self: &Arc<Self>,
+        device: &Device,
+        command_buffer: wgpu::CommandBuffer,
+        keepalive: Vec<Buffer>,
+    ) {
         let index = device.queue.submit(Some(command_buffer));
         *self.index.lock().expect("submission index lock poisoned") = index.clone();
         if index.is_some() {
             let state = self.clone();
             device.queue.on_submitted_work_done(move || {
+                drop(keepalive);
                 state.mark_done();
             });
         } else {
+            drop(keepalive);
             self.mark_done();
         }
     }
@@ -94,7 +101,7 @@ impl Submission {
 
     pub(crate) fn submit(device: Arc<Device>, command_buffer: wgpu::CommandBuffer) -> Self {
         let state = SubmissionState::pending();
-        state.attach_submit(&device, command_buffer);
+        state.attach_submit(&device, command_buffer, Vec::new());
         Self {
             device,
             state: Some(state),
@@ -198,26 +205,41 @@ impl Frame {
     }
 }
 
-struct UniformArena {
+const UNIFORM_ARENA_SLOTS: usize = 3;
+
+struct UniformSlot {
     buffer: wgpu::Buffer,
     buf_id: u64,
     capacity: u64,
+}
+
+impl UniformSlot {
+    fn new(device: &wgpu::Device, capacity: u64) -> Self {
+        Self {
+            buffer: wgpu_util::buffer(
+                device,
+                "Ika batch uniforms",
+                capacity,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            ),
+            buf_id: Device::next_raw_buffer_id(),
+            capacity,
+        }
+    }
+}
+
+struct UniformArena {
+    slots: [UniformSlot; UNIFORM_ARENA_SLOTS],
+    active: usize,
     cursor: u64,
     scratch: Vec<u8>,
 }
 
 impl UniformArena {
     fn new(device: &wgpu::Device) -> Self {
-        let buffer = wgpu_util::buffer(
-            device,
-            "Ika batch uniforms",
-            INITIAL_UNIFORM_ARENA_BYTES,
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        );
         Self {
-            buffer,
-            buf_id: Device::next_raw_buffer_id(),
-            capacity: INITIAL_UNIFORM_ARENA_BYTES,
+            slots: std::array::from_fn(|_| UniformSlot::new(device, INITIAL_UNIFORM_ARENA_BYTES)),
+            active: 0,
             cursor: 0,
             scratch: Vec::with_capacity(4096),
         }
@@ -228,24 +250,18 @@ impl UniformArena {
         let len = (data.len() as u64).max(4).next_multiple_of(4);
         let aligned_cursor = self.cursor.next_multiple_of(align);
         let end = aligned_cursor.saturating_add(len);
-        if end > self.capacity {
-            let new_cap = len.next_power_of_two().max(self.capacity.saturating_mul(2));
-            self.buffer = wgpu_util::buffer(
-                &device.device,
-                "Ika batch uniforms",
-                new_cap,
-                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            );
-            self.buf_id = Device::next_raw_buffer_id();
-            self.capacity = new_cap;
+        let slot = &mut self.slots[self.active];
+        if end > slot.capacity {
+            let new_cap = len.next_power_of_two().max(slot.capacity.saturating_mul(2));
+            *slot = UniformSlot::new(&device.device, new_cap);
             device.bump_eviction_gen();
-            write_buffer_padded(&device.queue, &self.buffer, 0, data);
+            write_buffer_padded(&device.queue, &slot.buffer, 0, data);
             self.cursor = len.next_multiple_of(align);
-            return (self.buffer.clone(), self.buf_id, 0);
+            return (slot.buffer.clone(), slot.buf_id, 0);
         }
-        write_buffer_padded(&device.queue, &self.buffer, aligned_cursor, data);
+        write_buffer_padded(&device.queue, &slot.buffer, aligned_cursor, data);
         self.cursor = end.next_multiple_of(align);
-        (self.buffer.clone(), self.buf_id, aligned_cursor)
+        (slot.buffer.clone(), slot.buf_id, aligned_cursor)
     }
 
     fn upload_scratch(&mut self, device: &Device) -> (wgpu::Buffer, u64, u64) {
@@ -256,6 +272,7 @@ impl UniformArena {
     }
 
     fn reset(&mut self) {
+        self.active = (self.active + 1) % UNIFORM_ARENA_SLOTS;
         self.cursor = 0;
     }
 }
@@ -403,9 +420,9 @@ impl FrameBatch {
             self.submission_state.mark_done();
             return None;
         };
+        let keepalive = std::mem::take(&mut self.keepalive);
         self.submission_state
-            .attach_submit(device, encoder.finish());
-        self.keepalive.clear();
+            .attach_submit(device, encoder.finish(), keepalive);
         Some(Submission::from_state(
             device.clone(),
             self.submission_state.clone(),
