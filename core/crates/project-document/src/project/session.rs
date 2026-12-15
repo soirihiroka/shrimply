@@ -13,7 +13,7 @@ pub struct ProjectSession {
     versions: Vec<Arc<Project>>,
     index: usize,
     history_limit: usize,
-    coalesce_group: Option<String>,
+    coalesce_group: Option<Box<str>>,
 }
 
 impl ProjectSession {
@@ -49,7 +49,7 @@ impl ProjectSession {
                 self.versions.remove(0);
             }
             self.index = self.versions.len() - 1;
-            self.coalesce_group = coalesce_group.map(str::to_owned);
+            self.coalesce_group = coalesce_group.map(Into::into);
         }
     }
 

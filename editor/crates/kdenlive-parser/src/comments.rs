@@ -91,7 +91,7 @@ impl<'a> Converter<'a> {
         )
         .into_iter()
         .map(|items| CommentTrack {
-            items,
+            items: items.into(),
             ..Default::default()
         })
         .collect::<Vec<_>>();

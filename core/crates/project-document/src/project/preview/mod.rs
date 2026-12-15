@@ -742,11 +742,7 @@ impl SnapProvider2d for VisualItem {
 
 impl Project {
     pub fn preview_target_mut(&mut self, target: PreviewTarget) -> Option<&mut dyn Any> {
-        for item in self.video_items_mut() {
-            if item.owns_preview_target(target) {
-                return item.preview_target_mut(target);
-            }
-        }
-        None
+        self.find_video_item_mut(|item| item.owns_preview_target(target))?
+            .preview_target_mut(target)
     }
 }

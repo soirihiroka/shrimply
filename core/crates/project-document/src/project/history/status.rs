@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 #[derive(Clone, Debug)]
 pub enum CommitStatus {
-    InProgress(String),
+    InProgress(Arc<str>),
     SavePending,
     Saving,
     SaveFailed(String),
@@ -33,7 +33,7 @@ type Listener = Rc<dyn Fn(CommitStatus)>;
 
 struct Manager {
     listeners: Vec<Listener>,
-    actions: Vec<String>,
+    actions: Vec<Arc<str>>,
     save_status: SaveStatus,
 }
 
@@ -55,8 +55,10 @@ pub fn connect_commit_status(listener: impl Fn(CommitStatus) + 'static) {
     listener(status);
 }
 
-pub(super) fn begin(message: &str) {
-    update(|manager| manager.actions.push(message.to_string()));
+pub(super) fn begin(message: &str) -> Arc<str> {
+    let label: Arc<str> = message.into();
+    update(|manager| manager.actions.push(label.clone()));
+    label
 }
 
 pub(super) fn finish() {

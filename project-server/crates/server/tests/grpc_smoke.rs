@@ -716,7 +716,7 @@ async fn exercise() {
         .build();
     let mut document = Project {
         audio_tracks: vec![AudioTrack {
-            items: vec![item],
+            items: vec![item].into(),
             ..Default::default()
         }],
         ..Project::default()

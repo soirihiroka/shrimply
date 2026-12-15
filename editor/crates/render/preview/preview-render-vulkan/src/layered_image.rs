@@ -9,6 +9,7 @@ use shrimply_visual_core::{
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 const DOC_CACHE_ENTRIES: usize = 8;
@@ -16,7 +17,7 @@ const FLAT_CACHE_ENTRIES: usize = 16;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FlatKey {
-    source_key: String,
+    source_key: Arc<str>,
     width: u32,
     height: u32,
     plan_hash: u64,
@@ -39,7 +40,7 @@ fn hash_plan(plan: &Prepared) -> u64 {
 }
 
 pub(crate) struct SourceCache {
-    docs: LruCache<String, HashMap<usize, (Buffer, u64)>>,
+    docs: LruCache<Arc<str>, HashMap<usize, (Buffer, u64)>>,
     flattened: LruCache<FlatKey, Buffer>,
     budget_gen: u64,
 }

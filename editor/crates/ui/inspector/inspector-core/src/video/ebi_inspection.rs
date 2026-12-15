@@ -64,9 +64,12 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         source: &Source,
-        original: &str,
+        original: &mut Arc<str>,
         text: &str,
     ) -> Result<(), String> {
+        if original.as_ref() == text {
+            return Ok(());
+        }
         let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
             return Err("Select an Ebi clip to save its source".into());
         };
@@ -78,15 +81,13 @@ impl InspectorController {
         {
             return Err("The Ebi clip source changed".into());
         }
-        if original == text {
-            return Ok(());
-        }
-        match source {
+        *original = match source {
             Source::Embedded { path, .. } => {
+                let text: Arc<str> = text.into();
                 let mut candidate = project.clone();
                 candidate.text_files.write(
                     path.clone(),
-                    Arc::from(text),
+                    text.clone(),
                     Some(&text_digest(original)),
                 )?;
                 shrimply_project_document::project::commit_edit_checked(
@@ -94,15 +95,17 @@ impl InspectorController {
                     "Edit Ebi source",
                 )?;
                 *project = candidate;
+                text
             }
             Source::External(asset) => {
-                if asset.read_to_string()? != original {
+                if asset.read_to_string()? != original.as_ref() {
                     return Err("The Ebi file changed on disk while you were editing".into());
                 }
                 asset.write(text.as_bytes())?;
+                text.into()
             }
             Source::Missing(path) => return Err(format!("Project Ebi file {path:?} is missing")),
-        }
+        };
         drop(project);
         self.refresh(ProjectChange {
             video: true,

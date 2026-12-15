@@ -32,6 +32,15 @@ pub(super) trait TimelineTrack: Default {
     fn enabled(&self) -> bool;
     fn items(&self) -> &[Self::Item];
     fn items_mut(&mut self) -> &mut Vec<Self::Item>;
+
+    fn find_item(&self, matches: impl Fn(&Self::Item) -> bool) -> Option<&Self::Item> {
+        self.items().iter().find(|item| matches(item))
+    }
+
+    fn find_item_mut(&mut self, matches: impl Fn(&Self::Item) -> bool) -> Option<&mut Self::Item> {
+        let index = self.items().iter().position(matches)?;
+        self.items_mut().get_mut(index)
+    }
 }
 
 pub(super) trait SequenceTrack: TimelineTrack {
@@ -44,7 +53,7 @@ pub(super) trait SequenceTrack: TimelineTrack {
     fn host_time(item: &Self::Item) -> SequenceHostTime;
     fn clip_transition_info(item: &Self::Item) -> ClipTransitionInfo;
     fn clear_to_next(item: &mut Self::Item);
-    fn clamp_to_next(item: &mut Self::Item, maximum: Time);
+    fn set_to_next_duration(item: &mut Self::Item, duration: Time);
 }
 
 macro_rules! impl_timeline_item {
@@ -124,13 +133,12 @@ macro_rules! impl_sequence_track {
             fn clear_to_next(item: &mut Self::Item) {
                 item.transitions.to_next = None;
             }
-            fn clamp_to_next(item: &mut Self::Item, maximum: Time) {
-                if let Some(transition) = item.transitions.to_next.as_mut() {
-                    transition.duration = transition.duration.min(maximum);
-                    if transition.duration <= Time::ZERO {
-                        item.transitions.to_next = None;
-                    }
-                }
+            fn set_to_next_duration(item: &mut Self::Item, duration: Time) {
+                item.transitions
+                    .to_next
+                    .as_mut()
+                    .expect("existing transition")
+                    .duration = duration;
             }
         }
     };
@@ -561,21 +569,13 @@ fn remove_track_by_id<T: TimelineTrack>(tracks: &mut Vec<T>, track_id: Uuid) -> 
 }
 
 macro_rules! resolve_item_by_address {
-    ($self:expr, $addr:expr, $track_fn:ident, $track_enum:ident, $iter:ident, $item_enum:ident) => {{
+    ($self:expr, $addr:expr, $track_fn:ident, $track_enum:ident, $lookup:ident, $item_enum:ident) => {{
         let id = $addr.item_id();
         match $self.$track_fn($addr.kind(), $addr.sequence_path(), $addr.track_id())? {
-            $track_enum::Comment(t) => t
-                .items
-                .$iter()
-                .find(|i| i.id == id)
-                .map($item_enum::Comment),
-            $track_enum::Caption(t) => t
-                .items
-                .$iter()
-                .find(|i| i.id == id)
-                .map($item_enum::Caption),
-            $track_enum::Video(t) => t.items.$iter().find(|i| i.id == id).map($item_enum::Video),
-            $track_enum::Audio(t) => t.items.$iter().find(|i| i.id == id).map($item_enum::Audio),
+            $track_enum::Comment(t) => t.$lookup(|i| i.id == id).map($item_enum::Comment),
+            $track_enum::Caption(t) => t.$lookup(|i| i.id == id).map($item_enum::Caption),
+            $track_enum::Video(t) => t.$lookup(|i| i.id == id).map($item_enum::Video),
+            $track_enum::Audio(t) => t.$lookup(|i| i.id == id).map($item_enum::Audio),
         }
     }};
 }
@@ -826,7 +826,7 @@ impl Project {
     }
 
     pub fn item(&self, address: &ItemAddress) -> Option<ItemRef<'_>> {
-        resolve_item_by_address!(self, address, track_by_parts, TrackRef, iter, ItemRef)
+        resolve_item_by_address!(self, address, track_by_parts, TrackRef, find_item, ItemRef)
     }
 
     pub fn item_mut(&mut self, address: &ItemAddress) -> Option<ItemMut<'_>> {
@@ -835,7 +835,7 @@ impl Project {
             address,
             track_mut_by_parts,
             TrackMut,
-            iter_mut,
+            find_item_mut,
             ItemMut
         )
     }
@@ -1293,7 +1293,7 @@ mod tests {
             id: Uuid::new_v4(),
             enabled: true,
             gain_db: 0.0,
-            items: vec![item],
+            items: vec![item].into(),
         };
         let value = serde_json::to_value(&track).unwrap();
         TrackMut::Audio(&mut track)

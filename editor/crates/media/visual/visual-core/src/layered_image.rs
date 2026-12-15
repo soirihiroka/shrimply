@@ -47,7 +47,7 @@ pub fn entries(source: shrimply_asset::Asset) -> Result<Vec<LayerEntry>, String>
 
 pub struct Prepared {
     pub document: Arc<LayeredImage>,
-    pub source_key: String,
+    pub source_key: Arc<str>,
     pub layers: Vec<Layer>,
 }
 
@@ -61,7 +61,7 @@ pub struct Layer {
 
 pub fn prepare(
     document: Arc<LayeredImage>,
-    source_key: String,
+    source_key: Arc<str>,
     item: &LayeredImageItem,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,

@@ -113,7 +113,7 @@ mod tests {
         };
         shape.fill = TimelineValue::<Color<u8>>::new_const(Color::<u8>::WHITE);
         project.video_tracks = vec![VisualTrack {
-            items: vec![first, second],
+            items: vec![first, second].into(),
             ..VisualTrack::default()
         }];
         project.ensure_ids();

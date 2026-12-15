@@ -49,6 +49,7 @@ mod preview;
 mod session;
 mod text_files;
 mod timing;
+mod track_items;
 
 pub use crate::caption::{
     CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign,
@@ -126,6 +127,7 @@ pub use shrimply_project_types::{
 };
 pub use text_files::{MAX_TEXT_FILE_BYTES, TextFiles, text_digest, validate_text_path};
 pub use timing::*;
+pub use track_items::TrackItems;
 
 pub const PROJECT_FORMAT_VERSION: u32 = 34;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_ANGLE_DEGREES: u32 = 180;
@@ -237,7 +239,7 @@ default_struct! {
         pub id: Uuid = Uuid::new_v4(),
         pub enabled: bool = true,
         pub language: Option<String>,
-        pub items: Vec<CaptionItem>,
+        pub items: TrackItems<CaptionItem>,
     }
 }
 
@@ -291,7 +293,7 @@ default_struct! {
     pub struct VisualTrack {
         pub id: Uuid = Uuid::new_v4(),
         pub enabled: bool = true,
-        pub items: Vec<VisualItem>,
+        pub items: TrackItems<VisualItem>,
     }
 }
 
@@ -301,7 +303,7 @@ default_struct! {
         pub id: Uuid = Uuid::new_v4(),
         pub enabled: bool = true,
         pub gain_db: f32,
-        pub items: Vec<AudioItem>,
+        pub items: TrackItems<AudioItem>,
     }
 }
 

@@ -26,8 +26,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct QueuedAction {
     step: u64,
     project: Arc<Project>,
-    label: String,
-    coalesce: Option<(u64, String)>,
+    label: Arc<str>,
+    coalesce: Option<(u64, Box<str>)>,
     first_at: Instant,
     updated_at: Instant,
 }
@@ -278,11 +278,11 @@ fn send_worker_request(
 }
 
 pub(super) fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
-    begin_commit_status(message);
+    let label = begin_commit_status(message);
     let result = send_worker_request(
         |response_tx| HistoryJob::CommitSaved {
             project,
-            label: message.to_owned(),
+            label,
             response_tx,
         },
         "commit",
@@ -438,7 +438,7 @@ pub(super) fn queue_project(
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
     let now = Instant::now();
-    begin_commit_status(action);
+    let label = begin_commit_status(action);
     tracing::trace!(step, action, "Queueing project snapshot");
     if sender.update(|pending| {
         push_action(
@@ -446,8 +446,8 @@ pub(super) fn queue_project(
             QueuedAction {
                 step,
                 project,
-                label: action.to_owned(),
-                coalesce: coalesce.map(|(generation, group)| (generation, group.to_owned())),
+                label,
+                coalesce: coalesce.map(|(generation, group)| (generation, group.into())),
                 first_at: now,
                 updated_at: now,
             },
@@ -474,7 +474,7 @@ enum HistoryJob {
     },
     CommitSaved {
         project: Arc<Project>,
-        label: String,
+        label: Arc<str>,
         response_tx: Sender<Result<(), String>>,
     },
     Update,

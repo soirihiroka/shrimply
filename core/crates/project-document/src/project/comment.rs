@@ -1,4 +1,4 @@
-use super::Time;
+use super::{Time, TrackItems};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -65,6 +65,6 @@ default_struct! {
     pub struct CommentTrack {
         pub id: Uuid = Uuid::new_v4(),
         pub enabled: bool = true,
-        pub items: Vec<CommentItem>,
+        pub items: TrackItems<CommentItem>,
     }
 }

@@ -2507,6 +2507,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "fontconfig-parser",
+ "harfrust",
  "parley",
  "serde",
  "shrimply-resource-pipeline",
@@ -5647,14 +5648,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-cross-ui-theme"
-version = "0.1.0"
-dependencies = [
- "nori-theme",
- "panko",
-]
-
-[[package]]
 name = "shrimply-i18n"
 version = "0.1.0"
 dependencies = [
@@ -5782,10 +5775,10 @@ name = "shrimply-preview-provider-nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "nori-theme",
  "panko",
  "panko-core",
  "panko-geometry",
- "shrimply-cross-ui-theme",
  "shrimply-profiling",
  "shrimply-timeline-value",
  "uuid",

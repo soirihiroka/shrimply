@@ -141,7 +141,7 @@ fn bake_project(
     project.caption_tracks.clear();
     project.video_tracks.clear();
     project.audio_tracks = vec![AudioTrack {
-        items: vec![item],
+        items: vec![item].into(),
         ..Default::default()
     }];
     Ok((project, settings, duration))

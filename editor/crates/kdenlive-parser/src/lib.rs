@@ -20,7 +20,7 @@ use shrimply_media_import::interchange::{
 use shrimply_project_document::{
     AudioGenerator, AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, AudioWaveform,
     Background, BackgroundGenerator, CanvasSize, CaptionTrack, Color, FoldedSequence, Project,
-    SolidColor, Time, VideoItem, VideoItemContent, VisualTrack, WhiteNoise,
+    SolidColor, Time, TrackItems, VideoItem, VideoItemContent, VisualTrack, WhiteNoise,
 };
 use shrimply_property_model::timeline_value::{TimelineExpression, TimelineValue};
 use uuid::Uuid;
@@ -255,7 +255,7 @@ impl<'a> Converter<'a> {
             i64,
             &mut Vec<T>,
         ) -> Result<(), ImportError>,
-    ) -> Result<Vec<T>, ImportError> {
+    ) -> Result<TrackItems<T>, ImportError> {
         let (mut cursor, mut items) = (0_i64, Vec::new());
         for node in playlist.children() {
             match node.tag_name().name() {
@@ -271,7 +271,7 @@ impl<'a> Converter<'a> {
                 _ => {}
             }
         }
-        Ok(items)
+        Ok(items.into())
     }
 
     fn video_item(
@@ -678,7 +678,8 @@ impl<'a> Converter<'a> {
             tracks.push(CaptionTrack {
                 enabled: !disabled,
                 items: ass::read(&interchange_path(&self.root_dir, file)?, self.fps)
-                    .map_err(invalid)?,
+                    .map_err(invalid)?
+                    .into(),
                 ..CaptionTrack::default()
             });
             self.warn(

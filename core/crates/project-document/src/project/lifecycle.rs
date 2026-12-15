@@ -181,12 +181,10 @@ impl Project {
     }
 
     pub fn normalize_clip_transitions(&mut self) {
-        for track in self.all_tracks_mut::<VisualTrack>() {
-            normalize_clip_transitions::<VisualTrack>(&mut track.items);
-        }
-        for track in self.all_tracks_mut::<AudioTrack>() {
-            normalize_clip_transitions::<AudioTrack>(&mut track.items);
-        }
+        self.all_tracks_mut::<VisualTrack>()
+            .for_each(normalize_clip_transitions);
+        self.all_tracks_mut::<AudioTrack>()
+            .for_each(normalize_clip_transitions);
     }
 
     pub fn folded_sequence(&self, id: Uuid) -> Option<&FoldedSequence> {
@@ -447,7 +445,15 @@ impl Project {
     }
 
     pub fn video_item_by_id_mut(&mut self, id: Uuid) -> Option<&mut VideoItem> {
-        self.video_items_mut().find(|item| item.id == id)
+        self.find_video_item_mut(|item| item.id == id)
+    }
+
+    pub(super) fn find_video_item_mut(
+        &mut self,
+        matches: impl Fn(&VideoItem) -> bool,
+    ) -> Option<&mut VideoItem> {
+        self.all_tracks_mut::<VisualTrack>()
+            .find_map(|track| track.find_item_mut(&matches))
     }
 
     pub fn executable_sources(&self) -> Vec<PathBuf> {
@@ -985,31 +991,33 @@ fn validate_visual_clip_transition_config(t: &VisualClipTransition) -> Result<()
     Ok(())
 }
 
-fn normalize_clip_transitions<T: SequenceTrack>(items: &mut [T::Item]) {
-    for index in 0..items.len() {
-        let out_info = T::clip_transition_info(&items[index]);
-        let maximum = out_info
-            .to_next
-            .zip(items.get(index + 1))
-            .filter(|((target_id, _), incoming)| {
-                let in_info = T::clip_transition_info(incoming);
-                *target_id == incoming.id()
-                    && items[index].end() == incoming.start()
-                    && out_info.outro.is_none()
-                    && in_info.intro.is_none()
-            })
-            .map(|(_, incoming)| {
-                let in_info = T::clip_transition_info(incoming);
+fn normalize_clip_transitions<T: SequenceTrack>(track: &mut T) {
+    for index in 0..track.items().len() {
+        let outgoing = &track.items()[index];
+        let out_info = T::clip_transition_info(outgoing);
+        let Some((target_id, duration)) = out_info.to_next else {
+            continue;
+        };
+        let maximum = track.items().get(index + 1).and_then(|incoming| {
+            let in_info = T::clip_transition_info(incoming);
+            (target_id == incoming.id()
+                && outgoing.end() == incoming.start()
+                && out_info.outro.is_none()
+                && in_info.intro.is_none())
+            .then(|| {
                 panko_media::maximum_clip_transition_duration(
-                    items[index].end().saturating_sub(items[index].start()),
+                    outgoing.end().saturating_sub(outgoing.start()),
                     incoming.end().saturating_sub(incoming.start()),
                     out_info.intro,
                     in_info.outro,
                 )
-            });
-        match maximum {
-            Some(maximum) => T::clamp_to_next(&mut items[index], maximum),
-            None => T::clear_to_next(&mut items[index]),
+            })
+        });
+        let normalized = duration.min(maximum.unwrap_or(Time::ZERO));
+        if normalized <= Time::ZERO {
+            T::clear_to_next(&mut track.items_mut()[index]);
+        } else if normalized < duration {
+            T::set_to_next_duration(&mut track.items_mut()[index], normalized);
         }
     }
 }

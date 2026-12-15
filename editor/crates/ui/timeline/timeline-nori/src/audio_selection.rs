@@ -38,7 +38,7 @@ impl crate::scene::Scene {
                         .any(|k| k.kind == TrackKind::Audio && k.track_index == track_index);
                 track.items = track
                     .items
-                    .into_iter()
+                    .iter()
                     .enumerate()
                     .filter_map(|(item_index, item)| {
                         let include = if any_audio_track {
@@ -52,7 +52,7 @@ impl crate::scene::Scene {
                         };
                         include.then(|| {
                             start = Some(start.map_or(item.start, |v| v.min(item.start)));
-                            item
+                            item.clone()
                         })
                     })
                     .collect();

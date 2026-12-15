@@ -188,7 +188,7 @@ impl Frame {
 #[derive(Clone)]
 pub struct LayeredImageFrame {
     pub document: Arc<shrimply_layered_image_loader::LayeredImage>,
-    pub source_key: String,
+    pub source_key: Arc<str>,
 }
 
 #[derive(Clone)]
@@ -773,10 +773,8 @@ fn decode_still(
                 .clone();
             if let Some(modifier) = &source.vectorize {
                 let [w, h] = image.size();
-                let plan = shrimply_visual_core::vectorize::Plan::new(
-                    modifier.clone(),
-                    &snapshot_source_key(snapshot),
-                )?;
+                let plan =
+                    shrimply_visual_core::vectorize::Plan::new(modifier.clone(), &key.source_key)?;
                 let out = plan.vectorize_rgba(image.rgba8()?.to_vec(), w, h)?;
                 Frame::Svg(SvgFrame {
                     prepared: Arc::new(shrimply_visual_core::svg::PreparedSvg::new(out.svg)?),
@@ -811,7 +809,7 @@ fn decode_still(
         }
         Kind::LayeredImage => Frame::LayeredImage(LayeredImageFrame {
             document: shrimply_layered_image_loader::load(source.file.clone())?,
-            source_key: snapshot_source_key(snapshot),
+            source_key: Arc::from(key.source_key.as_str()),
         }),
         Kind::Video | Kind::Animation => unreachable!("temporal media decoded via stateful cache"),
     };

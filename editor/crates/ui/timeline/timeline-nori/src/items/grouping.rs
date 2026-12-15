@@ -229,8 +229,8 @@ fn extract_folded_tracks<T: TimelineTrack + Clone>(
                 kept.push(item);
             }
         }
-        *track.items_mut() = kept;
         let mut nested = track.clone();
+        *track.items_mut() = kept;
         nested.set_id(Uuid::new_v4());
         *nested.items_mut() = moved;
         nested_tracks.push(nested);

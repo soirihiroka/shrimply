@@ -133,7 +133,7 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
     macro_rules! tracks {
         ($src:expr, $Track:ident) => {
             $src.map(|items| $Track {
-                items,
+                items: items.into(),
                 ..$Track::default()
             })
             .collect()

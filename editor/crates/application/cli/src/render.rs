@@ -80,7 +80,7 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         fps,
         canvas_size,
         video_tracks: vec![VisualTrack {
-            items: vec![item],
+            items: vec![item].into(),
             ..Default::default()
         }],
         ..Default::default()

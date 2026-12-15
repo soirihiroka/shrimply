@@ -20,6 +20,9 @@
 - You are not allowed to use `#[allow(deprecated)]`.
 - Put math logic into the `math` module and use `num_traits` when it fits.
 - Use fractions instead of `f64` when dealing with time.
+- Borrow `&str` or `&[T]`. Use `String` or `Vec<T>` to grow, `Box<str>` or `Box<[T]>` for fixed-size owned data.
+- Share immutable data with `Rc` locally or `Arc` across threads. Prefer sharing the parent.
+- Share history snapshots via `imbl` or copy-on-write. Find items before borrowing them mutably.
 
 ## UI & Platform Guidelines
 

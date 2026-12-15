@@ -313,17 +313,14 @@ impl Draft {
             return;
         }
         self.save_at = None;
-        let text = self.view.editor.source();
-        if text == self.original.as_ref() {
-            self.error = None;
-            return;
-        }
         self.error = controller
-            .save_ebi_source(&self.target, &self.source, &self.original, text)
+            .save_ebi_source(
+                &self.target,
+                &self.source,
+                &mut self.original,
+                self.view.editor.source(),
+            )
             .err();
-        if self.error.is_none() {
-            self.original = Arc::from(text);
-        }
     }
 
     pub fn poll(&mut self, controller: &InspectorController) -> bool {

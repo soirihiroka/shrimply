@@ -67,7 +67,8 @@ mod tests {
                     item.file = Path::new(folder).join("sound.wav").into();
                     item
                 })
-                .into(),
+                .into_iter()
+                .collect(),
             ..Default::default()
         });
         let migrated = decode_shrimp(&encode_shrimp(&project).unwrap()).unwrap();
@@ -89,7 +90,7 @@ mod tests {
         let item = VisualItem::shape_item(project.canvas_size, Time::ZERO, Time::from_seconds(1));
         let id = item.id;
         project.video_tracks.push(VisualTrack {
-            items: vec![item],
+            items: vec![item].into(),
             ..Default::default()
         });
 

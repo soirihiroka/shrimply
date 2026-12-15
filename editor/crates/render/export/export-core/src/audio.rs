@@ -618,11 +618,11 @@ mod tests {
             name: "Audio export test".to_string(),
             audio_tracks: vec![
                 AudioTrack {
-                    items: vec![item.clone()],
+                    items: vec![item.clone()].into(),
                     ..Default::default()
                 },
                 AudioTrack {
-                    items: vec![item],
+                    items: vec![item].into(),
                     ..Default::default()
                 },
             ],
