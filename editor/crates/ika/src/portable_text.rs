@@ -118,10 +118,11 @@ impl PreparedParagraph {
         paint: TextPaint,
         build: impl FnOnce(f32) -> Result<Self, String>,
     ) -> Result<(), String> {
-        let required_scale = canvas.pixel_scale().max_element();
-        if required_scale <= 0. {
+        let raw_scale = canvas.pixel_scale().max_element();
+        if raw_scale <= 0. {
             return Ok(());
         }
+        let required_scale = crate::snapped_cache_scale(raw_scale);
         let mut prepared = cache.borrow_mut();
         if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
             *prepared = Some(build(required_scale)?);
@@ -139,10 +140,11 @@ impl PreparedParagraph {
         visible_y: Option<[f32; 2]>,
         mut remaining: usize,
     ) -> Result<(), String> {
-        let scale = canvas.pixel_scale().max_element();
-        if scale <= 0. {
+        let raw_scale = canvas.pixel_scale().max_element();
+        if raw_scale <= 0. {
             return Ok(());
         }
+        let scale = crate::snapped_cache_scale(raw_scale);
         for run in portable::glyph_runs(layout, visible_y) {
             let color = run.style().brush;
             Self::new(std::iter::once(run), scale, &mut remaining)?.paint(

@@ -127,6 +127,7 @@ pub struct Modal {
     sheet_pull: Option<f64>,
     alert_radius: Option<f32>,
     background: Option<Color>,
+    opaque_surface: bool,
     elapsed: Option<Duration>,
     exit_elapsed: Option<Duration>,
     back_preview: Option<BackPreview>,
@@ -140,6 +141,7 @@ impl Modal {
             sheet_pull: None,
             alert_radius: None,
             background: None,
+            opaque_surface: false,
             elapsed: None,
             exit_elapsed: None,
             back_preview: None,
@@ -148,6 +150,13 @@ impl Modal {
 
     crate::setters!(exit_elapsed: Option<Duration>, back_preview: Option<BackPreview>);
     crate::setters!(some background: Color);
+
+    /// Skip translucent backdrop glass when the modal's content paints an opaque
+    /// surface across the whole shell (e.g. single-pane white/dark sheets).
+    pub fn opaque(mut self) -> Self {
+        self.opaque_surface = true;
+        self
+    }
 
     /// Alerts stay floating even when a navigation sheet would fill the window.
     pub fn alert(mut self, style: AlertStyle) -> Self {
@@ -180,6 +189,16 @@ impl Modal {
         pointer: Pointer,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
+        let _ = self.show_inner(frame, parent, pointer, draw);
+    }
+
+    fn show_inner<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        frame: &mut Frame<'_, A, T>,
+        parent: Rect,
+        pointer: Pointer,
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) -> (Rect, bool) {
         let is_alert = self.alert_radius.is_some();
         let style = if is_alert {
             frame.theme.alert_motion()
@@ -213,24 +232,42 @@ impl Modal {
             let top = (parent.center().y - size.y * 0.5).clamp(min_y, max_y);
             Rect::from_min_size(vec2(parent.center().x - size.x * 0.5, top), size)
         };
+        let elapsed = self
+            .elapsed
+            .or_else(|| Some(frame.controls.modal_elapsed()));
         let (opened, progress, animating) = open_exit_progress(
             style.motion,
             style.exit,
-            self.elapsed,
+            elapsed,
             self.exit_elapsed,
             self.sheet_pull.unwrap_or_default(),
         );
         let progress = progress as f32;
-        let opacity = progress.clamp(0.0, 1.0);
+        let slide_from_top = !compact && matches!(style.transition, ModalTransition::SlideFromTop);
+        let opacity = if slide_from_top {
+            // Native macOS sheets stay solid as they slide out from under the window edge;
+            // only the scrim fades, which also avoids an offscreen backdrop layer per frame.
+            1.0
+        } else if self.exit_elapsed.is_some() || compact {
+            progress.clamp(0.0, 1.0)
+        } else {
+            (progress * 3.0).clamp(0.0, 1.0)
+        };
+        let scrim_opacity = progress.clamp(0.0, 1.0);
         frame.controls.animating |= animating;
         frame.pointer = pointer;
         let back_scrim = self
             .back_preview
             .map_or(1.0, |b| 1.0 - 0.15 * b.interpolated());
+        let scrim = if frame.theme.glass_style().is_some() && !frame.colors().dark {
+            style.scrim_opacity.min(0.14)
+        } else {
+            style.scrim_opacity
+        };
         frame.painter.rect_filled(
             parent,
             0.0,
-            Color::<f32>::BLACK.alpha_multiply(style.scrim_opacity * opacity * back_scrim),
+            Color::<f32>::BLACK.alpha_multiply(scrim * scrim_opacity * back_scrim),
         );
         let palette = frame.colors();
         let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
@@ -268,12 +305,26 @@ impl Modal {
                     surface
                 };
                 let glass = frame.theme.glass_style().is_some();
+                let fill = self.background.unwrap_or(palette.dialog);
+                if self.opaque_surface {
+                    frame.painter.rect_filled(shell, radius, fill);
+                } else {
+                    frame.overlay_surface(shell, radius, fill);
+                }
+                let canvas = frame.painter.canvas();
+                canvas.save();
+                canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
+                draw(frame, surface);
+                frame.painter.canvas().restore();
+                // Draw exterior shadows AFTER overlay_surface AND sheet/dialog content
+                // so neither glass refraction nor bottom scroll edge-pocket blur can
+                // ever sample dark exterior shadow pixels back inside the modal.
                 if !compact && style.shadow > 0.0 {
                     let layers = if glass {
                         [
-                            (6., 0., style.shadow * 2.5, 0.16),
-                            (1., 0., style.shadow * 0.6, 0.08),
-                            (0., 0.5, 0., 0.06),
+                            (10., 0., style.shadow * 2.8, 0.15),
+                            (2., 0., style.shadow * 0.6, 0.06),
+                            (0., 0.5, 0., 0.05),
                         ]
                     } else {
                         [
@@ -289,20 +340,112 @@ impl Modal {
                         &layers,
                     );
                 }
-                frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
-                frame
-                    .painter
-                    .canvas()
-                    .clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
-                draw(frame, surface);
-                frame.painter.stroke_inside(
-                    shell,
-                    radius,
-                    1.0,
-                    Color::<f32>::WHITE.alpha_multiply(0.07),
-                );
+                if !glass {
+                    frame.painter.stroke_inside(
+                        shell,
+                        radius,
+                        1.0,
+                        Color::<f32>::WHITE.alpha_multiply(0.07),
+                    );
+                }
             },
         );
+        (surface, animating)
+    }
+}
+
+/// Owns a modal's lifecycle, enter/exit animations, and scrim click-outside dismissal.
+pub struct ModalState<T> {
+    content: Option<T>,
+    opened_at: Option<Instant>,
+    closing_at: Option<Instant>,
+    pub surface: Option<Rect>,
+}
+
+impl<T> Default for ModalState<T> {
+    fn default() -> Self {
+        Self {
+            content: None,
+            opened_at: None,
+            closing_at: None,
+            surface: None,
+        }
+    }
+}
+
+impl<T> ModalState<T> {
+    pub fn open(&mut self, value: T) {
+        self.content = Some(value);
+        self.opened_at = Some(Instant::now());
+        self.closing_at = None;
+        self.surface = None;
+    }
+
+    /// Open already settled (skips the entrance animation, e.g. for snapshots).
+    pub fn open_settled(&mut self, value: T) {
+        self.content = Some(value);
+        self.opened_at = None;
+        self.closing_at = None;
+        self.surface = None;
+    }
+
+    pub fn close(&mut self) -> bool {
+        if self.content.is_some() && self.closing_at.is_none() {
+            self.closing_at = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn dismiss_at(&mut self, point: Vec2) -> bool {
+        if self.is_open() && self.surface.is_some_and(|r| !r.contains(point)) {
+            self.close()
+        } else {
+            false
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.content.is_some() && self.closing_at.is_none()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.content.is_some()
+    }
+
+    pub fn current(&self) -> Option<&T> {
+        self.content.as_ref()
+    }
+
+    pub fn show<A: Copy + Eq + Hash, S: Theme>(
+        &mut self,
+        modal: Modal,
+        frame: &mut Frame<'_, A, S>,
+        parent: Rect,
+        pointer: Pointer,
+        draw: impl FnOnce(&mut Frame<'_, A, S>, Rect),
+    ) {
+        if self.content.is_none() {
+            self.surface = None;
+            return;
+        }
+        let closing = self.closing_at.is_some();
+        let opened = self
+            .opened_at
+            .map_or(Duration::from_secs(10), |t| t.elapsed());
+        let modal = modal
+            .opening_elapsed(opened)
+            .exit_elapsed(self.closing_at.map(|t| t.elapsed()));
+        let (surface, animating) = modal.show_inner(frame, parent, pointer, |ui, panel| {
+            ui.with_input(!closing, |ui| draw(ui, panel));
+        });
+        self.surface = Some(surface);
+        if closing && !animating {
+            self.content = None;
+            self.closing_at = None;
+            self.surface = None;
+        }
     }
 }
 

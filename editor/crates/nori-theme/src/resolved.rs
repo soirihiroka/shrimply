@@ -13,6 +13,8 @@ pub struct ResolvedTheme {
     pub(crate) material: Option<panko::perceptual::material::Expressive>,
     button_appearance: ButtonAppearance,
     pub(crate) standalone_accent: Color,
+    glass: crate::GlassSettings,
+    active_window: bool,
     palette: crate::Palette,
 }
 
@@ -74,9 +76,14 @@ impl ResolvedTheme {
             list_radius: shell.list_radius,
             primary: colors.accent_bg,
             on_primary: colors.accent_fg,
-            error: colors.destructive_bg,
+            error: if style == Style::LiquidGlass {
+                crate::rgb(if colors.dark { 0xff4245 } else { 0xff383c })
+            } else {
+                colors.destructive_bg
+            },
             on_error: colors.destructive_fg,
             border: colors.border,
+            shade: colors.shade,
             corner_radius: shell.corner_radius,
             dialog_radius: match style {
                 Style::LiquidGlass => shell.window_radius,
@@ -96,8 +103,16 @@ impl ResolvedTheme {
             material: tokens.material_roles,
             button_appearance: tokens.button,
             standalone_accent,
+            glass: crate::GlassSettings::default(),
+            active_window: true,
             palette,
         }
+    }
+
+    pub fn with_glass_settings(mut self, mut settings: crate::GlassSettings) -> Self {
+        settings.tint = settings.tint.clamp(0., 1.);
+        self.glass = settings;
+        self
     }
 
     /// A dark overlay for controls on top of media. Resolve locally so that
@@ -129,10 +144,22 @@ impl ResolvedTheme {
         };
         colors.window_bg = Color::<f32>::BLACK.alpha_multiply(0.7);
         colors.window_fg = Color::<f32>::WHITE.alpha_multiply(0.9);
-        Self::from_tokens(self.style, tokens, colors)
+        let mut resolved = Self::from_tokens(self.style, tokens, colors)
+            .with_glass_settings(self.glass);
+        if !self.active_window {
+            // `colors.headerbar_fg` was inherited from `self.colors` (already dimmed);
+            // avoid dimming it a second time when re-applying inactive roles.
+            resolved.colors.headerbar_fg = resolved.colors.headerbar_fg.alpha_multiply(4. / 3.);
+            resolved = resolved.window_active(false);
+        }
+        resolved
     }
 
     pub fn window_active(mut self, active: bool) -> Self {
+        if self.active_window == active {
+            return self;
+        }
+        self.active_window = active;
         if !active {
             self.colors.headerbar_bg = self.colors.headerbar_backdrop;
             self.colors.sidebar_bg = self.colors.sidebar_backdrop;
@@ -140,8 +167,43 @@ impl ResolvedTheme {
             self.palette.header = self.colors.headerbar_bg;
             self.palette.on_header = self.colors.headerbar_fg;
             self.palette.sidebar = self.colors.sidebar_bg;
+            if self.style == Style::LiquidGlass {
+                // macOS unfocused windows desaturate accent-colored controls
+                // (switches, slider fills, checkboxes, segments).
+                let muted = crate::rgb(if self.colors.dark { 0x5a5a5e } else { 0xb9b9bd });
+                let on_muted = Color::<f32>::WHITE.alpha_multiply(if self.colors.dark {
+                    0.88
+                } else {
+                    0.96
+                });
+                self.colors.accent_bg = muted;
+                self.colors.accent_fg = on_muted;
+                self.standalone_accent = muted;
+                self.palette.primary = muted;
+                self.palette.on_primary = on_muted;
+            }
         }
         self
+    }
+
+    fn frosted_glass(
+        &self,
+        color: Color,
+        clear_alpha: f32,
+        frosted_alpha: f32,
+        blur: f32,
+        refraction: f32,
+    ) -> Option<crate::GlassStyle> {
+        if self.style != Style::LiquidGlass || self.glass.reduce_transparency {
+            return None;
+        }
+        let frost = self.glass.tint.clamp(0., 1.);
+        let alpha = clear_alpha + (frosted_alpha - clear_alpha) * frost;
+        Some(crate::GlassStyle {
+            blur: blur + 3.0 * frost,
+            refraction: refraction * (1. - 0.25 * frost),
+            tint: color.alpha_multiply(alpha),
+        })
     }
 }
 
@@ -158,11 +220,37 @@ impl crate::Theme for ResolvedTheme {
         }
     }
 
-    fn toggle_group_colors(&self) -> Option<(Color, Color)> {
-        (self.style == Style::Adwaita).then_some((
-            self.colors.window_fg.alpha_multiply(0.10),
-            Color::<f32>::WHITE.alpha_multiply(if self.colors.dark { 0.20 } else { 1. }),
-        ))
+    fn toggle_group_style(&self) -> Option<crate::ToggleGroupStyle> {
+        match self.style {
+            Style::Adwaita => Some(crate::ToggleGroupStyle {
+                track: self.colors.window_fg.alpha_multiply(0.10),
+                active: Some(Color::<f32>::WHITE.alpha_multiply(if self.colors.dark {
+                    0.20
+                } else {
+                    1.
+                })),
+                separator: None,
+            }),
+            Style::LiquidGlass => Some(crate::ToggleGroupStyle {
+                track: self
+                    .colors
+                    .window_fg
+                    .alpha_multiply(if self.colors.dark { 0.09 } else { 0.07 }),
+                active: (!self.active_window).then(|| {
+                    if self.colors.dark {
+                        Color::<f32>::WHITE.alpha_multiply(0.16)
+                    } else {
+                        self.colors.window_fg.alpha_multiply(0.14)
+                    }
+                }),
+                separator: Some(
+                    self.colors
+                        .window_fg
+                        .alpha_multiply(if self.colors.dark { 0.16 } else { 0.12 }),
+                ),
+            }),
+            Style::MaterialExpressive => None,
+        }
     }
 
     fn row_group_style(&self) -> crate::RowGroupStyle {
@@ -229,8 +317,14 @@ impl crate::Theme for ResolvedTheme {
                 entry.shape = Shape::Capsule;
                 entry.background = self.colors.window_fg.alpha_multiply(0.09);
                 entry.border = Color::TRANSPARENT;
+                entry.focus_width = 3.;
+                entry.focus = self.colors.accent_bg.alpha_multiply(0.55);
             }
-            Style::LiquidGlass => entry.shape = Shape::Continuous(self.radius),
+            Style::LiquidGlass => {
+                entry.shape = Shape::Continuous(self.radius);
+                entry.focus_width = 3.;
+                entry.focus = self.colors.accent_bg.alpha_multiply(0.55);
+            }
             Style::MaterialExpressive if search => {
                 entry.shape = Shape::Capsule;
                 entry.horizontal_padding = 16.;
@@ -261,16 +355,58 @@ impl crate::Theme for ResolvedTheme {
     fn continuous_corners(&self) -> bool {
         self.style == Style::LiquidGlass
     }
+    fn window_active(&self) -> bool {
+        self.active_window
+    }
+    fn glass_settings(&self) -> crate::GlassSettings {
+        self.glass
+    }
     fn typography(&self) -> std::sync::Arc<crate::Typography> {
         self.style.typography()
     }
 
     fn glass_style(&self) -> Option<crate::GlassStyle> {
-        (self.style == Style::LiquidGlass).then(|| crate::GlassStyle {
-            blur: 18.,
-            refraction: 2.,
-            tint: self.colors.dialog_bg.alpha_multiply(0.62),
-        })
+        let base = if self.colors.dark {
+            crate::rgb(0x28282c)
+        } else {
+            Color::WHITE
+        };
+        self.frosted_glass(
+            base,
+            if self.colors.dark { 0.28 } else { 0.30 },
+            if self.colors.dark { 0.64 } else { 0.66 },
+            16.,
+            24.,
+        )
+    }
+
+    fn action_glass(&self) -> Option<crate::GlassStyle> {
+        if !self.active_window {
+            return None;
+        }
+        // Matches macOS 27 NSGlassEffectView DLCAFilter:
+        // crisp low blur (~3.5..6.5pt), strong 18pt edge refraction, and low
+        // face tint so light-mode glass visibly refracts scrolled content.
+        let (base, clear, frosted) = if self.colors.dark {
+            (crate::rgb(0x323236), 0.14, 0.42)
+        } else {
+            (Color::WHITE, 0.16, 0.42)
+        };
+        self.frosted_glass(base, clear, frosted, 4.5, 18.)
+    }
+
+    fn action_pill_fallback(&self) -> (Color, Color, f32) {
+        if self.style == Style::LiquidGlass && !self.active_window {
+            let fill = crate::rgb(if self.colors.dark { 0x424242 } else { 0xf3f3f3 });
+            let seam = Color::<f32>::BLACK.alpha_multiply(if self.colors.dark { 0.28 } else { 0.09 });
+            (fill, seam, 0.5)
+        } else {
+            (
+                self.colors.card_bg,
+                self.colors.border.alpha_multiply(0.8),
+                1.,
+            )
+        }
     }
 
     fn header_style(&self) -> crate::HeaderStyle {
@@ -294,31 +430,103 @@ impl crate::Theme for ResolvedTheme {
     fn alert_motion(&self) -> crate::ModalStyle {
         let mut style = self.modal_style();
         if self.style == Style::LiquidGlass {
-            style.transition = crate::ModalTransition::ZoomIn(0.9);
-            style.motion = crate::math::SHEET;
-            style.exit = crate::ModalStyle::default().exit;
+            style.transition = crate::ModalTransition::Zoom(0.84);
+            style.motion = crate::math::APPLE_SPRING;
+            style.exit = crate::Timing {
+                duration: std::time::Duration::from_millis(140),
+                easing: panko_interpolation::ease_out_cubic,
+            };
         }
         style
     }
 
     fn draw_button(&self, painter: &mut dyn crate::ButtonPainter, mut input: crate::ButtonInput) {
         if self.style == Style::LiquidGlass {
+            if input.radius == crate::Radius::Style
+                && input.style.variant != crate::ButtonVariant::Text
+            {
+                input.radius = crate::Radius::Full;
+            }
             match input.style.variant {
                 crate::ButtonVariant::Action => {
                     let mut appearance = self.button_appearance();
-                    appearance.pressed_scale = 1.10;
-                    let opacity = if input.state.disabled { 0.5 } else { 1. };
+                    appearance.pressed_scale = 1.06;
+                    let fill_opacity = if input.state.disabled { 0.42 } else { 1. };
+                    let draw_fallback = |painter: &mut dyn crate::ButtonPainter| {
+                        let (fill, border, width) = self.action_pill_fallback();
+                        painter.fill(fill.alpha_multiply(fill_opacity));
+                        painter.outline(border.alpha_multiply(fill_opacity), width);
+                    };
+                    if !self.active_window {
+                        // macOS 27 unfocused Liquid Glass buttons (prominent and neutral alike)
+                        // flatten to the same uniform muted pill with no drop shadow or refraction.
+                        let fg = self.colors.window_fg.alpha_multiply(if input.state.disabled {
+                            0.38
+                        } else {
+                            0.45
+                        });
+                        painter.geometry(appearance, crate::Radius::Full, fg, false);
+                        draw_fallback(painter);
+                        painter.state_layer();
+                        return;
+                    }
+                    let (tinted, foreground) = match input.style.color {
+                        crate::ButtonColor::Primary => {
+                            (Some(self.palette.primary), self.palette.on_primary)
+                        }
+                        crate::ButtonColor::Error => {
+                            (Some(self.palette.error), self.palette.on_error)
+                        }
+                        _ => (None, self.colors.window_fg),
+                    };
+                    let fg_opacity = if input.state.disabled { 0.38 } else { 1. };
                     painter.geometry(
                         appearance,
                         crate::Radius::Full,
-                        self.colors.window_fg.alpha_multiply(opacity),
+                        foreground.alpha_multiply(fg_opacity),
                         false,
                     );
+                    if let Some(tint_color) = tinted {
+                        let (clear, frosted) = if self.colors.dark {
+                            (0.76, 0.90)
+                        } else {
+                            (0.88, 0.96)
+                        };
+                        if let Some(mut glass) =
+                            self.frosted_glass(tint_color, clear, frosted, 4.5, 16.)
+                        {
+                            glass.tint = glass.tint.alpha_multiply(fill_opacity);
+                            painter.glass(glass, fill_opacity);
+                        } else {
+                            painter.fill(tint_color.alpha_multiply(fill_opacity));
+                        }
+                    } else if let Some(mut glass) = self.action_glass() {
+                        glass.tint = glass.tint.alpha_multiply(fill_opacity);
+                        painter.glass(glass, fill_opacity);
+                    } else {
+                        draw_fallback(painter);
+                    }
                     painter.state_layer();
-                    painter.lens(
-                        self.colors.view_bg.alpha_multiply(0.18),
-                        crate::GlassHandleStyle::LIQUID.refraction,
+                    if input.state.focused {
+                        painter.outline(self.colors.accent_bg, 2.);
+                    }
+                    return;
+                }
+                crate::ButtonVariant::Surface => {
+                    let opacity = if input.state.disabled { 0.5 } else { 1. };
+                    let fg = match input.style.color {
+                        crate::ButtonColor::Primary => self.standalone_accent,
+                        crate::ButtonColor::Error => self.palette.error,
+                        crate::ButtonColor::Neutral => self.colors.window_fg,
+                    };
+                    painter.geometry(
+                        self.button_appearance(),
+                        input.radius,
+                        fg.alpha_multiply(opacity),
+                        false,
                     );
+                    painter.fill(self.colors.card_bg.alpha_multiply(opacity));
+                    painter.state_layer();
                     if input.state.focused {
                         painter.outline(self.colors.accent_bg, 2.);
                     }
@@ -333,12 +541,6 @@ impl crate::Theme for ResolvedTheme {
                 _ => {}
             }
         }
-        if self.style == Style::LiquidGlass
-            && input.radius == crate::Radius::Style
-            && input.style.variant != crate::ButtonVariant::Text
-        {
-            input.radius = crate::Radius::Full;
-        }
         let mut palette = self.palette();
         if input.style.variant == crate::ButtonVariant::Navigation
             && let Some(roles) = self.material
@@ -349,7 +551,10 @@ impl crate::Theme for ResolvedTheme {
             palette.on_surface = roles.on_surface;
         }
         if input.style.color == crate::ButtonColor::Primary
-            && input.style.variant != crate::ButtonVariant::Contained
+            && !matches!(
+                input.style.variant,
+                crate::ButtonVariant::Contained | crate::ButtonVariant::Action
+            )
         {
             palette.primary = self.standalone_accent;
         }
@@ -377,11 +582,7 @@ impl crate::Theme for ResolvedTheme {
             }
             Style::LiquidGlass => {
                 style.surface = self.colors.view_bg;
-                style.glass = Some(crate::GlassStyle {
-                    blur: 10.,
-                    refraction: 3.,
-                    tint: style.surface.alpha_multiply(0.42),
-                });
+                style.glass = self.frosted_glass(style.surface, 0.42, 0.84, 12., 3.5);
                 style.border = self.colors.window_fg.alpha_multiply(0.15);
                 style.hover_fill = Some((self.colors.accent_bg, self.colors.accent_fg));
             }
@@ -404,6 +605,14 @@ impl crate::Theme for ResolvedTheme {
 
     fn stepper_style(&self) -> crate::StepperStyle {
         self.style.spec().stepper
+    }
+
+    fn spinner_style(&self) -> crate::SpinnerStyle {
+        if self.style == Style::LiquidGlass {
+            crate::SpinnerStyle::Radial
+        } else {
+            crate::SpinnerStyle::Circular
+        }
     }
 
     fn scrollbar_layout(&self) -> crate::ScrollbarLayout {
@@ -499,15 +708,17 @@ impl crate::Theme for ResolvedTheme {
         }
         if self.style == Style::LiquidGlass {
             style.thumb = Color::WHITE;
-            style.glass = Some(crate::GlassHandleStyle::LIQUID);
+            style.glass = Some(crate::GlassHandleStyle::SWITCH);
             style.motion = crate::math::SHEET;
             style.press_motion = Some(crate::math::APPLE_SPRING);
-            style.travel = 14.;
-            style.padding = 2.0;
+            style.travel = 12.;
+            style.padding = 1.5;
             style.track = if state.selected {
                 self.colors.accent_bg
             } else {
-                self.colors.window_fg.alpha_multiply(0.22)
+                self.colors
+                    .window_fg
+                    .alpha_multiply(if self.colors.dark { 0.18 } else { 0.14 })
             };
             return style;
         }

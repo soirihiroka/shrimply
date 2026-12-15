@@ -56,9 +56,18 @@ float4 gaussian_pair_clamped(
     return sum;
 }
 
-float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, float2 uv, float sigma, float2 axis, bool linear_space, bool extend_edges) {
+float4 gaussian_axis(
+    Texture2D<float4> source,
+    SamplerState source_sampler,
+    float2 uv,
+    float sigma,
+    float2 axis,
+    bool linear_space,
+    bool extend_edges,
+    float4 uv_bounds = float4(0.0, 0.0, 1.0, 1.0),
+) {
     if (sigma <= 0.0) {
-        return source.SampleLevel(source_sampler, uv, 0.0);
+        return source.SampleLevel(source_sampler, clamp(uv, uv_bounds.xy, uv_bounds.zw), 0.0);
     }
     let dimension = float2(texture_size(source));
     let direction = axis / dimension;
@@ -71,7 +80,9 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
     let axis_aligned = axis.x == 0.0 || axis.y == 0.0;
     float4 total = float4(0.0);
     float weight_sum = 1.0;
-    if (extend_edges || in_unit_bounds(uv)) {
+    if (extend_edges) {
+        total = gaussian_sample(source, source_sampler, clamp(uv, uv_bounds.xy, uv_bounds.zw), linear_space);
+    } else if (in_unit_bounds(uv)) {
         total = gaussian_sample(source, source_sampler, uv, linear_space);
     }
     // Multiplicative Gaussian recurrence: exp(-0.5 * (i * k)^2) using 1 exp() per pixel.
@@ -100,8 +111,8 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
                 if (extend_edges) {
                     let delta = direction * offset;
                     total += (
-                        source.SampleLevel(source_sampler, uv + delta, 0.0)
-                        + source.SampleLevel(source_sampler, uv - delta, 0.0)
+                        source.SampleLevel(source_sampler, clamp(uv + delta, uv_bounds.xy, uv_bounds.zw), 0.0)
+                        + source.SampleLevel(source_sampler, clamp(uv - delta, uv_bounds.xy, uv_bounds.zw), 0.0)
                     ) * w_pair;
                 } else {
                     let delta_a = direction * o_a;
@@ -118,11 +129,15 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
                 weight_sum += 2.0 * w_a;
                 let delta = direction * o_a;
                 let pos_uv = uv + delta;
-                if (extend_edges || in_unit_bounds(pos_uv)) {
+                if (extend_edges) {
+                    total += source.SampleLevel(source_sampler, clamp(pos_uv, uv_bounds.xy, uv_bounds.zw), 0.0) * w_a;
+                } else if (in_unit_bounds(pos_uv)) {
                     total += source.SampleLevel(source_sampler, pos_uv, 0.0) * w_a;
                 }
                 let neg_uv = uv - delta;
-                if (extend_edges || in_unit_bounds(neg_uv)) {
+                if (extend_edges) {
+                    total += source.SampleLevel(source_sampler, clamp(neg_uv, uv_bounds.xy, uv_bounds.zw), 0.0) * w_a;
+                } else if (in_unit_bounds(neg_uv)) {
                     total += source.SampleLevel(source_sampler, neg_uv, 0.0) * w_a;
                 }
             }
@@ -136,11 +151,15 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
             let delta = direction * offset;
             weight_sum += 2.0 * weight;
             let pos_uv = uv + delta;
-            if (extend_edges || in_unit_bounds(pos_uv)) {
+            if (extend_edges) {
+                total += gaussian_sample(source, source_sampler, clamp(pos_uv, uv_bounds.xy, uv_bounds.zw), linear_space) * weight;
+            } else if (in_unit_bounds(pos_uv)) {
                 total += gaussian_sample(source, source_sampler, pos_uv, linear_space) * weight;
             }
             let neg_uv = uv - delta;
-            if (extend_edges || in_unit_bounds(neg_uv)) {
+            if (extend_edges) {
+                total += gaussian_sample(source, source_sampler, clamp(neg_uv, uv_bounds.xy, uv_bounds.zw), linear_space) * weight;
+            } else if (in_unit_bounds(neg_uv)) {
                 total += gaussian_sample(source, source_sampler, neg_uv, linear_space) * weight;
             }
         }

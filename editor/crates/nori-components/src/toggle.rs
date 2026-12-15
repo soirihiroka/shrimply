@@ -58,9 +58,12 @@ impl<'a, A> Switch<'a, A> {
 }
 
 impl<A: Copy + Eq + Hash> Switch<'_, A> {
-    /// The entire row activates the switch. The switch's own hover treatment
-    /// is limited to the track, even when the label handles the click.
-    pub fn show_row<T: Theme>(self, frame: &mut Frame<'_, A, T>, row: Rect, subtitle: &str) {
+    /// Paint a full settings row with hover/press/ripple feedback and standard
+    /// horizontal row padding, keeping the switch's own hover treatment on the track.
+    pub fn show_row<T: Theme>(self, frame: &mut Frame<'_, A, T>, slot: Rect, subtitle: &str) {
+        let action = self.action;
+        frame.row_feedback(action, self.label, slot, self.disabled);
+        let row = crate::layout::row_content(slot);
         let size = Self::preferred_size(&frame.theme).min(row.size());
         let track = Rect::from_center_size(vec2(row.right() - size.x / 2., row.center().y), size);
         let mut label = row;
@@ -68,13 +71,10 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
         if self.busy {
             let spinner = square_at(vec2(label.right() - 9., row.center().y), 18.);
             label.max.x = spinner.left() - 6.;
-            if frame.hit_bounds(spinner).height() > 0. {
-                frame.draw(Spinner::default(), spinner);
-            }
+            frame.draw(Spinner::default(), spinner);
         }
         frame.draw(Label::new(self.label).subtitle(subtitle), label);
-        let action = self.action;
-        frame.with_activation_area(action, row, |ui| ui.draw(self, track));
+        frame.with_activation_area(action, slot, |ui| ui.draw(self, track));
         if !subtitle.is_empty()
             && let Some(target) = frame.last_target(action)
         {
@@ -131,10 +131,11 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
         let track = Rect::from_center_size(bounds.center(), style.size() * scale);
         let radius = track.height() * 0.5;
         let thumb_radius = style.thumb_size * scale * 0.5;
-        let thumb_center = vec2(
-            track.center().x + (position - 0.5) * style.travel * scale,
-            track.center().y,
-        );
+        let travel_x = (position - 0.5) * style.travel * scale;
+        let thumb_center = vec2(track.center().x + travel_x, track.center().y);
+        let wobble = style
+            .glass
+            .map(|_| frame.jelly_scale(self.action, travel_x));
         frame.with_disabled_layer(state.disabled && style.icon.is_none(), |frame| {
             let painter = &frame.painter;
             let canvas = painter.canvas();
@@ -144,17 +145,24 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
             }
             painter.rect_filled(track, radius, style.state_layer);
             if let Some(glass) = style.glass {
-                let lens = Rect::from_center_size(thumb_center, glass.size(press) * scale);
-                GlassHandle::new(glass, style.thumb, press).paint(canvas, lens, scale);
+                let wobble = wobble.unwrap_or(Vec2::ONE);
+                let base = glass.size(press) * scale;
+                let lens = Rect::from_center_size(thumb_center, base * wobble);
+                GlassHandle::new(glass, style.thumb, press)
+                    .settings(frame.theme.glass_settings())
+                    .paint(canvas, lens, scale);
             } else {
                 if let Some(shadow) = style.shadow {
-                    canvas.blur(shadow.sigma * scale, || {
-                        canvas.circle(
-                            thumb_center + vec2(0.0, shadow.offset * scale),
-                            thumb_radius,
-                            shadow.color,
-                        );
-                    });
+                    let thumb =
+                        Rect::from_center_size(thumb_center, Vec2::splat(thumb_radius * 2.));
+                    canvas.offset_shadow(
+                        crate::canvas::ika_rect(thumb),
+                        ika::draw::Corners::Round(thumb_radius),
+                        vec2(0.0, shadow.offset * scale),
+                        0.0,
+                        shadow.sigma * 2.0 * scale,
+                        shadow.color,
+                    );
                 }
                 if let Some(ink) = style.icon {
                     canvas.circle(thumb_center, thumb_radius + 2. * scale * press, style.thumb);

@@ -36,7 +36,9 @@ pub(super) fn draw(
     }
     if dialog.expression.is_some() {
         if let Screen::Editor(editor) = screen {
-            modal(dialog, vec2(720., 460.)).show(ui, body, pointer, |ui, panel| {
+            modal(dialog, vec2(720., 460.))
+                .opaque()
+                .show(ui, body, pointer, |ui, panel| {
                 dialog.modal_bounds = Some(ui.surface_bounds(panel));
                 let Some(view) = &mut dialog.expression else {
                     return;

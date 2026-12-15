@@ -150,7 +150,6 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         } = visual;
         let elapsed = activity_elapsed();
         if matches!(glyph, RefreshGlyph::RadialBars) {
-            const PETALS: usize = 12;
             const DEADZONE: f32 = 0.15;
             if !refreshing && progress <= DEADZONE {
                 return;
@@ -172,45 +171,35 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
                 return;
             }
             let center = vec2(self.bounds.center().x, self.bounds.top() + travel * 0.5);
-            let radius = diameter * 0.5 * scale;
-            let inner = radius * 0.46;
-            let outer = radius * 0.96;
-            let stroke = ika::draw::StrokeOptions::default()
-                .with_line_width((diameter * 0.095 * scale).max(1.2))
-                .with_line_cap(ika::draw::LineCap::Round);
-            let phase = (elapsed.as_secs_f32() * PETALS as f32 / 0.85) % PETALS as f32;
             let clipped = self.painter.with_clip_rect(self.bounds);
-            let canvas = clipped.canvas();
-            for index in 0..PETALS {
-                let opacity = if refreshing {
-                    let delta = (phase - index as f32).rem_euclid(PETALS as f32);
-                    (0.18 + 0.72 * (-delta * 0.28).exp()) * scale
-                } else {
-                    let petal = (reveal * PETALS as f32 - index as f32).clamp(0.0, 1.0);
-                    if petal <= 0.0 {
-                        continue;
-                    }
-                    petal * if armed { 0.85 } else { 0.58 }
-                };
-                let angle = std::f32::consts::TAU * index as f32 / PETALS as f32;
-                let dir = vec2(angle.sin(), -angle.cos());
-                let start = center + dir * inner;
-                let end = center + dir * outer;
-                let mut builder = ika::draw::Path::builder();
-                builder.begin(lyon_path::math::point(start.x, start.y));
-                builder.line_to(lyon_path::math::point(end.x, end.y));
-                builder.end(false);
-                canvas.stroke(&builder.build(), foreground.alpha_multiply(opacity), stroke);
-            }
+            crate::spinner::draw_radial_bars(
+                clipped.canvas(),
+                center,
+                diameter * scale,
+                foreground.alpha_multiply(if refreshing { scale } else { 1.0 }),
+                elapsed,
+                (!refreshing).then_some((reveal, armed)),
+            );
             return;
         }
         let center = vec2(
             self.bounds.center().x,
             self.bounds.top() + travel - diameter * 0.5,
         );
-        self.painter
-            .canvas()
-            .circle(center, diameter * 0.5, surface);
+        let clipped = self.painter.with_clip_rect(self.bounds);
+        if !surface.is_transparent() {
+            let pill = square_at(center, diameter);
+            let corners = ika::draw::Corners::Round(diameter * 0.5);
+            clipped.canvas().offset_shadow(
+                ika_rect(pill),
+                corners,
+                vec2(0., 2.),
+                0.,
+                6.,
+                Color::<f32>::BLACK.alpha_multiply(0.14),
+            );
+            clipped.canvas().circle(center, diameter * 0.5, surface);
+        }
         let size = if surface.is_transparent() {
             diameter
         } else {
@@ -218,9 +207,9 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         };
         let glyph = square_at(center, size);
         if refreshing {
-            crate::spinner::draw(self.painter.canvas(), glyph, foreground, elapsed);
+            crate::spinner::draw(clipped.canvas(), glyph, foreground, elapsed);
         } else {
-            icon(self.painter, "view-refresh-symbolic", glyph, foreground);
+            icon(&clipped, "view-refresh-symbolic", glyph, foreground);
         }
     }
 }
@@ -229,15 +218,15 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
 pub struct Undershoot(pub Color);
 impl<A, T: Theme> Component<A, T> for Undershoot {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let shade = self.0.alpha_multiply(0.75);
+        let hairline = self.0.alpha_multiply(1.4);
         frame.painter.linear_gradient(
-            hbar(bounds, bounds.top(), 4.),
+            hbar(bounds, bounds.top(), 6.),
             true,
             ika::draw::Corners::Round(0.),
-            [(0., shade), (1., shade.with_alpha(0.))],
+            [(0., self.0), (1., self.0.with_alpha(0.))],
         );
         frame
             .painter
-            .rect_filled(hbar(bounds, bounds.top(), 1.), 0., shade);
+            .rect_filled(hbar(bounds, bounds.top(), 1.), 0., hairline);
     }
 }

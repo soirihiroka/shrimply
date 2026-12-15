@@ -93,9 +93,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
                 if visible {
                     // One continuous housing. Increase is above decrease, while
                     // the two halves retain independent repeat and focus targets.
-                    ui.painter
-                        .rect_filled(stepper, half, ui.foreground().alpha_multiply(0.08));
-                    ui.action_group(stepper);
+                    ui.painter.rect_bordered(
+                        stepper,
+                        6.,
+                        ui.foreground().alpha_multiply(0.09),
+                        ui.foreground().alpha_multiply(0.10),
+                    );
                 }
                 (
                     [top.translated(vec2(0., half)), top],

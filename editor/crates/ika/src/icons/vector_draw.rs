@@ -36,13 +36,14 @@ pub fn draw_with_stylesheet(
         && extent.max_element() <= 512.
         && color.is_finite()
     {
-        let sampling = if density >= 2. {
+        let cache_density = crate::snapped_cache_scale(density);
+        let sampling = if cache_density >= 2. {
             TileSampling::CachedMask
         } else {
             TileSampling::CachedMask4x
         };
         let scale = sampling.scale();
-        let size = extent
+        let size = (logical * cache_density)
             .round()
             .max(Vec2::ONE)
             .to_array()

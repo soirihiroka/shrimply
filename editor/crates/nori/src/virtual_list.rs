@@ -249,8 +249,24 @@ impl VirtualList {
         transform: Affine2,
         pointer: Option<Vec2>,
     ) -> Option<(slider::Frame, Option<Instant>)> {
-        if self.limit <= 0. || viewport.size().min_element() <= 0. {
+        if viewport.size().min_element() <= 0. {
             self.detach();
+            return None;
+        }
+        let overscroll = if self.behavior.displace_content {
+            self.overscroll()
+        } else {
+            0.
+        };
+        let limit = self.limit;
+        let offset = self.offset;
+        let scrollable_extent = self.viewport;
+        let overlay = &mut self.overlay;
+        overlay.viewport = Some(viewport);
+        overlay.transform = transform;
+        if limit <= 0. {
+            overlay.bar = None;
+            overlay.origin = None;
             return None;
         }
         let [top, bottom] = bar_insets;
@@ -261,16 +277,25 @@ impl VirtualList {
             Vec2::new(viewport.max.x, max_y),
         );
         let style = theme.scrollbar_style(0., false);
-        let overlay = &mut self.overlay;
-        overlay.viewport = Some(viewport);
-        overlay.transform = transform;
+        // Represent the scrollable safe area rather than any obscured under-chrome region.
+        let scrollable = if scrollable_extent > 0. {
+            scrollable_extent
+        } else {
+            bar_bounds.height()
+        };
+        let stretch = overscroll.abs() * 2.5;
+        let value = if overscroll < 0. {
+            offset + stretch
+        } else {
+            offset
+        };
         overlay.bar = Some(Scrollbar {
             axis: Axis::Vertical,
             layout: theme.scrollbar_layout(),
             bounds: bar_bounds,
-            content_length: (viewport.height() + self.limit).into(),
-            viewport_length: viewport.height().into(),
-            value: self.offset.into(),
+            content_length: f64::from(scrollable + limit + stretch),
+            viewport_length: f64::from(scrollable),
+            value: f64::from(value),
             color: style.thumb,
             outline_color: style.outline,
             state: slider::idle_state(),
@@ -389,14 +414,14 @@ impl VirtualList {
         }
         if let Some(bounce) = self.bounce {
             let elapsed = now.saturating_duration_since(bounce.started_at);
-            if elapsed >= nori_theme::EDGE_BOUNCE_PEAK && bounce.sample(elapsed).abs() <= 0.05 {
+            if elapsed >= nori_theme::EDGE_BOUNCE_PEAK && bounce.sample(elapsed).abs() <= 0.25 {
                 self.bounce = None;
                 return false;
             }
             return true;
         }
         let delta = (self.rebound.value() as f32 - self.refresh_rest).abs();
-        if !self.rebound.pending() && delta <= 0.05 {
+        if !self.rebound.pending() && delta <= 0.25 {
             if delta > 0.0 {
                 self.rebound = Transition::new(f64::from(self.refresh_rest));
             }
@@ -476,7 +501,8 @@ impl VirtualList {
             if momentum {
                 self.momentum_absorbed = true;
             }
-            if (!rebounding || momentum)
+            if (momentum || !self.behavior.displace_content)
+                && (!rebounding || momentum)
                 && self.behavior.overshoot_limit.is_some()
                 && self.refresh_rest == 0.0
                 && self.pull == 0.0
@@ -558,6 +584,16 @@ impl VirtualList {
     pub fn end_momentum(&mut self) {
         self.momentum_absorbed = false;
         self.velocity.clear();
+    }
+
+    /// Arrest active edge bounce or inertia when fingers touch down again on a trackpad.
+    pub fn catch_scroll(&mut self) {
+        self.momentum_absorbed = false;
+        self.velocity.clear();
+        if let Some(bounce) = self.bounce.take() {
+            let current = bounce.sample(Instant::now().saturating_duration_since(bounce.started_at));
+            self.rebound = Transition::new(f64::from(current));
+        }
     }
 
     /// Compute the visible rows, including the partially visible first and last rows.

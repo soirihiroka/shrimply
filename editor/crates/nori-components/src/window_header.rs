@@ -1,7 +1,7 @@
 use crate::{
     Button, ButtonStyle, Frame, Icon, Role, Theme,
     button::Radius,
-    canvas::{Rect, Stroke, ika_rect},
+    canvas::{Rect, Stroke},
 };
 use ika::layout::flow::Justify;
 use nori::adaptive::{Item, aligned_row, row};
@@ -172,19 +172,52 @@ impl<'a> WindowHeader<'a> {
 }
 
 impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
-    /// Give a related set of toolbar actions one shared surface, keeping
-    /// each button's pointer, keyboard and accessibility target independent.
-    pub fn action_group(&self, bounds: Rect) -> Radius {
+    /// Give a related set of toolbar actions one shared glass surface that
+    /// zooms together with its icons on press, while keeping each button's
+    /// pointer, keyboard and accessibility target independent.
+    pub fn action_group(
+        &mut self,
+        bounds: Rect,
+        draw: impl FnOnce(&mut Self, Radius),
+    ) {
         if !self.theme.header_style().glass_actions {
-            return Radius::Style;
+            draw(self, Radius::Style);
+            return;
         }
-        crate::glass_handle::paint_lens(
-            self.painter.canvas(),
-            ika_rect(bounds),
-            self.colors().panel.alpha_multiply(0.18),
-            nori_theme::GlassHandleStyle::LIQUID.refraction,
+        let surface_hit = self.surface_bounds(self.hit_bounds(bounds));
+        let owns_capture = self
+            .controls
+            .captured_bounds()
+            .is_some_and(|target| !crate::math::is_empty(crate::math::clipped(target, Some(surface_hit))));
+        let pressed = self.is_interactive()
+            && self.controls.is_top_modal()
+            && self.pointer.pressed
+            && owns_capture
+            && self
+                .pointer
+                .position
+                .is_some_and(|p| self.hit_bounds(bounds).contains(p));
+        let scale = self.group_press_scale(
+            bounds,
+            pressed,
+            self.theme.button_appearance().spatial_timing,
+            1.06,
         );
-        Radius::Full
+        self.with_scale_around(bounds.center(), scale, |ui| {
+            let radius = bounds.size().min_element() * 0.5;
+            let active = ui.theme.window_active();
+            ui.action_pill_surface(bounds, radius, 1.);
+            ui.with_scope(
+                |s| s.action_group_inset = 3.5,
+                |ui| {
+                    if active {
+                        draw(ui, Radius::Full);
+                    } else {
+                        ui.with_opacity_layer(None, 0.45, |ui| draw(ui, Radius::Full));
+                    }
+                },
+            );
+        });
     }
 }
 

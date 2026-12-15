@@ -1,7 +1,7 @@
 use super::chrome::MATERIAL_DIALOG_RADIUS;
 use super::math::{
-    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, NAVIGATION, OVERSHOOT_MAX_DISTANCE,
-    REBOUND, SHEET,
+    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, MACOS_SHEET_CLOSE, MACOS_SHEET_OPEN,
+    NAVIGATION, OVERSHOOT_MAX_DISTANCE, REBOUND, SHEET,
 };
 use super::{
     ButtonAppearance, ButtonStyle, CaptionStyle, DismissPlacement, DropdownIndicator,
@@ -308,26 +308,23 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
     },
     modal: ModalStyle {
         transition: ModalTransition::SlideFromTop,
-        motion: SHEET,
-        exit: Timing {
-            duration: Duration::from_millis(120),
-            easing: panko_interpolation::ease_out_cubic,
-        },
+        motion: MACOS_SHEET_OPEN,
+        exit: MACOS_SHEET_CLOSE,
         shadow: 12.,
         scrim_opacity: 0.32,
         ..ModalStyle::DEFAULT
     },
     scroll_behavior: ScrollBehavior {
-        overshoot_limit: Some(120.0),
-        refresh_threshold: 72.0,
+        overshoot_limit: Some(92.0),
+        refresh_threshold: 52.0,
         pull_multiplier: 0.55,
         displace_content: true,
         rebound: APPLE_REBOUND,
     },
     stepper: StepperStyle::Vertical {
-        size: Vec2::new(20., 28.),
+        size: Vec2::new(20., 24.),
         spacing: 4.,
-        arrow: 12.,
+        arrow: 10.,
     },
     scrollbar_layout: ScrollbarLayout {
         thickness: [6., 10.],
@@ -416,7 +413,7 @@ pub(crate) fn palette(
                 view_bg: color(0xffffff, 0x1e1e1e),
                 view_fg: foreground,
                 alternate_bg: color(0xededed, 0x252525),
-                button_bg: color(0xffffff, 0x363636),
+                button_bg: foreground.alpha_multiply(if dark { 0.14 } else { 0.08 }),
                 button_fg: foreground,
                 border: color(0xd5d5d5, 0x3c3c3c),
                 accent_bg: color(0x007aff, 0x0a84ff),
@@ -459,7 +456,7 @@ pub(crate) fn typography(style: Style) -> Arc<Typography> {
                     .into_iter()
                     .fold(
                         Typography::new(body.clone())
-                            .label(body.clone())
+                            .label(body.clone().weight(FontWeight::Medium))
                             .supporting(body.clone().size(11.0)),
                         |typography, (level, size)| {
                             typography.heading(

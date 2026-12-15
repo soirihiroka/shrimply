@@ -69,8 +69,10 @@ pub(crate) fn draw(
     glyph: RefreshGlyph,
     override_metrics: Option<(f32, f32)>,
 ) {
+    let pulling_top = effect.overscroll > 0.0 && (effect.pull_progress > 0.0 || effect.refreshing);
     if override_metrics.is_none()
         && effect.overscroll != 0.0
+        && !pulling_top
         && (surface.is_transparent() || effect.overscroll < 0.0)
     {
         painter.edge(effect.overscroll, foreground);

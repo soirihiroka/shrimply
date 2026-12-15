@@ -77,7 +77,7 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
     fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
         let (title, action) = (self.button.label, self.button.action);
         let slots = ui.is_visible_padded(slot, 4.0).then(|| self.slots(slot));
-        let (_, ink) = ui.paint_button(self.button, slot);
+        let (_, ink, _) = ui.paint_button(self.button, slot);
         if let Some(target) = ui.last_target(action) {
             target.value = Some(self.value.into());
         }

@@ -77,10 +77,10 @@ pub(crate) const APPLE_SPRING: Timing = Timing {
     easing: |t| damped_response(0.38 * t, 22.0, 0.72),
 };
 
-// Apple NSScrollView/UIScrollView elastic rubber-band spring-back.
+// Apple NSScrollView/UIScrollView elastic rubber-band spring-back (critically damped, smooth).
 pub(crate) const APPLE_REBOUND: Timing = Timing {
-    duration: Duration::from_millis(420),
-    easing: |t| damped_response(0.42 * t, 17.5, 0.90),
+    duration: Duration::from_millis(400),
+    easing: |t| critical(16.0 * 0.40 * t),
 };
 
 /// Apple UIScrollView/NSScrollView asymptotic rubber-band resistance curve.
@@ -103,8 +103,8 @@ pub fn rubber_band_inverse(overscroll: f32, limit: f32, coefficient: f32) -> f32
 }
 
 /// Time to peak for [`edge_bounce`] (`1 / EDGE_BOUNCE_OMEGA`).
-pub const EDGE_BOUNCE_PEAK: Duration = Duration::from_millis(85);
-const EDGE_BOUNCE_OMEGA: f32 = 12.0;
+pub const EDGE_BOUNCE_PEAK: Duration = Duration::from_millis(68);
+const EDGE_BOUNCE_OMEGA: f32 = 14.5;
 
 /// Critically damped impulse response for momentum impacting a scroll boundary.
 /// `velocity` is signed logical px/s (positive at top edge, negative at bottom edge).
@@ -131,6 +131,17 @@ pub(crate) const SHEET: Timing = Timing {
         let phase = std::f64::consts::TAU * t * 180. / 115.;
         critical(phase)
     },
+};
+
+// macOS AppKit NSSheetMoveHelper / NSWindow.beginSheet timing curves:
+// CoreAnimation default S-curve on slide-down (~280ms) and ease-in-out on slide-up (~220ms).
+pub(crate) const MACOS_SHEET_OPEN: Timing = Timing {
+    duration: Duration::from_millis(280),
+    easing: |t| f64::from(panko_interpolation::cubic_bezier(t as f32, 0.25, 0.1, 0.25, 1.0)),
+};
+pub(crate) const MACOS_SHEET_CLOSE: Timing = Timing {
+    duration: Duration::from_millis(220),
+    easing: |t| f64::from(panko_interpolation::cubic_bezier(t as f32, 0.42, 0.0, 0.58, 1.0)),
 };
 
 fn damped_response(elapsed: f64, frequency: f64, damping: f64) -> f64 {

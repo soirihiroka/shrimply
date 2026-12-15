@@ -142,8 +142,9 @@ impl RowGroup {
         if content.height() <= 0. {
             return;
         }
-        // Mounted cards outside the scroll viewport still own focus targets.
-        let visible = ui.hit_bounds(card).height() > 0.;
+        // Mounted cards outside the scroll viewport still own focus targets;
+        // check visual paint_bounds so cards remain painted while gliding under glass bars.
+        let visible = ui.paint_bounds(card).height() > 0.;
         if self.style.card_shadow && visible {
             // libadwaita %card in widgets/_misc.scss. Paint beneath the opaque fill.
             ui.painter.offset_shadows(

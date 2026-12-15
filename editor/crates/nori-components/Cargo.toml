@@ -17,3 +17,12 @@ nori-theme.workspace = true
 panko.workspace = true
 panko-geometry.workspace = true
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+nori-winit.workspace = true
+pollster = "1"
+winit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true

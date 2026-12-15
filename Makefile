@@ -239,9 +239,12 @@ nori-dev: dev-nori
 
 # make nori-slice ARGS="search adwaita dark focus 232x34 target/search.png"
 SLICE ?= slice
-.PHONY: nori-slice
+.PHONY: nori-slice nori-demo
 nori-slice: prepare-winit
 	@$(NORI_ENV) $(CARGO) run --locked -p nori-components --example $(SLICE) -- $(ARGS)
+
+nori-demo: prepare-winit
+	@$(NORI_ENV) $(CARGO) build --locked -p nori-components --example demo $(ARGS)
 
 -include editor/crates/ebi/web/wasm.mk
 NORI_WEB_TARGET := wasm32-unknown-unknown

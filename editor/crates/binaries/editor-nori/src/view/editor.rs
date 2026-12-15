@@ -221,8 +221,8 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             .as_ref()
             .map(nori_ui::text_entry::TextEntry::revision),
     );
-    editor.layers.header.draw(ui, bounds, &props, |ui, bounds| {
-        let start = leading + 6.0;
+    let mut paint = |ui: &mut Ui<'_>, bounds: Rect| {
+        let start = if leading <= 10.0 { 6.0 } else { leading + 6.0 };
         let end = ctx.size.x - trailing - 6.0;
         let has_status = editor.title.saving || editor.title.save_error.is_some();
         let middle_left = start + 120.0;
@@ -246,32 +246,33 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             .rect_filled(bounds, 0.0, ui.theme.colors.window_bg);
         let square = |x| Rect::from_xywh(x, bounds.center().y - BUTTON * 0.5, BUTTON, BUTTON);
         let group = Rect::from_min_max(square(start).min, square(start + 80.).max);
-        let radius = ui.action_group(group.outset(vec2(2., 2.)));
-        for (i, (action, name, label)) in [
-            (
-                Action::Inspector,
-                "sidebar-show-symbolic",
-                "Toggle Inspector",
-            ),
-            (Action::Timeline, "panel-bottom-symbolic", "Toggle Timeline"),
-            (
-                Action::Scopes,
-                "sidebar-show-right-symbolic",
-                "Toggle Scopes",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            ui.draw(
-                Button::new(&shrimply_i18n::text(label), action)
-                    .style(ButtonStyle::TEXT)
-                    .radius(radius)
-                    .selected(toggles[i])
-                    .child(Icon::new(name)),
-                square(start + i as f32 * 40.0),
-            );
-        }
+        ui.action_group(group.outset(vec2(2., 2.)), |ui, radius| {
+            for (i, (action, name, label)) in [
+                (
+                    Action::Inspector,
+                    "sidebar-show-symbolic",
+                    "Toggle Inspector",
+                ),
+                (Action::Timeline, "panel-bottom-symbolic", "Toggle Timeline"),
+                (
+                    Action::Scopes,
+                    "sidebar-show-right-symbolic",
+                    "Toggle Scopes",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.draw(
+                    Button::new(&shrimply_i18n::text(label), action)
+                        .style(ButtonStyle::TEXT)
+                        .radius(radius)
+                        .selected(toggles[i])
+                        .child(Icon::new(name)),
+                    square(start + i as f32 * 40.0),
+                );
+            }
+        });
         let middle = middle_right - middle_left;
         let (status_x, settings_x) = if title_width > 0.0 {
             (Some(title.left() - BUTTON), Some(title.right()))
@@ -339,5 +340,10 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
                 title,
             );
         }
-    });
+    };
+    if ui.theme.header_style().glass_actions {
+        paint(ui, bounds);
+    } else {
+        editor.layers.header.draw(ui, bounds, &props, paint);
+    }
 }

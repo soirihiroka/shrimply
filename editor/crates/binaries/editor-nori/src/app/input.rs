@@ -1439,7 +1439,7 @@ impl App {
             && matches!(self.screen, Screen::Launcher(_))
             && self
                 .launcher_layout(self.logical_size())
-                .projects
+                .project_viewport
                 .contains(point)
     }
 
@@ -1478,34 +1478,49 @@ impl App {
                 self.trackpad_update(phase, pan, 1.0, false);
                 return;
             }
+            let begin_momentum = |app: &mut Self| {
+                app.ui.trackpad_momentum = true;
+                if app.ui.trackpad.take().is_some() {
+                    app.end_pull(app.ui.dialog.is_some());
+                }
+            };
+            let begin_touch = |app: &mut Self| {
+                app.catch_trackpad();
+                app.ui.trackpad = app
+                    .ui
+                    .pointer
+                    .position
+                    .map(nori_ui::scale::ScrollGesture::new);
+            };
             #[cfg(target_os = "macos")]
-            {
-                match nori_winit::macos_scroll_phase() {
-                    nori_winit::MacScrollPhase::Momentum => {
-                        self.ui.trackpad_momentum = true;
-                        if self.ui.trackpad.take().is_some() {
-                            self.end_pull(self.ui.dialog.is_some());
-                        }
-                    }
-                    nori_winit::MacScrollPhase::Touch => {
-                        self.clear_momentum();
-                        if !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
-                            && (phase == TouchPhase::Started || self.ui.trackpad.is_none())
-                        {
-                            self.ui.trackpad = self
-                                .ui
-                                .pointer
-                                .position
-                                .map(nori_ui::scale::ScrollGesture::new);
-                        }
-                    }
-                    nori_winit::MacScrollPhase::Wheel => {
-                        self.clear_momentum();
-                        if self.ui.trackpad.take().is_some() {
-                            self.end_pull(true);
-                        }
+            match nori_winit::macos_scroll_phase() {
+                Some(nori_winit::MacScrollPhase::Momentum) => begin_momentum(self),
+                Some(nori_winit::MacScrollPhase::Touch) => {
+                    self.catch_trackpad();
+                    if !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                        && (phase == TouchPhase::Started || self.ui.trackpad.is_none())
+                    {
+                        begin_touch(self);
                     }
                 }
+                Some(nori_winit::MacScrollPhase::Wheel) => {
+                    self.clear_momentum();
+                    if self.ui.trackpad.take().is_some() {
+                        self.end_pull(true);
+                    }
+                }
+                None if phase == TouchPhase::Started => {
+                    let is_momentum = self
+                        .ui
+                        .last_trackpad_end
+                        .is_some_and(|ended| ended.elapsed() <= Duration::from_millis(80));
+                    if is_momentum {
+                        begin_momentum(self);
+                    } else {
+                        begin_touch(self);
+                    }
+                }
+                None => {}
             }
             #[cfg(not(target_os = "macos"))]
             if phase == TouchPhase::Started {
@@ -1513,18 +1528,11 @@ impl App {
                     .ui
                     .last_trackpad_end
                     .is_some_and(|ended| ended.elapsed() <= Duration::from_millis(40));
-                if !is_momentum {
-                    self.clear_momentum();
+                if is_momentum {
+                    begin_momentum(self);
+                } else {
+                    begin_touch(self);
                 }
-                self.ui.trackpad_momentum = is_momentum;
-                self.ui.trackpad = (!is_momentum)
-                    .then(|| {
-                        self.ui
-                            .pointer
-                            .position
-                            .map(nori_ui::scale::ScrollGesture::new)
-                    })
-                    .flatten();
             }
             if phase != TouchPhase::Cancelled
                 && let Some(origin) = self
@@ -1540,11 +1548,8 @@ impl App {
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                 let was_momentum = self.ui.trackpad_momentum;
-                #[cfg(not(target_os = "macos"))]
-                {
-                    self.ui.last_trackpad_end =
-                        (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
-                }
+                self.ui.last_trackpad_end =
+                    (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
                 self.ui.trackpad = None;
                 if was_momentum {
                     self.clear_momentum();
@@ -1820,6 +1825,16 @@ impl App {
         if std::mem::take(&mut self.ui.trackpad_momentum) {
             for (_, list) in self.scroll_lists() {
                 list.end_momentum();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn catch_trackpad(&mut self) {
+        let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
+        if was_momentum || self.ui.trackpad.is_none() {
+            for (_, list) in self.scroll_lists() {
+                list.catch_scroll();
             }
         }
     }

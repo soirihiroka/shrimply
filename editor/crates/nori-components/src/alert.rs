@@ -129,10 +129,12 @@ impl AlertDialog {
         let inner = inset_x(panel, s.inset);
         let mut y = panel.top() + s.top;
         if s.icon > 0. {
-            icon(
-                ui,
-                square_at(vec2(inner.center().x, y + s.icon / 2.), s.icon),
-            );
+            let icon_x = if s.centered {
+                inner.center().x
+            } else {
+                inner.left() + s.icon / 2.
+            };
+            icon(ui, square_at(vec2(icon_x, y + s.icon / 2.), s.icon));
             y += s.icon + 12.;
         }
         ui.window_handle(hbar(

@@ -26,8 +26,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn popover_surface(&self, panel: Rect, native: Option<DropdownSurface<'_>>) {
         let style = self.theme.dropdown_style();
         let canvas = self.painter.canvas();
-        self.painter
-            .offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
         if native.is_some() && style.glass.is_some() {
             // The desktop behind a separate swapchain is not our backdrop.
             self.painter.rect_filled(panel, style.radius, style.surface);
@@ -52,7 +50,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             native.is_some(),
         );
         self.painter
-            .stroke_inside(panel, style.radius, 1.0, style.border);
+            .offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
+        if style.glass.is_none() {
+            self.painter
+                .stroke_inside(panel, style.radius, 1.0, style.border);
+        }
     }
 }
 
@@ -434,12 +436,9 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let columns = MenuColumns {
             indicator: style.indicator_size + style.indicator_gap,
             leading: matches!(style.indicator, DropdownIndicator::Leading),
-            checks: if state.search.is_some() {
-                state.columns.checks
-            } else {
-                self.selected.is_some()
-                    || state.items.values().any(|item| item.check_role.is_some())
-            },
+            checks: self.selected.is_some()
+                || state.items.values().any(|item| item.check_role.is_some())
+                || (state.search.is_some() && state.columns.checks),
             semibold,
         };
         if state.columns != columns || !self.stable_labels {

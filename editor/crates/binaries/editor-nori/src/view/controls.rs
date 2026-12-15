@@ -45,6 +45,11 @@ pub(super) fn number_fields(
                 .tooltip("Lock proportions")
                 .disabled(!enabled)
                 .style(ButtonStyle::TEXT)
+                .radius(if ui.theme.style == nori_ui::Style::LiquidGlass {
+                    nori_ui::button::Radius::Full
+                } else {
+                    nori_ui::button::Radius::Style
+                })
                 .child(Icon::new(if locked {
                     "changes-prevent-symbolic"
                 } else {

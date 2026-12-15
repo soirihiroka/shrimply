@@ -33,14 +33,31 @@ pub enum ThumbDetail {
 pub struct GlassHandleStyle {
     pub resting: Vec2,
     pub expanded: Vec2,
+    /// Signed rim refraction factor in multiples of lens radius:
+    /// positive = convex outward flare (slider), negative = crystal ring (switch).
     pub refraction: f32,
+    /// Chromatic aberration fraction along the lens rim (0 for slider, >0 for switch).
+    pub dispersion: f32,
 }
 
 impl GlassHandleStyle {
-    pub const LIQUID: Self = Self {
-        resting: Vec2::new(24., 16.),
-        expanded: Vec2::new(30., 21.),
-        refraction: 1.2,
+    /// macOS 27 SwiftUI Slider thumb (`20x16` resting capsule, expanding ~1.55x
+    /// into a clear magnifying LiftLayer lens with outward lip flare and no aberration).
+    pub const SLIDER: Self = Self {
+        resting: Vec2::new(20., 16.),
+        expanded: Vec2::new(31., 24.),
+        refraction: 0.36,
+        dispersion: 0.0,
+    };
+
+    /// macOS 27 SwiftUI Form Switch thumb (`21x13` resting inside a `36x16` track,
+    /// expanding ~1.56x into Apple's centered LiftLayer droplet with crystal halo
+    /// and subtle chromatic rim dispersion).
+    pub const SWITCH: Self = Self {
+        resting: Vec2::new(21., 13.),
+        expanded: Vec2::new(33., 21.),
+        refraction: -0.34,
+        dispersion: 0.24,
     };
 
     pub fn size(self, press: f32) -> Vec2 {
@@ -102,7 +119,13 @@ impl ScaleStyle {
                 };
             }
             Style::LiquidGlass => {
-                let glass = GlassHandleStyle::LIQUID;
+                let glass = GlassHandleStyle::SLIDER;
+                style.thickness = 6.;
+                style.fine_thickness = 8.;
+                style.track = palette
+                    .foreground
+                    .alpha_multiply(if palette.dark { 0.18 } else { 0.10 });
+                style.highlight = palette.primary;
                 style.size = glass.size(press);
                 // Reserve the expanded thumb once. Pressing must never move its center.
                 style.track_inset = (glass.expanded.x - glass.resting.x) / 2.;

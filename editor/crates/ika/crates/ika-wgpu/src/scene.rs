@@ -76,6 +76,7 @@ use crate::shaders::{
 struct Draw {
     indices: Range<u32>,
     kind: DrawKind,
+    screen_bounds: [u32; 4],
 }
 
 enum DrawKind {
@@ -931,7 +932,13 @@ impl GpuRenderer {
                         } else {
                             Coverage::Translucent
                         };
-                        append_draw(draws, indices, self.white.clone(), coverage);
+                        append_draw(
+                            draws,
+                            indices,
+                            self.white.clone(),
+                            coverage,
+                            materials::geometry_screen_rect(geometry, region),
+                        );
                         continue;
                     }
                     let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
@@ -981,6 +988,7 @@ impl GpuRenderer {
                                     image,
                                     pipeline: pipeline.clone(),
                                 },
+                                screen_bounds: materials::geometry_screen_rect(geometry, region),
                             });
                             continue;
                         }
@@ -1074,7 +1082,13 @@ impl GpuRenderer {
                     } else {
                         Coverage::from_primitive(geometry)
                     };
-                    append_draw(draws, indices, image, coverage);
+                    append_draw(
+                        draws,
+                        indices,
+                        image,
+                        coverage,
+                        materials::geometry_screen_rect(geometry, region),
+                    );
                 }
                 Command::Mesh { geometry, mesh } => {
                     let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
@@ -1133,6 +1147,7 @@ impl GpuRenderer {
                     draws.push(Draw {
                         indices,
                         kind: DrawKind::Mesh(program),
+                        screen_bounds: materials::geometry_screen_rect(geometry, region),
                     });
                 }
                 Command::Stroke { geometry, stroke } => {
@@ -1153,6 +1168,7 @@ impl GpuRenderer {
                     draws.push(Draw {
                         indices: start..start + Stroke::VERTICES_PER_POINT,
                         kind: DrawKind::Stroke { path, points },
+                        screen_bounds: materials::geometry_screen_rect(geometry, region),
                     });
                 }
                 Command::Tile {
@@ -1283,7 +1299,13 @@ impl GpuRenderer {
                     } else {
                         Coverage::Translucent
                     };
-                    append_draw(draws, indices, image, coverage);
+                    append_draw(
+                        draws,
+                        indices,
+                        image,
+                        coverage,
+                        materials::geometry_screen_rect(geometry, region),
+                    );
                 }
                 Command::Material {
                     geometry,
@@ -1304,9 +1326,13 @@ impl GpuRenderer {
                         region,
                     )?;
                     if !indices.is_empty() {
+                        let screen_bounds = prepared
+                            .bounds
+                            .unwrap_or_else(|| materials::geometry_screen_rect(geometry, region));
                         draws.push(Draw {
                             indices,
                             kind: DrawKind::Material(Box::new(prepared)),
+                            screen_bounds,
                         });
                     }
                 }
@@ -1376,9 +1402,12 @@ impl GpuRenderer {
                             opacity,
                             (child_target.origin, view),
                         )?;
+                        let screen_bounds =
+                            materials::region_rect_in_pass(region, child_region, 2);
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
                             kind: DrawKind::Material(Box::new(prepared)),
+                            screen_bounds,
                         });
                         continue;
                     }
@@ -1387,6 +1416,7 @@ impl GpuRenderer {
                         None => Arc::new(self.bind_image(&self.sampler, &view)),
                     };
                     if inherited {
+                        let bounds = materials::region_rect_in_pass(region, child_region, 2);
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
                             kind: DrawKind::BackdropLayer {
@@ -1394,8 +1424,9 @@ impl GpuRenderer {
                                 seed: frame.composite(1., region, region, region)?,
                                 texture: image,
                                 opacity,
-                                bounds: materials::region_rect_in_pass(region, child_region, 2),
+                                bounds,
                             },
+                            screen_bounds: bounds,
                         });
                     } else {
                         append_draw(
@@ -1403,6 +1434,7 @@ impl GpuRenderer {
                             frame.composite(opacity, region, child_region, child_target)?,
                             image,
                             Coverage::Opaque,
+                            materials::region_rect_in_pass(region, child_region, 2),
                         );
                     }
                 }
@@ -1871,6 +1903,7 @@ fn append_draw(
     indices: Range<u32>,
     texture: Arc<wgpu::BindGroup>,
     coverage: Coverage,
+    screen_bounds: [u32; 4],
 ) {
     if indices.is_empty() {
         return;
@@ -1885,10 +1918,12 @@ fn append_draw(
         && *previous_coverage == coverage
     {
         last.indices.end = indices.end;
+        last.screen_bounds = materials::rect_union(last.screen_bounds, screen_bounds);
     } else {
         draws.push(Draw {
             indices,
             kind: DrawKind::Geometry { texture, coverage },
+            screen_bounds,
         });
     }
 }

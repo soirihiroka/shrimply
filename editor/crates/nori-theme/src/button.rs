@@ -39,6 +39,14 @@ impl ButtonStyle {
         variant: ButtonVariant::Action,
         ..Self::TEXT
     };
+    pub const ACTION_PRIMARY: Self = Self {
+        variant: ButtonVariant::Action,
+        color: ButtonColor::Primary,
+    };
+    pub const ACTION_ERROR: Self = Self {
+        variant: ButtonVariant::Action,
+        color: ButtonColor::Error,
+    };
     pub const TOOL: Self = Self {
         variant: ButtonVariant::Tool,
         ..Self::TEXT
@@ -96,7 +104,7 @@ pub trait ButtonPainter {
         raised: bool,
     );
     fn fill(&mut self, color: Color);
-    fn lens(&mut self, tint: Color, refraction: f32);
+    fn glass(&mut self, style: crate::GlassStyle, shadow: f32);
     fn state_layer(&mut self);
     fn outline(&mut self, color: Color, width: f32);
 }
@@ -110,7 +118,8 @@ pub(crate) fn themed_button(
     let ButtonStyle { variant, color } = input.style;
     let raised = variant == ButtonVariant::Surface;
     let tonal = colors.tonal_surface && (raised || input.state.selected);
-    let contained = variant == ButtonVariant::Contained;
+    let contained = variant == ButtonVariant::Contained
+        || (variant == ButtonVariant::Action && color != ButtonColor::Neutral);
     let (background, foreground) = match color {
         ButtonColor::Primary if contained => (colors.primary, colors.on_primary),
         ButtonColor::Primary => (colors.surface, colors.primary),

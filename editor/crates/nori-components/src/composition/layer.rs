@@ -407,9 +407,12 @@ impl<A: Copy + Eq + Hash> Content<A> {
         self.subscription.attach(frame.controls);
         let scale = frame.painter.canvas().pixel_scale();
         let snapped = (bounds.min * scale).round() / scale;
-        let visible = frame.hit_bounds(Rect::from_min_size(snapped, bounds.size()));
+        let slot = Rect::from_min_size(snapped, bounds.size());
+        let visible = frame.hit_bounds(slot);
+        let paint_visible = frame.paint_bounds(slot);
         let scope = FrameScope {
             clip: None,
+            paint_viewport: None,
             scroll_viewport: None,
             modal_transform: Affine2::IDENTITY,
             ..frame.controls.scope
@@ -442,7 +445,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
                 .controls
                 .emit_targets(self.translate_targets(parent_scope, snapped));
         }
-        if !is_empty(visible) {
+        if !is_empty(paint_visible) {
             self.paint_last(frame, snapped, None);
         }
     }
@@ -460,7 +463,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
         let scale = parent.pixel_scale();
         // Crop the backing allocation, but keep the full logical bounds in
         // the key. A scrolling child can fill the same viewport at many offsets.
-        let visible = frame.hit_bounds(bounds);
+        let visible = frame.paint_bounds(bounds);
         if is_empty(visible) {
             return;
         }

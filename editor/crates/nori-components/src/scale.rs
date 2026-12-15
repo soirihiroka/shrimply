@@ -248,6 +248,12 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         } else {
             style.thickness
         };
+        let raw_size = if matches!(style.detail, ThumbDetail::Glass(_)) {
+            let wobble = frame.jelly_scale(self.action, self.axis.coordinate(center - bounds.min));
+            vec2(style.size.x * wobble.x, style.size.y * wobble.y)
+        } else {
+            style.size
+        };
         let painter = &frame.painter;
         let bar = |from: f32, to: f32, ink| {
             if to > from {
@@ -270,11 +276,13 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             bar(style.track_inset, length - style.track_inset, style.track);
             bar(style.track_inset, extent, style.highlight);
         }
-        let size = orient(style.size.x, style.size.y).min(bounds.size());
+        let size = orient(raw_size.x, raw_size.y).min(bounds.size());
         let thumb = Rect::from_center_size(center, size);
         let radius = size.min_element() * 0.5;
         if let ThumbDetail::Glass(glass) = style.detail {
-            GlassHandle::new(glass, style.thumb, press).paint(painter.canvas(), thumb, 1.);
+            GlassHandle::new(glass, style.thumb, press)
+                .settings(frame.theme.glass_settings())
+                .paint(painter.canvas(), thumb, 1.);
         } else {
             let canvas = painter.canvas();
             canvas.offset_shadow(ika_rect(thumb), radius, vec2(0., 2.), 0., 4., style.shadow);

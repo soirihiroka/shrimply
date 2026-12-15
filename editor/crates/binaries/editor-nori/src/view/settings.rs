@@ -9,7 +9,7 @@ use crate::app::{
 use ika::fonts::typography::HeadingLevel;
 use ika::layout::flow::Justify;
 use nori_ui::{
-    Button, ButtonColor, ButtonStyle, ButtonVariant, Icon, Label, Pointer, Theme as _,
+    Button, ButtonStyle, Icon, Label, Pointer, Theme as _,
     button::Radius,
     canvas::sp,
     layout::{Item, column, row, row_content},
@@ -266,8 +266,9 @@ pub(crate) fn draw(
                 let response = if export || footer_action {
                     let index = dialog.choices.len() - 1;
                     let submit = &dialog.choices[index];
+                    let label = ui.scratch.text(&submit.label);
                     SheetResponse::confirm(
-                        Button::new(&submit.label, Action::Choice(index)).disabled(!submit.enabled),
+                        Button::new(label, Action::Choice(index)).disabled(!submit.enabled),
                         Action::Dismiss,
                     )
                 } else if config {
@@ -275,11 +276,25 @@ pub(crate) fn draw(
                 } else {
                     SheetResponse::Close(Action::Dismiss)
                 };
-                let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
+                let sheet = nori_ui::Sheet::with_content(
+                    ui,
+                    bounds,
+                    bounds,
+                    false,
+                    response,
+                    |ui, content, edge_insets| {
+                        draw_sheet_page(
+                            dialog,
+                            ui,
+                            bounds,
+                            content,
+                            edge_insets,
+                            appearance,
+                            footer_action,
+                        );
+                    },
+                );
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
-                let insets =
-                    sheet_scrollbar_insets(sheet.content, bounds, ui.colors().dialog_radius);
-                draw_page(dialog, ui, sheet.content, insets, appearance, footer_action);
             } else {
                 let mut slide = std::mem::take(&mut dialog.slide);
                 let mut page = dialog.navigation;
@@ -333,40 +348,91 @@ fn navigation(
     let panel = dialog.panel.as_ref().expect("settings modal");
     if let Some(area) = sidebar {
         let color = ui.colors().sidebar;
-        let background = if theme.style == Style::LiquidGlass {
-            color.alpha_multiply(if theme.colors.dark { 0.82 } else { 0.68 })
+        let background = if theme.glass_style().is_some() {
+            color.alpha_multiply(if theme.colors.dark { 0.28 } else { 0.22 })
         } else {
             color
         };
         ui.painter.rect_filled(area, 0., background);
     }
-    let response = panel.header_action.filter(|_| detail.is_some()).map_or(
+    let header_action = panel.header_action.filter(|_| detail.is_some());
+    let response = header_action.map_or(
         nori_ui::SheetResponse::Close(Action::Dismiss),
         |index| {
             let choice = &dialog.choices[index];
+            let label = ui.scratch.text(&choice.label);
             nori_ui::SheetResponse::Secondary {
                 dismiss: Action::Dismiss,
-                action: Button::new(&choice.label, Action::Choice(index)).disabled(!choice.enabled),
+                action: Button::new(label, Action::Choice(index)).disabled(!choice.enabled),
             }
         },
     );
-    let hide_title = sidebar.is_some() && theme.sheet_style().sidebar_search.is_some();
-    let mut sheet =
-        nori_ui::Sheet::with_response(ui, bounds, detail.unwrap_or(bounds), hide_title, response);
+    let show_detail = detail.is_some();
+    let mut sheet = nori_ui::Sheet::with_content(
+        ui,
+        bounds,
+        detail.unwrap_or(bounds),
+        false,
+        response,
+        |ui, content, edge_insets| {
+            if show_detail {
+                draw_sheet_page(
+                    dialog,
+                    ui,
+                    bounds,
+                    content,
+                    edge_insets,
+                    appearance,
+                    false,
+                );
+            }
+        },
+    );
     if let Some(mut nav) = sidebar {
         if detail.is_none() {
             nav.max.y = sheet.content.bottom();
         }
         draw_sidebar(dialog, ui, nav, sheet.header, detail.is_none());
     }
-    if detail.is_some() {
+    if show_detail {
         if sidebar.is_none() {
             sheet.back_button(ui, Action::SettingsBack);
         }
-        nori_ui::Sheet::title(ui, sheet.header, &dialog.title, theme.colors.window_bg);
-        let insets = sheet_scrollbar_insets(sheet.content, bounds, ui.colors().dialog_radius);
-        draw_page(dialog, ui, sheet.content, insets, appearance, false);
+        if sidebar.is_some() && theme.style == Style::LiquidGlass {
+            nori_ui::Sheet::leading_title(
+                ui,
+                sheet.header.outset(vec2(-PAGE_SIDE_PADDING - 4., 0.)),
+                &dialog.title,
+                theme.colors.window_bg,
+            );
+        } else {
+            nori_ui::Sheet::title(ui, sheet.header, &dialog.title, theme.colors.window_bg);
+        }
     }
+}
+
+fn draw_sheet_page(
+    dialog: &mut Dialog,
+    ui: &mut Ui<'_>,
+    bounds: Rect,
+    content: Rect,
+    edge_insets: [f32; 2],
+    appearance: Appearance,
+    footer_action: bool,
+) {
+    let safe = nori_ui::ScrollView::new(content)
+        .edge_insets(edge_insets[0], edge_insets[1])
+        .safe_viewport();
+    let insets = sheet_scrollbar_insets(safe, bounds, ui.colors().dialog_radius);
+    draw_page(
+        dialog,
+        ui,
+        content,
+        edge_insets,
+        insets,
+        appearance,
+        footer_action,
+    );
 }
 
 fn sheet_scrollbar_insets(content: Rect, bounds: Rect, radius: f32) -> [f32; 2] {
@@ -589,65 +655,14 @@ fn draw_sidebar_page(
     compact: bool,
     grouped: bool,
 ) {
-    let theme = ui.theme;
-    let liquid_glass = theme.style == Style::LiquidGlass;
     let page = &panel.pages[index];
-    let selected = !compact && page.page == panel.category;
-    let mut button =
-        Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(if grouped {
-            0.
-        } else if liquid_glass {
-            9.
-        } else {
-            theme.radius.min(8.0)
-        }));
-    if !compact {
-        button = button.selected(selected);
+    let mut item = nori_ui::SidebarItem::new(&page.label, Action::Choice(index), &page.icon)
+        .selected(!compact && page.page == panel.category)
+        .grouped(grouped);
+    if let Some(base) = panko::parse_css_color(&page.color) {
+        item = item.accent(base);
     }
-    if selected && liquid_glass {
-        button = button
-            .variant(ButtonVariant::Contained)
-            .color(ButtonColor::Primary);
-    }
-    button.draw_with(ui, slot, |painter, bounds, color| {
-        let icon_size = if grouped {
-            30.
-        } else if liquid_glass {
-            20.
-        } else {
-            ICON_SIZE
-        };
-        let bounds = if liquid_glass {
-            slot.outset(vec2(-7., 0.))
-        } else {
-            bounds
-        };
-        let [symbol, label] = row(
-            bounds,
-            if liquid_glass { 6. } else { PAGE_SIDE_PADDING },
-            [
-                Item::square(icon_size),
-                Item::stretch(vec2(0.0, bounds.height())),
-            ],
-        );
-        let icon = Icon::new(&page.icon);
-        let icon = match (grouped, liquid_glass, panko::parse_css_color(&page.color)) {
-            (true, _, Some(base)) => {
-                let accent = panko::Color::<f32>::from(base);
-                let (surface, ink) = if theme.colors.dark {
-                    (panko::Color::BLACK, panko::Color::WHITE)
-                } else {
-                    (panko::Color::WHITE, panko::Color::BLACK)
-                };
-                icon.circle(surface.lerp(accent, if theme.colors.dark { 0.46 } else { 0.21 }))
-                    .color(accent.lerp(ink, if theme.colors.dark { 0.68 } else { 0.42 }))
-            }
-            (_, true, Some(base)) => icon.tile(base),
-            _ => icon,
-        };
-        icon.paint(painter, symbol, color);
-        painter.system_text_ellipsized(label, &page.label, FontId::body(), color);
-    });
+    ui.draw(item, slot);
 }
 
 fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
@@ -887,6 +902,7 @@ fn draw_page(
     dialog: &mut Dialog,
     ui: &mut Ui<'_>,
     content: Rect,
+    edge_insets: [f32; 2],
     bar_insets: [f32; 2],
     appearance: Appearance,
     footer_action: bool,
@@ -920,6 +936,7 @@ fn draw_page(
     };
     let view = nori_ui::ScrollView::new(content)
         .padding(vec2(side_padding, 0.0))
+        .edge_insets(edge_insets[0], edge_insets[1])
         .scrollbar_insets(bar_insets[0], bar_insets[1]);
     let viewport = view.content;
     let heading = FontId::body().semibold();
@@ -1433,13 +1450,15 @@ fn draw_row(
                 draw_controls(ui, choices, controls, slot, title, subtitle);
             };
             match controls.as_slice() {
-                [RowControl::Button { choice, .. } | RowControl::Toggle { choice, .. }] => {
+                [RowControl::Toggle { choice, checked }] => {
                     let option = &choices[*choice];
-                    let action = Action::Choice(*choice);
-                    if matches!(controls[0], RowControl::Toggle { .. }) {
-                        ui.row_feedback(action, &option.label, slot, !option.enabled);
-                    }
-                    ui.with_activation_area(action, slot, draw);
+                    nori_ui::Switch::new(title, Action::Choice(*choice))
+                        .checked(*checked)
+                        .disabled(!option.enabled)
+                        .show_row(ui, slot, subtitle);
+                }
+                [RowControl::Button { choice, .. }] => {
+                    ui.with_activation_area(Action::Choice(*choice), slot, draw);
                 }
                 _ => draw(ui),
             }

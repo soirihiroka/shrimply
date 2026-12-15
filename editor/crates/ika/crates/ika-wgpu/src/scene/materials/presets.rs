@@ -25,11 +25,22 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// Refract across the full curved cross-section of a capsule, including
-    /// its center. Large panels instead keep a flat reading surface.
-    pub fn lens(self) -> Material<'static> {
+    /// Refract across a capsule with smoothly animated optical strength in `0..=1`
+    /// and optional chromatic dispersion (`0..=1`; 0 for sliders, >0 for switches).
+    pub fn lens_with_dispersion(self, strength: f32, dispersion: f32) -> Material<'static> {
         let mut m = self.material();
         m.inputs[2][0] = 1.;
+        m.inputs[2][1] = dispersion.clamp(0., 1.);
+        m.inputs[2][2] = strength.clamp(0., 1.);
+        m
+    }
+
+    /// Smoothly feathered vertical edge pocket (macOS `NSScrollPocket`):
+    /// transitions seamlessly from sharp backdrop at the inner edge to blurred + veiled under chrome.
+    pub fn edge_pocket(self, top: bool, strength: f32) -> Material<'static> {
+        let mut m = self.material();
+        m.inputs[2][2] = strength.clamp(0., 1.);
+        m.inputs[2][3] = if top { 1. } else { -1. };
         m
     }
 
@@ -49,7 +60,7 @@ impl Glass {
         let backdrop = if self.blur > 0. {
             Backdrop::Gaussian {
                 sigma: self.blur,
-                displacement: self.refraction,
+                displacement: self.refraction.abs(),
             }
         } else {
             Backdrop::Raw
@@ -59,6 +70,7 @@ impl Glass {
             &[
                 self.tint.to_array(),
                 [self.blur, self.refraction, radius, continuous],
+                [0., 0., 1., 0.],
             ],
             Some(backdrop),
         )

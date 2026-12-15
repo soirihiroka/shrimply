@@ -48,7 +48,14 @@ const _: () = assert!(
 struct BlurPlan {
     size: [u32; 2],
     sigma: f32,
+    uv_bounds: [f32; 4],
     scissors: [[u32; 4]; 2],
+}
+
+pub(super) fn geometry_screen_rect(geometry: &Geometry, region: Region) -> [u32; 4] {
+    let origin = gpu::u32_vec2(region.origin);
+    let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
+    screen_rect(points, 1., region.size)
 }
 
 fn screen_rect(points: [Vec2; 4], pad: f32, region_size: [u32; 2]) -> [u32; 4] {
@@ -99,7 +106,7 @@ fn rects_overlap(a: [u32; 4], b: [u32; 4]) -> bool {
         && b[1] < a[1].saturating_add(a[3])
 }
 
-fn rect_union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+pub(super) fn rect_union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     if a[2] == 0 || a[3] == 0 {
         return b;
     }
@@ -118,6 +125,7 @@ fn blur_plan(
     region_size: [u32; 2],
     sigma: f32,
     displacement: f32,
+    uv_bounds: [f32; 4],
 ) -> Option<BlurPlan> {
     let size = gpu::u32_vec2(region_size);
     let pad = Vec2::splat(displacement.max(0.) + 2.);
@@ -157,6 +165,7 @@ fn blur_plan(
     Some(BlurPlan {
         size: blur_size,
         sigma,
+        uv_bounds,
         scissors: [horizontal, vertical],
     })
 }
@@ -459,6 +468,33 @@ impl Renderer {
         let origin = gpu::u32_vec2(region.origin);
         let points =
             gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
+        let mut inputs =
+            std::array::from_fn(|row| material.inputs.get(row).copied().unwrap_or_default());
+        let is_glass = material.wgsl.len() == GLASS.len()
+            && (std::ptr::eq(material.wgsl.as_ptr(), GLASS.as_ptr()) || material.wgsl == GLASS);
+        let mut uv_bounds = [0., 0., 1., 1.];
+        let mut has_uv_clip = false;
+        if is_glass && inputs[2][3].abs() > 0.5 {
+            // Clamp backdrop Gaussian sampling strictly inside edge-pocket bounds
+            // (preserving vertical bleed into scrolling content on the open inner side)
+            // so adjacent sidebars, rails, or dark modal scrims never bleed in.
+            let size = gpu::u32_vec2(region.size).max(Vec2::ONE);
+            let inv = size.recip();
+            let min = points.into_iter().reduce(Vec2::min).unwrap_or(Vec2::ZERO);
+            let max = points.into_iter().reduce(Vec2::max).unwrap_or(size);
+            let pad = Vec2::splat(1.5);
+            let lo = ((min + pad) * inv).clamp(Vec2::ZERO, Vec2::ONE);
+            let hi = ((max - pad).max(min) * inv).clamp(lo, Vec2::ONE);
+            let top_edge = inputs[2][3] > 0.0;
+            uv_bounds = [
+                lo.x,
+                if top_edge { lo.y } else { 0.0 },
+                hi.x,
+                if top_edge { 1.0 } else { hi.y },
+            ];
+            inputs[3] = uv_bounds;
+            has_uv_clip = true;
+        }
         let (blur_sigma, area, bounds, copy_bounds) = match material.backdrop {
             Some(Backdrop::Gaussian {
                 sigma,
@@ -466,7 +502,8 @@ impl Renderer {
             }) if sigma > 0. => {
                 let sigma = sigma.clamp(0., 128.);
                 let displacement = displacement.max(0.);
-                let plan = blur_plan(points, region.size, sigma, displacement);
+                let padded_disp = displacement * 1.15;
+                let plan = blur_plan(points, region.size, sigma, padded_disp, uv_bounds);
                 let support = (3. * sigma).ceil();
                 let step = (support / 24.).max(1.);
                 let taps = (support / step).ceil();
@@ -474,20 +511,17 @@ impl Renderer {
                     sigma,
                     plan,
                     Some(screen_rect(points, 2., region.size)),
-                    screen_rect(points, displacement + taps * step + 6., region.size),
+                    screen_rect(points, padded_disp + taps * step + 6., region.size),
                 )
             }
             Some(_) => {
-                let is_glass = material.wgsl.len() == GLASS.len()
-                    && (std::ptr::eq(material.wgsl.as_ptr(), GLASS.as_ptr())
-                        || material.wgsl == GLASS);
                 if is_glass {
-                    let refraction = material.inputs[1][1].clamp(0., 128.);
+                    let refraction = material.inputs[1][1].abs().clamp(0., 128.);
                     (
                         0.,
                         None,
                         Some(screen_rect(points, 2., region.size)),
-                        screen_rect(points, refraction + 4., region.size),
+                        screen_rect(points, refraction * 1.15 + 4., region.size),
                     )
                 } else {
                     (0., None, None, [0, 0, region.size[0], region.size[1]])
@@ -506,8 +540,9 @@ impl Renderer {
             region.size,
             material.wgsl,
             Output::for_surface(material),
-            std::array::from_fn(|row| material.inputs.get(row).copied().unwrap_or_default()),
+            inputs,
             blur_sigma,
+            has_uv_clip,
             None,
             values,
         )?;
@@ -711,6 +746,7 @@ impl Renderer {
             output,
             inputs,
             0.,
+            false,
             Some(layer),
             buffer,
         )?;
@@ -763,6 +799,7 @@ impl Renderer {
         output: Output,
         inputs: [[f32; 4]; 6],
         blur_sigma: f32,
+        has_uv_clip: bool,
         layer: Option<wgpu::TextureView>,
         values: Option<wgpu::Buffer>,
     ) -> Result<Prepared, String> {
@@ -792,10 +829,15 @@ impl Renderer {
             })?
         };
         let [width, height] = size.map(|value| value as f32);
+        let backdrop_flag = if backdrop {
+            if has_uv_clip { 2. } else { 1. }
+        } else {
+            0.
+        };
         let uniforms = SurfaceUniforms::new(
             inputs,
             [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
-            [width.recip(), height.recip(), flag(backdrop), blur_sigma],
+            [width.recip(), height.recip(), backdrop_flag, blur_sigma],
         );
         let start = self.input_bytes.len();
         let offset =
@@ -971,7 +1013,7 @@ impl<'a> FlatFrame<'a> {
         let mut snapshot: Option<Arc<scratch::Target>> = None;
         let mut index = first_backdrop;
         loop {
-            let batch_end = backdrop_batch_end(&pass.draws, index);
+            let batch_end = backdrop_batch_end(&pass.draws, index, pass.size);
             let next_backdrop = pass.draws[batch_end..]
                 .iter()
                 .position(Draw::reads_backdrop)
@@ -1084,7 +1126,7 @@ impl<'a> FlatFrame<'a> {
         }
         let mut index = first_backdrop;
         loop {
-            let batch_end = backdrop_batch_end(&pass.draws, index);
+            let batch_end = backdrop_batch_end(&pass.draws, index, pass.size);
             let next_backdrop = pass.draws[batch_end..]
                 .iter()
                 .position(Draw::reads_backdrop)
@@ -1166,6 +1208,9 @@ impl<'a> FlatFrame<'a> {
             };
 
         for (idx, draw) in batch.iter().enumerate() {
+            if !draw.reads_backdrop() {
+                continue;
+            }
             match &draw.kind {
                 DrawKind::Material(material) => {
                     let Some(plan) = material.blur.as_ref() else {
@@ -1173,7 +1218,7 @@ impl<'a> FlatFrame<'a> {
                     };
                     let compatible = group_size == Some(plan.size)
                         && group.iter().all(|(_, _, prev)| {
-                            prev.sigma == plan.sigma
+                            (prev.sigma == plan.sigma && prev.uv_bounds == plan.uv_bounds)
                                 || !rects_overlap(prev.scissors[0], plan.scissors[0])
                         });
                     if !compatible {
@@ -1223,13 +1268,17 @@ impl<'a> FlatFrame<'a> {
     ) {
         let mut state = self.buffers.begin(pass);
         for (draw, blurred) in batch.iter().zip(filtered) {
-            self.draw_backdrop(
-                pass,
-                &mut state,
-                draw,
-                backdrop,
-                blurred.as_ref().map(|target| &target.view),
-            );
+            if draw.reads_backdrop() {
+                self.draw_backdrop(
+                    pass,
+                    &mut state,
+                    draw,
+                    backdrop,
+                    blurred.as_ref().map(|target| &target.view),
+                );
+            } else {
+                self.draw_draws(pass, &mut state, std::slice::from_ref(draw));
+            }
         }
         self.draw_draws(pass, &mut state, trailing);
     }
@@ -1251,6 +1300,7 @@ impl<'a> FlatFrame<'a> {
                             .image_bind(|| gpu.bind_image(&gpu.sampler, &backdrop.view)),
                         coverage: Coverage::Opaque,
                     },
+                    screen_bounds: [0; 4],
                 };
                 self.render(
                     encoder,
@@ -1472,21 +1522,23 @@ impl<'a> FlatFrame<'a> {
     }
 }
 
-fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
+fn can_batch_backdrop(existing: &[Draw], candidate: &Draw, pass_size: [u32; 2]) -> bool {
     let Some(cand_bounds) = candidate.backdrop_bounds() else {
         return false;
     };
+    let cand_copy = candidate.backdrop_copy_bounds(pass_size);
     let cand_blur = candidate.material().and_then(|m| m.blur.as_ref());
     for prev in existing {
-        let Some(prev_bounds) = prev.backdrop_bounds() else {
-            return false;
-        };
-        if rects_overlap(prev_bounds, cand_bounds) {
+        if let Some(prev_bounds) = prev.backdrop_bounds() {
+            if rects_overlap(prev_bounds, cand_bounds) {
+                return false;
+            }
+        } else if rects_overlap(prev.screen_bounds, cand_copy) {
             return false;
         }
         if let (Some(a), Some(b)) = (prev.material().and_then(|m| m.blur.as_ref()), cand_blur)
             && a.size == b.size
-            && a.sigma != b.sigma
+            && (a.sigma != b.sigma || a.uv_bounds != b.uv_bounds)
             && rects_overlap(a.scissors[1], b.scissors[1])
         {
             return false;
@@ -1495,15 +1547,22 @@ fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
     true
 }
 
-fn backdrop_batch_end(draws: &[Draw], start: usize) -> usize {
+fn backdrop_batch_end(draws: &[Draw], start: usize, pass_size: [u32; 2]) -> usize {
+    if draws[start].backdrop_bounds().is_none() {
+        return start + 1;
+    }
+    let mut last_backdrop = start;
     let mut end = start + 1;
-    while end < draws.len() && draws[end].reads_backdrop() {
-        if !can_batch_backdrop(&draws[start..end], &draws[end]) {
-            break;
+    while end < draws.len() {
+        if draws[end].reads_backdrop() {
+            if !can_batch_backdrop(&draws[start..end], &draws[end], pass_size) {
+                break;
+            }
+            last_backdrop = end;
         }
         end += 1;
     }
-    end
+    last_backdrop + 1
 }
 
 fn set_local_transform(inputs: &mut [[f32; 4]; 6], to_local: Affine2, origin: Vec2) {

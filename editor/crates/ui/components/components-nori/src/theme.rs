@@ -36,13 +36,14 @@ pub fn activate_with(style: Style, dark: bool, options: ThemeColors) -> Theme {
     shared::set_platform_palette(tokens.palette);
     shared::set_accent(override_color);
     nori::button::set_appearance(tokens.button);
-    Theme::from_tokens(style, tokens, shared::current())
+    Theme::from_tokens(style, tokens, shared::current()).with_glass_settings(options.glass)
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct ThemeColors {
     pub accent: Option<Color<u8>>,
     pub material: Option<[panko::perceptual::material::Expressive; 2]>,
+    pub glass: nori_theme::GlassSettings,
 }
 
 impl ThemeColors {
@@ -50,6 +51,7 @@ impl ThemeColors {
         static ENV: LazyLock<ThemeColors> = LazyLock::new(|| ThemeColors {
             accent: environment_color("SHRIMPLY_NORI_PRIMARY"),
             material: None,
+            glass: nori_theme::GlassSettings::default(),
         });
         *ENV
     }

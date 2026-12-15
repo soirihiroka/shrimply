@@ -119,6 +119,7 @@ pub struct Draw {
     pub animating: bool,
     pub ripple: Option<RippleDraw>,
     pub content_bounds: Rect,
+    pub scale: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -211,7 +212,8 @@ impl Button {
         let scale = self.scale.get_or_insert_with(|| Transition::new(1.0));
         let scaling = !scale.is_settled(scale_target)
             && scale.advance(clock(), scale_target, appearance.spatial_timing);
-        let size = config.bounds.size() * scale.value() as f32;
+        let scale_value = scale.value() as f32;
+        let size = config.bounds.size() * scale_value;
         let center = config.bounds.center();
         let bounds = Rect::from_min_max(center - size * 0.5, center + size * 0.5);
         let radius_limit = bounds.width().min(bounds.height()) * 0.5;
@@ -265,7 +267,8 @@ impl Button {
                 || rounding
                 || ripple.is_some_and(|ripple| ripple.animating),
             ripple,
-            content_bounds: content_bounds(bounds, config.style, config.padding),
+            content_bounds: content_bounds(config.bounds, config.style, config.padding),
+            scale: scale_value,
         }
     }
 }

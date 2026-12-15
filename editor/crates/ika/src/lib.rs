@@ -32,6 +32,17 @@ pub mod svg_brush;
 #[cfg(feature = "video")]
 pub use ika_video as video;
 
+#[cfg(any(feature = "icon-draw", feature = "portable-text"))]
+pub(crate) fn snapped_cache_scale(scale: f32) -> f32 {
+    if scale <= 1.0 {
+        1.0
+    } else if (scale * 4.0).fract() == 0.0 {
+        scale
+    } else {
+        (scale * 2.0).ceil() * 0.5
+    }
+}
+
 #[cfg(any(
     feature = "overlay",
     feature = "icon-draw",

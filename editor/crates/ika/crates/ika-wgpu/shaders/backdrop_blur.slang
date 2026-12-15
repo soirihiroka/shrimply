@@ -31,6 +31,10 @@ float4 fragment(BlurVertex pixel) : SV_Target {
     let scale = pixel.axis == 1u
         ? src_size.y * blur_input.viewport.y
         : src_size.x * blur_input.viewport.x;
+    let uv_clip = blur_input.parameters_and_bounds[3];
+    let uv_bounds = (blur_input.viewport.z > 1.5 && uv_clip.z > uv_clip.x && uv_clip.w > uv_clip.y)
+        ? uv_clip
+        : float4(0.0, 0.0, 1.0, 1.0);
     return gaussian_axis(
         source,
         source_sampler,
@@ -38,6 +42,7 @@ float4 fragment(BlurVertex pixel) : SV_Target {
         blur_input.viewport.w * scale,
         axis,
         false,
-        true
+        true,
+        uv_bounds
     );
 }

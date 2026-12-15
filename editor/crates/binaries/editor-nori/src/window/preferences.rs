@@ -23,15 +23,26 @@ impl Drop for AbortOnDrop {
 }
 
 #[cfg(target_os = "macos")]
-struct MacColorObserver(
-    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
-);
+struct MacObservers {
+    colors:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+    display:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+    theme:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+}
 
 #[cfg(target_os = "macos")]
-impl Drop for MacColorObserver {
+impl Drop for MacObservers {
     fn drop(&mut self) {
         unsafe {
-            objc2_foundation::NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref());
+            objc2_foundation::NSNotificationCenter::defaultCenter()
+                .removeObserver(self.colors.as_ref());
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .removeObserver(self.display.as_ref());
+            objc2_foundation::NSDistributedNotificationCenter::defaultCenter()
+                .removeObserver(self.theme.as_ref());
         }
     }
 }
@@ -61,13 +72,14 @@ pub struct Preferences {
     pub dark: Option<bool>,
     pub accent: Option<Color<u8>>,
     pub material: Option<[Expressive; 2]>,
+    pub glass: nori_ui::theme::GlassSettings,
     pub text: TextOptions,
     #[cfg(target_os = "linux")]
     _monitor: Option<AbortOnDrop>,
     #[cfg(target_os = "linux")]
     portal: PortalSettings,
     #[cfg(target_os = "macos")]
-    _observer: MacColorObserver,
+    _observer: MacObservers,
     #[cfg(windows)]
     windows: Option<WindowsColorWatcher>,
 }
@@ -103,7 +115,7 @@ impl Preferences {
                 )
             });
         #[cfg(target_os = "macos")]
-        let observer = watch_macos_colors(proxy.clone());
+        let observer = watch_macos_preferences(proxy.clone());
         #[cfg(windows)]
         let windows = watch_windows_colors(proxy.clone());
         #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -119,6 +131,10 @@ impl Preferences {
             dark: None,
             accent: None,
             material: None,
+            #[cfg(target_os = "macos")]
+            glass: macos_glass_settings(),
+            #[cfg(not(target_os = "macos"))]
+            glass: nori_ui::theme::GlassSettings::default(),
             text: TextOptions::default(),
             #[cfg(target_os = "linux")]
             _monitor: monitor,
@@ -135,8 +151,9 @@ impl Preferences {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn reload_accent(&mut self, dark: bool) {
+    pub fn reload_macos(&mut self, dark: bool) {
         self.accent = macos_accent(dark);
+        self.glass = macos_glass_settings();
     }
 
     #[cfg(windows)]
@@ -262,16 +279,21 @@ impl Preferences {
 }
 
 #[cfg(target_os = "macos")]
-fn watch_macos_colors(proxy: EventLoopProxy<Event>) -> MacColorObserver {
+fn watch_macos_preferences(proxy: EventLoopProxy<Event>) -> MacObservers {
     use block2::RcBlock;
-    use objc2_app_kit::NSSystemColorsDidChangeNotification;
-    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use objc2_app_kit::{
+        NSSystemColorsDidChangeNotification, NSWorkspace,
+        NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    };
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, ns_string,
+    };
     use std::ptr::NonNull;
 
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
         let _ = proxy.send_event(Event::WindowPreferences);
     });
-    let observer = unsafe {
+    let colors = unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(NSSystemColorsDidChangeNotification),
             None,
@@ -279,7 +301,49 @@ fn watch_macos_colors(proxy: EventLoopProxy<Event>) -> MacColorObserver {
             &block,
         )
     };
-    MacColorObserver(observer)
+    let display = unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+                None,
+                &block,
+            )
+    };
+    let theme = unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(ns_string!("AppleInterfaceThemeChangedNotification")),
+            None,
+            None,
+            &block,
+        )
+    };
+    MacObservers {
+        colors,
+        display,
+        theme,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_glass_settings() -> nori_ui::theme::GlassSettings {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSUserDefaults, ns_string};
+
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let raw = defaults.doubleForKey(ns_string!("NSGlassTintAmount"));
+    let tint = if raw.is_finite() {
+        raw.clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let reduce_transparency = NSWorkspace::sharedWorkspace()
+        .accessibilityDisplayShouldReduceTransparency();
+    nori_ui::theme::GlassSettings {
+        tint,
+        reduce_transparency,
+    }
 }
 
 #[cfg(target_os = "macos")]

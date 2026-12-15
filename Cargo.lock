@@ -5163,9 +5163,14 @@ dependencies = [
  "nori-input",
  "nori-signals",
  "nori-theme",
+ "nori-winit",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "panko",
  "panko-geometry",
+ "pollster",
  "unicode-segmentation",
+ "winit",
 ]
 
 [[package]]

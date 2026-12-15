@@ -63,6 +63,7 @@ pub(super) fn draw(
         .then_some(dialog.back_preview)
         .flatten();
     modal(dialog, vec2(360., height))
+        .opaque()
         .back_preview(modal_back)
         .background(ui.colors().background)
         .show(ui, body, pointer, |ui, panel| {

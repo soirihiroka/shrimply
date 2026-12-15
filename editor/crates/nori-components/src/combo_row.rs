@@ -123,7 +123,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
             }
             self.button
                 .style(ButtonStyle::SURFACE)
-                .radius(Radius::Fixed(9.))
+                .radius(crate::text_field::entry_radius(
+                    &ui.theme,
+                    Radius::Fixed(9.),
+                ))
         } else {
             self.button
         };

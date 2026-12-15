@@ -12,6 +12,7 @@ pub struct TextField<'a> {
     entry: &'a mut TextEntry,
     placeholder: &'a str,
     focused: bool,
+    focus_progress: Option<f32>,
     autofocus: bool,
     search: bool,
     font: FontId,
@@ -29,6 +30,7 @@ impl<'a> TextField<'a> {
             entry,
             placeholder: "",
             focused: false,
+            focus_progress: None,
             autofocus: false,
             search: false,
             inline: false,
@@ -200,6 +202,20 @@ impl<'a> TextField<'a> {
             frame.controls.request_focus(action);
         }
         self.focused = mount || frame.controls.focused() == Some(action);
+        let focus_timing = nori_theme::Timing {
+            duration: Duration::from_millis(if self.focused { 180 } else { 140 }),
+            easing: nori::animation::ease_out_cubic,
+        };
+        let (focus_progress, _, _) = frame.control_transitions(
+            action,
+            label,
+            nori_theme::ButtonState {
+                selected: self.focused,
+                ..Default::default()
+            },
+            [focus_timing; 3],
+        );
+        self.focus_progress = Some(if mount { 1.0 } else { focus_progress });
         self.entry.geometry = Some(EntryGeometry {
             bounds,
             content: self.text_bounds(bounds, &frame.theme),
@@ -276,11 +292,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             0.
         } else {
             if !self.inline {
+                let focus_t = self.focus_progress.unwrap_or(f32::from(self.focused));
                 frame.paint_entry(
                     bounds,
                     style,
                     self.background.unwrap_or(style.background),
-                    self.focused,
+                    focus_t,
                     1.,
                 );
             }
@@ -335,23 +352,50 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         bounds: Rect,
         style: nori_theme::EntryStyle,
         background: Color,
-        focused: bool,
+        focus_progress: f32,
         amount: f32,
     ) {
         use nori_theme::Shape;
         let short = bounds.size().min_element();
-        let shape = match style.shape {
-            Shape::Rounded(r) => corners(r.min(short * 0.5), short, false),
-            Shape::Continuous(r) => corners(r, short, true),
-            Shape::Capsule => corners(short * 0.5, short, false),
+        let make_shape = |extra: f32| match style.shape {
+            Shape::Rounded(r) => corners(
+                (r + extra).min((short + extra * 2.) * 0.5),
+                short + extra * 2.,
+                false,
+            ),
+            Shape::Continuous(r) => corners(r + extra, short + extra * 2., true),
+            Shape::Capsule => corners((short + extra * 2.) * 0.5, short + extra * 2., false),
         };
+        let shape = make_shape(0.);
         let canvas = self.painter.canvas();
         let rect = ika_rect(bounds);
-        canvas.rect(rect, shape, background.alpha_multiply(amount));
-        if focused {
-            self.field_focus(bounds, [shape; 2], style, amount);
-        } else if !style.border.is_transparent() {
-            canvas.border(rect, shape, 1., style.border.alpha_multiply(amount));
+        if matches!(style.shape, Shape::Capsule)
+            && self.theme.header_style().glass_actions
+            && !self.controls.in_modal()
+        {
+            self.action_pill_surface(bounds, short * 0.5, amount);
+        } else {
+            canvas.rect(rect, shape, background.alpha_multiply(amount));
+        }
+        let focus = focus_progress.clamp(0., 1.);
+        if focus < 0.999 && !style.border.is_transparent() {
+            canvas.border(
+                rect,
+                shape,
+                1.,
+                style.border.alpha_multiply((1. - focus) * amount),
+            );
+        }
+        if focus > 0.001 {
+            // macOS NSFocusRing animates inward onto the field edge while fading in.
+            let expand = if self.theme.header_style().glass_actions {
+                (1. - focus) * 5.0
+            } else {
+                0.
+            };
+            let focus_bounds = bounds.outset(Vec2::splat(expand));
+            let focus_shape = make_shape(expand);
+            self.field_focus(focus_bounds, [focus_shape; 2], style, focus * amount);
         }
     }
 
@@ -443,6 +487,21 @@ impl<'a, A> EditableLabel<'a, A> {
     }
 }
 
+pub(crate) fn entry_radius(
+    theme: &impl Theme,
+    fallback: crate::button::Radius,
+) -> crate::button::Radius {
+    if theme.button_appearance().pressed_radius.is_some() {
+        return fallback;
+    }
+    match theme.entry_style(false).shape {
+        nori_theme::Shape::Rounded(r) | nori_theme::Shape::Continuous(r) => {
+            crate::button::Radius::Fixed(r)
+        }
+        nori_theme::Shape::Capsule => crate::button::Radius::Full,
+    }
+}
+
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for EditableLabel<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let content = TextField::content_bounds(bounds);
@@ -479,13 +538,16 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for EditableLabel<'_, A> {
                 .alpha_multiply(if self.disabled { 0.5 } else { 1. });
         if !self.inline {
             let amount = frame.edit_transition(action, edit);
-            let button = Button::new(label, action).disabled(self.disabled).style(
+            let mut button = Button::new(label, action).disabled(self.disabled).style(
                 if self.number.is_some() {
                     ButtonStyle::SURFACE
                 } else {
                     ButtonStyle::TEXT
                 },
             );
+            // Match the entry's corner radius so fields never change shape on click
+            // outside Material Expressive's intentional shape morphing.
+            button = button.radius(entry_radius(&frame.theme, crate::button::Radius::Style));
             if amount < 1. {
                 color = frame.button_surface(&button, bounds, state, 1. - amount).1;
             }
@@ -494,7 +556,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for EditableLabel<'_, A> {
                 let focused = self.draft.as_ref().is_none_or(|(draft, action, _)| {
                     draft.geometry.is_none() || frame.controls.focused() == Some(*action)
                 });
-                frame.paint_entry(bounds, style, style.background, focused, amount);
+                frame.paint_entry(bounds, style, style.background, f32::from(focused), amount);
             }
         }
         let mut measured_value = None;

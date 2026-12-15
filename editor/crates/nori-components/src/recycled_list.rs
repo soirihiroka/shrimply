@@ -28,6 +28,13 @@ impl<A, K, T> Default for RecycledList<A, K, T> {
     }
 }
 
+fn edge_margins(view: ScrollView) -> (f32, f32) {
+    (
+        (view.content.top() - view.viewport.top()).max(0.0),
+        (view.viewport.bottom() - view.content.bottom()).max(0.0),
+    )
+}
+
 impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> RecycledList<A, K, T> {
     crate::setters!(overscan: usize);
 
@@ -42,13 +49,13 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
     fn render_slots(
         &mut self,
         ui: &mut Frame<'_, A, T>,
-        viewport: Rect,
+        view: ScrollView,
         visible: std::ops::Range<usize>,
         mut item_rect: impl FnMut(Rect, usize) -> Rect,
         mut props: impl FnMut(usize) -> K,
         mut render: impl FnMut(&mut Frame<'_, A, T>, usize, Rect),
     ) {
-        ScrollView::new(viewport).clip(ui, |ui, content| {
+        view.clip(ui, |ui, content| {
             let mount = ui.controls.mount().cloned();
             if let Some(mount) = mount {
                 let active_len = self
@@ -78,7 +85,7 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
     pub fn show_uniform(
         &mut self,
         ui: &mut Frame<'_, A, T>,
-        viewport: Rect,
+        view: impl Into<ScrollView>,
         scroll: &mut VirtualList,
         count: usize,
         row_height: f32,
@@ -87,20 +94,26 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         props: impl FnMut(usize) -> K,
         render: impl FnMut(&mut Frame<'_, A, T>, usize, Rect),
     ) {
+        let view = view.into();
+        let behavior = ui.theme.scroll_behavior();
+        scroll.set_scroll_behavior(behavior);
         let total = (count as f32 * row_height - gap).max(0.0);
-        scroll.set_extent(total, viewport.height());
-        let offset = scroll.displaced_offset(ui.theme.scroll_behavior()) - leading_space;
-        let visible = if count == 0 || row_height <= 0.0 || viewport.height() <= 0.0 {
+        scroll.set_extent(total, view.content.height());
+        let offset = scroll.displaced_offset(behavior) - leading_space;
+        let (top_margin, bottom_margin) = edge_margins(view);
+        let visible = if count == 0 || row_height <= 0.0 || view.viewport.height() <= 0.0 {
             0..0
         } else {
-            let start = (offset / row_height).floor().max(0.0) as usize;
-            let end = ((offset + viewport.height()) / row_height).ceil().max(0.0) as usize;
+            let start = ((offset - top_margin) / row_height).floor().max(0.0) as usize;
+            let end = ((offset + view.content.height() + bottom_margin) / row_height)
+                .ceil()
+                .max(0.0) as usize;
             start.saturating_sub(self.overscan).min(count)..(end + self.overscan).min(count)
         };
         let item_height = (row_height - gap).max(0.0);
         self.render_slots(
             ui,
-            viewport,
+            view,
             visible,
             |content, index| {
                 Rect::from_min_size(
@@ -120,7 +133,7 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
     pub fn show_variable(
         &mut self,
         ui: &mut Frame<'_, A, T>,
-        viewport: Rect,
+        view: impl Into<ScrollView>,
         scroll: &mut VirtualList,
         heights: &mut VariableHeights,
         count: usize,
@@ -130,12 +143,22 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         props: impl FnMut(usize) -> K,
         render: impl FnMut(&mut Frame<'_, A, T>, usize, Rect),
     ) {
+        let view = view.into();
+        let behavior = ui.theme.scroll_behavior();
+        scroll.set_scroll_behavior(behavior);
+        let (top_margin, bottom_margin) = edge_margins(view);
+        let visual_window = |off: f32| {
+            let start = (off - top_margin).max(0.0);
+            let end = (off + view.content.height() + bottom_margin).max(start);
+            (start, end - start)
+        };
         heights.reset(count, estimated_height, gap);
         let first_visible = heights.index_at(scroll.offset());
-        let visible = heights.visible_range(scroll.offset(), viewport.height(), self.overscan);
+        let (start, span) = visual_window(scroll.offset());
+        let visible = heights.visible_range(start, span, self.overscan);
         let mut anchor_delta = 0.0;
         for index in visible.clone() {
-            let measured = measure(index, viewport.width());
+            let measured = measure(index, view.content.width());
             let delta = heights.set(index, measured);
             if index < first_visible {
                 anchor_delta += delta;
@@ -144,12 +167,13 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         if anchor_delta != 0.0 {
             scroll.offset = (scroll.offset + anchor_delta).max(0.0);
         }
-        scroll.set_extent(heights.total(), viewport.height());
-        let offset = scroll.displaced_offset(ui.theme.scroll_behavior());
-        let visible = heights.visible_range(offset.max(0.0), viewport.height(), self.overscan);
+        scroll.set_extent(heights.total(), view.content.height());
+        let offset = scroll.displaced_offset(behavior);
+        let (start, span) = visual_window(offset);
+        let visible = heights.visible_range(start, span, self.overscan);
         self.render_slots(
             ui,
-            viewport,
+            view,
             visible,
             |content, index| {
                 Rect::from_min_size(

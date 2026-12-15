@@ -122,7 +122,13 @@ impl SwitchDrag {
 
     pub fn fraction(&self) -> Option<f32> {
         self.dragging.then(|| {
-            let travel = (self.track.width() - self.track.height()).max(1.);
+            // Wide capsule-thumb switches (macOS Liquid Glass 36x16) travel
+            // one third of their track width rather than `width - height`.
+            let travel = if self.track.width() > self.track.height() * 2. {
+                (self.track.width() / 3.).max(1.)
+            } else {
+                (self.track.width() - self.track.height()).max(1.)
+            };
             (0.5 + (self.last_x - self.track.center().x) / travel).clamp(0., 1.)
         })
     }

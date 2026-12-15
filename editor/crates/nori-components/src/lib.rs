@@ -31,6 +31,8 @@ pub use row_group::RowGroup;
 pub mod scale;
 mod sheet;
 pub use sheet::{NavigationSlide, Sheet, SheetResponse};
+mod sidebar_item;
+pub use sidebar_item::SidebarItem;
 mod spin_row;
 pub mod spinner;
 pub use spin_row::SpinRow;
@@ -61,7 +63,7 @@ pub use composition::{
 pub use dropdown::{Dropdown, DropdownItems, DropdownOption, DropdownState};
 pub use label::{Label, Readout};
 pub use list_item::ListItem;
-pub use modal::{BackPreview, Modal};
+pub use modal::{BackPreview, Modal, ModalState};
 pub use nori::input::drag;
 pub use nori::virtual_list::{RecyclePool, ScrollInput, VariableHeights, VirtualList};
 pub use nori_frame as frame;

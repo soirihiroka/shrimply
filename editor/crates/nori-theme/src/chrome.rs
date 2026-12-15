@@ -164,18 +164,20 @@ impl AlertStyle {
             }
             Style::LiquidGlass => {
                 alert.width = [260., 320.];
-                alert.icon = if short { 0. } else { 64. };
-                alert.radius = 24.;
+                alert.centered = false;
+                alert.icon = if short { 0. } else { 52. };
+                alert.radius = 26.;
+                alert.inset = 20.;
                 alert.top = 20.;
                 alert.title_size = 15.;
-                alert.title_weight = FontWeight::Semibold;
+                alert.title_weight = FontWeight::Bold;
                 alert.title_gap = 6.;
                 alert.body_size = 13.;
                 alert.line_height = 17.;
                 alert.responses = Responses::Stacked;
                 alert.response_inset = 18.;
-                alert.response_height = 30.;
-                alert.response_gap = 8.;
+                alert.response_height = 32.;
+                alert.response_gap = 10.;
                 alert.response_radius = Radius::Full;
             }
         }

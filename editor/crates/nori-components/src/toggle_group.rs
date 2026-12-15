@@ -35,24 +35,43 @@ where
     I: ExactSizeIterator<Item = (Button<'a, A>, Icon<'a>)>,
 {
     fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
-        if self.items.len() == 0 {
+        let count = self.items.len();
+        if count == 0 {
             return;
         }
-        let colors = ui.theme.toggle_group_colors();
+        let group_style = ui.theme.toggle_group_style();
         let radius = ui.theme.button_appearance().radius;
-        let padding = 3_f32.min(bounds.size().min_element() * 0.5);
-        let bounds = if let Some((bg, _)) = colors {
-            ui.painter.rect_filled(bounds, radius, bg);
+        let padding = if group_style.is_some_and(|s| s.separator.is_some()) {
+            0.
+        } else {
+            3_f32.min(bounds.size().min_element() * 0.5)
+        };
+        let bounds = if let Some(style) = group_style {
+            ui.painter.rect_filled(bounds, radius, style.track);
             inset_xy(bounds, padding, padding)
         } else {
             bounds
         };
-        let width = bounds.width() / self.items.len() as f32;
+        let width = bounds.width() / count as f32;
         let role = if self.tabs {
             Role::Tab
         } else {
             Role::RadioButton
         };
+        if let Some(sep) = group_style.and_then(|s| s.separator) {
+            let inset = (bounds.height() * 0.22).min(5.);
+            for index in 1..count {
+                if index == self.selected || index - 1 == self.selected {
+                    continue;
+                }
+                let x = (bounds.left() + index as f32 * width).round();
+                ui.painter.rect_filled(
+                    Rect::from_xywh(x, bounds.top() + inset, 1., bounds.height() - 2. * inset),
+                    0.,
+                    sep,
+                );
+            }
+        }
         let mut group = None;
         for (index, (button, icon)) in self.items.enumerate() {
             let action = button.action;
@@ -64,16 +83,22 @@ where
             );
             let selected = index == self.selected;
             let mut button = button.role(role).style(ButtonStyle::TEXT);
-            if let Some((_, active)) = colors {
+            if let Some(style) = group_style {
                 let r = (radius - padding).max(0.);
-                if selected && ui.is_visible_padded(slot, 6.0) {
-                    ui.painter.offset_shadows(
-                        slot,
-                        r,
-                        Color::<f32>::BLACK,
-                        &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
-                    );
-                    ui.painter.rect_filled(slot, r, active);
+                if selected {
+                    if let Some(fill) = style.active {
+                        if ui.is_visible_padded(slot, 6.0) {
+                            ui.painter.offset_shadows(
+                                slot,
+                                r,
+                                Color::<f32>::BLACK,
+                                &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
+                            );
+                            ui.painter.rect_filled(slot, r, fill);
+                        }
+                    } else {
+                        button = button.style(ButtonStyle::PRIMARY);
+                    }
                 }
                 button = button
                     .radius(Radius::Fixed(r))

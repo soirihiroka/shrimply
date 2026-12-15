@@ -324,7 +324,7 @@ pub fn draw_content(
     glyphs: Option<&FontSpecimen>,
     google: bool,
     foreground: Color,
-    elapsed: Duration,
+    (elapsed, spinner_style): (Duration, nori_ui::theme::SpinnerStyle),
 ) {
     let canvas = painter.canvas();
     let specimen_area = Rect::from_xywh(
@@ -337,11 +337,12 @@ pub fn draw_content(
         glyphs.draw_centered(canvas, specimen_area, foreground);
     } else {
         let size = Vec2::splat(SPINNER_SIZE);
-        spinner::draw(
+        spinner::draw_styled(
             canvas,
             Rect::from_min_size(specimen_area.center() - size / 2.0, size),
             foreground,
             elapsed,
+            spinner_style,
         );
     }
 

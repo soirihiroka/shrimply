@@ -32,7 +32,15 @@ use std::{
 pub struct ScrollView {
     pub(crate) viewport: Rect,
     pub content: Rect,
+    pub(crate) padding: Vec2,
+    pub(crate) edge_insets: [f32; 2],
     pub(crate) bar_insets: [f32; 2],
+}
+
+impl From<Rect> for ScrollView {
+    fn from(viewport: Rect) -> Self {
+        Self::new(viewport)
+    }
 }
 
 impl ScrollView {
@@ -40,12 +48,28 @@ impl ScrollView {
         Self {
             viewport,
             content: viewport,
+            padding: Vec2::ZERO,
+            edge_insets: [0., 0.],
             bar_insets: [0., 0.],
         }
     }
 
+    fn update_content(&mut self) {
+        self.content = crate::math::inset_xy(self.safe_viewport(), self.padding.x, self.padding.y);
+    }
+
     pub fn padding(mut self, inset: Vec2) -> Self {
-        self.content = crate::math::inset_xy(self.viewport, inset.x, inset.y);
+        self.padding += inset;
+        self.update_content();
+        self
+    }
+
+    /// Reserve top and bottom under-chrome bands (floating headers/footers).
+    /// Content draws visually into the full viewport beneath those bands while
+    /// scroll range, input hit testing and scrollbar track stay in the safe area.
+    pub fn edge_insets(mut self, top: f32, bottom: f32) -> Self {
+        self.edge_insets = [top.max(0.), bottom.max(0.)];
+        self.update_content();
         self
     }
 
@@ -55,12 +79,23 @@ impl ScrollView {
         self
     }
 
+    pub fn safe_viewport(self) -> Rect {
+        let top = (self.viewport.min.y + self.edge_insets[0]).min(self.viewport.max.y);
+        let bottom = (self.viewport.max.y - self.edge_insets[1]).max(top);
+        Rect::from_min_max(
+            vec2(self.viewport.min.x, top),
+            vec2(self.viewport.max.x, bottom),
+        )
+    }
+
     pub fn clip<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        ui.with_vertical_scroll(self.viewport, |ui| draw(ui, self.content));
+        ui.with_vertical_scroll_areas(self.viewport, self.safe_viewport(), |ui| {
+            draw(ui, self.content)
+        });
     }
 }
 
@@ -78,9 +113,11 @@ struct Recording {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct FrameScope<A> {
     pub(crate) clip: Option<Rect>,
+    pub(crate) paint_viewport: Option<Rect>,
     pub(crate) scroll_viewport: Option<Rect>,
     pub(crate) modal_transform: Affine2,
     pub(crate) row_radii: [f32; 2],
+    pub(crate) action_group_inset: f32,
     pub(crate) activation_area: Option<(A, Rect)>,
     pub(crate) foreground: Option<Color>,
     pub(crate) passive: bool,
@@ -90,9 +127,11 @@ impl<A> Default for FrameScope<A> {
     fn default() -> Self {
         Self {
             clip: None,
+            paint_viewport: None,
             scroll_viewport: None,
             modal_transform: Affine2::IDENTITY,
             row_radii: [0.; 2],
+            action_group_inset: 0.,
             activation_area: None,
             foreground: None,
             passive: false,
@@ -137,10 +176,47 @@ impl ButtonRecord {
     }
 }
 
+struct JellyState {
+    last_pos: f32,
+    last_time: Instant,
+    stretch: f32,
+    velocity: f32,
+}
+
+impl JellyState {
+    fn step(&mut self, pos: f32, now: Instant) -> (Vec2, bool) {
+        let dt = now
+            .saturating_duration_since(self.last_time)
+            .as_secs_f32()
+            .min(0.05);
+        self.last_time = now;
+        let mut speed = 0.0;
+        if dt > 1e-4 {
+            let delta = pos - self.last_pos;
+            self.last_pos = pos;
+            speed = (delta / dt).abs().min(3200.);
+            // Velocity-driven damped spring for Apple Liquid Glass squash-and-stretch wobble.
+            let target = (speed / 1200.).min(0.26);
+            let accel = (target - self.stretch) * 280.0 - self.velocity * 13.5;
+            self.velocity += accel * dt;
+            self.stretch = (self.stretch + self.velocity * dt).clamp(-0.14, 0.30);
+        }
+        let active = speed > 1.0 || self.stretch.abs() > 0.002 || self.velocity.abs() > 0.01;
+        if dt > 1e-4 && !active {
+            self.stretch = 0.;
+            self.velocity = 0.;
+        }
+        let along = (1.0 + self.stretch).max(0.84);
+        let across = (1.0 / (1.0 + self.stretch * 0.72)).clamp(0.80, 1.16);
+        (vec2(along, across), active)
+    }
+}
+
 struct ControlEntry<A> {
     label: Option<Rc<str>>,
     button: Option<ButtonRecord>,
     motion: Option<[Transition; 3]>,
+    jelly: Option<JellyState>,
     edit: Option<(A, Transition)>,
 }
 
@@ -150,6 +226,7 @@ impl<A> Default for ControlEntry<A> {
             label: None,
             button: None,
             motion: None,
+            jelly: None,
             edit: None,
         }
     }
@@ -163,24 +240,31 @@ impl<A> ControlEntry<A> {
                 button.animation = Animation::default();
             }
             self.motion = None;
+            self.jelly = None;
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.button.is_none() && self.motion.is_none() && self.edit.is_none()
+        self.button.is_none()
+            && self.motion.is_none()
+            && self.jelly.is_none()
+            && self.edit.is_none()
     }
 }
 
 pub struct Controls<A> {
     mount: Option<Mount>,
     entries: HashMap<(usize, A), ControlEntry<A>>,
+    group_press: HashMap<(usize, i32, i32), (Transition, bool)>,
     hit_targets: Targets<A>,
+    captured_bounds: Option<Rect>,
     window_handle: Option<Rect>,
     recording: Option<Recording>,
     recording_targets: Vec<Target<A>>,
     layers: LayerStats,
     active: HashSet<A>,
     focus_stack: Vec<Option<A>>,
+    modal_opened: Vec<Instant>,
     input: Dispatcher<A>,
     pub(crate) slider: Option<nori_input::SliderDrag>,
     switch: Option<crate::math::SwitchDrag>,
@@ -202,13 +286,16 @@ impl<A> Default for Controls<A> {
         Self {
             mount: None,
             entries: HashMap::new(),
+            group_press: HashMap::new(),
             hit_targets: Targets::default(),
+            captured_bounds: None,
             window_handle: None,
             recording: None,
             recording_targets: Vec::new(),
             layers: LayerStats::default(),
             active: HashSet::new(),
             focus_stack: Vec::new(),
+            modal_opened: Vec::new(),
             input: Dispatcher::default(),
             slider: None,
             switch: None,
@@ -284,6 +371,9 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     pub fn begin(&mut self) {
         self.layers = LayerStats::default();
         self.deadline = None;
+        self.captured_bounds = self
+            .captured()
+            .and_then(|action| self.find_target(action).map(|t| t.bounds));
         self.hit_targets.begin();
         self.window_handle = None;
         self.animating = false;
@@ -357,12 +447,36 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         }
     }
 
+    pub(crate) fn is_top_modal(&self) -> bool {
+        self.depth == self.previous_depth
+    }
+
+    pub(crate) fn captured_bounds(&self) -> Option<Rect> {
+        self.captured_bounds
+    }
+
     pub fn captured(&self) -> Option<A> {
         self.input.captured()
     }
 
+    pub(crate) fn in_modal(&self) -> bool {
+        self.depth > 0
+    }
+
+    pub(crate) fn modal_elapsed(&mut self) -> std::time::Duration {
+        if self.scope.passive {
+            return std::time::Duration::ZERO;
+        }
+        let now = Instant::now();
+        while self.modal_opened.len() <= self.depth {
+            self.modal_opened.push(now);
+        }
+        self.modal_opened[self.depth].elapsed()
+    }
+
     pub fn finish(&mut self) {
         let previous_capture = self.captured();
+        self.modal_opened.truncate(self.depth);
         if self.previous_depth != self.depth {
             // Re-evaluate hover and focus with the new topmost modal.
             self.animating = true;
@@ -383,6 +497,11 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         if previous_capture != self.captured() {
             self.release_capture(previous_capture, self.previous_depth, true);
         }
+        self.group_press.retain(|_, (_, seen)| {
+            let keep = *seen;
+            *seen = false;
+            keep
+        });
         if !self.hit_targets.finish() && self.previous_depth == self.depth {
             return;
         }
@@ -397,6 +516,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                 entry.label = None;
                 entry.button = None;
                 entry.motion = None;
+                entry.jelly = None;
             }
             if let Some((owner, _)) = entry.edit
                 && !mounted(&(depth, owner))
@@ -695,7 +815,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     pub fn draw<C: Component<A, T>>(&mut self, component: C, bounds: Rect) {
         if let Some(ink) = component.paint_bounds(bounds)
-            && crate::math::is_empty(self.hit_bounds(ink))
+            && crate::math::is_empty(self.paint_bounds(ink))
         {
             return;
         }
@@ -720,7 +840,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub(crate) fn is_visible_padded(&self, bounds: Rect, pad: f32) -> bool {
-        !crate::math::is_empty(self.hit_bounds(bounds.outset(Vec2::splat(pad))))
+        !crate::math::is_empty(self.paint_bounds(bounds.outset(Vec2::splat(pad))))
     }
 
     pub fn with_disabled_layer(&mut self, disabled: bool, draw: impl FnOnce(&mut Self)) {
@@ -772,10 +892,21 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// Clip a mounted vertical list while preserving keyboard and accessibility
     /// traversal. On focus, apply the target's reveal_y to the scroll offset.
     pub fn with_vertical_scroll(&mut self, bounds: Rect, draw: impl FnOnce(&mut Self)) {
-        let viewport = self.hit_bounds(bounds);
-        self.with_clip(bounds, |ui| {
+        self.with_vertical_scroll_areas(bounds, bounds, draw);
+    }
+
+    pub(crate) fn with_vertical_scroll_areas(
+        &mut self,
+        visual: Rect,
+        input: Rect,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let paint_viewport = self.paint_bounds(visual);
+        let viewport = self.hit_bounds(input);
+        self.with_clip(visual, |ui| {
             ui.with_scope(
                 |s| {
+                    s.paint_viewport = Some(paint_viewport);
                     s.scroll_viewport = Some(viewport);
                     s.clip = None;
                 },
@@ -802,6 +933,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         crate::math::clipped(
             self.content_bounds(bounds),
             self.controls.scope.scroll_viewport,
+        )
+    }
+
+    /// Local intersection with the current visual clip (includes under-chrome
+    /// scroll bands so rows glide beneath floating headers/footers without culling).
+    pub(crate) fn paint_bounds(&self, bounds: Rect) -> Rect {
+        crate::math::clipped(
+            self.content_bounds(bounds),
+            self.controls
+                .scope
+                .paint_viewport
+                .or(self.controls.scope.scroll_viewport),
         )
     }
 
@@ -1107,6 +1250,78 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.button_surface(&button, bounds, state, opacity);
     }
 
+    pub(crate) fn jelly_scale(&mut self, action: A, pos: f32) -> Vec2 {
+        if self.controls.scope.passive {
+            return Vec2::ONE;
+        }
+        let now = Instant::now();
+        let entry = self
+            .controls
+            .entries
+            .entry((self.controls.depth, action))
+            .or_default();
+        let jelly = entry.jelly.get_or_insert(JellyState {
+            last_pos: pos,
+            last_time: now,
+            stretch: 0.,
+            velocity: 0.,
+        });
+        let (scale, active) = jelly.step(pos, now);
+        self.controls.animating |= active;
+        scale
+    }
+
+    pub(crate) fn with_scale_around<R>(
+        &mut self,
+        center: Vec2,
+        scale: f32,
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if (scale - 1.0).abs() <= 1e-4 {
+            return draw(self);
+        }
+        let canvas = self.painter.canvas();
+        canvas.save();
+        canvas.transform(Affine2::from_scale_angle_translation(
+            Vec2::splat(scale),
+            0.0,
+            center * (1.0 - scale),
+        ));
+        let result = draw(self);
+        self.painter.canvas().restore();
+        result
+    }
+
+    pub(crate) fn group_press_scale(
+        &mut self,
+        bounds: Rect,
+        pressed: bool,
+        timing: Timing,
+        pressed_scale: f32,
+    ) -> f32 {
+        let key = (
+            self.controls.depth,
+            bounds.min.x.round() as i32,
+            bounds.min.y.round() as i32,
+        );
+        let entry = if pressed {
+            Some(self.controls.group_press.entry(key).or_default())
+        } else {
+            self.controls.group_press.get_mut(&key)
+        };
+        let Some((transition, seen)) = entry else {
+            return 1.0;
+        };
+        *seen = true;
+        let running = transition.advance(Instant::now(), f64::from(u8::from(pressed)), timing);
+        self.controls.animating |= running;
+        let value = transition.value().max(0.) as f32;
+        if !running && !pressed {
+            self.controls.group_press.remove(&key);
+        }
+        1.0 + (pressed_scale - 1.0) * value
+    }
+
     /// Paint a button surface without mounting a second input target during an edit.
     pub(crate) fn button_surface(
         &mut self,
@@ -1114,25 +1329,34 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         bounds: Rect,
         state: ButtonState,
         opacity: f32,
-    ) -> (Rect, Color) {
+    ) -> (Rect, Color, f32) {
         // Dynamic lists may reuse an action slot for different content.
-        let progress = button
-            .progress
-            .filter(|_| self.hit_bounds(bounds).height() > 0.);
+        let progress = button.progress.filter(|_| self.is_visible(bounds));
+        let group_inset = self.controls.scope.action_group_inset;
         let stateful = self.controls.button_record(button);
         let mut chrome = IkaButtonPainter {
             opacity,
             continuous: self.theme.continuous_corners(),
             canvas: self.painter.canvas(),
             animation: &mut stateful.animation,
-            bounds: crate::math::inset_xy(bounds, button.inset.x, button.inset.y),
+            bounds: crate::math::inset_xy(
+                bounds,
+                button.inset.x + group_inset,
+                button.inset.y + group_inset,
+            ),
             state,
             visual: None,
         };
+        let mut style = button.style;
+        // Inside a Liquid Glass action_group platter, child Action buttons share
+        // the outer glass pill instead of nesting a second glass surface.
+        if group_inset > 0.0 && style.variant == nori_theme::ButtonVariant::Action {
+            style.variant = nori_theme::ButtonVariant::Text;
+        }
         self.theme.draw_button(
             &mut chrome,
             ButtonInput {
-                style: button.style,
+                style,
                 state,
                 radius: button.radius,
             },
@@ -1158,14 +1382,14 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 canvas.restore();
             }
         }
-        (draw.content_bounds, foreground)
+        (draw.content_bounds, foreground, draw.scale)
     }
 
     pub(crate) fn paint_button(
         &mut self,
         mut button: Button<'_, A>,
         bounds: Rect,
-    ) -> (Rect, Color) {
+    ) -> (Rect, Color, f32) {
         let action = button.action;
         let operation = if matches!(button.on_click, Some(Click::Async(_))) && self.is_interactive()
         {
@@ -1196,10 +1420,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             button.selected && button.role != crate::Role::DisclosureTriangle,
             button.disabled,
         );
-        let (content, foreground) = if self.is_visible_padded(bounds, 6.0) || state.focused {
+        let (content, foreground, scale) = if self.is_visible_padded(bounds, 6.0) || state.focused {
             self.button_surface(&button, bounds, state, 1.)
         } else {
-            (bounds, self.foreground())
+            (bounds, self.foreground(), 1.0)
         };
         self.register_control(action, button.label, bounds, state, button.role);
         if let Some(target) = self.last_target(action) {
@@ -1220,7 +1444,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             target.tooltip = button.tooltip.map(Rc::from);
             target.selected = button.selected;
         }
-        (content, foreground)
+        (content, foreground, scale)
     }
 
     pub(crate) fn draw_child(
@@ -1307,6 +1531,62 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             },
         );
     }
+
+    /// Paint a floating Liquid Glass action pill (or its flat unfocused /
+    /// reduce-transparency / non-glass fallback) without repeating theme checks.
+    pub fn action_pill_surface(&self, bounds: Rect, radius: f32, opacity: f32) {
+        let corners = self.painter.corners(bounds, radius);
+        let rect = ika_rect(bounds);
+        let canvas = self.painter.canvas();
+        if let Some(glass) = self.theme.action_glass() {
+            paint_floating_glass(canvas, rect, corners, glass, 1., opacity);
+        } else {
+            let (fill, border, width) = self.theme.action_pill_fallback();
+            canvas.rect(rect, corners, fill.alpha_multiply(opacity));
+            if width > 0. && !border.is_transparent() {
+                canvas.border(rect, corners, width, border.alpha_multiply(opacity));
+            }
+        }
+    }
+}
+
+pub(crate) fn paint_floating_glass(
+    canvas: &ika::gpu::canvas::Canvas,
+    bounds: ika::draw::Rect,
+    corners: ika::draw::Corners,
+    style: nori_theme::GlassStyle,
+    shadow: f32,
+    opacity: f32,
+) {
+    let scale = canvas.pixel_scale().x;
+    let glass = ika::gpu::scene::materials::Glass {
+        corners,
+        tint: style.tint.alpha_multiply(opacity),
+        blur: style.blur * scale,
+        refraction: style.refraction * scale,
+    };
+    canvas.material(bounds, corners, glass.material());
+    // Whisper-light macOS 27 NSGlassEffectView ambient lift (~1.5% on white, not a
+    // heavy Material shadow) drawn AFTER the glass material so refraction stays clean.
+    let shadow_alpha = shadow * opacity;
+    if shadow_alpha > 0. {
+        canvas.offset_shadow(
+            bounds,
+            corners,
+            vec2(0., 3.0),
+            0.,
+            10.,
+            Color::<f32>::BLACK.alpha_multiply(0.032 * shadow_alpha),
+        );
+        canvas.offset_shadow(
+            bounds,
+            corners,
+            vec2(0., 0.5),
+            0.,
+            1.5,
+            Color::<f32>::BLACK.alpha_multiply(0.022 * shadow_alpha),
+        );
+    }
 }
 
 pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
@@ -1372,15 +1652,18 @@ impl ButtonPainter for IkaButtonPainter<'_> {
         }
     }
 
-    fn lens(&mut self, tint: Color, refraction: f32) {
-        if self.opacity > 0. {
-            crate::glass_handle::paint_lens(
-                self.canvas,
-                self.draw().background.bounds,
-                tint,
-                refraction,
-            );
+    fn glass(&mut self, style: nori_theme::GlassStyle, shadow: f32) {
+        if self.opacity <= 0. {
+            return;
         }
+        paint_floating_glass(
+            self.canvas,
+            self.draw().background.bounds,
+            self.corners(),
+            style,
+            shadow,
+            self.opacity,
+        );
     }
 
     fn state_layer(&mut self) {

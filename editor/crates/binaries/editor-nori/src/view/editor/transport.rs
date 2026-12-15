@@ -362,13 +362,31 @@ fn action_button(
     disabled: bool,
 ) {
     use nori_ui::button::Radius;
+    icon_button(
+        ui,
+        rect,
+        (action, label, name),
+        ButtonStyle::ACTION,
+        if overlay { Radius::Full } else { Radius::Style },
+        disabled,
+    );
+}
+
+fn icon_button(
+    ui: &mut Ui<'_>,
+    rect: Rect,
+    (action, label, name): ActionIcon,
+    style: ButtonStyle,
+    radius: nori_ui::button::Radius,
+    disabled: bool,
+) {
     let label = shrimply_i18n::text(label);
     ui.draw(
         Button::new(&label, action)
             .tooltip(&label)
             .disabled(disabled)
-            .radius(if overlay { Radius::Full } else { Radius::Style })
-            .style(ButtonStyle::ACTION)
+            .radius(radius)
+            .style(style)
             .child(Icon::new(name)),
         rect,
     );
@@ -429,12 +447,14 @@ impl Playbar {
     ) {
         if matches!(mode, Mode::Editor { fullscreen: true }) {
             let overlay = ui.theme.on_screen_display();
-            ui.painter.rect_filled(
-                bounds.outset(Vec2::splat(-GAP)),
-                22.,
-                overlay.colors.window_bg,
-            );
-            ui.with_theme(overlay, |ui| self.controls(ui, bounds, player, mode));
+            ui.with_theme(overlay, |ui| {
+                ui.overlay_surface(
+                    bounds.outset(Vec2::splat(-GAP)),
+                    22.,
+                    overlay.colors.window_bg,
+                );
+                self.controls(ui, bounds, player, mode);
+            });
         } else {
             self.controls(ui, bounds, player, mode);
         }
@@ -485,30 +505,43 @@ impl Playbar {
                 } else {
                     ("Play", toolbar::PLAY_ICON)
                 };
-                for (i, spec) in [
-                    (
-                        Action::Previous(source),
-                        "Step back one frame",
-                        toolbar::STEP_BACK_ICON,
-                    ),
-                    (Action::Play(source), play.0, play.1),
-                    (
-                        Action::Next(source),
-                        "Step forward one frame",
-                        toolbar::STEP_FORWARD_ICON,
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let rect = Rect::from_xywh(
-                        local.left() + i as f32 * (BUTTON + GAP),
-                        local.top(),
-                        BUTTON,
-                        BUTTON,
-                    );
-                    action_button(ui, rect, spec, overlay, disabled);
-                }
+                ui.action_group(local.outset(vec2(2., 2.)), |ui, group_radius| {
+                    for (i, (action, label, name)) in [
+                        (
+                            Action::Previous(source),
+                            "Step back one frame",
+                            toolbar::STEP_BACK_ICON,
+                        ),
+                        (Action::Play(source), play.0, play.1),
+                        (
+                            Action::Next(source),
+                            "Step forward one frame",
+                            toolbar::STEP_FORWARD_ICON,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let rect = Rect::from_xywh(
+                            local.left() + i as f32 * (BUTTON + GAP),
+                            local.top(),
+                            BUTTON,
+                            BUTTON,
+                        );
+                        icon_button(
+                            ui,
+                            rect,
+                            (action, label, name),
+                            ButtonStyle::ACTION,
+                            if overlay {
+                                nori_ui::button::Radius::Full
+                            } else {
+                                group_radius
+                            },
+                            disabled,
+                        );
+                    }
+                });
             })
         };
         if !stacked {

@@ -10,7 +10,6 @@ use shrimply_inspector_core::{
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Header {
-    Files(u64),
     Tabs(usize),
 }
 
@@ -27,16 +26,149 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     let inset = if media_bin.is_some() { 12_f32 } else { 16_f32 };
     let margin = vec2(-inset.min(bounds.width() / 2.0), 0.0);
     let mut rows = bounds;
-    let header = if media_bin.is_some() {
-        Some((Header::Files(editor.search.revision()), 4.))
-    } else if doc.categories.len() > 1 {
-        Some((Header::Tabs(category), 12.))
-    } else {
-        None
+    let draw_media_header = |ui: &mut Ui<'_>, bar: Rect, search: &mut crate::app::TextField| {
+        let content = bar.outset(margin);
+        let top = bar.top() + 4.;
+        let search_rect = Rect::from_xywh(
+            content.left(),
+            top,
+            (content.width() - 40.0).max(0.0),
+            BUTTON,
+        );
+        if search_rect.width() > 0.0 {
+            nori_ui::TextField::new(search)
+                .placeholder("Search files")
+                .show_search(
+                    ui,
+                    search_rect,
+                    Action::MediaSearch,
+                    Action::ClearSearch,
+                    "Search files",
+                );
+        }
+        if content.width() >= BUTTON {
+            ui.draw(
+                Button::new("Add to Media Bin", Action::BinMenu)
+                    .style(ButtonStyle::ACTION)
+                    .child(Icon::new("plus-symbolic")),
+                Rect::from_xywh(content.right() - BUTTON, top, BUTTON, BUTTON),
+            );
+        }
     };
-    if let Some((header, padding)) = header {
+    if let Some((_, files)) = media_bin
+        && !ctx.expression_expanded
+    {
+        let doc_rev = editor.document_revision.get();
+        editor.inspector_state.focus_regions.clear();
+        let header_h = 4. + BUTTON + 8.;
+        let count = editor.file_rows.indices(files.len()).len();
+        nori_ui::ScrollView::new(bounds)
+            .padding(vec2(-margin.x, 0.0))
+            .with_top_bar(
+                ui,
+                ctx.inspector_scroll,
+                header_h,
+                |ui, bar| draw_media_header(ui, bar, &mut editor.search),
+                |ui, view, scroll| {
+                    editor.layers.media_bin.show_uniform(
+                        ui,
+                        view,
+                        scroll,
+                        count,
+                        38.,
+                        2.,
+                        0.,
+                        |row| {
+                            let index = editor.file_rows.source(row);
+                            (index, editor.files.contains(&files[index].path), doc_rev)
+                        },
+                        |ui, row, rect| {
+                            let index = editor.file_rows.source(row);
+                            let file = &files[index];
+                            if file.path.is_empty() {
+                                ui.label(rect.outset(vec2(-8.0, 0.0)), &file.label, 13.0);
+                                return;
+                            }
+                            let selected = editor.files.contains(&file.path);
+                            Button::new(&file.label, Action::MediaFile(index))
+                                .role(nori_ui::Role::ListBoxOption)
+                                .style(ButtonStyle::TEXT)
+                                .selected(selected)
+                                .draw_with(ui, rect, |p, rect, color| {
+                                    let mut rect = rect.outset(vec2(-8.0, 0.0));
+                                    if !file.prefix_icon.is_empty() {
+                                        nori_ui::icon(
+                                            p,
+                                            &file.prefix_icon,
+                                            Rect::from_center_size(
+                                                vec2(rect.left() + 8.0, rect.center().y),
+                                                Vec2::splat(16.0),
+                                            ),
+                                            color,
+                                        );
+                                        rect.min.x += 22.0;
+                                    }
+                                    if let Some((name, _)) = file.media_access {
+                                        nori_ui::icon(
+                                            p,
+                                            name,
+                                            Rect::from_center_size(
+                                                vec2(rect.right() - 8.0, rect.center().y),
+                                                Vec2::splat(16.0),
+                                            ),
+                                            color,
+                                        );
+                                        rect.max.x -= 22.0;
+                                    }
+                                    if !file.value.is_empty() {
+                                        let label = shrimply_i18n::text(&file.value);
+                                        let width = FontId::supporting()
+                                            .width(&label)
+                                            .ceil()
+                                            .min(rect.width() * 0.5);
+                                        let x = rect.right() - width;
+                                        p.system_text_ellipsized(
+                                            Rect::from_xywh(x, rect.top(), width, rect.height()),
+                                            label,
+                                            FontId::supporting(),
+                                            color,
+                                        );
+                                        rect.max.x = x - 6.0;
+                                    }
+                                    p.system_text_ellipsized_start(
+                                        rect,
+                                        &file.label,
+                                        FontId::body(),
+                                        color,
+                                    );
+                                });
+                        },
+                    );
+                    scroll.set_scroll_behavior(ui.theme.scroll_behavior());
+                    ui.controls.animating |= scroll.advance_overscroll();
+                    if scroll.overscroll() != 0. {
+                        ui.draw(
+                            nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
+                                overscroll: scroll.overscroll(),
+                                pull_progress: 0.,
+                                refreshing: false,
+                            }),
+                            view.safe_viewport(),
+                        );
+                    }
+                },
+            );
+        return;
+    }
+    if media_bin.is_some() {
+        let header_h = 4. + BUTTON + 8.;
+        let slot = Rect::from_min_max(bounds.min, vec2(bounds.right(), (bounds.top() + header_h).min(bounds.bottom())));
+        rows.min.y = slot.bottom();
+        draw_media_header(ui, slot, &mut editor.search);
+    } else if doc.categories.len() > 1 {
+        let header = Header::Tabs(category);
         let content = bounds.outset(margin);
-        let top = bounds.top() + padding;
+        let top = bounds.top() + 12.;
         let toolbar = Rect::from_xywh(content.left(), top, content.width(), BUTTON);
         rows.min.y = (toolbar.bottom() + 8.).min(bounds.bottom());
         let slot = Rect::from_min_max(bounds.min, vec2(bounds.right(), rows.top()));
@@ -47,46 +179,18 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                 .layers
                 .inspector_header
                 .draw(ui, slot, &header, |ui, _| {
-                    if matches!(header, Header::Files(_)) {
-                        let search = Rect::from_xywh(
-                            content.left(),
-                            top,
-                            (content.width() - 40.0).max(0.0),
-                            BUTTON,
-                        );
-                        if search.width() > 0.0 {
-                            let field = nori_ui::TextField::new(&mut editor.search)
-                                .placeholder("Search files");
-                            field.show_search(
-                                ui,
-                                search,
-                                Action::MediaSearch,
-                                Action::ClearSearch,
-                                "Search files",
-                            );
-                        }
-                        if content.width() >= BUTTON {
-                            ui.draw(
-                                Button::new("Add to Media Bin", Action::BinMenu)
-                                    .style(ButtonStyle::TEXT)
-                                    .child(Icon::new("plus-symbolic")),
-                                Rect::from_xywh(content.right() - BUTTON, top, BUTTON, BUTTON),
-                            );
-                        }
-                    } else {
-                        editor.document_revision.get();
-                        let scratch = ui.scratch;
-                        let tabs = doc.categories.iter().enumerate().map(|(i, tab)| {
-                            (
-                                Button::new(
-                                    scratch.text(&shrimply_i18n::text(tab.label)),
-                                    Action::Category(i),
-                                ),
-                                Icon::new(tab.icon.symbolic_name()),
-                            )
-                        });
-                        ui.draw(nori_ui::ToggleGroup::new(tabs, category).tabs(), toolbar);
-                    }
+                    editor.document_revision.get();
+                    let scratch = ui.scratch;
+                    let tabs = doc.categories.iter().enumerate().map(|(i, tab)| {
+                        (
+                            Button::new(
+                                scratch.text(&shrimply_i18n::text(tab.label)),
+                                Action::Category(i),
+                            ),
+                            Icon::new(tab.icon.symbolic_name()),
+                        )
+                    });
+                    ui.draw(nori_ui::ToggleGroup::new(tabs, category).tabs(), toolbar);
                 });
         }
     }
@@ -113,83 +217,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     if ctx.expression_expanded {
         ctx.inspector_scroll.detach();
         editor.layers.inspector.paint_last(ui, rows.min);
-        return;
-    }
-    if let Some((_, files)) = media_bin {
-        let doc_rev = editor.document_revision.get();
-        editor.inspector_state.focus_regions.clear();
-        let content = rows.outset(margin);
-        let count = editor.file_rows.indices(files.len()).len();
-        editor.layers.media_bin.show_uniform(
-            ui,
-            content,
-            ctx.inspector_scroll,
-            count,
-            38.,
-            2.,
-            0.,
-            |row| {
-                let index = editor.file_rows.source(row);
-                (index, editor.files.contains(&files[index].path), doc_rev)
-            },
-            |ui, row, rect| {
-                let index = editor.file_rows.source(row);
-                let file = &files[index];
-                if file.path.is_empty() {
-                    ui.label(rect.outset(vec2(-8.0, 0.0)), &file.label, 13.0);
-                    return;
-                }
-                let selected = editor.files.contains(&file.path);
-                Button::new(&file.label, Action::MediaFile(index))
-                    .role(nori_ui::Role::ListBoxOption)
-                    .style(ButtonStyle::TEXT)
-                    .selected(selected)
-                    .draw_with(ui, rect, |p, rect, color| {
-                        let mut rect = rect.outset(vec2(-8.0, 0.0));
-                        if !file.prefix_icon.is_empty() {
-                            nori_ui::icon(
-                                p,
-                                &file.prefix_icon,
-                                Rect::from_center_size(
-                                    vec2(rect.left() + 8.0, rect.center().y),
-                                    Vec2::splat(16.0),
-                                ),
-                                color,
-                            );
-                            rect.min.x += 22.0;
-                        }
-                        if let Some((name, _)) = file.media_access {
-                            nori_ui::icon(
-                                p,
-                                name,
-                                Rect::from_center_size(
-                                    vec2(rect.right() - 8.0, rect.center().y),
-                                    Vec2::splat(16.0),
-                                ),
-                                color,
-                            );
-                            rect.max.x -= 22.0;
-                        }
-                        if !file.value.is_empty() {
-                            let label = shrimply_i18n::text(&file.value);
-                            let width = FontId::supporting()
-                                .width(&label)
-                                .ceil()
-                                .min(rect.width() * 0.5);
-                            let x = rect.right() - width;
-                            p.system_text_ellipsized(
-                                Rect::from_xywh(x, rect.top(), width, rect.height()),
-                                label,
-                                FontId::supporting(),
-                                color,
-                            );
-                            rect.max.x = x - 6.0;
-                        }
-                        p.system_text_ellipsized_start(rect, &file.label, FontId::body(), color);
-                    });
-            },
-        );
-        nori_ui::ScrollView::new(rows).overlay(ui, ctx.inspector_scroll);
         return;
     }
     let revision = editor
@@ -936,7 +963,7 @@ fn draw_value(
             .checked(control.value == "true")
             .disabled(!editable)
             .busy(control.busy)
-            .show_row(ui, row, &subtitle);
+            .show_row(ui, row.outset(panko::vec2(12., 0.)), &subtitle);
         return;
     }
     if stacked {

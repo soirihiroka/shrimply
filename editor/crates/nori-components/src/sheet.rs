@@ -66,6 +66,26 @@ impl Sheet {
         hide_title: bool,
         response: SheetResponse<'_, A>,
     ) -> Self {
+        Self::with_content(
+            ui,
+            bounds,
+            detail,
+            hide_title,
+            response,
+            |_, _, _| {},
+        )
+    }
+
+    /// Paint sheet content before floating chrome so Liquid Glass scroll views
+    /// can glide underneath the header and footer with soft edge blur.
+    pub fn with_content<A: Copy + Eq + Hash, T: Theme>(
+        ui: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        detail: Rect,
+        hide_title: bool,
+        response: SheetResponse<'_, A>,
+        draw_content: impl FnOnce(&mut Frame<'_, A, T>, Rect, [f32; 2]),
+    ) -> Self {
         let style = match response {
             SheetResponse::About(_) => ui.theme.about_style(),
             _ => ui.theme.sheet_style(),
@@ -96,12 +116,29 @@ impl Sheet {
                 (d, None, None)
             }
         };
-        let done_button = || Button::new("Done", dismiss).style(ButtonStyle::PRIMARY);
         let placement = if primary.is_some() && !style.actions_in_header {
             DismissPlacement::Footer
         } else {
             style.dismiss
         };
+        let top_chrome = if matches!(placement, DismissPlacement::Footer) && hide_title {
+            0.
+        } else {
+            h
+        };
+        let bottom_chrome = if matches!(placement, DismissPlacement::Footer) {
+            style.footer.height
+        } else {
+            0.
+        };
+        content.min.y = detail.top() + top_chrome;
+        content.max.y = (detail.bottom() - bottom_chrome).max(content.min.y);
+        if ui.theme.header_style().glass_actions {
+            draw_content(ui, detail, [top_chrome, bottom_chrome]);
+        } else {
+            draw_content(ui, content, [0., 0.]);
+        }
+        let done_button = || Button::new("Done", dismiss).style(ButtonStyle::ACTION_PRIMARY);
         match placement {
             DismissPlacement::LeadingClose => {
                 let close = crate::leading_close_button(ui, header, "Close", dismiss);
@@ -161,12 +198,13 @@ impl Sheet {
                     header.max.y = header.top();
                 }
                 let footer = hbar(detail, detail.bottom() - height, height);
-                content.max.y = footer.top();
-                ui.painter.rect_filled(
-                    hbar(footer, footer.top(), 1.),
-                    0.,
-                    ui.colors().foreground.alpha_multiply(0.07),
-                );
+                if !ui.theme.header_style().glass_actions {
+                    ui.painter.rect_filled(
+                        hbar(footer, footer.top(), 1.),
+                        0.,
+                        ui.colors().foreground.alpha_multiply(0.07),
+                    );
+                }
                 let available = (footer.width() - 2. * inset).max(0.);
                 let gap = 8_f32.min(available);
                 let max_width = if secondary.is_some() {
@@ -190,7 +228,6 @@ impl Sheet {
                 }
             }
         }
-        content.min.y = header.bottom();
         Self {
             header,
             content,
@@ -222,6 +259,31 @@ impl Sheet {
         title: &str,
         background: Color,
     ) {
+        Self::paint_title(
+            ui,
+            bounds,
+            title,
+            background,
+            ui.theme.sheet_style().grouped_sidebar,
+        );
+    }
+
+    pub fn leading_title<A: Copy + Eq + Hash, T: Theme>(
+        ui: &Frame<'_, A, T>,
+        bounds: Rect,
+        title: &str,
+        background: Color,
+    ) {
+        Self::paint_title(ui, bounds, title, background, true);
+    }
+
+    fn paint_title<A: Copy + Eq + Hash, T: Theme>(
+        ui: &Frame<'_, A, T>,
+        bounds: Rect,
+        title: &str,
+        background: Color,
+        leading: bool,
+    ) {
         if is_empty(bounds) {
             return;
         }
@@ -230,7 +292,6 @@ impl Sheet {
         } else {
             ui.painter.on_text_background(background)
         };
-        let leading = ui.theme.sheet_style().grouped_sidebar;
         let font = FontId::heading(if leading {
             HeadingLevel::H5
         } else {

@@ -155,9 +155,11 @@ impl<'a, A> Button<'a, A> {
     ) where
         A: Copy + Eq + Hash,
     {
-        let (content, foreground) = frame.paint_button(self, bounds);
+        let (content, foreground, scale) = frame.paint_button(self, bounds);
         if frame.is_visible(bounds) {
-            paint(frame, content, foreground);
+            frame.with_scale_around(bounds.center(), scale, |frame| {
+                paint(frame, content, foreground);
+            });
         }
     }
 

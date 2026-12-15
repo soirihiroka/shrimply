@@ -2,15 +2,12 @@ use super::*;
 use crate::app::{LauncherScreen, ProjectRow, SourceRow, TextField};
 use crate::cross_ui::launcher;
 use nori::virtual_list::VirtualList;
-use nori_ui::{
-    Label, ListItem, Style, Theme as _,
-    layout::{Item, row},
-};
+use nori_ui::{Label, ListItem, Style, Theme as _};
 use std::sync::LazyLock;
 
 mod layout;
 
-use layout::{CARD_GAP, TOOL_GAP};
+use layout::CARD_GAP;
 pub use layout::{Layout, Metrics};
 use nori_ui::canvas::sp;
 
@@ -52,15 +49,8 @@ pub(super) fn draw(
     } else {
         nori_ui::ScrollView::new(source_viewport).overlay(ui, sources);
     }
-    let area = Rect::from_min_max(
-        title.min.min(layout.search.min),
-        title.max.max(layout.open.max),
-    );
-    toolbar_layer.draw(ui, area, &(title, search.revision()), |ui, _| {
-        toolbar(ui, layout, title, search);
-    });
     projects.set_scroll_behavior(behavior);
-    projects.set_refresh_rest(if behavior.displace_content && refreshing {
+    projects.set_refresh_rest(if behavior.displace_content && refreshing && projects.offset() <= 1.0 {
         layout.source_stride
     } else {
         0.0
@@ -68,21 +58,48 @@ pub(super) fn draw(
     ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
     let rev = *projects_rev;
-    project_rows.with(|rows| {
-        project_list(
-            ui,
-            layout,
-            projects,
-            recycled_projects,
-            rows,
-            rev,
-            empty,
-            refreshing,
-        )
-    });
-    nori_ui::ScrollView::new(layout.project_viewport)
+    let full_pane = Rect::from_min_max(
+        vec2(layout.project_viewport.left(), 0.0),
+        layout.project_viewport.max,
+    );
+    let top_h = layout.projects.top();
+    let horiz_pad = (layout.projects.left() - full_pane.left()).max(0.0);
+    let area = Rect::from_min_max(
+        title.min.min(layout.search.min),
+        title.max.max(layout.open.max),
+    );
+    nori_ui::ScrollView::new(full_pane)
+        .padding(vec2(horiz_pad, 0.0))
         .scrollbar_insets(0., ui.theme.window_radius * 0.75)
-        .indicator(ui, projects);
+        .with_top_bar(
+            ui,
+            projects,
+            top_h,
+            |ui, _| {
+                if ui.theme.header_style().glass_actions {
+                    toolbar(ui, layout, title, search);
+                } else {
+                    toolbar_layer.draw(ui, area, &(title, search.revision()), |ui, _| {
+                        toolbar(ui, layout, title, search);
+                    });
+                }
+            },
+            |ui, view, projects| {
+                project_rows.with(|rows| {
+                    project_list(
+                        ui,
+                        view,
+                        layout,
+                        projects,
+                        recycled_projects,
+                        rows,
+                        rev,
+                        empty,
+                        refreshing,
+                    )
+                });
+            },
+        );
 }
 
 pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
@@ -166,45 +183,21 @@ fn sidebar(
             2.0,
             0.0,
         );
-        let liquid_glass = ui.theme.style == Style::LiquidGlass;
-        let icon_color = if liquid_glass {
-            ui.colors().primary
-        } else {
-            colors.sidebar_fg
-        };
-        for (index, source_row) in cells {
-            let filter = &sources[index];
-            let bounds = Rect::from_min_max(
-                source_row.min.max(layout.sources.min),
-                source_row.max.min(layout.sources.max),
-            );
-            if bounds.height() <= 0.0 {
-                continue;
-            }
-            let mut button =
-                Button::new(&filter.name, Action::Source(index)).selected(filter.selected);
-            if liquid_glass {
-                button = button.radius(nori_ui::button::Radius::Fixed(ui.theme.radius));
-            }
-            let font = if liquid_glass && filter.selected {
-                FontId::body().semibold()
-            } else {
-                FontId::body()
-            };
-            button.draw_with(ui, bounds, |painter, _, _| {
-                let inner = source_row.outset(vec2(-MARGIN, 0.0));
-                let [symbol, label] = row(
-                    inner,
-                    TOOL_GAP,
-                    [
-                        Item::square(ICON_SIZE),
-                        Item::stretch(vec2(0.0, inner.height())),
-                    ],
+        ui.with_clip(layout.sources, |ui| {
+            for (index, source_row) in cells {
+                let filter = &sources[index];
+                if source_row.bottom() <= layout.sources.top()
+                    || source_row.top() >= layout.sources.bottom()
+                {
+                    continue;
+                }
+                ui.draw(
+                    nori_ui::SidebarItem::new(&filter.name, Action::Source(index), filter.icon)
+                        .selected(filter.selected),
+                    source_row,
                 );
-                nori_ui::icon(painter, filter.icon, symbol, icon_color);
-                painter.system_text_ellipsized(label, &filter.name, font, colors.sidebar_fg);
-            });
-        }
+            }
+        });
     }
     ui.draw(
         Button::new("Settings", Action::Settings)
@@ -242,13 +235,13 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
         );
     ui.draw(
         Button::new("Create Project", Action::NewProject)
-            .style(ButtonStyle::PRIMARY)
+            .style(ButtonStyle::ACTION_PRIMARY)
             .child(Icon::new("list-add-symbolic")),
         layout.create,
     );
     ui.draw(
         Button::new("Open Project", Action::OpenProject)
-            .style(ButtonStyle::SURFACE)
+            .style(ButtonStyle::ACTION)
             .child(Icon::new("document-open-symbolic")),
         layout.open,
     );
@@ -257,6 +250,7 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
 #[allow(clippy::too_many_arguments)]
 fn project_list(
     ui: &mut Ui<'_>,
+    view: nori_ui::ScrollView,
     layout: Layout,
     scroll: &mut VirtualList,
     recycled: &mut nori_ui::RecycledList<Action, (usize, u64)>,
@@ -265,7 +259,7 @@ fn project_list(
     search_empty: bool,
     refreshing: bool,
 ) {
-    let list = layout.projects;
+    let list = view.content;
     let count = projects.len();
     let pull = scroll.pull_progress();
     let overscroll = scroll.overscroll();
@@ -286,7 +280,7 @@ fn project_list(
     } else {
         recycled.show_uniform(
             ui,
-            list,
+            view,
             scroll,
             count,
             layout.project_stride,
@@ -308,12 +302,13 @@ fn project_list(
             },
         );
     }
-    if overscroll != 0.0 || refreshing || dismissing {
+    let show_refresh = (refreshing || dismissing) && scroll.offset() <= 1.0;
+    if overscroll != 0.0 || show_refresh {
         ui.draw(
             nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
                 overscroll,
                 pull_progress: pull,
-                refreshing: refreshing || dismissing,
+                refreshing: show_refresh,
             }),
             list,
         );

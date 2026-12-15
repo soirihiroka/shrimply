@@ -652,6 +652,7 @@ pub(crate) struct Appearance {
     system_dark: bool,
     system_accent: Option<Color<u8>>,
     system_material: Option<[panko::perceptual::material::Expressive; 2]>,
+    glass: nori_ui::theme::GlassSettings,
 }
 
 impl Appearance {
@@ -694,6 +695,7 @@ impl Appearance {
                 .is_none()
                 .then_some(self.system_material)
                 .flatten(),
+            glass: self.glass,
         };
         shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors)
     }
@@ -852,7 +854,6 @@ pub(crate) struct WindowState {
     frame_reaction: Option<Reaction>,
     retry_present: bool,
     occluded: bool,
-    #[cfg(not(target_os = "macos"))]
     last_trackpad_end: Option<Instant>,
     trackpad_momentum: bool,
     #[cfg(target_os = "macos")]
@@ -1119,6 +1120,7 @@ pub fn run(
         system_dark: false,
         system_accent: None,
         system_material: None,
+        glass: nori_ui::theme::GlassSettings::default(),
     });
     let launcher = || {
         let wake = proxy.clone();
@@ -1239,17 +1241,22 @@ impl App {
         {
             let effective_dark = dark_override.unwrap_or(system_dark);
             if let Some(prefs) = self.window_preferences.as_mut() {
-                prefs.reload_accent(effective_dark);
+                prefs.reload_macos(effective_dark);
             }
         }
         #[cfg(not(target_os = "macos"))]
         let _ = dark_override;
         let system_accent = self.window_preferences.as_ref().and_then(|p| p.accent);
         let system_material = self.window_preferences.as_ref().and_then(|p| p.material);
+        let glass = self
+            .window_preferences
+            .as_ref()
+            .map_or_else(Default::default, |p| p.glass);
         self.set_appearance.update(|current| Appearance {
             system_dark,
             system_accent,
             system_material,
+            glass,
             ..*current
         });
     }
@@ -2671,6 +2678,8 @@ impl App {
                 }
             }
             WindowEvent::Focused(true) => {
+                #[cfg(target_os = "macos")]
+                self.refresh_system_theme(self.window().theme());
                 #[cfg(target_os = "android")]
                 {
                     if let Some(prefs) = self.window_preferences.as_mut() {

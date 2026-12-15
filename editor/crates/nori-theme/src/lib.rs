@@ -125,10 +125,18 @@ pub struct Palette {
     pub error: Color,
     pub on_error: Color,
     pub border: Color,
+    pub shade: Color,
     pub corner_radius: f32,
     pub dialog_radius: f32,
     pub bordered_surfaces: bool,
     pub tonal_surface: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpinnerStyle {
+    #[default]
+    Circular,
+    Radial,
 }
 
 /// Increment and decrement stay separate accessible buttons in both presentations.
@@ -286,6 +294,24 @@ pub struct GlassStyle {
     pub blur: f32,
     pub refraction: f32,
     pub tint: Color,
+}
+
+/// Platform glass frostiness and transparency accessibility preferences.
+/// Non-macOS platforms keep the default values (`tint: 0.0`, `reduce_transparency: false`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlassSettings {
+    /// macOS Liquid Glass frost amount from `0.0` (Clear) to `1.0` (Tinted/Frosted).
+    pub tint: f32,
+    /// macOS Reduce Transparency accessibility setting.
+    pub reduce_transparency: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct ToggleGroupStyle {
+    pub track: Color,
+    /// Active segment fill; `None` renders the selected segment as a primary pill.
+    pub active: Option<Color>,
+    pub separator: Option<Color>,
 }
 
 #[derive(Clone, Copy)]
@@ -491,13 +517,21 @@ pub trait Theme {
         (colors.popover, colors.on_popover, colors.border)
     }
 
-    /// Background and selected segment colors for inset toggle groups.
-    fn toggle_group_colors(&self) -> Option<(Color, Color)> {
+    /// Track, optional inactive active-pill fill, and dividers for segmented groups.
+    fn toggle_group_style(&self) -> Option<ToggleGroupStyle> {
         None
     }
 
     fn continuous_corners(&self) -> bool {
         false
+    }
+
+    fn window_active(&self) -> bool {
+        true
+    }
+
+    fn glass_settings(&self) -> GlassSettings {
+        GlassSettings::default()
     }
 
     fn typography(&self) -> Arc<Typography> {
@@ -523,6 +557,10 @@ pub trait Theme {
 
     fn stepper_style(&self) -> StepperStyle {
         StepperStyle::STANDARD
+    }
+
+    fn spinner_style(&self) -> SpinnerStyle {
+        SpinnerStyle::Circular
     }
 
     fn scrollbar_layout(&self) -> ScrollbarLayout {
@@ -561,6 +599,18 @@ pub trait Theme {
 
     fn glass_style(&self) -> Option<GlassStyle> {
         None
+    }
+
+    /// Liquid Glass surface for toolbar actions and grouped action pills.
+    fn action_glass(&self) -> Option<GlassStyle> {
+        None
+    }
+
+    /// Flat surface fallback (fill, border, border width) when `action_glass` is absent
+    /// (unfocused Liquid Glass windows, reduce-transparency, or non-glass themes).
+    fn action_pill_fallback(&self) -> (Color, Color, f32) {
+        let palette = self.palette();
+        (palette.surface, palette.border, 1.)
     }
 
     fn scroll_behavior(&self) -> ScrollBehavior {
@@ -606,14 +656,17 @@ impl<T: Theme + ?Sized> Theme for &T {
         fn row_group_style(&self) -> RowGroupStyle;
         fn entry_style(&self, search: bool) -> EntryStyle;
         fn tooltip_colors(&self) -> (Color, Color, Color);
-        fn toggle_group_colors(&self) -> Option<(Color, Color)>;
+        fn toggle_group_style(&self) -> Option<ToggleGroupStyle>;
         fn continuous_corners(&self) -> bool;
+        fn window_active(&self) -> bool;
+        fn glass_settings(&self) -> GlassSettings;
         fn typography(&self) -> Arc<Typography>;
         fn check_timing(&self, radio: bool, selected: bool) -> Timing;
         fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle;
         fn scale_style(&self, hover: f32, press: f32) -> ScaleStyle;
         fn switch_style(&self, state: ButtonState) -> SwitchStyle;
         fn stepper_style(&self) -> StepperStyle;
+        fn spinner_style(&self) -> SpinnerStyle;
         fn scrollbar_layout(&self) -> ScrollbarLayout;
         fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle;
         fn header_style(&self) -> crate::HeaderStyle;
@@ -624,6 +677,8 @@ impl<T: Theme + ?Sized> Theme for &T {
         fn modal_style(&self) -> ModalStyle;
         fn dropdown_style(&self) -> DropdownStyle;
         fn glass_style(&self) -> Option<GlassStyle>;
+        fn action_glass(&self) -> Option<GlassStyle>;
+        fn action_pill_fallback(&self) -> (Color, Color, f32);
         fn scroll_behavior(&self) -> ScrollBehavior;
         fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect);
         fn palette(&self) -> Palette;
@@ -736,8 +791,9 @@ impl Style {
                 RefreshGlyph::RadialBars,
                 Some((48.0, 22.0)),
             ),
-            Self::MaterialExpressive => (colors.surface, RefreshGlyph::Circular, None),
-            Self::Adwaita => (Color::TRANSPARENT, RefreshGlyph::Circular, None),
+            Self::MaterialExpressive | Self::Adwaita => {
+                (colors.surface, RefreshGlyph::Circular, None)
+            }
         };
         scroll_effect::draw(
             painter,

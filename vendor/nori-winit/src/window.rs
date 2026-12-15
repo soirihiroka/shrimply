@@ -228,6 +228,8 @@ impl WindowBuilder {
             ime_rect: Cell::new(None),
             #[cfg(target_os = "macos")]
             caption_inset: Cell::new(None),
+            #[cfg(target_os = "macos")]
+            drag_event: std::cell::RefCell::new(None),
         })
     }
 }
@@ -258,6 +260,8 @@ pub struct WindowHost {
     ime_rect: Cell<Option<(Vec2, Vec2)>>,
     #[cfg(target_os = "macos")]
     caption_inset: Cell<Option<f32>>,
+    #[cfg(target_os = "macos")]
+    drag_event: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSEvent>>>,
 }
 
 /// A relative drag owns the native grab. Dropping it also handles cancellation
@@ -489,10 +493,14 @@ impl WindowHost {
 
     pub fn process_event(&self, event: &WindowEvent) {
         match event {
-            WindowEvent::MouseInput { .. } => self.pending_move.set(None),
+            WindowEvent::MouseInput { .. } => {
+                self.pending_move.set(None);
+                self.clear_drag_event();
+            }
             WindowEvent::Focused(false) | WindowEvent::Occluded(true) => {
                 self.pending_move.set(None);
                 self.last_title_press.set(None);
+                self.clear_drag_event();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.move_if_dragged(DragSource::Mouse, *position)
@@ -633,10 +641,22 @@ impl WindowHost {
     fn start_drag(&self, source: DragSource, edge: Option<ResizeDirection>) -> bool {
         let started = match source {
             DragSource::Mouse => match edge {
-                Some(direction) => self.native.drag_resize_window(direction),
-                None => self.native.drag_window(),
-            }
-            .is_ok(),
+                Some(direction) => self.native.drag_resize_window(direction).is_ok(),
+                None => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        if let Some(event) = self.drag_event.borrow_mut().take() {
+                            macos_drag_window(&self.native, &event)
+                        } else {
+                            self.native.drag_window().is_ok()
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        self.native.drag_window().is_ok()
+                    }
+                }
+            },
             #[cfg(target_os = "linux")]
             DragSource::Touch(id) => {
                 use winit::platform::wayland::WindowExtWayland;
@@ -701,30 +721,73 @@ impl WindowHost {
         }
     }
 
+    fn clear_drag_event(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            *self.drag_event.borrow_mut() = None;
+        }
+    }
+
     fn arm_move(&self, point: Vec2, source: Option<DragSource>, config: Titlebar) {
         self.pending_move
             .set(source.map(|source| (point, config.drag_threshold, source)));
+        #[cfg(target_os = "macos")]
+        {
+            *self.drag_event.borrow_mut() = if matches!(source, Some(DragSource::Mouse)) {
+                macos_current_mouse_down()
+            } else {
+                None
+            };
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_view(window: &Window) -> Option<&objc2_app_kit::NSView> {
+    use objc2_app_kit::NSView;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // Winit lends the AppKit content view for the lifetime of the native window.
+    // Nori calls this from the window event thread.
+    Some(unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_current_mouse_down() -> Option<objc2::rc::Retained<objc2_app_kit::NSEvent>> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventType};
+
+    let mtm = MainThreadMarker::new()?;
+    let event = NSApplication::sharedApplication(mtm).currentEvent()?;
+    (event.r#type() == NSEventType::LeftMouseDown).then_some(event)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_drag_window(window: &Window, event: &objc2_app_kit::NSEvent) -> bool {
+    let Some(ns_window) = macos_view(window).and_then(|view| view.window()) else {
+        return false;
+    };
+    ns_window.performWindowDragWithEvent(event);
+    true
 }
 
 #[cfg(target_os = "macos")]
 fn configure_macos_window(window: &Window, custom_titlebar: bool, close_only: bool) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowButton, NSWindowToolbarStyle,
+        NSToolbar, NSViewLayerContentsPlacement, NSWindowButton, NSWindowToolbarStyle,
     };
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let Ok(handle) = window.window_handle() else {
+    let Some(view) = macos_view(window) else {
         return;
     };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
     // Prevent CoreAnimation from stretching the previous Metal drawable during live resize.
     view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
     let Some(ns_window) = view.window() else {
@@ -750,16 +813,9 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool, close_only: bo
 
 #[cfg(target_os = "macos")]
 fn macos_caption_inset(window: &Window) -> Option<f32> {
-    use objc2_app_kit::{NSView, NSWindowButton};
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use objc2_app_kit::NSWindowButton;
 
-    let handle = window.window_handle().ok()?;
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return None;
-    };
-    // Winit lends the AppKit content view for the lifetime of the native window.
-    // Nori calls this from the window event thread.
-    let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
+    let view = macos_view(window)?;
     let window = view.window()?;
     let right = [
         NSWindowButton::CloseButton,
@@ -791,22 +847,23 @@ pub enum MacScrollPhase {
 
 /// Inspects the AppKit event currently being dispatched to distinguish direct
 /// trackpad touch, post-release momentum, and non-phased mouse wheels.
+/// Returns `None` when winit drains a queued scroll event after AppKit's
+/// `currentEvent` is no longer that scroll wheel event.
 #[cfg(target_os = "macos")]
-pub fn macos_scroll_phase() -> MacScrollPhase {
+pub fn macos_scroll_phase() -> Option<MacScrollPhase> {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSEventPhase};
+    use objc2_app_kit::{NSApplication, NSEventPhase, NSEventType};
 
-    let Some(mtm) = MainThreadMarker::new() else {
-        return MacScrollPhase::Wheel;
-    };
-    let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
-        return MacScrollPhase::Wheel;
-    };
+    let mtm = MainThreadMarker::new()?;
+    let event = NSApplication::sharedApplication(mtm).currentEvent()?;
+    if event.r#type() != NSEventType::ScrollWheel {
+        return None;
+    }
     if event.momentumPhase() != NSEventPhase::None {
-        MacScrollPhase::Momentum
+        Some(MacScrollPhase::Momentum)
     } else if event.phase() != NSEventPhase::None {
-        MacScrollPhase::Touch
+        Some(MacScrollPhase::Touch)
     } else {
-        MacScrollPhase::Wheel
+        Some(MacScrollPhase::Wheel)
     }
 }
