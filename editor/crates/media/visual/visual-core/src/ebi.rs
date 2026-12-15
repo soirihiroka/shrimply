@@ -79,7 +79,7 @@ fn wait_for_preparation(
 
 pub enum Status {
     Empty,
-    Loading(Arc<Recording>),
+    Loading,
     Failed(Arc<Recording>),
     Ready(Arc<Recording>),
 }
@@ -220,22 +220,7 @@ impl Source {
         {
             return true;
         }
-        let state = self.runtime.snapshot();
-        if state.generation == self.generation {
-            return false;
-        }
-        if state.preparing
-            && state.prepared.is_none()
-            && self.feedback.as_ref().is_some_and(|fb| {
-                fb.base.is_none()
-                    && !fb.failed
-                    && !fb.preparing_scene
-                    && fb.recorded_at.elapsed() < feedback::REFRESH_INTERVAL
-            })
-        {
-            return false;
-        }
-        true
+        self.runtime.snapshot().generation != self.generation
     }
 
     pub fn take_error(&mut self) -> Option<String> {
@@ -382,11 +367,16 @@ impl Source {
                 return Err(error.to_string());
             }
             let Some(prepared) = state.prepared.clone() else {
-                let recording = self.feedback(canvas, &state, None, false)?;
-                return if !state.preparing && state.diagnostic.is_some() {
-                    Ok(Status::Failed(recording))
+                return if !state.preparing
+                    && let Some(error) = &state.diagnostic
+                {
+                    Ok(Status::Failed(self.feedback(
+                        canvas,
+                        error.to_string(),
+                        None,
+                    )?))
                 } else {
-                    Ok(Status::Loading(recording))
+                    Ok(Status::Loading)
                 };
             };
             if strict {
@@ -403,21 +393,19 @@ impl Source {
         } else {
             self.video_mode
         };
-        let next_time = (mode == VideoMode::Playback && !strict && rate > ebi_core::Fraction::from(0))
-            .then(|| {
-                let next_pos = Time {
-                    seconds: position.seconds + (ebi_core::Fraction::from(1) / rate),
-                };
-                sample_time(item, next_pos, &prepared).filter(|&next| next != time)
-            })
-            .flatten();
+        let next_time =
+            (mode == VideoMode::Playback && !strict && rate > ebi_core::Fraction::from(0))
+                .then(|| {
+                    let next_pos = Time {
+                        seconds: position.seconds + (ebi_core::Fraction::from(1) / rate),
+                    };
+                    sample_time(item, next_pos, &prepared).filter(|&next| next != time)
+                })
+                .flatten();
         let frame = if !strict && self.waker.is_some() {
             match self.record_frame_async(&prepared, time, next_time, canvas, mode)? {
                 Some(frame) => frame,
-                None => {
-                    let state = latest_state.as_ref().expect("interactive snapshot");
-                    return Ok(Status::Loading(self.feedback(canvas, state, None, true)?));
-                }
+                None => return Ok(Status::Loading),
             }
         } else {
             self.record_frame(&prepared, time, next_time, canvas, mode)?
@@ -425,11 +413,13 @@ impl Source {
         if !strict
             && let Some(state) = latest_state.as_ref()
             && !state.preparing
-            && state.diagnostic.is_some()
+            && let Some(error) = &state.diagnostic
         {
-            return Ok(Status::Ready(
-                self.feedback(canvas, state, Some(frame), false)?,
-            ));
+            return Ok(Status::Ready(self.feedback(
+                canvas,
+                error.to_string(),
+                Some(frame),
+            )?));
         }
         self.inspection = Some(inspection::FrameSource::new(
             item,
@@ -448,60 +438,25 @@ impl Source {
     fn feedback(
         &mut self,
         canvas: CanvasSize,
-        state: &Snapshot,
+        error: String,
         base: Option<Arc<Recording>>,
-        preparing_scene: bool,
     ) -> Result<Arc<Recording>, String> {
-        let error = state
-            .diagnostic
-            .as_ref()
-            .filter(|_| !preparing_scene && !state.preparing)
-            .map(ToString::to_string);
-        let failed = error.is_some()
-            || (!preparing_scene && state.progress.state == ebi_runtime::State::Failed);
-        let elapsed_tenths = state.progress.elapsed_micros / 100_000;
         if let Some(previous) = &self.feedback
             && previous.canvas == canvas
-            && previous.failed == failed
-            && previous.preparing_scene == preparing_scene
             && previous.error == error
             && match (&previous.base, &base) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             }
-            && (previous.generation == state.generation
-                || preparing_scene
-                || (!failed && previous.recorded_at.elapsed() < feedback::REFRESH_INTERVAL)
-                || (previous.phase == state.progress.phase
-                    && previous.completed == state.progress.completed
-                    && previous.total == state.progress.total
-                    && previous.resource == state.progress.resource
-                    && previous.elapsed_tenths == elapsed_tenths))
         {
             return Ok(previous.recording.clone());
         }
-        let recording = feedback::record(
-            canvas,
-            &state.progress,
-            error.as_deref(),
-            failed,
-            preparing_scene,
-            base.clone(),
-        )?;
+        let recording = feedback::record(canvas, &error, base.clone())?;
         self.feedback = Some(feedback::Feedback {
-            generation: state.generation,
             canvas,
             base,
             error,
-            failed,
-            preparing_scene,
-            phase: state.progress.phase,
-            completed: state.progress.completed,
-            total: state.progress.total,
-            resource: state.progress.resource.clone(),
-            elapsed_tenths,
-            recorded_at: Instant::now(),
             recording: recording.clone(),
         });
         Ok(recording)

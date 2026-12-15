@@ -985,7 +985,9 @@ float4 sample_rgba_filtered_fast(StructuredBuffer<uint> rgba, uint stride,
                                  float x, float y, uint sample_method,
                                  int first_x, int last_x, int first_y, int last_y,
                                  bool clamp_edge) {
-  if (sample_method == VideoSampleMethod::Bilinear) {
+  if (sample_method == VideoSampleMethod::Bilinear ||
+      sample_method == VideoSampleMethod::Anime4k ||
+      sample_method == VideoSampleMethod::Anime4kSrgan) {
     int x0 = int(floor_f32(x));
     int y0 = int(floor_f32(y));
     float tx = x - float(x0);
@@ -1206,4 +1208,91 @@ void composite_layer_rgba_normal(uint3 id : SV_DispatchThreadID,
     return;
   }
   output[idx] = pack_rgba_fast((src_premul + dst_p.xyz * inv_a) / out_a, out_a);
+}
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_layer_rgba_motion(uint3 id : SV_DispatchThreadID,
+                                 StructuredBuffer<uint> rgba,
+                                 StructuredBuffer<Mat3> transforms,
+                                 RWStructuredBuffer<uint> output,
+                                 uniform Nv12LayerParams p,
+                                 uniform uint transform_count,
+                                 uniform uint width, uniform uint height,
+                                 uniform uint output_stride,
+                                 uniform uint dst_x, uniform uint dst_y,
+                                 uniform uint origin_x, uniform uint origin_y,
+                                 uniform uint clear_first, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  uint ox = id.x + dst_x;
+  uint oy = id.y + dst_y;
+  uint idx = oy * output_stride + ox;
+  uint start = p.motion_transform_offset;
+  uint end = min(start + p.motion_transform_count, transform_count);
+  if (p.motion_sample_count == 0u || end - start != p.motion_transform_count) {
+    if (clear_first != 0u)
+      output[idx] = background;
+    return;
+  }
+
+  float canvas_x = float(ox + origin_x) + 0.5f;
+  float canvas_y = float(oy + origin_y) + 0.5f;
+  float left = float(p.source_width) * p.crop.w,
+        right = float(p.source_width) * (1.0f - p.crop.y),
+        top = float(p.source_height) * p.crop.x,
+        bottom = float(p.source_height) * (1.0f - p.crop.z);
+  bool clamp_edge = p.address_mode == TextureAddressMode::ClampToEdge;
+  int max_x = int(max(p.source_width, 1u)) - 1;
+  int max_y = int(max(p.source_height, 1u)) - 1;
+  int first_x = clamp(int(ceil_f32(left - 0.5f)), 0, max_x);
+  int last_x = clamp(int(floor_f32(right - 0.5f)), first_x, max_x);
+  int first_y = clamp(int(ceil_f32(top - 0.5f)), 0, max_y);
+  int last_y = clamp(int(floor_f32(bottom - 0.5f)), first_y, max_y);
+  uint stride = p.rgba_pitch >> 2u;
+  bool mitchell = p.sample_method == VideoSampleMethod::Mitchell;
+
+  float4 acc = float4(0.0f);
+  for (uint i = 0u; i < p.motion_transform_count; ++i) {
+    Mat3 inv = transforms[start + i];
+    float2 source = float2(
+        inv.x_axis.x * canvas_x + inv.y_axis.x * canvas_y + inv.z_axis.x,
+        inv.x_axis.y * canvas_x + inv.y_axis.y * canvas_y + inv.z_axis.y);
+    if (source.x < left - p.padding.w || source.y < top - p.padding.x ||
+        source.x >= right + p.padding.y || source.y >= bottom + p.padding.z ||
+        (!clamp_edge &&
+         (source.x < left || source.y < top || source.x >= right || source.y >= bottom))) {
+      continue;
+    }
+    float x = source.x - 0.5f;
+    float y = source.y - 0.5f;
+    float rx = floor_f32(x + 0.5f);
+    float ry = floor_f32(y + 0.5f);
+    float4 sample_sum;
+    if (p.sample_method == VideoSampleMethod::Nearest ||
+        (!mitchell && abs(x - rx) < 1e-4f && abs(y - ry) < 1e-4f)) {
+      sample_sum = load_premul_fast(rgba, stride, int(rx), int(ry),
+                                    first_x, last_x, first_y, last_y, clamp_edge);
+    } else {
+      sample_sum = sample_rgba_filtered_fast(rgba, stride, x, y, p.sample_method,
+                                             first_x, last_x, first_y, last_y, clamp_edge);
+    }
+    float a = clamp(sample_sum.w, 0.0f, 1.0f);
+    acc += float4(clamp(sample_sum.xyz, 0.0f, a), a);
+  }
+  if (acc.w > 0.0f) {
+    Color source = color(acc.x / acc.w, acc.y / acc.w, acc.z / acc.w, acc.w);
+    float alpha = acc.w / float(p.motion_sample_count) * p.opacity;
+    if (p.blend_mode == LayerBlendMode::Normal && alpha >= 1.0f) {
+      output[idx] = color_to_rgba(color(source.r, source.g, source.b, 1.0f));
+      return;
+    }
+    if (clear_first != 0u || alpha > 0.0f) {
+      uint dst = clear_first != 0u ? background : output[idx];
+      output[idx] = color_to_rgba(blend_over(source, color_from_rgba(dst),
+                                             p.blend_mode, alpha, true));
+    }
+    return;
+  }
+  if (clear_first != 0u)
+    output[idx] = background;
 }

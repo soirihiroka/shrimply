@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -6,7 +5,6 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
-use panko::Color;
 use panko_core::Fraction;
 use shrimply_asset::AssetSnapshot;
 use shrimply_manim_bridge::{Progress, Settings, compile, reflected_parameters};
@@ -16,9 +14,6 @@ use shrimply_project_document::project::{
 };
 
 use crate::PreparedAnimation;
-
-const LOADING_COLOR: Color<u8> = Color::new(24, 108, 120, 255);
-const LOADING_PROGRESS_COLOR: Color<u8> = Color::new(99, 230, 221, 255);
 
 pub struct CompiledFrame {
     pub prepared: Arc<PreparedAnimation>,
@@ -337,48 +332,4 @@ impl Source {
             };
         }
     }
-}
-
-pub fn loading_pixels(
-    width: u32,
-    height: u32,
-    progress: Option<Progress>,
-) -> Result<Vec<u8>, String> {
-    use shrimply_manim_bridge::ProgressStage::*;
-    let counter = match progress {
-        None => shrimply_i18n::text("Starting Manim…"),
-        Some(Progress {
-            stage: PreparingEnvironment,
-            ..
-        }) => shrimply_i18n::text("Starting uv…"),
-        Some(Progress {
-            stage: LoadingScene,
-            ..
-        }) => shrimply_i18n::text("Loading scene…"),
-        Some(Progress {
-            stage: StreamingFrames,
-            completed,
-            total: 0,
-        }) => Cow::Owned(shrimply_i18n::text_args(
-            "Frame %{completed}",
-            &[("completed", completed.to_string())],
-        )),
-        Some(Progress {
-            stage: StreamingFrames,
-            completed,
-            total,
-        }) => Cow::Owned(shrimply_i18n::text_args(
-            "Frame %{completed} / %{total}",
-            &[
-                ("completed", completed.to_string()),
-                ("total", total.to_string()),
-            ],
-        )),
-    };
-    ika::loading_screen::render(
-        [width, height],
-        &counter,
-        LOADING_COLOR,
-        LOADING_PROGRESS_COLOR,
-    )
 }

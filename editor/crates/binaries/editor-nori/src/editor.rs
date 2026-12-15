@@ -181,6 +181,9 @@ impl VideoSource<'_> {
                     .as_uvec2()
                     .to_array(),
             ));
+            if media.media_status().screen().is_some() {
+                return Ok(None);
+            }
         }
         let sampling = self.frame.map_or(ImageSampling::Linear, |frame| {
             surface::video_sampling(
@@ -338,7 +341,8 @@ impl Editor {
 
     pub fn has_background_work(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let native = !self.retiring.is_empty()
+        let native = self.media.media_status().pending()
+            || !self.retiring.is_empty()
             || (self.scopes_visible && self.scope.pending())
             || self.inspection.as_ref().is_some_and(|i| i.video.is_some())
             || shrimply_editor_state::live_state::is_recording()
@@ -1034,6 +1038,11 @@ impl ProjectPreview<'_> {
         let layout = frame.layout;
         let content = layout.viewport.content_rect.size();
         #[cfg(not(target_arch = "wasm32"))]
+        let media_screen = self
+            .video
+            .media
+            .and_then(|media| media.media_status().screen());
+        #[cfg(not(target_arch = "wasm32"))]
         let image = self.video.view(
             gpu,
             layout.fit.content_rect.size().max(self.minimum_extent),
@@ -1044,25 +1053,28 @@ impl ProjectPreview<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         let video = image.as_ref().map(|(view, sampling)| (view, *sampling));
         #[cfg(target_arch = "wasm32")]
-        let video = Some((
-            self.media.video.preview(
-                &mut self.media.sources.borrow_mut(),
-                &project,
-                player_state::snapshot(self.player_state),
-                &mut gpu.renderer,
-                content * scale,
-                None,
-            )?,
-            ImageSampling::Linear,
-        ));
-        let text = self.preview_text.and_then(|edit| {
-            let info = frame.text_layout(&edit.item, edit.entry.display_or_preedit())?;
-            Some((edit, info))
-        });
+        let (view, media_screen) = self.media.video.preview(
+            &mut self.media.sources.borrow_mut(),
+            &project,
+            player_state::snapshot(self.player_state),
+            &mut gpu.renderer,
+            content * scale,
+            None,
+        )?;
+        #[cfg(target_arch = "wasm32")]
+        let video = Some((view, ImageSampling::Linear));
+        let text = self
+            .preview_text
+            .filter(|_| media_screen.is_none())
+            .and_then(|edit| {
+                let info = frame.text_layout(&edit.item, edit.entry.display_or_preedit())?;
+                Some((edit, info))
+            });
         ui.draw(
             surface::Preview {
                 frame,
                 video,
+                media_screen,
                 captions: CaptionAppearance {
                     preview_rect: layout.surface_rect,
                     font_size: prefs.caption_font_size,

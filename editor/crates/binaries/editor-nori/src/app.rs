@@ -1786,7 +1786,17 @@ impl App {
                 EDITOR_IDLE_POLL
             }),
             #[cfg(not(target_arch = "wasm32"))]
-            Screen::Revision(_) => Some(EDITOR_IDLE_POLL),
+            Screen::Revision(revision) => Some(
+                if revision
+                    .playback
+                    .as_ref()
+                    .is_some_and(|p| p.video.media.media_status().pending())
+                {
+                    ACTIVE_POLL
+                } else {
+                    EDITOR_IDLE_POLL
+                },
+            ),
         }
     }
 

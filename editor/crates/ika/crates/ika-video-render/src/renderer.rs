@@ -1181,8 +1181,7 @@ impl Renderer {
                 }
                 bounds
             };
-            let use_fast_rgba = params.motion_sample_count == 0
-                && params.kind != LayerKind::Nv12
+            let use_fast_rgba = params.kind != LayerKind::Nv12
                 && matches!(
                     params.address_mode,
                     TextureAddressMode::Transparent | TextureAddressMode::ClampToEdge
@@ -1193,8 +1192,10 @@ impl Renderer {
                         | shrimply_render_core::VideoSampleMethod::Bilinear
                         | shrimply_render_core::VideoSampleMethod::Bicubic
                         | shrimply_render_core::VideoSampleMethod::Mitchell
+                        | shrimply_render_core::VideoSampleMethod::Anime4k
+                        | shrimply_render_core::VideoSampleMethod::Anime4kSrgan
                 );
-            let mut args = if use_fast_rgba {
+            let mut args = if use_fast_rgba && params.motion_sample_count == 0 {
                 let kernel_name =
                     if params.blend_mode == shrimply_render_core::LayerBlendMode::Normal {
                         "composite_layer_rgba_normal"
@@ -1205,6 +1206,14 @@ impl Renderer {
                 args.set_buffer("rgba", buffer)?
                     .set_buffer("output", &output)?;
                 set_layer_params(&mut args, params)?;
+                args
+            } else if use_fast_rgba {
+                let mut args = self.arguments("composite_layer_rgba_motion")?;
+                args.set_buffer("rgba", buffer)?
+                    .set_opt_buffer("transforms", transforms_buf.as_ref())?
+                    .set_buffer("output", &output)?;
+                set_layer_params(&mut args, params)?;
+                args.set_val("transform_count", transform_count)?;
                 args
             } else {
                 let mut args = self.arguments("composite_layer")?;

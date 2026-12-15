@@ -927,6 +927,7 @@ impl PreparedFrame<'_> {
 pub struct Preview<'a> {
     pub frame: PreparedFrame<'a>,
     pub video: Option<(&'a wgpu::TextureView, ImageSampling)>,
+    pub media_screen: Option<shrimply_components_nori::MediaScreen>,
     pub captions: CaptionAppearance,
     pub shadow_size: u32,
     pub pixel_scale: f32,
@@ -941,7 +942,8 @@ impl<A> Component<A, ResolvedTheme> for Preview<'_> {
             cfg,
             layout,
         } = self.frame;
-        let painter = ui.painter.with_clip_rect(bounds);
+        let root = ui.painter;
+        let painter = root.with_clip_rect(bounds);
         let canvas = painter.canvas();
         canvas.translate(bounds.min);
         let content_rect = layout.viewport.content_rect;
@@ -955,6 +957,10 @@ impl<A> Component<A, ResolvedTheme> for Preview<'_> {
                 pixel_scale: self.pixel_scale,
             },
         );
+        if let Some(screen) = self.media_screen {
+            screen.draw(ui, nori_ui::clipped(content_rect, Some(layout.clip_rect)));
+            return;
+        }
         if let Some((view, sampling)) = self.video {
             painter
                 .with_clip_rect(layout.clip_rect)

@@ -236,10 +236,7 @@ pub fn draw(
                     nori_ui::Label::new(&title).subtitle(error),
                     preview.outset(Vec2::splat(-20.)),
                 );
-            } else if revision.playback.is_none()
-                || (!revision.rail_visible.get()
-                    && revision.playback.as_ref().is_some_and(|p| p.video.pending))
-            {
+            } else if revision.playback.is_none() {
                 ui.draw(
                     nori_ui::Spinner::default(),
                     Rect::from_center_size(preview.center(), Vec2::splat(32.)),

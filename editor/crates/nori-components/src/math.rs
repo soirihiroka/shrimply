@@ -44,7 +44,7 @@ pub(crate) fn viewport_reveal(raw: Rect, hit: &mut Rect, viewport: Option<Rect>)
     reveal_y
 }
 
-pub(crate) fn clipped(rect: Rect, clip: Option<Rect>) -> Rect {
+pub fn clipped(rect: Rect, clip: Option<Rect>) -> Rect {
     clip.map_or(rect, |clip| {
         Rect::from_min_max(rect.min.max(clip.min), rect.max.min(clip.max))
     })
@@ -60,7 +60,7 @@ pub(crate) fn inset_xy(rect: Rect, x: f32, y: f32) -> Rect {
 
 // GTK's indeterminate progress button sweeps one quarter of the bar
 // across the width and back over a two-second cycle.
-pub(crate) fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
+pub fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
     let (start, width) = fraction.map_or_else(
         || {
             let phase = (activity_elapsed().as_millis() % 2000) as f32 / 1000.;

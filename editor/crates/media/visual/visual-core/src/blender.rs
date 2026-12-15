@@ -13,16 +13,6 @@ use shrimply_project_document::project::{
 
 use crate::modifier_input::rgba_byte_len;
 
-pub fn loading_pixels(size: CanvasSize) -> Result<Vec<u8>, String> {
-    use panko::Color;
-    ika::loading_screen::render(
-        [size.width, size.height],
-        shrimply_i18n::text("Starting Blender…").as_ref(),
-        Color::new(104, 51, 12, 255),
-        Color::new(255, 174, 85, 255),
-    )
-}
-
 pub struct Frame {
     pub pixels: Arc<[u8]>,
     pub width: u32,

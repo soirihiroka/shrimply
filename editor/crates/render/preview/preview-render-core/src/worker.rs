@@ -251,6 +251,7 @@ pub enum VideoEvent<F> {
     Manim(shrimply_manim_state::Update),
     RenderError {
         error: String,
+        media_offline: bool,
         render_generation: u64,
     },
     Error(String),
@@ -548,6 +549,7 @@ pub fn run_gpu_worker<C, F>(
                     Err(error) => {
                         let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                             error,
+                            media_offline: false,
                             render_generation: submission.request.generation,
                         });
                         pending.pop_front();
@@ -648,6 +650,7 @@ pub fn run_gpu_worker<C, F>(
         for error in compositor.scene().take_ebi_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                 error,
+                media_offline: false,
                 render_generation: current.generation,
             });
         }
@@ -695,6 +698,7 @@ pub fn run_gpu_worker<C, F>(
             Err(error) => {
                 let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                     error,
+                    media_offline: compositor.scene().media_offline,
                     render_generation: current.generation,
                 });
                 request = None;

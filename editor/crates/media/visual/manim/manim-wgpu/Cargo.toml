@@ -5,15 +5,13 @@ edition = "2024"
 build = false
 
 [dependencies]
-ika = { workspace = true, features = ["loading"] }
+ika = { workspace = true, features = ["scene"] }
 hashbrown.workspace = true
 pollster = "1"
 shrimply-asset = { workspace = true }
-shrimply-i18n = { workspace = true }
 shrimply-manim-state = { workspace = true }
 shrimply-manim-ir = { workspace = true }
 shrimply-manim-bridge = { workspace = true }
-panko = { workspace = true }
 panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 tracing.workspace = true

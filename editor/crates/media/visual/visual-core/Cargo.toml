@@ -27,7 +27,7 @@ shrimply-render-core = { workspace = true, features = ["background"] }
 shrimply-visual-modifiers.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ika = { workspace = true, features = ["media", "loading", "video"] }
+ika = { workspace = true, features = ["media", "video"] }
 shrimply-i18n.workspace = true
 ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-render = { workspace = true }

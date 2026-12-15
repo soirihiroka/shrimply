@@ -103,7 +103,6 @@ pub struct Video {
     surface: Surface,
     frame: Option<VideoFrame>,
     stream: VideoStream,
-    pub pending: bool,
     pub error: Option<String>,
 }
 
@@ -130,7 +129,6 @@ impl Video {
             surface: Surface::new(selection),
             frame: None,
             stream: Default::default(),
-            pending: true,
             error: None,
         }
     }
@@ -139,21 +137,21 @@ impl Video {
         let update = self
             .media
             .poll_with_surface(|apply| apply(&mut self.surface));
-        if let Some(message) = update.errors.into_iter().next() {
-            self.error = Some(message);
-            self.pending = false;
-            return true;
-        }
         match update.visual {
-            Some(VideoEvent::Frame { frame, loading, .. }) => {
-                self.frame = Some(frame);
-                self.pending = loading;
+            Some(VideoEvent::Frame { frame, .. }) => self.frame = Some(frame),
+            Some(VideoEvent::Clear { .. }) => self.frame = None,
+            _ => {
+                if let Some(message) = update.errors.into_iter().next() {
+                    self.error = self
+                        .media
+                        .media_status()
+                        .screen()
+                        .is_none()
+                        .then_some(message);
+                    return true;
+                }
+                return update.toolbar_changed;
             }
-            Some(VideoEvent::Clear { .. }) => {
-                self.frame = None;
-                self.pending = false;
-            }
-            _ => return false,
         }
         self.error = None;
         true
@@ -413,9 +411,7 @@ mod revision {
                 self.error = Some(error);
                 return true;
             }
-            playback.video.poll()
-                || playback.video.pending
-                || player_state::snapshot(&playback.state).playing
+            playback.video.poll() || player_state::snapshot(&playback.state).playing
         }
     }
 

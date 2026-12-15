@@ -323,6 +323,7 @@ mod native {
         pub(crate) paint_caches:
             HashMap<uuid::Uuid, Rc<RefCell<shrimply_paint_render::PaintCache>>>,
         pub(crate) media: media::Media,
+        pub(crate) media_offline: bool,
         pub expressions: TransformExpressionCache,
         pub(crate) requested_accuracy: CompositeAccuracy,
         prepared: Option<(Time, u64, CompositeAccuracy, Option<u64>)>,
@@ -344,14 +345,10 @@ mod native {
         pub(crate) strict_sources: bool,
         pub(crate) source_waker: Option<shrimply_visual_core::generated::SourceWake>,
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
-        pub(crate) manim_loading: bool,
-        pub(crate) manim_pending: bool,
+        pub(crate) generated_pending: bool,
         pub(crate) blender: HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
         pub(crate) blender_images:
             HashMap<uuid::Uuid, (Arc<shrimply_visual_core::blender::Frame>, Raster)>,
-        pub(crate) blender_loading_image:
-            Option<(shrimply_project_document::project::CanvasSize, Raster)>,
-        pub(crate) blender_loading: bool,
         pub(crate) gaussians: HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
         pub(crate) objs: HashMap<uuid::Uuid, shrimply_visual_core::obj::State>,
         pub(crate) stabilization_pending: bool,
@@ -545,9 +542,7 @@ mod native {
             self.media.needs_update()
                 || self.ebi_needs_update()
                 || self.audio_pending
-                || self.manim_loading
-                || self.manim_pending
-                || self.blender_loading
+                || self.generated_pending
                 || self.stabilization_pending
                 || (self.live_recording_active()
                     && self.live_recording_generation
@@ -594,13 +589,10 @@ mod native {
             self.paint_caches.clear();
             self.expressions = TransformExpressionCache::default();
             self.request_project_frame(true);
-            self.manim_loading = false;
             self.ebi_loading = false;
-            self.manim_pending = false;
+            self.generated_pending = false;
             self.blender.clear();
             self.blender_images.clear();
-            self.blender_loading_image = None;
-            self.blender_loading = false;
             self.gaussians.clear();
             self.objs.clear();
             self.live_frames.clear();
@@ -613,6 +605,7 @@ mod native {
             time: Time,
             accuracy: CompositeAccuracy,
         ) -> Result<Option<FramePlan>, String> {
+            self.media_offline = false;
             let native_fps = shrimply_project_document::project::native_playback_fps();
             retain_items(&mut self.live_frames, project, |i, _| {
                 i.is_live() && i.frame_rate_limit() != native_fps
@@ -685,7 +678,8 @@ mod native {
             let dependency_records = traversal.records;
             if !self
                 .media
-                .request(requests, accuracy.continuous_playback().then_some(time))?
+                .request(requests, accuracy.continuous_playback().then_some(time))
+                .inspect_err(|_| self.media_offline = true)?
             {
                 return Ok(None);
             }
@@ -714,16 +708,13 @@ mod native {
             );
             if self.prepared == Some(key)
                 && !self.audio_pending
-                && !self.manim_loading
-                && !self.blender_loading
+                && !self.generated_pending
                 && !self.ebi_needs_update()
             {
                 return Ok(None);
             }
-            self.manim_loading = false;
             self.ebi_loading = false;
-            self.manim_pending = false;
-            self.blender_loading = false;
+            self.generated_pending = false;
             self.stabilization_pending = false;
             self.ebi_active.clear();
             self.ebi_sources = Default::default();
@@ -736,7 +727,7 @@ mod native {
             }
             let live_layer = live_recording.and_then(|(track, frame)| frame.map(|f| (track, f)));
             let layers = self.layers(project, &audio, items, live_layer)?;
-            if self.manim_pending || self.stabilization_pending {
+            if self.generated_pending || self.stabilization_pending {
                 return Ok(None);
             }
             let failures: Vec<_> = std::iter::once(&audio)
@@ -757,7 +748,7 @@ mod native {
                 ebi_sources: Arc::new(std::mem::take(&mut self.ebi_sources)),
                 time,
                 accuracy,
-                loading: self.manim_loading || self.blender_loading || self.ebi_loading,
+                loading: self.ebi_loading,
                 content,
                 audio_analysis: audio,
                 layers,

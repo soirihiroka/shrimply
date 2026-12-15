@@ -13,8 +13,6 @@ pub use ika_layout as layout;
 #[cfg(feature = "gpu")]
 pub use ika_wgpu as gpu;
 
-#[cfg(all(feature = "loading", not(target_arch = "wasm32")))]
-pub mod loading_screen;
 #[cfg(feature = "animation")]
 pub use ika_animation as animation;
 #[cfg(feature = "icons")]
@@ -43,12 +41,7 @@ pub(crate) fn snapped_cache_scale(scale: f32) -> f32 {
     }
 }
 
-#[cfg(any(
-    feature = "overlay",
-    feature = "icon-draw",
-    feature = "svg",
-    all(feature = "loading", not(target_arch = "wasm32"))
-))]
+#[cfg(any(feature = "overlay", feature = "icon-draw", feature = "svg"))]
 pub(crate) fn with_save<T>(canvas: &gpu::canvas::Canvas, draw: impl FnOnce() -> T) -> T {
     canvas.save();
     let out = draw();

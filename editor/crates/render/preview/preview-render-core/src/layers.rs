@@ -165,9 +165,9 @@ impl Scene {
                 }
                 let frame = match status {
                     Status::Empty => return Ok(None),
-                    Status::Loading(frame) => {
+                    Status::Loading => {
                         self.ebi_loading = true;
-                        frame
+                        return Ok(None);
                     }
                     Status::Failed(frame) | Status::Ready(frame) => frame,
                 };
@@ -234,32 +234,14 @@ impl Scene {
                         )
                     }
                     Ok(Err(shrimply_manim_wgpu::SourceStatus::Loading { progress, changed })) => {
-                        self.manim_loading = true;
                         if changed && progress.is_none() {
                             self.manim_updates.push(identity.error(None));
                         }
-                        if !changed {
-                            self.manim_pending = true;
-                            return Ok(None);
-                        }
-                        let pixels = shrimply_manim_wgpu::loading_pixels(
-                            project.canvas_size.width,
-                            project.canvas_size.height,
-                            progress,
-                        )?;
-                        let image = Raster::from_rgba8(
-                            [project.canvas_size.width, project.canvas_size.height],
-                            pixels,
-                        )?;
-                        out(
-                            Source::Image(image),
-                            project.canvas_size.width,
-                            project.canvas_size.height,
-                        )
+                        self.generated_pending = true;
+                        Ok(None)
                     }
                     Ok(Err(shrimply_manim_wgpu::SourceStatus::NeedsParameters)) => {
-                        self.manim_loading = true;
-                        self.manim_pending = true;
+                        self.generated_pending = true;
                         Ok(None)
                     }
                 }
@@ -277,45 +259,24 @@ impl Scene {
                     content_time,
                     self.requested_accuracy.content_accurate(),
                 )?;
-                let mut scale = panko::Vec2::ONE;
-                let image = match status {
+                let frame = match status {
                     shrimply_visual_core::blender::Status::Empty => return Ok(None),
                     shrimply_visual_core::blender::Status::Loading => {
-                        self.blender_loading = true;
-                        if self
-                            .blender_loading_image
-                            .as_ref()
-                            .is_none_or(|(size, _)| *size != project.canvas_size)
-                        {
-                            let pixels =
-                                shrimply_visual_core::blender::loading_pixels(project.canvas_size)?;
-                            let image = Raster::from_rgba8(
-                                [project.canvas_size.width, project.canvas_size.height],
-                                pixels,
-                            )?;
-                            self.blender_loading_image = Some((project.canvas_size, image));
-                        }
-                        self.blender_loading_image
-                            .as_ref()
-                            .expect("loading frame")
-                            .1
-                            .clone()
+                        self.generated_pending = true;
+                        return Ok(None);
                     }
-                    shrimply_visual_core::blender::Status::Ready(frame) => {
-                        scale = frame.display_scale;
-                        if let Some((cached, image)) = self.blender_images.get(&item.id)
-                            && Arc::ptr_eq(cached, &frame)
-                        {
-                            image.clone()
-                        } else {
-                            let image = Raster::from_rgba8(
-                                [frame.width, frame.height],
-                                frame.pixels.clone(),
-                            )?;
-                            self.blender_images.insert(item.id, (frame, image.clone()));
-                            image
-                        }
-                    }
+                    shrimply_visual_core::blender::Status::Ready(frame) => frame,
+                };
+                let scale = frame.display_scale;
+                let image = if let Some((cached, image)) = self.blender_images.get(&item.id)
+                    && Arc::ptr_eq(cached, &frame)
+                {
+                    image.clone()
+                } else {
+                    let image =
+                        Raster::from_rgba8([frame.width, frame.height], frame.pixels.clone())?;
+                    self.blender_images.insert(item.id, (frame, image.clone()));
+                    image
                 };
                 let [width, height] = image.size();
                 Ok(Some(ResolvedSource {
@@ -677,23 +638,35 @@ impl Scene {
                 .as_ref()
                 .and_then(|v| v.morph_scene(project.canvas_size));
             let vector_effects = vector.as_mut().map(|v| std::mem::take(&mut v.effects));
-            let Some(resolved) = self.resolve_source(
-                project,
-                item,
-                &address,
-                audio,
-                &evaluation,
-                transform.matrix(),
-                sample_time,
-                content_time,
-                capture_host,
-                opacity,
-                render_canvas,
-                vector,
-                children,
-            )?
+            let Some(resolved) = self
+                .resolve_source(
+                    project,
+                    item,
+                    &address,
+                    audio,
+                    &evaluation,
+                    transform.matrix(),
+                    sample_time,
+                    content_time,
+                    capture_host,
+                    opacity,
+                    render_canvas,
+                    vector,
+                    children,
+                )
+                .inspect_err(|_| {
+                    // A missing generated source is offline. Keep compiler and renderer
+                    // diagnostics distinct when the source itself can still be read.
+                    self.media_offline = matches!(
+                        item.content,
+                        VideoItemContent::Blender(_)
+                            | VideoItemContent::Manim(_)
+                            | VideoItemContent::Ebi(_)
+                    ) && item.project_text_path().is_none()
+                        && item.file.snapshot().is_err();
+                })?
             else {
-                if self.manim_pending {
+                if self.generated_pending {
                     return Ok(Vec::new());
                 }
                 continue;
@@ -904,7 +877,7 @@ impl Scene {
             .any(uses_live_frame)
             && !outgoing.audio_pending
             && !incoming.audio_pending
-            && !self.manim_loading
+            && !self.generated_pending
             && !self.ebi_loading;
         let (outgoing_address, incoming_address) = (outgoing.address, incoming.address);
         let (mut outgoing, mut incoming) = (outgoing.layer, incoming.layer);

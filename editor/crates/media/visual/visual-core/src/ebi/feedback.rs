@@ -1,31 +1,16 @@
 use super::*;
-use ebi_core::{Animation, Color, Element, Font, Fraction, Geometry, Unit, Vec2, math::to_f64};
-use ebi_runtime::Progress;
-
-pub(super) const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
+use ebi_core::{Animation, Color, Element, Font, Fraction, Geometry, Unit, Vec2};
 
 pub(super) struct Feedback {
-    pub generation: u64,
     pub canvas: CanvasSize,
     pub base: Option<Arc<Recording>>,
-    pub error: Option<String>,
-    pub failed: bool,
-    pub preparing_scene: bool,
-    pub phase: ebi_runtime::Phase,
-    pub completed: Option<u64>,
-    pub total: Option<u64>,
-    pub resource: Option<String>,
-    pub elapsed_tenths: u64,
-    pub recorded_at: Instant,
+    pub error: String,
     pub recording: Arc<Recording>,
 }
 
 pub(super) fn record(
     canvas: CanvasSize,
-    progress: &Progress,
-    error: Option<&str>,
-    failed: bool,
-    preparing_scene: bool,
+    error: &str,
     base: Option<Arc<Recording>>,
 ) -> Result<Arc<Recording>, String> {
     let (width, height) = (f64::from(canvas.width), f64::from(canvas.height));
@@ -38,28 +23,13 @@ pub(super) fn record(
     let margin = if overlay { size * 0.5 } else { size };
     let font = Font::default();
     let text_size = Fraction::from(size);
-    let title = match (failed, overlay) {
-        (true, true) => "Ebi reload failed — showing last valid animation",
-        (true, false) => "Ebi could not load",
-        (false, true) => "Reloading Ebi — showing last valid animation",
-        (false, false) => "Preparing Ebi",
+    let title = if overlay {
+        "Ebi reload failed — showing last valid animation"
+    } else {
+        "Ebi could not load"
     };
     let mut lines = vec![title.to_owned()];
-    if let Some(error) = error {
-        lines.extend(error.lines().map(str::to_owned));
-    } else if preparing_scene {
-        lines.push("Preparing scene".into());
-    } else {
-        lines.push(progress.phase.label().into());
-        if let Some(resource) = &progress.resource {
-            lines.extend(resource.lines().map(str::to_owned));
-        }
-        if let (Some(done), Some(total)) = (progress.completed, progress.total) {
-            lines.push(format!("{done} / {total} completed in this phase"));
-        }
-        let seconds = Fraction::new(progress.elapsed_micros, 1_000_000u64);
-        lines.push(format!("Elapsed: {:.1}s", to_f64(seconds)?));
-    }
+    lines.extend(error.lines().map(str::to_owned));
     let line_height = size * 1.45;
     let max_height = if overlay { height * 0.25 } else { height };
     let available = ((max_height - margin * 2.) / line_height).floor().max(1.) as usize;
@@ -138,11 +108,7 @@ pub(super) fn record(
             start + margin + size + index as f64 * line_height - height / 2.
                 + (bounds.min.values[1] + bounds.max.values[1]) * 0.5,
         ];
-        let color = if index == 0 && failed {
-            "red1"
-        } else {
-            "light1"
-        };
+        let color = if index == 0 { "red1" } else { "light1" };
         animation.add(
             make(
                 format!("status_line_{index}"),

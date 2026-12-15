@@ -8,6 +8,7 @@ use ika::gpu::{
 use ika::video::{BrowserSample, BrowserVideo};
 use nori_ui::canvas::ika_rect;
 use panko::Color;
+use shrimply_components_nori::{MediaScreen, MediaStatus};
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_visual_core::{
     ebi,
@@ -116,6 +117,7 @@ pub struct Video {
     pub toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
     rendered: Option<(player_state::Snapshot, [u32; 2])>,
     render_error: Option<String>,
+    status: MediaStatus,
     isolated: nori_ui::Surface,
     plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
     last_playback_frame: Option<Instant>,
@@ -194,14 +196,14 @@ impl Video {
         target: &InspectorTarget,
         project: &Project,
         state: player_state::Snapshot,
-    ) -> Option<&wgpu::TextureView> {
+    ) -> Option<(&wgpu::TextureView, Option<MediaScreen>)> {
         if self.rendered.is_none_or(|(last, _)| last != state) {
             return None;
         }
         let selection = target_selection(target, true)?;
         let active = sequence::active_tracks(&project.video_tracks, state.position, None);
         if active.iter().all(|item| selection.includes(item, 0)) {
-            self.view()
+            self.view().map(|view| (view, self.status.screen()))
         } else {
             None
         }
@@ -239,7 +241,7 @@ impl Video {
             Some((item.id.to_string(), [item.source_width, item.source_height]))
         });
         let source = direct.as_ref().and_then(|(key, size)| {
-            let BrowserSample::Hardware(frame) = self.samples.frames.get(key)? else {
+            let Ok(BrowserSample::Hardware(frame)) = self.samples.frames.get(key)? else {
                 return None;
             };
             if frame.rotation() != 0 {
@@ -363,7 +365,7 @@ impl Video {
         renderer: &mut GpuRenderer,
         pixels: Vec2,
         parent: Option<&Video>,
-    ) -> Result<&wgpu::TextureView, String> {
+    ) -> Result<(&wgpu::TextureView, Option<MediaScreen>), String> {
         // Use project coordinates, independent of panel size, zoom and pan.
         let canvas = project.canvas_size;
         let size = pixels.ceil().max(Vec2::ONE).as_uvec2().to_array();
@@ -389,7 +391,12 @@ impl Video {
                     renderer,
                     shared.map_or(Pass::Preview, Pass::Inspect),
                 )
-                .and_then(|()| self.composite.render(renderer, &image, Color::TRANSPARENT))
+                .and_then(|()| {
+                    if self.status.pending() && self.composite.view().is_some() {
+                        return Ok(());
+                    }
+                    self.composite.render(renderer, &image, Color::TRANSPARENT)
+                })
                 .err();
             let loading = self.pending();
             let elapsed = if state.playing && !loading && self.render_error.is_none() {
@@ -410,7 +417,11 @@ impl Video {
         if let Some(error) = &self.render_error {
             return Err(error.clone());
         }
-        Ok(self.composite.view().expect("rendered project texture"))
+        self.status.poll();
+        Ok((
+            self.composite.view().expect("rendered project texture"),
+            self.status.screen(),
+        ))
     }
 
     pub fn draw(
@@ -482,6 +493,7 @@ impl Video {
             None
         };
         let mut frame = Composition {
+            screen: None,
             canvas,
             gpu,
             project,
@@ -503,6 +515,9 @@ impl Video {
             key: std::mem::take(&mut self.key),
         };
         let result = frame.tracks(&project.video_tracks, now);
+        if matches!(pass, Pass::Preview | Pass::Inspect(_)) {
+            self.status.update(frame.screen);
+        }
         self.ancestors = frame.ancestors;
         self.path = frame.path;
         self.key = frame.key;
@@ -585,7 +600,7 @@ fn playback_decoder(gpu: &GpuRenderer) -> video::BrowserDecoder {
 #[derive(Default)]
 struct Decoded {
     bitmaps: HashMap<u32, Bitmap>,
-    frames: HashMap<String, BrowserSample>,
+    frames: HashMap<String, Result<BrowserSample, MediaScreen>>,
     backgrounds: HashMap<String, wgpu::TextureView>,
     ebi_sources: HashMap<String, (ebi::Source, bool)>,
 }
@@ -602,6 +617,7 @@ enum Samples<'a> {
 }
 
 struct Composition<'a> {
+    screen: Option<MediaScreen>,
     canvas: &'a Canvas,
     gpu: &'a mut GpuRenderer,
     project: &'a Project,
@@ -903,11 +919,11 @@ impl Composition<'_> {
                 }
                 VideoItemContent::Ebi(_) => {
                     format_key(&mut self.key, &self.path, item.id);
-                    let view = match &mut self.samples {
+                    let source = match &mut self.samples {
                         Samples::Replay(decoded) => decoded
                             .ebi_sources
                             .get(self.key.as_str())
-                            .and_then(|(source, _)| source.view()),
+                            .map(|(source, _)| source),
                         Samples::Decode { decoded, .. } => {
                             if !decoded.ebi_sources.contains_key(self.key.as_str()) {
                                 decoded
@@ -918,10 +934,13 @@ impl Composition<'_> {
                                 decoded.ebi_sources.get_mut(self.key.as_str()).unwrap();
                             *visited = true;
                             source.render(self.gpu, project, item, sample_time, self.mode)?;
-                            source.view()
+                            Some(&*source)
                         }
                     };
-                    if let Some(view) = view {
+                    if source.is_some_and(|source| source.pending()) {
+                        self.screen.get_or_insert(MediaScreen::Loading);
+                    }
+                    if let Some(view) = source.and_then(|source| source.view()) {
                         layers.count += 1;
                         canvas.save();
                         canvas.concat(matrix);
@@ -982,12 +1001,13 @@ impl Composition<'_> {
                         item.file.display()
                     ));
                 }
+                self.screen = Some(MediaScreen::Offline);
                 continue;
             };
             let mut frame = None;
             if let Some(video) = &source.video {
                 format_key(&mut self.key, &self.path, item.id);
-                match &mut self.samples {
+                let sample = match &mut self.samples {
                     Samples::Decode {
                         decoder: slot,
                         decoded,
@@ -998,13 +1018,32 @@ impl Composition<'_> {
                         else {
                             continue;
                         };
-                        frame = decoder.sample(video, &self.key, target, next, self.mode)?;
-                        if let Some(sample) = &frame {
-                            decoded.frames.insert(self.key.clone(), sample.clone());
-                        }
+                        let sample = match decoder.sample(video, &self.key, target, next, self.mode)
+                        {
+                            Ok(sample) => sample.ok_or(MediaScreen::Loading),
+                            Err(error) if !exporting => {
+                                tracing::warn!(%error, source = %item.file.display(), "Video source unavailable");
+                                Err(MediaScreen::Offline)
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        decoded.frames.insert(self.key.clone(), sample.clone());
+                        sample
                     }
                     Samples::Replay(decoded) => {
-                        frame = decoded.frames.get(self.key.as_str()).cloned()
+                        let Some(sample) = decoded.frames.get(self.key.as_str()) else {
+                            continue;
+                        };
+                        sample.clone()
+                    }
+                };
+                match sample {
+                    Ok(sample) => frame = Some(sample),
+                    Err(screen) => {
+                        if self.screen != Some(MediaScreen::Offline) {
+                            self.screen = Some(screen);
+                        }
+                        continue;
                     }
                 }
             } else if let Some(bitmap) = &source.image {

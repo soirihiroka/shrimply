@@ -90,6 +90,7 @@ mod desktop {
             VideoCommandSender, VideoEvent,
         },
     };
+    use shrimply_components_nori::{MediaScreen, MediaStatus};
     use shrimply_playback_performance as playback_performance;
     use shrimply_preferences_core as preferences_store;
     use shrimply_preview_interaction_nori::ocr;
@@ -135,6 +136,7 @@ mod desktop {
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
         displayed_position: Cell<Option<Time>>,
+        media_status: MediaStatus,
         toolbar: RefCell<toolbar::Toolbar>,
         expected_revision: Cell<u64>,
         latest_revision: Rc<Cell<u64>>,
@@ -265,6 +267,7 @@ mod desktop {
                     project: project.clone(),
                     player_state: player_state.clone(),
                     displayed_position: Cell::new(None),
+                    media_status: MediaStatus::default(),
                     toolbar: RefCell::default(),
                     expected_revision: Cell::new(snapshot.revision),
                     latest_revision: Rc::new(Cell::new(snapshot.revision)),
@@ -406,13 +409,15 @@ mod desktop {
             &self,
             mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
         ) -> PreviewMediaUpdate<F> {
+            let status = &self.inner.media_status;
+            let previous = status.screen();
             let mut update = PreviewMediaUpdate {
                 visual: None,
                 toolbar_changed: false,
                 running: true,
                 errors: Vec::new(),
             };
-            let (mut render_loading, mut loading_position, mut render_error) = (None, None, false);
+            let (mut render_loading, mut loading_position) = (None, None);
             let expected_revision = self.inner.expected_revision.get();
             loop {
                 let event = match self.inner.video_rx.borrow().try_recv() {
@@ -420,6 +425,7 @@ mod desktop {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         update.running = false;
+                        status.update(None);
                         break;
                     }
                 };
@@ -480,12 +486,18 @@ mod desktop {
                         .inner
                         .video_tx
                         .render_generation_is_current(render_generation) => {}
-                    VideoEvent::RenderError { error, .. } | VideoEvent::Error(error) => {
-                        tracing::error!(%error, "video compositor error");
-                        render_loading = Some(false);
-                        render_error = true;
+                    VideoEvent::RenderError {
+                        media_offline,
+                        error,
+                        ..
+                    } => {
+                        status.update(media_offline.then_some(MediaScreen::Offline));
+                        if media_offline {
+                            update.visual = None;
+                        }
                         update.errors.push(error);
                     }
+                    VideoEvent::Error(error) => update.errors.push(error),
                     _ => {}
                 }
             }
@@ -494,6 +506,7 @@ mod desktop {
                 let mut accepted = false;
                 with_surface(&mut |surface| {
                     accepted = match event {
+                        VideoEvent::Frame { loading: true, .. } => true,
                         VideoEvent::Frame {
                             audio_analysis,
                             position,
@@ -531,6 +544,7 @@ mod desktop {
                             revision,
                             excluded_item_id,
                             accuracy,
+                            loading,
                             settled,
                             render_elapsed: elapsed,
                             ..
@@ -542,6 +556,10 @@ mod desktop {
                                 .then(|| frame.text_capture())
                                 .flatten();
                             pipeline.on_frame(*position, *revision, *accuracy, *settled, capture);
+                            status.update(loading.then_some(MediaScreen::Loading));
+                            if *loading {
+                                update.visual = None;
+                            }
                         }
                         VideoEvent::Clear {
                             position,
@@ -551,6 +569,7 @@ mod desktop {
                         } => {
                             render_elapsed = Some(*elapsed);
                             pipeline.on_clear(*position, *revision);
+                            status.update(None);
                         }
                         _ => {}
                     }
@@ -562,7 +581,11 @@ mod desktop {
             if let Some(pos) = loading_position {
                 self.inner.pipeline.borrow_mut().on_loading(pos, now);
             }
-            if render_error {
+            if !update.errors.is_empty() {
+                for error in &update.errors {
+                    tracing::error!(%error, "video compositor error");
+                }
+                render_loading = Some(false);
                 self.inner.pipeline.borrow_mut().on_error();
             }
             self.flush_live_base(&mut with_surface);
@@ -598,10 +621,7 @@ mod desktop {
                 step
             };
             if let Some((position, accuracy)) = step.render {
-                send(
-                    &self.inner.video_tx,
-                    VideoCommand::Render { position, accuracy },
-                );
+                self.render(position, accuracy);
             }
             if let Some(mut ocr_update) = step.ocr {
                 with_surface(&mut |surface| match std::mem::replace(
@@ -637,13 +657,19 @@ mod desktop {
                         player.playback_speed,
                     ),
                 );
+            status.poll();
             update.toolbar_changed =
                 self.inner
                     .toolbar
                     .borrow_mut()
                     .update(render_loading, render_elapsed, lagging)
-                    || text_changed;
+                    || text_changed
+                    || previous != status.screen();
             update
+        }
+
+        pub fn media_status(&self) -> &MediaStatus {
+            &self.inner.media_status
         }
 
         pub fn toolbar(&self) -> toolbar::Presentation {
@@ -691,6 +717,7 @@ mod desktop {
                 self.request_current_frame();
             } else {
                 self.inner.pipeline.borrow_mut().clear();
+                self.inner.media_status.update(None);
             }
         }
 
@@ -703,6 +730,15 @@ mod desktop {
                     CompositeAccuracy::FULLY_ACCURATE,
                     s.playing,
                 );
+            }
+        }
+
+        fn render(&self, position: Time, accuracy: CompositeAccuracy) {
+            if send(
+                &self.inner.video_tx,
+                VideoCommand::Render { position, accuracy },
+            ) {
+                self.inner.media_status.request();
             }
         }
 
@@ -720,10 +756,7 @@ mod desktop {
                 playing,
                 Instant::now(),
             ) {
-                send(
-                    &self.inner.video_tx,
-                    VideoCommand::Render { position, accuracy },
-                );
+                self.render(position, accuracy);
             }
         }
 
@@ -842,9 +875,11 @@ mod desktop {
         }
     }
 
-    fn send(sender: &VideoCommandSender, command: VideoCommand) {
+    fn send(sender: &VideoCommandSender, command: VideoCommand) -> bool {
         if let Err(error) = sender.send(command) {
             tracing::warn!(%error, "could not send video compositor command");
+            return false;
         }
+        true
     }
 }
