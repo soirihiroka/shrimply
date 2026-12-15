@@ -158,7 +158,7 @@ impl<'a, A> Button<'a, A> {
     }
 
     fn paint_into<T: Theme>(
-        self,
+        mut self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
         paint: impl FnOnce(&mut Frame<'_, A, T>, Rect, Color, FontId),
@@ -166,8 +166,18 @@ impl<'a, A> Button<'a, A> {
         A: Copy + Eq + Hash,
     {
         let glass = self.glass_button(&frame.theme);
-        let response =
-            glass && frame.controls.scope.alert && self.style.variant != ButtonVariant::Action;
+        let alert = frame
+            .controls
+            .scope
+            .alert
+            .filter(|_| glass && self.style.variant != ButtonVariant::Action);
+        let response = alert.is_some();
+        // Losing key status changes the default fill but keeps the
+        // original glyph placement through the dismissal.
+        let style = self.style;
+        if alert.is_some_and(|a| !a.active) && self.style == ButtonStyle::PRIMARY {
+            self.style = ButtonStyle::SURFACE;
+        }
         let font = if glass {
             self.font.glass_action(
                 bounds.height(),
@@ -176,7 +186,6 @@ impl<'a, A> Button<'a, A> {
         } else {
             self.font
         };
-        let style = self.style;
         let (content, foreground, effects) = frame.paint_button(self, bounds);
         let background = effects.label_background;
         if frame.is_visible(bounds) {

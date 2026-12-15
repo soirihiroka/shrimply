@@ -290,7 +290,8 @@ impl Gpu {
             &formats,
             wgpu::PresentMode::Fifo,
             None,
-        )?;
+        )?
+        .with_low_latency();
         let renderer = GpuRenderer::new(device, queue, presenter.format());
         Ok(Self {
             presenter,
@@ -536,6 +537,18 @@ impl DemoState {
         self.scroll_owner = self.scroll_at(point);
         self.scroll_target()
             .is_some_and(|list| list.hit(point) && list.begin_drag(point))
+    }
+
+    fn cancel_pointer(&mut self) {
+        self.pointer.pressed = false;
+        self.dragging_split = false;
+        if let Some(list) = self.dragged_scrollbar() {
+            list.end_drag();
+        }
+        if let Some(entry) = self.active_text_entry() {
+            entry.release();
+        }
+        self.controls.dispatch(ControlEvent::Cancel);
     }
 
     fn dragged_scrollbar(&mut self) -> Option<&mut VirtualList> {
@@ -2602,6 +2615,11 @@ impl App {
     }
 
     fn button(&mut self, pressed: bool) {
+        if !pressed && self.state.pointer.position.is_none() {
+            self.state.cancel_pointer();
+            self.request_redraw();
+            return;
+        }
         self.state.pointer.pressed = pressed;
         if !pressed && self.state.dragging_split {
             self.state.dragging_split = false;
@@ -2766,6 +2784,8 @@ impl ApplicationHandler<HostEvent> for App {
             .build(event_loop)
             .expect("create demo window");
         let gpu = Gpu::new(host.surface_handle()).expect("initialize wgpu surface");
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(gpu.renderer.prepare_layer_pipeline());
         host.show(false);
         self.host = Some(host);
         self.gpu = Some(gpu);
@@ -2786,8 +2806,8 @@ impl ApplicationHandler<HostEvent> for App {
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::Focused(focused) => {
                 self.state.window_active = focused;
-                if !focused && let Some(end) = self.state.scroll_session.cancel() {
-                    self.state.scroll_event(end, 0.);
+                if !focused {
+                    self.cancel_touch();
                 }
                 self.request_redraw();
             }
@@ -2850,8 +2870,21 @@ impl ApplicationHandler<HostEvent> for App {
                 let glass_search =
                     focused == Some(Action::Search) && self.state.style == Style::LiquidGlass;
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                    if self.state.close_dropdown() || self.state.modal.close() {
+                    if self.state.close_dropdown() {
                         self.request_redraw();
+                        return;
+                    }
+                    if self.state.modal.is_open() {
+                        let dispatch = self
+                            .state
+                            .controls
+                            .dispatch(ControlEvent::Activate(Action::CloseOverlay));
+                        if matches!(dispatch, Dispatch::Ignored) {
+                            self.state.modal.close();
+                            self.request_redraw();
+                        } else {
+                            self.handle_dispatch(dispatch);
+                        }
                         return;
                     }
                     if glass_search && !self.state.search.text().is_empty() {
@@ -2960,7 +2993,12 @@ impl ApplicationHandler<HostEvent> for App {
                             if glass_search {
                                 entry.select_all();
                             } else if action == Action::AlertInput {
-                                self.state.activate(Action::AlertConfirm);
+                                let dispatch = self
+                                    .state
+                                    .controls
+                                    .dispatch(ControlEvent::Activate(Action::AlertConfirm));
+                                self.handle_dispatch(dispatch);
+                                return;
                             } else {
                                 self.state.controls.focus(None);
                             }
@@ -3057,7 +3095,13 @@ impl ApplicationHandler<HostEvent> for App {
                     self.state.glass = system_glass_settings();
                 }
 
-                let canvas = Canvas::new([physical.width, physical.height]);
+                let size = [physical.width, physical.height];
+                if (self.state.controls.animating || self.state.controls.captured().is_some())
+                    && let Some(gpu) = &mut self.gpu
+                {
+                    gpu.presenter.begin_frame(size);
+                }
+                let canvas = Canvas::new(size);
                 canvas.save();
                 canvas.translate(host.content_origin() * scale);
                 canvas.transform(Affine2::from_scale(Vec2::splat(scale)));

@@ -39,7 +39,7 @@ pub struct Gpu {
     surface_adapter: wgpu::Adapter,
     #[cfg(not(target_arch = "wasm32"))]
     popup: Option<Popup>,
-    presenter: Option<SurfacePresenter>,
+    pub(super) presenter: Option<SurfacePresenter>,
     pub renderer: GpuRenderer,
     #[cfg(not(target_arch = "wasm32"))]
     pub adapter: wgpu::AdapterInfo,
@@ -172,7 +172,8 @@ impl Gpu {
             &formats,
             wgpu::PresentMode::Fifo,
             alpha_mode,
-        )?;
+        )?
+        .with_low_latency();
         #[cfg(not(target_arch = "wasm32"))]
         {
             ika::gpu::scene::set_shared_device(device.clone(), queue.clone());
@@ -376,6 +377,7 @@ impl Gpu {
             present_mode,
             alpha_mode,
         )
+        .map(SurfacePresenter::with_low_latency)
     }
 
     pub fn presenter_for(

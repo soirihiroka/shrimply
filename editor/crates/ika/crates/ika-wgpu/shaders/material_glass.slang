@@ -95,11 +95,11 @@ float glass_falloff(float inset, float height) {
 // The key and fill face opposite directions along the vertical axis.
 // The normal turns the reflection around each corner. The narrow crest
 // and its diffuse roll-off share the same angular response.
-float3 glass_light(float3 color, float vertical, float inset, float appearance, bool alert, bool prominent) {
-    // SDR angular cutoffs for 120°, 75° and 106° spreads.
-    let cutoff = alert ? -0.5 : (appearance < 0.0 ? 0.258819 : -0.275637);
+float3 glass_light(float3 color, float vertical, float inset, float appearance, bool prominent) {
+    // SDR angular cutoffs for 75° and 106° spreads.
+    let cutoff = appearance < 0.0 ? 0.258819 : -0.275637;
     let angular = saturate((vertical - cutoff) / (1.0 - cutoff)) * smoothstep(0.0, 0.5, vertical);
-    let bias = alert ? -0.1875 : -0.25;
+    let bias = -0.25;
     let gain = angular / (1.0 + bias * (1.0 - angular));
     let crest = saturate(1.25 - inset);
     let reflection = 0.13 * crest + 0.077 * exp(-inset * 0.56);
@@ -122,10 +122,11 @@ float ring_transmission(float shifted_edge) {
 
 // The neutral face leaves more headroom for reflections on dark colors.
 // The same two vertical lights illuminate both the crest and its roll-off.
-float3 surface_light(float3 color, float vertical, float inset) {
+float3 surface_light(float3 color, float vertical, float inset, float chroma = 0.0) {
     let gain = vertical / (1.0 + 10.0 * (1.0 - vertical));
     let crest = 0.65 * saturate(1.25 - inset) + 0.4 * exp(-inset * 0.56);
-    return saturate(color + (0.225 - 0.14 * color) * gain * crest);
+    let response = 0.225 - 0.14 * color + chroma * (color - dot(color, REC709_LUMA));
+    return saturate(color + response * gain * crest);
 }
 
 // Blur radii below two texels interpolate from the focused base level.
@@ -255,7 +256,7 @@ float4 interactive_glass(SurfaceInput input, float2 p, float2 half_size, float4 
     }
     let offset = p - float2(0.0, 8.0);
     let shifted = glass_profile(offset, half_size, height, true);
-    let lit = (prominent ? glass_light(body, vertical, inset, param(3u).x, false, true)
+    let lit = (prominent ? glass_light(body, vertical, inset, param(3u).x, true)
                           : surface_light(body * ring_transmission(shifted.z), vertical, inset)) + param(1u).w;
     let result = saturate(lit);
     // Integrate the outside contour separately from the face. It darkens
@@ -282,13 +283,89 @@ struct HandleLens {
     float2 dy;
 };
 
-float4 handle_ray(HandleLens lens, float2 pixel, float2 grad, float d) {
+// The shadow is the difference between two integrated contours.
+float handle_penumbra(float z) {
+    let t = clamp(z * 0.707032, -2.0, 2.0);
+    let t2 = t * t;
+    return (((0.00295448 * t2 - 0.0344543) * t2 + 0.168213) * t2 - 0.560546) * t + 0.5;
+}
+
+float handle_shadow(HandleLens lens, float2 p) {
+    let point = max(param(3u).x, 1e-5);
+    let shifted = capsule_edge(p - float2(0.0, 8.0 * point), lens.extent - lens.rim) / point;
+    let shadow = handle_penumbra(shifted / 3.0) - handle_penumbra((shifted + 4.0) / 3.0);
+    return 1.0 - param(3u).y * saturate(shadow);
+}
+
+float2 handle_normal(HandleLens lens, float2 p) {
+    let n = analytic_box_normal(p, lens.extent, lens.radius + lens.rim, false);
+    return float2(dot(n, lens.dx), dot(n, lens.dy));
+}
+
+// Sample displacement and refraction on their own pixel grids. Combining
+// the two offsets before filtering loses detail across sharp color changes.
+float handle_tap(HandleLens lens, float2 offset, int index, out float2 delta, out float2 local) {
+    delta = floor(offset) + float2(index & 1, index >> 1);
+    local = lens.dx * delta.x + lens.dy * delta.y;
+    let weight = 1.0 - abs(offset - delta);
+    return weight.x * weight.y;
+}
+
+// The displacement and spectral passes rasterize just the inner face.
+// Their texture coordinates have opposite vertical orientation to the canvas.
+bool handle_contains(HandleLens lens, float2 p) {
+    let e = lens.extent - lens.rim;
+    return p.x >= -e.x && p.x < e.x && p.y > -e.y && p.y <= e.y;
+}
+
+float4 handle_warp(HandleLens lens, float2 pixel, float2 p) {
+    let d = -capsule_edge(p, lens.extent - lens.rim);
+    if (d < 0.0) return frosted_backdrop(pixel);
+    let grad = handle_normal(lens, p);
+    let warp = 0.5 * lens.radius * glass_falloff(d, 2.0 * lens.radius);
+    return frosted_backdrop(pixel + grad * (warp / max(dot(grad, grad), 1e-10)));
+}
+
+float4 handle_ray(HandleLens lens, float2 pixel, float2 p, float2 grad, float d, float aa) {
     let toggle = lens.refraction < 0.0;
-    if (toggle && d <= 0.0) return frosted_backdrop(pixel);
     let unit = max(length(grad), 1e-5);
-    let bend = abs(lens.refraction) * glass_falloff(d, (toggle ? 0.2 : 0.36) * lens.radius);
-    let warp = toggle ? 0.5 * lens.radius * glass_falloff(d + bend * unit, 2.0 * lens.radius) / unit : 0.0;
-    return frosted_backdrop(pixel + grad / unit * (warp - bend));
+    let inner = saturate(0.5 + d / aa);
+    let outer = saturate(0.5 + (d + lens.rim) / aa);
+    float4 source = frosted_backdrop(pixel);
+    if (inner > 0.0) {
+        let height = toggle ? 0.2 * lens.radius : 0.36 * (param(1u).z > 0.0 ? param(1u).z : lens.radius);
+        let bend = abs(lens.refraction) * glass_falloff(d, height);
+        let offset = -grad * (bend / unit);
+        if (inner < 1.0 && (toggle || d < 0.0) && handle_contains(lens, p)) {
+            let falloff = toggle ? glass_falloff(d, 2.0 * lens.radius) : 1.0 - inner;
+            let warp = 0.5 * lens.radius * falloff;
+            source = lerp(source, frosted_backdrop(pixel + grad * (warp / (unit * unit))), inner);
+        }
+        float4 ray;
+        if (!toggle) {
+            ray = bend == 0.0 ? source : frosted_backdrop(pixel + offset);
+            let face = ray.rgb / max(ray.a, 1e-5);
+            // Half-precision face color matrix from the slider background pass.
+            ray.rgb = (float3(dot(face, float3(0.978515625, -0.07159424, -0.007144928)),
+                              dot(face, float3(-0.021255493, 0.92871094, -0.0072402954)),
+                              dot(face, float3(-0.021316528, -0.07147217, 0.99267578))) + 0.099975586) * ray.a;
+        } else if (bend == 0.0) {
+            ray = handle_warp(lens, pixel, p);
+        } else {
+            ray = 0.0;
+            [loop] for (int i = 0; i < 4; ++i) {
+                float2 delta, local;
+                let weight = handle_tap(lens, offset, i, delta, local);
+                if (weight > 0.0) ray += weight * handle_warp(lens, pixel + delta, p + local);
+            }
+        }
+        source = lerp(source, ray, inner);
+    }
+    source.rgb *= handle_shadow(lens, p);
+    // Two opposed horizontal lights share a flat plateau near the crest.
+    let bias = (0.300048828125 / 1.5) * max(1.0, 0.5 + abs(grad.x) / unit);
+    source.rgb *= 1.0 - bias * outer * (1.0 - inner) * (3.0 - 2.0 * source.rgb / max(source.a, 1e-5));
+    return source;
 }
 
 // Seven taps form three overlapping triangular filters with unit weight
@@ -297,15 +374,25 @@ float4 handle_sample(HandleLens lens, float2 pixel, float2 p, float2 axis, float
     float3 sum = float3(0.0);
     float4 total = float4(0.0);
     float3 coverage = float3(0.0);
-    [unroll] for (int i = -3; i <= 3; ++i) {
+    [loop] for (int i = -3; i <= 3; ++i) {
         let t = float(i) / 3.0;
         float4 tap = center;
         if (i != 0) {
             let offset = -axis * t;
-            let q = p + lens.dx * offset.x + lens.dy * offset.y;
-            let d = -capsule_edge(q, lens.extent) - lens.rim;
-            let n = analytic_box_normal(q, lens.extent, lens.radius + lens.rim, false);
-            tap = handle_ray(lens, pixel + offset, float2(dot(n, lens.dx), dot(n, lens.dy)), d);
+            tap = 0.0;
+            [loop] for (int j = 0; j < 4; ++j) {
+                float2 delta, local;
+                let weight = handle_tap(lens, offset, j, delta, local);
+                if (weight == 0.0) continue;
+                if (all(delta == 0.0)) {
+                    tap += weight * center;
+                    continue;
+                }
+                let q = p + local;
+                let d = -capsule_edge(q, lens.extent - lens.rim);
+                let grad = handle_normal(lens, q);
+                tap += weight * handle_ray(lens, pixel + delta, q, grad, d, max(abs(grad.x) + abs(grad.y), 1e-4));
+            }
         }
         let weights = float3(max(t, 0.0) * 0.5, (1.0 - abs(t)) / 3.0, max(-t, 0.0) * 0.5);
         sum += weights * tap.rgb;
@@ -326,18 +413,21 @@ float4 lifted_handle(SurfaceInput input, float2 p, float2 extent, float4 tint, f
     let rim = min(point, min(extent.x, extent.y)) * flags.z;
     let radius = max(min(extent.x, extent.y) - rim, 1e-5);
     let refraction = clamp(param(1u).y, -128.0, 128.0);
-    let toggle = refraction < 0.0;
-    let edge = capsule_edge(p, extent);
-    let d = max(0.0, -edge - rim);
-    let aa = max(fwidth(edge), 1e-5);
+
+    let inside = -capsule_edge(p, extent - rim);
+    let d = max(0.0, inside);
+    let aa = max(fwidth(inside), 1e-4);
+    let inner = saturate(0.5 + inside / aa);
+    let outer = saturate(0.5 + (inside + rim) / aa);
     let n = analytic_box_normal(p, extent, radius + rim, false);
     let dx = ddx(input.local);
     let dy = ddy(input.local);
     let derivative = float2(dot(n, dx), dot(n, dy));
     HandleLens lens_info = {extent, rim, radius, refraction, dx, dy};
-    float4 sample = handle_ray(lens_info, input.pixel, derivative, d);
+    let center = handle_ray(lens_info, input.pixel, p, derivative, inside, aa);
+    float4 sample = center;
     let opacity = saturate(1.0 - d / (0.4 * radius));
-    if (flags.y > 0.0 && opacity > 0.0) {
+    if (flags.y > 0.0 && opacity > 0.0 && inner > 0.0 && handle_contains(lens_info, p)) {
         // The aspect ratio of the 64 px tiles scales the two reflected
         // components. Use the inverse transform, independent of the normal.
         let scale = sqrt(dx.yx * dx.yx + dy.yx * dy.yx) / max(abs(dx.x * dy.y - dx.y * dy.x), 1e-8);
@@ -349,40 +439,36 @@ float4 lifted_handle(SurfaceInput input, float2 p, float2 extent, float4 tint, f
         let axis = float2(0.965926 * normal.y - 0.258819 * normal.x,
                           0.965926 * normal.x + 0.258819 * normal.y);
         let delta = axis * (tiles / tiles.yx) * (flags.y * radius * scale);
-        sample = handle_sample(lens_info, input.pixel, p, delta, sample, opacity);
+        sample = handle_sample(lens_info, input.pixel, p, delta, sample, opacity * inner);
     }
     float3 face = sample.rgb / max(sample.a, 1e-5);
-    if (!toggle) face += 0.1 * (1.0 - dot(face, REC709_LUMA));
-    let shadow = param(3u).y;
-    let shifted = capsule_edge(p - float2(0.0, 8.0 * point), extent) + rim;
-    face *= 1.0 - shadow * ring_coverage(shifted / point, 4.0, 3.0);
     // Captured key and fill lights share a vertical axis, with separate
     // angular spreads for the narrow crest and its diffuse roll-off.
     let v = abs(n.y);
     let crest = saturate((v - 0.173706) / 0.826294) * saturate(0.5 + (point - d) / aa)
-                * (1.0 - 0.75 * saturate(d / point));
-    let diffuse = saturate((v - 0.615723) / 0.384277) * saturate(1.0 - d / (8.0 * point));
+                * (d < point ? 1.0 - 0.75 * d / point : 0.0) * inner;
+    let diffuse = saturate((v - 0.615723) / 0.384277) * saturate(1.0 - d / (8.0 * point)) * inner;
     let light = crest + diffuse / (1.0 + 11.33594 * (1.0 - diffuse));
     face = lerp(face, saturate(1.17647 * face - 0.2647 * dot(face, REC709_LUMA) + 0.1471), light);
 
     let original = backdrop(input.pixel);
-    let bg = original.rgb / max(original.a, 1e-5);
-    let film = bg * (1.0 - (0.32 - 0.12 * v) * (3.0 - 2.0 * bg));
-    let inner = saturate(0.5 - (edge + rim) / aa);
-    float4 lens = lerp(float4(film * original.a, original.a), float4(face * sample.a, sample.a), inner);
-    if (flags.x > 1.5) lens += float4(tint.rgb, 1.0) * (1.0 - lens.a);
-    // The resting thumb and lifted glass have complementary opacities.
-    let resting = lerp(original, float4(tint.rgb, 1.0), tint.a);
-    let color = lerp(resting, lens, flags.z);
-    let result = lerp(original, color, saturate(0.5 - edge / aa));
+    float4 lens = float4(face * sample.a, sample.a);
+    if (flags.x > 1.5) lens += float4(tint.rgb, 1.0) * (1.0 - lens.a) * outer;
+    let resting = lerp(original, float4(tint.rgb, 1.0), tint.a * outer);
+    let result = lerp(resting, lens, flags.z);
     return float4(result.rgb / max(result.a, 1e-5), result.a);
 }
 
-// Window layers blend with half-precision destination color and round
-// to UNORM8 between passes, including where a dimmer covers a flat fill.
-float4 scrim_layer(float4 dst, float4 ink, float opacity) {
-    let alpha = floor(ink.a * opacity * 255.0 + 0.5) / 255.0;
+// In motion the three dimmer layers share a half-float transparency
+// group. Once settled, each pass writes directly to the UNORM8 window.
+float4 scrim_layer(float4 dst, float4 ink, bool grouped) {
+    let alpha = floor(ink.a * 255.0 + 0.5) / 255.0;
     if (alpha <= 0.0) return dst;
+    if (grouped) {
+        let src = half_rgba(float4(ink.rgb, alpha));
+        return half_rgba(float4(half_channels(src.rgb * src.a), src.a)
+                       + dst * half_channels(1.0 - src.aaa).x);
+    }
     let rgb = half_channels(ink.rgb * alpha + half_channels(dst.rgb) * half_channels(float3(1.0 - alpha)));
     return round(float4(rgb, alpha + dst.a * (1.0 - alpha)) * 255.0) / 255.0;
 }
@@ -396,9 +482,16 @@ float4 material(SurfaceInput input) {
     let size = input.bounds.zw - input.bounds.xy;
     let flags = param(2u);
     if (flags.x == 5.0) {
-        let base = scrim_layer(backdrop(input.pixel), tint, flags.y);
-        let adapted = scrim_layer(base, options, flags.y);
-        let dimmed = scrim_layer(adapted, param(3u), flags.y);
+        let original = backdrop(input.pixel);
+        let grouped = flags.y < 1.0;
+        let base = scrim_layer(grouped ? float4(0.0) : original, tint, grouped);
+        let adapted = scrim_layer(base, options, grouped);
+        float4 dimmed = scrim_layer(adapted, param(3u), grouped);
+        if (grouped) {
+            let opacity = half_channels(round(flags.yyy * 255.0) / 255.0).x;
+            let src = half_rgba(dimmed * opacity);
+            dimmed = half_rgba(src + half_rgba(original) * half_channels(1.0 - src.aaa).x);
+        }
         return float4(dimmed.rgb / max(dimmed.a, 1e-5), dimmed.a);
     }
     let strength = clamp(flags.z, 0.0, 1.0);
@@ -435,7 +528,7 @@ float4 material(SurfaceInput input) {
     let continuous = options.w > 0.5;
     let menu = flags.x == 3.0;
     let alert = flags.x == 4.0;
-    if (flags.x > 0.5 && !menu && !alert) return lifted_handle(input, p, half_size, tint, flags);
+    if (flags.x > 0.5 && !menu && !alert) return lifted_handle(input, p, half_size - param(3u).z, tint, flags);
     let pointer = param(3u).zw;
     float4 bounds = input.bounds;
     if (menu || alert) bounds += float4(flags.z, flags.z, -flags.z, -flags.z);
@@ -462,7 +555,8 @@ float4 material(SurfaceInput input) {
         let outer = 0.5 * radius * glass_falloff(inset, 0.4 * radius);
         let inside = input.pixel - normal * (inner / magnitude);
         let outside = input.pixel + normal * (outer / magnitude);
-        let lip = alert ? 0.0 : saturate(1.0 - inset);
+        let active = !alert || flags.y > 0.5;
+        let lip = active ? saturate(1.0 - inset) : 0.0;
         let depth = saturate((inset + inner - 1.0) / max(radius - 1.0, 1.0));
         let focus = alert ? 0.64160156 : lerp(0.17077637, 0.34155273, depth);
         let focused = glass_sample(inside, glass_lod(4.0 * focus / magnitude));
@@ -476,17 +570,20 @@ float4 material(SurfaceInput input) {
         let outer_cover = saturate(0.5 - (edge - 0.5) / aa);
         let original = backdrop(input.pixel);
         let bg = original.rgb / max(original.a, 1e-5);
-        // Alerts have no outer ray, bleed, or ring shadow.
+        let shifted = popover_edge(input.local - float2(0.0, 8.0), bounds, options.z, pointer).z;
+        // Active alerts share the menu's narrow outer ray. The reflection
+        // retains more of its chroma, even over a bright background.
         if (alert) {
             // The window composite changes luminance and chroma again
             // after filtering. Fit against complete SwiftUI window captures.
             let y = dot(face, REC709_LUMA);
             let composite = dark ? 0.93 * face + 0.0425
                                  : 1.06 * y + 0.915 * (face - y);
-            let shade = (dark ? 0.004 : 0.02) * exp(-inset * 0.13);
             let vertical = abs(normal.y);
-            let body = lerp(tint.rgb, composite - shade, sample.a);
-            let lit = glass_light(saturate(body), vertical, inset, appearance, true, false);
+            // The alert resigns key status at the start of dismissal.
+            // Its filtered backdrop remains, without the active lighting.
+            let body = lerp(tint.rgb, active ? composite : face, sample.a);
+            let lit = active ? surface_light(body * ring_transmission(shifted), vertical, inset, 0.4) : body;
             let stroke = original * float4(1.0 - glass_rim(bg, vertical, dark, luma), 1.0);
             let mixed = lerp(original, stroke, outer_cover) + cover * (float4(lit, 1.0) - stroke);
             return float4(mixed.rgb / max(mixed.a, 1e-5), mixed.a);
@@ -503,7 +600,6 @@ float4 material(SurfaceInput input) {
         let weight = dark ? 1.0 - value : value;
         let amount = (dark ? 0.34155273 : 0.21350098) * pow(weight, 4.0) * bleed.a;
         let color = lerp(tint.rgb, lerp(face, tint_bleed, amount), sample.a);
-        let shifted = popover_edge(input.local - float2(0.0, 8.0), bounds, options.z, pointer).z;
         let lit = surface_light(color * ring_transmission(shifted), abs(normal.y), inset);
         let spread = dark ? 0.258789 : -0.275637;
         let key = saturate((abs(normal.x) - spread) / (1.0 - spread));
@@ -616,7 +712,7 @@ float4 material(SurfaceInput input) {
 
     if (action != 0.0) {
         let rgb = result.rgb / max(result.a, 1e-5);
-        let lit = glass_light(rgb, vertical_lobe, inset, action, false, prominent);
+        let lit = glass_light(rgb, vertical_lobe, inset, action, prominent);
         let contour = (1.0 - vertical_lobe) * (1.0 - smoothstep(0.0, 1.5, pixels_inside));
         result.rgb = lit * result.a * (1.0 - contour * (action < 0.0 && !prominent ? 1.0 : 0.22));
     } else {

@@ -26,6 +26,9 @@ float4 surface_overlay(Vertex input) : SV_Target {
 
 [shader("fragment")]
 float4 surface_backdrop(Vertex input) : SV_Target {
+#ifdef IKA_SHADOW
+    return capsule_color(input, geometry_opacity(input.position.xy, input.draw));
+#else
     let mode = draws[input.draw].image.x & 0xffu;
     let color = material_color(input, mode == 9u || mode == 10u);
     let opacity = surface_opacity(input, mode);
@@ -34,4 +37,5 @@ float4 surface_backdrop(Vertex input) : SV_Target {
         discard;
     }
     return lerp(original, color, opacity);
+#endif
 }

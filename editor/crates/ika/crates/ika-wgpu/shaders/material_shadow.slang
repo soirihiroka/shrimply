@@ -1,3 +1,4 @@
+#define IKA_SHADOW 1
 import scene_geometry;
 #include "surface_parameters.slang"
 
@@ -41,6 +42,20 @@ float capsule_shadow(float2 local, float sigma) {
     return mass * step_y * 0.39894228 / sigma;
 }
 
+// Only filled capsules use the backdrop pipeline. Core Animation rounds
+// premultiplied color, coverage and the source-over result to half precision.
+// The render target blends alpha separately.
+float4 capsule_color(Vertex input, float opacity) {
+    let ink = param(0u);
+    let coverage = capsule_coverage(input.uv, param(1u).xy);
+    let original = image.Load(int3(int2(input.position.xy), 0)).rgb;
+    let tint = half_rgba(float4(ink.rgb * ink.a, ink.a));
+    let src = half_rgba(tint * coverage);
+    if (src.a * opacity <= 0.0) discard;
+    let result = half_channels(src.rgb + half_channels(original) * half_channels(1.0 - src.aaa).x);
+    return float4(lerp(original, result, opacity), src.a * opacity);
+}
+
 float4 material(SurfaceInput input) {
     let ink = param(0u);
     let shape = param(1u);
@@ -52,6 +67,10 @@ float4 material(SurfaceInput input) {
         let inner = glass_profile(p, extent - shape.y, shape.z, false).z;
         let pixel = max(length(ddx(p)), 1e-5);
         let coverage = saturate(0.5 - outer / pixel) - saturate(0.5 - inner / pixel);
+        return float4(ink.rgb, ink.a * coverage);
+    }
+    if (shape.w == 4.0) {
+        let coverage = capsule_shadow(input.local - param(3u).xy, max(shape.z, 1e-5));
         return float4(ink.rgb, ink.a * coverage);
     }
     let edge = shadow_edge(input.local);

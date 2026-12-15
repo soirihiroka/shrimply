@@ -389,8 +389,7 @@ pub fn draw(
             app.ui.exiting_dialog = None;
         }
         if let Some(dialog) = &mut app.ui.exiting_dialog {
-            // Sheets and alerts have different exit durations. Modal stops
-            // producing a surface on the first frame after its own transition.
+            // Modal stops producing a surface once its exit transition finishes.
             dialog.modal_bounds = None;
             ui.without_input(|ui| {
                 show_dialog(dialog, &mut app.screen, ui, Default::default(), None);

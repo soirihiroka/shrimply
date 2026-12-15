@@ -521,12 +521,7 @@ impl crate::Theme for ResolvedTheme {
     fn alert_motion(&self) -> crate::ModalStyle {
         let mut style = self.modal_style();
         if self.style == Style::LiquidGlass {
-            style.transition = crate::ModalTransition::Zoom(0.84);
-            style.motion = crate::math::APPLE_SPRING;
-            style.exit = crate::Timing {
-                duration: std::time::Duration::from_millis(140),
-                easing: panko_interpolation::ease_out_cubic,
-            };
+            style.transition = crate::ModalTransition::AlertZoom;
         }
         style
     }

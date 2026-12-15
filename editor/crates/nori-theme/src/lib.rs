@@ -222,6 +222,7 @@ pub struct ScrollbarFade {
 pub enum ModalTransition {
     Zoom(f32),
     ZoomIn(f32),
+    AlertZoom,
     SlideFromTop,
 }
 

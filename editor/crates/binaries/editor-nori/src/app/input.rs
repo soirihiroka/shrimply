@@ -2109,7 +2109,19 @@ impl App {
                 return;
             }
             if self.ui.dialog.is_some() {
-                self.dismiss(event_loop);
+                // Escape activates the alert's Cancel response. Sheets without
+                // a mounted dismissal button still handle Escape directly.
+                if self
+                    .ui
+                    .controls
+                    .targets()
+                    .iter()
+                    .any(|target| target.action == Action::Dismiss)
+                {
+                    self.activate_control(Action::Dismiss, event_loop);
+                } else {
+                    self.dismiss(event_loop);
+                }
             } else if self.search_focused() {
                 self.clear_search();
             } else if let Screen::Editor(editor) = &mut self.screen {

@@ -71,9 +71,9 @@ impl Glass {
         m
     }
 
-    pub fn alert(self, dark: bool, frost: f32) -> Material<'static> {
+    pub fn alert(self, dark: bool, frost: f32, active: bool) -> Material<'static> {
         let mut m = self.action(dark, frost);
-        m.inputs[2] = [4., 0., Self::INTERACTIVE_PADDING, 0.];
+        m.inputs[2] = [4., f32::from(active), Self::INTERACTIVE_PADDING, 0.];
         m
     }
 

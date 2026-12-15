@@ -4,6 +4,7 @@ use crate::canvas::Canvas;
 use panko::Color;
 
 pub struct SurfacePresenter {
+    pending: Option<wgpu::CurrentSurfaceTexture>,
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     configured: bool,
@@ -46,6 +47,7 @@ impl SurfacePresenter {
             configuration.alpha_mode = mode;
         }
         Ok(Self {
+            pending: None,
             surface,
             configuration,
             configured: false,
@@ -54,6 +56,13 @@ impl SurfacePresenter {
             idle_copy_frames: 0,
             snapshot: None,
         })
+    }
+
+    /// Limit queued frames for interactive surfaces.
+    pub fn with_low_latency(mut self) -> Self {
+        self.configuration.desired_maximum_frame_latency = 1;
+        self.configured = false;
+        self
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
@@ -111,6 +120,20 @@ impl SurfacePresenter {
         Some(view)
     }
 
+    /// Wait for the drawable before sampling animations on a paced surface.
+    /// A resize or new snapshot request can invalidate it during recording.
+    pub fn begin_frame(&mut self, size: [u32; 2]) {
+        // Android arms the next Choreographer callback after recording.
+        // Leave acquisition to present_with so it cannot delay that callback.
+        if !cfg!(target_os = "android")
+            && self.configured
+            && self.pending.is_none()
+            && [self.configuration.width, self.configuration.height] == size
+        {
+            self.pending = Some(self.surface.get_current_texture());
+        }
+    }
+
     /// Notify the window system only once the frame is ready to present.
     pub fn present_with(
         &mut self,
@@ -137,12 +160,14 @@ impl SurfacePresenter {
             }
         }
         let [width, height] = canvas.size();
+        let mut pending = self.pending.take();
         if width == 0 || height == 0 {
             return Ok(false);
         }
         if !self.configured
             || [self.configuration.width, self.configuration.height] != [width, height]
         {
+            pending = None;
             self.configuration.width = width;
             self.configuration.height = height;
             self.surface
@@ -153,7 +178,10 @@ impl SurfacePresenter {
         let start = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
         let mut retried = false;
         let surface_texture = loop {
-            match self.surface.get_current_texture() {
+            match pending
+                .take()
+                .unwrap_or_else(|| self.surface.get_current_texture())
+            {
                 wgpu::CurrentSurfaceTexture::Success(texture) => break texture,
                 wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                     self.configured = false;

@@ -191,6 +191,12 @@ struct Recording {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+pub(crate) struct AlertPresentation<A> {
+    pub active: bool,
+    pub response: Option<A>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct FrameScope<A> {
     pub(crate) clip: Option<Rect>,
     pub(crate) paint_viewport: Option<Rect>,
@@ -198,7 +204,7 @@ pub(crate) struct FrameScope<A> {
     pub(crate) modal_transform: Affine2,
     pub(crate) row_radii: [f32; 2],
     pub(crate) action_group: Option<Rect>,
-    pub(crate) alert: bool,
+    pub(crate) alert: Option<AlertPresentation<A>>,
     pub(crate) activation_area: Option<(A, Rect)>,
     pub(crate) foreground: Option<Color>,
     pub(crate) passive: bool,
@@ -213,7 +219,7 @@ impl<A> Default for FrameScope<A> {
             modal_transform: Affine2::IDENTITY,
             row_radii: [0.; 2],
             action_group: None,
-            alert: false,
+            alert: None,
             activation_area: None,
             foreground: None,
             passive: false,
@@ -364,6 +370,7 @@ pub struct Controls<A> {
     active: HashSet<A>,
     focus_stack: Vec<Option<A>>,
     modal_opened: Vec<Instant>,
+    modal_activation: Option<(usize, A)>,
     input: Dispatcher<A>,
     pub(crate) slider: Option<nori_input::SliderDrag>,
     switch: Option<crate::math::SwitchDrag>,
@@ -402,6 +409,7 @@ impl<A> Default for Controls<A> {
             active: HashSet::new(),
             focus_stack: Vec::new(),
             modal_opened: Vec::new(),
+            modal_activation: None,
             input: Dispatcher::default(),
             slider: None,
             switch: None,
@@ -592,11 +600,25 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         self.modal_opened[self.depth].elapsed()
     }
 
+    // Read before modal() advances the depth. An exiting dialog may be
+    // drawn passively, with no hit targets or live pointer capture.
+    pub(crate) fn alert_response(&mut self, closing: bool) -> Option<A> {
+        let (depth, action) = self.modal_activation?;
+        if depth != self.depth + 1 {
+            return None;
+        }
+        if !closing {
+            self.modal_activation = None;
+        }
+        closing.then_some(action)
+    }
+
     pub fn finish(&mut self) {
         let previous_capture = self.captured();
         self.glass_presses.retain(|p| p.surface.is_some());
         self.modal_opened.truncate(self.depth);
         if self.previous_depth != self.depth {
+            self.modal_activation = None;
             // Re-evaluate hover and focus with the new topmost modal.
             self.animating = true;
             while self.focus_stack.len() < self.depth {
@@ -707,14 +729,30 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             .map(|t| t.hover_bounds)
     }
 
+    pub(crate) fn update_slider(&mut self, action: A, position: Vec2, shift: bool) -> Option<f32> {
+        let slider = self.slider.as_mut()?;
+        let value = slider.update(position, shift);
+        // A drawable can take a full refresh to arrive. Integrate drag impulses
+        // at the input event, including reversals between successive paints.
+        if slider.live_fraction.is_some()
+            && let Some(entry) = self.entries.get_mut(&(self.depth, action))
+            && entry.motion.is_some()
+        {
+            entry
+                .jelly
+                .get_or_insert_with(|| {
+                    Box::new(crate::math::JellyState::new(slider.initial_fraction))
+                })
+                .update(value, Instant::now(), true);
+        }
+        Some(value)
+    }
+
     fn release_capture(&mut self, previous: Option<A>, depth: usize, cancel: bool) {
         if cancel {
             self.glass_presses.retain(|p| p.end.is_some());
         }
-        let slider = self
-            .slider
-            .take()
-            .and_then(|s| s.live_fraction.map(|v| (s.initial_fraction, v)));
+        let slider = self.slider.take().is_some();
         let dragged = self.switch.take().and_then(|s| s.fraction()).is_some();
         if let Some(entry) = previous.and_then(|action| self.entries.get_mut(&(depth, action)))
             && entry.motion.is_some()
@@ -722,19 +760,10 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             entry.switch_drag_ended = dragged && !cancel;
             if cancel {
                 entry.jelly = None;
-            } else if dragged || slider.is_some() {
-                let now = Instant::now();
-                // Preserve the last slider event even when up precedes paint.
-                // A switch follows the animated handle, not the pointer.
-                if let Some((initial, value)) = slider {
-                    entry
-                        .jelly
-                        .get_or_insert_with(|| Box::new(crate::math::JellyState::new(initial)))
-                        .update(value, now, true);
-                }
-                if let Some(jelly) = &mut entry.jelly {
-                    jelly.release(now);
-                }
+            } else if (dragged || slider)
+                && let Some(jelly) = &mut entry.jelly
+            {
+                jelly.release(Instant::now());
             }
         }
         if let Some(button) = previous.and_then(|action| self.button_mut(depth, action)) {
@@ -856,6 +885,9 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         {
             if is_selected_radio {
                 return Dispatch::Handled;
+            }
+            if self.in_modal() {
+                self.modal_activation = Some((self.depth, action));
             }
             if matches!(
                 event,
@@ -1189,12 +1221,26 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let previous_pointer = self.pointer.position;
         self.pointer.position =
             previous_pointer.map(|point| transform.inverse().transform_point2(point));
+        self.with_presentation_transform(transform, |frame| {
+            frame.with_scope(|s| s.modal_transform *= transform, draw);
+        });
+        self.pointer.position = previous_pointer;
+    }
+
+    /// Rasterize glass labels at the window's backing scale, then transform
+    /// their masks with the rest of the control. The presentation can scale
+    /// the two axes differently without changing the font or the baseline.
+    fn with_presentation_transform(&mut self, transform: Affine2, draw: impl FnOnce(&mut Self)) {
         let canvas = self.painter.canvas();
+        let previous = self.painter.label_transform;
+        if previous.is_none() && self.theme.header_style().glass_actions {
+            self.painter.label_transform = Some(canvas.local_to_device());
+        }
         canvas.save();
         canvas.transform(transform);
-        self.with_scope(|s| s.modal_transform *= transform, draw);
+        draw(self);
         canvas.restore();
-        self.pointer.position = previous_pointer;
+        self.painter.label_transform = previous;
     }
 
     /// Give a control a larger interactive area without adding a second
@@ -1556,20 +1602,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         if scale == 1. {
             draw(self);
         } else {
-            let canvas = self.painter.canvas();
-            let previous = self.painter.label_transform;
-            if self.theme.header_style().glass_actions {
-                self.painter.label_transform = Some(canvas.local_to_device());
-            }
-            canvas.save();
-            canvas.transform(Affine2::from_scale_angle_translation(
+            let transform = Affine2::from_scale_angle_translation(
                 Vec2::splat(scale),
                 0.0,
                 bounds.center() * (1.0 - scale),
-            ));
-            draw(self);
-            self.painter.canvas().restore();
-            self.painter.label_transform = previous;
+            );
+            self.with_presentation_transform(transform, draw);
         }
         if glow > 0. {
             let light = ika::gpu::scene::materials::Glass::contact_light(
@@ -1689,7 +1727,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         if group.is_some() && style.variant == nori_theme::ButtonVariant::Action {
             style.variant = nori_theme::ButtonVariant::Text;
         }
-        let visual = self.theme.button_visual(ButtonInput {
+        let mut visual = self.theme.button_visual(ButtonInput {
             style,
             state,
             radius: button.radius,
@@ -1709,6 +1747,21 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             grouped.filter(|_| matches!(self.theme.action_surface(), ButtonSurface::Glass(_)));
         let custom_feedback = interactive || segment.is_some();
         let mut animation_state = state;
+        let response = self.controls.scope.alert.filter(|_| {
+            self.theme.header_style().glass_actions
+                && button.radius == Radius::Full
+                && !custom_feedback
+        });
+        if let Some(alert) = response {
+            // AppKit highlights immediately and holds the activated response
+            // through dismissal, even after the pointer has been released.
+            animation_state.pressed |= !state.disabled && alert.response == Some(button.action);
+            visual.appearance.timing.duration = std::time::Duration::ZERO;
+            if style.color == nori_theme::ButtonColor::Error {
+                let ink = if dark { Color::WHITE } else { Color::BLACK };
+                visual.appearance.pressed_overlay = Some(ink.with_alpha(9. / 255.));
+            }
+        }
         if custom_feedback {
             animation_state.pressed = false;
             animation_state.hovered = false;
@@ -1745,10 +1798,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let rect = ika_rect(draw.bounds);
         if opacity > 0. {
             let surface_opacity = opacity * visual.surface_opacity;
-            if self.controls.scope.alert
-                && self.theme.header_style().glass_actions
-                && button.radius == Radius::Full
-                && !custom_feedback
+            if response.is_some()
                 && let ButtonSurface::Fill(fill) = visual.surface
                 && let Some(overlay) = draw.plain_overlay()
             {
@@ -1934,7 +1984,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color) {
         // A translucent host may have native vibrancy behind only part of
         // the window. Keep its hard boundary out of the filtered overlay.
-        self.paint_surface(bounds, radius, fill, self.theme.glass_style(), false);
+        self.paint_surface(bounds, radius, fill, self.theme.glass_style(), None);
     }
 
     pub(crate) fn paint_surface(
@@ -1943,20 +1993,24 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         radius: f32,
         fill: Color,
         glass: Option<nori_theme::GlassStyle>,
-        alert: bool,
+        alert_active: Option<bool>,
     ) {
         if let Some(style) = glass {
             let canvas = self.painter.canvas();
             // The SDF constructs the continuous corner from its design radius.
-            let corners = if alert {
+            let corners = if alert_active.is_some() {
                 ika::draw::Corners::Round(radius)
             } else {
                 self.painter.corners(bounds, radius)
             };
             let glass = glass_material(canvas, corners, style, bounds.size().min_element());
             let dark = self.colors().dark;
-            if alert {
-                paint_interactive(canvas, ika_rect(bounds), glass.alert(dark, style.frost));
+            if let Some(active) = alert_active {
+                paint_interactive(
+                    canvas,
+                    ika_rect(bounds),
+                    glass.alert(dark, style.frost, active),
+                );
             } else {
                 canvas.material(ika_rect(bounds), corners, glass.overlay(dark));
             }

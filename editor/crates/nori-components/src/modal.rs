@@ -1,7 +1,7 @@
 use crate::{
     Frame, Pointer, Theme,
     canvas::{Color, Rect, Vec2, ika_rect, vec2},
-    math::{dismiss_sheet, lerp, open_exit_progress},
+    math::{alert_zoom, dismiss_sheet, lerp, open_exit_progress},
 };
 use nori::animation::{Instant, Transition};
 use nori_theme::{AlertStyle, ModalTransition, Timing};
@@ -257,19 +257,23 @@ impl Modal {
         if self.exit_elapsed.is_some() && !animating {
             return (surface, false);
         }
-        let progress = progress as f32;
+        let fraction = progress as f32;
+        let alert = self.alert.map(|_| crate::composition::AlertPresentation {
+            active: self.exit_elapsed.is_none() && frame.theme.window_active(),
+            response: frame.controls.alert_response(self.exit_elapsed.is_some()),
+        });
         frame.controls.sheet_visible |= attached;
-        // Native sheets fade in over the first half of their descent, then
+        // Native sheets and alerts fade in over the first half, then
         // fade out continuously on dismissal. The parent dims independently.
-        let opacity = if attached {
+        let opacity = if attached || matches!(style.transition, ModalTransition::AlertZoom) {
             // Preserve the current opacity if dismissed before opening completes.
-            progress / (opened as f32).max(0.5)
+            fraction / (opened as f32).max(0.5)
         } else if self.exit_elapsed.is_some() || compact {
-            progress.clamp(0.0, 1.0)
+            fraction.clamp(0.0, 1.0)
         } else {
-            (progress * 3.0).clamp(0.0, 1.0)
+            (fraction * 3.0).clamp(0.0, 1.0)
         };
-        let scrim_opacity = progress.clamp(0.0, 1.0);
+        let scrim_opacity = fraction.clamp(0.0, 1.0);
         frame.controls.animating |= animating;
         frame.pointer = pointer;
         let back_scrim = self
@@ -301,24 +305,27 @@ impl Modal {
                 panel.max.x = backdrop.right();
             }
         }
-        let (scale, slide) = if compact {
-            (1., (1. - scrim_opacity) * panel.height())
+        let (scale, shift) = if compact {
+            (Vec2::ONE, vec2(0., (1. - scrim_opacity) * panel.height()))
         } else {
             match style.transition {
+                ModalTransition::AlertZoom => alert_zoom(surface.size(), opened, progress),
                 ModalTransition::SlideFromTop => {
                     // The title bar constrains the resting position only. During
                     // the transition AppKit moves over it in whole-point steps.
-                    let position = nori::animation::ease_in_out_sine(progress);
-                    (1., (32. * (position - 1.)).floor())
+                    let position = nori::animation::ease_in_out_sine(fraction);
+                    (Vec2::ONE, vec2(0., (32. * (position - 1.)).floor()))
                 }
-                ModalTransition::Zoom(from) => (lerp(from, 1., progress), 0.),
-                ModalTransition::ZoomIn(from) => (lerp(from, 1., opened as f32), 0.),
+                ModalTransition::Zoom(from) => (Vec2::splat(lerp(from, 1., fraction)), Vec2::ZERO),
+                ModalTransition::ZoomIn(from) => {
+                    (Vec2::splat(lerp(from, 1., opened as f32)), Vec2::ZERO)
+                }
             }
         };
         let base_transform = Affine2::from_scale_angle_translation(
-            Vec2::splat(scale),
+            scale,
             0.0,
-            surface.center() * (1.0 - scale) + vec2(0.0, slide),
+            surface.center() * (Vec2::ONE - scale) + shift,
         );
         let back_transform = self.back_preview.map_or(Affine2::IDENTITY, |b| {
             if compact {
@@ -356,7 +363,7 @@ impl Modal {
                 if self.opaque_surface {
                     frame.painter.rect_filled(shell, radius, fill);
                 } else if let Some((_, style)) = self.alert {
-                    frame.paint_surface(shell, radius, fill, style, true);
+                    frame.paint_surface(shell, radius, fill, style, alert.map(|a| a.active));
                 } else {
                     frame.overlay_surface(shell, radius, fill);
                 }
@@ -374,7 +381,7 @@ impl Modal {
                         );
                         content.min.y = (content.min.y + handle_height).min(content.bottom());
                     }
-                    frame.with_scope(|s| s.alert = is_alert, |frame| draw(frame, content));
+                    frame.with_scope(|s| s.alert = alert, |frame| draw(frame, content));
                 });
                 frame.painter.canvas().restore();
                 // Draw exterior shadows AFTER overlay_surface AND sheet/dialog content

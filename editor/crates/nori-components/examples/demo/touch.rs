@@ -18,13 +18,13 @@ impl App {
         }
         self.touch = Input::default();
         self.state.pointer = Pointer::default();
-        self.state.dragging_split = false;
-        if let Some(list) = self.state.dragged_scrollbar() {
-            list.end_drag();
-        }
-        self.state.controls.dispatch(ControlEvent::Cancel);
-        self.state
-            .scroll_event(ScrollEvent::End { cancelled: true }, 0.);
+        self.state.cancel_pointer();
+        let end = self
+            .state
+            .scroll_session
+            .cancel()
+            .unwrap_or(ScrollEvent::End { cancelled: true });
+        self.state.scroll_event(end, 0.);
     }
 
     pub(super) fn touch(&mut self, change: TouchChange) {

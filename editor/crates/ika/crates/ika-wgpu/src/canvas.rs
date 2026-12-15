@@ -315,7 +315,17 @@ impl Item {
                     clips.extend_from_slice(&state.clips);
                     geometry.clips = Arc::new(clips);
                 }
-                Some(Self::Draw(geometry, kind.clone()))
+                let mut kind = kind.clone();
+                // A retained capsule may cross a pixel boundary during replay.
+                // Its original grid only covers the original device transform.
+                if let DrawKind::Material(material, _) = &mut kind
+                    && material.inputs[1][2] < 0.
+                    && material.inputs[1][3] == 2.
+                    && material.wgsl == crate::scene::materials::SHADOW
+                {
+                    geometry.mesh = capsule_mesh(geometry.transform, geometry.bounds, material)?;
+                }
+                Some(Self::Draw(geometry, kind))
             }
             Self::Layer(items, opacity, region, effect) => {
                 let bounds = device_bounds(region_rect(*region), state.transform);
@@ -1153,13 +1163,13 @@ impl Canvas {
         }
         let mut recording = self.recording.borrow_mut();
         let transform = recording.state.transform;
-        let determinant = transform.matrix2.determinant();
-        if !determinant.is_finite() || determinant == 0.0 || !recording.charge(6) {
+        let Some((inverse, local_pixel)) = inverse_pixel(transform) else {
+            return;
+        };
+        if !recording.charge(6) {
             return;
         }
         let mut clips = Arc::clone(&recording.state.clips);
-        let inverse = transform.inverse();
-        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
         let padded = bounds.inflate(local_pixel.x, local_pixel.y);
         // A retained row inside a sheet often inherits several nested clips.
         // Convex clips covering the quad plus its antialias fringe are redundant.
@@ -1255,11 +1265,33 @@ impl Canvas {
         );
     }
 
+    /// Expand a Glass::control_handle quad to include its offset shadow.
+    pub fn glass_handle(&self, bounds: Rect, mut handle: Material<'static>) {
+        // Eight points of offset plus three standard deviations at 3 pt.
+        let padding = Self::shadow_padding(Vec2::new(0., 8.), 0., 6.) * handle.inputs[3][0];
+        handle.inputs[3][2] = padding;
+        self.material(bounds.inflate(padding, padding), None, handle);
+    }
+
     /// Integrate a Gaussian over a finite capsule, including its opposite
     /// edge when the blur is wider than the radius. Sigma is in local units.
     pub fn capsule_shadow(&self, bounds: Rect, offset: Vec2, sigma: f32, color: Color) {
+        self.capsule_shadow_with_cutout(bounds, offset, sigma, color, true);
+    }
+
+    /// Disable the cutout when an opaque fill will cover the shadow.
+    /// Cutting the same edge twice leaves a bright fringe.
+    pub fn capsule_shadow_with_cutout(
+        &self,
+        bounds: Rect,
+        offset: Vec2,
+        sigma: f32,
+        color: Color,
+        cutout: bool,
+    ) {
         let radius = 0.5 * bounds.width().min(bounds.height());
-        self.draw_shadow(bounds, offset, color, [radius, 0., sigma.max(0.), 2.]);
+        let shape = if cutout { 2. } else { 4. };
+        self.draw_shadow(bounds, offset, color, [radius, 0., sigma.max(0.), shape]);
     }
 
     fn draw_shadow(&self, bounds: Rect, offset: Vec2, color: Color, shape: [f32; 4]) {
@@ -1267,7 +1299,7 @@ impl Canvas {
             return;
         }
         let [radius, spread, sigma, _] = shape;
-        let material = Material {
+        let mut material = Material {
             wgsl: crate::scene::materials::SHADOW,
             inputs: [
                 color.to_array(),
@@ -1277,17 +1309,27 @@ impl Canvas {
             ],
             backdrop: None,
         };
-        if sigma < 0. || shape[3] == 3. {
+        if shape[3] == 3. {
             self.material(bounds, None, material);
             return;
         }
-        let pad = Self::shadow_padding(offset, spread, 2. * sigma);
-        let outer = bounds.inflate(pad, pad);
         let mut recording = self.recording.borrow_mut();
-        let Some((_inverse, mesh)) =
-            charge_hollow_frame(&mut recording, outer, bounds, radius, false)
-        else {
-            return;
+        let (outer, mesh) = if sigma < 0. && shape[3] == 2. {
+            if !recording.charge(CAPSULE_INDICES.len()) {
+                return;
+            }
+            let Some(mesh) = capsule_mesh(recording.state.transform, bounds, &mut material) else {
+                return;
+            };
+            (bounds, mesh)
+        } else {
+            let pad = Self::shadow_padding(offset, spread, 2. * sigma);
+            let outer = bounds.inflate(pad, pad);
+            let Some((_, mesh)) = charge_hollow_frame(&mut recording, outer, bounds, radius, false)
+            else {
+                return;
+            };
+            (outer, mesh)
         };
         let geometry = recording
             .state
@@ -1739,6 +1781,16 @@ fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
     })
 }
 
+fn inverse_pixel(transform: Affine2) -> Option<(Affine2, Vec2)> {
+    let det = transform.matrix2.determinant();
+    if !det.is_finite() || det == 0. {
+        return None;
+    }
+    let inverse = transform.inverse();
+    let pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+    (inverse.is_finite() && pixel.is_finite()).then_some((inverse, pixel))
+}
+
 /// 8-triangle (4-strip) hollow frame covering `outer - hole` with zero interior overdraw.
 fn charge_hollow_frame(
     recording: &mut Recording,
@@ -1747,16 +1799,7 @@ fn charge_hollow_frame(
     inner_radius: f32,
     inflate_outer: bool,
 ) -> Option<(Affine2, Arc<Mesh>)> {
-    let transform = recording.state.transform;
-    let determinant = transform.matrix2.determinant();
-    if !determinant.is_finite() || determinant == 0.0 {
-        return None;
-    }
-    let inverse = transform.inverse();
-    let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
-    if !local_pixel.is_finite() {
-        return None;
-    }
+    let (inverse, local_pixel) = inverse_pixel(recording.state.transform)?;
     let outer = if inflate_outer {
         outer.inflate(local_pixel.x, local_pixel.y)
     } else {
@@ -1772,6 +1815,78 @@ fn charge_hollow_frame(
         (quad_mesh(crate::gpu::rect_corners(outer)), 6)
     };
     recording.charge(cost).then_some((inverse, mesh))
+}
+
+// Continuous capsules use four corner quads and the strips between them.
+// Split each corner towards the center so derivatives at the join extrapolate
+// its own texture coordinates. The middle cell has zero area on the short axis.
+const CAPSULE_INDICES: [u32; 48] = [
+    0, 1, 5, 5, 4, 0, 3, 7, 6, 6, 2, 3, // top corners
+    10, 11, 15, 15, 14, 10, 9, 13, 12, 12, 8, 9, // bottom corners
+    1, 2, 6, 6, 5, 1, 4, 5, 9, 9, 8, 4, // top and left
+    6, 7, 11, 11, 10, 6, 9, 10, 14, 14, 13, 9, // right and bottom
+];
+
+fn capsule_mesh(
+    transform: Affine2,
+    bounds: Rect,
+    material: &mut Material<'_>,
+) -> Option<Arc<Mesh>> {
+    let (_, pixel) = inverse_pixel(transform)?;
+    let matrix = transform.matrix2;
+    let aligned = matrix.x_axis.y == 0.
+        && matrix.y_axis.x == 0.
+        && transformed_corners(bounds, transform)
+            .into_iter()
+            .all(|p| p == p.round());
+    let pad = if aligned { Vec2::ZERO } else { pixel };
+    // Round positions and normalized coordinates separately at the vertex boundary.
+    const SPAN: f64 = 1.528665;
+    let radius = f64::from(bounds.width().min(bounds.height())) * 0.5;
+    let span = radius * SPAN;
+    let axis = |start: f32, end: f32, pad: f32| {
+        let extent = (f64::from(end) - f64::from(start)) * 0.5;
+        let arc = extent.min(span);
+        let grid = [
+            start - pad,
+            (f64::from(start) + arc) as f32,
+            (f64::from(end) - arc) as f32,
+            end + pad,
+        ];
+        let inner = (1. - (extent / span) as f32).max(0.);
+        // Extrapolate each end from its actual vertex interval. Rounding in
+        // device space can make the two sides slightly different lengths.
+        let outer = |width: f32| {
+            let length = width - pad;
+            if length > 0. {
+                (1. - inner).mul_add(pad / length, 1.)
+            } else {
+                1.
+            }
+        };
+        let blend = ((span - extent) / (span - radius)).clamp(0., 1.) as f32;
+        (
+            grid,
+            [
+                outer(grid[1] - grid[0]),
+                inner,
+                outer(grid[3] - grid[2]),
+                blend,
+            ],
+        )
+    };
+    let (x, [left, u, right, bx]) = axis(bounds.min.x, bounds.max.x, pad.x);
+    let (y, [top, v, bottom, by]) = axis(bounds.min.y, bounds.max.y, pad.y);
+    material.backdrop = Some(crate::scene::Backdrop::Raw);
+    material.inputs[1][0] = bx;
+    material.inputs[1][1] = by;
+    material.inputs[2] = [left, top, right, bottom];
+    material.inputs[3] = [u, v, 0., 0.];
+    let vertices = y.into_iter().flat_map(|y| x.map(|x| [x, y])).collect();
+    Some(Arc::new(Mesh {
+        vertices,
+        indices: CAPSULE_INDICES.into(),
+    }))
 }
 
 fn hollow_frame_mesh(outer: Rect, hole: Rect) -> Arc<Mesh> {

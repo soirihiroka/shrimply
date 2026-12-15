@@ -1499,6 +1499,16 @@ impl App {
                 );
             }
         }
+        let pixels = [size.width, size.height];
+        let acquire_time = if (self.ui.controls.animating || self.ui.controls.captured().is_some())
+            && let Some(presenter) = self.ui.presenter.as_mut().or(gpu.presenter.as_mut())
+        {
+            let start = Instant::now();
+            presenter.begin_frame(pixels);
+            start.elapsed()
+        } else {
+            Duration::ZERO
+        };
         let (canvas, clear) = reaction.track(|| {
             let theme = self
                 .appearance()
@@ -1512,15 +1522,7 @@ impl App {
             let canvas = self.text_options().scope(|| {
                 nori_ui::canvas::with_typography(nori_ui::Theme::typography(&theme), || {
                     arena.frame(|scratch| {
-                        view::draw(
-                            event_loop,
-                            self,
-                            &mut gpu,
-                            [size.width, size.height],
-                            scale,
-                            theme,
-                            scratch,
-                        )
+                        view::draw(event_loop, self, &mut gpu, pixels, scale, theme, scratch)
                     })
                 })
             });
@@ -1565,7 +1567,7 @@ impl App {
                 self.request_android_frame();
             }
         }
-        let recording_time = frame_start.elapsed();
+        let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
         let notify = || native.pre_present_notify();
         let presented = if let Some(presenter) = &mut self.ui.presenter {
@@ -1585,6 +1587,7 @@ impl App {
         tracing::trace!(
             width = size.width,
             height = size.height,
+            early_acquire_us = acquire_time.as_micros() as u64,
             record_ms = recording_time.as_secs_f64() * 1_000.0,
             frame_ms = frame_start.elapsed().as_secs_f64() * 1_000.0,
             "Nori presented frame"

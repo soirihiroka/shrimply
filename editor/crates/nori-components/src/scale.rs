@@ -105,8 +105,8 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     }
 
     pub fn slider_modifiers(&mut self, position: Vec2, shift: bool) {
-        if let Some(slider) = self.slider.as_mut() {
-            slider.update(position, shift);
+        if let Some(action) = self.captured() {
+            self.update_slider(action, position, shift);
         }
     }
 
@@ -118,7 +118,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             let target = self.find_target(action)?;
             self.slider = Some(target.slider?.begin(position, shift, page));
         }
-        Some(self.slider.as_mut()?.update(position, shift))
+        self.update_slider(action, position, shift)
     }
 }
 
@@ -186,17 +186,19 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let length = axis.coordinate(bounds.size());
         let surface = frame.surface_bounds(bounds);
         let scale = axis.coordinate(surface.size()) / length;
-        let (thumb, inset, track_inset, follow_pointer) = match handle {
+        let (thumb, inset, track_inset, glass) = match handle {
             Some((thumb, style)) => (
                 frame.surface_bounds(thumb),
                 style.inset.min(length * 0.5),
                 style.track_inset,
                 matches!(style.detail, ThumbDetail::Glass(_)),
             ),
-            None => (Rect::from_min_size(surface.min, Vec2::ZERO), 0., 0., true),
+            None => (Rect::from_min_size(surface.min, Vec2::ZERO), 0., 0., false),
         };
         if let Some(target) = frame.last_target(self.action) {
-            target.tooltip = Some(target.label.clone());
+            if !glass {
+                target.tooltip = Some(target.label.clone());
+            }
             target.slider = Some(nori_input::Slider {
                 fraction: self.fraction,
                 thumb,
@@ -204,7 +206,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
                 start: axis.coordinate(surface.min) + inset * scale,
                 travel: ((length - 2. * inset) * scale).max(1.),
                 vertical: axis == Axis::Vertical,
-                follow_pointer,
+                follow_pointer: glass || handle.is_none(),
             });
         }
     }
@@ -261,19 +263,17 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
                 length,
                 inset,
                 self.fraction,
-                thickness * 0.5,
                 motion,
                 self.axis.coordinate(pixels),
             );
             // Odd pixel diameters lift half a pixel toward the trailing edge.
             let half = orient(glass.expanded.x, glass.expanded.y) * pixels * 0.5;
-            let offset = (half.round() - half) * press.clamp(0., 1.) / pixels;
+            let lift = press.clamp(0., 1.);
+            let offset = (half.round() - half) * lift / pixels;
+            // The lifted contour stays one point wide as the face squeezes.
+            let face = style.size - Vec2::splat(2. * lift);
             let stretch = vec2(1., -1.) * motion.stretch;
-            (
-                fill,
-                at(center) + offset,
-                style.size * (Vec2::ONE + stretch),
-            )
+            (fill, at(center) + offset, style.size + face * stretch)
         } else {
             let extent = inset + ((length - 2. * inset) * self.fraction).floor();
             (extent, at(extent), style.size)

@@ -249,7 +249,7 @@ pub(super) struct Prepared {
 }
 
 impl GpuRenderer {
-    /// Prepare compositing and shadow shaders on a worker. On-demand rendering
+    /// Prepare compositing, shadow and glass shaders on a worker. On-demand rendering
     /// and the worker share each pipeline, including during concurrent startup.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare_layer_pipeline(&self) -> impl FnOnce() + Send + 'static + use<> {
@@ -257,13 +257,15 @@ impl GpuRenderer {
         let format = self.format;
         let layout = self.materials.pipeline_layout.clone();
         let builtins = self.materials.builtins.clone();
-        let indices = [
-            builtin_index(LAYER).expect("layer shader"),
-            builtin_index(SHADOW).expect("shadow shader"),
-        ];
         move || {
-            for index in indices {
-                get_builtin(&builtins, &device, &layout, format, index, Output::Over);
+            for (shader, output) in [
+                (LAYER, Output::Over),
+                (SHADOW, Output::Over),
+                (SHADOW, Output::Replace),
+                (GLASS, Output::Replace),
+            ] {
+                let index = builtin_index(shader).expect("built-in material");
+                get_builtin(&builtins, &device, &layout, format, index, output);
             }
         }
     }
@@ -284,12 +286,20 @@ fn compile_pipeline(
         validate(&source)?;
         std::borrow::Cow::Owned(source)
     };
-    let module = gpu::wgsl_module(device, "Ika surface shader", source);
     let entry = if output == Output::Replace {
         bindings::SURFACE_BACKDROP_ENTRY
     } else {
         bindings::SURFACE_OVERLAY_ENTRY
     };
+    let blend = if output == Output::Replace && source.as_ref() == SHADOW {
+        Some(wgpu::BlendState {
+            color: wgpu::BlendComponent::REPLACE,
+            alpha: wgpu::BlendComponent::OVER,
+        })
+    } else {
+        output.blend()
+    };
+    let module = gpu::wgsl_module(device, "Ika surface shader", source);
     Ok(geometry_pipeline(
         device,
         layout,
@@ -297,7 +307,7 @@ fn compile_pipeline(
         (bindings::VERTEX_ENTRY, entry),
         Vertex::LAYOUT,
         None,
-        &[Some(gpu::color_target(format, output.blend()))],
+        &[Some(gpu::color_target(format, blend))],
     ))
 }
 
@@ -358,7 +368,7 @@ impl Renderer {
             gpu::bgl_sampler(bindings::IMAGE_SAMPLER_BINDING, f),
             gpu::bgl_buffer(
                 bindings::SURFACE_BINDING,
-                f,
+                ShaderStages::VERTEX_FRAGMENT,
                 BufferBindingType::Uniform,
                 true,
                 Some(UNIFORM_BYTES as u64),
@@ -564,6 +574,11 @@ impl Renderer {
                     Some(screen_rect(points, 2., region.size)),
                     screen_rect(points, padded_disp + taps * step + 6., region.size),
                 )
+            }
+            Some(_) if material.wgsl == SHADOW => {
+                // A capsule reads only the destination texel beneath its coverage.
+                let rect = screen_rect(points, 2., region.size);
+                (0., None, Some(rect), rect)
             }
             Some(_) => {
                 if is_glass {
@@ -1669,17 +1684,16 @@ impl<'a> FlatFrame<'a> {
 }
 
 fn can_batch_backdrop(existing: &[Draw], candidate: &Draw, pass_size: [u32; 2]) -> bool {
-    let Some(cand_bounds) = candidate.backdrop_bounds() else {
+    if candidate.backdrop_bounds().is_none() {
         return false;
-    };
+    }
     let cand_copy = candidate.backdrop_copy_bounds(pass_size);
     let cand_blur = candidate.material().and_then(|m| m.blur.as_ref());
     for prev in existing {
-        if let Some(prev_bounds) = prev.backdrop_bounds() {
-            if rects_overlap(prev_bounds, cand_bounds) {
-                return false;
-            }
-        } else if rects_overlap(prev.screen_bounds, cand_copy) {
+        // A nearby material can refract a preceding draw even when their
+        // visible edges are disjoint. Only share snapshots outside its input.
+        let written = prev.backdrop_bounds().unwrap_or(prev.screen_bounds);
+        if rects_overlap(written, cand_copy) {
             return false;
         }
         if let (Some(a), Some(b)) = (prev.material().and_then(|m| m.blur.as_ref()), cand_blur)

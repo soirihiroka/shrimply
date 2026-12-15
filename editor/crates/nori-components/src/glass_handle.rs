@@ -55,7 +55,8 @@ impl GlassHandle {
         let bounds = ika_rect(lens);
         // Native resting handles have separate contact and ambient shadows.
         let ink = Color::<f32>::BLACK.alpha_multiply(0.1 * (1. - lift));
-        if lift > 0.001 {
+        let lifted = lift > 0.001;
+        if lifted {
             let radius = lens.size().min_element() * 0.5;
             let rim = scale.min(radius) * lift;
             let shadow = if style.refraction < 0. {
@@ -65,40 +66,45 @@ impl GlassHandle {
             } else {
                 0.15
             };
+            // The slider's optical parameters follow the unstrained face,
+            // even when drag inertia stretches its painted bounds.
+            let optical_radius = if style.refraction > 0. {
+                style.size(lift).min_element() * 0.5 * scale - rim
+            } else {
+                radius - rim
+            };
             // Reduced transparency disables the slider's inward ray while
             // preserving the face matrix, the track and the illuminated rim.
             let refraction = if settings.reduce_transparency && style.refraction > 0. {
                 0.
             } else {
-                (radius - rim) * style.refraction * canvas.pixel_scale().x
+                optical_radius * style.refraction * canvas.pixel_scale().x
             };
             let glass = ika::gpu::scene::materials::Glass {
-                corners: ika::draw::Corners::SQUARE,
+                corners: ika::draw::Corners::Round(optical_radius),
                 tint: thumb,
                 blur: 0.,
                 refraction,
             };
-            canvas.material(
-                bounds,
-                None,
-                glass.control_handle(
-                    lift,
-                    style.dispersion,
-                    settings.reduce_transparency,
-                    scale,
-                    shadow,
-                ),
-            );
-            canvas.capsule_ring_shadow(
-                bounds,
+            let material = glass.control_handle(
+                lift,
+                style.dispersion,
+                settings.reduce_transparency,
                 scale,
-                rim,
-                Color::<f32>::BLACK.alpha_multiply(shadow * lift),
+                shadow,
+            );
+            canvas.glass_handle(bounds, material);
+        }
+        for (offset, sigma) in [(3., 12.), (1., 2.)] {
+            canvas.capsule_shadow_with_cutout(
+                bounds,
+                vec2(0., offset * scale),
+                sigma * scale,
+                ink,
+                lifted || thumb.a < 1.,
             );
         }
-        canvas.capsule_shadow(bounds, vec2(0., 3. * scale), 12. * scale, ink);
-        canvas.capsule_shadow(bounds, vec2(0., scale), 2. * scale, ink);
-        if lift <= 0.001 {
+        if !lifted {
             canvas.continuous_capsule(bounds, thumb);
         }
     }

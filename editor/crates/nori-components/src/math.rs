@@ -143,13 +143,12 @@ pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: Vec2) -> Rect {
     Rect::from_min_size(origin.min(viewport.max - size).max(viewport.min), size)
 }
 
-/// The slider thumb travels between its resting centers. Over the last
-/// track radius the fill also covers the inset, reaching either rail end.
+/// Over the outer 2% of the range SwiftUI blends full-width progress
+/// into the thumb's inset travel, independently of rail thickness.
 pub(crate) fn glass_slider(
     length: f32,
     inset: f32,
     fraction: f32,
-    radius: f32,
     motion: HandleMotion,
     pixels: f32,
 ) -> (f32, f32) {
@@ -157,20 +156,17 @@ pub(crate) fn glass_slider(
     if travel <= 0. {
         return (length * fraction, length * 0.5);
     }
-    let ramp = radius.min(travel * 0.5);
     let snap = |x: f32| (x * pixels).round() / pixels;
-    let value = travel * (fraction - motion.lag).clamp(0., 1.);
-    let center = if motion.lag == 0. {
-        snap(value + inset)
+    let f = (fraction - motion.lag).clamp(0., 1.);
+    let center = inset + travel * f;
+    let ramp = (f.min(1. - f) / 0.02).min(1.);
+    let fill = snap(lerp(length * f, center, ramp)).min(length);
+    let position = if motion.lag == 0. {
+        snap(center)
     } else {
-        value + inset
+        center
     };
-    let leading = (1. - value / ramp).max(0.);
-    let trailing = (1. - (travel - value) / ramp).max(0.);
-    (
-        snap(value + inset * (1. - leading + trailing)).min(length),
-        center - inset * motion.pivot,
-    )
+    (fill, position - inset * motion.pivot)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -260,9 +256,16 @@ impl JellyState {
             });
         }
         let (lag, deformation, _) = self.sample(travel, now, slider);
+        // Wide sliders can pivot more than a fifth of the resting
+        // half-width on reversal. Keep the tighter switch travel limits.
+        let pose = if slider {
+            deformation.clamp(Vec2::splat(-0.25), Vec2::splat(0.25))
+        } else {
+            deformation.clamp(Vec2::splat(-0.15), vec2(0.10, 0.15))
+        };
         let motion = HandleMotion {
-            stretch: deformation.x.clamp(-0.15, if slider { 0.12 } else { 0.10 }),
-            pivot: deformation.y.clamp(-0.15, 0.15),
+            stretch: pose.x,
+            pivot: pose.y,
             lag,
         };
         (motion, !self.movements.is_empty() || self.release.is_some())
@@ -305,7 +308,7 @@ impl JellyState {
             let distance = delta.abs() * travel;
             let (grow, squeeze) = if slider {
                 (
-                    0.09 * (distance / 60.).tanh(),
+                    0.07 * (distance / 40.).tanh(),
                     -0.16 * (distance / 115.).tanh(),
                 )
             } else {
@@ -385,6 +388,37 @@ pub(crate) fn dismiss_sheet(fraction: f64, speed: f32) -> bool {
     } else {
         speed > 0.
     }
+}
+
+/// AppKit grows the alert past its resting size, then settles over the last
+/// 40% of the sheet timeline. Dismissal shrinks linearly from the current size.
+pub(crate) fn alert_zoom(size: Vec2, opened: f64, progress: f64) -> (Vec2, Vec2) {
+    const PEAK: f64 = 0.6;
+    let opening = if opened <= PEAK {
+        0.9 + 0.12 * (0.2 + 0.8 * opened / PEAK).powi(3)
+    } else {
+        let t = (opened - PEAK) / (1. - PEAK);
+        1. + 0.02 * (std::f64::consts::PI * 0.2 * t).cos() * (1. - t).powf(1.5)
+    };
+    let scale = if progress == opened {
+        opening
+    } else {
+        0.9 + (opening - 0.9) * progress / opened
+    };
+    if scale == 1. {
+        return (Vec2::ONE, Vec2::ZERO);
+    }
+
+    // AppKit snaps the entire window, including 75 pt of shadow on each
+    // side. It rounds down unless within 1/8 pt of the next whole point.
+    let snap = |x: f64| (x - 0.875).ceil();
+    let [(sx, dx), (sy, dy)] = size.to_array().map(|length| {
+        let window = f64::from(length) + 2. * 75.;
+        let scaled = snap(window * scale);
+        let offset = (scaled - window) * 0.5;
+        ((scaled / window) as f32, (offset - snap(offset)) as f32)
+    });
+    (vec2(sx, sy), vec2(dx, dy))
 }
 
 /// Sample an entrance/exit transition pair, freezing entrance progress when exit begins.

@@ -5,6 +5,10 @@ float3 half_channels(float3 value) {
     return asfloat((bits + 0xfffu + ((bits >> 13u) & 1u)) & 0xffffe000u);
 }
 
+float4 half_rgba(float4 color) {
+    return float4(half_channels(color.rgb), half_channels(color.aaa).x);
+}
+
 struct Vertex {
     float4 position : SV_Position;
     [[vk::location(0)]] noperspective float2 local : TEXCOORD0;
@@ -92,16 +96,38 @@ float ring_coverage(float edge, float width, float sigma) {
     return shadow_coverage(edge / sigma) - shadow_coverage((edge + width) / sigma);
 }
 
+static const float CORNER_SPAN = 1.528665;
+
+float corner_profile(float t) {
+    return (((-0.926054 * t + 3.15601) * t - 3.64122) * t + 1.26803) * t + 0.268531;
+}
+
+// Core Animation uses an image coverage pass for solid capsule fills.
+// Its normalized distance is rounded before taking screen derivatives.
+float capsule_coverage(float2 uv, float2 mix) {
+    let u = abs(uv);
+    let t = min(u.x, u.y) / max(max(u.x, u.y), 1e-5);
+    let profile = length(u) + 1.0 - 1.0 / (1.0 - t * t * corner_profile(t));
+    // Both constants are rounded independently to float, before subtraction.
+    let circular = length(max(u * CORNER_SPAN - 0.528665, 0.0)) / CORNER_SPAN
+                   + (1.0 - 1.0 / CORNER_SPAN);
+    let normalized = lerp(profile, circular, u.y > u.x ? mix.x : mix.y);
+    let d = half_channels(float3(normalized - 1.0)).x;
+    let aa = fwidth(1.0 + d);
+    let alpha = saturate(0.5 - d / max(aa, 1e-4));
+    return half_channels(float3(alpha)).x;
+}
+
 // Continuous corners turn before the nominal circular arc. Long controls
 // transition back to a circular end while retaining the capsule ray normal.
 float3 glass_profile(float2 p, float2 extent, float radius, bool capsule) {
     let arc = abs(p) - extent + radius;
-    let corner = max(1e-5, 1.528665 * radius);
+    let corner = max(1e-5, CORNER_SPAN * radius);
     let q = arc + (corner - radius);
     let u = max(q, 0.0) / corner;
     let major = max(max(u.x, u.y), 1e-5);
     let t = min(u.x, u.y) / major;
-    let profile = (((-0.926054 * t + 3.15601) * t - 3.64122) * t + 1.26803) * t + 0.268531;
+    let profile = corner_profile(t);
     let r = length(u);
     let edge = min(max(q.x, q.y), 0.0) + corner * (r - 1.0 / (1.0 - t * t * saturate(r) * profile));
     if (capsule) {
@@ -119,12 +145,14 @@ float3 glass_profile(float2 p, float2 extent, float radius, bool capsule) {
 }
 
 // Continuous rails and thumbs become circular as their aspect ratio
-// approaches one. The curve is fully developed at a ratio of 1.5.
+// approaches one. Full corner curvature starts once the long axis spans both corners.
 float capsule_edge(float2 p, float2 extent) {
     let r = max(min(extent.x, extent.y), 1e-5);
-    let blend = saturate(2.0 * (max(extent.x, extent.y) / r - 1.0));
+    let blend = saturate((max(extent.x, extent.y) - r) / ((CORNER_SPAN - 1.0) * r));
     let sdf = glass_profile(p, extent, r, true);
-    return lerp(length(sdf.xy) - r, sdf.z, blend);
+    let span = CORNER_SPAN * r;
+    let normalized = lerp(length(sdf.xy) - r, sdf.z, blend) / span;
+    return half_channels(float3(normalized)).x * span;
 }
 
 // A rounded pointer joins the panel with two concave shoulders. The
@@ -136,7 +164,7 @@ float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
     let dx = local.x - pointer.x;
     let p = float2(abs(dx), (local.y - y) * direction);
     let extent = (bounds.zw - bounds.xy) * 0.5;
-    let panel = glass_profile(local - (bounds.xy + extent), extent, min(radius, min(extent.x, extent.y) / 1.528665), false);
+    let panel = glass_profile(local - (bounds.xy + extent), extent, min(radius, min(extent.x, extent.y) / CORNER_SPAN), false);
     if (pointer.y == 0.0) return panel;
     if ((p.x >= 14.0 && p.y <= 7.25) || p.y < -0.5 * (bounds.w - bounds.y)) {
         return panel;
