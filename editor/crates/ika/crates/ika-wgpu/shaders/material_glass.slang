@@ -153,16 +153,8 @@ float4 material(SurfaceInput input) {
             input.pixel, normal, nx, nz, z_local, air_gap, abs_refraction, sign_dir, chroma_gain
           )
         : frosted_backdrop(input.pixel);
-    var background = (!capsule && flags.y > 0.5)
+    let background = (!capsule && flags.y > 0.5)
         ? float4(sample_color.rgb / max(sample_color.a, 1e-5), 1.0) : sample_color;
-
-    // Apple NSGlassEffectView vibrant face saturation boost (1.2x).
-    if (!capsule && background.a > 1e-4) {
-        let straight = background.rgb / background.a;
-        let luma = dot(straight, float3(0.2126, 0.7152, 0.0722));
-        let boosted = clamp(lerp(float3(luma), straight, 1.2), float3(0.0), float3(1.0));
-        background = float4(boosted * background.a, background.a);
-    }
 
     float4 result = float4(tint.rgb * tint.a, tint.a) + background * (1.0 - tint.a);
 
@@ -227,9 +219,9 @@ float4 material(SurfaceInput input) {
         let vy = saturate((input.local.y - input.bounds.y) / max(size.y, 1e-5));
         let upper_dome = exp(-pow((vy - 0.30) * 3.4, 2.0));
         let cheek_curve = fresnel * (1.0 - vertical_lobe);
+        let tinted_body = smoothstep(0.0, 0.12, tint.a);
         let body_shade = optics * (
-            0.009
-            + 0.016 * upper_dome
+            (0.009 + 0.016 * upper_dome) * tinted_body
             + 0.028 * cheek_curve
         ) * lerp(0.45, 1.0, bright);
         result = float4(result.rgb * (1.0 - body_shade), result.a);
