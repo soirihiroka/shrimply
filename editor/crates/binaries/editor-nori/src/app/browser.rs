@@ -3,7 +3,7 @@ use super::*;
 mod capture;
 pub(super) use capture::recording_sources;
 mod export;
-use crate::editor::browser::{Source, error};
+use crate::editor::browser::{Source, Sources, error};
 pub(super) use export::Export;
 use js_sys::{Array, Promise, Reflect};
 use shrimply_media_import::{FileKind, MediaInfo, VisualMediaKind, file_kind};
@@ -28,6 +28,8 @@ extern "C" {
     async fn project_handle(file: &JsValue) -> Result<Handle, JsValue>;
     #[wasm_bindgen(catch)]
     async fn download(handle: &Handle) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch, js_name = downloadFile)]
+    pub(super) fn download_file(file: &File) -> Result<(), JsValue>;
     #[wasm_bindgen(catch, js_name = finishOutput)]
     async fn finish_output(handle: &Handle, save: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
@@ -53,6 +55,16 @@ extern "C" {
     pub(super) async fn read_clipboard() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = sampleColor)]
     async fn sample_color() -> Result<JsValue, JsValue>;
+}
+
+impl Choice {
+    pub(super) fn download(sources: &Sources, path: &Path) -> Option<Self> {
+        let file = sources.borrow().get(path)?.file.clone();
+        Some(
+            Self::new(shrimply_i18n::text("Download"), Command::Download(file))
+                .selector("download"),
+        )
+    }
 }
 
 #[derive(Default)]

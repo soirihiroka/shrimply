@@ -90,6 +90,28 @@ pub(super) struct AggregatedModels {
     pub errors: Vec<(String, String)>,
 }
 
+fn generation_analysis(
+    job: Option<&GenerationJob<Generated, JobMeta>>,
+    generated: bool,
+    can_run: bool,
+) -> crate::AnalysisControlPresentation {
+    use shrimply_resource_pipeline::process::ProcessState;
+    let idle_label = if generated { "Regenerate" } else { "Generate" };
+    let state = job.map(|job| job.state.clone()).unwrap_or(if generated {
+        ProcessState::Ready
+    } else {
+        ProcessState::Idle
+    });
+    crate::AnalysisControlPresentation::from_process(
+        state,
+        "",
+        can_run,
+        idle_label,
+        "Regenerate",
+        idle_label,
+    )
+}
+
 fn signature(value: impl std::fmt::Debug) -> u64 {
     let mut hash = DefaultHasher::new();
     format!("{value:?}").hash(&mut hash);
@@ -430,16 +452,19 @@ impl InspectorController {
         use crate::InspectorControlAction as A;
         match action {
             A::RetryVideoGenerationModels => {
-                let mut runtime = self.video_generation_runtime.borrow_mut();
-                let servers = runtime.servers.clone();
-                for server in &servers {
-                    runtime.catalog.retry_failed(server);
+                {
+                    let mut runtime = self.video_generation_runtime.borrow_mut();
+                    let servers = runtime.servers.clone();
+                    for server in &servers {
+                        runtime.catalog.retry_failed(server);
+                    }
+                    if let Some(api_key) = runtime.google_ai_key.clone() {
+                        runtime
+                            .catalog
+                            .retry_failed(&google_ai_catalog_key(&api_key));
+                    }
                 }
-                if let Some(api_key) = runtime.google_ai_key.clone() {
-                    runtime
-                        .catalog
-                        .retry_failed(&google_ai_catalog_key(&api_key));
-                }
+                self.refresh_inspector();
             }
             A::CancelVideoGeneration => {
                 self.video_generation_runtime
@@ -448,6 +473,7 @@ impl InspectorController {
                     .get_mut(target)
                     .ok_or("Generation is not running")?
                     .cancel("Generation is not running")?;
+                self.refresh_inspector();
             }
             A::GenerateVideo { model } => {
                 let (kind, model, settings) = self.generation_model(target, Some(model))?;
@@ -545,6 +571,7 @@ impl InspectorController {
                 if let Some(id) = model_id {
                     self.record_compute_usage(&id);
                 }
+                self.refresh_inspector();
             }
             A::SelectVideoGenerationMedia { .. } => {
                 return Err("Generation media requires a native file picker".into());
@@ -649,6 +676,20 @@ impl InspectorController {
             });
             Ok(())
         })
+    }
+
+    pub(crate) fn video_generation_analysis_control(
+        &self,
+        target: &InspectorTarget,
+        can_run: bool,
+    ) -> Result<crate::AnalysisControlPresentation, String> {
+        let (_, _, generated) = self.generation_settings(target)?;
+        let runtime = self.video_generation_runtime.borrow();
+        Ok(generation_analysis(
+            runtime.jobs.get(target),
+            generated,
+            can_run,
+        ))
     }
 
     pub(crate) fn poll_video_generation(&self) -> bool {

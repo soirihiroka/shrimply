@@ -109,10 +109,7 @@ impl PreviewTextEdit {
         clip: Rect,
         info: surface::PreviewTextLayout,
     ) {
-        let painter = ui.painter.with_clip_rect(clip.translated(origin));
-        let canvas = painter.canvas();
-        canvas.translate(origin);
-        let accent = ui.theme.colors.accent_bg;
+        let clip_window = clip.translated(origin);
         self.vertical = info.paragraph.is_vertical();
         self.item_bounds = info.item_bounds;
         self.item_to_window = panko::Mat3::from_translation(origin) * info.item_to_preview;
@@ -121,22 +118,54 @@ impl PreviewTextEdit {
             info.paragraph_bounds,
             Affine2::from_translation(origin) * info.paragraph_to_preview,
         );
-        ika::overlay::draw_control_rect(
-            canvas,
-            info.item_to_preview,
-            info.item_bounds,
-            accent.alpha_multiply(0.75),
+        let corners = [
+            info.item_bounds.min,
+            Vec2::new(info.item_bounds.max.x, info.item_bounds.min.y),
+            info.item_bounds.max,
+            Vec2::new(info.item_bounds.min.x, info.item_bounds.max.y),
+        ]
+        .map(|p| self.item_to_window.transform_point2(p));
+        let min = corners.into_iter().reduce(Vec2::min).unwrap_or(origin);
+        let max = corners.into_iter().reduce(Vec2::max).unwrap_or(origin);
+        let control_bounds = Rect::from_min_max(
+            min.max(clip_window.min),
+            max.min(clip_window.max).max(min.max(clip_window.min)),
         );
-        let focused = ui.controls.focused() == Some(crate::app::Action::PreviewText)
-            && ui.controls.window_active;
-        let blink = self.entry.draw_external_overlay(
-            canvas,
-            info.paragraph_to_preview,
-            focused,
-            ui.controls.cursor_blink,
-            accent,
-            accent.alpha_multiply(0.35),
+        let state = ui.control_state(
+            crate::app::Action::PreviewText,
+            control_bounds,
+            false,
+            false,
         );
+        ui.register_control(
+            crate::app::Action::PreviewText,
+            "Text",
+            control_bounds,
+            state,
+            nori_ui::Role::MultilineTextInput,
+        );
+        let blink = {
+            let painter = ui.painter.with_clip_rect(clip_window);
+            let canvas = painter.canvas();
+            canvas.translate(origin);
+            let accent = ui.theme.colors.accent_bg;
+            ika::overlay::draw_control_rect(
+                canvas,
+                info.item_to_preview,
+                info.item_bounds,
+                accent.alpha_multiply(0.75),
+            );
+            let focused = ui.controls.focused() == Some(crate::app::Action::PreviewText)
+                && ui.controls.window_active;
+            self.entry.draw_external_overlay(
+                canvas,
+                info.paragraph_to_preview,
+                focused,
+                ui.controls.cursor_blink,
+                accent,
+                accent.alpha_multiply(0.35),
+            )
+        };
         if let Some(at) = blink.into_iter().chain(self.entry.touch_deadline()).min() {
             ui.controls.redraw_at(at);
         }
@@ -236,7 +265,6 @@ impl Editor {
             session.selection_state.clone(),
             session.preferences.clone(),
             session.property_clipboard.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
             session.playback_performance.clone(),
         );
         #[cfg(not(target_arch = "wasm32"))]
@@ -254,7 +282,11 @@ impl Editor {
             .with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native())
             .with_project_fonts();
         #[cfg(target_arch = "wasm32")]
-        let media = browser::Media::default();
+        let media = {
+            let mut media = browser::Media::default();
+            media.video.performance = Some(session.playback_performance.clone());
+            media
+        };
         #[cfg(target_arch = "wasm32")]
         let inspector = inspector.with_audio_sampler(media.inspector_sampler());
         let document = Rc::new(inspector.inspector_document());

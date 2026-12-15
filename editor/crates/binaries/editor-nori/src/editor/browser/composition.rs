@@ -10,6 +10,7 @@ use nori_ui::canvas::ika_rect;
 use panko::Color;
 use shrimply_components_nori::{MediaScreen, MediaStatus};
 use shrimply_inspector_core::InspectorTarget;
+use shrimply_playback_performance::{self as performance, RenderEvent};
 use shrimply_visual_core::{
     ebi,
     sequence::{self, Selection},
@@ -121,6 +122,8 @@ pub struct Video {
     isolated: nori_ui::Surface,
     plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
     last_playback_frame: Option<Instant>,
+    pub(in crate::editor) performance: Option<performance::SharedCollector>,
+    request_id: u64,
     target: Option<InspectorTarget>,
     decoder: Option<video::BrowserDecoder>,
     expressions: shrimply_project_evaluation::TransformExpressionCache,
@@ -381,6 +384,7 @@ impl Video {
         if self.rendered != Some((state, size)) || self.pending() {
             self.rendered = Some((state, size));
             self.plotted = None;
+            let started = Instant::now();
             let image = Canvas::new(size);
             self.render_error = self
                 .draw(
@@ -400,6 +404,31 @@ impl Video {
                 .err();
             let loading = self.pending();
             let elapsed = if state.playing && !loading && self.render_error.is_none() {
+                if let Some(collector) = &self.performance {
+                    self.request_id = self.request_id.wrapping_add(1);
+                    let request_id = self.request_id;
+                    let position = state.position;
+                    let project_fps = project.fps;
+                    performance::record_render_event(
+                        collector,
+                        RenderEvent::Requested {
+                            request_id,
+                            position,
+                        },
+                    );
+                    let collector = collector.clone();
+                    renderer.queue().on_submitted_work_done(move || {
+                        performance::record_render_event(
+                            &collector,
+                            RenderEvent::Completed {
+                                request_id,
+                                position,
+                                elapsed: started.elapsed(),
+                                project_fps,
+                            },
+                        );
+                    });
+                }
                 let now = Instant::now();
                 self.last_playback_frame
                     .replace(now)

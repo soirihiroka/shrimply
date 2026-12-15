@@ -121,13 +121,17 @@ impl App {
             }
             return;
         }
-        if !matches!(
-            self.ui.gesture,
-            Gesture::Timeline {
-                button: PointerButton::Middle,
-                ..
-            }
-        ) {
+        // Winit already captures the browser pointer until release. Pointer lock
+        // is asynchronous on the web and can silently reject a middle drag.
+        if cfg!(target_arch = "wasm32")
+            || !matches!(
+                self.ui.gesture,
+                Gesture::Timeline {
+                    button: PointerButton::Middle,
+                    ..
+                }
+            )
+        {
             return;
         }
         let Some(tracks) = self.layout().and_then(|layout| layout.tracks) else {

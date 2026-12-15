@@ -6,8 +6,6 @@ use super::{
 use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::InspectorTarget;
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_inspector_core::MediaSyncAction;
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
 use shrimply_timeline_nori::{
     self as timeline, ContextMenuRequest, TrackAddMenuEntry, TrackAddOutcome,
@@ -16,6 +14,30 @@ use shrimply_timeline_nori::{
 use std::path::Path;
 
 pub(super) const EXPORT_PROGRESS_TITLE: &str = "Exporting";
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Choice {
+    fn media_sync(sync: &Arc<MediaFileSync>, action: MediaSyncAction) -> Self {
+        let label = shrimply_i18n::text(action.label());
+        if matches!(action, MediaSyncAction::Show) {
+            let binding = sync.binding.as_ref().expect("synced file location");
+            return Self::new(label, Command::ShowFolder(binding.path.clone()))
+                .selector("show-folder");
+        }
+        let choice = Self::new(label, Command::MediaFileSync(sync.clone(), action));
+        match action {
+            MediaSyncAction::Enable => choice.selector("sync"),
+            MediaSyncAction::Download => choice.selector("download"),
+            MediaSyncAction::Stop => choice.selector("unsync"),
+            _ => choice,
+        }
+    }
+
+    pub(super) fn clip_actions(sync: &Arc<MediaFileSync>) -> (&Path, [Self; 2]) {
+        let (path, actions) = sync.clip_actions();
+        (path, actions.map(|action| Self::media_sync(sync, action)))
+    }
+}
 
 impl About {
     fn dialog(self) -> Dialog {
@@ -169,29 +191,21 @@ impl App {
                 let properties = editor.inspector.media_file_properties(&path)?;
                 #[cfg(not(target_arch = "wasm32"))]
                 let choices = properties.sync.map_or_else(Vec::new, |sync| {
-                    let sync = Rc::new(sync);
                     sync.actions()
-                        .into_iter()
-                        .map(|action| {
-                            Choice::new(
-                                shrimply_i18n::text(action.label()),
-                                Command::MediaFileSync(sync.clone(), action),
-                            )
-                        })
+                        .iter()
+                        .map(|&action| Choice::media_sync(&sync, action))
                         .collect()
                 });
                 #[cfg(target_arch = "wasm32")]
-                let choices = if editor
-                    .session
-                    .project
-                    .borrow()
-                    .asset_files
-                    .contains_key(&path)
-                {
-                    vec![Choice::new("Relink…", Command::Relink(path.clone()))]
-                } else {
-                    Vec::new()
-                };
+                let choices =
+                    if let Some(asset) = editor.session.project.borrow().asset_files.get(&path) {
+                        Choice::download(&editor.media.sources, asset.path())
+                            .into_iter()
+                            .chain([Choice::new("Relink…", Command::Relink(path.clone()))])
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 let details = properties
                     .fields
                     .into_iter()
@@ -1108,6 +1122,10 @@ impl App {
             }
             #[cfg(target_arch = "wasm32")]
             Command::Relink(path) => self.open_path(PathAction::Relink(path)),
+            #[cfg(target_arch = "wasm32")]
+            Command::Download(file) => {
+                browser::download_file(&file).map_err(crate::editor::browser::error)?
+            }
             Command::ShowFolder(path) => self.show_media_folder(&path),
             Command::ClearSpeechAudio(property) => {
                 self.active_editor()?.inspector.apply_speech_control(
@@ -1165,13 +1183,14 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Command::MediaFileSync(sync, action) => match action {
                 MediaSyncAction::Enable
+                | MediaSyncAction::Download
                 | MediaSyncAction::ChangeLocation
                 | MediaSyncAction::Locate => {
                     let suggested = match &sync.binding {
-                        Some(binding) => binding.path.clone(),
-                        None => std::env::current_dir()
-                            .map_err(|error| error.to_string())?
-                            .join(&sync.name),
+                        Some(binding) if !matches!(action, MediaSyncAction::Download) => {
+                            &binding.path
+                        }
+                        _ => &sync.name,
                     };
                     let mode = if matches!(action, MediaSyncAction::Locate) {
                         nori_sys::Selection::Open
@@ -1179,16 +1198,11 @@ impl App {
                         nori_sys::Selection::Save
                     };
                     self.choose_file(
-                        PathAction::MediaSync(sync),
+                        PathAction::MediaSync(sync.clone(), action),
                         nori_sys::FileDialog::new().set_title(shrimply_i18n::text(action.label())),
                         mode,
-                        Some(&suggested),
+                        Some(suggested),
                     );
-                }
-                MediaSyncAction::Show => {
-                    if let Some(binding) = &sync.binding {
-                        self.show_media_folder(&binding.path);
-                    }
                 }
                 _ => sync.update(action)?,
             },
@@ -1346,7 +1360,23 @@ impl App {
                 let event = loading.loader.choose_destination(Some(path));
                 self.load_event(event, event_loop);
             }
-            PathAction::MediaSync(sync) => sync.select_location(&path)?,
+            PathAction::MediaSync(sync, MediaSyncAction::Download) => {
+                self.begin_file_op("Downloading…", move || {
+                    Event::MediaDownloaded(sync.download(&path))
+                });
+            }
+            PathAction::MediaSync(sync, _) => {
+                sync.select_location(&path)?;
+                if self
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .and_then(Dialog::properties)
+                    .is_some()
+                {
+                    self.ui.dialog = None;
+                }
+            }
             PathAction::GenerationMedia {
                 target,
                 model,
@@ -1509,6 +1539,25 @@ impl App {
                     if let timeline::ContextMenuEntry::Action(item) = *entry
                         && context_supported(item.action)
                     {
+                        #[cfg(target_arch = "wasm32")]
+                        if item.action == ContextMenuAction::ShowInFolder {
+                            if let Some(path) = editor.timeline.context_file_path() {
+                                choices.extend(Choice::download(&editor.media.sources, &path));
+                            }
+                            continue;
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if item.action == ContextMenuAction::ShowInFolder
+                            && let Some(address) = editor.timeline.context_item()
+                            && let Some(sync) =
+                                MediaFileSync::for_item(&editor.session.project.borrow(), address)
+                        {
+                            match sync {
+                                Ok(sync) => choices.extend(Choice::clip_actions(&sync).1),
+                                Err(error) => self.status = error,
+                            }
+                            continue;
+                        }
                         let enabled = item.enabled
                             && (!matches!(
                                 item.action,

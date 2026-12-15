@@ -17,11 +17,9 @@ use std::cell::{Cell, RefCell};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{
-    Arc,
-    mpsc::{self, Receiver, TryRecvError},
-};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorTitle {
@@ -55,7 +53,6 @@ pub struct EditorSession {
     _owner: shrimply_editing_runtime::embedded::Lease,
     pub project: Rc<RefCell<Project>>,
     pub player_state: player_state::SharedPlayerState,
-    #[cfg(not(target_arch = "wasm32"))]
     pub playback_performance: shrimply_playback_performance::SharedCollector,
     pub selection_state: selection_state::SharedSelectionState,
     pub preview_focus: preview_focus::SharedPreviewFocus,
@@ -156,7 +153,6 @@ impl EditorSession {
         #[cfg(not(target_arch = "wasm32"))] forced: &[VersionMismatch],
         preferences: preferences::SharedPreferences,
     ) -> Result<Self, String> {
-        #[cfg(not(target_arch = "wasm32"))]
         let playback_performance = shrimply_playback_performance::open(Arc::new(project.clone()));
         let (duration, fps, cursor, meta) = (
             project.duration(),
@@ -234,7 +230,6 @@ impl EditorSession {
             _owner: shrimply_editing_runtime::embedded::Lease::open(&project::active_project_path())?,
             project,
             player_state,
-            #[cfg(not(target_arch = "wasm32"))]
             playback_performance,
             selection_state,
             preview_focus: preview_focus::new(),

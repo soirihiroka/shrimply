@@ -111,7 +111,13 @@ fn measure_row(
         } => match preference(ui, choices, controls, appearance, form, title, subtitle) {
             Some(pref) => pref.preferred_height(&theme, width),
             None => {
-                let slots = control_slots(ui, choices, controls, slot);
+                let slots = control_slots(
+                    ui,
+                    choices,
+                    controls,
+                    slot,
+                    title.is_empty() && subtitle.is_empty(),
+                );
                 Label::new(title)
                     .subtitle(subtitle)
                     .row_height(slots[0].width())
@@ -1551,13 +1557,19 @@ fn control_slots(
     choices: &[Choice],
     controls: &[RowControl],
     slot: Rect,
+    buttons_only: bool,
 ) -> Vec<Rect> {
+    const GAP: f32 = 6.;
     let content = row_content(slot);
     let font = FontId::body();
     let mut items = ui.scratch.vec();
     items.push(Item::stretch(vec2(0.0, content.height())));
-    let available = (content.width() * 0.58).max(ICON_TARGET);
     let columns = controls.len().max(1) as f32;
+    let available = if buttons_only {
+        (content.width() - GAP * columns).max(0.)
+    } else {
+        (content.width() * 0.58).max(ICON_TARGET)
+    };
     for control in controls {
         let width = match control {
             RowControl::Font { .. } => unreachable!("standalone font selector"),
@@ -1587,7 +1599,7 @@ fn control_slots(
             ICON_TARGET,
         )));
     }
-    nori_ui::layout::aligned_row(content, 6.0, Justify::Start, &items)
+    nori_ui::layout::aligned_row(content, GAP, Justify::Start, &items)
 }
 
 fn draw_controls(
@@ -1598,7 +1610,13 @@ fn draw_controls(
     title: &str,
     subtitle: &str,
 ) {
-    let slots = control_slots(ui, choices, controls, slot);
+    let slots = control_slots(
+        ui,
+        choices,
+        controls,
+        slot,
+        title.is_empty() && subtitle.is_empty(),
+    );
     Label::new(title)
         .subtitle(subtitle)
         .paint_row(&ui.painter, slots[0], ui.foreground());

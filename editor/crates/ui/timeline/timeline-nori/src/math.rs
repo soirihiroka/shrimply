@@ -75,7 +75,6 @@ pub fn visible_item_times(view: crate::view::TimelineViewState, width: f64) -> (
 
 /// Both collector series are sorted and disjoint. Include the preceding
 /// pixel because even a subpixel sample paints a one-pixel marker.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn visible_markers<T>(
     ranges: &[T],
     view: crate::view::TimelineViewState,

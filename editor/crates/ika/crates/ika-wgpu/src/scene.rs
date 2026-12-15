@@ -311,8 +311,14 @@ impl Image<'_> {
     }
 }
 
-pub struct GpuRenderer {
+#[derive(Default)]
+struct FrameCache {
     uploads: [upload::Upload; 6],
+    textures: TextureBindings,
+}
+
+pub struct GpuRenderer {
+    cache: FrameCache,
     frame: FrameData,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -339,7 +345,6 @@ pub struct GpuRenderer {
     images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     retained_layers: Cache<TileKey, RetainedLayer>,
-    prev_texture_bindings: TextureBindings,
     input_textures: HashMap<u64, (wgpu::TextureView, bool)>,
     shader_digests: HashMap<String, [u8; 32]>,
     #[cfg(target_arch = "wasm32")]
@@ -416,7 +421,7 @@ impl GpuRenderer {
             wgpu::BindingResource::TextureView(&white),
         ));
         Self {
-            uploads: Default::default(),
+            cache: FrameCache::default(),
             frame: FrameData::default(),
             device,
             queue,
@@ -453,7 +458,6 @@ impl GpuRenderer {
                 crate::wgpu_util::gpu_cache_budget().retained_layers_bytes,
                 512,
             ),
-            prev_texture_bindings: Vec::new(),
             input_textures: HashMap::new(),
             shader_digests: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
@@ -664,7 +668,7 @@ impl GpuRenderer {
         self.shader_targets.clear();
         self.sampled_tiles.clear();
         self.retained_layers.clear();
-        self.prev_texture_bindings.clear();
+        self.cache.textures.clear();
         self.materials.discard_bindings();
         self.meshes.discard_generated();
     }
@@ -698,8 +702,8 @@ impl GpuRenderer {
         let result = self.encode_frame(encoder, region, commands, target, clear, &mut frame);
         // Keep only TextureView bind groups referenced in this frame so transient
         // views drop promptly while steady textures reuse their BindGroup.
-        self.prev_texture_bindings.clear();
-        std::mem::swap(&mut self.prev_texture_bindings, &mut frame.texture_bindings);
+        self.cache.textures.clear();
+        std::mem::swap(&mut self.cache.textures, &mut frame.texture_bindings);
         frame.clear();
         self.frame = frame;
         if result.is_err() {
@@ -737,7 +741,7 @@ impl GpuRenderer {
         });
         self.meshes.end_frame();
         self.materials.upload_inputs(&self.device, &self.queue)?;
-        let [vertices, indices, paints, stops, clips, edges] = &mut self.uploads;
+        let [vertices, indices, paints, stops, clips, edges] = &mut self.cache.uploads;
         let vertex = vertices.write(
             &self.device,
             &self.queue,
@@ -1693,11 +1697,12 @@ impl GpuRenderer {
             return group.clone();
         }
         let group = if let Some(pos) = self
-            .prev_texture_bindings
+            .cache
+            .textures
             .iter()
             .position(|((v, s), _)| v == view && *s == sampling)
         {
-            self.prev_texture_bindings.swap_remove(pos).1
+            self.cache.textures.swap_remove(pos).1
         } else {
             Arc::new(self.bind_image(self.image_sampler(sampling), view))
         };

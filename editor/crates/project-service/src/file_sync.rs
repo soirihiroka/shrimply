@@ -129,36 +129,37 @@ impl Store {
         Ok(LockedBinding { path, _lock: lock })
     }
 
-    fn lock_with_locations(&self, id: Uuid) -> Result<(PathBuf, File, LockedBinding), String> {
+    fn lock_locations() -> Result<(PathBuf, File), String> {
         let root = shrimply_path_core::remote_sessions_directory();
         fs::create_dir_all(&root).map_err(text)?;
         let locations = try_lock(&root.join("file-sync-locations.lock"))?;
-        Ok((root, locations, self.lock(id)?))
+        Ok((root, locations))
     }
 
     pub fn start_import(&self, id: Uuid, path: &Path, digest: String) -> Result<(), String> {
-        let (root, _locations, slot) = self.lock_with_locations(id)?;
-        if slot.read()?.is_none() && !self.location_in_use(id, path, &root)? {
+        let (root, _locations) = Self::lock_locations()?;
+        let slot = self.lock(id)?;
+        if slot.read()?.is_none() && !Self::location_in_use(path, &root)? {
             slot.write(&Binding::new(path.to_owned(), Some(digest)))?;
         }
         Ok(())
     }
 
     pub fn select_location(&self, id: Uuid, path: &Path) -> Result<(), String> {
-        let filename = path.file_name().ok_or("Choose a file name")?;
-        let parent = path.parent().ok_or("Choose a folder for this file")?;
-        let path = parent.canonicalize().map_err(text)?.join(filename);
-        let (root, _locations, slot) = self.lock_with_locations(id)?;
+        let path = destination(path)?;
+        let (root, _locations) = Self::lock_locations()?;
+        let slot = self.lock(id)?;
         if slot.read()?.is_some_and(|b| b.path == path) {
-            return Ok(());
-        }
-        if self.location_in_use(id, &path, &root)? {
+            if path.try_exists().map_err(text)? {
+                return Ok(());
+            }
+        } else if Self::location_in_use(&path, &root)? {
             return Err("This location is already synced to another project file".into());
         }
         slot.write(&Binding::new(path, None))
     }
 
-    fn location_in_use(&self, id: Uuid, path: &Path, root: &Path) -> Result<bool, String> {
+    fn location_in_use(path: &Path, root: &Path) -> Result<bool, String> {
         for server in fs::read_dir(root).map_err(text)? {
             let server = server.map_err(text)?;
             if !server.file_type().map_err(text)?.is_dir() {
@@ -170,13 +171,10 @@ impl Store {
                     continue;
                 }
                 let store = Self(dir);
-                if store.ids()?.into_iter().any(|other| {
-                    (store.0 != self.0 || other != id)
-                        && store
-                            .read(other)
-                            .is_ok_and(|b| b.is_some_and(|b| b.path == path))
-                }) {
-                    return Ok(true);
+                for id in store.ids()? {
+                    if store.read(id)?.is_some_and(|b| b.path == path) {
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -201,6 +199,12 @@ impl Store {
         binding.resolution = Some(resolution);
         slot.write(&binding)
     }
+}
+
+fn destination(path: &Path) -> Result<PathBuf, String> {
+    let filename = path.file_name().ok_or("Choose a file name")?;
+    let parent = path.parent().ok_or("Choose a folder for this file")?;
+    Ok(parent.canonicalize().map_err(text)?.join(filename))
 }
 
 fn try_lock(path: &Path) -> Result<File, String> {
@@ -256,6 +260,30 @@ pub fn write_local_copy(
     path: &Path,
     expected: Option<&AssetSnapshot>,
 ) -> Result<(), String> {
+    let temp = prepare_copy(asset, digest, path, expected)?;
+    persist_copy(temp, path, expected)
+}
+
+pub fn download(asset: &Asset, path: &Path) -> Result<(), String> {
+    let digest =
+        crate::blob_digest(asset.path()).ok_or("The project file has no uploaded source")?;
+    let path = destination(path)?;
+    let existing = local_snapshot(&path)?;
+    let temp = prepare_copy(asset, digest, &path, existing.as_ref())?;
+    // Only lock locations during the final rename, never during a network transfer.
+    let (root, _locations) = Store::lock_locations()?;
+    if Store::location_in_use(&path, &root)? {
+        return Err("Choose a download location that is not synced to a project file".into());
+    }
+    persist_copy(temp, &path, existing.as_ref())
+}
+
+fn prepare_copy(
+    asset: &Asset,
+    digest: &str,
+    path: &Path,
+    expected: Option<&AssetSnapshot>,
+) -> Result<tempfile::NamedTempFile, String> {
     let parent = path.parent().ok_or("The local sync file needs a folder")?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(text)?;
     let (_, copied) = asset.snapshot()?.copy_verified(temp.as_file_mut())?;
@@ -273,6 +301,14 @@ pub fn write_local_copy(
             .map_err(text)?;
     }
     temp.as_file().sync_all().map_err(text)?;
+    Ok(temp)
+}
+
+fn persist_copy(
+    temp: tempfile::NamedTempFile,
+    path: &Path,
+    expected: Option<&AssetSnapshot>,
+) -> Result<(), String> {
     if let Some(snapshot) = expected {
         snapshot.verify_current()?;
         temp.persist(path).map_err(text)?;

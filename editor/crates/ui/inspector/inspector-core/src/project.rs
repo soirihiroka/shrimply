@@ -13,8 +13,10 @@ use shrimply_project_document::project::{
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_service::{
     SharedWorkspace, blob_digest,
-    file_sync::{Binding, Resolution, Status, Store, same_extension},
+    file_sync::{self, Binding, Resolution, Status, Store, same_extension},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
@@ -107,14 +109,14 @@ pub fn media_bin(project: &Project) -> InspectorSection {
 pub struct MediaFileProperties {
     pub fields: Vec<(&'static str, String)>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub sync: Option<MediaFileSync>,
+    pub sync: Option<Arc<MediaFileSync>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone)]
 pub struct MediaFileSync {
     project: PathBuf,
     store: Store,
+    original: project::Asset,
     id: uuid::Uuid,
     pub name: PathBuf,
     pub binding: Option<Binding>,
@@ -123,6 +125,7 @@ pub struct MediaFileSync {
 #[derive(Clone, Copy)]
 pub enum MediaSyncAction {
     Enable,
+    Download,
     ChangeLocation,
     Locate,
     Show,
@@ -134,11 +137,12 @@ pub enum MediaSyncAction {
 impl MediaSyncAction {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Enable => "Sync on This Device…",
+            Self::Enable => "Sync",
+            Self::Download => "Download",
             Self::ChangeLocation => "Change Sync Location…",
             Self::Locate => "Locate File…",
             Self::Show => "Show in Folder",
-            Self::Stop => "Stop Syncing on This Device",
+            Self::Stop => "Unsync",
             Self::KeepLocal => "Use Local Version",
             Self::UseServer => "Use Server Version",
         }
@@ -147,20 +151,73 @@ impl MediaSyncAction {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MediaFileSync {
-    pub fn actions(&self) -> Vec<MediaSyncAction> {
-        use MediaSyncAction::*;
-        let Some(binding) = &self.binding else {
-            return vec![Enable];
+    const REMOTE_ACTIONS: [MediaSyncAction; 2] =
+        [MediaSyncAction::Enable, MediaSyncAction::Download];
+
+    pub fn for_item(
+        project: &Project,
+        address: &project::ItemAddress,
+    ) -> Option<Result<Arc<Self>, String>> {
+        let path = project.item(address)?.asset()?.project_path()?;
+        Self::for_file(project, path).transpose()
+    }
+
+    fn for_file(project: &Project, path: &str) -> Result<Option<Arc<Self>>, String> {
+        let Some(original) = project
+            .asset_originals
+            .get(path)
+            .or_else(|| project.asset_files.get(path))
+            .filter(|a| blob_digest(a.path()).is_some())
+        else {
+            return Ok(None);
         };
-        match &binding.status {
-            Status::Conflict { .. } => vec![KeepLocal, UseServer, ChangeLocation, Show, Stop],
-            Status::Missing => vec![Locate, ChangeLocation, Stop],
-            Status::Uploading | Status::Downloading => vec![Show],
-            _ => vec![Show, ChangeLocation, Stop],
+        let Some((document, store)) = sync_store() else {
+            return Ok(None);
+        };
+        let id = project.asset_id(path);
+        let binding = store.read(id)?;
+        let mut name = PathBuf::from(path.rsplit('/').next().unwrap_or(path));
+        name.set_extension(original.path().extension().unwrap_or_default());
+        Ok(Some(Arc::new(Self {
+            project: document,
+            store,
+            original: original.clone(),
+            id,
+            name,
+            binding,
+        })))
+    }
+
+    fn local_path(&self) -> Option<&Path> {
+        self.binding
+            .as_ref()
+            .map(|b| b.path.as_path())
+            .filter(|p| p.is_file())
+    }
+
+    pub fn clip_actions(&self) -> (&Path, [MediaSyncAction; 2]) {
+        match self.local_path() {
+            Some(path) => (path, [MediaSyncAction::Show, MediaSyncAction::Stop]),
+            None => (&self.name, Self::REMOTE_ACTIONS),
         }
     }
 
-    pub fn select_location(&self, path: &Path) -> Result<(), String> {
+    pub fn actions(&self) -> &'static [MediaSyncAction] {
+        use MediaSyncAction::*;
+        let Some(binding) = &self.binding else {
+            return &Self::REMOTE_ACTIONS;
+        };
+        if self.local_path().is_none() {
+            return &[Enable, Download, Locate, Stop];
+        }
+        match &binding.status {
+            Status::Conflict { .. } => &[KeepLocal, UseServer, ChangeLocation, Show, Stop],
+            Status::Uploading | Status::Downloading => &[Show],
+            _ => &[Show, ChangeLocation, Stop],
+        }
+    }
+
+    fn check_location(&self, path: &Path) -> Result<(), String> {
         self.check_project()?;
         if !same_extension(path, &self.name) {
             return Err(format!(
@@ -168,7 +225,17 @@ impl MediaFileSync {
                 self.name.display()
             ));
         }
+        Ok(())
+    }
+
+    pub fn select_location(&self, path: &Path) -> Result<(), String> {
+        self.check_location(path)?;
         self.store.select_location(self.id, path)
+    }
+
+    pub fn download(&self, path: &Path) -> Result<(), String> {
+        self.check_location(path)?;
+        file_sync::download(&self.original, path)
     }
 
     pub fn update(&self, action: MediaSyncAction) -> Result<(), String> {
@@ -195,7 +262,7 @@ impl MediaFileSync {
         if project::active_project_path() == self.project {
             Ok(())
         } else {
-            Err("The project changed while choosing the sync location".into())
+            Err("The project changed while choosing the file location".into())
         }
     }
 }
@@ -284,39 +351,23 @@ impl crate::InspectorController {
             fields.push(("Source URL", url.clone()));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let sync = if let Some(original) = project
-            .asset_originals
-            .get(path)
-            .or(asset)
-            .filter(|a| blob_digest(a.path()).is_some())
-            && let Some((document, store)) = sync_store()
-        {
-            let id = project.asset_id(path);
-            let binding = store.read(id)?;
-            let mut name = PathBuf::from(path.rsplit('/').next().unwrap_or(path));
-            name.set_extension(original.path().extension().unwrap_or_default());
+        let sync = MediaFileSync::for_file(&project, path)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(sync) = &sync {
             fields.push((
                 "Sync",
-                t(binding
+                t(sync
+                    .binding
                     .as_ref()
                     .map_or("Sync off on this device", |b| b.status.label())),
             ));
-            if let Some(binding) = &binding {
+            if let Some(binding) = &sync.binding {
                 fields.push(("Local path", binding.path.display().to_string()));
                 if let Status::Error(error) = &binding.status {
                     fields.push(("Sync error", error.clone()));
                 }
             }
-            Some(MediaFileSync {
-                project: document,
-                store,
-                id,
-                name,
-                binding,
-            })
-        } else {
-            None
-        };
+        }
         Ok(MediaFileProperties {
             fields,
             #[cfg(not(target_arch = "wasm32"))]

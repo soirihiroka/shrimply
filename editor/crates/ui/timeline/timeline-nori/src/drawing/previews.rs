@@ -3,7 +3,7 @@ use super::items::*;
 use super::tracks::folder_icon;
 use super::*;
 use crate::project::{ItemKind, ItemRef, ProjectItem};
-use crate::rows::{LayoutRow, kind_order, track_kind_label_color};
+use crate::rows::{LayoutRow, indices_increase_downward, kind_order, track_kind_label_color};
 use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_cubic};
 use shrimply_i18n::{text, text_args};
 use std::{cell::RefCell, time::Duration};
@@ -128,6 +128,7 @@ impl MovePreview {
     fn draw(
         &mut self,
         draw: &TimelineDraw<'_>,
+        grabbed_kind: TrackKind,
         placements: impl IntoIterator<Item = MovePlacement>,
     ) {
         const SNAP_TIMING: Timing = Timing {
@@ -195,14 +196,21 @@ impl MovePreview {
         };
         let time_delta =
             x_to_time(f64::from(pointer.x), view) - x_to_time(view.drag_start_x, start_view);
-        let row_delta = f64::from(pointer.y) - view.drag_start_y - view.drag_start_scroll_y;
+        let row_delta =
+            (f64::from(pointer.y) + view.scroll_y) - (view.drag_start_y + view.drag_start_scroll_y);
+        let grabbed_downward = indices_increase_downward(grabbed_kind);
         let mut shifted = *draw;
         shifted.view.scroll_seconds -= time_delta;
 
         let projected = self.projected_items.get_mut();
         for placement in self.placements.drain(..) {
             let (range, row) = placement.source;
-            let y = row_y(row) + row_delta;
+            let delta = if indices_increase_downward(placement.address.kind()) == grabbed_downward {
+                row_delta
+            } else {
+                -row_delta
+            };
+            let y = row_screen_y(row, view) + delta;
             draw_preview_item(
                 &shifted,
                 &placement.address,
@@ -268,7 +276,7 @@ pub(super) fn draw_dragged_group(
         &group.overwrite_indicators,
         &group.blocked_indicators,
     );
-    motion.draw(draw, placements);
+    motion.draw(draw, group.grabbed.kind, placements);
 }
 
 pub(super) fn draw_dragged_folded_items(
@@ -293,7 +301,7 @@ pub(super) fn draw_dragged_folded_items(
             snap_time,
         })
     });
-    motion.draw(draw, placements);
+    motion.draw(draw, drag.key.kind(), placements);
 }
 
 #[allow(clippy::too_many_arguments)]

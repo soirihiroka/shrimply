@@ -219,7 +219,6 @@ impl Scene {
         }
         let canvas = painter.canvas();
         let theme = resolved.colors;
-        #[cfg(not(target_arch = "wasm32"))]
         crate::drawing::draw_performance_ranges(
             painter,
             &self.performance.snapshot(),

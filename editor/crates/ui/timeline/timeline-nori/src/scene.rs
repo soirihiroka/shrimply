@@ -244,7 +244,6 @@ pub struct Scene {
     pub(crate) player: SharedPlayerState,
     pub(crate) selection: SharedSelectionState,
     preferences: SharedPreferences,
-    #[cfg(not(target_arch = "wasm32"))]
     performance: crate::performance::State,
     media_refresh: Rc<MediaRefresh>,
     viewport: Rect,
@@ -349,7 +348,6 @@ impl Scene {
         selection: SharedSelectionState,
         preferences: SharedPreferences,
         property_clipboard: shrimply_property_transfer::SharedClipboard,
-        #[cfg(not(target_arch = "wasm32"))]
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
         let media_refresh = Rc::new(MediaRefresh {
@@ -425,7 +423,6 @@ impl Scene {
             )
         };
         let revision = player_state::snapshot(&player).revision;
-        #[cfg(not(target_arch = "wasm32"))]
         let performance =
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
         let layout = snapshot.editor_layout;
@@ -487,7 +484,6 @@ impl Scene {
             player,
             selection,
             preferences,
-            #[cfg(not(target_arch = "wasm32"))]
             performance,
             media_refresh,
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),

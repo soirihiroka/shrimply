@@ -43,14 +43,12 @@ impl InspectorController {
         runtime.configure(servers, google_ai_key, recent_items, recent_servers);
         runtime
             .jobs
-            .retain(|owner, job| owner == target || job.task.is_some());
+            .retain(|owner, job| owner == target || job.running());
         let catalog = runtime.aggregated(kind);
-        let active = runtime
-            .jobs
-            .get(target)
-            .is_some_and(|job| job.task.is_some());
+        let active = runtime.jobs.get(target).is_some_and(GenerationJob::running);
         let commit_name = kind.commit_name();
         let mut controls = Vec::new();
+        let mut model_id = None;
         if catalog.entries.is_empty() {
             if catalog.loading {
                 controls.push(C::new(
@@ -84,7 +82,9 @@ impl InspectorController {
             let model = find_model(&catalog.entries, settings.model.as_deref())
                 .expect("non-empty generation catalog");
             shrimply_video_generation::sync_settings(&mut settings, model);
-            let model_id = signature(model);
+            let id = signature(model);
+            model_id = Some(id);
+            let model_id = id;
             let option_icons = catalog
                 .entries
                 .iter()
@@ -229,14 +229,6 @@ impl InspectorController {
                 control.commit_name = commit_name.into();
                 controls.push(control);
             }
-            if !active {
-                controls.push(action(
-                    format!("generation-start/{model_id}"),
-                    if generated { "Regenerate" } else { "Generate" },
-                    A::GenerateVideo { model: model_id },
-                    true,
-                ));
-            }
             if catalog.loading {
                 controls.push(C::new(
                     K::InfoLoading,
@@ -252,22 +244,15 @@ impl InspectorController {
                 ));
             }
         }
-        if let Some(job) = runtime.jobs.get(target) {
-            controls.push(
-                C::new(
-                    if active { K::InfoLoading } else { K::ReadOnly },
-                    "generation-status",
-                    "Status",
-                )
-                .value(shrimply_i18n::text(&job.status)),
-            );
-        }
-        if active {
-            controls.push(action(
-                "generation-cancel",
-                "Cancel",
-                A::CancelVideoGeneration,
-                !runtime.jobs.get(target).is_some_and(|job| job.cancelling),
+        if let Some(action) = if active {
+            Some(A::CancelVideoGeneration)
+        } else {
+            model_id.map(|model| A::GenerateVideo { model })
+        } {
+            controls.push(crate::visual_modifiers::modifier_analysis_control(
+                "generation-action".into(),
+                generation_analysis(runtime.jobs.get(target), generated, !active),
+                action,
             ));
         }
         let item = match kind {

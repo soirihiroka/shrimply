@@ -307,6 +307,12 @@ impl InspectorController {
                 prompt_signature,
                 can_analyze,
             ))),
+            InspectorControlAction::GenerateVideo { .. } => self
+                .video_generation_analysis_control(target, true)
+                .map(Some),
+            InspectorControlAction::CancelVideoGeneration => self
+                .video_generation_analysis_control(target, false)
+                .map(Some),
             _ => Ok(None),
         }
     }

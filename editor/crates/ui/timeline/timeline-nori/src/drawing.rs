@@ -222,7 +222,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     waveform_animating
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw_performance_ranges(
     painter: &Painter,
     snapshot: &playback_performance::Snapshot,
