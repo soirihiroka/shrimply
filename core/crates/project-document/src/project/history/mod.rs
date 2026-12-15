@@ -31,7 +31,6 @@ thread_local! {
     static HISTORY_REVISION: Cell<u64> = const { Cell::new(0) };
     #[cfg(not(target_arch = "wasm32"))]
     static REJECTED_REMOTE_EDIT: Cell<bool> = const { Cell::new(false) };
-    #[cfg(not(target_arch = "wasm32"))]
     static COALESCE_GENERATION: Cell<u64> = const { Cell::new(1) };
 }
 
@@ -194,7 +193,6 @@ fn is_remote() -> bool {
     with_session(|s| s.remote).unwrap_or(false)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn bump_coalesce_generation() {
     COALESCE_GENERATION.set(COALESCE_GENERATION.get().wrapping_add(1));
 }
@@ -212,28 +210,22 @@ fn commit_validated(
         project.validate_shared()?;
     }
     let project = Arc::new(project.clone());
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let coalesce = match coalesce_group {
-            Some(group) => Some((COALESCE_GENERATION.get(), group)),
-            None => {
-                bump_coalesce_generation();
-                None
-            }
-        };
-        if !queue_project(project.clone(), message, coalesce) {
-            return Err("project history worker rejected the edit".into());
+    let coalesce = match coalesce_group {
+        Some(group) => Some((COALESCE_GENERATION.get(), group)),
+        None => {
+            bump_coalesce_generation();
+            None
         }
+    };
+    if !queue_project(project.clone(), message, coalesce) {
+        return Err("project history worker rejected the edit".into());
     }
-    #[cfg(target_arch = "wasm32")]
-    browser::queue_project(project.clone(), message);
     commit_session(project, coalesce_group);
     Ok(())
 }
 
 pub fn finish_coalesced_edit() {
     with_session_mut(|s| s.document.finish_coalesced_edit());
-    #[cfg(not(target_arch = "wasm32"))]
     bump_coalesce_generation();
 }
 
@@ -257,14 +249,11 @@ fn queue_history_change(project: &mut Project, redo: bool, action: &str) -> bool
     if !change_session_history(project, redo) {
         return false;
     }
-    #[cfg(not(target_arch = "wasm32"))]
     queue_project(
         Arc::new(project.clone()),
         action,
         Some((COALESCE_GENERATION.get(), "history")),
     );
-    #[cfg(target_arch = "wasm32")]
-    browser::queue_project(Arc::new(project.clone()), action);
     true
 }
 
@@ -276,5 +265,7 @@ pub use native::*;
 use native::{HistorySender, HistoryStorage, queue_project, start_history_worker};
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(target_arch = "wasm32")]
+use browser::queue_project;
 #[cfg(target_arch = "wasm32")]
 pub use browser::*;

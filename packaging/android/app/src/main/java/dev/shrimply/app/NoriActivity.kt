@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
 import android.graphics.text.TextRunShaper
@@ -16,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.MimeTypeMap
@@ -37,7 +39,7 @@ open class NoriActivity : NativeActivity() {
     private val clipboard by lazy { requireNotNull(getSystemService(ClipboardManager::class.java)) }
     private var pending: CompletableFuture<String?>? = null
     @Volatile private var nextDialog: String? = null
-    @Volatile private var safeInsets = intArrayOf(0, 0, 0, 0)
+    @Volatile private var windowInsets = IntArray(7)
     private var backCallback: OnBackInvokedCallback? = null
 
     override fun onCreate(state: Bundle?) {
@@ -45,13 +47,18 @@ open class NoriActivity : NativeActivity() {
             cacheDir.absolutePath, fontResources, videoEncoderNames)
         super.onCreate(state)
         window.setDecorFitsSystemWindows(false)
-        window.decorView.setOnApplyWindowInsetsListener { view, insets ->
-            val bars = insets.getInsets(INSET_TYPES)
-            safeInsets = intArrayOf(bars.left, bars.top, bars.right, bars.bottom)
-            setSafeInsets(bars.left, bars.top, bars.right, bars.bottom)
+        val decor = window.decorView
+        applySystemBarsAppearance(resources.configuration.isNightModeActive)
+        decor.setOnApplyWindowInsetsListener { view, insets ->
+            dispatchInsets(view, insets)
             view.onApplyWindowInsets(insets)
         }
-        window.decorView.requestApplyInsets()
+        decor.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                view.requestApplyInsets()
+            }
+        }
+        decor.requestApplyInsets()
     }
 
     private external fun initialize(
@@ -65,7 +72,15 @@ open class NoriActivity : NativeActivity() {
     private external fun requestBack()
     private external fun backProgress(progress: Float, swipeEdge: Int, touchY: Float)
     private external fun backCancel()
-    private external fun setSafeInsets(left: Int, top: Int, right: Int, bottom: Int)
+    private external fun setWindowInsets(
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        captionLeading: Int,
+        captionTrailing: Int,
+        captionHeight: Int,
+    )
     private external fun themeChanged()
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -116,14 +131,28 @@ open class NoriActivity : NativeActivity() {
             "accent" -> return hexColor(android.R.color.system_accent1_500)
             "materialPalette" -> return materialPalette()
             "insets" -> {
-                val root = window.decorView.rootWindowInsets?.getInsets(INSET_TYPES)
-                val b = if (root != null) intArrayOf(root.left, root.top, root.right, root.bottom) else safeInsets
-                return "${b[0]},${b[1]},${b[2]},${b[3]}"
+                val resolved = window.decorView.rootWindowInsets?.let {
+                    resolveInsets(it, window.decorView.width)
+                } ?: windowInsets
+                return resolved.joinToString(",")
             }
-            "systemBars" -> runOnUiThread {
-                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                window.insetsController?.setSystemBarsAppearance(if (data == "light") mask else 0, mask)
+            "systemBars" -> runOnUiThread { applySystemBarsAppearance(data != "light") }
+            "captionExclusions" -> runOnUiThread {
+                val rects = if (data.isEmpty()) {
+                    emptyList()
+                } else {
+                    data.split(';').mapNotNull { entry ->
+                        val p = entry.split(',')
+                        if (p.size == 4) {
+                            val l = p[0].toIntOrNull() ?: return@mapNotNull null
+                            val t = p[1].toIntOrNull() ?: return@mapNotNull null
+                            val r = p[2].toIntOrNull() ?: return@mapNotNull null
+                            val b = p[3].toIntOrNull() ?: return@mapNotNull null
+                            if (r > l && b > t) Rect(l, t, r, b) else null
+                        } else null
+                    }
+                }
+                window.setSystemGestureExclusionRects(rects)
             }
             "backIntercept" -> runOnUiThread { setBackIntercept(data == "true") }
             "external", "showFolder" -> {
@@ -176,6 +205,79 @@ open class NoriActivity : NativeActivity() {
             }
         }
         return null
+    }
+
+    private fun applySystemBarsAppearance(dark: Boolean) {
+        var lightMask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        var always = 0
+        if (Build.VERSION.SDK_INT >= 35) {
+            lightMask = lightMask or WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+            always = WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
+        }
+        window.insetsController?.setSystemBarsAppearance(
+            (if (dark) 0 else lightMask) or always,
+            lightMask or always,
+        )
+    }
+
+    private fun dispatchInsets(view: View, insets: WindowInsets) {
+        val resolved = resolveInsets(insets, view.width)
+        if (!resolved.contentEquals(windowInsets)) {
+            windowInsets = resolved
+            setWindowInsets(
+                resolved[0], resolved[1], resolved[2], resolved[3],
+                resolved[4], resolved[5], resolved[6],
+            )
+        }
+    }
+
+    private fun resolveInsets(insets: WindowInsets, viewWidth: Int): IntArray {
+        if (Build.VERSION.SDK_INT >= 35) {
+            val caption = insets.getInsets(WindowInsets.Type.captionBar())
+            val bars = insets.getInsets(NON_CAPTION_INSET_TYPES)
+            val overlap = caption.top - bars.top
+            val width = if (viewWidth > 0) viewWidth else windowManager.currentWindowMetrics.bounds.width()
+            val contentLeft = bars.left
+            val contentRight = (width - bars.right).coerceAtLeast(contentLeft)
+            if (overlap > 0 && contentRight > contentLeft && insets.isVisible(WindowInsets.Type.captionBar())) {
+                val blocking = insets.getBoundingRects(WindowInsets.Type.captionBar())
+                    .filter { !it.isEmpty && it.top < caption.top && it.bottom > bars.top }
+                    .map { it.left.coerceIn(contentLeft, contentRight) to it.right.coerceIn(contentLeft, contentRight) }
+                    .filter { it.first < it.second }
+                    .sortedBy { it.first }
+                if (blocking.isNotEmpty()) {
+                    var cursor = contentLeft
+                    var bestLeft = contentLeft
+                    var bestRight = contentLeft
+                    for ((l, r) in blocking) {
+                        if (l - cursor > bestRight - bestLeft) {
+                            bestLeft = cursor
+                            bestRight = l
+                        }
+                        if (r > cursor) cursor = r
+                    }
+                    if (contentRight - cursor > bestRight - bestLeft) {
+                        bestLeft = cursor
+                        bestRight = contentRight
+                    }
+                    val minUnoccluded = ((if (this is EditorActivity) 206f else 96f) * resources.displayMetrics.density).toInt()
+                    if (bestRight - bestLeft >= minUnoccluded) {
+                        return intArrayOf(
+                            bars.left,
+                            bars.top,
+                            bars.right,
+                            bars.bottom,
+                            bestLeft - contentLeft,
+                            contentRight - bestRight,
+                            overlap,
+                        )
+                    }
+                }
+            }
+        }
+        val bars = insets.getInsets(INSET_TYPES)
+        return intArrayOf(bars.left, bars.top, bars.right, bars.bottom, 0, 0, 0)
     }
 
     private fun hexColor(id: Int) =
@@ -295,6 +397,8 @@ open class NoriActivity : NativeActivity() {
         private const val EDITOR = 2
         private val INSET_TYPES =
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+        private val NON_CAPTION_INSET_TYPES =
+            INSET_TYPES and WindowInsets.Type.captionBar().inv()
 
         private val fontResources: String by lazy {
             val paint = Paint().apply { typeface = Typeface.SANS_SERIF }

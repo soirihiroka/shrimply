@@ -17,6 +17,7 @@ use std::{
 type Faces = Vec<([u8; 32], Arc<Vec<u8>>)>;
 static FACES: Mutex<Faces> = Mutex::new(Vec::new());
 static DEFAULTS: OnceLock<(String, String)> = OnceLock::new();
+static LOCALE: Mutex<Option<String>> = Mutex::new(None);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
@@ -188,6 +189,51 @@ pub fn configure_default_families(sans: &str, monospace: &str) {
         REVISION.fetch_add(1, Ordering::Release);
         (sans.to_owned(), monospace.to_owned())
     });
+}
+
+fn normalize_bcp47(locale: &str) -> Option<String> {
+    let tag = locale.trim().replace('_', "-");
+    if tag.is_empty() {
+        return None;
+    }
+    let lower = tag.to_ascii_lowercase();
+    if lower == "zh-cn" || lower == "zh-sg" {
+        return Some("zh-Hans".to_owned());
+    }
+    if lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" {
+        return Some("zh-Hant".to_owned());
+    }
+    Some(tag)
+}
+
+/// Set the default BCP-47 locale used for OpenType `locl` glyph selection and CJK fallback.
+pub fn configure_locale(locale: &str) {
+    let normalized = normalize_bcp47(locale);
+    let mut slot = LOCALE.lock().expect("font locale poisoned");
+    if *slot != normalized {
+        *slot = normalized;
+        REVISION.fetch_add(1, Ordering::Release);
+    }
+}
+
+pub(crate) fn effective_locale(text: &str) -> Option<String> {
+    let configured = LOCALE.lock().expect("font locale poisoned").clone();
+    if let Some(ref tag) = configured {
+        let lower = tag.to_ascii_lowercase();
+        if lower.starts_with("ja") || lower.starts_with("zh") || lower.starts_with("ko") {
+            return configured;
+        }
+    }
+    for ch in text.chars() {
+        match ch {
+            '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => return Some("ja".to_owned()),
+            '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => {
+                return Some("ko".to_owned());
+            }
+            _ => {}
+        }
+    }
+    configured
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -400,6 +446,11 @@ fn build_checked_layout<B: Brush>(
     let mut builder = context.ranged_builder(fonts, text, 1., true);
     if let Some(family) = family {
         builder.push_default(StyleProperty::FontFamily(family));
+    }
+    if let Some(tag) = effective_locale(text)
+        && let Ok(lang) = parley::style::Language::parse(&tag)
+    {
+        builder.push_default(StyleProperty::Locale(Some(lang)));
     }
     builder.push_default(StyleProperty::FontSize(options.size));
     style(&mut builder);

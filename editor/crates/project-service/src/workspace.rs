@@ -275,7 +275,9 @@ impl SharedWorkspace {
         replay: bool,
         canceled: &AtomicBool,
     ) -> Result<(ProjectVersion, MediaRewrites), String> {
-        self.publish_candidate(client, head, after, label, operation, replay, canceled, true)
+        self.publish_candidate(
+            client, head, after, label, operation, replay, canceled, true,
+        )
     }
 
     pub fn publish_synced_asset(
@@ -346,9 +348,7 @@ impl SharedWorkspace {
             }
             Ok::<_, String>(version)
         };
-        if replay
-            && let Some(receipt) = client.receipt(id, operation).map_err(text)?
-        {
+        if replay && let Some(receipt) = client.receipt(id, operation).map_err(text)? {
             return Ok((
                 recover(&head.project, receipt.revision)?,
                 MediaRewrites::new(),

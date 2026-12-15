@@ -88,17 +88,45 @@ impl PreparedParagraph {
         paint: TextPaint,
         mut max_bytes: usize,
     ) -> Result<(), String> {
+        Self::draw_with(cache, canvas, color, paint, |scale| {
+            Self::new(portable::glyph_runs(paragraph, None), scale, &mut max_bytes)
+        })
+    }
+
+    pub fn draw_shaped(
+        paragraph: &portable::ShapedParagraph,
+        cache: &RefCell<Option<Self>>,
+        canvas: &Canvas,
+        color: Color,
+        paint: TextPaint,
+        mut max_bytes: usize,
+    ) -> Result<(), String> {
+        Self::draw_with(cache, canvas, color, paint, |scale| match paragraph {
+            portable::ShapedParagraph::Horizontal(p) => {
+                Self::new(portable::glyph_runs(p, None), scale, &mut max_bytes)
+            }
+            portable::ShapedParagraph::Vertical(_) => Self::from_visitor(
+                scale,
+                &mut max_bytes,
+                |visit| paragraph.visit_glyphs(visit),
+            ),
+        })
+    }
+
+    fn draw_with(
+        cache: &RefCell<Option<Self>>,
+        canvas: &Canvas,
+        color: Color,
+        paint: TextPaint,
+        build: impl FnOnce(f32) -> Result<Self, String>,
+    ) -> Result<(), String> {
         let required_scale = canvas.pixel_scale().max_element();
         if required_scale <= 0. {
             return Ok(());
         }
         let mut prepared = cache.borrow_mut();
         if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
-            *prepared = Some(Self::new(
-                portable::glyph_runs(paragraph, None),
-                required_scale,
-                &mut max_bytes,
-            )?);
+            *prepared = Some(build(required_scale)?);
         }
         prepared
             .as_ref()
@@ -163,6 +191,91 @@ impl PreparedParagraph {
         }
     }
 
+    fn push_positioned_glyph(
+        cache: &mut Cache<(portable::GlyphKey, u32), CachedGlyph>,
+        runs: &mut Vec<TextRun>,
+        batch: &mut CoverageBatch,
+        glyph: PositionedGlyph<'_>,
+        scale: f32,
+        remaining: &mut usize,
+    ) -> Result<(), String> {
+        let flush = |runs: &mut Vec<_>, batch: &mut CoverageBatch| {
+            if let Some(fill) = std::mem::take(batch).finish() {
+                runs.push(TextRun::Outline(fill));
+            }
+        };
+        match glyph {
+            PositionedGlyph::Outline(g) => {
+                let (key, pos) = (
+                    (g.key.clone(), scale.to_bits()),
+                    Vec2::from_array(g.position),
+                );
+                if let Some(saved) = cache.get(&key) {
+                    charge(remaining, saved.1)?;
+                    batch.push(&saved.0, pos)
+                } else {
+                    let saved = push_glyph(
+                        batch,
+                        &g.outline_hinted(scale)?,
+                        scale,
+                        pos,
+                        remaining,
+                    )?;
+                    let bytes = saved.0.retained_bytes() + key.0.retained_bytes();
+                    cache.insert(key, Arc::new(saved), bytes);
+                    Ok(())
+                }
+            }
+            PositionedGlyph::Raster(g) => {
+                match RasterPaint::resolve(&g)? {
+                    RasterPaint::Bitmap(image, rect) => {
+                        charge(remaining, image.pixels().len())?;
+                        flush(runs, batch);
+                        runs.push(TextRun::Bitmap(image, rect));
+                    }
+                    RasterPaint::Layers(layers) => {
+                        flush(runs, batch);
+                        for layer in layers {
+                            charge(remaining, size_of_val(layer.outline.as_slice()))?;
+                            let fill = PreparedFill::new(
+                                &draw::outline(&layer.outline),
+                                FillRule::NonZero,
+                                scale,
+                            )?;
+                            runs.push(TextRun::ColorLayer {
+                                fill,
+                                color: Color::from(layer.color),
+                            });
+                        }
+                    }
+                    RasterPaint::Outline(path) => {
+                        push_glyph(batch, &path, scale, Vec2::ZERO, remaining)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn from_visitor(
+        scale: f32,
+        remaining: &mut usize,
+        visit: impl FnOnce(&mut dyn FnMut(PositionedGlyph<'_>) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let mut runs = Vec::new();
+        let mut batch = CoverageBatch::default();
+        GLYPHS.with_borrow_mut(|cache| -> Result<(), String> {
+            visit(&mut |glyph| {
+                Self::push_positioned_glyph(cache, &mut runs, &mut batch, glyph, scale, remaining)
+            })?;
+            if let Some(fill) = std::mem::take(&mut batch).finish() {
+                runs.push(TextRun::Outline(fill));
+            }
+            Ok(())
+        })?;
+        Ok(Self { scale, runs })
+    }
+
     /// Preserve drawing order around bitmap fallback. A font run issues one
     /// coverage draw irrespective of its glyph count or cache hit rate.
     fn new<'a, B: portable::Brush + 'a>(
@@ -172,65 +285,21 @@ impl PreparedParagraph {
     ) -> Result<Self, String> {
         let mut runs = Vec::new();
         let mut batch = CoverageBatch::default();
-        let flush = |runs: &mut Vec<_>, batch: &mut CoverageBatch| {
-            if let Some(fill) = std::mem::take(batch).finish() {
-                runs.push(TextRun::Outline(fill));
-            }
-        };
         GLYPHS.with_borrow_mut(|cache| -> Result<(), String> {
             for group in groups {
-                portable::visit_glyphs(&group, |glyph| match glyph {
-                    PositionedGlyph::Outline(g) => {
-                        let (key, pos) = (
-                            (g.key.clone(), scale.to_bits()),
-                            Vec2::from_array(g.position),
-                        );
-                        if let Some(saved) = cache.get(&key) {
-                            charge(remaining, saved.1)?;
-                            batch.push(&saved.0, pos)
-                        } else {
-                            let saved = push_glyph(
-                                &mut batch,
-                                &g.outline_hinted(scale)?,
-                                scale,
-                                pos,
-                                remaining,
-                            )?;
-                            let bytes = saved.0.retained_bytes() + key.0.retained_bytes();
-                            cache.insert(key, Arc::new(saved), bytes);
-                            Ok(())
-                        }
-                    }
-                    PositionedGlyph::Raster(g) => {
-                        match RasterPaint::resolve(&g)? {
-                            RasterPaint::Bitmap(image, rect) => {
-                                charge(remaining, image.pixels().len())?;
-                                flush(&mut runs, &mut batch);
-                                runs.push(TextRun::Bitmap(image, rect));
-                            }
-                            RasterPaint::Layers(layers) => {
-                                flush(&mut runs, &mut batch);
-                                for layer in layers {
-                                    charge(remaining, size_of_val(layer.outline.as_slice()))?;
-                                    let fill = PreparedFill::new(
-                                        &draw::outline(&layer.outline),
-                                        FillRule::NonZero,
-                                        scale,
-                                    )?;
-                                    runs.push(TextRun::ColorLayer {
-                                        fill,
-                                        color: Color::from(layer.color),
-                                    });
-                                }
-                            }
-                            RasterPaint::Outline(path) => {
-                                push_glyph(&mut batch, &path, scale, Vec2::ZERO, remaining)?;
-                            }
-                        }
-                        Ok(())
-                    }
+                portable::visit_glyphs(&group, |glyph| {
+                    Self::push_positioned_glyph(
+                        cache,
+                        &mut runs,
+                        &mut batch,
+                        glyph,
+                        scale,
+                        remaining,
+                    )
                 })?;
-                flush(&mut runs, &mut batch);
+                if let Some(fill) = std::mem::take(&mut batch).finish() {
+                    runs.push(TextRun::Outline(fill));
+                }
             }
             Ok(())
         })?;

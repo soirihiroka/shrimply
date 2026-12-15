@@ -35,8 +35,8 @@ pub fn back_cancel() {
     send(app::Event::BackCancel);
 }
 
-pub fn set_safe_insets(insets: [f32; 4]) {
-    send(app::Event::SafeInsets(insets));
+pub fn set_window_insets(safe: [f32; 4], caption: [f32; 3]) {
+    send(app::Event::WindowInsets(safe, caption));
 }
 
 pub fn theme_changed() {

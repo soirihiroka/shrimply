@@ -1,6 +1,7 @@
 //! Pure-Rust font registration, layout, hinting, COLR vector paint, and glyph outlines.
 mod layout;
 pub mod shaping;
+mod vertical;
 
 #[cfg(target_arch = "wasm32")]
 pub use layout::configure_web_fonts;
@@ -11,9 +12,10 @@ pub use layout::preload_system_fonts;
 #[cfg(feature = "system")]
 pub use layout::system_outlines;
 pub use layout::{
-    LayoutOptions, configure_default_families, epoch, family_available, layout, layout_with,
-    register_font_faces,
+    LayoutOptions, configure_default_families, configure_locale, epoch, family_available, layout,
+    layout_with, register_font_faces,
 };
+pub use vertical::{VerticalCluster, VerticalColumn, VerticalGlyph, VerticalLayout};
 pub use parley::layout::{Affinity, Alignment, Cursor, Selection};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
 
@@ -32,6 +34,62 @@ use skrifa::{
 use std::sync::Arc;
 
 pub type Paragraph = parley::Layout<()>;
+
+/// Shaped paragraph supporting both horizontal (Parley) and native vertical (HarfRust) text.
+pub enum ShapedParagraph {
+    Horizontal(Paragraph),
+    Vertical(VerticalLayout),
+}
+
+impl ShapedParagraph {
+    pub fn width(&self) -> f32 {
+        match self {
+            Self::Horizontal(p) => p.full_width(),
+            Self::Vertical(v) => v.width,
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        match self {
+            Self::Horizontal(p) => p.height(),
+            Self::Vertical(v) => v.height,
+        }
+    }
+
+    pub fn is_vertical(&self) -> bool {
+        matches!(self, Self::Vertical(_))
+    }
+
+    pub fn visit_glyphs(
+        &self,
+        mut visit: impl FnMut(PositionedGlyph<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Horizontal(p) => {
+                for run in glyph_runs(p, None) {
+                    walk_glyphs(&run, false, &mut visit)?;
+                }
+                Ok(())
+            }
+            Self::Vertical(v) => walk_vertical_glyphs(v, false, |_, g| visit(g)),
+        }
+    }
+
+    pub fn visit_clusters(
+        &self,
+        mut visit: impl FnMut(std::ops::Range<usize>, PositionedGlyph<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Horizontal(p) => {
+                for run in glyph_runs(p, None) {
+                    visit_clusters(&run, &mut visit)?;
+                }
+                Ok(())
+            }
+            Self::Vertical(v) => walk_vertical_glyphs(v, false, visit),
+        }
+    }
+}
 
 /// Maximum physical ppem where smooth vertical hinting improves stem sharpness.
 const MAX_HINTED_PPEM: f32 = 48.0;
@@ -545,6 +603,49 @@ pub(crate) fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {
     FontRef::from_index(font.data.as_ref(), font.index).map_err(|e| format!("text font: {e}"))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_positioned_glyph<'a>(
+    font: &'a FontData,
+    face: &FontRef<'a>,
+    glyph_id: u32,
+    position: [f32; 2],
+    font_size: f32,
+    key: &mut GlyphKey,
+    coords: &Arc<[NormalizedCoord]>,
+    require_outline: bool,
+    visit: &mut impl FnMut(PositionedGlyph<'a>) -> Result<(), String>,
+) -> Result<(), String> {
+    let outlines = face.outline_glyphs();
+    let id = glyph_id.into();
+    let outline = outlines.get(id);
+    let size = Size::new(font_size);
+    if !require_outline
+        && (outline.is_none()
+            || face.color_glyphs().get(id).is_some()
+            || face.bitmap_strikes().glyph_for_size(size, id).is_some())
+    {
+        return visit(PositionedGlyph::Raster(RasterGlyph {
+            font,
+            id: glyph_id,
+            position,
+            size: font_size,
+            coords: coords.clone(),
+        }));
+    }
+    if glyph_id == 0 && require_outline {
+        return Err(
+            "font has a missing glyph; choose an outline font with the necessary glyphs".into(),
+        );
+    }
+    key.id = glyph_id;
+    visit(PositionedGlyph::Outline(OutlineGlyph {
+        key: key.clone(),
+        position,
+        glyph: outline.ok_or("color and bitmap glyphs require an outline font")?,
+        collection: outlines,
+    }))
+}
+
 fn walk_glyphs<B: Brush>(
     glyphs: &GlyphRun<'_, B>,
     require_outline: bool,
@@ -554,10 +655,6 @@ fn walk_glyphs<B: Brush>(
     let font = run.font();
     let synthesis = run.synthesis();
     let face = parse_face(font)?;
-    let outlines = face.outline_glyphs();
-    let size = Size::new(run.font_size());
-    let colors = face.color_glyphs();
-    let bitmaps = face.bitmap_strikes();
     let coords: Arc<[NormalizedCoord]> = run
         .normalized_coords()
         .iter()
@@ -576,35 +673,49 @@ fn walk_glyphs<B: Brush>(
         coords: coords.clone(),
     };
     for glyph in glyphs.positioned_glyphs() {
-        let id = glyph.id.into();
-        let outline = outlines.get(id);
-        let position = [glyph.x, glyph.y];
-        if !require_outline
-            && (outline.is_none()
-                || colors.get(id).is_some()
-                || bitmaps.glyph_for_size(size, id).is_some())
-        {
-            visit(PositionedGlyph::Raster(RasterGlyph {
-                font,
-                id: glyph.id,
-                position,
-                size: run.font_size(),
-                coords: coords.clone(),
-            }))?;
-            continue;
-        }
-        if glyph.id == 0 && require_outline {
-            return Err(
-                "font has a missing glyph; choose an outline font with the necessary glyphs".into(),
-            );
-        }
-        key.id = glyph.id;
-        visit(PositionedGlyph::Outline(OutlineGlyph {
-            key: key.clone(),
-            position,
-            glyph: outline.ok_or("color and bitmap glyphs require an outline font")?,
-            collection: outlines.clone(),
-        }))?;
+        emit_positioned_glyph(
+            font,
+            &face,
+            glyph.id,
+            [glyph.x, glyph.y],
+            run.font_size(),
+            &mut key,
+            &coords,
+            require_outline,
+            &mut visit,
+        )?;
+    }
+    Ok(())
+}
+
+fn walk_vertical_glyphs<'a>(
+    layout: &'a VerticalLayout,
+    require_outline: bool,
+    mut visit: impl FnMut(std::ops::Range<usize>, PositionedGlyph<'a>) -> Result<(), String>,
+) -> Result<(), String> {
+    for glyph in &layout.glyphs {
+        let face = parse_face(&glyph.font)?;
+        let mut key = GlyphKey {
+            font: glyph.font.data.id(),
+            face: glyph.font.index,
+            id: glyph.id,
+            size: glyph.size.to_bits(),
+            skew: glyph.skew.to_bits(),
+            embolden: glyph.embolden,
+            coords: glyph.coords.clone(),
+        };
+        let cluster = glyph.cluster.clone();
+        emit_positioned_glyph(
+            &glyph.font,
+            &face,
+            glyph.id,
+            glyph.position,
+            glyph.size,
+            &mut key,
+            &glyph.coords,
+            require_outline,
+            &mut |positioned| visit(cluster.clone(), positioned),
+        )?;
     }
     Ok(())
 }

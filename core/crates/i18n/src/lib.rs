@@ -30,6 +30,10 @@ pub fn init_locales(candidates: &[String]) {
     rust_i18n::set_locale(&locale);
 }
 
+pub fn current_locale() -> String {
+    rust_i18n::locale().to_string()
+}
+
 pub fn text(key: &str) -> Cow<'_, str> {
     t!(key)
 }

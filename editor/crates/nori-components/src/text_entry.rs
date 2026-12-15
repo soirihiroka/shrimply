@@ -1,11 +1,24 @@
-//! Text editing with shared Rust shaping and visual cursor movement.
+//! Text editing with shared Rust shaping, positioned OCR text, and AOSP touch controls.
+mod overlay;
+mod positioned;
+mod touch;
+
+pub use nori::animation::Instant;
+pub use overlay::{ToolbarItem, draw_text_overlay};
+pub use positioned::{PositionedLine, PositionedToken};
+pub use touch::{
+    CaretAnchor, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, HandleKind, MOUSE_HIT_SLOP, OverlaySnapshot,
+    TOUCH_HIT_SLOP, ToolbarCapabilities, TouchEventResult,
+};
+
 use crate::{
     canvas::{Color, FontId, Rect, TimelinePainter, Vec2, text_layout_with_style, vec2},
     math::{clipped, hbar},
     next_revision,
 };
-use ika_fonts::portable::{Affinity, Cursor, Selection};
-use nori::animation::Instant;
+use ika_fonts::portable::{Affinity, Cursor, Selection, ShapedParagraph, VerticalLayout};
+use touch::{HANDLE_FADE_DELAY, LONG_PRESS_TIMEOUT, TOUCH_SLOP};
+use unicode_segmentation::UnicodeSegmentation;
 use std::{ops::Range, time::Duration};
 
 #[derive(Clone, Copy, Default)]
@@ -120,6 +133,252 @@ pub struct TextEntry {
     manual_scroll: Option<u64>,
     vertical: Option<(u64, Selection)>,
     font: ika_fonts::typography::TextStyle,
+    positioned: Option<positioned::PositionedText>,
+    external_paragraph: Option<std::rc::Rc<ShapedParagraph>>,
+    touch: touch::TouchState,
+}
+
+enum LayoutKind {
+    Cached(std::rc::Rc<crate::canvas::CachedText>),
+    External(std::rc::Rc<ShapedParagraph>),
+}
+
+impl LayoutKind {
+    fn horizontal(&self) -> Option<&ika_fonts::portable::Paragraph> {
+        match self {
+            Self::Cached(c) => Some(&c.paragraph),
+            Self::External(p) => match p.as_ref() {
+                ShapedParagraph::Horizontal(h) => Some(h),
+                ShapedParagraph::Vertical(_) => None,
+            },
+        }
+    }
+
+    fn vertical(&self) -> Option<&VerticalLayout> {
+        match self {
+            Self::External(p) => match p.as_ref() {
+                ShapedParagraph::Vertical(v) => Some(v),
+                ShapedParagraph::Horizontal(_) => None,
+            },
+            Self::Cached(_) => None,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self {
+            Self::Cached(c) => c.size.y,
+            Self::External(p) => p.height(),
+        }
+    }
+}
+
+fn vertical_cursor_at(v: &VerticalLayout, text_len: usize, local: Vec2) -> usize {
+    let Some(col) = v.columns.iter().min_by(|a, b| {
+        let dist = |c: &ika_fonts::portable::VerticalColumn| {
+            if local.x < c.min_x {
+                c.min_x - local.x
+            } else if local.x > c.max_x {
+                local.x - c.max_x
+            } else {
+                0.0
+            }
+        };
+        dist(a).total_cmp(&dist(b))
+    }) else {
+        return 0;
+    };
+    if col.clusters.is_empty() {
+        return col.range.start.min(text_len);
+    }
+    for c in &col.clusters {
+        if local.y <= c.max[1] {
+            let mid = (c.min[1] + c.max[1]) * 0.5;
+            return if local.y < mid {
+                c.range.start
+            } else {
+                c.range.end
+            }
+            .min(text_len);
+        }
+    }
+    col.range.end.min(text_len)
+}
+
+fn vertical_column_index(v: &VerticalLayout, byte: usize, at_end: bool) -> Option<usize> {
+    if v.columns.is_empty() {
+        return None;
+    }
+    if at_end {
+        if let Some(i) = v
+            .columns
+            .iter()
+            .rposition(|c| byte >= c.range.start && byte <= c.range.end)
+        {
+            return Some(i);
+        }
+    } else if let Some(i) = v
+        .columns
+        .iter()
+        .position(|c| byte >= c.range.start && byte <= c.range.end)
+    {
+        return Some(i);
+    }
+    v.columns
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, c)| {
+            if byte < c.range.start {
+                c.range.start - byte
+            } else {
+                byte.saturating_sub(c.range.end)
+            }
+        })
+        .map(|(i, _)| i)
+}
+
+fn vertical_caret_y(col: &ika_fonts::portable::VerticalColumn, byte: usize) -> f32 {
+    if col.clusters.is_empty() {
+        return col.min_y;
+    }
+    for c in &col.clusters {
+        if byte <= c.range.start {
+            return c.min[1];
+        }
+        if byte < c.range.end {
+            let span = (c.range.end - c.range.start).max(1) as f32;
+            let t = (byte - c.range.start) as f32 / span;
+            return c.min[1] + (c.max[1] - c.min[1]) * t;
+        }
+    }
+    col.clusters.last().map_or(col.min_y, |c| c.max[1])
+}
+
+fn vertical_caret_anchor(v: &VerticalLayout, byte: usize, at_end: bool) -> Option<CaretAnchor> {
+    let col = &v.columns[vertical_column_index(v, byte, at_end)?];
+    let y = vertical_caret_y(col, byte);
+    // Horizontal caret bar across the vertical-rl column:
+    // top = right edge, bottom = left edge -> down() = (-1, 0), right() = (0, 1).
+    Some(CaretAnchor {
+        top: vec2(col.max_x, y),
+        bottom: vec2(col.min_x, y),
+        is_rtl: false,
+    })
+}
+
+fn vertical_selection_rects(v: &VerticalLayout, range: Range<usize>) -> Vec<Rect> {
+    if range.is_empty() {
+        return Vec::new();
+    }
+    let mut rects = Vec::new();
+    for col in &v.columns {
+        if col.range.end < range.start || col.range.start > range.end {
+            continue;
+        }
+        let mut top = f32::INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for c in &col.clusters {
+            if c.range.end > range.start && c.range.start < range.end {
+                top = top.min(c.min[1]);
+                bottom = bottom.max(c.max[1]);
+            }
+        }
+        if top.is_finite() && bottom > top {
+            rects.push(Rect::from_min_max(
+                vec2(col.min_x, top),
+                vec2(col.max_x, bottom),
+            ));
+        } else if col.clusters.is_empty() && range.start <= col.range.start && range.end > col.range.end
+        {
+            rects.push(Rect::from_min_max(
+                vec2(col.min_x, col.min_y),
+                vec2(col.max_x, col.max_y),
+            ));
+        }
+    }
+    rects
+}
+
+fn vertical_span_at(v: &VerticalLayout, text: &str, local: Vec2, paragraph: bool) -> Range<usize> {
+    let idx = vertical_cursor_at(v, text.len(), local);
+    if paragraph {
+        if let Some(ci) = vertical_column_index(v, idx, false) {
+            let r = &v.columns[ci].range;
+            return r.start.min(text.len())..r.end.min(text.len());
+        }
+        return 0..text.len();
+    }
+    for (start, word) in text.split_word_bound_indices() {
+        let end = start + word.len();
+        if idx >= start && idx < end {
+            return start..end;
+        }
+    }
+    text.split_word_bound_indices()
+        .next_back()
+        .map_or(0..text.len(), |(s, w)| s..s + w.len())
+}
+
+fn vertical_move_column(v: &VerticalLayout, text_len: usize, cursor: usize, dir: i32) -> usize {
+    let Some(ci) = vertical_column_index(v, cursor, false) else {
+        return cursor.min(text_len);
+    };
+    let y = vertical_caret_y(&v.columns[ci], cursor);
+    let next_ci = (ci as isize + dir as isize).clamp(0, (v.columns.len() - 1) as isize) as usize;
+    let col = &v.columns[next_ci];
+    vertical_cursor_at(v, text_len, vec2((col.min_x + col.max_x) * 0.5, y))
+}
+
+fn vertical_column_end(v: &VerticalLayout, text_len: usize, cursor: usize, dir: i32) -> usize {
+    let Some(ci) = vertical_column_index(v, cursor, false) else {
+        return cursor.min(text_len);
+    };
+    let r = &v.columns[ci].range;
+    if dir < 0 {
+        r.start.min(text_len)
+    } else {
+        r.end.min(text_len)
+    }
+}
+
+fn grapheme_step(text: &str, index: usize, dir: i32) -> usize {
+    let index = index.min(text.len());
+    if dir < 0 {
+        text[..index]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    } else {
+        text[index..]
+            .grapheme_indices(true)
+            .next()
+            .map_or(text.len(), |(_, g)| index + g.len())
+    }
+}
+
+fn word_step(text: &str, index: usize, dir: i32) -> usize {
+    let index = index.min(text.len());
+    let mut in_word = false;
+    let mut edge = index;
+    if dir < 0 {
+        for (start, g) in text[..index].grapheme_indices(true).rev() {
+            if g.chars().any(char::is_alphanumeric) {
+                in_word = true;
+            } else if in_word {
+                break;
+            }
+            edge = start;
+        }
+    } else {
+        for (rel, g) in text[index..].grapheme_indices(true) {
+            if g.chars().any(char::is_alphanumeric) {
+                in_word = true;
+            } else if in_word {
+                break;
+            }
+            edge = index + rel + g.len();
+        }
+    }
+    edge
 }
 
 const BULLET: &str = "•";
@@ -162,7 +421,54 @@ impl TextEntry {
             manual_scroll: None,
             vertical: None,
             font: FontId::body().resolve(),
+            positioned: None,
+            external_paragraph: None,
+            touch: touch::TouchState::default(),
         }
+    }
+
+    /// Bind an externally shaped paragraph (horizontal or native vertical, e.g., Preview TextItem)
+    /// along with its layout-space bounds and layout-to-window transform.
+    pub fn set_external_layout(
+        &mut self,
+        paragraph: std::rc::Rc<ShapedParagraph>,
+        bounds: Rect,
+        transform: panko::Affine2,
+    ) {
+        self.external_paragraph = Some(paragraph);
+        self.geometry = Some(EntryGeometry {
+            bounds,
+            content: bounds,
+            transform,
+        });
+    }
+
+    pub fn display_or_preedit(&self) -> &str {
+        self.preedit
+            .as_ref()
+            .map_or(self.current.text.as_str(), |mark| mark.display.as_str())
+    }
+
+    /// Read-only text laid out over explicit normalized quads (e.g. OCR lines).
+    pub fn positioned(lines: Vec<PositionedLine>) -> Self {
+        let (text, positioned) = positioned::PositionedText::new(lines);
+        let mut entry = Self::new(text).read_only();
+        entry.current.cursor = 0;
+        entry.current.anchor = 0;
+        entry.positioned = Some(positioned);
+        entry
+    }
+
+    pub fn is_positioned(&self) -> bool {
+        self.positioned.is_some()
+    }
+
+    pub fn has_positioned_lines(&self) -> bool {
+        self.positioned.as_ref().is_some_and(|p| !p.is_empty())
+    }
+
+    pub fn set_geometry(&mut self, geometry: EntryGeometry) {
+        self.geometry = Some(geometry);
     }
 
     /// An opaque key for retained drawing. Includes the entry identity,
@@ -254,8 +560,16 @@ impl TextEntry {
         text_layout_with_style(text, &self.font, width, wrap)
     }
 
-    fn plain_layout(&self) -> Option<std::rc::Rc<crate::canvas::CachedText>> {
-        (!self.password).then(|| self.layout(self.text()))
+    fn active_paragraph(&self, text: &str) -> LayoutKind {
+        if let Some(p) = &self.external_paragraph {
+            LayoutKind::External(std::rc::Rc::clone(p))
+        } else {
+            LayoutKind::Cached(self.layout(text))
+        }
+    }
+
+    fn plain_paragraph(&self) -> Option<LayoutKind> {
+        (!self.password).then(|| self.active_paragraph(self.text()))
     }
 
     fn to_display_offset(text: &str, offset: usize, password: bool) -> usize {
@@ -381,14 +695,16 @@ impl TextEntry {
     }
 
     pub fn select_chars(&mut self, anchor: usize, focus: usize) {
-        let layout = self.plain_layout();
+        let layout = self.plain_paragraph();
         let endpoint = |index, other| {
             let byte = self.byte_index(index);
-            let Some(layout) = &layout else { return byte };
-            let cursor = Cursor::from_byte_index(&layout.paragraph, byte, Affinity::Downstream);
+            let Some(para) = layout.as_ref().and_then(LayoutKind::horizontal) else {
+                return byte;
+            };
+            let cursor = Cursor::from_byte_index(para, byte, Affinity::Downstream);
             if index >= other
                 && cursor.index() < byte
-                && let Some(cluster) = cursor.downstream_cluster(&layout.paragraph)
+                && let Some(cluster) = cursor.downstream_cluster(para)
             {
                 cluster.text_range().end
             } else {
@@ -400,16 +716,28 @@ impl TextEntry {
     }
 
     pub fn selected_text(&self) -> &str {
-        &self.text()[self.selection()]
+        let range = self.selection();
+        if let Some(pos) = &self.positioned {
+            &self.text()[pos.selected_byte_range(range)]
+        } else {
+            &self.text()[range]
+        }
     }
 
     pub fn select_all(&mut self) {
-        self.set_selection(self.text().len(), 0);
+        let keep_touch = self.touch.show_handles || self.touch.show_toolbar;
+        self.set_selection_inner(self.text().len(), 0, !keep_touch);
+        if keep_touch && !self.text().is_empty() {
+            self.touch.show_handles = true;
+            self.touch.show_toolbar = true;
+            self.touch.insertion_fade_at = None;
+        }
     }
 
     pub fn select_none(&mut self) {
         self.revision = next_revision();
         self.preedit = None;
+        self.touch.clear_overlay();
         self.current.anchor = self.current.cursor;
         self.current.anchor_affinity = self.current.affinity;
     }
@@ -420,11 +748,19 @@ impl TextEntry {
         self.preedit = None;
         if clear_gesture {
             self.gesture = None;
+            self.touch.clear_overlay();
         }
     }
 
     fn set_selection(&mut self, cursor: usize, anchor: usize) {
+        self.set_selection_inner(cursor, anchor, true);
+    }
+
+    fn set_selection_inner(&mut self, cursor: usize, anchor: usize, clear_touch: bool) {
         self.reset_edit_state(false);
+        if clear_touch {
+            self.touch.clear_overlay();
+        }
         self.current.cursor = cursor;
         self.current.anchor = anchor;
         self.current.affinity = Affinity::Downstream;
@@ -523,7 +859,7 @@ impl TextEntry {
 
     fn boundary(&self, index: usize, direction: i32, word: bool) -> usize {
         let text = self.text();
-        let Some(layout) = self.plain_layout() else {
+        let Some(layout) = self.plain_paragraph() else {
             if word {
                 return if direction < 0 { 0 } else { text.len() };
             }
@@ -536,12 +872,19 @@ impl TextEntry {
                 index + text[index..].chars().next().map_or(0, char::len_utf8)
             };
         };
-        let cursor = Cursor::from_byte_index(&layout.paragraph, index, Affinity::Downstream);
+        let Some(para) = layout.horizontal() else {
+            return if word {
+                word_step(text, index, direction)
+            } else {
+                grapheme_step(text, index, direction)
+            };
+        };
+        let cursor = Cursor::from_byte_index(para, index, Affinity::Downstream);
         let backwards = direction < 0;
         let mut cluster = if backwards {
-            cursor.upstream_cluster(&layout.paragraph)
+            cursor.upstream_cluster(para)
         } else {
-            cursor.downstream_cluster(&layout.paragraph)
+            cursor.downstream_cluster(para)
         };
         let mut edge = index;
         let mut in_word = false;
@@ -568,20 +911,31 @@ impl TextEntry {
 
     fn span_at(&self, point: Vec2, paragraph: bool) -> Range<usize> {
         let Some(layout) = self
-            .plain_layout()
+            .plain_paragraph()
             .filter(|_| !paragraph || self.is_multiline())
         else {
             return 0..self.text().len();
         };
-        if paragraph {
-            Selection::hard_line_from_point(&layout.paragraph, point.x, point.y).text_range()
+        let range = if let Some(v) = layout.vertical() {
+            vertical_span_at(v, self.text(), point, paragraph)
         } else {
-            Selection::word_from_point(&layout.paragraph, point.x, point.y).text_range()
-        }
+            let para = layout.horizontal().expect("horizontal layout");
+            if paragraph {
+                Selection::hard_line_from_point(para, point.x, point.y).text_range()
+            } else {
+                Selection::word_from_point(para, point.x, point.y).text_range()
+            }
+        };
+        let len = self.text().len();
+        range.start.min(len)..range.end.min(len)
     }
 
     fn word_direction(&self, direction: i32) -> i32 {
-        if self.plain_layout().is_some_and(|l| l.paragraph.is_rtl()) {
+        if self
+            .plain_paragraph()
+            .and_then(|l| l.horizontal().map(ika_fonts::portable::Paragraph::is_rtl))
+            .unwrap_or(false)
+        {
             -direction
         } else {
             direction
@@ -589,10 +943,12 @@ impl TextEntry {
     }
 
     fn selection_is_ltr(&self, range: &Range<usize>) -> bool {
-        self.plain_layout().is_none_or(|layout| {
+        self.plain_paragraph().is_none_or(|layout| {
+            let Some(para) = layout.horizontal() else {
+                return true;
+            };
             let pos = |i| {
-                let r = Cursor::from_byte_index(&layout.paragraph, i, Affinity::Downstream)
-                    .geometry(&layout.paragraph, 0.);
+                let r = Cursor::from_byte_index(para, i, Affinity::Downstream).geometry(para, 0.);
                 (r.y0 as f32, r.x0 as f32)
             };
             pos(range.start) <= pos(range.end)
@@ -611,26 +967,35 @@ impl TextEntry {
         let anchor_affinity = self.current.anchor_affinity;
         let next = match movement {
             Movement::Line(dir) | Movement::LineEnd(dir) => {
-                let layout = self.layout(self.text());
-                let at = Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
-                let sel = Selection::new(at, at);
-                let next = if matches!(movement, Movement::Line(_)) {
-                    // Parley keeps the desired x across short intermediate lines.
-                    let moved = self
-                        .vertical
-                        .filter(|(rev, _)| *rev == self.revision)
-                        .map_or(sel, |(_, s)| s)
-                        .move_lines(&layout.paragraph, dir as isize, false);
-                    vertical = Some(moved);
-                    moved
-                } else if dir < 0 {
-                    sel.line_start(&layout.paragraph, false)
+                let layout = self.active_paragraph(self.text());
+                if let Some(v) = layout.vertical() {
+                    if matches!(movement, Movement::Line(_)) {
+                        vertical_move_column(v, self.text().len(), cursor, dir)
+                    } else {
+                        vertical_column_end(v, self.text().len(), cursor, dir)
+                    }
                 } else {
-                    sel.line_end(&layout.paragraph, false)
+                    let para = layout.horizontal().expect("horizontal layout");
+                    let at = Cursor::from_byte_index(para, cursor, self.current.affinity);
+                    let sel = Selection::new(at, at);
+                    let next = if matches!(movement, Movement::Line(_)) {
+                        // Parley keeps the desired x across short intermediate lines.
+                        let moved = self
+                            .vertical
+                            .filter(|(rev, _)| *rev == self.revision)
+                            .map_or(sel, |(_, s)| s)
+                            .move_lines(para, dir as isize, false);
+                        vertical = Some(moved);
+                        moved
+                    } else if dir < 0 {
+                        sel.line_start(para, false)
+                    } else {
+                        sel.line_end(para, false)
+                    }
+                    .focus();
+                    affinity = next.affinity();
+                    next.index()
                 }
-                .focus();
-                affinity = next.affinity();
-                next.index()
             }
             Movement::End(dir) => {
                 if dir < 0 {
@@ -656,17 +1021,22 @@ impl TextEntry {
             Movement::Word(dir) => self.boundary(cursor, dir, true),
             Movement::Character(dir) if self.password => self.boundary(cursor, dir, false),
             Movement::Character(dir) => {
-                let layout = self.layout(self.text());
-                let c = Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
-                let c = if dir < 0 {
-                    c.previous_visual(&layout.paragraph)
+                let layout = self.active_paragraph(self.text());
+                if let Some(para) = layout.horizontal() {
+                    let c = Cursor::from_byte_index(para, cursor, self.current.affinity);
+                    let c = if dir < 0 {
+                        c.previous_visual(para)
+                    } else {
+                        c.next_visual(para)
+                    };
+                    affinity = c.affinity();
+                    c.index()
                 } else {
-                    c.next_visual(&layout.paragraph)
-                };
-                affinity = c.affinity();
-                c.index()
+                    grapheme_step(self.text(), cursor, dir)
+                }
             }
         };
+        let next = next.min(self.text().len());
         self.set_selection(next, if extend { self.current.anchor } else { next });
         self.vertical = vertical.map(|s| (self.revision, s));
         self.current.affinity = affinity;
@@ -687,6 +1057,9 @@ impl TextEntry {
     }
 
     fn origin(&self, bounds: Rect, height: f32) -> Vec2 {
+        if self.external_paragraph.is_some() {
+            return Vec2::ZERO;
+        }
         vec2(
             bounds.left() - self.offset,
             if let Some(list) = &self.multiline {
@@ -699,10 +1072,22 @@ impl TextEntry {
 
     fn cursor_at(&self, entry: Rect, position: Vec2) -> (usize, Affinity, Vec2) {
         let text = self.display_text();
-        let layout = self.layout(&text);
-        let local = position - self.origin(entry, layout.size.y);
-        let cursor = Cursor::from_point(&layout.paragraph, local.x, local.y);
-        (self.source_offset(cursor.index()), cursor.affinity(), local)
+        let layout = self.active_paragraph(&text);
+        let local = position - self.origin(entry, layout.height());
+        if let Some(v) = layout.vertical() {
+            return (
+                vertical_cursor_at(v, self.text().len(), local),
+                Affinity::Downstream,
+                local,
+            );
+        }
+        let para = layout.horizontal().expect("horizontal layout");
+        let cursor = Cursor::from_point(para, local.x, local.y);
+        (
+            self.source_offset(cursor.index()).min(self.text().len()),
+            cursor.affinity(),
+            local,
+        )
     }
 
     pub fn press(&mut self, entry: Rect, position: Vec2, clicks: u8, shift: bool) {
@@ -717,21 +1102,38 @@ impl TextEntry {
         shift: bool,
         allow_scrollbar: bool,
     ) {
+        let _ = self.press_hit(entry, position, clicks, shift, allow_scrollbar);
+    }
+
+    pub fn press_hit(
+        &mut self,
+        entry: Rect,
+        position: Vec2,
+        clicks: u8,
+        shift: bool,
+        allow_scrollbar: bool,
+    ) -> bool {
+        self.touch.clear_overlay();
         if allow_scrollbar
             && self
                 .with_multiline_scroll(|list| list.hit(position) && list.begin_local_drag(position))
         {
-            return;
+            return true;
         }
         if self.preedit.take().is_some() {
             self.revision = next_revision();
         }
-        let (index, affinity, point) = self.cursor_at(entry, position);
+        let Some((index, affinity)) = self.local_cursor_at(entry, position, MOUSE_HIT_SLOP) else {
+            return false;
+        };
         let old = self.selection();
         self.gesture = Some(match clicks {
             2 | 3 => {
                 let paragraph = clicks == 3;
-                let range = self.span_at(point, paragraph);
+                let Some(range) = self.local_span_at(entry, position, paragraph, MOUSE_HIT_SLOP)
+                else {
+                    return false;
+                };
                 self.set_selection(range.end, range.start);
                 SelectionGesture::Span {
                     start: range.start,
@@ -740,7 +1142,9 @@ impl TextEntry {
                 }
             }
             _ if shift => {
-                let anchor = if index > old.end
+                let anchor = if self.positioned.is_some() && !old.is_empty() {
+                    self.current.anchor
+                } else if index > old.end
                     || (old.contains(&index)
                         && self.text()[old.start..index].chars().count()
                             > self.text()[index..old.end].chars().count())
@@ -752,7 +1156,7 @@ impl TextEntry {
                 self.set_selection(index, anchor);
                 SelectionGesture::Characters
             }
-            _ if old.contains(&index) => SelectionGesture::Existing(index),
+            _ if !self.is_positioned() && old.contains(&index) => SelectionGesture::Existing(index),
             _ => {
                 self.set_selection(index, index);
                 self.current.affinity = affinity;
@@ -760,36 +1164,40 @@ impl TextEntry {
                 SelectionGesture::Characters
             }
         });
+        true
     }
 
     pub fn dragging(&self) -> bool {
         self.gesture.is_some() || self.multiline.as_ref().is_some_and(|list| list.dragging())
     }
 
-    pub fn drag(&mut self, entry: Rect, position: Vec2) {
+    pub fn drag(&mut self, entry: Rect, position: Vec2) -> bool {
         if self.with_multiline_scroll(|list| list.drag_local(position)) {
-            return;
+            return true;
         }
-        let (index, affinity, point) = self.cursor_at(entry, position);
+        let Some((index, affinity)) = self.local_cursor_at(entry, position, f32::INFINITY) else {
+            return false;
+        };
+        let before = (self.current.cursor, self.current.anchor, self.current.affinity);
         match self.gesture {
             Some(SelectionGesture::Characters) => {
-                if self.current.cursor == index && self.current.affinity == affinity {
-                    return;
+                if self.current.cursor != index || self.current.affinity != affinity {
+                    self.revision = next_revision();
+                    self.current.cursor = index;
+                    self.current.affinity = affinity;
                 }
-                self.revision = next_revision();
-                self.current.cursor = index;
-                self.current.affinity = affinity;
             }
             Some(SelectionGesture::Span {
                 start,
                 end,
                 paragraph,
             }) => {
-                let word = self.span_at(point, paragraph);
-                if index < start {
-                    self.set_selection(word.start, end);
-                } else {
-                    self.set_selection(word.end, start);
+                if let Some(word) = self.local_span_at(entry, position, paragraph, f32::INFINITY) {
+                    if index < start {
+                        self.set_selection(word.start, end);
+                    } else {
+                        self.set_selection(word.end, start);
+                    }
                 }
             }
             Some(SelectionGesture::Existing(anchor)) if index != anchor => {
@@ -798,6 +1206,7 @@ impl TextEntry {
             }
             _ => {}
         }
+        before != (self.current.cursor, self.current.anchor, self.current.affinity)
     }
 
     pub fn release(&mut self) {
@@ -809,6 +1218,701 @@ impl TextEntry {
         }
     }
 
+    pub fn mapped_quads(&self, map: impl Fn([[f32; 2]; 4]) -> [Vec2; 4]) -> Vec<[Vec2; 4]> {
+        self.positioned
+            .as_ref()
+            .map(|p| p.mapped_quads(self.selection(), map).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn draw_positioned_selection(
+        &self,
+        canvas: &ika::gpu::canvas::Canvas,
+        content: Rect,
+        fill: Color,
+    ) {
+        if let Some(pos) = &self.positioned {
+            pos.draw_selection(canvas, content, self.selection(), fill);
+        }
+    }
+
+    pub fn hit_text(&self, content: Rect, local_point: Vec2, slop: f32) -> bool {
+        match &self.positioned {
+            Some(pos) => pos.hit(content, local_point, slop),
+            None => content.outset(Vec2::splat(slop)).contains(local_point),
+        }
+    }
+
+    fn selection_rects(&self, content: Rect) -> Vec<Rect> {
+        let range = self.selection();
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let text = self.display_text();
+        let layout = self.active_paragraph(&text);
+        let origin = self.origin(content, layout.height());
+        if let Some(v) = layout.vertical() {
+            return vertical_selection_rects(v, range)
+                .into_iter()
+                .map(|r| r.translated(origin))
+                .collect();
+        }
+        let para = layout.horizontal().expect("horizontal layout");
+        let sel = Selection::new(
+            Cursor::from_byte_index(
+                para,
+                Self::to_display_offset(self.text(), self.current.anchor, self.password),
+                self.current.anchor_affinity,
+            ),
+            Cursor::from_byte_index(
+                para,
+                Self::to_display_offset(self.text(), self.current.cursor, self.password),
+                self.current.affinity,
+            ),
+        );
+        sel.geometry(para)
+            .into_iter()
+            .map(|(r, _)| {
+                Rect::from_xywh(
+                    origin.x + r.x0 as f32,
+                    origin.y + r.y0 as f32,
+                    (r.x1 - r.x0) as f32,
+                    (r.y1 - r.y0) as f32,
+                )
+            })
+            .collect()
+    }
+
+    pub fn contains_selection(&self, content: Rect, local_point: Vec2, slop: f32) -> bool {
+        let range = self.selection();
+        if range.is_empty() {
+            return false;
+        }
+        if let Some(pos) = &self.positioned {
+            return pos.contains_selection(content, range, local_point, slop);
+        }
+        self.selection_rects(content)
+            .into_iter()
+            .any(|r| r.outset(Vec2::splat(slop)).contains(local_point))
+    }
+
+    fn local_cursor_at(
+        &self,
+        content: Rect,
+        local_point: Vec2,
+        max_dist: f32,
+    ) -> Option<(usize, Affinity)> {
+        if let Some(pos) = &self.positioned {
+            return pos
+                .cursor_at(content, local_point, max_dist)
+                .map(|b| (b, Affinity::Downstream));
+        }
+        let (index, affinity, _) = self.cursor_at(content, local_point);
+        Some((index, affinity))
+    }
+
+    fn local_span_at(
+        &self,
+        content: Rect,
+        local_point: Vec2,
+        paragraph: bool,
+        max_dist: f32,
+    ) -> Option<Range<usize>> {
+        if let Some(pos) = &self.positioned {
+            return pos.span_at(self.text(), content, local_point, paragraph, max_dist);
+        }
+        let (_, _, point) = self.cursor_at(content, local_point);
+        let range = self.span_at(point, paragraph);
+        (!range.is_empty()).then_some(range)
+    }
+
+    fn local_caret_anchor(
+        &self,
+        content: Rect,
+        byte: usize,
+        affinity: Affinity,
+        at_end: bool,
+    ) -> Option<CaretAnchor> {
+        if let Some(pos) = &self.positioned {
+            return pos.caret_anchor(content, byte, at_end);
+        }
+        let text = self.display_text();
+        let layout = self.active_paragraph(&text);
+        let origin = self.origin(content, layout.height());
+        if let Some(v) = layout.vertical() {
+            return vertical_caret_anchor(v, byte.min(self.text().len()), at_end)
+                .map(|a| a.translated(origin));
+        }
+        let para = layout.horizontal().expect("horizontal layout");
+        let line = Cursor::from_byte_index(
+            para,
+            Self::to_display_offset(self.text(), byte.min(self.text().len()), self.password),
+            affinity,
+        )
+        .geometry(para, 0.);
+        let x = if self.external_paragraph.is_some() {
+            origin.x + line.x0 as f32
+        } else {
+            (origin.x + line.x0 as f32).clamp(content.left(), content.right() - 1.0)
+        };
+        Some(CaretAnchor {
+            top: vec2(x, origin.y + line.y0 as f32),
+            bottom: vec2(x, origin.y + line.y1 as f32),
+            is_rtl: para.is_rtl(),
+        })
+    }
+
+    fn local_handle_anchors(&self, content: Rect) -> Option<(CaretAnchor, CaretAnchor)> {
+        let range = self.selection();
+        if range.is_empty() {
+            return None;
+        }
+        if let Some(pos) = &self.positioned {
+            return pos.handle_anchors(content, range);
+        }
+        let (start_aff, end_aff) = if self.current.anchor <= self.current.cursor {
+            (self.current.anchor_affinity, self.current.affinity)
+        } else {
+            (self.current.affinity, self.current.anchor_affinity)
+        };
+        let start = self.local_caret_anchor(content, range.start, start_aff, false)?;
+        let end = self.local_caret_anchor(content, range.end, end_aff, true)?;
+        Some((start, end))
+    }
+
+    fn local_selection_bounds(&self, geometry: EntryGeometry) -> Option<Rect> {
+        let range = self.selection();
+        if let Some(pos) = &self.positioned {
+            let bounds = pos.selection_bounds(geometry.content, range)?;
+            let vis = clipped(bounds, Some(geometry.bounds));
+            return (!crate::math::is_empty(vis)).then_some(vis);
+        }
+        let raw = if range.is_empty() {
+            let caret = self.local_caret_anchor(
+                geometry.content,
+                self.current.cursor,
+                self.current.affinity,
+                false,
+            )?;
+            let min = caret.top.min(caret.bottom);
+            let max = caret.top.max(caret.bottom);
+            Rect::from_min_max(min, max.max(min + Vec2::ONE))
+        } else {
+            self.selection_rects(geometry.content)
+                .into_iter()
+                .reduce(|a, b| Rect::from_min_max(a.min.min(b.min), a.max.max(b.max)))?
+        };
+        if self.external_paragraph.is_some() {
+            return Some(raw);
+        }
+        let vis = clipped(raw, Some(geometry.content));
+        (!crate::math::is_empty(vis)).then_some(vis)
+    }
+
+    pub fn toolbar_capabilities(&self) -> ToolbarCapabilities {
+        let has_selection = !self.selected_text().is_empty();
+        let all_selected =
+            !self.text().is_empty() && self.selection() == (0..self.text().len());
+        ToolbarCapabilities {
+            cut: !self.read_only && !self.password && has_selection,
+            copy: !self.password && has_selection,
+            paste: !self.read_only,
+            select_all: !self.text().is_empty() && !all_selected,
+        }
+    }
+
+    pub fn overlay_snapshot(&self, accent: Option<Color>) -> Option<OverlaySnapshot> {
+        let geometry = self.geometry?;
+        let dragging_accelerator =
+            matches!(self.touch.mode, touch::TouchMode::DragAccelerator { .. });
+        let show_handles = self.touch.show_handles && !dragging_accelerator;
+        let show_toolbar = self.touch.show_toolbar
+            && !self.touch.is_dragging()
+            && !dragging_accelerator;
+        // Compute magnifier dynamically from current layout/scroll state to avoid 1-frame lag.
+        let magnifier = if self.touch.magnifier_active {
+            let local_anchor = match self.touch.mode {
+                touch::TouchMode::Handle { kind, .. } => match kind {
+                    HandleKind::Start => self
+                        .local_handle_anchors(geometry.content)
+                        .map(|(s, _)| s),
+                    HandleKind::End => self
+                        .local_handle_anchors(geometry.content)
+                        .map(|(_, e)| e),
+                    HandleKind::Insertion => self.local_caret_anchor(
+                        geometry.content,
+                        self.current.cursor,
+                        self.current.affinity,
+                        false,
+                    ),
+                },
+                touch::TouchMode::DragAccelerator { .. } => self.local_caret_anchor(
+                    geometry.content,
+                    self.current.cursor,
+                    self.current.affinity,
+                    self.current.cursor >= self.current.anchor,
+                ),
+                _ => None,
+            };
+            local_anchor.map(|a| geometry.transform.transform_point2(a.mid()))
+        } else {
+            None
+        };
+        if !show_handles && !show_toolbar && magnifier.is_none() {
+            return None;
+        }
+        let visible_anchor = |anchor: CaretAnchor| {
+            if self.external_paragraph.is_some() {
+                return Some(anchor.transformed(geometry.transform));
+            }
+            let vis = geometry.bounds.outset(vec2(4.0, 4.0));
+            let min = anchor.top.min(anchor.bottom);
+            let max = anchor.top.max(anchor.bottom);
+            (max.y >= vis.top()
+                && min.y <= vis.bottom()
+                && max.x >= vis.left()
+                && min.x <= vis.right())
+            .then(|| anchor.transformed(geometry.transform))
+        };
+        let (start_handle, end_handle, insertion_handle) = if !show_handles {
+            (None, None, None)
+        } else if !self.selection().is_empty() {
+            let (s, e) = self.local_handle_anchors(geometry.content)?;
+            (visible_anchor(s), visible_anchor(e), None)
+        } else if !self.read_only {
+            let c = self
+                .local_caret_anchor(
+                    geometry.content,
+                    self.current.cursor,
+                    self.current.affinity,
+                    false,
+                )
+                .and_then(visible_anchor);
+            (None, None, c)
+        } else {
+            (None, None, None)
+        };
+        let toolbar_anchor = show_toolbar
+            .then(|| self.local_selection_bounds(geometry))
+            .flatten()
+            .map(|r| crate::math::transform_rect(geometry.transform, r));
+        if start_handle.is_none()
+            && end_handle.is_none()
+            && insertion_handle.is_none()
+            && magnifier.is_none()
+            && toolbar_anchor.is_none()
+        {
+            return None;
+        }
+        Some(OverlaySnapshot {
+            start_handle,
+            end_handle,
+            insertion_handle,
+            magnifier,
+            toolbar_anchor,
+            accent,
+        })
+    }
+
+    pub fn hit_handle(&self, window_point: Vec2) -> Option<HandleKind> {
+        self.overlay_snapshot(None)?.hit_handle(window_point)
+    }
+
+    pub fn touch_active(&self) -> bool {
+        self.touch.is_dragging()
+    }
+
+    pub fn touch_deadline(&self) -> Option<Instant> {
+        self.touch.deadline()
+    }
+
+    pub fn dismiss_touch_overlay(&mut self) -> bool {
+        let changed = self.touch.clear_overlay();
+        if changed {
+            self.revision = next_revision();
+        }
+        changed
+    }
+
+    /// Unified AOSP touch gesture handler for all phases (Begin, Move, End, Cancel).
+    pub fn touch(
+        &mut self,
+        change: nori::input::TouchChange,
+        now: Instant,
+        in_scroll: bool,
+    ) -> TouchEventResult {
+        match change.phase {
+            nori::input::TouchPhase::Begin => self.touch_begin(change.point, now, in_scroll),
+            nori::input::TouchPhase::Move => self.touch_move(change.point),
+            nori::input::TouchPhase::End => self.touch_end(change.point, now),
+            nori::input::TouchPhase::Cancel => {
+                self.touch_cancel();
+                TouchEventResult::Ignored
+            }
+        }
+    }
+
+    fn touch_begin(
+        &mut self,
+        window_point: Vec2,
+        now: Instant,
+        in_scroll: bool,
+    ) -> TouchEventResult {
+        let Some(geometry) = self.geometry else {
+            return TouchEventResult::Ignored;
+        };
+        let local = geometry.transform.inverse().transform_point2(window_point);
+        if let Some(kind) = self.hit_handle(window_point) {
+            let anchor = match kind {
+                HandleKind::Start => self.local_handle_anchors(geometry.content).map(|(s, _)| s),
+                HandleKind::End => self.local_handle_anchors(geometry.content).map(|(_, e)| e),
+                HandleKind::Insertion => self.local_caret_anchor(
+                    geometry.content,
+                    self.current.cursor,
+                    self.current.affinity,
+                    false,
+                ),
+            };
+            if let Some(anchor) = anchor {
+                let mid = anchor.mid();
+                self.touch.mode = touch::TouchMode::Handle {
+                    kind,
+                    origin: window_point,
+                    offset: mid - local,
+                    moved: false,
+                };
+                self.touch.show_toolbar = false;
+                self.touch.insertion_fade_at = None;
+                self.touch.magnifier_active = true;
+                self.touch.last_tap = None;
+                self.revision = next_revision();
+                return TouchEventResult::Captured;
+            }
+        }
+        if self.is_positioned()
+            && !self.hit_text(geometry.content, local, TOUCH_HIT_SLOP)
+            && !self.contains_selection(geometry.content, local, TOUCH_HIT_SLOP)
+        {
+            return TouchEventResult::Ignored;
+        }
+        if let Some((prev_time, prev_point, prev_count)) = self.touch.last_tap
+            && now.saturating_duration_since(prev_time) <= DOUBLE_TAP_TIMEOUT
+            && prev_point.distance(window_point) <= DOUBLE_TAP_SLOP
+        {
+            let paragraph = prev_count >= 2;
+            if let Some(span) =
+                self.local_span_at(geometry.content, local, paragraph, TOUCH_HIT_SLOP)
+            {
+                self.set_selection_inner(span.end, span.start, false);
+                self.touch.mode = touch::TouchMode::DragAccelerator {
+                    anchor_start: span.start,
+                    anchor_end: span.end,
+                    paragraph,
+                    from_tap: true,
+                };
+                self.touch.show_handles = false;
+                self.touch.show_toolbar = false;
+                self.touch.insertion_fade_at = None;
+                self.touch.magnifier_active = false;
+                return TouchEventResult::Captured;
+            }
+        }
+        self.touch.mode = touch::TouchMode::Pending {
+            origin: window_point,
+            started: now,
+            in_scroll,
+        };
+        TouchEventResult::Pending
+    }
+
+    pub fn poll_touch(&mut self, now: Instant) -> bool {
+        if let touch::TouchMode::Pending {
+            origin, started, ..
+        } = self.touch.mode
+            && now >= started + LONG_PRESS_TIMEOUT
+        {
+            let Some(geometry) = self.geometry else {
+                self.touch.mode = touch::TouchMode::Idle;
+                return false;
+            };
+            let local = geometry.transform.inverse().transform_point2(origin);
+            if let Some(span) = self.local_span_at(geometry.content, local, false, TOUCH_HIT_SLOP) {
+                self.set_selection_inner(span.end, span.start, false);
+                self.touch.mode = touch::TouchMode::DragAccelerator {
+                    anchor_start: span.start,
+                    anchor_end: span.end,
+                    paragraph: false,
+                    from_tap: false,
+                };
+                self.touch.show_handles = false;
+                self.touch.show_toolbar = false;
+                self.touch.insertion_fade_at = None;
+                self.touch.last_tap = None;
+                self.touch.magnifier_active = true;
+                return true;
+            }
+            if !self.read_only {
+                let (index, affinity, _) = self.cursor_at(geometry.content, local);
+                self.set_selection_inner(index, index, false);
+                self.current.affinity = affinity;
+                self.current.anchor_affinity = affinity;
+                self.touch.mode = touch::TouchMode::AwaitLift;
+                self.touch.show_handles = true;
+                self.touch.show_toolbar = true;
+                self.touch.insertion_fade_at = None;
+                self.touch.magnifier_active = false;
+                self.touch.last_tap = None;
+                return true;
+            }
+            self.touch.mode = touch::TouchMode::Idle;
+            return false;
+        }
+        if let Some(at) = self.touch.insertion_fade_at
+            && now >= at
+            && matches!(self.touch.mode, touch::TouchMode::Idle)
+            && self.selection().is_empty()
+            && !self.touch.show_toolbar
+        {
+            self.touch.show_handles = false;
+            self.touch.insertion_fade_at = None;
+            self.revision = next_revision();
+            return true;
+        }
+        false
+    }
+
+    fn touch_move(&mut self, window_point: Vec2) -> TouchEventResult {
+        let Some(geometry) = self.geometry else {
+            self.touch.mode = touch::TouchMode::Idle;
+            return TouchEventResult::Ignored;
+        };
+        let inv = geometry.transform.inverse();
+        let local = inv.transform_point2(window_point);
+        match self.touch.mode {
+            touch::TouchMode::Pending {
+                origin, in_scroll, ..
+            } => {
+                let delta = window_point - origin;
+                if delta.length() < TOUCH_SLOP {
+                    return TouchEventResult::Pending;
+                }
+                if !self.is_positioned()
+                    && self.external_paragraph.is_none()
+                    && !self.is_multiline()
+                    && !self.read_only
+                    && (!in_scroll || delta.x.abs() > delta.y.abs())
+                {
+                    let width = self.layout(&self.display_text()).size.x;
+                    if width > geometry.content.width() {
+                        let local_origin = inv.transform_point2(origin);
+                        let max_offset = (width - geometry.content.width() + 1.0).max(0.0);
+                        self.offset =
+                            (self.offset - (local.x - local_origin.x)).clamp(0.0, max_offset);
+                        self.revision = next_revision();
+                        self.manual_scroll = Some(self.revision);
+                        self.touch.mode = touch::TouchMode::HorizontalPan {
+                            last_local_x: local.x,
+                        };
+                        self.touch.show_toolbar = false;
+                        return TouchEventResult::Captured;
+                    }
+                }
+                self.touch.mode = touch::TouchMode::Idle;
+                TouchEventResult::ReleasedToScroll
+            }
+            touch::TouchMode::HorizontalPan { last_local_x } => {
+                let width = self.layout(&self.display_text()).size.x;
+                let max_offset = (width - geometry.content.width() + 1.0).max(0.0);
+                self.offset = (self.offset - (local.x - last_local_x)).clamp(0.0, max_offset);
+                self.revision = next_revision();
+                self.manual_scroll = Some(self.revision);
+                self.touch.mode = touch::TouchMode::HorizontalPan {
+                    last_local_x: local.x,
+                };
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::Handle {
+                mut kind,
+                origin,
+                offset,
+                mut moved,
+            } => {
+                moved |= window_point.distance(origin) >= TOUCH_SLOP;
+                let target = local + offset;
+                if let Some((index, affinity)) =
+                    self.local_cursor_at(geometry.content, target, f32::INFINITY)
+                {
+                    let old = self.selection();
+                    match kind {
+                        HandleKind::Insertion => {
+                            if self.current.cursor != index || self.current.affinity != affinity {
+                                self.set_selection_inner(index, index, false);
+                                self.current.affinity = affinity;
+                                self.current.anchor_affinity = affinity;
+                                self.manual_scroll = None;
+                            }
+                        }
+                        HandleKind::Start | HandleKind::End => {
+                            let is_start = kind == HandleKind::Start;
+                            let fixed = if is_start { old.end } else { old.start };
+                            if index != fixed {
+                                let flipped = if is_start {
+                                    index > fixed
+                                } else {
+                                    index < fixed
+                                };
+                                if flipped {
+                                    kind = if is_start {
+                                        HandleKind::End
+                                    } else {
+                                        HandleKind::Start
+                                    };
+                                }
+                                if self.current.cursor != index
+                                    || self.current.anchor != fixed
+                                    || self.current.affinity != affinity
+                                {
+                                    let preserved_anchor_aff = if fixed == self.current.anchor {
+                                        self.current.anchor_affinity
+                                    } else {
+                                        self.current.affinity
+                                    };
+                                    self.set_selection_inner(index, fixed, false);
+                                    self.current.affinity = affinity;
+                                    self.current.anchor_affinity = preserved_anchor_aff;
+                                    self.manual_scroll = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.touch.mode = touch::TouchMode::Handle {
+                    kind,
+                    origin,
+                    offset,
+                    moved,
+                };
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::DragAccelerator {
+                anchor_start,
+                anchor_end,
+                paragraph,
+                ..
+            } => {
+                if let Some(span) =
+                    self.local_span_at(geometry.content, local, paragraph, f32::INFINITY)
+                {
+                    let (cursor, anchor) = if span.start < anchor_start {
+                        (span.start, anchor_end)
+                    } else {
+                        (span.end.max(anchor_end), anchor_start)
+                    };
+                    if self.current.cursor != cursor || self.current.anchor != anchor {
+                        self.set_selection_inner(cursor, anchor, false);
+                        self.manual_scroll = None;
+                    }
+                    self.touch.magnifier_active = true;
+                }
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::AwaitLift => TouchEventResult::Captured,
+            touch::TouchMode::Idle => TouchEventResult::Ignored,
+        }
+    }
+
+    fn touch_end(&mut self, window_point: Vec2, now: Instant) -> TouchEventResult {
+        let mode = std::mem::replace(&mut self.touch.mode, touch::TouchMode::Idle);
+        let Some(geometry) = self.geometry else {
+            self.touch.magnifier_active = false;
+            return TouchEventResult::Ignored;
+        };
+        let local = geometry.transform.inverse().transform_point2(window_point);
+        match mode {
+            touch::TouchMode::Pending { origin, .. } => {
+                if !self.read_only {
+                    let tapped_caret = self.touch.show_handles
+                        && self.selection().is_empty()
+                        && self
+                            .local_caret_anchor(
+                                geometry.content,
+                                self.current.cursor,
+                                self.current.affinity,
+                                false,
+                            )
+                            .is_some_and(|c| c.mid().distance(local) <= DOUBLE_TAP_SLOP);
+                    if tapped_caret {
+                        self.touch.show_toolbar = !self.touch.show_toolbar;
+                        self.touch.insertion_fade_at =
+                            (!self.touch.show_toolbar).then_some(now + HANDLE_FADE_DELAY);
+                    } else {
+                        let (index, affinity, _) = self.cursor_at(geometry.content, local);
+                        self.set_selection_inner(index, index, false);
+                        self.current.affinity = affinity;
+                        self.current.anchor_affinity = affinity;
+                        self.touch.show_handles = true;
+                        self.touch.show_toolbar = false;
+                        self.touch.insertion_fade_at = Some(now + HANDLE_FADE_DELAY);
+                    }
+                } else if self.contains_selection(geometry.content, local, TOUCH_HIT_SLOP) {
+                    self.touch.show_handles = true;
+                    self.touch.show_toolbar = !self.touch.show_toolbar;
+                } else if !self.selection().is_empty() {
+                    self.select_none();
+                }
+                self.touch.magnifier_active = false;
+                self.touch.last_tap = Some((now, origin, 1));
+                self.revision = next_revision();
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::Handle { kind, moved, .. } => {
+                self.touch.magnifier_active = false;
+                match kind {
+                    HandleKind::Insertion => {
+                        if !moved {
+                            self.touch.show_toolbar = !self.touch.show_toolbar;
+                        }
+                        self.touch.show_handles = true;
+                        self.touch.insertion_fade_at =
+                            (!self.touch.show_toolbar).then_some(now + HANDLE_FADE_DELAY);
+                    }
+                    HandleKind::Start | HandleKind::End => {
+                        let has = !self.selection().is_empty();
+                        self.touch.show_handles = has;
+                        self.touch.show_toolbar = has;
+                    }
+                }
+                self.revision = next_revision();
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::DragAccelerator {
+                paragraph,
+                from_tap,
+                ..
+            } => {
+                self.touch.magnifier_active = false;
+                let has = !self.selection().is_empty();
+                self.touch.show_handles = has;
+                self.touch.show_toolbar = has;
+                self.touch.last_tap = (from_tap && !paragraph).then_some((now, window_point, 2));
+                self.revision = next_revision();
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::HorizontalPan { .. } | touch::TouchMode::AwaitLift => {
+                self.touch.magnifier_active = false;
+                self.revision = next_revision();
+                TouchEventResult::Captured
+            }
+            touch::TouchMode::Idle => TouchEventResult::Ignored,
+        }
+    }
+
+    fn touch_cancel(&mut self) {
+        self.touch.mode = touch::TouchMode::Idle;
+        self.touch.magnifier_active = false;
+        self.revision = next_revision();
+    }
+
     pub(crate) fn cursor_alpha(
         &mut self,
         focused: bool,
@@ -818,6 +1922,150 @@ impl TextEntry {
             focused && !self.composing() && self.selection().is_empty(),
             blink,
         )
+    }
+
+    /// Paint selection quads, IME preedit underline, and blinking caret for an
+    /// externally rendered text item (horizontal or native vertical Preview TextItem).
+    pub fn draw_external_overlay(
+        &mut self,
+        canvas: &ika::gpu::canvas::Canvas,
+        to_canvas: panko::Affine2,
+        focused: bool,
+        blink: CursorBlink,
+        accent: Color,
+        selection_bg: Color,
+    ) -> Option<Instant> {
+        let shaped = self.external_paragraph.as_ref()?.clone();
+        let (text, anchor, cursor, affinity, anchor_affinity, show_cursor) = match &self.preedit {
+            Some(mark) => {
+                let (a, c) = mark.cursor.unwrap_or((mark.marked.end, mark.marked.end));
+                (
+                    mark.display.as_str(),
+                    a,
+                    c,
+                    Affinity::Downstream,
+                    Affinity::Downstream,
+                    mark.cursor.is_some(),
+                )
+            }
+            None => (
+                self.current.text.as_str(),
+                self.current.anchor,
+                self.current.cursor,
+                self.current.affinity,
+                self.current.anchor_affinity,
+                true,
+            ),
+        };
+        let len = text.len();
+        let fill_quad = |rect: Rect, color: Color| {
+            let corners = [
+                rect.min,
+                vec2(rect.max.x, rect.min.y),
+                rect.max,
+                vec2(rect.min.x, rect.max.y),
+            ]
+            .map(|p| to_canvas.transform_point2(p));
+            let mut path = ika::draw::Path::builder();
+            path.begin(ika::draw::Point::new(corners[0].x, corners[0].y));
+            for pt in &corners[1..] {
+                path.line_to(ika::draw::Point::new(pt.x, pt.y));
+            }
+            path.end(true);
+            canvas.fill(&path.build(), color, ika::draw::FillRule::NonZero);
+        };
+        let stroke_segment = |a: Vec2, b: Vec2, width: f32, color: Color| {
+            let p0 = to_canvas.transform_point2(a);
+            let p1 = to_canvas.transform_point2(b);
+            let mut path = ika::draw::Path::builder();
+            path.begin(ika::draw::Point::new(p0.x, p0.y));
+            path.line_to(ika::draw::Point::new(p1.x, p1.y));
+            path.end(false);
+            canvas.stroke(
+                &path.build(),
+                color,
+                ika::draw::StrokeOptions::default()
+                    .with_line_width(width)
+                    .with_line_cap(ika::draw::LineCap::Round),
+            );
+        };
+
+        let (caret_a, caret_b, sel_rects, preedit_bars) = match shaped.as_ref() {
+            ShapedParagraph::Horizontal(paragraph) => {
+                let at = |offset: usize, aff| {
+                    Cursor::from_byte_index(paragraph, offset.min(len), aff)
+                };
+                let line = at(cursor, affinity).geometry(paragraph, 0.);
+                let sel = if anchor != cursor {
+                    Selection::new(at(anchor, anchor_affinity), at(cursor, affinity))
+                        .geometry(paragraph)
+                        .into_iter()
+                        .map(|(r, _)| {
+                            Rect::from_xywh(
+                                r.x0 as f32,
+                                r.y0 as f32,
+                                (r.x1 - r.x0) as f32,
+                                (r.y1 - r.y0) as f32,
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let preedit = self.preedit.as_ref().map_or_else(Vec::new, |mark| {
+                    Selection::new(
+                        at(mark.marked.start, Affinity::Downstream),
+                        at(mark.marked.end, Affinity::Upstream),
+                    )
+                    .geometry(paragraph)
+                    .into_iter()
+                    .map(|(r, _)| (vec2(r.x0 as f32, r.y1 as f32), vec2(r.x1 as f32, r.y1 as f32)))
+                    .collect()
+                });
+                (
+                    vec2(line.x0 as f32, line.y0 as f32),
+                    vec2(line.x0 as f32, line.y1 as f32),
+                    sel,
+                    preedit,
+                )
+            }
+            ShapedParagraph::Vertical(vlayout) => {
+                let caret = vertical_caret_anchor(vlayout, cursor.min(len), false).unwrap_or(
+                    CaretAnchor {
+                        top: Vec2::ZERO,
+                        bottom: Vec2::ZERO,
+                        is_rtl: false,
+                    },
+                );
+                let range = anchor.min(cursor).min(len)..anchor.max(cursor).min(len);
+                let sel = vertical_selection_rects(vlayout, range);
+                // Vertical CJK IME preedit bar runs along the right side of the marked column.
+                let preedit = self.preedit.as_ref().map_or_else(Vec::new, |mark| {
+                    let mr = mark.marked.start.min(len)..mark.marked.end.min(len);
+                    vertical_selection_rects(vlayout, mr)
+                        .into_iter()
+                        .map(|r| (vec2(r.max.x, r.min.y), vec2(r.max.x, r.max.y)))
+                        .collect()
+                });
+                (caret.top, caret.bottom, sel, preedit)
+            }
+        };
+
+        let min = caret_a.min(caret_b);
+        let max = caret_a.max(caret_b);
+        self.caret = Some(Rect::from_min_max(min, max.max(min + Vec2::splat(2.0))));
+
+        for rect in sel_rects {
+            fill_quad(rect, selection_bg);
+        }
+        for (a, b) in preedit_bars {
+            stroke_segment(a, b, 1.5, accent);
+        }
+        let (alpha, next) = self.cursor_alpha(focused, blink);
+        if anchor == cursor && show_cursor && alpha > 0.0 {
+            stroke_segment(caret_a, caret_b, 2.0, accent.alpha_multiply(alpha));
+        }
+        next
     }
 
     pub(crate) fn draw(
@@ -866,12 +2114,12 @@ impl TextEntry {
         let layout = self.layout(&masked);
         let at = |offset, affinity| {
             Cursor::from_byte_index(
-                &layout.paragraph,
+                layout.paragraph(),
                 Self::to_display_offset(text, offset, self.password),
                 affinity,
             )
         };
-        let line = at(cursor, affinity).geometry(&layout.paragraph, 0.);
+        let line = at(cursor, affinity).geometry(layout.paragraph(), 0.);
         let caret = line.x0 as f32;
         if let Some(list) = &mut self.multiline {
             list.set_extent(layout.size.y, bounds.height());
@@ -883,6 +2131,9 @@ impl TextEntry {
             0.
         } else if style.alignment > 0. && layout.size.x + 1. <= bounds.width() {
             (layout.size.x + 1. - bounds.width()) * style.alignment
+        } else if self.manual_scroll == Some(self.revision) {
+            self.offset
+                .clamp(0.0, (layout.size.x - bounds.width() + 1.0).max(0.0))
         } else {
             self.offset
                 .clamp((caret - bounds.width() + 1.0).max(0.0), caret.max(0.0))
@@ -910,7 +2161,7 @@ impl TextEntry {
                 .then_some(area);
         let range_rects = |start, end| {
             Selection::new(start, end)
-                .geometry(&layout.paragraph)
+                .geometry(layout.paragraph())
                 .into_iter()
                 .map(move |(r, _)| {
                     Rect::from_xywh(

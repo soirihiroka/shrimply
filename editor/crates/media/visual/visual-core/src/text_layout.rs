@@ -46,7 +46,7 @@ pub struct TextLayout {
     pub subpaths: Vec<Path>,
     pub word_subpaths: Vec<Path>,
     pub mask_units: Vec<Path>,
-    paragraph: portable::Paragraph,
+    shaped: Rc<portable::ShapedParagraph>,
     runs: RefCell<Option<PreparedParagraph>>,
     transform: Affine2,
     pub(crate) color_path: Option<Path>,
@@ -153,6 +153,14 @@ fn normalized_variations(text: &TextItem) -> Vec<([u8; 4], u32)> {
 }
 
 impl TextLayout {
+    pub fn shaped(&self) -> Rc<portable::ShapedParagraph> {
+        Rc::clone(&self.shaped)
+    }
+
+    pub fn transform(&self) -> Affine2 {
+        self.transform
+    }
+
     pub(crate) fn draw(
         &self,
         canvas: &ika::gpu::canvas::Canvas,
@@ -161,8 +169,8 @@ impl TextLayout {
     ) -> Result<(), String> {
         canvas.save();
         canvas.transform(self.transform);
-        let result = PreparedParagraph::draw(
-            &self.paragraph,
+        let result = PreparedParagraph::draw_shaped(
+            self.shaped.as_ref(),
             &self.runs,
             canvas,
             color,
@@ -177,13 +185,18 @@ impl TextLayout {
 fn build(key: &Key) -> Result<TextLayout, String> {
     let content = key.text.as_ref();
     let direction = key.direction;
-    let paragraph = shaping::paragraph(
+    let shaped_text = if content.is_empty() && direction == TextDirection::Horizontal {
+        " "
+    } else {
+        content
+    };
+    let shaped = shaping::shaped_paragraph(
         &key.font_families
             .iter()
             .map(|font| font.name().to_owned())
             .collect::<Vec<_>>()
             .into(),
-        if content.is_empty() { " " } else { content },
+        shaped_text,
         &shaping::Options {
             weight: key.font_weight,
             style: match key.font_style {
@@ -224,10 +237,9 @@ fn build(key: &Key) -> Result<TextLayout, String> {
     )?;
 
     let mut clusters = Vec::<(usize, draw::PathBuilder)>::new();
-    let mut bounds = draw::rect_size([paragraph.full_width(), paragraph.height()]);
+    let mut bounds = draw::rect_size([shaped.width(), shaped.height()]);
     let mut color_path = Path::builder();
-    for run in portable::glyph_runs(&paragraph, None) {
-        portable::visit_clusters(&run, |range, glyph| {
+    shaped.visit_clusters(|range, glyph| {
             if clusters
                 .last()
                 .is_none_or(|(index, _)| *index != range.start)
@@ -264,19 +276,10 @@ fn build(key: &Key) -> Result<TextLayout, String> {
                     }
                 }
             }
-            Ok(())
-        })?;
-    }
-    let (transform, size) = match direction {
-        TextDirection::Horizontal => (
-            Affine2::from_translation(-Vec2::new(bounds.min.x, bounds.min.y)),
-            Vec2::new(bounds.width(), bounds.height()),
-        ),
-        TextDirection::Vertical => (
-            Affine2::from_cols_array(&[0., 1., -1., 0., bounds.max.y, -bounds.min.x]),
-            Vec2::new(bounds.height(), bounds.width()),
-        ),
-    };
+        Ok(())
+    })?;
+    let transform = Affine2::from_translation(-Vec2::new(bounds.min.x, bounds.min.y));
+    let size = Vec2::new(bounds.width(), bounds.height());
     let mut path = Path::builder();
     let mut mask_units = Vec::with_capacity(clusters.len());
     let mut subpaths = Vec::new();
@@ -305,7 +308,7 @@ fn build(key: &Key) -> Result<TextLayout, String> {
         word_subpaths,
         size,
         transform,
-        paragraph,
+        shaped: Rc::new(shaped),
         runs: RefCell::default(),
         color_path: (!color_path.as_slice().is_empty())
             .then(|| draw::transform_path(color_path, transform)),

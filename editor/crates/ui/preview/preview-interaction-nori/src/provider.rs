@@ -512,3 +512,99 @@ fn text_source_bounds(
     .size;
     Some(Rect::from_min_size(Vec2::ZERO, size.max(Vec2::ONE)))
 }
+
+pub struct PreviewTextLayout {
+    pub text: String,
+    pub editable: bool,
+    pub paragraph: std::rc::Rc<ika_fonts::portable::ShapedParagraph>,
+    pub paragraph_bounds: Rect,
+    pub paragraph_to_preview: panko::Affine2,
+    pub item_bounds: Rect,
+    pub item_to_preview: panko::Mat3,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_item_layout(
+    project: &Project,
+    address: &ItemAddress,
+    position: Time,
+    viewport: PreviewViewport,
+    audio_analysis: &FrameAudioAnalysis,
+    expression_cache: &RefCell<TransformExpressionCache>,
+    override_text: Option<&str>,
+) -> Option<PreviewTextLayout> {
+    let item = project.video_item(address)?;
+    let VideoItemContent::Text(text) = &item.content else {
+        return None;
+    };
+    let seq_pos = project.visual_sequence_sample_position(address.sequence_path(), position)?;
+    let evaluation = VisualEvaluation::for_item_with_audio(
+        project,
+        item,
+        item.playback_sample_time(seq_pos),
+        audio_analysis,
+    );
+    let mut expr = expression_cache.borrow_mut();
+    let resolved = shrimply_project_evaluation::resolve_text(&text.text, &evaluation, &mut expr);
+    let content = override_text.unwrap_or(&resolved);
+    let s = |v: &TimelineValue<f32>, e: &mut TransformExpressionCache| {
+        shrimply_project_evaluation::resolve_scalar(v, &evaluation, e)
+    };
+    let layout = shrimply_visual_core::text_layout::layout(
+        text,
+        content,
+        s(&text.font_size, &mut expr).max(1.0),
+        s(&text.font_weight, &mut expr),
+        s(&text.tracking, &mut expr),
+        s(&text.line_height, &mut expr).max(f32::EPSILON),
+        evaluation.local_time(),
+    );
+    drop(expr);
+    let mut source_bounds = HashMap::with_capacity(1);
+    source_bounds.insert(item.id, Rect::from_min_size(Vec2::ZERO, layout.size.max(Vec2::ONE)));
+    let context = EvalContext {
+        evaluation: &evaluation,
+        timeline_position: position,
+        expression_cache,
+        viewport,
+        source_bounds: &source_bounds,
+        paint_state: None,
+        item_id: item.id,
+        extras: EvalExtras::default(),
+    };
+    let geometry = item.preview_geometry(&context)?;
+    let item_to_preview = viewport.canvas_to_screen * geometry.local_to_canvas;
+    let layout_tf = layout.transform();
+    let para_mat = item_to_preview
+        * panko::Mat3::from_translation(-geometry.anchor_offset)
+        * panko::Mat3::from_cols(
+            panko::Vec3::new(layout_tf.matrix2.x_axis.x, layout_tf.matrix2.x_axis.y, 0.0),
+            panko::Vec3::new(layout_tf.matrix2.y_axis.x, layout_tf.matrix2.y_axis.y, 0.0),
+            panko::Vec3::new(layout_tf.translation.x, layout_tf.translation.y, 1.0),
+        );
+    let paragraph_to_preview = panko::Affine2::from_cols(
+        para_mat.x_axis.truncate(),
+        para_mat.y_axis.truncate(),
+        para_mat.z_axis.truncate(),
+    );
+    let inv = layout_tf.inverse();
+    let corners = [
+        Vec2::ZERO,
+        Vec2::new(layout.size.x, 0.0),
+        layout.size,
+        Vec2::new(0.0, layout.size.y),
+    ]
+    .map(|p| inv.transform_point2(p));
+    let min = corners.into_iter().reduce(Vec2::min).unwrap_or(Vec2::ZERO);
+    let max = corners.into_iter().reduce(Vec2::max).unwrap_or(Vec2::ZERO);
+    let editable = !text.text.expression.as_ref().is_some_and(|e| e.enabled);
+    Some(PreviewTextLayout {
+        text: resolved,
+        editable,
+        paragraph: layout.shaped(),
+        paragraph_bounds: Rect::from_min_max(min, max),
+        paragraph_to_preview,
+        item_bounds: geometry.bounds,
+        item_to_preview,
+    })
+}

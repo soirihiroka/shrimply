@@ -486,6 +486,7 @@ impl App {
         self.ui.trackpad = None;
         self.ui.canvas_contacts.clear();
         self.ui.touch_pointer = None;
+        self.cancel_text_touch();
         self.text_release();
         self.ui.pointer.pressed = false;
         self.ui.pointer.position = None;
@@ -663,8 +664,13 @@ impl App {
         } else {
             ControlEvent::Release(position)
         };
+        let on_toolbar = self.on_text_toolbar(position);
+        if press && !on_toolbar {
+            self.dismiss_text_overlays();
+        }
         if let Some(popup) = self.ui.active_dropdown() {
             if press
+                && !on_toolbar
                 && !popup
                     .state
                     .bounds
@@ -676,11 +682,13 @@ impl App {
                 if press {
                     self.drag_paint_size(position);
                 }
-            } else if primary && press && self.text_press(position) {
+            } else if !on_toolbar && primary && press && self.text_press(position) {
                 return;
             } else if primary
                 && let Dispatch::Activate(
-                    action @ (Action::DropdownOption(_) | Action::ClearSearch),
+                    action @ (Action::DropdownOption(_)
+                    | Action::ClearSearch
+                    | Action::TextToolbar(_)),
                 ) = self.ui.controls.dispatch(control_event)
             {
                 self.activate(action, event_loop);
@@ -721,6 +729,19 @@ impl App {
         }
         if press
             && button == MouseButton::Right
+            && let Some(action) = self.text_hit(position)
+        {
+            self.focus_text_action(action);
+            if let Some(caps) = self.text_field().map(TextField::toolbar_capabilities) {
+                let choices = Self::text_context_choices(TextTarget::Field(action), caps);
+                if !choices.is_empty() {
+                    self.context_menu(action, position, choices, false);
+                    return;
+                }
+            }
+        }
+        if press
+            && button == MouseButton::Right
             && self.ui.dialog.is_none()
             && let Some(Action::MediaFile(index)) = self.ui.controls.hit(position)
         {
@@ -731,9 +752,10 @@ impl App {
             && self.ui.dialog.is_none()
             && let Some(layout) = self.layout()
         {
-            if self
-                .text_hit(position)
-                .is_none_or(|hit| Some(hit) != self.ui.controls.focused())
+            if !on_toolbar
+                && self
+                    .text_hit(position)
+                    .is_none_or(|hit| Some(hit) != self.ui.controls.focused())
             {
                 self.finish_edit(true);
             }
@@ -776,19 +798,31 @@ impl App {
                 #[cfg(target_arch = "wasm32")]
                 let can_capture = self.can_capture();
                 let mut state = nori_ui::DropdownState::default();
-                let choices = toolbar::context_menu(&editor.session.preferences, true)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        if item.checked.is_some() {
-                            state.checkable(index);
-                        }
-                        Choice::new(item.label, super::Command::Preview(item.action))
-                            .selected(item.checked.unwrap_or(false))
-                            .enabled(item.checked.is_some() || can_capture)
-                            .selector(item.action.id())
-                    })
-                    .collect();
+                let mut choices = Vec::new();
+                if (editor.preview_selection().is_some()
+                    || editor.preview_text_at(layout.preview, position))
+                    && let Some(caps) = editor.ocr_text_entry().map(TextField::toolbar_capabilities)
+                {
+                    choices.extend(Self::text_context_choices(TextTarget::PreviewOcr, caps));
+                    if !choices.is_empty() {
+                        state.section_before(choices.len());
+                    }
+                }
+                let base = choices.len();
+                choices.extend(
+                    toolbar::context_menu(&editor.session.preferences, true)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            if item.checked.is_some() {
+                                state.checkable(base + index);
+                            }
+                            Choice::new(item.label, super::Command::Preview(item.action))
+                                .selected(item.checked.unwrap_or(false))
+                                .enabled(item.checked.is_some() || can_capture)
+                                .selector(item.action.id())
+                        }),
+                );
                 self.command_menu(MenuAnchor::Context(position, None), choices, state);
                 return;
             }
@@ -821,7 +855,8 @@ impl App {
         if primary {
             if press {
                 let hit = self.ui.controls.hit(position);
-                if let Some(index) = self.ui.editing_number()
+                if !on_toolbar
+                    && let Some(index) = self.ui.editing_number()
                     && hit != Some(Action::Choice(index))
                 {
                     self.finish_number_edit(0);
@@ -829,7 +864,7 @@ impl App {
                 if let Some(action @ Action::Choice(_)) = hit {
                     self.begin_number_edit(action, true);
                 }
-                if self.text_press(position) {
+                if !on_toolbar && self.text_press(position) {
                     return;
                 }
             } else {
@@ -892,6 +927,7 @@ impl App {
                     }
                     return;
                 }
+                Dispatch::Ignored if press && on_toolbar => return,
                 Dispatch::Ignored => {}
             }
         }
@@ -1005,6 +1041,13 @@ impl App {
             && layout.preview_contains(position)
         {
             self.pane_focus = Some(Pane::Preview);
+            if primary
+                && double
+                && editor.begin_preview_text_edit(layout.preview, position, false)
+            {
+                self.focus_text_action(Action::PreviewText);
+                return Dispatch::Handled;
+            }
             match editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input)) {
                 Ok(result) if result.response.handled => {
                     self.ui.gesture = Gesture::Preview(preview_button);
@@ -1053,7 +1096,9 @@ impl App {
 
     pub(super) fn advance_scroll(&mut self) -> bool {
         let now = Instant::now();
-        if let Some(origin) = self.ui.touch_scroll.poll_press(now) {
+        if self.ui.touch_text.is_none()
+            && let Some(origin) = self.ui.touch_scroll.poll_press(now)
+        {
             self.ui.pointer.position = Some(origin);
             self.ui.pointer.pressed = true;
             self.ui.controls.dispatch(ControlEvent::Press(origin));
@@ -1539,6 +1584,14 @@ impl App {
             return true;
         }
         let now = Instant::now();
+        let change = TouchChange {
+            id: touch.id,
+            point,
+            phase,
+        };
+        if let Some(handled) = self.handle_text_touch(change, now, event_loop) {
+            return handled;
+        }
         if let Some(id) = self.ui.touch_scroll.owner() {
             if touch.id != id {
                 return false;
@@ -1617,7 +1670,7 @@ impl App {
             return true;
         }
         if touch.phase == TouchPhase::Started {
-            if self.ui.touch_pointer.is_some() {
+            if self.ui.touch_pointer.is_some() || self.ui.touch_text.is_some() {
                 return false;
             }
             self.cancel_touch_scroll();
@@ -1670,10 +1723,7 @@ impl App {
                             | Action::Picker(PickerAction::Adjust(_))
                     )
                 )
-                && self.text_hit(point).is_none_or(|action| {
-                    self.text_field_for(Some(action))
-                        .is_some_and(|field| field.is_read_only() || field.is_multiline())
-                })
+
             {
                 if let Some(popup) = &mut self.ui.dropdown {
                     popup
@@ -1697,37 +1747,40 @@ impl App {
             if matches!(phase, Phase::End | Phase::Cancel) {
                 self.ui.canvas_contacts.swap_remove(index);
             }
-            if let Some(layout) = self.layout()
+            if pane == Pane::Preview {
+                match phase {
+                    Phase::Begin if self.ui.canvas_contacts.len() == 1 => {
+                        self.ui.last_preview_tap = Some((now, point));
+                    }
+                    Phase::Begin | Phase::Cancel => {
+                        self.ui.last_preview_tap = None;
+                    }
+                    Phase::Move => {
+                        if self
+                            .ui
+                            .last_preview_tap
+                            .is_some_and(|(_, origin)| origin.distance(point) > nori_ui::text_entry::DOUBLE_TAP_SLOP)
+                        {
+                            self.ui.last_preview_tap = None;
+                        }
+                    }
+                    Phase::End => {
+                        if let Some((_, origin)) = self.ui.last_preview_tap {
+                            self.ui.last_preview_tap = (origin.distance(point) <= nori_ui::text_entry::DOUBLE_TAP_SLOP)
+                                .then_some((now, origin));
+                        }
+                    }
+                }
+                self.dispatch_preview_touch(&[change], event_loop);
+            } else if let Some(layout) = self.layout()
                 && let Screen::Editor(editor) = &mut self.screen
             {
-                let local = |bounds: Rect| TouchChange {
-                    id: touch.id,
-                    point: point - bounds.min,
-                    phase,
-                };
-                if pane == Pane::Preview {
-                    match editor.preview_event(
-                        layout.preview.size(),
-                        PreviewInput::Touch(&[local(layout.preview)]),
-                    ) {
-                        Ok(output) => {
-                            if let Some(redo) = output.history {
-                                self.project_action(
-                                    if redo {
-                                        project_menu::Action::Redo
-                                    } else {
-                                        project_menu::Action::Undo
-                                    },
-                                    event_loop,
-                                );
-                            }
-                        }
-                        Err(error) => self.status = error,
-                    }
-                } else if let Some(bounds) = layout.tracks {
-                    editor
-                        .timeline
-                        .event(TimelineEvent::Touch(vec![local(bounds)]));
+                if let Some(bounds) = layout.tracks {
+                    editor.timeline.event(TimelineEvent::Touch(vec![TouchChange {
+                        id: touch.id,
+                        point: point - bounds.min,
+                        phase,
+                    }]));
                 }
             }
             return true;
@@ -1931,6 +1984,15 @@ impl App {
             self.cancel_input();
             return;
         }
+        if key == Key::Named(NamedKey::Escape)
+            && self.accepts_text()
+            && !self.code_focused()
+            && self
+                .input_field()
+                .is_some_and(TextField::dismiss_touch_overlay)
+        {
+            return;
+        }
         if self.accepts_text() && self.text_field().is_some_and(|field| field.composing()) {
             return;
         }
@@ -2102,13 +2164,16 @@ impl App {
                     return;
                 }
                 Key::Named(NamedKey::Escape) => {
-                    self.finish_edit(false);
+                    let commit = self.ui.controls.focused() == Some(Action::PreviewText);
+                    self.finish_edit(commit);
                     self.ui.controls.focus(None);
+                    self.update_ime();
                     return;
                 }
                 Key::Named(NamedKey::Enter) => {
                     self.finish_edit(true);
                     self.ui.controls.focus(None);
+                    self.update_ime();
                     return;
                 }
                 Key::Named(NamedKey::Tab) => self.finish_edit(true),

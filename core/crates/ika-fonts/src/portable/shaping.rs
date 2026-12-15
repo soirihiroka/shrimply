@@ -1,7 +1,7 @@
 //! Unified pure-Rust shaping pipeline for editor 2D text, 3D text, and SVG text.
 use super::{
-    LayoutOptions, Paragraph, Pen, epoch, first_baseline, glyph_runs, layout, parley_style,
-    parse_face,
+    LayoutOptions, Paragraph, Pen, ShapedParagraph, epoch, first_baseline, glyph_runs, layout,
+    parley_style, parse_face, vertical,
 };
 use crate::{Font, FontEpoch, ShapedText, TextSegment, typography::FontStyle};
 use parley::{
@@ -185,6 +185,23 @@ pub fn paragraph(font: &Font, text: &str, options: &Options) -> Result<Paragraph
     Ok(para)
 }
 
+/// Shape a horizontal (Parley) or native vertical (HarfRust) paragraph.
+pub fn shaped_paragraph(
+    font: &Font,
+    text: &str,
+    options: &Options,
+) -> Result<ShapedParagraph, String> {
+    validate_options(options)?;
+    if text.len() > MAX_TEXT_BYTES {
+        return Err("text content exceeds its byte budget".into());
+    }
+    if options.vertical {
+        vertical::shape_vertical(font, text, options).map(ShapedParagraph::Vertical)
+    } else {
+        paragraph(font, text, options).map(ShapedParagraph::Horizontal)
+    }
+}
+
 /// Shape text into cached immutable outlines shared across render threads.
 pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedText>, String> {
     validate_options(options)?;
@@ -227,8 +244,8 @@ pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedTex
         return Ok(hit);
     }
 
-    let para = paragraph(font, text, options)?;
-    let shaped = Arc::new(extract_shaped(&para, options.vertical)?);
+    let para = shaped_paragraph(font, text, options)?;
+    let shaped = Arc::new(extract_shaped(&para)?);
     let bytes = size_of::<ShapedText>() + shaped.outline.len() * size_of::<TextSegment>();
     cache
         .lock()
@@ -237,89 +254,118 @@ pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedTex
     Ok(shaped)
 }
 
-fn rotate_point_90_cw([x, y]: [f64; 2]) -> [f64; 2] {
-    [-y, x]
-}
-
-fn rotate_segments_90_cw(segments: &mut [TextSegment]) {
-    for seg in segments {
-        match seg {
-            TextSegment::Move(p) | TextSegment::Line(p) => *p = rotate_point_90_cw(*p),
-            TextSegment::Curve(a, b, c) => {
-                *a = rotate_point_90_cw(*a);
-                *b = rotate_point_90_cw(*b);
-                *c = rotate_point_90_cw(*c);
-            }
-            TextSegment::Close => {}
+#[allow(clippy::too_many_arguments)]
+fn draw_shaped_glyph(
+    face: &skrifa::FontRef<'_>,
+    glyph_id: u32,
+    position: [f64; 2],
+    font_size: f32,
+    skew: f32,
+    embolden: bool,
+    coords: &[NormalizedCoord],
+    pen: &mut Pen,
+    missing_glyphs: &mut i32,
+    color_glyphs: &mut bool,
+) -> Result<(), String> {
+    let size = Size::new(font_size);
+    let id = glyph_id.into();
+    if glyph_id == 0 {
+        *missing_glyphs += 1;
+    }
+    if face.color_glyphs().get(id).is_some()
+        || face.bitmap_strikes().glyph_for_size(size, id).is_some()
+    {
+        *color_glyphs = true;
+    }
+    if let Some(outline) = face.outline_glyphs().get(id) {
+        pen.offset = position;
+        pen.skew = skew;
+        pen.draw(&outline, size, LocationRef::new(coords), "glyph outline")?;
+        if embolden {
+            pen.offset[0] += f64::from(font_size) / 24.;
+            pen.draw(
+                &outline,
+                size,
+                LocationRef::new(coords),
+                "bold glyph outline",
+            )?;
         }
     }
+    Ok(())
 }
 
-fn extract_shaped(para: &Paragraph, vertical: bool) -> Result<ShapedText, String> {
-    let baseline = first_baseline(para);
-    let advance = f64::from(para.full_width());
-    let height = f64::from(para.height());
-    let mut pen = Pen {
-        bounds: [
-            0.,
-            f64::from(-baseline),
-            advance,
-            height - f64::from(baseline),
-        ],
-        ..Pen::default()
-    };
+fn extract_shaped(shaped: &ShapedParagraph) -> Result<ShapedText, String> {
     let mut missing_glyphs = 0i32;
     let mut color_glyphs = false;
-    for glyphs in glyph_runs(para, None) {
-        let run = glyphs.run();
-        let face = parse_face(run.font())?;
-        let outlines = face.outline_glyphs();
-        let size = Size::new(run.font_size());
-        let colors = face.color_glyphs();
-        let bitmaps = face.bitmap_strikes();
-        let synthesis = run.synthesis();
-        let skew = synthesis.skew().map_or(0., |a| a.to_radians().tan());
-        let embolden = synthesis.embolden();
-        let coords: Vec<NormalizedCoord> = run
-            .normalized_coords()
-            .iter()
-            .map(|c| NormalizedCoord::from_bits(c.to_bits()))
-            .collect();
-        for glyph in glyphs.positioned_glyphs() {
-            let id = glyph.id.into();
-            if glyph.id == 0 {
-                missing_glyphs += 1;
-            }
-            if colors.get(id).is_some() || bitmaps.glyph_for_size(size, id).is_some() {
-                color_glyphs = true;
-            }
-            if let Some(outline) = outlines.get(id) {
-                pen.offset = [f64::from(glyph.x), f64::from(glyph.y - baseline)];
-                pen.skew = skew;
-                pen.draw(&outline, size, LocationRef::new(&coords), "glyph outline")?;
-                if embolden {
-                    pen.offset[0] += f64::from(run.font_size()) / 24.;
-                    pen.draw(
-                        &outline,
-                        size,
-                        LocationRef::new(&coords),
-                        "bold glyph outline",
+    let (mut pen, advance, origin) = match shaped {
+        ShapedParagraph::Horizontal(para) => {
+            let baseline = first_baseline(para);
+            let advance = f64::from(para.full_width());
+            let height = f64::from(para.height());
+            let mut pen = Pen {
+                bounds: [
+                    0.,
+                    f64::from(-baseline),
+                    advance,
+                    height - f64::from(baseline),
+                ],
+                ..Pen::default()
+            };
+            for glyphs in glyph_runs(para, None) {
+                let run = glyphs.run();
+                let face = parse_face(run.font())?;
+                let synthesis = run.synthesis();
+                let skew = synthesis.skew().map_or(0., |a| a.to_radians().tan());
+                let embolden = synthesis.embolden();
+                let coords: Vec<NormalizedCoord> = run
+                    .normalized_coords()
+                    .iter()
+                    .map(|c| NormalizedCoord::from_bits(c.to_bits()))
+                    .collect();
+                for glyph in glyphs.positioned_glyphs() {
+                    draw_shaped_glyph(
+                        &face,
+                        glyph.id,
+                        [f64::from(glyph.x), f64::from(glyph.y - baseline)],
+                        run.font_size(),
+                        skew,
+                        embolden,
+                        &coords,
+                        &mut pen,
+                        &mut missing_glyphs,
+                        &mut color_glyphs,
                     )?;
                 }
             }
+            (pen, advance, [0., f64::from(-baseline)])
         }
-    }
-    let mut outline = pen.outline;
-    let mut bounds = pen.bounds;
-    let mut origin = [0., f64::from(-baseline)];
-    if vertical {
-        rotate_segments_90_cw(&mut outline);
-        bounds = [-bounds[3], bounds[0], -bounds[1], bounds[2]];
-        origin = rotate_point_90_cw(origin);
-    }
+        ShapedParagraph::Vertical(vlayout) => {
+            let advance = f64::from(vlayout.height);
+            let mut pen = Pen {
+                bounds: [0., 0., f64::from(vlayout.width), advance],
+                ..Pen::default()
+            };
+            for glyph in &vlayout.glyphs {
+                let face = parse_face(&glyph.font)?;
+                draw_shaped_glyph(
+                    &face,
+                    glyph.id,
+                    [f64::from(glyph.position[0]), f64::from(glyph.position[1])],
+                    glyph.size,
+                    glyph.skew,
+                    glyph.embolden,
+                    &glyph.coords,
+                    &mut pen,
+                    &mut missing_glyphs,
+                    &mut color_glyphs,
+                )?;
+            }
+            (pen, advance, [0., 0.])
+        }
+    };
     Ok(ShapedText {
-        bounds,
-        outline: Arc::new(outline),
+        bounds: pen.bounds,
+        outline: Arc::new(std::mem::take(&mut pen.outline)),
         advance,
         origin,
         missing_glyphs,

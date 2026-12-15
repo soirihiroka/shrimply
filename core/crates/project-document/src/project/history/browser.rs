@@ -127,7 +127,11 @@ pub(super) fn start(project: &Project, handle: FileSystemFileHandle, fingerprint
     status::set_save(SaveStatus::Saved);
 }
 
-pub(super) fn queue_project(project: Arc<Project>, message: &str) {
+pub(super) fn queue_project(
+    project: Arc<Project>,
+    message: &str,
+    _coalesce: Option<(u64, &str)>,
+) -> bool {
     begin_commit_status(message);
     ACTIVE_SESSION.with_borrow_mut(|slot| {
         let file = &mut slot.as_mut().expect("no active project").file;
@@ -137,6 +141,7 @@ pub(super) fn queue_project(project: Arc<Project>, message: &str) {
     });
     status::set_save(SaveStatus::Pending);
     finish_commit_status();
+    true
 }
 
 pub fn save_view_state(project: &Project) {

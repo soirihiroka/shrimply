@@ -11,7 +11,8 @@ pub use pointer::{Modifiers, PointerButton, PointerDrag, PointerState};
 use std::time::Duration;
 use web_time::Instant;
 
-pub const LONG_PRESS_DELAY: Duration = Duration::from_millis(500);
+// AOSP ViewConfiguration.DEFAULT_LONG_PRESS_TIMEOUT (400ms).
+pub const LONG_PRESS_DELAY: Duration = Duration::from_millis(400);
 pub const HISTORY_TAP_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

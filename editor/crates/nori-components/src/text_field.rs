@@ -311,6 +311,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                 selection_fg: palette.on_primary,
             },
         );
+        if let Some(at) = self.entry.touch_deadline() {
+            frame.controls.redraw_at(at);
+        }
         if let Some(list) = &mut self.entry.multiline {
             ScrollView::new(hbar(bounds, text.top(), text.height())).indicator(frame, list);
         }

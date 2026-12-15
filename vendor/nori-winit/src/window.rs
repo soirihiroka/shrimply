@@ -221,6 +221,7 @@ impl WindowBuilder {
             compositor,
             client_gutter: 0.0,
             safe_insets: Cell::new([0.0; 4]),
+            caption_insets: Cell::new([0.0; 3]),
             last_title_press: Cell::new(None),
             pending_move: Cell::new(None),
             ime_purpose: Cell::new(None),
@@ -250,6 +251,7 @@ pub struct WindowHost {
     native_drag: Cell<bool>,
     client_gutter: f32,
     safe_insets: Cell<[f32; 4]>,
+    caption_insets: Cell<[f32; 3]>,
     last_title_press: Cell<Option<(Instant, Vec2)>>,
     pending_move: Cell<Option<(Vec2, f32, DragSource)>>,
     ime_purpose: Cell<Option<ImePurpose>>,
@@ -391,26 +393,29 @@ impl WindowHost {
         self.caption_inset.set(None);
     }
 
-    /// Width occupied by native titlebar controls over the content, in logical units.
-    pub fn native_caption_inset(&self) -> Option<f32> {
+    /// Leading and trailing widths occupied by native titlebar controls over the content, in logical units.
+    pub fn native_caption_insets(&self) -> Option<(f32, f32)> {
         #[cfg(target_os = "macos")]
         {
             self.resize_border?;
             if let Some(inset) = self.caption_inset.get() {
-                return Some(inset);
+                return Some((inset, 0.0));
             }
             if self.native.fullscreen().is_some() {
                 self.caption_inset.set(Some(0.0));
-                return Some(0.0);
+                return Some((0.0, 0.0));
             }
             let inset = macos_caption_inset(&self.native);
             if let Some(inset) = inset {
                 self.caption_inset.set(Some(inset));
             }
-            Some(inset.unwrap_or_default())
+            Some((inset.unwrap_or_default(), 0.0))
         }
         #[cfg(not(target_os = "macos"))]
-        None
+        {
+            let [leading, trailing, height] = self.caption_insets();
+            (height > 0.0 || leading > 0.0 || trailing > 0.0).then_some((leading, trailing))
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -560,6 +565,16 @@ impl WindowHost {
     pub fn safe_insets(&self) -> [f32; 4] {
         let scale = self.native.scale_factor() as f32;
         self.safe_insets.get().map(|v| v / scale)
+    }
+
+    pub fn set_caption_insets(&self, physical: [f32; 3]) -> bool {
+        let clamped = physical.map(|v| v.max(0.0));
+        self.caption_insets.replace(clamped) != clamped
+    }
+
+    pub fn caption_insets(&self) -> [f32; 3] {
+        let scale = self.native.scale_factor() as f32;
+        self.caption_insets.get().map(|v| v / scale)
     }
 
     pub fn content_origin(&self) -> Vec2 {

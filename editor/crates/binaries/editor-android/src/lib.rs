@@ -36,15 +36,26 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_backCancel(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_shrimply_app_NoriActivity_setSafeInsets(
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_setWindowInsets(
     _: EnvUnowned<'_>,
     _: JObject<'_>,
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
+    caption_leading: i32,
+    caption_trailing: i32,
+    caption_height: i32,
 ) {
-    shrimply_editor_nori::set_safe_insets([left as f32, top as f32, right as f32, bottom as f32]);
+    shrimply_editor_nori::set_window_insets(
+        [left as f32, top as f32, right as f32, bottom as f32],
+        [
+            caption_leading as f32,
+            caption_trailing as f32,
+            caption_height as f32,
+        ],
+    );
 }
 
 #[unsafe(no_mangle)]

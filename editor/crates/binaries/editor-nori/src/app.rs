@@ -125,6 +125,8 @@ pub enum Action {
     Paint(PaintAction),
     PaintSize,
     TextSelection,
+    TextToolbar(TextToolbarAction),
+    PreviewText,
     Performance,
     ClearPerformance,
     CopyPerformance,
@@ -148,6 +150,28 @@ pub enum Action {
     SettingsBack,
     SettingsSearchResult(usize),
     Dismiss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum TextTarget {
+    Field(Action),
+    PreviewOcr,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ActiveTextTouch {
+    pub(super) id: u64,
+    pub(super) target: TextTarget,
+    pub(super) origin: Vec2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextToolbarAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Highlight,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,7 +216,7 @@ pub enum Event {
     #[cfg(target_os = "android")]
     BackCancel,
     #[cfg(target_os = "android")]
-    SafeInsets([f32; 4]),
+    WindowInsets([f32; 4], [f32; 3]),
     Wake,
     FlushSignals,
     ReportError(String),
@@ -201,7 +225,15 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     CloseFlushed(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
-    SaveAsFinished(Result<(PathBuf, Option<Box<shrimply_project_document::project::Project>>), String>),
+    SaveAsFinished(
+        Result<
+            (
+                PathBuf,
+                Option<Box<shrimply_project_document::project::Project>>,
+            ),
+            String,
+        >,
+    ),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectDeleted(Result<(), String>),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -230,6 +262,7 @@ enum Command {
     RecoverScript(PathBuf, bool),
     Scope(shrimply_preview_render_core::scopes::Mode),
     Preview(shrimply_preview_render_core::playback::toolbar::ContextAction),
+    TextToolbar(TextTarget, TextToolbarAction),
     Settings(settings::Page),
     Appearance(AppearanceSelection),
     ThemeColor,
@@ -813,6 +846,9 @@ pub(crate) struct WindowState {
     canvas_contacts: Vec<(u64, Pane)>,
     cursor_hidden: bool,
     touch_pointer: Option<u64>,
+    touch_text: Option<ActiveTextTouch>,
+    last_preview_tap: Option<(Instant, Vec2)>,
+    pub(crate) text_toolbar_bounds: Option<Rect>,
     frame_reaction: Option<Reaction>,
     retry_present: bool,
     occluded: bool,
@@ -838,6 +874,8 @@ pub(crate) struct WindowState {
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
     android_system_bars_dark: Option<bool>,
+    #[cfg(target_os = "android")]
+    android_caption_exclusions: Vec<[i32; 4]>,
 }
 
 #[cfg(target_os = "android")]
@@ -1017,6 +1055,7 @@ pub fn run(
             && (cfg!(target_os = "android") || launcher::is_editor_child() || inspect);
         shrimply_process_reporting::diagnostics::init();
         shrimply_i18n::init_system_locale();
+        ika::fonts::portable::configure_locale(&shrimply_i18n::current_locale());
         shrimply_rpc::spawn_blocking(ika::fonts::portable::preload_system_fonts);
         if editing {
             shrimply_process_reporting::crash::install();
@@ -1271,12 +1310,28 @@ impl App {
             .content_size(Vec2::new(size.width, size.height))
     }
 
+    pub(crate) fn header_style(&self) -> nori_ui::theme::HeaderStyle {
+        let mut style = self.appearance().style.header_style();
+        let caption = self
+            .ui
+            .window
+            .as_ref()
+            .map_or(0.0, |window| window.caption_insets()[2]);
+        if caption > 0.0 {
+            style.height = caption.max(40.0);
+        }
+        style
+    }
+
     pub(crate) fn launcher_layout(&self, size: Vec2) -> view::LauncherLayout {
-        let leading = self.window_host().native_caption_inset().is_some()
-            || !self.window_buttons().leading.is_empty();
+        let leading = self.window_host().native_caption_insets().map_or_else(
+            || !self.window_buttons().leading.is_empty(),
+            |(leading, _)| leading > 0.0,
+        );
         let metrics = view::LauncherMetrics {
             size,
             leading,
+            header_height: self.header_style().height,
             style: self.appearance().style,
             text: self.text_options(),
             fonts: ika::fonts::portable::epoch(),
@@ -1298,10 +1353,7 @@ impl App {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        Some(editor.layout(
-            self.logical_size(),
-            self.appearance().style.header_style().height,
-        ))
+        Some(editor.layout(self.logical_size(), self.header_style().height))
     }
 
     fn is_loading(&self) -> bool {
@@ -1785,6 +1837,7 @@ impl App {
             redraw = true;
         }
         redraw |= self.advance_scroll();
+        redraw |= self.poll_text_touch();
         #[cfg(not(target_arch = "wasm32"))]
         {
             redraw |= self.poll_catalog();
@@ -1885,7 +1938,12 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_waiters(false);
         let now = Instant::now();
-        let mut deadline = self.ui.deadline();
+        let mut deadline = self
+            .ui
+            .deadline()
+            .into_iter()
+            .chain(self.text_touch_deadline())
+            .min();
         if let Screen::Editor(editor) = &mut self.screen
             && let Some((_, at)) = &editor.inspector_state.pending_text
         {
@@ -1909,11 +1967,17 @@ impl App {
                     false
                 };
                 let mut active = app.advance_scroll();
+                active |= app.poll_text_touch();
                 active |= app.repeat_step(event_loop)
                     || revision
                     || app.ui.controls.animating
                     || app.ui.retry_present;
-                let next = app.ui.deadline();
+                let next = app
+                    .ui
+                    .deadline()
+                    .into_iter()
+                    .chain(app.text_touch_deadline())
+                    .min();
                 child_deadline = child_deadline.into_iter().chain(next).min();
                 child_active |= active;
                 if active || next.is_some_and(|at| now >= at) {
@@ -2238,8 +2302,9 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             #[cfg(target_os = "android")]
-            Event::SafeInsets(insets) => {
-                if !self.window_host().set_safe_insets(insets) {
+            Event::WindowInsets(safe, caption) => {
+                let host = self.window_host();
+                if !(host.set_safe_insets(safe) | host.set_caption_insets(caption)) {
                     return;
                 }
             }
@@ -2713,10 +2778,50 @@ impl App {
         if !intercept {
             self.ui.back_gesture = None;
         }
-        let dark = self.appearance().dark();
+        let dark = self.appearance().dark()
+            || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen);
         if self.ui.android_system_bars_dark != Some(dark) {
             self.ui.android_system_bars_dark = Some(dark);
             let _ = nori_sys::android::call("systemBars", if dark { "dark" } else { "light" });
+        }
+        let mut exclusions = Vec::new();
+        let caption = self.window_host().caption_insets();
+        if caption[2] > 0.0 {
+            let scale = self.window().scale_factor() as f32;
+            let origin = self.window_host().content_origin();
+            let safe = self.window_host().safe_insets();
+            let size = self.window().inner_size();
+            let cap_left = ((origin.x + caption[0]) * scale).round() as i32;
+            let cap_right =
+                (size.width as i32 - ((safe[2] + caption[1]) * scale).round() as i32).max(cap_left);
+            let cap_top = (origin.y * scale).round() as i32;
+            let cap_bottom = cap_top + (caption[2] * scale).round() as i32;
+            for target in self.ui.controls.targets().iter() {
+                if target.disabled || target.bounds.width() <= 0.0 || target.bounds.height() <= 0.0
+                {
+                    continue;
+                }
+                let il = (((target.bounds.left() + origin.x) * scale).floor() as i32).max(cap_left);
+                let it = (((target.bounds.top() + origin.y) * scale).floor() as i32).max(cap_top);
+                let ir =
+                    (((target.bounds.right() + origin.x) * scale).ceil() as i32).min(cap_right);
+                let ib =
+                    (((target.bounds.bottom() + origin.y) * scale).ceil() as i32).min(cap_bottom);
+                if ir > il && ib > it {
+                    exclusions.push([il, it, ir, ib]);
+                }
+            }
+        }
+        if self.ui.android_caption_exclusions != exclusions {
+            self.ui.android_caption_exclusions = exclusions;
+            let encoded = self
+                .ui
+                .android_caption_exclusions
+                .iter()
+                .map(|[l, t, r, b]| format!("{l},{t},{r},{b}"))
+                .collect::<Vec<_>>()
+                .join(";");
+            let _ = nori_sys::android::call("captionExclusions", &encoded);
         }
     }
 
@@ -2724,10 +2829,18 @@ impl App {
     fn sync_android_insets(&self) {
         if let Ok(Some(raw)) = nori_sys::android::call("insets", "") {
             let mut parts = raw.split(',').filter_map(|p| p.parse::<f32>().ok());
-            if let (Some(l), Some(t), Some(r), Some(b)) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            {
-                self.window_host().set_safe_insets([l, t, r, b]);
+            if let (Some(l), Some(t), Some(r), Some(b), Some(cl), Some(cr), Some(ch)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) {
+                let host = self.window_host();
+                host.set_safe_insets([l, t, r, b]);
+                host.set_caption_insets([cl, cr, ch]);
             }
         }
     }

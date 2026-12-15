@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 panko-geometry.workspace = true
-unicode-segmentation.workspace = true
 shrimply-compute-client.workspace = true
 shrimply-timeline-edit.workspace = true
 shrimply-paint-edit-nori.workspace = true
@@ -22,6 +21,7 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 panko.workspace = true
 shrimply-components-nori = { workspace = true }
 nori-theme = { workspace = true }
+nori-ui.workspace = true
 shrimply-preferences-core = { workspace = true }
 
 shrimply-visual-core = { workspace = true }

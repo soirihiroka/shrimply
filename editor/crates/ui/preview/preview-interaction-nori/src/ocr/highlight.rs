@@ -37,7 +37,9 @@ impl Selection {
             .min(end.saturating_sub(start).saturating_sub(step));
         let canvas_vec = Vec2::new(canvas.width as f32, canvas.height as f32);
         let rectangles: Vec<_> = self
+            .entry
             .mapped_quads(move |q| q.map(|p| Vec2::from(p) * canvas_vec))
+            .into_iter()
             .filter_map(text_rectangle)
             .collect();
         if rectangles.is_empty() {

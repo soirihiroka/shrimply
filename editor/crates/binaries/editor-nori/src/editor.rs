@@ -89,7 +89,33 @@ pub struct Editor {
     pub inspector_state: crate::app::property::State,
     pub property_edit: Option<crate::app::property::Edit>,
     pub rename: Option<crate::app::TextField>,
+    pub preview_text: Option<PreviewTextEdit>,
     pub fullscreen_until: Option<Instant>,
+}
+
+pub struct PreviewTextEdit {
+    pub item: shrimply_project_document::project::ItemAddress,
+    pub target: shrimply_inspector_core::InspectorTarget,
+    pub control: shrimply_inspector_core::InspectorControl,
+    pub entry: crate::app::TextField,
+    pub item_bounds: Rect,
+    pub item_to_window: panko::Mat3,
+    pub vertical: bool,
+    pub dirty: bool,
+}
+
+impl PreviewTextEdit {
+    pub fn contains_window_point(&self, window_point: Vec2, slop: f32) -> bool {
+        if self.entry.hit_handle(window_point).is_some() {
+            return true;
+        }
+        let inv = self.item_to_window.inverse();
+        inv.is_finite()
+            && self
+                .item_bounds
+                .outset(Vec2::splat(slop))
+                .contains(inv.transform_point2(window_point))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -258,6 +284,7 @@ impl Editor {
             inspector_state: Default::default(),
             property_edit: None,
             rename: None,
+            preview_text: None,
             fullscreen_until: None,
             timeline,
             inspector,
@@ -577,6 +604,7 @@ impl Editor {
         }
         if changed {
             self.property_edit = None;
+            let _ = self.finish_preview_text_edit(true);
         }
         self.document = Rc::new(document);
         self.filter_files();
@@ -594,10 +622,231 @@ impl Editor {
         Ok(())
     }
 
+    pub fn begin_preview_text_edit(
+        &mut self,
+        preview_bounds: Rect,
+        window_point: Vec2,
+        touch: bool,
+    ) -> bool {
+        let _ = self.finish_preview_text_edit(true);
+        let address = {
+            let project = self.session.project.borrow();
+            timeline::selection_state::focused_video_address(&self.session.selection_state, &project)
+        };
+        let Some(address) = address else {
+            return false;
+        };
+        let target = shrimply_inspector_core::InspectorTarget::Item(address.clone());
+        if self.document.target != target {
+            return false;
+        }
+        let Some(control) = self
+            .document
+            .categories
+            .iter()
+            .flat_map(shrimply_inspector_core::InspectorCategory::controls)
+            .find(|c| c.path == "/content/text")
+            .cloned()
+        else {
+            return false;
+        };
+        let (clock, config) = Self::preview_config(
+            &self.session.player_state,
+            self.fullscreen,
+            preview_bounds.size(),
+            &self.render_prefs.borrow(),
+        );
+        let info = {
+            let project = self.session.project.borrow();
+            self.surface
+                .text_item_layout(&project, &address, clock, config, None)
+        };
+        let Some(info) = info.filter(|i| i.editable) else {
+            return false;
+        };
+        let item_to_window =
+            panko::Mat3::from_translation(preview_bounds.min) * info.item_to_preview;
+        let inv = item_to_window.inverse();
+        let slop = if touch {
+            nori_ui::text_entry::TOUCH_HIT_SLOP
+        } else {
+            4.0
+        };
+        if !inv.is_finite()
+            || !info
+                .item_bounds
+                .outset(Vec2::splat(slop))
+                .contains(inv.transform_point2(window_point))
+        {
+            return false;
+        }
+        let vertical = info.paragraph.is_vertical();
+        let mut entry = crate::app::TextField::new(info.text).multiline();
+        let to_window =
+            Affine2::from_translation(preview_bounds.min) * info.paragraph_to_preview;
+        entry.set_external_layout(info.paragraph, info.paragraph_bounds, to_window);
+        if touch {
+            use nori::input::{TouchChange, TouchPhase};
+            let now = Instant::now();
+            let _ = entry.touch(
+                TouchChange {
+                    id: 0,
+                    point: window_point,
+                    phase: TouchPhase::Begin,
+                },
+                now,
+                false,
+            );
+            let _ = entry.touch(
+                TouchChange {
+                    id: 0,
+                    point: window_point,
+                    phase: TouchPhase::End,
+                },
+                now,
+                false,
+            );
+        } else {
+            let local = to_window.inverse().transform_point2(window_point);
+            entry.press_at(info.paragraph_bounds, local, 1, false, false);
+            entry.release();
+        }
+        self.preview_text = Some(PreviewTextEdit {
+            item: address,
+            target,
+            control,
+            entry,
+            item_bounds: info.item_bounds,
+            item_to_window,
+            vertical,
+            dirty: false,
+        });
+        self.surface.invalidate();
+        true
+    }
+
+    pub fn sync_preview_text_edit(&mut self) -> Result<(), String> {
+        let Some((target, control, value)) = self.preview_text.as_mut().map(|edit| {
+            edit.dirty = true;
+            (
+                edit.target.clone(),
+                edit.control.clone(),
+                edit.entry.display_or_preedit().to_owned(),
+            )
+        }) else {
+            return Ok(());
+        };
+        self.inspector
+            .set_basic_control_value(&target, &control, &value)?;
+        self.surface.invalidate();
+        Ok(())
+    }
+
+    pub fn finish_preview_text_edit(&mut self, commit: bool) -> Result<(), String> {
+        let Some(mut edit) = self.preview_text.take() else {
+            return Ok(());
+        };
+        self.surface.invalidate();
+        if !edit.dirty {
+            return Ok(());
+        }
+        if commit {
+            if edit.entry.composing() {
+                edit.entry.set_preedit("", None);
+                self.inspector.set_basic_control_value(
+                    &edit.target,
+                    &edit.control,
+                    edit.entry.text(),
+                )?;
+            }
+            self.inspector
+                .commit_basic_control(&edit.target, &edit.control)
+        } else {
+            self.inspector.set_basic_control_value(
+                &edit.target,
+                &edit.control,
+                &edit.control.value,
+            )
+        }
+    }
+
     pub fn preview_selection(&self) -> Option<String> {
         self.surface
             .recognized_text(Self::preview_clock(&self.session.player_state))?
             .text()
+    }
+
+    pub fn preview_text_at(&self, preview_bounds: Rect, window_point: Vec2) -> bool {
+        let (clock, config) = Self::preview_config(
+            &self.session.player_state,
+            self.fullscreen,
+            preview_bounds.size(),
+            &self.render_prefs.borrow(),
+        );
+        let project = self.session.project.borrow();
+        let layout = self.surface.layout(&project, config);
+        self.surface
+            .text_at(clock, layout, window_point - preview_bounds.min)
+    }
+
+    pub fn ocr_text_entry(&self) -> Option<&nori_ui::text_entry::TextEntry> {
+        let clock = Self::preview_clock(&self.session.player_state);
+        Some(self.surface.recognized_text(clock)?.entry())
+    }
+
+    pub fn ocr_text_entry_mut(&mut self) -> Option<&mut nori_ui::text_entry::TextEntry> {
+        let clock = Self::preview_clock(&self.session.player_state);
+        Some(self.surface.recognized_text_mut(clock)?.entry_mut())
+    }
+
+    pub fn ocr_accent(&self) -> panko::Color {
+        self.render_prefs.borrow().text_selection_color.into()
+    }
+
+    pub fn is_preview_playing(&self) -> bool {
+        Self::preview_clock(&self.session.player_state).moving
+    }
+
+    pub fn select_all_preview_text(&mut self) -> bool {
+        let clock = Self::preview_clock(&self.session.player_state);
+        self.surface.select_all_text(clock)
+    }
+
+    pub fn insert_preview_highlights(&mut self) -> Result<(), String> {
+        let clock = Self::preview_clock(&self.session.player_state);
+        let (duration, color) = {
+            let prefs = self.render_prefs.borrow();
+            (prefs.default_visual_duration, prefs.text_selection_color)
+        };
+        let mut candidate = self.session.project.borrow().clone();
+        let items = {
+            let Some(selection) = self.surface.recognized_text(clock) else {
+                return Err(shrimply_i18n::text("Select text again on the current frame").into_owned());
+            };
+            selection.insert_highlights(&mut candidate, clock.position, duration, color)?
+        };
+        shrimply_project_document::project::commit_edit_checked(
+            &candidate,
+            "create-ocr-highlights",
+        )?;
+        let focus = items.first().cloned();
+        *self.session.project.borrow_mut() = candidate;
+        timeline::selection_state::set_selected_item_addresses(
+            &self.session.selection_state,
+            &self.session.project.borrow(),
+            items,
+            focus,
+        );
+        self.surface.clear_text_selection();
+        player_state::refresh_project(
+            &self.session.player_state,
+            player_state::ProjectChange {
+                video: true,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     fn preview_clock(player: &player_state::SharedPlayerState) -> Clock {
@@ -662,6 +911,7 @@ impl Editor {
             player_state: &self.session.player_state,
             selection: Some(&self.session.selection_state),
             surface: &mut self.surface,
+            preview_text: self.preview_text.as_mut(),
             overlay: &mut self.layers.preview_overlay,
             #[cfg(not(target_arch = "wasm32"))]
             video: VideoSource {
@@ -713,6 +963,7 @@ pub struct ProjectPreview<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     minimum_extent: Vec2,
     surface: &'a mut Surface,
+    preview_text: Option<&'a mut PreviewTextEdit>,
     overlay: &'a mut crate::view::editor::PreviewOverlayLayer,
     fullscreen: bool,
 }
@@ -744,10 +995,28 @@ impl ProjectPreview<'_> {
             prefs,
         )?;
         let _ = self.overlay;
-        let selected = self
-            .selection
-            .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
+        let editing_text = self.preview_text.is_some();
+        let selected = (!editing_text)
+            .then(|| {
+                self.selection
+                    .and_then(|s| timeline::selection_state::focused_video_address(s, &project))
+            })
+            .flatten();
         let local = Rect::from_min_size(Vec2::ZERO, bounds.size());
+        let mut preview_text = self.preview_text;
+        let text_layout = preview_text.as_ref().and_then(|edit| {
+            self.surface.text_item_layout(
+                &project,
+                &edit.item,
+                clock,
+                config,
+                Some(edit.entry.display_or_preedit()),
+            )
+        });
+        let text_focused = ui.controls.focused() == Some(crate::app::Action::PreviewText)
+            && ui.controls.window_active;
+        let text_blink = ui.controls.cursor_blink;
+        let mut next_text_redraw = None;
         let overlay_result = {
             let canvas = ui.painter.canvas();
             canvas.save();
@@ -798,6 +1067,9 @@ impl ProjectPreview<'_> {
                     return Err(e);
                 }
             }
+            if let Some(selection) = self.surface.recognized_text_mut(clock) {
+                selection.set_window_origin(bounds.min);
+            }
             let overlay = self.surface.draw_overlay(
                 canvas,
                 &project,
@@ -811,11 +1083,47 @@ impl ProjectPreview<'_> {
                     bottom_inset: 0.0,
                 },
                 None,
-                |_| {},
+                |canvas| {
+                    if let (Some(edit), Some(info)) = (preview_text.as_deref_mut(), text_layout) {
+                        let to_window =
+                            Affine2::from_translation(bounds.min) * info.paragraph_to_preview;
+                        edit.vertical = info.paragraph.is_vertical();
+                        edit.item_bounds = info.item_bounds;
+                        edit.item_to_window =
+                            panko::Mat3::from_translation(bounds.min) * info.item_to_preview;
+                        edit.entry.set_external_layout(
+                            info.paragraph,
+                            info.paragraph_bounds,
+                            to_window,
+                        );
+                        let accent = shrimply_preview_provider_nori::selection_color();
+                        shrimply_preview_provider_nori::draw_control_rect(
+                            canvas,
+                            info.item_to_preview,
+                            info.item_bounds,
+                            accent.alpha_multiply(0.75),
+                        );
+                        let next_blink = edit.entry.draw_external_overlay(
+                            canvas,
+                            info.paragraph_to_preview,
+                            text_focused,
+                            text_blink,
+                            accent,
+                            accent.alpha_multiply(0.35),
+                        );
+                        next_text_redraw = next_blink
+                            .into_iter()
+                            .chain(edit.entry.touch_deadline())
+                            .min();
+                    }
+                },
             );
             canvas.restore();
             overlay
         };
+        if let Some(at) = next_text_redraw {
+            ui.controls.redraw_at(at);
+        }
         let _ = self.surface.take_frame_pending();
         overlay_result
     }

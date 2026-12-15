@@ -327,6 +327,7 @@ impl App {
                         .then_some(&editor.session.selection_state),
                 );
             }
+            Action::TextToolbar(action) => self.activate_floating_text_toolbar(action),
             Action::TextSelection => {
                 let prefs = &self.active_editor()?.session.preferences;
                 preferences::set_preview_ocr_enabled(
@@ -1046,6 +1047,7 @@ impl App {
             return Ok(());
         }
         match command {
+            Command::TextToolbar(target, action) => self.activate_text_toolbar(target, action),
             Command::Preview(action) => {
                 if let Some(request) = action.activate(&self.active_editor()?.session.preferences) {
                     self.capture_frame(None, request)?;

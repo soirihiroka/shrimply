@@ -464,6 +464,7 @@ mod revision {
                 selection: None,
                 video,
                 surface,
+                preview_text: None,
                 overlay,
                 minimum_extent: Vec2::ZERO,
                 fullscreen: false,

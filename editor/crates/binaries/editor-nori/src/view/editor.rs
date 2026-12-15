@@ -69,6 +69,7 @@ impl Layers {
 pub(super) struct Context<'a> {
     pub size: Vec2,
     pub scale: f32,
+    pub header_height: f32,
     pub chrome: (f32, f32),
     pub gpu: &'a mut Gpu,
     pub nodes: &'a mut Nodes,
@@ -80,7 +81,7 @@ pub(super) struct Context<'a> {
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
     ui.controls.animating |= editor.panels.advance(editor.view, editor.scopes_visible);
-    let layout = editor.layout(ctx.size, ui.theme.header_style().height);
+    let layout = editor.layout(ctx.size, ctx.header_height);
     if !editor.fullscreen {
         header(editor, ui, &mut ctx);
     }
@@ -205,7 +206,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
 
 fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
     let (leading, trailing) = ctx.chrome;
-    let bounds = Rect::from_xywh(0.0, 0.0, ctx.size.x, ui.theme.header_style().height);
+    let bounds = Rect::from_xywh(0.0, 0.0, ctx.size.x, ctx.header_height);
     let toggles = [
         editor.view.inspector_visible,
         editor.view.timeline_visible,
@@ -221,14 +222,20 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             .map(nori_ui::text_entry::TextEntry::revision),
     );
     editor.layers.header.draw(ui, bounds, &props, |ui, bounds| {
-        let start = if leading <= 10.0 { 6.0 } else { leading + 6.0 };
+        let start = leading + 6.0;
         let end = ctx.size.x - trailing - 6.0;
-        let left = start + 120.0 + BUTTON;
-        let right = end - 80.0 - BUTTON;
-        let title_width = (right - left).clamp(
-            0.0,
-            168.0_f32.max(FontId::label().semibold().width(&editor.title.name) + 24.0),
-        );
+        let has_status = editor.title.saving || editor.title.save_error.is_some();
+        let middle_left = start + 120.0;
+        let middle_right = end - 80.0;
+        let left = middle_left + if has_status { BUTTON } else { 0.0 };
+        let right = middle_right - BUTTON;
+        let raw_title = right - left;
+        let title_width = if raw_title >= 48.0 {
+            raw_title
+                .min(168.0_f32.max(FontId::label().semibold().width(&editor.title.name) + 24.0))
+        } else {
+            0.0
+        };
         let center = (ctx.size.x * 0.5).clamp(
             left + title_width / 2.0,
             (right - title_width / 2.0).max(left + title_width / 2.0),
@@ -265,45 +272,60 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
                 square(start + i as f32 * 40.0),
             );
         }
-        if editor.title.saving {
+        let middle = middle_right - middle_left;
+        let (status_x, settings_x) = if title_width > 0.0 {
+            (Some(title.left() - BUTTON), Some(title.right()))
+        } else if has_status && middle >= BUTTON * 2.0 {
+            let x = middle_left + (middle - BUTTON * 2.0) * 0.5;
+            (Some(x), Some(x + BUTTON))
+        } else if middle >= BUTTON {
+            let x = middle_left + (middle - BUTTON) * 0.5;
+            if editor.title.save_error.is_some() {
+                (Some(x), None)
+            } else {
+                (None, Some(x))
+            }
+        } else {
+            (None, None)
+        };
+        if let Some(status_x) = status_x {
+            if editor.title.saving {
+                ui.draw(
+                    nori_ui::Spinner::default(),
+                    Rect::from_center_size(square(status_x).center(), Vec2::splat(16.0)),
+                );
+            } else if editor.title.save_error.is_some() {
+                ui.draw(
+                    Button::new("Save failed", Action::SaveError)
+                        .style(ButtonStyle::TEXT)
+                        .child(Icon::new("dialog-error-symbolic")),
+                    square(status_x),
+                );
+            }
+        }
+        if let Some(settings_x) = settings_x {
             ui.draw(
-                nori_ui::Spinner::default(),
-                Rect::from_center_size(square(title.left() - BUTTON).center(), Vec2::splat(16.0)),
-            );
-        } else if editor.title.save_error.is_some() {
-            ui.draw(
-                Button::new("Save failed", Action::SaveError)
-                    .style(ButtonStyle::TEXT)
-                    .child(Icon::new("dialog-error-symbolic")),
-                square(title.left() - BUTTON),
+                Button::new(
+                    &shrimply_i18n::text("Project Settings"),
+                    Action::ProjectSettings,
+                )
+                .style(ButtonStyle::TEXT)
+                .child(Icon::new("sliders-symbolic")),
+                square(settings_x),
             );
         }
-        for (x, action, name, label, style) in [
-            (
-                title.right(),
-                Action::ProjectSettings,
-                "sliders-symbolic",
-                "Project Settings",
-                ButtonStyle::TEXT,
-            ),
-            (
-                end - 74.0,
-                Action::Export,
-                "share-symbolic",
-                "Export",
-                ButtonStyle::ACTION,
-            ),
+        for (x, action, name, label) in [
+            (end - 74.0, Action::Export, "share-symbolic", "Export"),
             (
                 end - BUTTON,
                 Action::ProjectMenu,
                 project_menu::ICON,
                 project_menu::LABEL,
-                ButtonStyle::ACTION,
             ),
         ] {
             ui.draw(
                 Button::new(&shrimply_i18n::text(label), action)
-                    .style(style)
+                    .style(ButtonStyle::ACTION)
                     .child(Icon::new(name)),
                 square(x),
             );

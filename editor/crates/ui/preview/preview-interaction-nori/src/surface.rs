@@ -8,6 +8,7 @@ use std::{
 use ika::draw::Corners;
 use panko::Vec2;
 use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput, TrackpadGesture};
+pub use crate::provider::PreviewTextLayout;
 pub use shrimply_paint_edit_nori::toolbar as paint_toolbar;
 pub use shrimply_preview_provider_nori::canvas::{
     Appearance as BackgroundAppearance, draw_background,
@@ -237,6 +238,26 @@ impl Surface {
             self.cursor = Cursor::Default;
         }
         changed
+    }
+
+    pub fn text_item_layout(
+        &self,
+        project: &Project,
+        address: &ItemAddress,
+        clock: Clock,
+        cfg: Configuration,
+        override_text: Option<&str>,
+    ) -> Option<PreviewTextLayout> {
+        let layout = self.layout(project, cfg);
+        provider::text_item_layout(
+            project,
+            address,
+            self.displayed_position(clock),
+            layout.viewport,
+            &self.audio,
+            &self.expressions,
+            override_text,
+        )
     }
 
     pub fn layout(&self, project: &Project, cfg: Configuration) -> Layout {
@@ -744,6 +765,8 @@ impl Surface {
     ) -> Result<InteractionResponse, String> {
         self.synchronize_history();
         let mut output = InteractionResponse::default();
+        let (layout, prep) = self.ensure(project, selected, clock, cfg)?;
+        output.response.merge(prep);
         let touch_input = |position| PointerInput {
             sample: PointerSample {
                 position,
@@ -920,7 +943,8 @@ impl Surface {
         {
             p.draw(canvas, &self.expressions, &self.paint_state.0);
         }
-        if let Some(selection) = self.recognized_text(clock) {
+        if let Some(selection) = self.recognized_text_mut(clock) {
+            selection.sync_geometry(layout.clip_rect, layout.viewport);
             selection.draw(canvas, layout.viewport, cfg.text_selection_color);
         }
         after_controls(canvas);

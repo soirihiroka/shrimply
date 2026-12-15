@@ -76,8 +76,7 @@ impl HistorySender {
     }
 }
 
-type PublishAttached =
-    dyn FnMut(&Project, &Project, &str, bool) -> Result<(), PublishError> + Send;
+type PublishAttached = dyn FnMut(&Project, &Project, &str, bool) -> Result<(), PublishError> + Send;
 
 pub(super) struct Attachment {
     published: Arc<Project>,
@@ -535,7 +534,9 @@ pub(super) fn start_history_worker(
             .as_ref()
             .map(|attachment| attachment.conflict.clone()),
     };
-    let remote = attachment.as_ref().is_some_and(|attachment| attachment.remote);
+    let remote = attachment
+        .as_ref()
+        .is_some_and(|attachment| attachment.remote);
     let fingerprint = Arc::new(Mutex::new(initial_fingerprint));
     let observed_fingerprint = fingerprint.clone();
     let attached = attachment.is_some();
@@ -765,8 +766,13 @@ impl HistoryWorker {
                 }
             }
             if !only_pending || self.pending_save {
-                save_view_state_project(&self.path, &self.project, &self.observed_fingerprint, true)
-                    .map_err(FlushError::Retry)?;
+                save_view_state_project(
+                    &self.path,
+                    &self.project,
+                    &self.observed_fingerprint,
+                    true,
+                )
+                .map_err(FlushError::Retry)?;
                 self.clear_pending();
             }
             return Ok(());

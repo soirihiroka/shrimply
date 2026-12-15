@@ -15,6 +15,7 @@ const LOGO_SIZE: f32 = 56.0;
 pub struct Metrics {
     pub size: Vec2,
     pub leading: bool,
+    pub header_height: f32,
     pub style: nori_ui::Style,
     pub text: TextOptions,
     pub fonts: ika::fonts::FontEpoch,
@@ -25,7 +26,7 @@ impl Metrics {
         // Pointer dispatch can request the same geometry outside composition.
         self.text.scope(|| {
             with_typography(self.style.typography(), || {
-                Layout::new(self.size, self.leading, self.style.header_style().height)
+                Layout::new(self.size, self.leading, self.header_height)
             })
         })
     }

@@ -9,10 +9,14 @@ pub(crate) fn is_empty(rect: Rect) -> bool {
 }
 
 pub(crate) fn transform_rect(transform: Affine2, rect: Rect) -> Rect {
-    Rect::from_min_max(
-        transform.transform_point2(rect.min),
-        transform.transform_point2(rect.max),
-    )
+    let corners = [
+        rect.min,
+        vec2(rect.max.x, rect.min.y),
+        rect.max,
+        vec2(rect.min.x, rect.max.y),
+    ]
+    .map(|p| transform.transform_point2(p));
+    quad_bounds(corners)
 }
 
 pub(crate) fn canvas_size(size: Vec2) -> [u32; 2] {
@@ -155,4 +159,87 @@ pub(crate) fn open_exit_progress(
         exit.sample(opened, 0., exit_elapsed)
     });
     (opened, progress, animating)
+}
+
+pub(crate) fn usable_quad(quad: [[f32; 2]; 4]) -> bool {
+    let [tl, tr, _, bl] = quad.map(Vec2::from);
+    quad.iter().flatten().all(|v| (0.0..=1.0).contains(v)) && (tr - tl).perp_dot(bl - tl) > 0.0
+}
+
+pub(crate) fn slice_quad([tl, tr, br, bl]: [Vec2; 4], s: f32, e: f32) -> [Vec2; 4] {
+    [
+        tl.lerp(tr, s),
+        tl.lerp(tr, e),
+        bl.lerp(br, e),
+        bl.lerp(br, s),
+    ]
+}
+
+pub(crate) fn quad_distance(quad: [Vec2; 4], point: Vec2) -> f32 {
+    let edges = (0..4).map(|i| (quad[i], quad[(i + 1) % 4]));
+    if edges
+        .clone()
+        .all(|(a, b)| (b - a).perp_dot(point - a) >= 0.0)
+    {
+        return 0.0;
+    }
+    edges
+        .map(|(a, b)| panko_geometry::distance_to_segment(point, a, b))
+        .fold(f32::INFINITY, f32::min)
+}
+
+pub(crate) fn line_band_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2) -> f32 {
+    let n = ((tr - tl) + (br - bl)).normalize_or_zero().perp();
+    let p = point.dot(n);
+    (tl.dot(n).min(tr.dot(n)) - p)
+        .max(p - bl.dot(n).max(br.dot(n)))
+        .max(0.0)
+}
+
+pub(crate) fn quad_bounds(quad: [Vec2; 4]) -> Rect {
+    let min = quad.into_iter().reduce(Vec2::min).unwrap_or(Vec2::ZERO);
+    let max = quad.into_iter().reduce(Vec2::max).unwrap_or(Vec2::ZERO);
+    Rect::from_min_max(min, max)
+}
+
+/// AOSP LocalFloatingToolbarPopup placement: prefer above selection with 8dp
+/// vertical margin and 16dp horizontal viewport margin; fall back below handles.
+pub(crate) fn floating_toolbar_bounds(
+    viewport: Rect,
+    anchor: Rect,
+    size: Vec2,
+    handle_clearance: f32,
+) -> Rect {
+    const V_MARGIN: f32 = 8.0;
+    const H_MARGIN: f32 = 16.0;
+    let min_x = viewport.left() + H_MARGIN;
+    let max_x = (viewport.right() - H_MARGIN - size.x).max(min_x);
+    let x = (anchor.center().x - size.x * 0.5).clamp(min_x, max_x);
+    let min_y = viewport.top() + V_MARGIN;
+    let max_y = (viewport.bottom() - V_MARGIN - size.y).max(min_y);
+    let above = anchor.top() - V_MARGIN - size.y;
+    let below = anchor.bottom() + handle_clearance + V_MARGIN;
+    let y = if above >= min_y {
+        above
+    } else if below <= max_y {
+        below
+    } else {
+        above.clamp(min_y, max_y)
+    };
+    Rect::from_min_size(vec2(x, y), size)
+}
+
+/// AOSP Magnifier placement: default_magnifier_vertical_offset (-42dp) above
+/// the source point, clamped within the visible viewport.
+pub(crate) fn magnifier_bounds(
+    viewport: Rect,
+    source: Vec2,
+    size: Vec2,
+    vertical_offset: f32,
+) -> Rect {
+    const MARGIN: f32 = 8.0;
+    let min = viewport.min + Vec2::splat(MARGIN);
+    let max = (viewport.max - Vec2::splat(MARGIN) - size).max(min);
+    let origin = (source + vec2(0.0, vertical_offset) - size * 0.5).clamp(min, max);
+    Rect::from_min_size(origin, size)
 }

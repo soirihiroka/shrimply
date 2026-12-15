@@ -3879,6 +3879,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "fontconfig-parser",
+ "harfrust",
  "parley",
  "serde",
  "shrimply-resource-pipeline",
@@ -5164,6 +5165,7 @@ dependencies = [
  "nori-theme",
  "panko",
  "panko-geometry",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -9016,6 +9018,7 @@ dependencies = [
  "ika",
  "ika-fonts",
  "nori-theme",
+ "nori-ui",
  "panko",
  "panko-geometry",
  "parley",
@@ -9032,7 +9035,6 @@ dependencies = [
  "shrimply-timeline-edit",
  "shrimply-video-recording",
  "shrimply-visual-core",
- "unicode-segmentation",
  "uuid",
 ]
 

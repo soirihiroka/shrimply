@@ -16,3 +16,4 @@ nori-signals.workspace = true
 nori-theme.workspace = true
 panko.workspace = true
 panko-geometry.workspace = true
+unicode-segmentation.workspace = true

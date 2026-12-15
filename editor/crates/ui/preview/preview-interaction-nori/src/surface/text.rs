@@ -53,7 +53,21 @@ impl Surface {
             .flatten()
     }
 
-    pub(super) fn text_at(&self, clock: Clock, layout: Layout, point: Vec2) -> bool {
+    pub fn recognized_text_mut(&mut self, clock: Clock) -> Option<&mut Selection> {
+        (!self.text_selection_blocked())
+            .then(|| self.text.selection_mut(clock))
+            .flatten()
+    }
+
+    pub fn select_all_text(&mut self, clock: Clock) -> bool {
+        let changed = self
+            .recognized_text_mut(clock)
+            .is_some_and(Selection::select_all);
+        self.frame_pending |= changed;
+        changed
+    }
+
+    pub fn text_at(&self, clock: Clock, layout: Layout, point: Vec2) -> bool {
         inside_text_preview(layout, point)
             && self
                 .recognized_text(clock)
@@ -70,24 +84,26 @@ impl Surface {
         layout: Layout,
         event: PointerEvent<'_>,
     ) -> Option<PreviewResponse> {
-        if self.text_selection_blocked() {
-            return None;
-        }
-        let is_text_input = |i: PointerInput| {
-            i.button == PointerButton::Primary
-                && matches!(i.tool, PointerTool::Mouse | PointerTool::Touch)
+        let is_mouse = |i: PointerInput| {
+            i.button == PointerButton::Primary && i.tool == PointerTool::Mouse
         };
         if self.selecting_text() {
             let redraw = match event {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
-                    if is_text_input(input) =>
+                    if is_mouse(input) =>
                 {
-                    if matches!(event, PointerEvent::End(_)) {
+                    let ended = matches!(event, PointerEvent::End(_));
+                    let changed = self.recognized_text_mut(clock).is_some_and(|s| {
+                        let moved = s.extend(layout.viewport, input.sample.position);
+                        if ended {
+                            s.end_drag();
+                        }
+                        moved
+                    });
+                    if ended {
                         self.sequence = PointerSequence::Idle;
                     }
-                    self.text
-                        .selection_mut(clock)
-                        .is_some_and(|s| s.extend(layout.viewport, input.sample.position))
+                    changed
                 }
                 PointerEvent::Cancel => {
                     self.sequence = PointerSequence::Idle;
@@ -105,7 +121,8 @@ impl Surface {
         if self.sequence != PointerSequence::Idle {
             return None;
         }
-        let selection = self.text.selection_mut(clock)?;
+        let selection = self.recognized_text_mut(clock)?;
+        selection.sync_geometry(layout.clip_rect, layout.viewport);
         match event {
             PointerEvent::Hover(input)
                 if inside_text_preview(layout, input.sample.position)
@@ -117,16 +134,17 @@ impl Surface {
                 })
             }
             PointerEvent::Begin(input)
-                if is_text_input(input)
+                if input.button == PointerButton::Primary
+                    && input.tool == PointerTool::Touch =>
+            {
+                self.frame_pending |= selection.clear();
+                None
+            }
+            PointerEvent::Begin(input)
+                if is_mouse(input)
                     && matches!(input.modifiers, Modifiers::NONE | Modifiers::SHIFT) =>
             {
                 let (extend, pos) = (input.modifiers == Modifiers::SHIFT, input.sample.position);
-                if input.tool == PointerTool::Touch
-                    && selection.contains_selection(layout.viewport, pos)
-                {
-                    self.sequence = PointerSequence::Text;
-                    return Some(PreviewResponse::handled());
-                }
                 self.frame_pending |= !extend && selection.clear();
                 if inside_text_preview(layout, pos)
                     && selection.begin(layout.viewport, pos, input.click_count, extend)

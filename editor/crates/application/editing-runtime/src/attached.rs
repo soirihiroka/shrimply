@@ -245,57 +245,62 @@ pub fn activate(path: &Path, project: &Project) {
         .is_some();
     let mut in_flight: Option<(ApplyChanges, Arc<Project>)> = None;
     let mut canonical_media = MediaRewrites::new();
-    project::activate_attached_project(project, path, remote, move |before, after, label, retry| {
-        let mut acknowledged = None;
-        if let Some((operation, sent)) = &mut in_flight {
-            let sent = sent.clone();
-            let result = publish(&target, operation);
-            if matches!(&result, Err(PublishError::Conflict(_))) {
+    project::activate_attached_project(
+        project,
+        path,
+        remote,
+        move |before, after, label, retry| {
+            let mut acknowledged = None;
+            if let Some((operation, sent)) = &mut in_flight {
+                let sent = sent.clone();
+                let result = publish(&target, operation);
+                if matches!(&result, Err(PublishError::Conflict(_))) {
+                    in_flight = None;
+                }
+                canonical_media.extend(result?);
+                acknowledged = Some(sent);
                 in_flight = None;
             }
-            canonical_media.extend(result?);
-            acknowledged = Some(sent);
-            in_flight = None;
-        }
-        let before = acknowledged.as_deref().unwrap_or(before);
-        if !canonical_media.is_empty() {
-            let paths = before.assets();
-            canonical_media.retain(|source, _| paths.iter().any(|a| a.path() == source));
-        }
-        let changes = if canonical_media.is_empty() {
-            ProjectChanges::between(before, after)
-        } else {
-            let (mut canonical_before, mut canonical_after) = (before.clone(), after.clone());
-            for project in [&mut canonical_before, &mut canonical_after] {
-                project.visit_assets_mut(|asset| {
-                    if let Some(reference) = canonical_media.get(asset.path()) {
-                        *asset = reference.clone().into();
-                    }
-                });
+            let before = acknowledged.as_deref().unwrap_or(before);
+            if !canonical_media.is_empty() {
+                let paths = before.assets();
+                canonical_media.retain(|source, _| paths.iter().any(|a| a.path() == source));
             }
-            ProjectChanges::between(&canonical_before, &canonical_after)
-        }
-        .map_err(|e| PublishError::Retry(e.to_string()))?;
-        if !changes.is_empty() {
-            let mut operation = ApplyChanges {
-                id: Uuid::new_v4(),
-                label: if label.is_empty() {
-                    "Edit project".into()
-                } else {
-                    label.to_owned()
-                },
-                changes,
-                replay: false,
-                asset_import_sources: after.asset_import_sources.clone(),
-            };
-            let result = publish(&target, &mut operation);
-            if retry && matches!(&result, Err(PublishError::Retry(_))) {
-                in_flight = Some((operation, Arc::new(after.clone())));
+            let changes = if canonical_media.is_empty() {
+                ProjectChanges::between(before, after)
+            } else {
+                let (mut canonical_before, mut canonical_after) = (before.clone(), after.clone());
+                for project in [&mut canonical_before, &mut canonical_after] {
+                    project.visit_assets_mut(|asset| {
+                        if let Some(reference) = canonical_media.get(asset.path()) {
+                            *asset = reference.clone().into();
+                        }
+                    });
+                }
+                ProjectChanges::between(&canonical_before, &canonical_after)
             }
-            canonical_media.extend(result?);
-        }
-        Ok(())
-    });
+            .map_err(|e| PublishError::Retry(e.to_string()))?;
+            if !changes.is_empty() {
+                let mut operation = ApplyChanges {
+                    id: Uuid::new_v4(),
+                    label: if label.is_empty() {
+                        "Edit project".into()
+                    } else {
+                        label.to_owned()
+                    },
+                    changes,
+                    replay: false,
+                    asset_import_sources: after.asset_import_sources.clone(),
+                };
+                let result = publish(&target, &mut operation);
+                if retry && matches!(&result, Err(PublishError::Retry(_))) {
+                    in_flight = Some((operation, Arc::new(after.clone())));
+                }
+                canonical_media.extend(result?);
+            }
+            Ok(())
+        },
+    );
 }
 
 fn publish(target: &Path, operation: &mut ApplyChanges) -> Result<MediaRewrites, PublishError> {

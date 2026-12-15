@@ -62,6 +62,7 @@ pub struct WindowHeader<'a> {
     buttons: Option<&'a WindowButtons>,
     style: HeaderStyle,
     regions: [Rect; 3],
+    native: Option<(f32, f32)>,
 }
 
 impl<'a> WindowHeader<'a> {
@@ -69,32 +70,47 @@ impl<'a> WindowHeader<'a> {
         size: Vec2,
         buttons: &'a WindowButtons,
         style: HeaderStyle,
-        native_inset: Option<f32>,
+        native_insets: Option<(f32, f32)>,
     ) -> Self {
         let (width, gap, inset, h) = (style.button_size.x, style.gap, style.inset, style.height);
         let bounds = Rect::from_min_size(Vec2::ZERO, vec2(size.x, h)).outset(vec2(-inset, 0.));
         let group =
             |n: usize| Item::fixed(vec2(n as f32 * width + n.saturating_sub(1) as f32 * gap, h));
-        let leading = native_inset.map_or_else(
-            || group(buttons.leading.len()),
-            |w| Item::fixed(vec2((w - inset).max(0.), h)),
+        let (leading, trailing) = native_insets.map_or_else(
+            || (group(buttons.leading.len()), group(buttons.trailing.len())),
+            |(l, r)| {
+                (
+                    Item::fixed(vec2((l - inset).max(0.), h)),
+                    Item::fixed(vec2((r - inset).max(0.), h)),
+                )
+            },
         );
-        let trailing = group(if native_inset.is_some() {
-            0
-        } else {
-            buttons.trailing.len()
-        });
         Self {
             size,
-            buttons: native_inset.is_none().then_some(buttons),
+            buttons: native_insets.is_none().then_some(buttons),
             style,
             regions: row(bounds, gap, [leading, Item::stretch(vec2(0., h)), trailing]),
+            native: native_insets,
         }
     }
 
     pub fn insets(&self) -> (f32, f32) {
+        if let Some((l, r)) = self.native {
+            return (l.clamp(0.0, self.size.x), r.clamp(0.0, self.size.x));
+        }
         let [left, _, right] = self.regions;
-        (left.right(), self.size.x - right.left())
+        (
+            if left.width() > 0.0 {
+                left.right()
+            } else {
+                0.0
+            },
+            if right.width() > 0.0 {
+                self.size.x - right.left()
+            } else {
+                0.0
+            },
+        )
     }
 
     pub fn title_bounds(

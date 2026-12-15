@@ -131,20 +131,18 @@ pub fn draw(
     let launcher_layout =
         matches!(app.screen, Screen::Launcher(_)).then(|| app.launcher_layout(size));
     let maximized = app.maximized() || window.native().fullscreen().is_some();
-    let buttons = prefs.buttons.for_header(theme.header_style());
-    let header_controls = nori_ui::WindowHeader::new(
-        size,
-        buttons,
-        theme.header_style(),
-        window.native_caption_inset(),
-    );
+    let header_style = app.header_style();
+    let native_caption = window.native_caption_insets();
+    let buttons = prefs.buttons.for_header(header_style);
+    let header_controls = nori_ui::WindowHeader::new(size, buttons, header_style, native_caption);
     let (leading, trailing) = header_controls.insets();
-    app.ui.controls.modal_top_inset = if matches!(
-        theme.header_style().caption,
-        nori_ui::theme::CaptionStyle::TrafficLights
-    ) && leading > 0.0
+    app.ui.controls.modal_top_inset = if native_caption.is_some_and(|(l, r)| l > 0.0 || r > 0.0)
+        || (matches!(
+            header_style.caption,
+            nori_ui::theme::CaptionStyle::TrafficLights
+        ) && leading > 0.0)
     {
-        theme.header_style().height
+        header_style.height
     } else {
         0.0
     };
@@ -162,15 +160,23 @@ pub fn draw(
     let chrome_key = (
         maximized,
         [
-            buttons.leading.len() as u8,
-            buttons.trailing.len() as u8,
+            if native_caption.is_some() {
+                0
+            } else {
+                buttons.leading.len() as u8
+            },
+            if native_caption.is_some() {
+                0
+            } else {
+                buttons.trailing.len() as u8
+            },
             u8::from(window.active()),
         ],
     );
     let draw_chrome = |ui: &mut Ui<'_>,
                        chrome: &mut Option<nori_ui::Layer<Action, (bool, [u8; 3])>>,
                        nodes: &mut Nodes| {
-        let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
+        let header = Rect::from_xywh(0., 0., size.x, header_style.height);
         ui.window_handle(header);
         nodes.push(("window.title", "drag-region", header));
         let layer = chrome
@@ -184,10 +190,10 @@ pub fn draw(
         ui.pointer = app.ui.pointer;
         ui.painter
             .rect_filled(content_bounds, 0., theme.colors.window_bg);
-        let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
+        let header = Rect::from_xywh(0., 0., size.x, header_style.height);
         #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &mut app.screen {
-            let mut preview = body(size, theme.header_style().height);
+            let mut preview = body(size, header_style.height);
             draw_chrome(&mut ui, &mut app.ui.chrome, &mut app.ui.nodes);
             {
                 let title = header_controls.title_bounds(0., 0., 0.);
@@ -279,7 +285,7 @@ pub fn draw(
             leading_reserved,
             trailing_reserved,
         );
-        let body = body(size, theme.header_style().height);
+        let body = body(size, header_style.height);
         match &mut app.screen {
             Screen::Launcher(model) => {
                 let launcher_layout = launcher_layout.expect("launcher has layout");
@@ -309,6 +315,7 @@ pub fn draw(
                 editor::Context {
                     size,
                     scale,
+                    header_height: header_style.height,
                     chrome: (leading, trailing),
                     gpu,
                     nodes: &mut app.ui.nodes,
@@ -543,6 +550,14 @@ pub fn draw(
             }
         }
     }
+    app.ui.text_toolbar_bounds = App::draw_active_text_overlay(
+        &app.screen,
+        app.ui.dialog.as_ref(),
+        app.ui.dropdown.as_ref(),
+        header_style.height,
+        &mut ui,
+        content_bounds,
+    );
     ui.finish(content_bounds);
     if let Some(action) = app.ui.restore_dropdown_focus.take().or(popup_focus) {
         ui.controls.focus(Some(action));

@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-portable = ["dep:parley", "dep:skrifa"]
+portable = ["dep:harfrust", "dep:parley", "dep:skrifa"]
 system = ["portable", "dep:fontconfig-parser"]
 catalog = ["system", "dep:flate2"]
 
 [dependencies]
 serde = { workspace = true, features = ["derive", "rc"] }
 shrimply-resource-pipeline.workspace = true
+harfrust = { version = "0.16", optional = true }
 parley = { workspace = true, optional = true, features = ["complex-scripts"] }
 skrifa = { version = "0.50", optional = true }
 flate2 = { workspace = true, optional = true }
