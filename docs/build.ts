@@ -5,7 +5,7 @@ import { playgroundMarkup, type PlaygroundMode } from "../editor/crates/ebi/web/
 import { bindings, ebiCodeTools, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { defaultLocale, localePrefix, locales, messages, type LocaleCode } from "./locales";
-import { movedPages, pageTree, sections } from "./navigation";
+import { pageTree, sections } from "./navigation";
 import { renderLanding, renderPage, type Heading } from "./page";
 
 export const source = import.meta.dir + "/source";
@@ -281,9 +281,6 @@ export async function renderSite() {
   }
 
   const englishPages = await renderLocalePages(defaultLocale);
-  for (const [from, to] of movedPages) {
-    if (!englishPages.has(to)) errors.push("Redirect from " + from + " points to missing page " + to);
-  }
 
   const localePages = new Map<LocaleCode, Map<string, RenderedPage>>([[defaultLocale, englishPages]]);
   for (const { code } of locales) {
@@ -297,18 +294,6 @@ export async function renderSite() {
   const powershell = englishPages.get("editor/windows")?.installCommands;
   const obtainium = englishPages.get("editor/android")?.obtainium;
   if (!flatpak || !homebrew || !powershell || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
-
-  const routes = new Map([...order, "search"].map((id) => [id, id] as const));
-  for (const [from, to] of movedPages) routes.set(from, to);
-  const redirects = new Map([...routes].flatMap(([id, to]) => {
-    const path = "/" + id;
-    const directory = path.endsWith("/index") ? path.slice(0, -5) : "";
-    const target = "/docs/" + to.replace(/(^|\/)index$/, "$1");
-    const aliases = [path, path + ".html", path + "/"];
-    if (directory && directory !== "/") aliases.push(directory, directory.slice(0, -1));
-    if (id !== to) aliases.push(...aliases.map((alias) => "/docs" + alias));
-    return aliases.map((alias) => [alias, target] as const);
-  }));
 
   const documents = new Map<string, string>();
   for (const { code: locale } of locales) {
@@ -341,7 +326,7 @@ export async function renderSite() {
       .map((file) => ["/docs/_ebi/pkg/" + file, playground + "/pkg/" + file] as const),
     ...[...icons].map(([name, path]) => ["/docs/_images/" + name, path] as const),
   ]);
-  return { documents, staticFiles, redirects, pageCount: englishPages.size, localeCount: locales.length };
+  return { documents, staticFiles, pageCount: englishPages.size, localeCount: locales.length };
 }
 
 async function bundleScripts() {
@@ -356,14 +341,13 @@ async function bundleScripts() {
 }
 
 if (import.meta.main) {
-  const [{ documents, staticFiles, redirects, pageCount, localeCount }, scripts] = await Promise.all([
+  const [{ documents, staticFiles, pageCount, localeCount }, scripts] = await Promise.all([
     renderSite(), bundleScripts(),
   ]);
   await rm(output, { recursive: true, force: true });
   await Promise.all([
     ...[...documents, ...scripts].map(([path, contents]) => Bun.write(output + path, contents)),
     ...[...staticFiles].map(([path, file]) => Bun.write(output + path, Bun.file(file))),
-    Bun.write(output + "/_redirects", [...redirects].map(([from, to]) => from + " " + to + " 301").join("\n") + "\n"),
   ]);
   console.log(`Prerendered ${pageCount} documentation pages across ${localeCount} languages into docs/build/docs`);
 }

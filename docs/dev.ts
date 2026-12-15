@@ -53,10 +53,9 @@ const server = await createServer({
         response.setHeader("Cache-Control", "no-store");
         try {
           const path = decodeURIComponent(url.pathname);
-          const { documents, staticFiles, redirects } = await (site ??= renderSite());
-          const redirect = redirects.get(path) ?? (documents.has(path + "/index.html") ? path + "/" : undefined);
-          if (redirect) {
-            response.writeHead(302, { Location: redirect + url.search }).end();
+          const { documents, staticFiles } = await (site ??= renderSite());
+          if (documents.has(path + "/index.html")) {
+            response.writeHead(302, { Location: path + "/" + url.search }).end();
             return;
           }
           const key = path.endsWith("/") ? path + "index.html" : path;

@@ -3,64 +3,46 @@ name: Publish documentation
 on:
   push:
     branches: [main]
-    # The browser runtime inputs also feed docs/ebi-runtime-key.ts.
-    paths: &inputs
-      - ".cargo/config.toml"
-      - ".github/actions/release-cache/**"
-      - ".github/workflows/docs.yml"
-      - ".gitmodules"
-      - "Cargo.toml"
-      - "core/Cargo.toml"
-      - "Makefile"
-      - "rust-toolchain.toml"
-      - "assets/icons/**"
-      - "editor/crates/ebi/Cargo.toml"
-      - "editor/crates/ebi/Cargo.lock"
-      - "editor/crates/ebi/Makefile"
-      - "editor/crates/ebi/web/**"
-      - "docs/**"
-      - "external/adwaita-icon-theme"
-      - "external/ffmpeg"
-      - "external/icon-development-kit"
-      - "vendor/libcodec/shrimply-video-codec/src/web.c"
-      - "editor/crates/ebi/crates/ebi-core/**"
-      - "editor/crates/ebi/crates/ebi-data/**"
-      - "editor/crates/ebi/crates/ebi-editor/**"
-      - "editor/crates/ebi/crates/ebi-lang/**"
-      - "editor/crates/ebi/crates/ebi-render/**"
-      - "editor/crates/ebi/crates/ebi-runtime/**"
-      - "editor/crates/ebi/crates/ebi-web/**"
-      - "editor/crates/gpu/slang/slang-build/**"
-      - "editor/crates/ika/Cargo.toml"
-      - "editor/crates/ika/src/**"
-      - "editor/crates/ika/build.rs"
-      - "editor/crates/ika/crates/ika-2d/**"
-      - "editor/crates/ika/crates/ika-animation/**"
-      - "editor/crates/ika/crates/ika-compositing/**"
-      - "core/crates/ika-fonts/**"
-      - "editor/crates/ika-icons/**"
-      - "editor/crates/ika/crates/ika-image/**"
-      - "editor/crates/ika/crates/ika-layout/**"
-      - "editor/crates/ika/crates/ika-video/Cargo.toml"
-      - "editor/crates/ika/crates/ika-video/Makefile"
-      - "editor/crates/ika/crates/ika-video/src/browser.rs"
-      - "editor/crates/ika/crates/ika-video/src/lib.rs"
-      - "editor/crates/ika/crates/ika-video/web/**"
-      - "editor/crates/ika/crates/ika-wgpu/**"
-      - "editor/crates/nori/**"
-      - "editor/crates/nori-theme/**"
-      - "core/crates/panko/Cargo.toml"
-      - "core/crates/panko/src/**"
-      - "core/crates/panko/build.rs"
-      - "core/crates/panko/crates/panko-core/**"
-      - "core/crates/panko/crates/panko-geometry/**"
-      - "core/crates/panko/crates/panko-interpolation/**"
-      - "core/crates/project-types/**"
-      - "core/crates/resource-pipeline/**"
-      - "vendor/libcodec/shrimply-prores/**"
+    paths-ignore: &outside-site
+      - "compute-server/**"
+      - "project-server/**"
+      - "packaging/android/**"
+      - "packaging/linux/**"
+      - "packaging/macos/**"
+      - "packaging/windows/**"
+      - "vendor/nonfree-codec/**"
+      - "editor/crates/binaries/editor-android/**"
+      - "editor/crates/ebi/crates/ebi-presenter/**"
+      - "editor/crates/ebi/editors/**"
+      - ".github/workflows/android.yml"
+      - ".github/workflows/blackmagic-codecs.yml"
+      - ".github/workflows/check.yml"
+      - ".github/workflows/compute-server.yml"
+      - ".github/workflows/ebi-extensions.yml"
+      - ".github/workflows/ebi-presenter.yml"
+      - ".github/workflows/flatpak.yml"
+      - ".github/workflows/macos.yml"
+      - ".github/workflows/nix.yml"
+      - ".github/workflows/nonfree-codecs.yml"
+      - ".github/workflows/project-server.yml"
+      - ".github/workflows/publish-zip.yml"
+      - ".github/workflows/update-homebrew.yml"
+      - ".github/workflows/windows.yml"
+      - "dev.shrimply.Shrimply.yml"
+      - "Dockerfile"
+      - "flake.nix"
+      - "flake.lock"
+      - "pkgs/**"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "DESIGN.md"
+      - "HUMANS.md"
+      - "AGENTS.md"
+      - "THIRDPARTY.md"
+      - "TODO.md"
   pull_request:
     branches: [main]
-    paths: *inputs
+    paths-ignore: *outside-site
   workflow_dispatch:
 
 permissions:
@@ -72,6 +54,8 @@ concurrency:
 
 env:
   TZ: UTC
+  CC_wasm32_unknown_unknown: clang-18
+  EMSDK_VERSION: "4.0.23"
 
 jobs:
   build:
@@ -80,9 +64,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
-    env:
-      CC_wasm32_unknown_unknown: clang-18
-      EMSDK_VERSION: "4.0.23"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -140,9 +121,81 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  editor:
+    if: github.repository == 'soirihiroka/shrimply' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+
+      - name: Fingerprint the web editor
+        id: runtime
+        run: |
+          key=$(bun docs/editor-web.ts --key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the packaged web editor
+        id: wasm
+        uses: ./.github/actions/release-cache
+        with:
+          scope: pages-nori-web
+          root: target/nori-web
+          paths: |
+            pages
+          key: ${{ steps.runtime.outputs.key }}
+
+      - name: Check out web editor inputs
+        if: steps.wasm.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/winit external/vtracer
+
+      - name: Free space for web editor build
+        if: steps.wasm.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Cache Cargo and compiler outputs
+        if: steps.wasm.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-cargo
+        with:
+          scope: nori-web
+
+      - name: Check the Wasm toolchain
+        if: steps.wasm.outputs.cache-hit != 'true'
+        run: |
+          clang-18 --version
+          rustup toolchain install --no-self-update
+
+      - uses: astral-sh/setup-uv@v7
+        if: steps.wasm.outputs.cache-hit != 'true'
+
+      - uses: emscripten-core/setup-emsdk@v15
+        if: steps.wasm.outputs.cache-hit != 'true'
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: Build and package the web editor
+        if: steps.wasm.outputs.cache-hit != 'true'
+        run: bun docs/editor-web.ts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-editor
+          path: target/nori-web/pages/
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
+    needs: [build, editor]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -150,6 +203,11 @@ jobs:
         with:
           name: documentation
           path: docs/build
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: web-editor
+          path: docs/build/editor
 
       - uses: oven-sh/setup-bun@v2
         with:

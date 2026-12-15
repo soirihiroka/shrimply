@@ -72,9 +72,8 @@ fn run_android_benchmark(spec: &str) {
             ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
         }
         let staged_token = out_dir.join("bench_server_token");
-        if let Ok(token_bytes) = std::fs::read(&staged_token)
-            && let Ok(cfg) = shrimply_path_core::config_directory()
-        {
+        if let Ok(token_bytes) = std::fs::read(&staged_token) {
+            let cfg = shrimply_path_core::config_directory();
             let dir = cfg.join("project-server-sessions");
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(

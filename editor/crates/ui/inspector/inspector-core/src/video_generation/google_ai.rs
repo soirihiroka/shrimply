@@ -13,9 +13,12 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
+const API_HOST: &str = "generativelanguage.googleapis.com";
 const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const FILE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const MAXIMUM_POLL_ATTEMPTS: usize = 240;
 const MAXIMUM_MEDIA_BYTES: usize = 20 * 1024 * 1024;
 const MAXIMUM_MODEL_PAGES: usize = 20;
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -90,6 +93,30 @@ fn http_client() -> &'static reqwest::Client {
             .build()
             .expect("Google AI HTTP client")
     })
+}
+
+fn report_progress(
+    cancellation: &CancellationToken,
+    on_progress: &mut impl FnMut(&str) -> bool,
+    message: &str,
+) -> Result<(), String> {
+    if !on_progress(message) {
+        cancellation.cancel();
+        return Err("Generation cancelled".into());
+    }
+    Ok(())
+}
+
+async fn sleep_cancellable(
+    duration: Duration,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
+    cancellation
+        .until_cancelled(async {
+            tokio::time::sleep(duration).await;
+            Ok(())
+        })
+        .await
 }
 
 fn api_error(status: reqwest::StatusCode, body: &[u8]) -> String {
@@ -220,6 +247,8 @@ fn classify_model(item: &Value) -> Option<CatalogEntry> {
         "realtime",
         "live",
         "genie",
+        "veo",
+        "native-audio",
         "tts",
         "transcribe",
         "embed",
@@ -278,6 +307,55 @@ fn classify_model(item: &Value) -> Option<CatalogEntry> {
     None
 }
 
+async fn execute_json(
+    req: reqwest::RequestBuilder,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Value, String> {
+    let send = async {
+        req.send()
+            .await
+            .map_err(|e| format!("Google AI request failed: {}", e.without_url()))
+    };
+    let response = match cancellation {
+        Some(token) => token.until_cancelled(send).await?,
+        None => send.await?,
+    };
+    let status = response.status();
+    let read = async {
+        response
+            .bytes()
+            .await
+            .map_err(|e| format!("Could not read Google AI response: {}", e.without_url()))
+    };
+    let bytes = match cancellation {
+        Some(token) => token.until_cancelled(read).await?,
+        None => read.await?,
+    };
+    if !status.is_success() {
+        return Err(api_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Google AI JSON response: {e}"))
+}
+
+async fn send_json(
+    method: reqwest::Method,
+    url: &str,
+    api_key: &str,
+    body: Option<&Value>,
+    cancellation: &CancellationToken,
+) -> Result<Value, String> {
+    let mut req = http_client()
+        .request(method, url)
+        .header("x-goog-api-key", api_key);
+    if let Some(body) = body {
+        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload);
+    }
+    execute_json(req, Some(cancellation)).await
+}
+
 pub(super) async fn list_models(api_key: String) -> Result<Vec<CatalogEntry>, String> {
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
@@ -286,25 +364,13 @@ pub(super) async fn list_models(api_key: String) -> Result<Vec<CatalogEntry>, St
     for _ in 0..MAXIMUM_MODEL_PAGES {
         let mut req = http_client()
             .get(format!("{API_BASE}/models"))
+            .timeout(MODEL_LIST_TIMEOUT)
             .header("x-goog-api-key", &api_key)
             .query(&[("pageSize", "1000")]);
         if let Some(token) = &page_token {
             req = req.query(&[("pageToken", token.as_str())]);
         }
-        let response = req
-            .send()
-            .await
-            .map_err(|e| format!("Google AI model list failed: {}", e.without_url()))?;
-        let status = response.status();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| format!("Could not read Google AI model list: {}", e.without_url()))?;
-        if !status.is_success() {
-            return Err(api_error(status, &bytes));
-        }
-        let body: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Invalid Google AI model list response: {e}"))?;
+        let body = execute_json(req, None).await?;
         if let Some(models) = body.get("models").and_then(Value::as_array) {
             for item in models {
                 if let Some(entry) = classify_model(item)
@@ -369,44 +435,6 @@ fn probe_generation_result(path: &Path) -> Result<GenerationResult, String> {
     })
 }
 
-async fn send_json(
-    method: reqwest::Method,
-    url: &str,
-    api_key: &str,
-    body: Option<&Value>,
-    cancellation: &CancellationToken,
-) -> Result<Value, String> {
-    let mut req = http_client()
-        .request(method, url)
-        .header("x-goog-api-key", api_key);
-    if let Some(body) = body {
-        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-        req = req
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(payload);
-    }
-    let response = cancellation
-        .until_cancelled(async {
-            req.send()
-                .await
-                .map_err(|e| format!("Google AI request failed: {}", e.without_url()))
-        })
-        .await?;
-    let status = response.status();
-    let bytes = cancellation
-        .until_cancelled(async {
-            response
-                .bytes()
-                .await
-                .map_err(|e| format!("Could not read Google AI response: {}", e.without_url()))
-        })
-        .await?;
-    if !status.is_success() {
-        return Err(api_error(status, &bytes));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Google AI JSON response: {e}"))
-}
-
 async fn run_interaction(
     api_key: &str,
     body: &Value,
@@ -414,10 +442,7 @@ async fn run_interaction(
     mut on_progress: impl FnMut(&str) -> bool,
     progress_label: &str,
 ) -> Result<Value, String> {
-    if !on_progress(progress_label) {
-        cancellation.cancel();
-        return Err("Generation cancelled".into());
-    }
+    report_progress(cancellation, &mut on_progress, progress_label)?;
     let endpoint = format!("{API_BASE}/interactions");
     let mut interaction = send_json(
         reqwest::Method::POST,
@@ -428,26 +453,26 @@ async fn run_interaction(
     )
     .await?;
 
+    let mut attempts = 0;
     while interaction.get("status").and_then(Value::as_str) == Some("in_progress") {
         if let Some(message) = interaction_error(&interaction) {
             return Err(format!("Google AI error: {message}"));
         }
-        let id = interaction
+        if attempts >= MAXIMUM_POLL_ATTEMPTS {
+            return Err("Google AI generation timed out".into());
+        }
+        attempts += 1;
+        let raw_id = interaction
             .get("id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or("Google AI did not return an interaction ID")?
+            .ok_or("Google AI did not return an interaction ID")?;
+        let id = raw_id
+            .strip_prefix("interactions/")
+            .unwrap_or(raw_id)
             .to_owned();
-        if !on_progress(progress_label) {
-            cancellation.cancel();
-            return Err("Generation cancelled".into());
-        }
-        cancellation
-            .until_cancelled(async {
-                tokio::time::sleep(POLL_INTERVAL).await;
-                Ok(())
-            })
-            .await?;
+        report_progress(cancellation, &mut on_progress, progress_label)?;
+        sleep_cancellable(POLL_INTERVAL, cancellation).await?;
         let poll_url = format!("{API_BASE}/interactions/{id}");
         interaction =
             send_json(reqwest::Method::GET, &poll_url, api_key, None, cancellation).await?;
@@ -457,11 +482,11 @@ async fn run_interaction(
         return Err(format!("Google AI error: {message}"));
     }
     match interaction.get("status").and_then(Value::as_str) {
-        Some("failed") => return Err("Google AI generation failed".into()),
-        Some("cancelled") => return Err("Generation cancelled".into()),
-        _ => {}
+        Some("completed") | None => Ok(interaction),
+        Some("cancelled") => Err("Generation cancelled".into()),
+        Some("failed") => Err("Google AI generation failed".into()),
+        Some(status) => Err(format!("Google AI generation ended with status: {status}")),
     }
-    Ok(interaction)
 }
 
 fn extract_step_media<'a>(
@@ -509,13 +534,22 @@ fn extract_step_media<'a>(
     None
 }
 
+fn is_google_ai_url(uri: &str) -> bool {
+    reqwest::Url::parse(uri)
+        .ok()
+        .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some(API_HOST))
+}
+
 fn files_api_id(uri: &str) -> Option<&str> {
-    let (_, rest) = uri.split_once("files/")?;
-    let id = rest
-        .split([':', '?', '/'])
-        .next()
-        .filter(|s| !s.is_empty())?;
-    Some(id)
+    let rest = if let Some(rest) = uri.strip_prefix("files/") {
+        rest
+    } else if is_google_ai_url(uri) {
+        let (_, rest) = uri.split_once("/files/")?;
+        rest
+    } else {
+        return None;
+    };
+    rest.split([':', '?', '/']).next().filter(|s| !s.is_empty())
 }
 
 async fn write_media(
@@ -527,12 +561,9 @@ async fn write_media(
 ) -> Result<(), String> {
     match payload {
         MediaPayload::Uri { uri, .. } => {
-            if !on_progress("Downloading media from Google AI…") {
-                cancellation.cancel();
-                return Err("Generation cancelled".into());
-            }
             let download_url = if let Some(file_id) = files_api_id(uri) {
                 let status_url = format!("{API_BASE}/files/{file_id}");
+                let mut attempts = 0;
                 loop {
                     let meta = send_json(
                         reqwest::Method::GET,
@@ -544,19 +575,22 @@ async fn write_media(
                     .await?;
                     match meta.get("state").and_then(Value::as_str) {
                         Some("FAILED") => {
-                            return Err("Google AI failed to prepare generated media".into());
+                            let detail = interaction_error(&meta).unwrap_or_else(|| {
+                                "Google AI failed to prepare generated media".into()
+                            });
+                            return Err(detail);
                         }
                         Some("PROCESSING") => {
-                            if !on_progress("Finalizing media on Google AI…") {
-                                cancellation.cancel();
-                                return Err("Generation cancelled".into());
+                            if attempts >= MAXIMUM_POLL_ATTEMPTS {
+                                return Err("Google AI timed out preparing generated media".into());
                             }
-                            cancellation
-                                .until_cancelled(async {
-                                    tokio::time::sleep(FILE_POLL_INTERVAL).await;
-                                    Ok(())
-                                })
-                                .await?;
+                            attempts += 1;
+                            report_progress(
+                                cancellation,
+                                &mut on_progress,
+                                "Finalizing media on Google AI…",
+                            )?;
+                            sleep_cancellable(FILE_POLL_INTERVAL, cancellation).await?;
                         }
                         _ => break,
                     }
@@ -565,16 +599,20 @@ async fn write_media(
             } else {
                 uri.to_owned()
             };
+            report_progress(
+                cancellation,
+                &mut on_progress,
+                "Downloading media from Google AI…",
+            )?;
+            let mut req = http_client().get(&download_url);
+            if is_google_ai_url(&download_url) {
+                req = req.header("x-goog-api-key", api_key);
+            }
             let mut download = cancellation
                 .until_cancelled(async {
-                    http_client()
-                        .get(&download_url)
-                        .header("x-goog-api-key", api_key)
-                        .send()
-                        .await
-                        .map_err(|e| {
-                            format!("Could not download generated media: {}", e.without_url())
-                        })
+                    req.send().await.map_err(|e| {
+                        format!("Could not download generated media: {}", e.without_url())
+                    })
                 })
                 .await?;
             let status = download.status();
@@ -766,7 +804,13 @@ pub(super) async fn generate_video(
 }
 
 fn audio_extension_for_mime(mime: &str) -> &str {
-    match mime.split(';').next().unwrap_or("").trim() {
+    let media_type = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match media_type.as_str() {
         "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
         "audio/ogg" | "audio/opus" | "audio/ogg_opus" => "ogg",
         "audio/flac" => "flac",
@@ -793,7 +837,6 @@ pub(super) async fn generate_audio(
         "model": model_id,
         "input": build_input(prompt, &images)?,
         "response_format": { "type": "audio" },
-        "store": false,
     });
 
     let response = run_interaction(

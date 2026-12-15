@@ -1,69 +1,20 @@
-import { chmod, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { EbiCodeTools } from "../editor/crates/ebi/web/code-highlight";
 import { ebiRuntimeKey } from "./ebi-runtime-key";
+import { ensureWasmTarget, findBindgen, run } from "./wasm-tools";
 
 const workspace = resolve(import.meta.dir, "../editor/crates/ebi");
-const target = "wasm32-unknown-unknown";
 const output = join(workspace, "target", "docs-web");
 const pkg = join(output, "pkg");
 
-function command(args: string[]) {
-  return Bun.spawnSync(args, { cwd: workspace, stderr: "inherit" });
-}
-
-async function run(args: string[], error: string) {
-  const command = Bun.spawn(args, { cwd: workspace, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-  if (await command.exited !== 0) throw new Error(error);
-}
-
-async function findBindgen() {
-  const lock = await Bun.file(join(workspace, "Cargo.lock")).text();
-  const version = lock.match(/^name = "wasm-bindgen"\nversion = "([^"]+)"/m)?.[1];
-  if (!version) throw new Error("Missing the locked wasm-bindgen version");
-
-  const installed = Bun.env.WASM_BINDGEN ?? Bun.which("wasm-bindgen");
-  if (installed && command([installed, "--version"]).stdout.toString().trim() === "wasm-bindgen " + version) {
-    return installed;
-  }
-
-  const platform = {
-    "linux-x64": "x86_64-unknown-linux-musl",
-    "linux-arm64": "aarch64-unknown-linux-gnu",
-    "darwin-x64": "x86_64-apple-darwin",
-    "darwin-arm64": "aarch64-apple-darwin",
-  }[process.platform + "-" + process.arch];
-  if (!platform || Bun.env.WASM_BINDGEN) {
-    throw new Error("The docs build requires wasm-bindgen " + version);
-  }
-
-  const directory = join(workspace, "target", "web-tools", version);
-  const binary = join(directory, "wasm-bindgen");
-  if (await Bun.file(binary).exists()) return binary;
-  const archiveName = "wasm-bindgen-" + version + "-" + platform;
-  const response = await fetch("https://github.com/wasm-bindgen/wasm-bindgen/releases/download/" + version + "/" + archiveName + ".tar.gz");
-  if (!response.ok) throw new Error("Could not download wasm-bindgen " + version + " (HTTP " + response.status + ")");
-  const archive = new Bun.Archive(await response.arrayBuffer());
-  const file = (await archive.files("**/wasm-bindgen")).get(archiveName + "/wasm-bindgen");
-  if (!file) throw new Error("The wasm-bindgen archive did not contain its CLI");
-  await mkdir(directory, { recursive: true });
-  const temporary = binary + "." + process.pid;
-  await Bun.write(temporary, file);
-  await chmod(temporary, 0o755);
-  await rename(temporary, binary);
-  return binary;
-}
-
 async function buildRuntime() {
-  const targetLibdir = command(["rustc", "--print", "target-libdir", "--target", target]);
-  if (!targetLibdir.success) throw new Error("Could not locate the Ebi Rust toolchain");
-  const libraries = await readdir(targetLibdir.stdout.toString().trim()).catch(() => []);
-  if (!libraries.some((file) => file.startsWith("libstd-"))) {
-    await run(["rustup", "target", "add", target], "Could not install the Ebi WebAssembly target");
-  }
+  await ensureWasmTarget(workspace, "Ebi");
+  const bindgen = await findBindgen(join(workspace, "Cargo.lock"), join(workspace, "target", "web-tools"), workspace);
   await run(
-    ["make", "web-bindings", "web-video", "WEB_OUTPUT=" + output, "WASM_BINDGEN=" + await findBindgen()],
+    ["make", "web-bindings", "web-video", "WEB_OUTPUT=" + output, "WASM_BINDGEN=" + bindgen],
+    workspace,
     "Could not build the Ebi WebAssembly runtime",
   );
 
