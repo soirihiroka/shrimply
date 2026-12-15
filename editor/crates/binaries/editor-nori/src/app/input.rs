@@ -1829,7 +1829,6 @@ impl App {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn catch_trackpad(&mut self) {
         let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
         if was_momentum || self.ui.trackpad.is_none() {

@@ -122,9 +122,10 @@ impl ScaleStyle {
                 let glass = GlassHandleStyle::SLIDER;
                 style.thickness = 6.;
                 style.fine_thickness = 8.;
-                style.track = palette
-                    .foreground
-                    .alpha_multiply(if palette.dark { 0.18 } else { 0.10 });
+                style.track =
+                    palette
+                        .foreground
+                        .alpha_multiply(if palette.dark { 0.18 } else { 0.10 });
                 style.highlight = palette.primary;
                 style.size = glass.size(press);
                 // Reserve the expanded thumb once. Pressing must never move its center.

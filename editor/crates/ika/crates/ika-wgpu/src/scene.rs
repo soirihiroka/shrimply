@@ -1402,8 +1402,7 @@ impl GpuRenderer {
                             opacity,
                             (child_target.origin, view),
                         )?;
-                        let screen_bounds =
-                            materials::region_rect_in_pass(region, child_region, 2);
+                        let screen_bounds = materials::region_rect_in_pass(region, child_region, 2);
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
                             kind: DrawKind::Material(Box::new(prepared)),

@@ -175,20 +175,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// Give a related set of toolbar actions one shared glass surface that
     /// zooms together with its icons on press, while keeping each button's
     /// pointer, keyboard and accessibility target independent.
-    pub fn action_group(
-        &mut self,
-        bounds: Rect,
-        draw: impl FnOnce(&mut Self, Radius),
-    ) {
+    pub fn action_group(&mut self, bounds: Rect, draw: impl FnOnce(&mut Self, Radius)) {
         if !self.theme.header_style().glass_actions {
             draw(self, Radius::Style);
             return;
         }
         let surface_hit = self.surface_bounds(self.hit_bounds(bounds));
-        let owns_capture = self
-            .controls
-            .captured_bounds()
-            .is_some_and(|target| !crate::math::is_empty(crate::math::clipped(target, Some(surface_hit))));
+        let owns_capture = self.controls.captured_bounds().is_some_and(|target| {
+            !crate::math::is_empty(crate::math::clipped(target, Some(surface_hit)))
+        });
         let pressed = self.is_interactive()
             && self.controls.is_top_modal()
             && self.pointer.pressed

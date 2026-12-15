@@ -356,17 +356,14 @@ fn navigation(
         ui.painter.rect_filled(area, 0., background);
     }
     let header_action = panel.header_action.filter(|_| detail.is_some());
-    let response = header_action.map_or(
-        nori_ui::SheetResponse::Close(Action::Dismiss),
-        |index| {
-            let choice = &dialog.choices[index];
-            let label = ui.scratch.text(&choice.label);
-            nori_ui::SheetResponse::Secondary {
-                dismiss: Action::Dismiss,
-                action: Button::new(label, Action::Choice(index)).disabled(!choice.enabled),
-            }
-        },
-    );
+    let response = header_action.map_or(nori_ui::SheetResponse::Close(Action::Dismiss), |index| {
+        let choice = &dialog.choices[index];
+        let label = ui.scratch.text(&choice.label);
+        nori_ui::SheetResponse::Secondary {
+            dismiss: Action::Dismiss,
+            action: Button::new(label, Action::Choice(index)).disabled(!choice.enabled),
+        }
+    });
     let show_detail = detail.is_some();
     let mut sheet = nori_ui::Sheet::with_content(
         ui,
@@ -376,15 +373,7 @@ fn navigation(
         response,
         |ui, content, edge_insets| {
             if show_detail {
-                draw_sheet_page(
-                    dialog,
-                    ui,
-                    bounds,
-                    content,
-                    edge_insets,
-                    appearance,
-                    false,
-                );
+                draw_sheet_page(dialog, ui, bounds, content, edge_insets, appearance, false);
             }
         },
     );

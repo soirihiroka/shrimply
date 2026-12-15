@@ -591,7 +591,8 @@ impl VirtualList {
         self.momentum_absorbed = false;
         self.velocity.clear();
         if let Some(bounce) = self.bounce.take() {
-            let current = bounce.sample(Instant::now().saturating_duration_since(bounce.started_at));
+            let current =
+                bounce.sample(Instant::now().saturating_duration_since(bounce.started_at));
             self.rebound = Transition::new(f64::from(current));
         }
     }

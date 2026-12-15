@@ -50,11 +50,13 @@ pub(super) fn draw(
         nori_ui::ScrollView::new(source_viewport).overlay(ui, sources);
     }
     projects.set_scroll_behavior(behavior);
-    projects.set_refresh_rest(if behavior.displace_content && refreshing && projects.offset() <= 1.0 {
-        layout.source_stride
-    } else {
-        0.0
-    });
+    projects.set_refresh_rest(
+        if behavior.displace_content && refreshing && projects.offset() <= 1.0 {
+            layout.source_stride
+        } else {
+            0.0
+        },
+    );
     ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
     let rev = *projects_rev;

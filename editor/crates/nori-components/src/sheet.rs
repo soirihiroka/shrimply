@@ -66,14 +66,7 @@ impl Sheet {
         hide_title: bool,
         response: SheetResponse<'_, A>,
     ) -> Self {
-        Self::with_content(
-            ui,
-            bounds,
-            detail,
-            hide_title,
-            response,
-            |_, _, _| {},
-        )
+        Self::with_content(ui, bounds, detail, hide_title, response, |_, _, _| {})
     }
 
     /// Paint sheet content before floating chrome so Liquid Glass scroll views

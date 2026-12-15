@@ -338,8 +338,8 @@ fn macos_glass_settings() -> nori_ui::theme::GlassSettings {
     } else {
         0.0
     };
-    let reduce_transparency = NSWorkspace::sharedWorkspace()
-        .accessibilityDisplayShouldReduceTransparency();
+    let reduce_transparency =
+        NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency();
     nori_ui::theme::GlassSettings {
         tint,
         reduce_transparency,

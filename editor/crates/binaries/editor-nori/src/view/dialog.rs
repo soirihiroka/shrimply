@@ -39,29 +39,29 @@ pub(super) fn draw(
             modal(dialog, vec2(720., 460.))
                 .opaque()
                 .show(ui, body, pointer, |ui, panel| {
-                dialog.modal_bounds = Some(ui.surface_bounds(panel));
-                let Some(view) = &mut dialog.expression else {
-                    return;
-                };
-                let index = view.index;
-                let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
-                nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
-                let rect = sheet.content;
-                let id = Action::Code(crate::editor::code::CodeId::Expression(index));
-                if dialog.closed_at.is_some() {
-                    view.layer.paint_last(ui, rect.min);
-                } else if let Some(expr) = editor
-                    .inspector_state
-                    .graphs
-                    .expressions
-                    .active
-                    .get_mut(&index)
-                {
-                    view.layer.draw(ui, rect, &(), |ui, rect| {
-                        expr.field.show(ui, rect, id, "Expression")
-                    });
-                }
-            });
+                    dialog.modal_bounds = Some(ui.surface_bounds(panel));
+                    let Some(view) = &mut dialog.expression else {
+                        return;
+                    };
+                    let index = view.index;
+                    let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
+                    nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
+                    let rect = sheet.content;
+                    let id = Action::Code(crate::editor::code::CodeId::Expression(index));
+                    if dialog.closed_at.is_some() {
+                        view.layer.paint_last(ui, rect.min);
+                    } else if let Some(expr) = editor
+                        .inspector_state
+                        .graphs
+                        .expressions
+                        .active
+                        .get_mut(&index)
+                    {
+                        view.layer.draw(ui, rect, &(), |ui, rect| {
+                            expr.field.show(ui, rect, id, "Expression")
+                        });
+                    }
+                });
         }
         return;
     }

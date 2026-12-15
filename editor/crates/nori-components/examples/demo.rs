@@ -19,10 +19,9 @@ use nori_components::{
     AlertDialog, Button, ButtonStyle, CheckButton, ComboRow, ControlEvent, Controls, Dispatch,
     Dropdown, DropdownOption, DropdownState, Expander, Frame, Icon, Label, ListItem, Modal,
     ModalState, Pointer, Progress, PropertyLayout, PropertyRow, Readout, RecycledList,
-    ResolvedTheme, Role,
-    RowGroup, ScrollView, ScrollViewEffects, Sheet, SheetResponse, SidebarItem, SpinRow, Spinner,
-    SplitView,
-    Style, Switch, TextField, Theme, ToggleGroup, ToolRail, ValueRow,
+    ResolvedTheme, Role, RowGroup, ScrollView, ScrollViewEffects, Sheet, SheetResponse,
+    SidebarItem, SpinRow, Spinner, SplitView, Style, Switch, TextField, Theme, ToggleGroup,
+    ToolRail, ValueRow,
     button::Radius,
     canvas::{FontId, Rect, Vec2, vec2, with_typography},
     dropdown::DropdownKey,
@@ -397,7 +396,11 @@ impl Default for DemoState {
             status: format!(
                 "Froster {:.0}% · Reduce Transparency: {}",
                 glass.tint * 100.0,
-                if glass.reduce_transparency { "On" } else { "Off" }
+                if glass.reduce_transparency {
+                    "On"
+                } else {
+                    "Off"
+                }
             ),
         }
     }
@@ -489,7 +492,9 @@ impl DemoState {
             .map(|e| e.text().trim().to_ascii_lowercase())
             .unwrap_or_default();
         dropdown.filtered = (0..SEARCH_PRESETS.len())
-            .filter(|&i| query.is_empty() || SEARCH_PRESETS[i].to_ascii_lowercase().contains(&query))
+            .filter(|&i| {
+                query.is_empty() || SEARCH_PRESETS[i].to_ascii_lowercase().contains(&query)
+            })
             .collect();
         dropdown.state.reset_results();
     }
@@ -618,7 +623,9 @@ impl DemoState {
                 self.status = format!("Export progress -> {:.0}%", self.slider_main * 100.0);
             }
             Action::Card(i) => self.status = format!("Opened Project Card #{}", i + 1),
-            Action::CardMenu(i) => self.open_dropdown(DropdownKind::CardMenu(i), Action::CardMenu(i)),
+            Action::CardMenu(i) => {
+                self.open_dropdown(DropdownKind::CardMenu(i), Action::CardMenu(i))
+            }
             Action::DropdownClearSearch => {
                 if let Some(dropdown) = &mut self.dropdown
                     && let Some(search) = dropdown.state.search.as_deref_mut()
@@ -1177,12 +1184,14 @@ fn draw_project_card(ui: &mut Frame<'_, Action, ResolvedTheme>, idx: usize, card
     ui.draw(
         ListItem::new(&title, Action::Card(idx))
             .subtitle(subtitles[idx % subtitles.len()])
-            .leading(move |ui: &mut Frame<'_, Action, ResolvedTheme>, slot: Rect| {
-                let box_rect = Rect::from_center_size(slot.center(), vec2(32.0, 32.0));
-                ui.painter.rect_filled(box_rect, 8.0, badge);
-                let icon_rect = Rect::from_center_size(slot.center(), vec2(16.0, 16.0));
-                nori_components::icon(&ui.painter, icon_name, icon_rect, Color::WHITE);
-            })
+            .leading(
+                move |ui: &mut Frame<'_, Action, ResolvedTheme>, slot: Rect| {
+                    let box_rect = Rect::from_center_size(slot.center(), vec2(32.0, 32.0));
+                    ui.painter.rect_filled(box_rect, 8.0, badge);
+                    let icon_rect = Rect::from_center_size(slot.center(), vec2(16.0, 16.0));
+                    nori_components::icon(&ui.painter, icon_name, icon_rect, Color::WHITE);
+                },
+            )
             .trailing(
                 Button::new("Card Options", Action::CardMenu(idx))
                     .tooltip("Card Context Menu")
@@ -1225,8 +1234,12 @@ fn draw_sidebar(
         for section in Section::ALL {
             let slot = Rect::from_xywh(area.left() + 8.0, y, area.width() - 16.0, 34.0);
             ui.draw(
-                SidebarItem::new(section.title(), Action::SelectSection(section), section.icon())
-                    .selected(section == active),
+                SidebarItem::new(
+                    section.title(),
+                    Action::SelectSection(section),
+                    section.icon(),
+                )
+                .selected(section == active),
                 slot,
             );
             y += 38.0;
@@ -1240,7 +1253,11 @@ fn draw_sidebar(
     );
     Label::new("Drag divider to resize SplitView")
         .font(FontId::supporting())
-        .paint_row(&ui.painter, footer, ui.colors().on_sidebar.alpha_multiply(0.50));
+        .paint_row(
+            &ui.painter,
+            footer,
+            ui.colors().on_sidebar.alpha_multiply(0.50),
+        );
 }
 
 fn draw_transport_group(
@@ -1302,7 +1319,11 @@ fn draw_top_bar(
     let sidebar_btn = Rect::from_xywh(left_x, y, item_h, item_h);
     ui.draw(
         Button::new("Toggle Sidebar", Action::ToggleSidebar)
-            .tooltip(if sidebar_open { "Hide Sidebar" } else { "Show Sidebar" })
+            .tooltip(if sidebar_open {
+                "Hide Sidebar"
+            } else {
+                "Show Sidebar"
+            })
             .style(ButtonStyle::ACTION)
             .radius(Radius::Full)
             .child(Icon::new("sidebar-show-symbolic")),
@@ -1324,15 +1345,13 @@ fn draw_top_bar(
     let search_w = (sheet_rect.left() - 8.0 - search_left).clamp(110.0, 240.0);
     let search_rect = Rect::from_xywh(sheet_rect.left() - 8.0 - search_w, y, search_w, item_h);
 
-    TextField::new(search)
-        .placeholder("Search")
-        .show_search(
-            ui,
-            search_rect,
-            Action::Search,
-            Action::ClearSearch,
-            "Search components",
-        );
+    TextField::new(search).placeholder("Search").show_search(
+        ui,
+        search_rect,
+        Action::Search,
+        Action::ClearSearch,
+        "Search components",
+    );
 
     ui.draw(
         Button::new("Open Sheet", Action::OpenSheet)
@@ -1352,7 +1371,11 @@ fn draw_top_bar(
     );
     ui.draw(
         Button::new("Toggle Tool Rail", Action::ToggleToolRail)
-            .tooltip(if tool_rail_open { "Hide Tool Rail" } else { "Show Tool Rail" })
+            .tooltip(if tool_rail_open {
+                "Hide Tool Rail"
+            } else {
+                "Show Tool Rail"
+            })
             .style(ButtonStyle::ACTION)
             .radius(Radius::Full)
             .child(Icon::new("sidebar-show-right-symbolic")),
@@ -1376,7 +1399,11 @@ fn draw_bottom_bar(
         ui,
         group_rect,
         playing,
-        [Action::BottomBack, Action::BottomPlay, Action::BottomForward],
+        [
+            Action::BottomBack,
+            Action::BottomPlay,
+            Action::BottomForward,
+        ],
     );
 
     let scrub_pill = Rect::from_min_max(
@@ -1389,7 +1416,10 @@ fn draw_bottom_bar(
     let tc_w = 128.0;
     let slider_rect = Rect::from_min_max(
         vec2(scrub_pill.left() + 14.0, scrub_pill.top()),
-        vec2((scrub_pill.right() - tc_w - 10.0).max(scrub_pill.left() + 40.0), scrub_pill.bottom()),
+        vec2(
+            (scrub_pill.right() - tc_w - 10.0).max(scrub_pill.left() + 40.0),
+            scrub_pill.bottom(),
+        ),
     );
     ui.draw(
         Scale::new("Playback Scrub", Action::BottomScrub, scrub),
@@ -1550,7 +1580,11 @@ fn draw_scroll_content(
     let section_heading = |ui: &Frame<'_, Action, ResolvedTheme>, y: f32, text: &str| {
         Label::new(text)
             .font(FontId::supporting().semibold())
-            .paint_row(&ui.painter, Rect::from_xywh(x0, y, content_width, 20.0), muted_fg);
+            .paint_row(
+                &ui.painter,
+                Rect::from_xywh(x0, y, content_width, 20.0),
+                muted_fg,
+            );
     };
 
     view.clip(ui, |ui, content| {
@@ -2376,12 +2410,12 @@ impl ApplicationHandler for App {
                                 entry.press(rect, point, 1, false);
                             }
                             self.state.controls.focus(Some(action));
-                        } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
+                        } else if let Some(value) =
+                            self.state.controls.drag_slider(point, false, 0.1)
+                        {
                             self.state.apply_slider(action, value);
                         }
-                    } else if !pressed
-                        && let Some(entry) = self.state.active_text_entry()
-                    {
+                    } else if !pressed && let Some(entry) = self.state.active_text_entry() {
                         entry.release();
                     }
                     self.handle_dispatch(dispatch);
@@ -2432,9 +2466,12 @@ impl ApplicationHandler for App {
                     if input == ScrollInput::Gesture && phase != TouchPhase::Cancelled {
                         self.state.sidebar_scroll.scroll(dy, false);
                     } else if input == ScrollInput::Wheel {
-                        self.state
-                            .sidebar_scroll
-                            .scroll_view(dy, behavior, ScrollInput::Wheel, false);
+                        self.state.sidebar_scroll.scroll_view(
+                            dy,
+                            behavior,
+                            ScrollInput::Wheel,
+                            false,
+                        );
                     }
                     if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                         let _ = self
@@ -2653,7 +2690,10 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let scale = host.native().scale_factor() as f32;
-                let logical = vec2(physical.width as f32 / scale, physical.height as f32 / scale);
+                let logical = vec2(
+                    physical.width as f32 / scale,
+                    physical.height as f32 / scale,
+                );
                 let caption_inset = host
                     .native_caption_insets()
                     .map_or(0.0, |(leading, _)| leading);
@@ -2700,7 +2740,10 @@ impl ApplicationHandler for App {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--snapshot") {
-        let path = args.get(pos + 1).map(String::as_str).unwrap_or("target/demo.png");
+        let path = args
+            .get(pos + 1)
+            .map(String::as_str)
+            .unwrap_or("target/demo.png");
         let mut state = DemoState::default();
         state.dark = args.iter().any(|a| a == "--dark");
         state.simulate_unfocused = args.iter().any(|a| a == "--unfocused");

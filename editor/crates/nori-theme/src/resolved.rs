@@ -144,8 +144,8 @@ impl ResolvedTheme {
         };
         colors.window_bg = Color::<f32>::BLACK.alpha_multiply(0.7);
         colors.window_fg = Color::<f32>::WHITE.alpha_multiply(0.9);
-        let mut resolved = Self::from_tokens(self.style, tokens, colors)
-            .with_glass_settings(self.glass);
+        let mut resolved =
+            Self::from_tokens(self.style, tokens, colors).with_glass_settings(self.glass);
         if !self.active_window {
             // `colors.headerbar_fg` was inherited from `self.colors` (already dimmed);
             // avoid dimming it a second time when re-applying inactive roles.
@@ -171,11 +171,8 @@ impl ResolvedTheme {
                 // macOS unfocused windows desaturate accent-colored controls
                 // (switches, slider fills, checkboxes, segments).
                 let muted = crate::rgb(if self.colors.dark { 0x5a5a5e } else { 0xb9b9bd });
-                let on_muted = Color::<f32>::WHITE.alpha_multiply(if self.colors.dark {
-                    0.88
-                } else {
-                    0.96
-                });
+                let on_muted =
+                    Color::<f32>::WHITE.alpha_multiply(if self.colors.dark { 0.88 } else { 0.96 });
                 self.colors.accent_bg = muted;
                 self.colors.accent_fg = on_muted;
                 self.standalone_accent = muted;
@@ -232,10 +229,11 @@ impl crate::Theme for ResolvedTheme {
                 separator: None,
             }),
             Style::LiquidGlass => Some(crate::ToggleGroupStyle {
-                track: self
-                    .colors
-                    .window_fg
-                    .alpha_multiply(if self.colors.dark { 0.09 } else { 0.07 }),
+                track: self.colors.window_fg.alpha_multiply(if self.colors.dark {
+                    0.09
+                } else {
+                    0.07
+                }),
                 active: (!self.active_window).then(|| {
                     if self.colors.dark {
                         Color::<f32>::WHITE.alpha_multiply(0.16)
@@ -243,11 +241,11 @@ impl crate::Theme for ResolvedTheme {
                         self.colors.window_fg.alpha_multiply(0.14)
                     }
                 }),
-                separator: Some(
-                    self.colors
-                        .window_fg
-                        .alpha_multiply(if self.colors.dark { 0.16 } else { 0.12 }),
-                ),
+                separator: Some(self.colors.window_fg.alpha_multiply(if self.colors.dark {
+                    0.16
+                } else {
+                    0.12
+                })),
             }),
             Style::MaterialExpressive => None,
         }
@@ -398,7 +396,8 @@ impl crate::Theme for ResolvedTheme {
     fn action_pill_fallback(&self) -> (Color, Color, f32) {
         if self.style == Style::LiquidGlass && !self.active_window {
             let fill = crate::rgb(if self.colors.dark { 0x424242 } else { 0xf3f3f3 });
-            let seam = Color::<f32>::BLACK.alpha_multiply(if self.colors.dark { 0.28 } else { 0.09 });
+            let seam =
+                Color::<f32>::BLACK.alpha_multiply(if self.colors.dark { 0.28 } else { 0.09 });
             (fill, seam, 0.5)
         } else {
             (
@@ -460,11 +459,10 @@ impl crate::Theme for ResolvedTheme {
                     if !self.active_window {
                         // macOS 27 unfocused Liquid Glass buttons (prominent and neutral alike)
                         // flatten to the same uniform muted pill with no drop shadow or refraction.
-                        let fg = self.colors.window_fg.alpha_multiply(if input.state.disabled {
-                            0.38
-                        } else {
-                            0.45
-                        });
+                        let fg = self
+                            .colors
+                            .window_fg
+                            .alpha_multiply(if input.state.disabled { 0.38 } else { 0.45 });
                         painter.geometry(appearance, crate::Radius::Full, fg, false);
                         draw_fallback(painter);
                         painter.state_layer();

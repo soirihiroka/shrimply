@@ -162,7 +162,13 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     }
     if media_bin.is_some() {
         let header_h = 4. + BUTTON + 8.;
-        let slot = Rect::from_min_max(bounds.min, vec2(bounds.right(), (bounds.top() + header_h).min(bounds.bottom())));
+        let slot = Rect::from_min_max(
+            bounds.min,
+            vec2(
+                bounds.right(),
+                (bounds.top() + header_h).min(bounds.bottom()),
+            ),
+        );
         rows.min.y = slot.bottom();
         draw_media_header(ui, slot, &mut editor.search);
     } else if doc.categories.len() > 1 {

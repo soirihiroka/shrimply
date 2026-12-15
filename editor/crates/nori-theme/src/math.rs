@@ -137,11 +137,19 @@ pub(crate) const SHEET: Timing = Timing {
 // CoreAnimation default S-curve on slide-down (~280ms) and ease-in-out on slide-up (~220ms).
 pub(crate) const MACOS_SHEET_OPEN: Timing = Timing {
     duration: Duration::from_millis(280),
-    easing: |t| f64::from(panko_interpolation::cubic_bezier(t as f32, 0.25, 0.1, 0.25, 1.0)),
+    easing: |t| {
+        f64::from(panko_interpolation::cubic_bezier(
+            t as f32, 0.25, 0.1, 0.25, 1.0,
+        ))
+    },
 };
 pub(crate) const MACOS_SHEET_CLOSE: Timing = Timing {
     duration: Duration::from_millis(220),
-    easing: |t| f64::from(panko_interpolation::cubic_bezier(t as f32, 0.42, 0.0, 0.58, 1.0)),
+    easing: |t| {
+        f64::from(panko_interpolation::cubic_bezier(
+            t as f32, 0.42, 0.0, 0.58, 1.0,
+        ))
+    },
 };
 
 fn damped_response(elapsed: f64, frequency: f64, damping: f64) -> f64 {
