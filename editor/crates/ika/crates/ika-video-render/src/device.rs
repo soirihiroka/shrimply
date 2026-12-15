@@ -16,9 +16,10 @@ static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_RAW_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "renderer")]
-const BUFFER_POOL_MAX_BYTES: u64 = 128 * 1024 * 1024;
-#[cfg(feature = "renderer")]
-const BUFFER_POOL_MAX_COUNT: usize = 32;
+fn buffer_pool_limits() -> (u64, usize) {
+    let budget = wgpu_util::gpu_cache_budget();
+    (budget.buffer_pool_bytes, budget.buffer_pool_count)
+}
 #[cfg(feature = "renderer")]
 const BUFFER_POOL_GRANULARITY: u64 = 64 * 1024;
 #[cfg(feature = "renderer")]
@@ -138,13 +139,14 @@ impl BufferPool {
     }
 
     fn recycle(&mut self, buffer: PooledBuffer) -> bool {
+        let (max_bytes, max_count) = buffer_pool_limits();
         let size = buffer.raw.size();
-        if size == 0 || size > BUFFER_POOL_MAX_BYTES {
+        if size == 0 || size > max_bytes {
             return true;
         }
         let mut evicted = false;
-        while self.total_count >= BUFFER_POOL_MAX_COUNT
-            || self.total_bytes.saturating_add(size) > BUFFER_POOL_MAX_BYTES
+        while self.total_count >= max_count
+            || self.total_bytes.saturating_add(size) > max_bytes
         {
             let Some(oldest_key) = self
                 .buckets
@@ -192,6 +194,10 @@ fn pool_bucket_size(size: u64, max_buffer_size: u64) -> u64 {
 
 pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
     let _ = SHARED.set((device, queue));
+}
+
+pub fn set_user_gpu_memory_budget_bytes(bytes: Option<u64>) {
+    wgpu_util::set_user_gpu_memory_budget_bytes(bytes);
 }
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;
@@ -247,6 +253,7 @@ impl Device {
                     ..Default::default()
                 }))
                 .map_err(|error| format!("Could not create wgpu device: {error}"))?;
+            wgpu_util::register_adapter_memory_budget(&adapter);
             wgpu_util::init_default_pipeline_cache(&adapter, &device);
             (device, queue)
         };

@@ -1154,8 +1154,24 @@ impl Renderer {
         } else {
             0
         };
+        let layer0_direct_copy = visible.first().is_some_and(|(p, buf)| {
+            region.origin == [0, 0]
+                && p.motion_sample_count == 0
+                && matches!(p.kind, LayerKind::Rgba | LayerKind::RgbaOpaque)
+                && (background == 0 || p.kind == LayerKind::RgbaOpaque)
+                && p.opacity >= 1.0
+                && p.crop == panko::Vec4::ZERO
+                && p.padding == panko::Vec4::ZERO
+                && p.source_width == width
+                && p.source_height == height
+                && p.rgba_pitch == width * 4
+                && p.inverse == panko::Mat3::IDENTITY
+                && p.sample_method.samples_texel_centers_exactly()
+                && buf.len() >= bytes
+        });
         let mut stages = Vec::with_capacity(visible.len());
-        for (index, (params, buffer)) in visible.iter().enumerate() {
+        let start_index = if layer0_direct_copy { 1 } else { 0 };
+        for (index, (params, buffer)) in visible.iter().enumerate().skip(start_index) {
             let [dst_x, dst_y, dst_w, dst_h] = if index == 0 {
                 [0, 0, width, height]
             } else {
@@ -1218,8 +1234,27 @@ impl Renderer {
                 .set_val("background", background)?;
             stages.push((args, [dst_w as usize, dst_h as usize, 1]));
         }
-        let submission =
-            self.dispatch_batch_extents(stages.iter().map(|(args, extent)| (args, *extent)))?;
+        let submission = if layer0_direct_copy {
+            let src_buf = visible[0].1.clone();
+            let active: Vec<_> = stages
+                .iter()
+                .map(|(args, extent)| (args, *extent))
+                .filter(|(_, extent)| !extent.contains(&0))
+                .collect();
+            self.with_encoder("Ika composite batch", |encoder, keepalive| {
+                encoder.copy_buffer_to_buffer(src_buf.raw(), 0, output.raw(), 0, bytes as u64);
+                if let Some(keepalive) = keepalive {
+                    keepalive.push(src_buf);
+                    keepalive.push(output.clone());
+                }
+                if !active.is_empty() {
+                    self.encode_active_extents(encoder, &active, keepalive);
+                }
+                Ok(())
+            })?
+        } else {
+            self.dispatch_batch_extents(stages.iter().map(|(args, extent)| (args, *extent)))?
+        };
         Ok(Frame {
             buffer: output,
             submission,

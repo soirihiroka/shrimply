@@ -8,10 +8,7 @@ use std::{
 };
 use wgpu::{TextureFormat, TextureUsages};
 
-// Retain enough scratch VRAM for UHD/Retina 4x color + backdrop + blur targets
-// without per-frame eviction thrashing.
-const MAX_RETAINED_BYTES: usize = 128 * 1024 * 1024;
-const MAX_RETAINED_TEXTURES: usize = 48;
+use std::cell::Cell;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Kind {
@@ -68,14 +65,17 @@ impl Drop for Target {
 
 pub(super) struct Scratch {
     cache: RefCell<Cache<Key, Target>>,
+    budget_gen: Cell<u64>,
     #[cfg(target_arch = "wasm32")]
     retired: Retired,
 }
 
 impl Default for Scratch {
     fn default() -> Self {
+        let budget = crate::wgpu_util::gpu_cache_budget();
         Self {
-            cache: RefCell::new(Cache::new(MAX_RETAINED_BYTES, MAX_RETAINED_TEXTURES)),
+            cache: RefCell::new(Cache::new(budget.scratch_bytes, budget.scratch_textures)),
+            budget_gen: Cell::new(crate::wgpu_util::gpu_cache_budget_generation()),
             #[cfg(target_arch = "wasm32")]
             retired: Default::default(),
         }

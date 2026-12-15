@@ -255,7 +255,7 @@ define_preferences! {
         pub(crate) gpu_host_memory_gib: Fraction,
             |conn| {
                 let max = physical_system_memory_gib();
-                read_parsed(conn, "gpu_host_memory_gib", max / Fraction::from(2_u8), ToString::to_string, |s| {
+                read_parsed(conn, "gpu_host_memory_gib", Fraction::from(0_u8), ToString::to_string, |s| {
                     Fraction::from_str(s).ok().filter(|&v| v.clamp(Fraction::from(0_u8), max) == v)
                 })
             }
@@ -468,7 +468,7 @@ define_preference_ids! {
     PreviewDownsampleMethod => ("preview-downsample-method", Appearance, "Preview", "Preview Downsample Method", "Filter used when the preview is smaller than the video", ["Nearest", "Bilinear", "Trilinear"]),
     PreviewVideoRecording => ("preview-video-recording", Appearance, "Preview", "Show Video Recording in Preview", "Composite active video recordings into the preview while recording", []),
     TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
-    GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Host Memory Budget", "Maximum system RAM available for CUDA spill and reconstructible GPU resources", []),
+    GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Memory Budget", "Maximum memory for GPU buffers and caches in GiB (0 uses automatic GPU limits)", []),
     BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
 }
 

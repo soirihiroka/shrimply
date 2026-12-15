@@ -1105,6 +1105,13 @@ pub fn run(
             .and_then(|value| panko::parse_css_color(&value))
             .filter(|color| color.a == 255)
     });
+    let apply_gpu_budget = |snap: &preferences::PreferencesSnapshot| {
+        let gib = snap.gpu_host_memory_gib.to_f64();
+        let bytes = (gib > 0.0).then(|| (gib * (1024.0 * 1024.0 * 1024.0)) as u64);
+        ika::gpu::wgpu_util::set_user_gpu_memory_budget_bytes(bytes);
+    };
+    apply_gpu_budget(&preferences::snapshot(&preferences));
+    preferences::subscribe(&preferences, apply_gpu_budget);
     let color_scheme = preferences::nori_appearance(&preferences, NoriAppearance::ColorScheme);
     let reactive = {
         let proxy = proxy.clone();

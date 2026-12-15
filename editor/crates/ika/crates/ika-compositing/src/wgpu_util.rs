@@ -661,3 +661,119 @@ pub fn flush_pipeline_cache() {
     #[cfg(not(target_arch = "wasm32"))]
     pipeline_cache_store::flush();
 }
+
+/// Unified GPU memory cache budget derived from `wgpu::AdapterInfo` and `wgpu::Limits`,
+/// with optional runtime override from user preferences (0 = automatic).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuCacheBudget {
+    pub total_bytes: u64,
+    pub buffer_pool_bytes: u64,
+    pub buffer_pool_count: usize,
+    pub scratch_bytes: usize,
+    pub scratch_textures: usize,
+    pub image_cache_bytes: usize,
+    pub image_cache_entries: usize,
+    pub background_cache_bytes: usize,
+    pub retained_layers_bytes: usize,
+    pub shader_targets_bytes: usize,
+    pub layered_doc_bytes: usize,
+    pub layered_flat_bytes: usize,
+    pub ebi_target_bytes: usize,
+}
+
+impl GpuCacheBudget {
+    pub fn from_total(total_bytes: u64) -> Self {
+        const MIB: u64 = 1024 * 1024;
+        let total = total_bytes.clamp(128 * MIB, 8 * 1024 * MIB);
+        let clamp_u = |v: u64, lo: u64, hi: u64| v.clamp(lo, hi) as usize;
+        let buffer_pool_bytes = (total / 3).clamp(64 * MIB, 2 * 1024 * MIB);
+        let buffer_pool_count = ((buffer_pool_bytes / (4 * MIB)) as usize).clamp(24, 128);
+        let scratch_bytes = clamp_u(total / 4, 64 * MIB, 1024 * MIB);
+        let scratch_textures = (scratch_bytes / (2 * 1024 * 1024)).clamp(32, 128);
+        let image_cache_bytes = clamp_u(total / 4, 64 * MIB, 1024 * MIB);
+        let image_cache_entries = (image_cache_bytes / (2 * 1024 * 1024)).clamp(32, 128);
+        Self {
+            total_bytes: total,
+            buffer_pool_bytes,
+            buffer_pool_count,
+            scratch_bytes,
+            scratch_textures,
+            image_cache_bytes,
+            image_cache_entries,
+            background_cache_bytes: clamp_u(total / 16, 16 * MIB, 256 * MIB),
+            retained_layers_bytes: clamp_u(total / 8, 32 * MIB, 512 * MIB),
+            shader_targets_bytes: clamp_u(total / 16, 16 * MIB, 256 * MIB),
+            layered_doc_bytes: clamp_u(total / 4, 64 * MIB, 1024 * MIB),
+            layered_flat_bytes: clamp_u(total / 4, 64 * MIB, 1024 * MIB),
+            ebi_target_bytes: clamp_u(total / 12, 24 * MIB, 256 * MIB),
+        }
+    }
+}
+
+mod gpu_budget_store {
+    use super::GpuCacheBudget;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MIB: u64 = 1024 * 1024;
+    // Conservative default before any adapter is registered.
+    const FALLBACK_AUTO_BYTES: u64 = 512 * MIB;
+
+    static AUTO_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_AUTO_BYTES);
+    static USER_BYTES: AtomicU64 = AtomicU64::new(0);
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+    pub fn register_adapter(adapter: &wgpu::Adapter) {
+        let info = adapter.get_info();
+        let limits = adapter.limits();
+        let auto = match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => 1536 * MIB,
+            wgpu::DeviceType::IntegratedGpu
+                if limits.max_storage_buffer_binding_size >= 512 * MIB
+                    && limits.max_buffer_size >= 1024 * MIB =>
+            {
+                768 * MIB
+            }
+            _ => 384 * MIB,
+        };
+        if AUTO_BYTES.swap(auto, Ordering::AcqRel) != auto {
+            GENERATION.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn set_user_bytes(bytes: Option<u64>) {
+        let value = bytes.unwrap_or(0);
+        if USER_BYTES.swap(value, Ordering::AcqRel) != value {
+            GENERATION.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn generation() -> u64 {
+        GENERATION.load(Ordering::Acquire)
+    }
+
+    pub fn current() -> GpuCacheBudget {
+        let user = USER_BYTES.load(Ordering::Acquire);
+        let total = if user > 0 {
+            user
+        } else {
+            AUTO_BYTES.load(Ordering::Acquire)
+        };
+        GpuCacheBudget::from_total(total)
+    }
+}
+
+pub fn register_adapter_memory_budget(adapter: &wgpu::Adapter) {
+    gpu_budget_store::register_adapter(adapter);
+}
+
+pub fn set_user_gpu_memory_budget_bytes(bytes: Option<u64>) {
+    gpu_budget_store::set_user_bytes(bytes);
+}
+
+pub fn gpu_cache_budget() -> GpuCacheBudget {
+    gpu_budget_store::current()
+}
+
+pub fn gpu_cache_budget_generation() -> u64 {
+    gpu_budget_store::generation()
+}

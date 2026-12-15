@@ -57,6 +57,7 @@ fn create_renderer() -> Result<GpuRenderer, String> {
             ..Default::default()
         }))
         .map_err(|error| format!("create Ika WebGPU device: {error}"))?;
+        ika_compositing::wgpu_util::register_adapter_memory_budget(&adapter);
         ika_compositing::wgpu_util::init_default_pipeline_cache(&adapter, &device);
         (device, queue)
     };

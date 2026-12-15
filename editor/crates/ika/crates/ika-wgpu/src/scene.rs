@@ -12,7 +12,6 @@ use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, S
 
 const FLAT_SAMPLES: u32 = 1;
 const SPATIAL_SAMPLES: u32 = 4;
-const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const IMAGE_CACHE_ENTRIES: usize = 256;
 const _: () = assert!(FLAT_SAMPLES == 1 || FLAT_SAMPLES == SPATIAL_SAMPLES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -339,6 +338,7 @@ pub struct GpuRenderer {
     shaders: Cache<[u8; 32], wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     scratch: scratch::Scratch,
+    budget_gen: u64,
 }
 
 impl GpuRenderer {
@@ -415,11 +415,14 @@ impl GpuRenderer {
             mip_sampler,
             repeat_sampler,
             white,
-            images: Cache::new(IMAGE_CACHE_BYTES, IMAGE_CACHE_ENTRIES),
+            images: {
+                let b = crate::wgpu_util::gpu_cache_budget();
+                Cache::new(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES))
+            },
             sampled_tiles: Cache::new(16 * 1024 * 1024, 256),
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
-            retained_layers: Cache::new(64 * 1024 * 1024, 256),
+            retained_layers: Cache::new(crate::wgpu_util::gpu_cache_budget().retained_layers_bytes, 512),
             prev_texture_bindings: Vec::new(),
             input_textures: HashMap::new(),
             shader_digests: HashMap::new(),
@@ -429,8 +432,9 @@ impl GpuRenderer {
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
-            shader_targets: Cache::new(32 * 1024 * 1024, 128),
+            shader_targets: Cache::new(crate::wgpu_util::gpu_cache_budget().shader_targets_bytes, 256),
             scratch: scratch::Scratch::default(),
+            budget_gen: crate::wgpu_util::gpu_cache_budget_generation(),
             meshes,
         }
     }
@@ -501,6 +505,19 @@ impl GpuRenderer {
 
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    fn sync_cache_budget(&mut self) {
+        let generation = crate::wgpu_util::gpu_cache_budget_generation();
+        if self.budget_gen != generation {
+            let b = crate::wgpu_util::gpu_cache_budget();
+            self.images
+                .configure(b.image_cache_bytes, b.image_cache_entries.max(IMAGE_CACHE_ENTRIES));
+            self.retained_layers
+                .configure(b.retained_layers_bytes, 512);
+            self.shader_targets.configure(b.shader_targets_bytes, 256);
+            self.budget_gen = generation;
+        }
     }
 
     /// Encode and submit a scene to the caller’s render attachment.
@@ -596,6 +613,7 @@ impl GpuRenderer {
         target: &wgpu::TextureView,
         clear: wgpu::Color,
     ) -> Result<wgpu::CommandEncoder, String> {
+        self.sync_cache_budget();
         let mut frame = std::mem::take(&mut self.frame);
         let result = self.encode_frame(region, commands, target, clear, &mut frame);
         // Keep only TextureView bind groups referenced in this frame so transient
@@ -1659,7 +1677,8 @@ impl GpuRenderer {
             return Err("image pixels do not match its dimensions".into());
         }
         let (used_bytes, used_entries) = self.images.usage();
-        let reusable = (used_bytes.saturating_add(pixels.len()) > IMAGE_CACHE_BYTES
+        let image_budget = crate::wgpu_util::gpu_cache_budget().image_cache_bytes;
+        let reusable = (used_bytes.saturating_add(pixels.len()) > image_budget
             || used_entries >= IMAGE_CACHE_ENTRIES)
             .then(|| {
                 self.images.take_oldest_matching(|candidate, image| {

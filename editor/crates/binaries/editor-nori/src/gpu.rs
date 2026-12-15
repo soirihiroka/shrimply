@@ -69,6 +69,7 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|error| error.to_string())?;
+        ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
         if let Ok(cache_dir) = shrimply_preferences_core::cache_directory() {
             ika::gpu::wgpu_util::init_pipeline_cache(
                 &adapter,
@@ -100,6 +101,7 @@ impl Gpu {
             })
             .await
             .map_err(|e| e.to_string())?;
+        ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
         Self::with_surface(surface, &instance, &adapter, device, queue)
     }
 

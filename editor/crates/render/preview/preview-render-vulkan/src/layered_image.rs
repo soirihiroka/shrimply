@@ -11,9 +11,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-const DOC_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const DOC_CACHE_ENTRIES: usize = 8;
-const FLAT_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const FLAT_CACHE_ENTRIES: usize = 16;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -43,13 +41,16 @@ fn hash_plan(plan: &Prepared) -> u64 {
 pub(crate) struct SourceCache {
     docs: LruCache<String, HashMap<usize, (Buffer, u64)>>,
     flattened: LruCache<FlatKey, Buffer>,
+    budget_gen: u64,
 }
 
 impl Default for SourceCache {
     fn default() -> Self {
+        let b = ika::gpu::wgpu_util::gpu_cache_budget();
         Self {
-            docs: LruCache::new(DOC_CACHE_BYTES, DOC_CACHE_ENTRIES),
-            flattened: LruCache::new(FLAT_CACHE_BYTES, FLAT_CACHE_ENTRIES),
+            docs: LruCache::new(b.layered_doc_bytes, DOC_CACHE_ENTRIES),
+            flattened: LruCache::new(b.layered_flat_bytes, FLAT_CACHE_ENTRIES),
+            budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
         }
     }
 }
@@ -58,6 +59,17 @@ impl SourceCache {
     pub(crate) fn clear(&mut self) {
         self.docs.clear();
         self.flattened.clear();
+    }
+
+    pub(crate) fn sync_budget(&mut self) {
+        let generation = ika::gpu::wgpu_util::gpu_cache_budget_generation();
+        if self.budget_gen != generation {
+            let b = ika::gpu::wgpu_util::gpu_cache_budget();
+            self.docs.configure(b.layered_doc_bytes, DOC_CACHE_ENTRIES);
+            self.flattened
+                .configure(b.layered_flat_bytes, FLAT_CACHE_ENTRIES);
+            self.budget_gen = generation;
+        }
     }
 }
 

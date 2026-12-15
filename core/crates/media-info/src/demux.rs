@@ -46,17 +46,49 @@ pub fn open_isolated_asset_with_interrupt(
     )
 }
 
+struct TrackedReader {
+    inner: Box<dyn shrimply_asset::ReadSeek>,
+    last_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl std::io::Read for TrackedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|err| {
+            *self.last_error.lock().expect("demux error lock") = Some(err.to_string());
+        })
+    }
+}
+
+impl std::io::Seek for TrackedReader {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos).inspect_err(|err| {
+            *self.last_error.lock().expect("demux error lock") = Some(err.to_string());
+        })
+    }
+}
+
 fn open_reader(
     reader: Box<dyn shrimply_asset::ReadSeek>,
     cancelled: impl FnMut() -> bool + Send + 'static,
 ) -> Result<Input, String> {
-    let stream = StreamIo::from_read_seek(reader).map_err(|error| error.to_string())?;
+    let last_error = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let tracked = TrackedReader {
+        inner: reader,
+        last_error: last_error.clone(),
+    };
+    let stream = StreamIo::from_read_seek(tracked).map_err(|error| error.to_string())?;
     // A bound asset supplies all of its bytes through the reader.
     let mut options = ffmpeg::Dictionary::new();
     options.set("protocol_whitelist", "none");
     ffmpeg::format::input_from_stream_with_interrupt(stream, None, Some(options), cancelled)
         .and_then(finish_probe)
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            if let Some(detail) = last_error.lock().expect("demux error lock").take() {
+                format!("{error} ({detail})")
+            } else {
+                error.to_string()
+            }
+        })
 }
 
 fn finish_probe(mut input: Input) -> Result<Input, ffmpeg::Error> {

@@ -77,8 +77,7 @@ impl Default for RenderResourceConfig {
     fn default() -> Self {
         Self {
             maximum_temporal_decoders: shrimply_video_decoder::DEFAULT_VIDEO_DECODER_POOL_SIZE,
-            gpu_host_memory_gib: shrimply_preferences_core::physical_system_memory_gib()
-                / Fraction::from(2_u8),
+            gpu_host_memory_gib: Fraction::from(0_u8),
         }
     }
 }
@@ -417,6 +416,7 @@ pub fn run_gpu_worker<C, F>(
     compositor
         .scene()
         .set_source_waker(Some(channels.source_waker.clone()));
+    apply_gpu_memory_budget(config.gpu_host_memory_gib);
     compositor.set_decoder_limit(config.maximum_temporal_decoders);
     let mut project = Arc::new(project);
     let (mut revision, mut exclusion) = (0u64, None);
@@ -505,6 +505,7 @@ pub fn run_gpu_worker<C, F>(
                     compositor.scene().preview_extent = extent;
                 }
                 WorkerCommand::Video(VideoCommand::ConfigureResources(cfg)) => {
+                    apply_gpu_memory_budget(cfg.gpu_host_memory_gib);
                     compositor.set_decoder_limit(cfg.maximum_temporal_decoders);
                 }
                 WorkerCommand::ScheduleSam2Analysis => {
@@ -936,4 +937,10 @@ mod cancellation_tests {
         assert!(!commands.render_generation_is_current(first_gen));
         assert!(commands.render_generation_is_current(cancel_generation.load(Ordering::Acquire)));
     }
+}
+
+fn apply_gpu_memory_budget(gib: Fraction) {
+    let gib_f64 = gib.to_f64();
+    let bytes = (gib_f64 > 0.0).then(|| (gib_f64 * (1024.0 * 1024.0 * 1024.0)) as u64);
+    ika_video_render::device::set_user_gpu_memory_budget_bytes(bytes);
 }

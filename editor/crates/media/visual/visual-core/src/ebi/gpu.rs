@@ -22,19 +22,27 @@ pub struct Renderer {
 struct Target {
     current: Option<([u32; 2], wgpu::TextureView)>,
     views: Cache<[u32; 2], wgpu::TextureView, wgpu::TextureView>,
+    budget_gen: u64,
 }
 
 impl Default for Target {
     fn default() -> Self {
         Self {
             current: None,
-            views: Cache::new(32 * 1024 * 1024, 6),
+            views: Cache::new(ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes, 6),
+            budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
         }
     }
 }
 
 impl Target {
     fn view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        let generation = ika::gpu::wgpu_util::gpu_cache_budget_generation();
+        if self.budget_gen != generation {
+            self.views
+                .configure(ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes, 6);
+            self.budget_gen = generation;
+        }
         if let Some((current, view)) = &self.current
             && *current == size
         {

@@ -10,9 +10,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const IMAGE_CACHE_ENTRIES: usize = 48;
-const BACKGROUND_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const BACKGROUND_CACHE_ENTRIES: usize = 8;
 
 /// Frame-scoped cache that retains only entries touched during the current frame.
@@ -289,12 +287,15 @@ impl Sources {
         target: [u32; 2],
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
-        if source.len() != layers.len() || !layers.iter().all(|(p, _)| normal_rgba_layer(p)) {
+        if source.len() != layers.len() {
             return Ok(());
         }
         let mut retained_bytes = 0usize;
         let mut retained_layers = 0;
         for (layer, (parameters, buffer)) in source.iter().zip(layers) {
+            if !normal_rgba_layer(parameters) {
+                continue;
+            }
             let Source::Image(image) = &layer.source else {
                 continue;
             };
