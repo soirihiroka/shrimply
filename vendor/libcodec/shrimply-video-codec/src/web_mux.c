@@ -211,12 +211,13 @@ static int write_encoded(AVStream *stream, AVRational time_base) {
     return av_interleaved_write_frame(format, packet);
 }
 
-EMSCRIPTEN_KEEPALIVE int ika_mux_packet(int index, uint8_t *data, int size, double start, double duration, int key) {
+EMSCRIPTEN_KEEPALIVE int ika_mux_packet(int index, uint8_t *data, int size, double start, double duration, int key, double dts) {
     AVStream *stream = index < 0 ? sound : format->streams[index];
     int ret = av_new_packet(packet, size);
     if (ret < 0) return ret;
     memcpy(packet->data, data, size);
-    packet->pts = packet->dts = start;
+    packet->pts = start;
+    packet->dts = dts;
     packet->duration = duration;
     if (key) packet->flags = AV_PKT_FLAG_KEY;
     if (stream == picture) return write_encoded(stream, av_inv_q(picture->avg_frame_rate));

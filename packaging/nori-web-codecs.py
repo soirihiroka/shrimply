@@ -38,6 +38,8 @@ def build(src, *args, cmake=False):
 def synchronous_x265():
     src = root / "x265" / "source"
     shutil.copytree(EXTERNAL / "x265" / "source", src, dirs_exist_ok=True)
+    # Without Git metadata CMake needs the archive version for x265.pc.
+    shutil.copy2(EXTERNAL / "x265" / "x265Version.txt", src.parent)
 
     def replace(file, old, new):
         path = src / "encoder" / file

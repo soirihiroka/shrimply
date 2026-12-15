@@ -15,6 +15,11 @@ async function configureVideo(s) {
     if (!supported) throw new Error("WebCodecs does not support these settings at this size and frame rate")
     const index = call("webcodecs",s.video,s.web.width,s.web.height,...s.rate)
     keyInterval = s.keyframe_interval_seconds ? s.gop : 0
+    // Encoders may return B-frames in decode order. Keep presentation
+    // timestamps and leave two frames of decode lead for AVC and HEVC.
+    const delay = ["h264","hevc"].includes(s.video) && s.web.latencyMode === "quality" ? 2 : 0
+    const reordered = new Set()
+    let next = 0
     encoder = new VideoEncoder({
         error:fail,
         output(chunk,metadata) {
@@ -23,15 +28,23 @@ async function configureVideo(s) {
                 chunk.copyTo(bytes)
                 if (!encoded) {
                     const description = metadata.decoderConfig?.description
-                    // libavformat extracts av1C from the sequence header OBU.
-                    const header = description?.byteLength ? new Uint8Array(description) : s.video==="av1" ? bytes : null
+                    // FFmpeg extracts SPS/PPS from Annex B, avoiding malformed
+                    // avcC records from some browsers. AVI keeps them in-band.
+                    const header = s.video === "h264" ? (s.muxer === "avi" ? null : bytes)
+                        : description?.byteLength ? new Uint8Array(description)
+                        : s.video === "av1" ? bytes : null
                     if (header) input(header,ptr=>call("start",0,ptr,header.byteLength))
                     else call("start",0,0,0)
                 }
                 const [num,den] = s.rate
-                if (Math.round(chunk.timestamp * num / (1e6 * den)) !== encoded)
-                    throw new Error("WebCodecs dropped or reordered a frame. Try quality mode or a CPU encoder.")
-                packet(index,encoded++,1,bytes,chunk.type==="key")
+                const pts = Math.round(chunk.timestamp * num / (1e6 * den))
+                const dts = encoded - delay
+                if (pts < next || pts >= frame || reordered.has(pts) || pts < dts)
+                    throw new Error("Invalid WebCodecs frame timing. Try a CPU encoder.")
+                reordered.add(pts)
+                while (reordered.delete(next)) next++
+                packet(index,pts,1,bytes,chunk.type==="key",dts)
+                encoded++
                 for (const item of waiting.splice(0)) soundAndCues(item)
             } catch (error) { fail(error) }
         }
@@ -143,8 +156,8 @@ async function open({settings:s, size, subtitles}) {
     postMessage({type:"opened",block})
 }
 
-function packet(index, start, duration, data, key=true) {
-    input(data,ptr=>check(codec._ika_mux_packet(index,ptr,data.length,start,duration,Number(key)),"Write packet"))
+function packet(index, start, duration, data, key=true, dts=start) {
+    input(data,ptr=>check(codec._ika_mux_packet(index,ptr,data.length,start,duration,Number(key),dts),"Write packet"))
 }
 
 function subtitlesUntil(end) {

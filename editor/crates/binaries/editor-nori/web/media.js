@@ -9,6 +9,7 @@ const videoCodecs = {
     vp9: {default:"vp09.00.52.08"},
     av1: {default:"av01.0.13M.08"},
 }
+const annexB = {avc:{format:"annexb"}}
 let available
 export function web_encoders() { return available }
 
@@ -21,7 +22,7 @@ async function probeVideo() {
         for (const latencyMode of ["quality","realtime"])
         for (const bitrateMode of ["variable","constant"]) {
             const options = {hardwareAcceleration,latencyMode,bitrateMode}
-            probes.push(VideoEncoder.isConfigSupported({codec,width:1920,height:1080,framerate:30,bitrate:8000000,...options})
+            probes.push(VideoEncoder.isConfigSupported({codec,width:1920,height:1080,framerate:30,bitrate:8000000,...options,...(name === "h264" && annexB)})
                 .then(result=>{
                     if (result.supported) (supported[name] ??= []).push({...options,webProfile})
                 }).catch(()=>{}))
@@ -222,7 +223,7 @@ export async function encode(handle, size, json, subtitles, helpers, tracks, dec
         const [num,den] = settings.rate
         settings.web = {
             codec: profiles.default ?? profiles[settings.webProfile],
-            ...(settings.muxer === "avi" && settings.video === "h264" && {avc:{format:"annexb"}}),
+            ...(settings.video === "h264" && annexB),
             ...(settings.muxer === "avi" && settings.video === "hevc" && {hevc:{format:"annexb"}}),
             width:size[0],height:size[1],framerate:num/den,
             bitrate:settings.bitrate_kbps*1000,
