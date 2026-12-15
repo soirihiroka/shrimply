@@ -404,14 +404,7 @@ impl Scene {
         if changed {
             self.media_refresh.redraw.set(true);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            changed | self.performance.updated()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            changed
-        }
+        changed | self.performance.updated()
     }
 
     pub fn needs_redraw(&mut self, size: Vec2) -> bool {

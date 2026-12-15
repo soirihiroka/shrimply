@@ -5,6 +5,7 @@ use std::{
 };
 
 use shrimply_compute_client::CancellationToken;
+use shrimply_resource_pipeline::process::ProcessState;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -298,11 +299,10 @@ impl<T> Drop for GenerationTask<T> {
 
 /// Shared job state & polling lifecycle for TTS and video generation.
 pub(crate) struct GenerationJob<T, M> {
-    pub(crate) task: Option<GenerationTask<T>>,
+    task: Option<GenerationTask<T>>,
     pub(crate) meta: M,
     project: std::path::PathBuf,
-    pub(crate) cancelling: bool,
-    pub(crate) status: String,
+    pub(crate) state: ProcessState,
 }
 
 impl<T: Send + 'static, M> GenerationJob<T, M> {
@@ -311,8 +311,10 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
             task: Some(task),
             meta,
             project: shrimply_project_document::project::active_project_path(),
-            cancelling: false,
-            status: "Sending request…".into(),
+            state: ProcessState::Running {
+                label: "Sending request…".into(),
+                progress: -1.0,
+            },
         }
     }
 
@@ -320,10 +322,24 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
         self.task.is_some()
     }
 
+    pub(crate) fn cancelling(&self) -> bool {
+        matches!(self.state, ProcessState::Cancelling)
+    }
+
+    pub(crate) fn status(&self) -> &str {
+        match &self.state {
+            ProcessState::Idle => "",
+            ProcessState::Running { label, .. } => label,
+            ProcessState::Cancelling => "Cancelling…",
+            ProcessState::Ready => "Generated",
+            ProcessState::Cancelled => "Cancelled",
+            ProcessState::Failed(error) => error,
+        }
+    }
+
     pub(crate) fn cancel(&mut self, idle_err: &'static str) -> Result<(), String> {
         self.task.as_ref().ok_or(idle_err)?.cancel();
-        self.cancelling = true;
-        self.status = "Cancelling…".into();
+        self.state = ProcessState::Cancelling;
         Ok(())
     }
 
@@ -334,11 +350,14 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
         let (mut changed, mut finished, mut apply) = (false, false, Some(apply));
         while let Some(event) = task.poll() {
             match event {
-                GenerationEvent::Progress(msg) if !self.cancelling && self.status != msg => {
-                    self.status = msg;
-                    changed = true;
+                GenerationEvent::Progress(msg) => {
+                    if let ProcessState::Running { label, .. } = &mut self.state
+                        && *label != msg
+                    {
+                        *label = msg;
+                        changed = true;
+                    }
                 }
-                GenerationEvent::Progress(_) => {}
                 GenerationEvent::Done(result) => {
                     finished = true;
                     let cancelled = task.is_cancelled();
@@ -351,12 +370,14 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
                         }
                         apply.take().expect("generation done once")(&self.meta, value)
                     });
-                    self.status = if cancelled {
-                        "Cancelled".into()
+                    self.state = if cancelled {
+                        ProcessState::Cancelled
                     } else {
-                        result.map_or_else(|e| e, |()| "Generated".into())
+                        match result {
+                            Ok(()) => ProcessState::Ready,
+                            Err(error) => ProcessState::Failed(error),
+                        }
                     };
-                    self.cancelling = false;
                     changed = true;
                 }
             }

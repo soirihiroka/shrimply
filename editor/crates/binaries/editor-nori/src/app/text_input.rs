@@ -355,7 +355,8 @@ impl App {
         let Screen::Editor(editor) = &mut self.screen else {
             return;
         };
-        let result = if editor.preview_text.is_some() {
+        let was_preview = editor.preview_text.is_some();
+        let result = if was_preview {
             editor.finish_preview_text_edit(commit)
         } else if editor.inspector_state.pending_text.is_some() {
             editor.finish_text(commit)
@@ -372,6 +373,10 @@ impl App {
         } else {
             return;
         };
+        if was_preview && self.ui.controls.focused() == Some(Action::PreviewText) {
+            self.ui.controls.focus(None);
+            self.update_ime();
+        }
         self.report_err(result);
     }
 
@@ -513,27 +518,32 @@ impl App {
     }
 
     pub(super) fn text_hit(&self, position: Vec2) -> Option<Action> {
+        let preview_hit = || {
+            let slop = if self.ui.touch_pointer.is_some() {
+                TOUCH_HIT_SLOP
+            } else {
+                4.0
+            };
+            self.ui.no_overlay()
+                && matches!(
+                    &self.screen,
+                    Screen::Editor(editor)
+                        if editor
+                            .preview_text
+                            .as_ref()
+                            .is_some_and(|edit| edit.contains_window_point(position, slop))
+                )
+        };
         if let Some(hit) = self.ui.controls.hit(position) {
+            if hit == Action::PreviewText {
+                return preview_hit().then_some(Action::PreviewText);
+            }
             return (hit.is_named_text()
                 || hit == Action::Entry
                 || self.text_action() == Some(hit))
             .then_some(hit);
         }
-        if self.ui.no_overlay()
-            && let Screen::Editor(editor) = &self.screen
-            && let Some(edit) = &editor.preview_text
-            && edit.contains_window_point(
-                position,
-                if self.ui.touch_pointer.is_some() {
-                    TOUCH_HIT_SLOP
-                } else {
-                    4.0
-                },
-            )
-        {
-            return Some(Action::PreviewText);
-        }
-        None
+        preview_hit().then_some(Action::PreviewText)
     }
 
     pub(super) fn input_field(&mut self) -> Option<&mut TextField> {

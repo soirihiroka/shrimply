@@ -98,8 +98,12 @@ impl TrackLayout {
     }
 }
 
+pub(crate) fn indices_increase_downward(kind: TrackKind) -> bool {
+    kind == TrackKind::Audio
+}
+
 pub(crate) fn visual_index(kind: TrackKind, count: usize, position: usize) -> usize {
-    if kind == TrackKind::Audio {
+    if indices_increase_downward(kind) {
         position
     } else {
         count - 1 - position
@@ -299,7 +303,7 @@ pub fn target_track_at_y(
 ) -> Option<(usize, Option<usize>)> {
     let row = crate::math::track_row_at_y(y)?;
     let count = track_count(project, kind);
-    let ascending = kind == TrackKind::Audio;
+    let ascending = indices_increase_downward(kind);
     let (start_row, end_row) = if project.expanded_sequence_paths.is_empty() {
         let start = prior_root_rows(project, kind);
         let end = start + count;

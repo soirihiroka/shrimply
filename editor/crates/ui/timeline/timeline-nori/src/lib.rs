@@ -182,7 +182,6 @@ use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
 use project::{AudioItem, Project, Time, TransitionSide, VideoItemContent};
 use renderer::{FontId, Painter, Rect, Stroke, Vec2, vec2};
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_playback_performance as playback_performance;
 use shrimply_timeline_edit::TrackGap;
 pub use shrimply_timeline_edit::TrackKey;
@@ -199,7 +198,6 @@ pub mod geometry;
 mod import_placement;
 pub mod items;
 pub mod metrics;
-#[cfg(not(target_arch = "wasm32"))]
 mod performance;
 mod rows;
 pub use drawing::ruler;

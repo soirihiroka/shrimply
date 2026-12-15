@@ -700,7 +700,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       }
       // Direct VideoFrame presentation avoids copying the entire I420 image through
       // the worker on every preview tick. Choose once per decode run to avoid re-seeking.
-      const split = request.av1 && !source.grainRejected && (request.mode === "export" || !!request.bitmapLimits);
+      const split = request.av1 && !source.grainRejected && !!request.bitmapLimits &&
+        source.decoderConfig?.hardwareAcceleration !== "prefer-hardware";
       configure(ffmpeg, session, source.decoderConfig, split);
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
@@ -752,6 +753,23 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       const [maxDimension, maxPixels] = request.bitmapLimits;
       if (displayWidth > maxDimension || displayHeight > maxDimension || displayWidth * displayHeight > maxPixels) {
         throw new Error("Video display size exceeds Ika’s texture limits");
+      }
+      // Some WebGPU implementations accept ImageBitmap but not VideoFrame.
+      // Let the browser wrap the decoded frame without drawing a second canvas.
+      if (!session.bitmapContext) {
+        let bitmap: ImageBitmap | undefined;
+        try {
+          bitmap = await createImageBitmap(selected.decoded);
+          if (!active?.controller.signal.aborted && bitmap.width === displayWidth && bitmap.height === displayHeight) {
+            context.postMessage({ ...result, video: bitmap }, [bitmap]);
+            return;
+          }
+        } catch {
+          // Fall back once per session for browsers without transferable video bitmaps.
+        } finally {
+          bitmap?.close();
+        }
+        abortIfSuperseded();
       }
       const videoCanvas = session.bitmapContext ??=
         new OffscreenCanvas(displayWidth, displayHeight).getContext("2d") ?? undefined;

@@ -60,7 +60,8 @@ pub struct Source {
     audio: Option<web_sys::AudioBuffer>,
     peaks: Option<(u32, waveform::Waveform)>,
     stream: Option<String>,
-    soundtrack: Option<File>,
+    pub(crate) file: File,
+    soundtrack_pending: bool,
 }
 
 pub(crate) fn error(e: JsValue) -> String {
@@ -91,7 +92,8 @@ impl Source {
             audio: None,
             peaks: None,
             stream: None,
-            soundtrack: None,
+            file: file.clone(),
+            soundtrack_pending: false,
         };
         let mut duration = still;
         let mut size = None;
@@ -111,9 +113,7 @@ impl Source {
                 let video = video::Source::probe(file.clone().into()).await?;
                 duration = video.metadata().duration;
                 size = Some(video.metadata().display_size());
-                if video.has_audio() {
-                    source.soundtrack = Some(file.clone());
-                }
+                source.soundtrack_pending = video.has_audio();
                 asset.bind_browser_media(video.clone());
                 source.video = Some(video);
                 Some(match kind {
@@ -144,7 +144,7 @@ impl Source {
             }
             _ => return Err(format!("Unsupported browser source: {}", file.name())),
         };
-        if source.audio.is_some() || source.soundtrack.is_some() {
+        if source.audio.is_some() || source.soundtrack_pending {
             source.stream = Some(web_sys::Url::create_object_url_with_blob(&file).map_err(error)?);
         }
         let info = MediaInfo {
@@ -172,9 +172,11 @@ impl Drop for Source {
     }
 }
 
+pub type Sources = Rc<std::cell::RefCell<HashMap<PathBuf, Source>>>;
+
 #[derive(Default)]
 pub struct Media {
-    pub sources: Rc<std::cell::RefCell<HashMap<PathBuf, Source>>>,
+    pub sources: Sources,
     pub video: Video,
     playing: HashMap<project::ItemAddress, audio::Voice>,
     primed: HashMap<project::ItemAddress, web_sys::HtmlAudioElement>,

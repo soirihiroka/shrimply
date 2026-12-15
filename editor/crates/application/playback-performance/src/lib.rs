@@ -7,9 +7,10 @@ use std::hash::Hasher;
 use std::io::Write;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
-use std::thread;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{sync::mpsc, thread};
 use uuid::Uuid;
 
 pub use shrimply_profiling::RenderEvent;
@@ -44,7 +45,10 @@ pub struct Snapshot {
 
 #[derive(Clone)]
 pub struct SharedCollector {
+    #[cfg(not(target_arch = "wasm32"))]
     sender: mpsc::Sender<Command>,
+    #[cfg(target_arch = "wasm32")]
+    sender: Arc<dyn Fn(Command) + Send + Sync>,
     snapshot: Arc<RwLock<Arc<Snapshot>>>,
     subscribers: Arc<Mutex<Vec<Sender<()>>>>,
     active_session: Arc<AtomicU64>,
@@ -83,28 +87,41 @@ impl Session {
         end: u64,
         runs: &mut RangeMap<u64, PerformanceLevel>,
         coverage: &RangeSet<u64>,
-    ) {
+    ) -> bool {
         let pending = self.pending.take().or_else(|| {
             (!self.requests.is_empty()).then(|| (self.start.unwrap_or(end), PerformanceLevel::Slow))
         });
-        if let Some((start, level)) = pending {
-            insert_clipped(runs, coverage, start..end, level);
-        }
         self.start = None;
         self.end = None;
         self.requests.clear();
+        pending.is_some_and(|(start, level)| insert_clipped(runs, coverage, start..end, level))
     }
 }
 
 pub fn open(project: Arc<Project>) -> SharedCollector {
+    #[cfg(not(target_arch = "wasm32"))]
     let (sender, receiver) = mpsc::channel();
     let snapshot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
     let subscribers = Arc::new(Mutex::new(Vec::new()));
     let (worker_snap, worker_subs) = (snapshot.clone(), subscribers.clone());
+    #[cfg(not(target_arch = "wasm32"))]
     thread::Builder::new()
         .name("playback-performance".into())
-        .spawn(move || worker(receiver, worker_snap, worker_subs, project))
+        .spawn(move || {
+            let mut process = collector(worker_snap, worker_subs, project);
+            while let Ok(first) = receiver.recv() {
+                process(&mut std::iter::once(first).chain(receiver.try_iter()));
+            }
+        })
         .expect("start playback performance worker");
+    #[cfg(target_arch = "wasm32")]
+    let sender = {
+        // WebGPU completion callbacks run on the browser event loop.
+        let process = Mutex::new(collector(worker_snap, worker_subs, project));
+        Arc::new(move |command| {
+            process.lock().expect("performance collector")(&mut std::iter::once(command));
+        })
+    };
     SharedCollector {
         sender,
         snapshot,
@@ -159,17 +176,19 @@ pub fn set_project(c: &SharedCollector, project: Arc<Project>) {
 }
 
 fn send(c: &SharedCollector, command: Command) {
+    #[cfg(target_arch = "wasm32")]
+    (c.sender)(command);
+    #[cfg(not(target_arch = "wasm32"))]
     if let Err(error) = c.sender.send(command) {
         tracing::warn!(%error, "playback performance worker stopped");
     }
 }
 
-fn worker(
-    receiver: mpsc::Receiver<Command>,
+fn collector(
     snapshot: Arc<RwLock<Arc<Snapshot>>>,
     subscribers: Arc<Mutex<Vec<Sender<()>>>>,
     project: Arc<Project>,
-) {
+) -> impl FnMut(&mut dyn Iterator<Item = Command>) {
     let mut fps = project.fps;
     let mut elements = visual_elements(&project);
     let mut ranges = merge_ranges(elements.values().map(|&(r, _)| r));
@@ -178,10 +197,9 @@ fn worker(
     let mut session: Option<Session> = None;
     publish(&snapshot, &subscribers, fps, &ranges, &runs);
 
-    while let Ok(first) = receiver.recv() {
-        let runs_before = runs.clone();
-        let mut elements_changed = false;
-        for command in std::iter::once(first).chain(receiver.try_iter()) {
+    move |commands| {
+        let mut changed = false;
+        for command in commands {
             match command {
                 Command::Begin(id, pos) => session = Some(Session::new(id, frame_at(pos, fps))),
                 Command::Seek(id, pos) => {
@@ -189,7 +207,7 @@ fn worker(
                         let frame = frame_at(pos, fps);
                         let frame_end = frame.saturating_add(1);
                         let end = s.end.unwrap_or(frame_end);
-                        s.finish(end, &mut runs, &coverage);
+                        changed |= s.finish(end, &mut runs, &coverage);
                         (s.start, s.end) = (Some(frame), Some(frame_end));
                     }
                 }
@@ -197,7 +215,7 @@ fn worker(
                     if let Some(mut s) = session.take_if(|s| s.id == id) {
                         let pos_end = frame_at(pos, fps).saturating_add(1);
                         let end = s.end.unwrap_or(pos_end).max(pos_end);
-                        s.finish(end, &mut runs, &coverage);
+                        changed |= s.finish(end, &mut runs, &coverage);
                     }
                 }
                 Command::Render(
@@ -213,7 +231,8 @@ fn worker(
                         s.requests.insert(request_id);
                         s.start.get_or_insert(frame);
                         if let Some((start, level)) = s.pending {
-                            insert_clipped(&mut runs, &coverage, start..frame_end, level);
+                            changed |=
+                                insert_clipped(&mut runs, &coverage, start..frame_end, level);
                         }
                         s.end = Some(frame_end);
                     }
@@ -236,20 +255,13 @@ fn worker(
                     let frame = frame_at(position, project_fps);
                     s.requests.retain(|id| *id > request_id);
                     let level = classify(elapsed, project_fps);
-                    match s.pending.take() {
-                        Some((start, prev)) if frame > start => {
-                            insert_clipped(&mut runs, &coverage, start..frame, prev)
-                        }
-                        None => {
-                            if let Some(start) = s.start
-                                && frame > start
-                            {
-                                insert_clipped(&mut runs, &coverage, start..frame, level);
-                            }
-                        }
-                        _ => {}
+                    if let Some((start, previous)) =
+                        s.pending.or_else(|| s.start.map(|start| (start, level)))
+                    {
+                        changed |= insert_clipped(&mut runs, &coverage, start..frame, previous);
                     }
-                    insert_clipped(&mut runs, &coverage, frame..frame.saturating_add(1), level);
+                    changed |=
+                        insert_clipped(&mut runs, &coverage, frame..frame.saturating_add(1), level);
                     s.pending = Some((frame, level));
                 }
                 Command::Project(next) => {
@@ -285,12 +297,12 @@ fn worker(
                         (s.start, s.end, s.pending) = (None, None, None);
                         s.requests.clear();
                     }
-                    elements_changed = true;
+                    changed = true;
                 }
                 _ => {}
             }
         }
-        if elements_changed || runs != runs_before {
+        if changed {
             publish(&snapshot, &subscribers, fps, &ranges, &runs);
         }
     }
@@ -471,14 +483,21 @@ fn insert_clipped(
     coverage: &RangeSet<u64>,
     range: Range<u64>,
     level: PerformanceLevel,
-) {
+) -> bool {
     if range.end <= range.start {
-        return;
+        return false;
     }
+    let mut changed = false;
     for v in coverage.overlapping(&range) {
         let (start, end) = (range.start.max(v.start), range.end.min(v.end));
-        if end > start {
+        if end > start
+            && !runs
+                .get_key_value(&start)
+                .is_some_and(|(span, &old)| old == level && span.end >= end)
+        {
             runs.insert(start..end, level);
+            changed = true;
         }
     }
+    changed
 }

@@ -52,9 +52,9 @@ impl Media {
             let Some(source) = sources.get_mut(path) else {
                 continue;
             };
-            let Some(file) = source.soundtrack.as_ref() else {
+            if !source.soundtrack_pending {
                 continue;
-            };
+            }
             let duration = source
                 .video
                 .as_ref()
@@ -62,10 +62,13 @@ impl Media {
                 .metadata()
                 .duration;
             let frames = duration.as_sample_frame(context.sample_rate() as u32);
-            if file.size() > MAX_CONTAINER as f64 || frames > PCM_BUDGET.saturating_sub(used) / 8 {
+            if source.file.size() > MAX_CONTAINER as f64
+                || frames > PCM_BUDGET.saturating_sub(used) / 8
+            {
                 continue;
             }
-            let file = source.soundtrack.take().unwrap();
+            source.soundtrack_pending = false;
+            let file = source.file.clone();
             let result = Rc::new(std::cell::Cell::new(None));
             self.decoding = Some(Soundtrack {
                 path: path.into(),

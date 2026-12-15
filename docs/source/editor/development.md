@@ -32,7 +32,9 @@ Requires the `wasm32-unknown-unknown` target, Clang, Emscripten, Bun, `uv`, and 
 $ make dev-nori-web
 ```
 
-`make nori-web` builds the static site into `target/nori-web/site` (serve over HTTPS or loopback in Chromium with WebGPU and File System Access enabled). `make nori-web-check` checks the browser target.
+`make nori-web` builds the static site into `target/nori-web/site`. Serve it over HTTPS or localhost and open it in a WebGPU-enabled browser. `make nori-web-check` checks the browser target.
+
+New projects default to **This browser**, which uses the origin private file system and IndexedDB. Reopen them from the same site and browser profile. Clearing site data removes these projects. Browsers with a native save picker also offer **Local file**. Use **Save As** to save a `.shrimp` copy to disk. Keep the source media alongside your backup so you can relink it if needed.
 
 ## Tool overrides
 

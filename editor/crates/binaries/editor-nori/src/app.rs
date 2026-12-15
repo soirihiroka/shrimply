@@ -65,6 +65,8 @@ use shrimply_editor_state::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::job::Job;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_inspector_core::{MediaFileSync, MediaSyncAction};
 use shrimply_timeline_nori::{ContextMenuAction, TrackAddAction, scene::TrackAddMenuRequest};
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use web_time::Instant;
@@ -235,6 +237,8 @@ pub enum Event {
         >,
     ),
     #[cfg(not(target_arch = "wasm32"))]
+    MediaDownloaded(Result<(), String>),
+    #[cfg(not(target_arch = "wasm32"))]
     ProjectDeleted(Result<(), String>),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     EditorClosed(Result<launcher::EditorExit, String>),
@@ -302,10 +306,7 @@ enum Command {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     ShowDump(PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
-    MediaFileSync(
-        Rc<shrimply_inspector_core::MediaFileSync>,
-        shrimply_inspector_core::MediaSyncAction,
-    ),
+    MediaFileSync(Arc<MediaFileSync>, MediaSyncAction),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
     History(Option<u64>),
@@ -315,6 +316,8 @@ enum Command {
     Graph(usize, Rc<Property>, graph::Menu),
     #[cfg(target_arch = "wasm32")]
     Relink(String),
+    #[cfg(target_arch = "wasm32")]
+    Download(web_sys::File),
     ShowFolder(PathBuf),
     ClearSpeechAudio(Rc<Property>),
     DeleteTracks,
@@ -341,7 +344,7 @@ enum PathAction {
     #[cfg(not(target_arch = "wasm32"))]
     SaveFrame(Rc<frame::Snapshot>),
     #[cfg(not(target_arch = "wasm32"))]
-    MediaSync(Rc<shrimply_inspector_core::MediaFileSync>),
+    MediaSync(Arc<MediaFileSync>, MediaSyncAction),
     #[cfg(not(target_arch = "wasm32"))]
     GenerationMedia {
         target: shrimply_inspector_core::InspectorTarget,
@@ -2421,6 +2424,11 @@ impl ApplicationHandler<Event> for App {
                         .finish_save_as(path, candidate)
                 });
                 self.report_err(res);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::MediaDownloaded(result) => {
+                self.finish_file_op();
+                self.report_err(result);
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectDeleted(result) => {

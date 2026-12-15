@@ -120,7 +120,10 @@ export async function finishOutput(handle, save) {
 }
 
 export async function download(handle, remove) {
-    const file = await handle.getFile()
+    downloadFile(await handle.getFile(), remove)
+}
+
+export function downloadFile(file, remove) {
     const link = document.createElement("a")
     link.download = file.name
     link.href = URL.createObjectURL(file)

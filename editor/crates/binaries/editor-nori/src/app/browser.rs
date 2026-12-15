@@ -3,7 +3,7 @@ use super::*;
 mod capture;
 pub(super) use capture::recording_sources;
 mod export;
-use crate::editor::browser::{Source, error};
+use crate::editor::browser::{Source, Sources, error};
 pub(super) use export::Export;
 use js_sys::{Array, Promise, Reflect};
 use shrimply_media_import::{FileKind, MediaInfo, VisualMediaKind, file_kind};
@@ -28,6 +28,8 @@ extern "C" {
     async fn project_handle(file: &JsValue) -> Result<Handle, JsValue>;
     #[wasm_bindgen(catch)]
     async fn download(handle: &Handle) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch, js_name = downloadFile)]
+    pub(super) fn download_file(file: &File) -> Result<(), JsValue>;
     #[wasm_bindgen(catch, js_name = finishOutput)]
     async fn finish_output(handle: &Handle, save: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
@@ -53,6 +55,16 @@ extern "C" {
     pub(super) async fn read_clipboard() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = sampleColor)]
     async fn sample_color() -> Result<JsValue, JsValue>;
+}
+
+impl Choice {
+    pub(super) fn download(sources: &Sources, path: &Path) -> Option<Self> {
+        let file = sources.borrow().get(path)?.file.clone();
+        Some(
+            Self::new(shrimply_i18n::text("Download"), Command::Download(file))
+                .selector("download"),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -850,13 +862,17 @@ impl App {
     }
 
     // Binding keys include the new asset ID or a unique relink path.
-    fn reject_import(&mut self, bindings: Array, reason: String) -> Result<(), String> {
+    fn discard_import(
+        &mut self,
+        bindings: Array,
+        finish: impl FnOnce(&mut App) -> Result<(), String> + 'static,
+    ) -> Result<(), String> {
         if bindings.length() == 0 {
-            return Err(reason);
+            return finish(self);
         }
         self.file_task(
             async move { store_files(&bindings, true).await.map_err(error) },
-            move |_, _| Err(reason),
+            move |app, _| finish(app),
         );
         Ok(())
     }
@@ -1085,15 +1101,18 @@ impl App {
                 if bindings.length() > 0 {
                     store_files(&bindings, false).await.map_err(error)?;
                 }
-                Ok((candidate, entries, infos, bindings))
+                Ok((candidate, entries, infos, bindings, files))
             },
-            move |app, (candidate, entries, infos, bindings)| {
+            move |app, (candidate, entries, infos, bindings, files)| {
                 use capture::Destination;
                 if project::history_revision() != revision {
-                    return app.reject_import(
-                        bindings,
-                        "Project changed during import. Please try again.".into(),
-                    );
+                    return app.discard_import(bindings, move |app| {
+                        // A recording has no external copy the user can re-import.
+                        if recording.is_some() {
+                            return app.import_files(action, files, placement, recording);
+                        }
+                        Err("Project changed during import. Please try again.".into())
+                    });
                 }
                 let destination = recording.map(|rec| rec.destination(&candidate));
                 let targets = match &destination {
@@ -1160,7 +1179,7 @@ impl App {
                                         fallback
                                     }
                                     Err(e) => {
-                                        return app.reject_import(bindings, e);
+                                        return app.discard_import(bindings, move |_| Err(e));
                                     }
                                 }
                             }

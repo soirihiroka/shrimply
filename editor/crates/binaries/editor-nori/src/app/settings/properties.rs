@@ -28,6 +28,10 @@ pub(crate) struct Properties {
     revision: (u64, u64),
     pub navigation: SettingsDocument,
     target: InspectorTarget,
+    #[cfg(not(target_arch = "wasm32"))]
+    project: Rc<std::cell::RefCell<shrimply_project_document::project::Project>>,
+    #[cfg(target_arch = "wasm32")]
+    sources: crate::editor::browser::Sources,
     #[cfg(target_arch = "wasm32")]
     history: Option<std::convert::Infallible>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -82,6 +86,17 @@ impl Properties {
 }
 
 impl Row {
+    fn buttons(choices: &mut Vec<Choice>, actions: impl IntoIterator<Item = Choice>) -> Self {
+        Self::Setting {
+            title: String::new(),
+            subtitle: String::new(),
+            controls: actions
+                .into_iter()
+                .map(|choice| model::push_button(choices, choice, "", None))
+                .collect(),
+        }
+    }
+
     pub(in crate::app) fn dimensions(
         title: String,
         property: Rc<Property>,
@@ -190,6 +205,10 @@ impl Dialog {
                 locked: false,
                 dirty,
                 target,
+                #[cfg(not(target_arch = "wasm32"))]
+                project: editor.session.project.clone(),
+                #[cfg(target_arch = "wasm32")]
+                sources: editor.media.sources.clone(),
                 categories,
                 history,
                 navigation,
@@ -326,7 +345,7 @@ impl Dialog {
                     .enabled(control.value_editable())
                     .push_to(choices)
             };
-            rows.push(match control.kind {
+            let row = match control.kind {
                 ControlKind::InfoHeading => continue,
                 ControlKind::InfoLoading => Row::Loading(title),
                 ControlKind::InfoArtwork => {
@@ -337,17 +356,46 @@ impl Dialog {
                             .expect("validated thumbnail"),
                     )
                 }
-                ControlKind::ReadOnly | ControlKind::FileLocation => {
-                    let folder = (control.kind == ControlKind::FileLocation).then(|| {
-                        Choice::new(
-                            "Show in folder",
-                            Command::ShowFolder(control.value.clone().into()),
-                        )
-                        .selector("show-folder")
-                        .enabled(!control.value.is_empty() && control.sensitive)
-                        .push_to(choices)
-                    });
-                    Row::detail(fields, title, control.value.clone(), folder)
+                ControlKind::ReadOnly => Row::detail(fields, title, control.value.clone(), None),
+                ControlKind::FileLocation => {
+                    #[cfg(target_arch = "wasm32")]
+                    if matches!(props.target, InspectorTarget::Item(_)) {
+                        rows.push(Row::detail(fields, title, control.value.clone(), None));
+                        if let Some(download) =
+                            Choice::download(&props.sources, std::path::Path::new(&control.value))
+                        {
+                            rows.push(Row::buttons(choices, [download]));
+                        }
+                        continue;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let InspectorTarget::Item(address) = &props.target
+                        && let Some(sync) =
+                            MediaFileSync::for_item(&props.project.borrow(), address)
+                    {
+                        match sync {
+                            Ok(sync) => {
+                                let (path, actions) = Choice::clip_actions(&sync);
+                                rows.push(Row::detail(
+                                    fields,
+                                    title,
+                                    path.display().to_string(),
+                                    None,
+                                ));
+                                rows.push(Row::buttons(choices, actions));
+                            }
+                            Err(error) => rows.push(Row::detail(fields, title, error, None)),
+                        }
+                        continue;
+                    }
+                    let folder = Choice::new(
+                        shrimply_i18n::text("Show in folder"),
+                        Command::ShowFolder(control.value.clone().into()),
+                    )
+                    .selector("show-folder")
+                    .enabled(!control.value.is_empty() && control.sensitive)
+                    .push_to(choices);
+                    Row::detail(fields, title, control.value.clone(), Some(folder))
                 }
                 ControlKind::Vector2 if props.is_project() => {
                     Row::dimensions(title, binding(), props.locked, choices)
@@ -376,7 +424,8 @@ impl Dialog {
                     bind(Command::PropertyOptions(binding())),
                 ),
                 other => unreachable!("unsupported property section control {other:?}"),
-            });
+            };
+            rows.push(row);
         }
         // Allocate conditional buttons last. A disappearing action must not
         // transfer its keyboard focus or pointer capture to a tag.
@@ -385,7 +434,7 @@ impl Dialog {
                 .iter_mut()
                 .find(|g| matches!(g.rows.first(), Some(Row::Dimensions { .. })))
         {
-            let controls = [
+            let actions = [
                 (
                     project_model::SETTINGS_DISCARD,
                     "discard",
@@ -406,14 +455,9 @@ impl Dialog {
                 if primary {
                     choice = choice.primary();
                 }
-                model::push_button(choices, choice, "", None)
-            })
-            .collect();
-            group.rows.push(Row::Setting {
-                title: String::new(),
-                subtitle: String::new(),
-                controls,
+                choice
             });
+            group.rows.push(Row::buttons(choices, actions));
         }
     }
 }

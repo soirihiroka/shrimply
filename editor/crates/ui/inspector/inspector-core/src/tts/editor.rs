@@ -97,8 +97,8 @@ impl InspectorController {
         presentation.generated = generated;
         if let Some(job) = runtime.jobs.get(target) {
             presentation.running = job.running();
-            presentation.cancelling = job.cancelling;
-            presentation.status.clone_from(&job.status);
+            presentation.cancelling = job.cancelling();
+            presentation.status = job.status().to_owned();
             if job.running() {
                 presentation.models = vec![(job.meta.id.clone(), job.meta.label.clone(), true)];
                 presentation.settings = super::synchronized_settings(&settings, &job.meta);

@@ -7,6 +7,7 @@ pub struct SurfacePresenter {
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     configured: bool,
+    cache: super::FrameCache,
     supports_copy_src: bool,
     idle_copy_frames: u8,
     snapshot: Option<(wgpu::Origin3d, wgpu::TextureView)>,
@@ -48,6 +49,7 @@ impl SurfacePresenter {
             surface,
             configuration,
             configured: false,
+            cache: Default::default(),
             supports_copy_src,
             idle_copy_frames: 0,
             snapshot: None,
@@ -191,7 +193,10 @@ impl SurfacePresenter {
                 Ok((origin, view, extent))
             })
             .transpose()?;
-        canvas.render_with_copy(
+        // Compositing a video or scope between presents must not evict the
+        // window's geometry and texture bindings on every playback frame.
+        std::mem::swap(&mut renderer.cache, &mut self.cache);
+        let result = canvas.render_with_copy(
             renderer,
             &target,
             clear,
@@ -200,7 +205,9 @@ impl SurfacePresenter {
                 source.origin = *origin;
                 (source, view.texture().as_image_copy(), *extent)
             }),
-        )?;
+        );
+        std::mem::swap(&mut renderer.cache, &mut self.cache);
+        result?;
         #[cfg(not(target_arch = "wasm32"))]
         let submitted = start.map(|t| t.elapsed()).unwrap_or_default();
         before_present();

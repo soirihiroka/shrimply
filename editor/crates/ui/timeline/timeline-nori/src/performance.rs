@@ -79,6 +79,7 @@ impl State {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn set_wake(&self, wake: std::sync::Weak<dyn Fn() + Send + Sync>) {
         let updates = playback_performance::subscribe(&self.collector);
         std::thread::Builder::new()
