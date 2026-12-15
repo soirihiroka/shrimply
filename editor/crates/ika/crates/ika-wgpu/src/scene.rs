@@ -81,7 +81,7 @@ struct Draw {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GeometryPipeline {
     Standard,
-    Solid,
+    Flat,
     PlusDarker,
 }
 
@@ -325,7 +325,7 @@ pub struct GpuRenderer {
     format: wgpu::TextureFormat,
     geometry_shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
-    solid_pipeline: wgpu::RenderPipeline,
+    flat_pipeline: wgpu::RenderPipeline,
     darker_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     backdrop_composite: std::cell::OnceCell<wgpu::RenderPipeline>,
     spatial_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
@@ -363,7 +363,9 @@ impl GpuRenderer {
     /// The caller supplies the device and the format of its render attachment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let scene_entries = SCENE_BINDINGS.map(|binding| {
-            let stages = if binding == geometry_bindings::DRAWS_BINDING {
+            let stages = if binding == geometry_bindings::DRAWS_BINDING
+                || binding == geometry_bindings::STOPS_BINDING
+            {
                 ShaderStages::VERTEX_FRAGMENT
             } else {
                 ShaderStages::FRAGMENT
@@ -385,12 +387,12 @@ impl GpuRenderer {
             format,
             gpu::texture_binding(true, false),
         );
-        let solid_pipeline = gpu::render_pipeline(
+        let flat_pipeline = gpu::render_pipeline(
             &device,
-            "Ika solid geometry",
+            "Ika flat geometry",
             Some(&layout),
             &geometry_shader,
-            ("vertex", "solid_fragment"),
+            ("flat_vertex", "flat_fragment"),
             Some(Vertex::LAYOUT),
             None,
             &[Some(color_target(format))],
@@ -410,6 +412,8 @@ impl GpuRenderer {
         let white = image_view(&device, &queue, [1, 1], &[255; 4], RGBA);
         let materials =
             materials::Renderer::new(&device, &scene_layout, mip_sampler.clone(), white.clone());
+        #[cfg(target_os = "android")]
+        materials.prepare_stretch(&device, format);
         let meshes = mesh::Renderer::new(&device, linear_sampler.clone(), white.clone());
         let white = Arc::new(bind_resource(
             &device,
@@ -425,7 +429,7 @@ impl GpuRenderer {
             format,
             geometry_shader,
             pipeline,
-            solid_pipeline,
+            flat_pipeline,
             darker_pipeline: std::cell::OnceCell::new(),
             backdrop_composite: Default::default(),
             spatial_pipeline: Default::default(),
@@ -1211,16 +1215,11 @@ impl GpuRenderer {
                             (group, 1, None)
                         }
                     };
-                    let paints_before = frame.paints.len();
                     let indices = push(frame, mode, uv)?;
-                    let solid_fast = !indices.is_empty()
-                        && frame.paints.len() > paints_before
-                        && frame.paints[paints_before..].iter().all(|p| {
-                            p.image[0] == 0
-                                && p.stops[1] <= p.stops[0] + 1
-                                && p.clips[0] == p.clips[1]
-                                && p.normal[3] == 0.0
-                        });
+                    let flat = mode == 13
+                        || (mode == 0
+                            && geometry.brush.stops.len() == 1
+                            && geometry.normal.is_none());
                     let coverage = if matches!(mode, 3 | 13) && geometry.depth.is_some() {
                         Coverage::Mixed
                     } else {
@@ -1231,8 +1230,8 @@ impl GpuRenderer {
                         indices,
                         image,
                         coverage,
-                        if solid_fast {
-                            GeometryPipeline::Solid
+                        if flat {
+                            GeometryPipeline::Flat
                         } else if mode == 14 {
                             GeometryPipeline::PlusDarker
                         } else {
@@ -1454,7 +1453,16 @@ impl GpuRenderer {
                         indices,
                         image,
                         coverage,
-                        GeometryPipeline::Standard,
+                        if matches!(
+                            sampling,
+                            TileSampling::Retained
+                                | TileSampling::RetainedLinear
+                                | TileSampling::CachedMask
+                        ) {
+                            GeometryPipeline::Flat
+                        } else {
+                            GeometryPipeline::Standard
+                        },
                         materials::geometry_screen_rect(geometry, region),
                     );
                 }

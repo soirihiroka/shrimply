@@ -541,3 +541,25 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +                            },
                              delay,
                          ),
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -839,6 +839,9 @@
+ /// [`transform`]: https://developer.mozilla.org/en-US/docs/Web/CSS/transform
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct Touch {
++    /// Original MotionEvent timestamp in Android's monotonic time base.
++    #[cfg(target_os = "android")]
++    pub event_time_nanos: i64,
+     pub device_id: DeviceId,
+     pub phase: TouchPhase,
+     pub location: PhysicalPosition<f64>,
+--- a/src/platform_impl/android/mod.rs
++++ b/src/platform_impl/android/mod.rs
+@@ -411,6 +411,7 @@
+                         let event = event::Event::WindowEvent {
+                             window_id,
+                             event: event::WindowEvent::Touch(event::Touch {
++                                event_time_nanos: motion_event.event_time(),
+                                 device_id,
+                                 phase,
+                                 location,

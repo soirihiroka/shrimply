@@ -117,7 +117,7 @@ impl Choice {
                     || fallback.into(),
                     |color| shrimply_components_nori::color::color_label(color, false),
                 );
-                (label, Some(appearance.effective_accent()))
+                (label, Some(appearance.theme_color()))
             }
             _ => (self.label.as_str().into(), None),
         }
@@ -1011,7 +1011,7 @@ impl App {
 
     pub(super) fn change_theme_color(&mut self, input: Option<&str>) -> Result<(), String> {
         let Some(input) = input.map(str::trim) else {
-            let initial = self.appearance().effective_accent();
+            let initial = self.appearance().theme_color();
             self.ui.dialog = Some(
                 Dialog::new(
                     "Theme Color",

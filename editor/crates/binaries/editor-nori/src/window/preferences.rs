@@ -166,25 +166,11 @@ impl Preferences {
 
     #[cfg(target_os = "android")]
     pub fn reload(&mut self) {
-        let settings = nori_sys::android::call("touchSettings", "")
-            .expect("read Android touch settings")
-            .expect("missing Android touch settings");
-        let (slop, timeout): (f32, u64) =
-            serde_json::from_str(&settings).expect("Android touch settings");
-        nori::input::set_touch_settings(slop, std::time::Duration::from_millis(timeout));
-        self.dark = nori_sys::android::call("dark", "")
-            .ok()
-            .flatten()
-            .map(|value| value == "true");
-        self.accent = nori_sys::android::call("accent", "")
-            .ok()
-            .flatten()
-            .and_then(|value| panko::parse_css_color(&value))
-            .filter(|color| color.a == 255);
-        self.material = nori_sys::android::call("materialPalette", "")
-            .ok()
-            .flatten()
-            .and_then(|json| parse_android_material(&json));
+        let prefs = nori_sys::android::preferences();
+        nori::input::set_touch_settings(prefs.slop, prefs.tap_timeout);
+        self.dark = Some(prefs.dark);
+        self.accent = Some(prefs.accent);
+        self.material = prefs.material;
     }
 
     #[cfg(target_os = "linux")]
@@ -417,38 +403,6 @@ fn windows_accent(settings: &windows::UI::ViewManagement::UISettings) -> Option<
 
     let color = settings.GetColorValue(UIColorType::Accent).ok()?;
     Some(Color::new(color.R, color.G, color.B, 255))
-}
-
-#[cfg(target_os = "android")]
-fn parse_android_material(json: &str) -> Option<[Expressive; 2]> {
-    const ROLES: usize = 16;
-    let schemes: [[String; ROLES]; 2] = serde_json::from_str(json).ok()?;
-    let parse_scheme = |values: &[String; ROLES]| -> Option<Expressive> {
-        let mut parsed = [Color::TRANSPARENT; ROLES];
-        for (dst, raw) in parsed.iter_mut().zip(values.iter()) {
-            let color = panko::parse_css_color(raw).filter(|c| c.a == 255)?;
-            *dst = Color::from(color);
-        }
-        Some(Expressive {
-            surface: parsed[0],
-            surface_bright: parsed[1],
-            surface_container_highest: parsed[2],
-            outline: parsed[3],
-            surface_container: parsed[4],
-            surface_container_low: parsed[5],
-            on_surface: parsed[6],
-            on_surface_variant: parsed[7],
-            outline_variant: parsed[8],
-            primary: parsed[9],
-            on_primary: parsed[10],
-            secondary_container: parsed[11],
-            on_secondary_container: parsed[12],
-            primary_container: parsed[13],
-            on_primary_container: parsed[14],
-            surface_container_high: parsed[15],
-        })
-    };
-    Some([parse_scheme(&schemes[0])?, parse_scheme(&schemes[1])?])
 }
 
 #[cfg(target_os = "linux")]

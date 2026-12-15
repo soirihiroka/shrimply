@@ -68,5 +68,6 @@ TODO-appkit-components.md
 /packaging/android/.kotlin/
 /packaging/android/local.properties
 /packaging/android/app/build/
+/packaging/android/nori-demo/build/
 /packaging/android/app/src/main/jniLibs/
 /packaging/android/build/

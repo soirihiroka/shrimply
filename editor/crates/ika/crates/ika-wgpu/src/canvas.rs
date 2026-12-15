@@ -1158,10 +1158,22 @@ impl Canvas {
             return;
         }
         let mut clips = Arc::clone(&recording.state.clips);
+        let inverse = transform.inverse();
+        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+        let padded = bounds.inflate(local_pixel.x, local_pixel.y);
+        // A retained row inside a sheet often inherits several nested clips.
+        // Convex clips covering the quad plus its antialias fringe are redundant.
+        if !clips.is_empty() && recording.state.depth.is_none() {
+            let points = transformed_corners(padded, transform);
+            if clips
+                .iter()
+                .all(|clip| !clip.exclude && points.iter().all(|&p| clip.contains(p)))
+            {
+                clips = empty_clips();
+            }
+        }
         let corners = corners.into();
         let quad = if corners.is_none_or(|c| c.radius() > 0.0) {
-            let inverse = transform.inverse();
-            let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
             if let Some(corners) = corners {
                 Arc::make_mut(&mut clips).push(Clip {
                     exclude: false,
@@ -1170,7 +1182,7 @@ impl Canvas {
                     corners,
                 });
             }
-            bounds.inflate(local_pixel.x, local_pixel.y)
+            padded
         } else {
             bounds
         };

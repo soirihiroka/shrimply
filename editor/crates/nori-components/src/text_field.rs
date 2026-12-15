@@ -70,12 +70,14 @@ impl<'a> TextField<'a> {
     ) {
         let glass = frame.theme.header_style().glass_actions;
         const CLEAR_SIZE: f32 = 22.;
-        let side = if glass { bounds.height() } else { CLEAR_SIZE };
+        let material = frame.theme.entry_style(true).focused_background.is_some();
+        let cell = glass || material;
+        let side = if cell { bounds.height() } else { CLEAR_SIZE };
         let show_clear = !self.entry.text().is_empty() && bounds.width() >= side + 2. * CLEAR_SIZE;
         self.search = true;
         let style = self.style(&frame.theme, bounds);
         if show_clear {
-            self.trailing = if glass {
+            self.trailing = if cell {
                 (side - style.horizontal_padding).max(0.)
             } else {
                 side
@@ -85,7 +87,7 @@ impl<'a> TextField<'a> {
         if !show_clear {
             return;
         }
-        let inset = if glass {
+        let inset = if cell {
             side * 0.5
         } else {
             style.horizontal_padding + 8.
@@ -346,7 +348,11 @@ impl<'a> TextField<'a> {
             content,
             style.icon_gap,
             [
-                Item::square(16.0),
+                Item::square(if style.focused_background.is_some() {
+                    24.
+                } else {
+                    16.
+                }),
                 Item::stretch(vec2(0., content.height())),
             ],
         )
@@ -360,14 +366,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             return;
         }
         let palette = frame.colors();
-        let style = self.style(&frame.theme, bounds);
+        let mut style = self.style(&frame.theme, bounds);
+        let focus = self.focus_progress.unwrap_or(f32::from(self.focused));
+        if style.focused_background.is_some() {
+            style.icon = style.icon.lerp(style.focused_label, focus);
+        }
         let glass_search = self.search && frame.theme.header_style().glass_actions;
         let [symbol, text] = self.slots(bounds, &frame.theme, style);
         let cursor_alpha = if self.entry.is_read_only() {
             0.
         } else {
             if !self.inline {
-                let focus_t = self.focus_progress.unwrap_or(f32::from(self.focused));
+                let focus_t = focus;
                 if self.alert_style.is_some() {
                     let background = self.background.unwrap_or(style.background);
                     let inset = Vec2::splat(style.focus_width - 0.5);
@@ -385,7 +395,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                         style.focus.alpha_multiply(focus_t),
                     );
                 } else {
-                    frame.paint_entry(bounds, style, self.background, focus_t, 1.);
+                    let background = style
+                        .focused_background
+                        .map(|active| {
+                            self.background
+                                .unwrap_or(style.background)
+                                .lerp(active, focus_t)
+                        })
+                        .or(self.background);
+                    frame.paint_entry(bounds, style, background, focus_t, 1.);
                 }
             }
             if glass_search {
@@ -433,7 +451,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             (
                 palette.primary,
                 palette.on_primary,
-                self.foreground.unwrap_or(palette.foreground),
+                if style.focused_background.is_some() {
+                    style.focused_label
+                } else {
+                    self.foreground.unwrap_or(palette.foreground)
+                },
             )
         };
         let foreground = if glass_search {

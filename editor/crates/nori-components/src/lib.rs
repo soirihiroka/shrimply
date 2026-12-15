@@ -58,8 +58,8 @@ pub use window_header::{Caption, WindowButtons, WindowHeader, leading_close_butt
 
 pub use button::{Button, ButtonChild, ButtonColor, ButtonStyle, ButtonVariant};
 pub use composition::{
-    Component, Controls, Frame, Layer, LayerStats, Mount, Palette, ScrollView, Surface, Theme,
-    View, icon,
+    Component, Controls, Frame, Layer, LayerStats, Mount, Palette, SafeArea, ScrollView, Surface,
+    Theme, View, icon,
 };
 pub use dropdown::{Dropdown, DropdownItems, DropdownOption, DropdownState};
 pub use label::{Label, Readout};

@@ -32,8 +32,7 @@ impl SheetSwipe {
                 self.tracking = false;
                 return false;
             }
-            // AdwSwipeTracker's drag threshold, after scroll arbitration.
-            if travel.length_squared() < 16. * 16. {
+            if travel.y < nori_input::touch_slop() {
                 return true;
             }
             self.claimed = true;
@@ -188,8 +187,8 @@ impl Modal {
         parent: Rect,
         pointer: Pointer,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
-    ) {
-        let _ = self.show_inner(frame, parent, pointer, draw);
+    ) -> Rect {
+        self.show_inner(frame, parent, pointer, draw).0
     }
 
     fn show_inner<A: Copy + Eq + Hash, T: Theme>(
@@ -205,14 +204,21 @@ impl Modal {
         } else {
             frame.theme.modal_style()
         };
+        let backdrop = frame.controls.safe_area.background(parent);
         let parent_size = parent.size();
         let sheet = (!is_alert)
             .then(|| (style.bottom_sheet)(parent_size, self.size, self.sheet_pull.is_some()))
             .flatten();
         let compact = sheet.is_some();
+        // AndroidX BottomSheetDefaults.DragHandle, including its vertical padding.
+        let handle =
+            compact && self.sheet_pull.is_some() && frame.theme.sheet_style().dialog_chrome;
+        let grip = vec2(32., 4.);
+        let handle_height = if handle { grip.y + 2. * 12. } else { 0. };
         let attached =
             !is_alert && !compact && matches!(style.transition, ModalTransition::SlideFromTop);
-        let surface = if let Some(size) = sheet {
+        let surface = if let Some(mut size) = sheet {
+            size.y = (size.y + handle_height).min(parent.height());
             Rect::from_min_size(
                 vec2(parent.center().x - size.x * 0.5, parent.bottom() - size.y),
                 size,
@@ -276,17 +282,27 @@ impl Modal {
                 frame
                     .painter
                     .canvas()
-                    .material(ika_rect(parent), None, scrim);
+                    .material(ika_rect(backdrop), None, scrim);
             } else {
                 frame
                     .painter
-                    .rect_filled(parent, 0., style.scrim.alpha_multiply(dim));
+                    .rect_filled(backdrop, 0., style.scrim.alpha_multiply(dim));
             }
         }
         let palette = frame.colors();
         let radius = self.alert.map_or(palette.dialog_radius, |a| a.0);
+        // Keep the handle and rows inside the safe area. The sheet surface,
+        // animation travel and predictive-back pivot include the navigation bar.
+        let mut panel = surface;
+        if compact {
+            panel.max.y = backdrop.bottom();
+            if surface.width() >= parent.width() {
+                panel.min.x = backdrop.left();
+                panel.max.x = backdrop.right();
+            }
+        }
         let (scale, slide) = if compact {
-            (1., (1. - opacity) * surface.height())
+            (1., (1. - scrim_opacity) * panel.height())
         } else {
             match style.transition {
                 ModalTransition::SlideFromTop => {
@@ -306,20 +322,32 @@ impl Modal {
         );
         let back_transform = self.back_preview.map_or(Affine2::IDENTITY, |b| {
             if compact {
-                b.bottom_sheet_transform(surface)
+                b.bottom_sheet_transform(panel)
             } else {
                 b.main_container_transform(surface)
             }
         });
+        // AndroidX BottomSheet.contentPredictiveBackScaling keeps content
+        // isotropic around the top edge while the shell scales about its base.
+        let child = if compact && self.back_preview.is_some() {
+            let scale = back_transform.matrix2.x_axis.x / back_transform.matrix2.y_axis.y;
+            Affine2::from_scale_angle_translation(
+                vec2(1., scale),
+                0.,
+                vec2(0., surface.top() * (1. - scale)),
+            )
+        } else {
+            Affine2::IDENTITY
+        };
         let mut visible_bounds = surface;
         frame.show_overlay_shell_transform(
-            Some(parent),
-            opacity,
-            back_transform * base_transform,
+            Some(backdrop),
+            if compact { 1. } else { opacity },
+            base_transform * back_transform,
             |frame| {
                 visible_bounds = frame.surface_bounds(surface);
                 let shell = if compact {
-                    Rect::from_min_max(surface.min, surface.max + vec2(0.0, radius))
+                    Rect::from_min_max(panel.min, panel.max + vec2(0.0, radius))
                 } else {
                     surface
                 };
@@ -335,7 +363,19 @@ impl Modal {
                 let canvas = frame.painter.canvas();
                 canvas.save();
                 canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
-                frame.with_scope(|s| s.alert = is_alert, |frame| draw(frame, surface));
+                frame.with_modal_transform(child, |frame| {
+                    let mut content = surface;
+                    if handle {
+                        let center = vec2(surface.center().x, surface.top() + handle_height * 0.5);
+                        frame.painter.rect_filled(
+                            Rect::from_center_size(center, grip),
+                            grip.y * 0.5,
+                            frame.theme.entry_style(true).icon,
+                        );
+                        content.min.y = (content.min.y + handle_height).min(content.bottom());
+                    }
+                    frame.with_scope(|s| s.alert = is_alert, |frame| draw(frame, content));
+                });
                 frame.painter.canvas().restore();
                 // Draw exterior shadows AFTER overlay_surface AND sheet/dialog content
                 // so neither glass refraction nor bottom scroll edge-pocket blur can

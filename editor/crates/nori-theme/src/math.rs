@@ -471,11 +471,17 @@ pub(super) const STRETCH_REBOUND: Timing = Timing {
     },
 };
 
-pub fn stretch_impulse(velocity: f32, elapsed: Duration) -> f32 {
+pub fn stretch_impulse(initial: f32, velocity: f32, elapsed: Duration) -> f32 {
     let t = elapsed.as_secs_f32();
     let decay = (STRETCH_FREQUENCY * STRETCH_DAMPING) as f32;
     let frequency = (STRETCH_FREQUENCY * (1. - STRETCH_DAMPING.powi(2)).sqrt()) as f32;
-    13. * velocity * (-decay * t).exp() * (frequency * t).sin() / frequency
+    // EdgeEffect.onAbsorb retains the current pull and multiplies the incoming
+    // velocity before solving the damped spring in updateSpring.
+    let (sin, cos) = (frequency * t).sin_cos();
+    let distance =
+        (-decay * t).exp() * (initial * cos + (decay * initial + 13. * velocity) * sin / frequency);
+    let edge = if initial == 0. { velocity } else { initial };
+    if distance * edge > 0. { distance } else { 0. }
 }
 
 /// Android EdgeEffect combines a small linear stretch with a rapidly saturating

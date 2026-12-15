@@ -1,7 +1,51 @@
 //! Touch scrolling with a fixed gesture owner, click suppression and fling.
 //! Trackpads already supply momentum as pixel deltas and bypass this recognizer.
-use crate::{Instant, Rect, Vec2, math::fling, touch_slop};
+use crate::{Instant, Rect, Vec2, touch_slop};
 use std::time::Duration;
+
+// NativeActivity receives input through its NDK queue. Preserve the physical
+// coordinates and event timestamps even when several moves arrive in one frame.
+#[cfg(target_os = "android")]
+thread_local! {
+    static PRIMARY: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static RELEASE: std::cell::Cell<Option<Vec2>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(target_os = "android")]
+pub fn sample(id: u64, phase: crate::TouchPhase, nanos: i64, y: f32) {
+    use crate::TouchPhase;
+    if phase == TouchPhase::Begin && PRIMARY.get().is_none() {
+        PRIMARY.set(Some(id));
+    }
+    if PRIMARY.get() != Some(id) {
+        return;
+    }
+    if phase.finished() {
+        PRIMARY.set(None);
+    }
+    RELEASE.set(None);
+    if phase != TouchPhase::Cancel {
+        let velocity = nori_sys::android::sample_motion(
+            phase == TouchPhase::Begin,
+            phase == TouchPhase::End,
+            nanos,
+            y,
+        );
+        if velocity != 0. {
+            RELEASE.set(Some(Vec2::Y * velocity));
+        }
+    }
+}
+
+/// Use the native spline's instantaneous speed when a fling reaches an edge.
+pub fn fling_speed() -> Option<f32> {
+    #[cfg(target_os = "android")]
+    {
+        Some(nori_sys::android::fling_speed())
+    }
+    #[cfg(not(target_os = "android"))]
+    None
+}
 
 #[derive(Default)]
 pub struct TouchScroll {
@@ -27,6 +71,7 @@ impl Contact {
 
 struct Motion {
     origin: Vec2,
+    #[cfg(not(target_os = "android"))]
     velocity: Vec2,
     time: Instant,
 }
@@ -43,6 +88,7 @@ impl TouchScroll {
             tap_bounds: target.map(|bounds| bounds.expand(touch_slop())),
             motion: Motion {
                 origin,
+                #[cfg(not(target_os = "android"))]
                 velocity: Vec2::ZERO,
                 time: now,
             },
@@ -96,10 +142,13 @@ impl TouchScroll {
             delta.y -= delta.y.clamp(-slop, slop);
         }
         delta.x = 0.;
-        let elapsed = now.saturating_duration_since(motion.time).as_secs_f32();
-        if elapsed > 0. {
-            let velocity = delta / elapsed.max(1. / 240.);
-            motion.velocity = motion.velocity.lerp(velocity, (elapsed * 30.).min(1.));
+        #[cfg(not(target_os = "android"))]
+        {
+            let elapsed = now.saturating_duration_since(motion.time).as_secs_f32();
+            if elapsed > 0. {
+                let velocity = delta / elapsed.max(1. / 240.);
+                motion.velocity = motion.velocity.lerp(velocity, (elapsed * 30.).min(1.));
+            }
         }
         contact.last = point;
         motion.time = now;
@@ -108,14 +157,22 @@ impl TouchScroll {
     /// Velocity in logical pixels per second for a control that claimed the drag.
     pub fn release_velocity(&self, now: Instant) -> Option<Vec2> {
         let contact = self.contact.as_ref()?;
-        (contact.dragging
-            && now.saturating_duration_since(contact.motion.time) < Duration::from_millis(100))
-        .then_some(contact.motion.velocity)
+        if !contact.dragging {
+            return None;
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = now;
+            RELEASE.get()
+        }
+        #[cfg(not(target_os = "android"))]
+        (now.saturating_duration_since(contact.motion.time) < Duration::from_millis(100))
+            .then_some(contact.motion.velocity)
     }
 
     /// The final sample may arrive without a preceding move.
     pub fn end(&mut self, point: Vec2, cancelled: bool, now: Instant) -> Option<Vec2> {
-        let fling = self.release_velocity(now).is_some();
+        let fling = !cancelled && self.release_velocity(now).is_some();
         let contact = self.contact.take()?;
         if cancelled {
             return None;
@@ -124,6 +181,8 @@ impl TouchScroll {
             return Some(contact.motion.origin);
         }
         if fling {
+            #[cfg(target_os = "android")]
+            nori_sys::android::fling();
             self.kinetic = Some(contact.motion);
         }
         None
@@ -131,9 +190,20 @@ impl TouchScroll {
     pub fn animating(&self) -> bool {
         self.kinetic.is_some()
     }
+    #[cfg(target_os = "android")]
+    pub fn advance(&mut self, _: Instant) -> Option<(Vec2, Vec2)> {
+        let origin = self.kinetic.as_ref()?.origin;
+        let dy = nori_sys::android::fling_delta().unwrap_or_else(|| {
+            self.kinetic = None;
+            0.
+        });
+        Some((origin, Vec2::Y * dy))
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub fn advance(&mut self, now: Instant) -> Option<(Vec2, Vec2)> {
         let motion = self.kinetic.as_mut()?;
-        let delta = fling(
+        let delta = crate::math::fling(
             &mut motion.velocity,
             now.saturating_duration_since(motion.time),
         );

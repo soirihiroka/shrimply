@@ -26,7 +26,7 @@ pub(super) fn draw(
     nodes: Option<&mut Nodes>,
     appearance: Appearance,
 ) {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     if dialog.picker.is_some() {
         modal(dialog, vec2(960., 480.)).show(ui, body, pointer, |ui, panel| {
             dialog.modal_bounds = Some(ui.surface_bounds(panel));
@@ -299,7 +299,10 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
     view.clip(ui, |ui, _| {
         session.picker.show(ui, area, Action::Picker, |ui, rect| {
-            TextField::new(field).autofocus().show(
+            let entry = TextField::new(field);
+            #[cfg(not(target_os = "android"))]
+            let entry = entry.autofocus();
+            entry.show(
                 ui,
                 rect,
                 Action::Entry,

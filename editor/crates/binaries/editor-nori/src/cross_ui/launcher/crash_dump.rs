@@ -90,7 +90,13 @@ fn save_dump(diagnostics: &mut fs::File, status: ExitStatus, pid: u32) -> io::Re
     diagnostics
         .take(MAX_DIAGNOSTICS_BYTES)
         .read_to_end(&mut output)?;
-    dump.write_all(String::from_utf8_lossy(&output).as_bytes())?;
+    let output = String::from_utf8_lossy(&output);
+    // Keep the first failure and its backtrace visible even in truncated copies.
+    let (earlier, crash) = output.split_at(output.find("shrimply crash: ").unwrap_or(0));
+    dump.write_all(crash.as_bytes())?;
+    if !earlier.is_empty() {
+        write!(dump, "\nEarlier output\n{earlier}")?;
+    }
     dump.flush()?;
     dump.keep()
         .map(|(_, path)| path)

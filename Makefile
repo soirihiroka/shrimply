@@ -476,13 +476,28 @@ ANDROID_PROFILE ?= debug
 ANDROID_DEV_SIGN ?= false
 ANDROID_GRADLE ?= $(CURDIR)/packaging/android/gradlew
 ANDROID_ENV = HOST_CC="$(CC)" HOST_CXX="$(CXX)" ANDROID_HOME="$(ANDROID_SDK_ROOT)" ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" ANDROID_NDK_ROOT="$(ANDROID_NDK_HOME)" ANDROID_NDK="$(ANDROID_NDK_HOME)" PATH="$(ANDROID_TOOLCHAIN)/bin:$(PATH)" CC="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)" CXX="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)++" AR="$(ANDROID_TOOLCHAIN)/bin/llvm-ar" RUSTFLAGS="-C linker=$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG) -C link-arg=-Wl,-z,max-page-size=16384"
-android-deps:
+.PHONY: android-toolchain
+android-toolchain:
 	@test "$(ANDROID_ABI)" = arm64-v8a -o "$(ANDROID_ABI)" = x86_64 || { echo "Unsupported Android ABI" >&2; exit 1; }
 	@test "$(ANDROID_PROFILE)" = debug -o "$(ANDROID_PROFILE)" = release || { echo "Use ANDROID_PROFILE=debug or release" >&2; exit 1; }
 	@test "$(ANDROID_PROFILE)" != release -o "$(ANDROID_ABI)" = arm64-v8a || { echo "Android releases require arm64-v8a" >&2; exit 1; }
 	rustup target add $(ANDROID_TARGET)
+
+android-deps: android-toolchain
 	python3 packaging/android-native.py --ndk "$(ANDROID_NDK_HOME)" --cache "$(CARGO_TARGET_DIR)/android-native" --abi $(ANDROID_ABI) --profile $(ANDROID_PROFILE) --jobs $(or $(CARGO_BUILD_JOBS),4)
 	ln -sfn "$(ANDROID_MEDIA_PREFIX)/lib/pkgconfig" "$(ANDROID_MEDIA_PREFIX)/../pkgconfig-$$(cat '$(ANDROID_MEDIA_PREFIX)/../build.sha256')"
+
+# Keep the demo and Nori debuggable. Optimize the driver and font kernels
+# used on the frame thread, like the existing dev overrides for Ika and Parley.
+NORI_DEMO_KERNELS := wgpu-core wgpu-hal ika ika-fonts fontique harfrust skrifa read-fonts ab_glyph_rasterizer
+.PHONY: nori-demo-android nori-demo-install
+nori-demo-android: android-toolchain prepare-winit
+	$(ANDROID_ENV) $(CARGO) build --locked -p nori-components --example nori_demo --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release,$(foreach pkg,$(NORI_DEMO_KERNELS),--config profile.dev.package.$(pkg).opt-level=2))
+	install -Dm755 $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/examples/libnori_demo.so packaging/android/nori-demo/build/native/$(ANDROID_ABI)/libnori_demo.so
+	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) :nori-demo:assembleDebug
+
+nori-demo-install: android-device-check nori-demo-android
+	$(ANDROID_ADB) install -r packaging/android/nori-demo/build/outputs/apk/debug/nori-demo-debug.apk
 
 android-native: android-deps | prepare-winit
 	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) build -p shrimply-editor-android --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release)
@@ -492,7 +507,7 @@ android-native: android-deps | prepare-winit
 
 android-build: android-native
 	@test -n "$(ANDROID_GRADLE)" || { echo "Set ANDROID_GRADLE to Gradle 9.8.0's executable" >&2; exit 1; }
-	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) -PdevSigning=$(ANDROID_DEV_SIGN) assemble$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
+	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) -PdevSigning=$(ANDROID_DEV_SIGN) :app:assemble$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
 
 android-install: ANDROID_DEV_SIGN = true
 android-install: android-device-check android-build

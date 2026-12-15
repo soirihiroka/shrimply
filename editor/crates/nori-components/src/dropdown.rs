@@ -481,7 +481,11 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             style.max_content_height = 360.;
         }
         if state.bottom_sheet {
-            style.row_height = style.row_height.max(frame.theme.sheet_style().row_height);
+            let sheet = frame.theme.sheet_style();
+            style.row_height = style.row_height.max(sheet.row_height);
+            if let Some(height) = sheet.sidebar_search {
+                style.search_height = style.search_height.max(height);
+            }
             if !(state.commands && self.search.is_some()) {
                 style.padding = style.sheet_padding;
             }
@@ -724,7 +728,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     frame.theme.modal_style().motion,
                     self.exit_elapsed.is_some(),
                 );
-                Modal::new(size)
+                let shell = Modal::new(size)
                     .opening_elapsed(self.elapsed)
                     .exit_elapsed(self.exit_elapsed)
                     .bottom_sheet(pull)
@@ -734,6 +738,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                         self.layout_rows(&style, state, list_extent, capacity);
                         self.paint_contents(frame, &style, state, (panel, header), font, slide);
                     });
+                state.bounds = Some(shell);
             });
             return Ok(());
         }

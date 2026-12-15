@@ -676,20 +676,19 @@ impl Appearance {
             || (self.style == Style::MaterialExpressive && self.system_material.is_some())
     }
 
-    pub(crate) fn effective_accent(self) -> Color<u8> {
-        if self.style != Style::MaterialExpressive
-            && let Some(color) = self.accent_override.or(self.system_accent)
-        {
+    // Material derives its primary role from this seed. Feeding that role
+    // back into the picker would change the palette on each confirmation.
+    pub(crate) fn theme_color(self) -> Color<u8> {
+        if let Some(color) = self.accent_override.or(self.system_accent) {
             return color;
         }
-        let tokens = self.style.tokens_with_material(
-            self.dark(),
-            self.accent_override.or(self.system_accent),
-            self.accent_override
-                .is_none()
-                .then_some(self.system_material)
-                .flatten(),
-        );
+        if self.style == Style::MaterialExpressive {
+            return self.system_material.map_or(
+                panko::perceptual::material::Expressive::DEFAULT_SEED,
+                |roles| Color::from_srgba(roles[usize::from(self.dark())].primary.to_array()),
+            );
+        }
+        let tokens = self.style.tokens(self.dark(), None);
         let accent = tokens
             .palette
             .map_or(nori_ui::theme::Colors::new(self.dark()).accent_bg, |p| {
@@ -1558,48 +1557,15 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.update_accessibility(scale);
         #[cfg(target_os = "android")]
-        self.sync_android_chrome();
-        let recording_time = frame_start.elapsed();
-        #[cfg(target_os = "android")]
-        if self
-            .ui
-            .last_frame
-            .is_some_and(|t| t.elapsed() > Duration::from_millis(400))
         {
-            use ika::gpu::wgpu;
-            let r = &mut gpu.renderer;
-            let view = ika::gpu::texture_2d(
-                r.device(),
-                "Bench",
-                canvas.size(),
-                r.format(),
-                1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
-            )
-            .create_view(&Default::default());
-            let wait = |r: &ika::gpu::scene::GpuRenderer| {
-                r.device()
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: None,
-                        timeout: None,
-                    })
-                    .unwrap();
-            };
-            canvas.render(r, &view, clear).unwrap();
-            wait(r);
-            let timer = Instant::now();
-            for _ in 0..20 {
-                canvas.render(r, &view, clear).unwrap();
+            self.sync_android_chrome();
+            // Register the next animation pulse before a swapchain wait can
+            // carry us past vsync. Idle frames never schedule a successor.
+            if self.ui.controls.animating || self.ui.touch_scroll.animating() {
+                self.request_android_frame();
             }
-            let queued = timer.elapsed().as_micros();
-            wait(r);
-            eprintln!(
-                "XBench {} {} {}",
-                recording_time.as_micros(),
-                queued / 20,
-                timer.elapsed().as_micros() / 20
-            );
         }
+        let recording_time = frame_start.elapsed();
         let native = self.window_host().surface_handle();
         let notify = || native.pre_present_notify();
         let presented = if let Some(presenter) = &mut self.ui.presenter {
@@ -1613,11 +1579,6 @@ impl App {
         {
             crate::startup_status().set_attribute("hidden", "").unwrap();
         }
-        eprintln!(
-            "XFrame {} {}",
-            recording_time.as_micros(),
-            frame_start.elapsed().as_micros()
-        );
         self.ui.last_frame = Some(frame_start);
         self.ui.deferred_redraw = false;
         self.ui.retry_present = matches!(presented, Ok(false));
@@ -1914,7 +1875,7 @@ impl App {
     #[cfg(target_os = "android")]
     fn request_android_frame(&mut self) {
         if !self.ui.occluded && !self.ui.android_frame_pending {
-            nori_sys::android::call("requestFrame", "").expect("schedule display frame");
+            nori_sys::android::request_frame();
             self.ui.android_frame_pending = true;
         }
     }

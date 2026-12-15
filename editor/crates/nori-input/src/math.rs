@@ -111,6 +111,7 @@ pub(crate) fn touch_geometry(contacts: &[(u64, Vec2)]) -> (Vec2, f32) {
 }
 
 /// Integrate exponential deceleration with GtkScrolledWindow's friction.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn fling(velocity: &mut Vec2, elapsed: std::time::Duration) -> Vec2 {
     const FRICTION: f32 = 4.;
     let previous = *velocity;

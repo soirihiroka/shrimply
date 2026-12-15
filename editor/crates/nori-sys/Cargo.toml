@@ -12,6 +12,7 @@ rfd = "0.18"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
+panko.workspace = true
 serde_json.workspace = true
 nori-signals.workspace = true
 winit = { workspace = true, features = ["android-native-activity"] }

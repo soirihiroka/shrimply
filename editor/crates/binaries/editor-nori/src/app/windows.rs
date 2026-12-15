@@ -39,8 +39,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let adapter =
             access::Adapter::with_event_loop_proxy(event_loop, window.native(), self.proxy.clone());
-        #[cfg(not(target_arch = "wasm32"))]
-        nori_sys::clipboard::attach(window.native());
+        #[cfg(target_os = "linux")]
+        nori_sys::clipboard::attach(event_loop.owned_display_handle());
         window.show(transparent);
         let refresh_monitor = window.native().current_monitor();
         let refresh_interval = monitor_refresh_interval(refresh_monitor.as_ref());

@@ -629,10 +629,18 @@ impl WindowHost {
     }
 
     pub fn touch_change(&self, touch: winit::event::Touch) -> nori_input::TouchChange {
+        let phase = crate::touch_phase(touch.phase);
+        #[cfg(target_os = "android")]
+        nori_input::scroll::sample(
+            touch.id,
+            phase,
+            touch.event_time_nanos,
+            touch.location.y as f32,
+        );
         nori_input::TouchChange {
             id: touch.id,
             point: self.content_position(touch.location),
-            phase: crate::touch_phase(touch.phase),
+            phase,
         }
     }
 

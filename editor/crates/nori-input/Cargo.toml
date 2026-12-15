@@ -8,3 +8,6 @@ license = "GPL-3.0-or-later"
 web-time = "1"
 accesskit = "0.25"
 panko-geometry.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+nori-sys.workspace = true

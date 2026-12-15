@@ -12,7 +12,7 @@ use super::*;
 use crate::gpu;
 use crate::shaders::backdrop_blur as blur_bindings;
 use crate::shaders::builtin_materials::{
-    ALL as BUILTIN_SHADERS, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER, RIPPLE,
+    ALL as BUILTIN_SHADERS, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER, RIPPLE, STRETCH,
 };
 pub(crate) use crate::shaders::builtin_materials::{SHADOW, WAVEFORM};
 use crate::shaders::material_layer::{self as bindings, SurfaceUniforms};
@@ -334,6 +334,18 @@ pub(super) struct Renderer {
 }
 
 impl Renderer {
+    #[cfg(target_os = "android")]
+    pub(super) fn prepare_stretch(&self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        get_builtin(
+            &self.builtins,
+            device,
+            &self.pipeline_layout,
+            format,
+            builtin_index(STRETCH).expect("stretch shader"),
+            Output::Over,
+        );
+    }
+
     pub(super) fn new(
         device: &wgpu::Device,
         scene: &wgpu::BindGroupLayout,
@@ -613,6 +625,7 @@ impl Renderer {
         let origin_vec = gpu::u32_vec2(source_origin);
         let max_side = size[0].max(size[1]) as f32;
         let mut output = Output::Over;
+        let mut shader = LAYER;
         match effect {
             LayerEffect::Pixel(_) => unreachable!("pixel filters resolve with the Ika compositor"),
             LayerEffect::Normal => unreachable!("normal layers use the image pipeline"),
@@ -692,7 +705,10 @@ impl Renderer {
                 }
             }
             LayerEffect::Offset(shift) => inputs[0] = [10., opacity, shift.x, shift.y],
-            LayerEffect::Stretch(amount) => inputs[0] = [18., opacity, *amount, 0.],
+            LayerEffect::Stretch(amount) => {
+                shader = STRETCH;
+                inputs[0] = [*amount, opacity, 0., 0.];
+            }
             LayerEffect::DirectionalBlur { sigma, linear } => {
                 let direction = sigma.try_normalize().unwrap_or(Vec2::X);
                 inputs[0] = [11., opacity, sigma.length().min(max_side), flag(*linear)];
@@ -787,7 +803,7 @@ impl Renderer {
             format,
             ika_2d::rect([0., 0., 1., 1.]),
             size,
-            LAYER,
+            shader,
             output,
             inputs,
             0.,
@@ -1613,9 +1629,9 @@ impl<'a> FlatFrame<'a> {
             } else {
                 let pipeline = match draw.kind {
                     DrawKind::Geometry {
-                        pipeline: GeometryPipeline::Solid,
+                        pipeline: GeometryPipeline::Flat,
                         ..
-                    } => &self.renderer.solid_pipeline,
+                    } => &self.renderer.flat_pipeline,
                     DrawKind::Geometry {
                         pipeline: GeometryPipeline::PlusDarker,
                         ..

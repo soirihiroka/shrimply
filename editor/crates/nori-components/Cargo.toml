@@ -26,3 +26,13 @@ winit.workspace = true
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
+
+[target.'cfg(target_os = "android")'.dev-dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
+nori-sys.workspace = true
+serde_json.workspace = true
+
+[[example]]
+name = "nori_demo"
+path = "examples/android/lib.rs"
+crate-type = ["cdylib"]

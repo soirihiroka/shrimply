@@ -55,14 +55,14 @@ struct EdgeBounce {
     velocity: f32,
     limit: f32,
     coefficient: f32,
-    stretch: bool,
+    stretch: Option<f32>,
     started_at: Instant,
 }
 
 impl EdgeBounce {
     fn sample(self, elapsed: std::time::Duration) -> f32 {
-        if self.stretch {
-            return nori_theme::stretch_impulse(self.velocity, elapsed)
+        if let Some(initial) = self.stretch {
+            return nori_theme::stretch_impulse(initial, self.velocity, elapsed)
                 .clamp(-self.limit, self.limit)
                 * self.coefficient;
         }
@@ -420,7 +420,7 @@ impl VirtualList {
     /// Signed vertical scale delta. A top pull assigned to refresh belongs
     /// exclusively to its indicator, while a fling always stretches the list.
     pub fn stretch(&self) -> f32 {
-        if !self.behavior.stretch_content || self.limit <= 0. {
+        if !self.behavior.stretch_content {
             return 0.;
         }
         let distance = self.overscroll();
@@ -570,8 +570,12 @@ impl VirtualList {
         }
         match input {
             ScrollInput::Gesture => {
+                // RecyclerView forwards unconsumed drag distance to EdgeEffect
+                // even when every row fits in the viewport.
                 let elastic = behavior.overshoot_limit.is_some()
-                    && (self.limit > 0. || (self.bounce_when_short && behavior.displace_content));
+                    && (behavior.stretch_content
+                        || self.limit > 0.
+                        || (self.bounce_when_short && behavior.displace_content));
                 self.scroll_by(delta, elastic, false);
             }
             ScrollInput::Momentum => self.scroll_unheld(delta, true),
@@ -580,12 +584,26 @@ impl VirtualList {
     }
 
     /// Apply post-release momentum or mouse wheel deltas with a single ballistic edge bounce.
-    fn scroll_unheld(&mut self, delta: f32, momentum: bool) {
+    fn scroll_unheld(&mut self, mut delta: f32, momentum: bool) {
         if !delta.is_finite() || delta == 0.0 || !self.limit.is_finite() || self.limit <= 0.0 {
             return;
         }
         if momentum && self.momentum_absorbed {
             return;
+        }
+        if momentum && self.behavior.stretch_content && self.pull != 0. {
+            // ScrollView.consumeFlingInStretch removes an existing pull before
+            // the remaining inward fling can move the content.
+            const FLING_DESTRETCH_FACTOR: f32 = 4.;
+            let consumed = delta
+                .abs()
+                .min(self.pull.abs() / FLING_DESTRETCH_FACTOR)
+                .copysign(delta);
+            self.pull += consumed * FLING_DESTRETCH_FACTOR;
+            delta -= consumed;
+            if delta == 0. {
+                return;
+            }
         }
         let rebounding = self.pull == 0.0
             && (self.bounce.is_some()
@@ -619,19 +637,15 @@ impl VirtualList {
                 && self.refresh_rest == 0.0
                 && self.pull == 0.0
             {
-                let scale = if momentum { 1.0 } else { 0.5 };
+                let velocity = if momentum {
+                    nori_input::scroll::fling_speed()
+                        .map(|speed| speed.copysign(-overflow))
+                        .unwrap_or_else(|| self.velocity.impact(overflow))
+                } else {
+                    self.velocity.impact(overflow) * 0.5
+                };
                 self.refresh_pull = false;
-                self.bounce = Some(EdgeBounce {
-                    velocity: self.velocity.impact(overflow) * scale,
-                    limit: if self.behavior.stretch_content {
-                        self.viewport
-                    } else {
-                        self.rubber_band_limit()
-                    },
-                    coefficient: self.behavior.pull_multiplier,
-                    stretch: self.behavior.stretch_content,
-                    started_at: now,
-                });
+                self.absorb_edge(velocity, now);
             }
         }
     }
@@ -746,17 +760,50 @@ impl VirtualList {
         }
     }
 
+    fn absorb_edge(&mut self, velocity: f32, started_at: Instant) {
+        let stretch = self.behavior.stretch_content.then_some(-self.pull);
+        self.bounce = Some(EdgeBounce {
+            velocity,
+            limit: if stretch.is_some() {
+                self.viewport
+            } else {
+                self.rubber_band_limit()
+            },
+            coefficient: self.behavior.pull_multiplier,
+            stretch,
+            started_at,
+        });
+        self.rebound = Transition::default();
+    }
+
     pub fn end_gesture(&mut self, cancelled: bool) -> bool {
+        self.release(cancelled, 0.)
+    }
+
+    /// Finger velocity is in logical pixels per second, positive downwards.
+    pub fn release(&mut self, cancelled: bool, velocity: f32) -> bool {
         let committed = std::mem::take(&mut self.refresh_held);
         if self.pull == 0.0 {
             return false;
         }
         let pulled = self.overscroll();
-        let refresh = !committed && !cancelled && self.pull < 0.0 && self.pull_progress() >= 1.0;
+        let refresh = self.refresh_pull
+            && !committed
+            && !cancelled
+            && self.pull < 0.0
+            && self.pull_progress() >= 1.0;
         if !committed {
             self.arm_refresh(refresh);
         }
-        self.rebound = Transition::new(f64::from(pulled));
+        if !cancelled && !self.refresh_pull && self.behavior.stretch_content && velocity != 0. {
+            if self.pull * velocity > 0. && self.limit > 0. {
+                // An inward fling first consumes the pull in scroll_unheld.
+                return false;
+            }
+            self.absorb_edge(velocity, Instant::now());
+        } else {
+            self.rebound = Transition::new(f64::from(pulled));
+        }
         if self.refresh_pull
             && !refresh
             && let Some(swipe) = self.behavior.swipe_refresh
@@ -769,7 +816,14 @@ impl VirtualList {
         refresh
     }
 
+    pub fn can_fling(&self) -> bool {
+        self.limit > 0. && !self.momentum_absorbed
+    }
+
     pub fn end_momentum(&mut self) {
+        if self.pull != 0. && self.behavior.stretch_content {
+            self.end_gesture(true);
+        }
         self.momentum_absorbed = false;
         self.velocity.clear();
     }

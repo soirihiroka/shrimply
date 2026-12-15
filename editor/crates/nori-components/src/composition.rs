@@ -25,6 +25,54 @@ use std::{
     rc::{Rc, Weak},
 };
 
+/// Window geometry in logical content coordinates. Layout and input stay
+/// inside the safe area. Only backgrounds extend behind system decorations.
+#[derive(Clone, Copy, Default)]
+pub struct SafeArea {
+    size: Vec2,
+    window: Rect,
+}
+
+impl SafeArea {
+    pub fn new(size: Vec2, [left, top, right, bottom]: [f32; 4]) -> Self {
+        Self {
+            size,
+            window: Rect::from_min_max(-vec2(left, top), size + vec2(right, bottom)),
+        }
+    }
+
+    /// A docked keyboard covers the navigation bar. Do not reserve both
+    /// insets or animate the sheet through the keyboard on dismissal.
+    pub fn with_keyboard(mut self, bottom: f32) -> Self {
+        if bottom > self.window.bottom() - self.size.y {
+            self.window.max.y = (self.window.bottom() - bottom).max(0.);
+            self.size.y = self.window.bottom();
+        }
+        self
+    }
+
+    pub fn size(self) -> Vec2 {
+        self.size
+    }
+
+    /// Extend only edges touching the window, preserving internal pane boundaries.
+    pub fn background(self, mut rect: Rect) -> Rect {
+        if rect.left() <= 0. {
+            rect.min.x = rect.min.x.min(self.window.left());
+        }
+        if rect.top() <= 0. {
+            rect.min.y = rect.min.y.min(self.window.top());
+        }
+        if rect.right() >= self.size.x {
+            rect.max.x = rect.max.x.max(self.window.right());
+        }
+        if rect.bottom() >= self.size.y {
+            rect.max.y = rect.max.y.max(self.window.bottom());
+        }
+        rect
+    }
+}
+
 /// The viewport clips ink and input. Padding belongs to the moving
 /// content, so shadows can occupy the gutters and focus can reveal a row
 /// all the way to the viewport edge.
@@ -88,6 +136,10 @@ impl ScrollView {
     pub fn scrollbar_insets(mut self, top: f32, bottom: f32) -> Self {
         self.bar_insets = [top.max(0.), bottom.max(0.)];
         self
+    }
+
+    pub fn viewport(self) -> Rect {
+        self.viewport
     }
 
     pub fn safe_viewport(self) -> Rect {
@@ -324,6 +376,7 @@ pub struct Controls<A> {
     pub cursor_blink: crate::text_entry::CursorBlink,
     pub window_active: bool,
     pub modal_top_inset: f32,
+    pub safe_area: SafeArea,
     /// An attached sheet, including any sheet underneath another modal.
     pub sheet_visible: bool,
     tooltip: tooltip::Tooltip<A>,
@@ -361,6 +414,7 @@ impl<A> Default for Controls<A> {
             cursor_blink: Default::default(),
             window_active: true,
             modal_top_inset: 0.0,
+            safe_area: SafeArea::default(),
             sheet_visible: false,
             tooltip: tooltip::Tooltip::Idle,
             deadline: None,
@@ -1913,8 +1967,37 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     /// Keep the painted separator independent of the expanded drag target.
     pub fn resize_handle(&self, split: &nori::split::Split, active: bool) -> Rect {
-        self.split_line(split.divider, split.axis, active);
-        split.hit_bounds()
+        self.resize_handle_progress(split, f32::from(active))
+    }
+
+    pub fn resize_handle_progress(&self, split: &nori::split::Split, progress: f32) -> Rect {
+        if !cfg!(target_os = "android") && !self.controls.touch {
+            self.split_line(split.divider, split.axis, progress > 0.);
+            return split.hit_bounds();
+        }
+        // Keep the Material touch target even when the grip is compact.
+        const TOUCH_TARGET: f32 = 48.;
+        let gutter = self.theme.entry_style(true).horizontal_padding;
+        let grip = vec2(3., 36.).lerp(vec2(8., 44.), progress);
+        let along = |thickness, length| match split.axis {
+            nori::split::Axis::Horizontal => vec2(thickness, length),
+            nori::split::Axis::Vertical => vec2(length, thickness),
+        };
+        let center = split.divider.center();
+        let size = split.bounds().size();
+        let strip = |width| {
+            Rect::from_center_size(center, (split.divider.size() + along(width, 0.)).min(size))
+        };
+        let colors = self.colors();
+        self.painter
+            .rect_filled(strip(gutter), 0., colors.background);
+        let ink = colors.foreground.alpha_multiply(colors.dim_opacity);
+        self.painter.rect_filled(
+            Rect::from_center_size(center, along(grip.x, grip.y).min(size)),
+            grip.x / 2.,
+            ink.lerp(colors.primary, progress),
+        );
+        strip(TOUCH_TARGET)
     }
 
     /// Fixed navigation sidebars have the same leading-pane edge as a draggable split.
@@ -2145,7 +2228,14 @@ fn paint_button_surface(
 
 pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
     if !color.is_transparent() && !crate::math::is_empty(bounds) {
-        ika::icons::draw(painter.canvas(), name, ika_rect(bounds), color)
-            .unwrap_or_else(|error| panic!("Render icon {name}: {error}"));
+        ika::icons::draw_at_scale(
+            painter.canvas(),
+            name,
+            ika_rect(bounds),
+            color,
+            None,
+            painter.device_scale,
+        )
+        .unwrap_or_else(|error| panic!("Render icon {name}: {error}"));
     }
 }

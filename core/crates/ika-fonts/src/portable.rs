@@ -578,6 +578,9 @@ impl OutlineGlyph<'_> {
         let ppem = size * scale;
         if !scale.is_finite()
             || scale <= 0.
+            // Android system faces without native instructions already have
+            // subpixel coverage. Avoid classifying the entire font per new glyph.
+            || (cfg!(target_os = "android") && !self.collection.prefer_interpreter())
             || ppem > MAX_HINTED_PPEM
             || self.key.embolden
             || self.key.skew != 0

@@ -65,6 +65,13 @@ float4 shade_image(float4 pixel, Paint paint, float opacity) {
     return float4(clamp(mat3_mul(matrix, color.rgb), float3(0.0), float3(color.a)), color.a) * paint.projection[3].x;
 }
 
+// System glyphs quantize ink coverage before the layer fades.
+float glyph_alpha(float2 uv, float ink_alpha) {
+    let coverage = image.SampleLevel(image_sampler, uv, 0.0).r;
+    let mask = round(saturate(coverage) * 255.0);
+    return ceil(mask * ink_alpha) / 255.0;
+}
+
 float4 shade(Vertex input) {
     // WebGPU requires derivatives before per-fragment branches and clip discards.
     let uv_dx = ddx(input.uv);
@@ -75,11 +82,8 @@ float4 shade(Vertex input) {
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
     if (mode >= 13u && mode <= 16u) {
-        // System glyphs quantize ink coverage before the layer fades.
         let ink = stops[draw.stops.x].color;
-        let coverage = image.SampleLevel(image_sampler, input.uv, 0.0).r;
-        let mask = round(saturate(coverage) * 255.0);
-        let alpha = ceil(mask * ink.a) / 255.0;
+        let alpha = glyph_alpha(input.uv, ink.a);
         // Captured glass label matrices act on the backdrop before clamping.
         // In light neutral glass the bias is -1 with identity gain.
         if (mode == 14u) return float4(alpha * opacity); // reverse subtract
@@ -216,10 +220,39 @@ Transparency translucent(Vertex input) {
     return spatial_translucent_color(shade(input), input.position.z);
 }
 
-[shader("fragment")]
-float4 solid_fragment(Vertex input) : SV_Target {
+// The paint is constant across each UI quad. Fetch it per vertex so the
+// fragment shader only reads storage for pixels that actually need clipping.
+struct FlatVertex {
+    float4 position : SV_Position;
+    [[vk::location(0)]] float2 uv : TEXCOORD0;
+    [[vk::location(1)]] nointerpolation float4 color : TEXCOORD1;
+    [[vk::location(2)]] nointerpolation uint2 clip_range : TEXCOORD2;
+    [[vk::location(3)]] nointerpolation float opacity : TEXCOORD3;
+    [[vk::location(4)]] nointerpolation uint mode : TEXCOORD4;
+};
+
+[shader("vertex")]
+FlatVertex flat_vertex(GeometryVertexInput input) {
     let draw = draws[input.draw];
-    let c = stops[draw.stops.x].color;
-    let a = c.a * draw.axis_opacity.w;
-    return float4(c.rgb * a, a);
+    let mode = draw.image.x;
+    float4 color = float4(1.0);
+    if ((mode & 0x100u) == 0u) color = stops[draw.stops.x].color;
+    FlatVertex result = {project_vertex(input, draw).position, input.uv, color, draw.clips, draw.axis_opacity.w, mode};
+    return result;
+}
+
+[shader("fragment")]
+float4 flat_fragment(FlatVertex input) : SV_Target {
+    let opacity = clip_opacity(input.position.xy, input.clip_range, input.opacity);
+    if ((input.mode & 0x100u) != 0u) {
+        return image.SampleLevel(image_sampler, input.uv, 0.0) * opacity;
+    }
+    float alpha = input.color.a;
+    if (input.mode == 8u) {
+        alpha *= image.SampleLevel(image_sampler, input.uv, 0.0).a;
+    } else if (input.mode == 13u) {
+        alpha = glyph_alpha(input.uv, alpha);
+    }
+    let a = alpha * opacity;
+    return float4(input.color.rgb * a, a);
 }

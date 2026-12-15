@@ -2,6 +2,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use panko_core::fraction_as_f64;
+use shrimply_compute_client::install_option_icon;
 use shrimply_editor_state::preferences;
 use shrimply_tts::{InputDefinition, TtsModel, TtsValue, is_visible};
 
@@ -99,27 +100,24 @@ impl EditorPresentation {
             .action_style(ActionButtonStyle::Primary);
         let sensitive = !self.running;
         let servers = self.servers;
-        let has_models = !self.models.is_empty();
-        let option_icons = self
+        // While loading or missing a saved model, no catalog entry is selected.
+        let (values, labels, icons): (Vec<_>, Vec<_>, Vec<_>) = self
             .models
-            .iter()
-            .map(|(_, _, installed)| shrimply_compute_client::install_option_icon(*installed))
+            .into_iter()
+            .map(|(id, label, installed)| (id, label, install_option_icon(installed)))
             .collect();
         let mut controls = vec![
-            crate::selector::selector(
-                "/source/model",
-                super::MODEL_LABEL,
-                self.model.as_ref().map_or("", |m| &m.id),
-                self.models.into_iter().map(|(id, label, _)| (id, label)),
-            )
-            .option_icons(option_icons)
-            .sensitive(!self.running && has_models)
-            .bound(Binding::Model(servers.clone())),
+            Control::new(Kind::Selector, "/source/model", super::MODEL_LABEL)
+                .value(self.model.as_ref().map_or("", |m| &m.id))
+                .sensitive(sensitive && !values.is_empty())
+                .choices(values, labels)
+                .option_icons(icons)
+                .bound(Binding::Model(servers.clone())),
         ];
         if self.can_retry {
             controls.push(
                 Control::new(Kind::Action, "/source/retry", super::RETRY_LABEL)
-                    .bound(Binding::Retry(servers.clone())),
+                    .bound(Binding::Retry(servers)),
             );
         }
         let model = self.model.map(Arc::new);

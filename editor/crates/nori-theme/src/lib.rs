@@ -468,6 +468,7 @@ pub struct FilledField {
 pub struct EntryStyle {
     pub focus_width: f32,
     pub filled_row: Option<FilledField>,
+    pub focused_background: Option<Color>,
     pub shape: Shape,
     pub background: Color,
     pub border: Color,
@@ -484,6 +485,7 @@ impl EntryStyle {
         Self {
             focus_width: 2.,
             filled_row: None,
+            focused_background: None,
             shape: Shape::Rounded(colors.corner_radius),
             background: colors.panel,
             border: if colors.bordered_surfaces {

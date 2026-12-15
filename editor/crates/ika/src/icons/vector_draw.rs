@@ -21,14 +21,28 @@ pub fn draw_with_stylesheet(
     color: Color,
     stylesheet: Option<&str>,
 ) -> Result<(), String> {
-    let axes = canvas.local_to_device().matrix2;
-    let density = axes.x_axis.x;
+    draw_at_scale(
+        canvas,
+        name,
+        bounds,
+        color,
+        stylesheet,
+        canvas.pixel_scale().max_element(),
+    )
+}
+
+/// Reuse the same mask while the UI animates its local transform.
+pub fn draw_at_scale(
+    canvas: &Canvas,
+    name: &str,
+    bounds: Rect,
+    color: Color,
+    stylesheet: Option<&str>,
+    density: f32,
+) -> Result<(), String> {
     let logical = Vec2::new(bounds.width(), bounds.height());
     let extent = logical * density;
     if density > 0.
-        && axes.y_axis.y == density
-        && axes.x_axis.y == 0.
-        && axes.y_axis.x == 0.
         && logical.is_finite()
         && logical.min_element() > 0.
         && logical.max_element() <= 64.

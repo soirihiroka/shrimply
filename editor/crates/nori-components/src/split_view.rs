@@ -113,6 +113,10 @@ impl SplitView {
                 .clamp(self.minimum, available - self.content_minimum)
         };
         let mut split = Axis::Horizontal.split(bounds, (width * self.reveal).round(), [0.; 2]);
+        if overlay && self.reveal > 0. {
+            // Slide the fully laid-out drawer past the edge without reflowing its rows.
+            split.leading.min.x = split.leading.max.x - width;
+        }
         if overlay || self.reveal == 0. {
             split.trailing = bounds;
         }
@@ -144,11 +148,15 @@ impl Panes {
         }
         if self.overlay {
             ui.painter.rect_filled(
-                self.split.trailing,
+                ui.controls.safe_area.background(self.split.trailing),
                 0.,
                 Color::<f32>::BLACK.alpha_multiply(0.25 * self.reveal),
             );
         }
-        ui.painter.rect_filled(self.split.leading, 0., background);
+        ui.painter.rect_filled(
+            ui.controls.safe_area.background(self.split.leading),
+            0.,
+            background,
+        );
     }
 }

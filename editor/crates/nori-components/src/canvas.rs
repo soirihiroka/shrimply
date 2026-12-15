@@ -474,8 +474,13 @@ fn cached_layout(
 ) -> Rc<CachedText> {
     let epoch = Some(portable::epoch());
     let width = width.map(f32::floor);
+    let flow = if width.is_none() && flow == TextFlow::EllipsizeStart {
+        TextFlow::Ellipsize
+    } else {
+        flow
+    };
     let native_names = base.families.native_names();
-    TEXT.with_borrow_mut(|(cached_epoch, cache, scratch, scratch_names)| {
+    let lookup = TEXT.with_borrow_mut(|(cached_epoch, cache, scratch, scratch_names)| {
         if *cached_epoch != epoch {
             cache.cache_clear();
             *cached_epoch = epoch;
@@ -503,86 +508,105 @@ fn cached_layout(
         if let Some(layout) = cache.cache_get(&key) {
             *scratch = key.0;
             *scratch_names = Some(key.7);
-            return layout.clone();
+            return Ok(layout.clone());
         }
-        let resolved = make_text_style(base, size, weight, style);
-        let layout = Rc::new(prepare_text(text, &resolved, width, flow));
-        cache.cache_set(key, layout.clone());
-        layout
-    })
+        Err(key)
+    });
+    let key = match lookup {
+        Ok(layout) => return layout,
+        Err(key) => key,
+    };
+    // A constrained line can reuse the measured line and ellipsis. Release the
+    // thread-local borrow first so these lookups share the same font cache.
+    let resolved = make_text_style(base, size, weight, style);
+    let layout = prepare_text(text, &resolved, width, flow);
+    // Natural lines and bare ellipses already have a key. PreparedText moves
+    // each entry to the UI thread by taking exclusive ownership of its Rc.
+    if Rc::strong_count(&layout) == 1 {
+        TEXT.with_borrow_mut(|(_, cache, _, _)| cache.cache_set(key, layout.clone()));
+    }
+    layout
 }
 
-fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow) -> CachedText {
-    let shape = |text: &str| portable::ui_layout(text, font).expect("shape Nori UI text");
-    let mut paragraph = match flow {
-        TextFlow::Block {
-            line_height,
-            centered,
-        } => portable::ui_text_block(
-            text,
-            font,
-            width,
-            Some(f32::from_bits(line_height)),
-            centered,
-        ),
-        TextFlow::Wrap => portable::ui_paragraph(text, font, width),
-        TextFlow::Ellipsize | TextFlow::EllipsizeStart => portable::ui_layout(text, font),
-    }
-    .expect("shape Nori UI text");
-    if let Some(width) = width.filter(|width| {
-        matches!(flow, TextFlow::Ellipsize | TextFlow::EllipsizeStart)
-            && paragraph.full_width() > *width
-    }) {
+fn prepare_text(
+    text: &str,
+    font: &TextStyle,
+    width: Option<f32>,
+    flow: TextFlow,
+) -> Rc<CachedText> {
+    let paragraph = if let Some(width) = width
+        && matches!(flow, TextFlow::Ellipsize | TextFlow::EllipsizeStart)
+    {
+        let natural = text_layout_with_style(text, font, None, false);
+        if natural.size.x <= width {
+            return natural;
+        }
         let ellipsis = "…";
-        let fit = (width - shape(ellipsis).full_width()).max(0.0);
+        let tail = text_layout_with_style(ellipsis, font, None, false);
+        if tail.size.x >= width {
+            return tail;
+        }
+        let fit = width - tail.size.x;
+        let paragraph = &natural.paragraph;
         let from_start = flow == TextFlow::EllipsizeStart;
         let x = if paragraph.is_rtl() ^ from_start {
             (paragraph.full_width() - fit).max(0.0)
         } else {
             fit
         };
-        let index = portable::Cursor::from_point(&paragraph, x, 0.0)
+        let index = portable::Cursor::from_point(paragraph, x, 0.0)
             .index()
             .min(text.len());
         let mut buf = String::with_capacity(text.len() + ellipsis.len());
-        if from_start {
-            let mut start = text.ceil_char_boundary(index);
-            loop {
-                buf.clear();
-                buf.push_str(ellipsis);
-                buf.push_str(&text[start..]);
-                paragraph = shape(&buf);
-                if paragraph.full_width() <= width || start == text.len() {
-                    break;
-                }
-                start = text[start..]
-                    .char_indices()
-                    .nth(1)
-                    .map_or(text.len(), |(offset, _)| start + offset);
-            }
+        let mut split = if from_start {
+            text.ceil_char_boundary(index)
         } else {
-            let mut end = text.floor_char_boundary(index);
-            loop {
-                buf.clear();
-                buf.push_str(&text[..end]);
-                buf.push_str(ellipsis);
-                paragraph = shape(&buf);
-                if paragraph.full_width() <= width || end == 0 {
-                    break;
-                }
-                end = text[..end]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(index, _)| index);
+            text.floor_char_boundary(index)
+        };
+        loop {
+            if (from_start && split == text.len()) || (!from_start && split == 0) {
+                return tail;
             }
+            buf.clear();
+            if from_start {
+                buf.push_str(ellipsis);
+                buf.push_str(&text[split..]);
+            } else {
+                buf.push_str(&text[..split]);
+                buf.push_str(ellipsis);
+            }
+            let line = portable::ui_layout(&buf, font).expect("shape Nori UI text");
+            if line.full_width() <= width {
+                break line;
+            }
+            split = if from_start {
+                text.ceil_char_boundary(split + 1)
+            } else {
+                text.floor_char_boundary(split - 1)
+            };
         }
-    }
-    let size = vec2(paragraph.full_width(), paragraph.height());
-    CachedText {
+    } else {
+        match flow {
+            TextFlow::Block {
+                line_height,
+                centered,
+            } => portable::ui_text_block(
+                text,
+                font,
+                width,
+                Some(f32::from_bits(line_height)),
+                centered,
+            ),
+            TextFlow::Wrap => portable::ui_paragraph(text, font, width),
+            TextFlow::Ellipsize | TextFlow::EllipsizeStart => portable::ui_layout(text, font),
+        }
+        .expect("shape Nori UI text")
+    };
+    Rc::new(CachedText {
+        size: vec2(paragraph.full_width(), paragraph.height()),
         paragraph,
-        size,
         runs: Default::default(),
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -590,8 +614,7 @@ pub struct Painter<'a> {
     canvas: &'a Canvas,
     text_background: Option<Color>,
     continuous: bool,
-    #[cfg(target_os = "android")]
-    text_scale: f32,
+    pub(crate) device_scale: f32,
     glass_labels: bool,
     dark: bool,
     pub(crate) dim_opacity: f32,
@@ -605,8 +628,7 @@ impl<'a> Painter<'a> {
             canvas,
             text_background: None,
             continuous: false,
-            #[cfg(target_os = "android")]
-            text_scale: canvas.pixel_scale().max_element(),
+            device_scale: canvas.pixel_scale().max_element(),
             glass_labels: false,
             dark: false,
             dim_opacity: 0.62,
@@ -929,7 +951,7 @@ impl<'a> Painter<'a> {
         let aligned = transform.matrix2.x_axis.y == 0.0 && transform.matrix2.y_axis.x == 0.0;
         let blend = self
             .label_blend
-            .filter(|(ink, _)| *ink == color)
+            .filter(|(ink, _)| self.glass_labels && *ink == color)
             .map_or(GlyphBlend::Normal, |(_, blend)| blend);
         let mut origin = origin;
         // AppKit centers tinted alert text a quarter point to the right.
@@ -946,43 +968,41 @@ impl<'a> Painter<'a> {
         }
         self.canvas.save();
         self.canvas.translate(origin);
-        #[cfg(not(target_os = "android"))]
-        let scale = self.canvas.pixel_scale();
-        #[cfg(not(target_os = "android"))]
-        let lcd = TEXT_OPTIONS
-            .get()
-            .subpixel
-            .zip(self.text_background)
-            .filter(|(_, bg)| {
-                color.a == 1.
-                    && bg.a == 1.
-                    && aligned
-                    && scale.x.fract() == 0.0
-                    && scale.y.fract() == 0.0
-            });
-        #[cfg(target_os = "android")]
-        let paint = TextPaint::System {
-            scale: self.text_scale,
-            dark: self.dark,
-            phase: 0.,
-            blend: GlyphBlend::Normal,
-        };
-        #[cfg(not(target_os = "android"))]
-        let paint = if cfg!(target_os = "macos")
-            && self.glass_labels
-            && aligned
-            && transform.matrix2.y_axis.y > 0.
-            && transform.matrix2.x_axis.x == transform.matrix2.y_axis.y
+        let paint = if cfg!(target_os = "android")
+            || (cfg!(target_os = "macos")
+                && self.glass_labels
+                && aligned
+                && transform.matrix2.y_axis.y > 0.
+                && transform.matrix2.x_axis.x == transform.matrix2.y_axis.y)
         {
-            let scale = transform.matrix2.y_axis.y;
-            let x = transform.transform_point2(origin).x;
+            // Keep coverage at the original device scale through transient transforms.
+            #[cfg(target_os = "android")]
+            let (scale, phase) = (self.device_scale, 0.);
+            #[cfg(not(target_os = "android"))]
+            let (scale, phase) = {
+                let scale = transform.matrix2.y_axis.y;
+                let x = transform.transform_point2(origin).x;
+                (scale, (x - x.round()) / scale)
+            };
             TextPaint::System {
                 scale,
                 dark: self.dark,
-                phase: (x - x.round()) / scale,
+                phase,
                 blend,
             }
         } else {
+            let scale = self.canvas.pixel_scale();
+            let lcd = TEXT_OPTIONS
+                .get()
+                .subpixel
+                .zip(self.text_background)
+                .filter(|(_, bg)| {
+                    color.a == 1.
+                        && bg.a == 1.
+                        && aligned
+                        && scale.x.fract() == 0.0
+                        && scale.y.fract() == 0.0
+                });
             lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg))
         };
         PreparedParagraph::draw(

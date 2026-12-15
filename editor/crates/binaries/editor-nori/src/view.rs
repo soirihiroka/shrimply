@@ -122,6 +122,7 @@ pub fn draw(
     };
     #[cfg(not(target_os = "android"))]
     let back_gesture: Option<nori_ui::BackPreview> = None;
+    app.ui.controls.safe_area = nori_ui::SafeArea::new(size, safe);
     app.ui.controls.window_active = window.active();
     app.ui.controls.cursor_blink = prefs.blink;
     app.ui.controls.begin();

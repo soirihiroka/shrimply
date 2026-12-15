@@ -5168,6 +5168,7 @@ dependencies = [
  "nori-frame",
  "nori-input",
  "nori-signals",
+ "nori-sys",
  "nori-theme",
  "nori-winit",
  "objc2-app-kit 0.3.2",
@@ -5175,6 +5176,7 @@ dependencies = [
  "panko",
  "panko-geometry",
  "pollster",
+ "serde_json",
  "unicode-segmentation",
  "winit",
 ]
@@ -5191,6 +5193,7 @@ name = "nori-input"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "nori-sys",
  "panko-geometry",
  "web-time",
 ]
@@ -5212,6 +5215,7 @@ dependencies = [
  "nori-signals",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "panko",
  "raw-window-handle",
  "rfd",
  "rustix 1.1.6",

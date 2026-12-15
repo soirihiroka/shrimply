@@ -1,5 +1,6 @@
 //! Native Wayland clipboard attached to the window's live wl_display on its own
 //! EventQueue so reads/writes never rely on external CLI tools or conflict with winit.
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
@@ -7,7 +8,6 @@ use rustix::{
 };
 use std::{
     collections::HashMap,
-    ffi::c_void,
     fs::File,
     io::{self, Write},
     os::fd::{AsFd, OwnedFd},
@@ -68,16 +68,23 @@ enum Request {
     },
 }
 
-pub(super) fn attach(display: *mut c_void) {
+pub fn attach(display: impl HasDisplayHandle + Send + 'static) {
     CLIENT.get_or_init(|| {
-        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
+        let RawDisplayHandle::Wayland(handle) = display.display_handle().ok()?.as_raw() else {
+            return None;
+        };
+        // SAFETY: the worker holds the display until run drops all foreign Wayland proxies.
+        let backend = unsafe { Backend::from_foreign_display(handle.display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
         let wakeup = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
         let (tx, rx) = mpsc::channel();
         let thread_wakeup = Arc::clone(&wakeup);
         std::thread::Builder::new()
             .name("nori-wayland-clipboard".into())
-            .spawn(move || run(connection, rx, thread_wakeup))
+            .spawn(move || {
+                run(connection, rx, thread_wakeup);
+                drop(display);
+            })
             .ok()?;
         Some(Client {
             tx: Mutex::new(tx),

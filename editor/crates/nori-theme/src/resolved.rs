@@ -410,6 +410,9 @@ impl crate::Theme for ResolvedTheme {
                 if let Some(roles) = self.material {
                     // AndroidX SearchBarTokens uses a filled capsule and a caret.
                     entry.background = roles.surface_container_high;
+                    entry.focused_background = Some(roles.secondary_container);
+                    entry.focused_label = roles.primary;
+                    entry.border = Color::TRANSPARENT;
                     entry.focus = Color::TRANSPARENT;
                     entry.icon = roles.on_surface_variant;
                     entry.placeholder = roles.on_surface_variant;

@@ -51,8 +51,7 @@ struct GeometryVertexInput {
     [[vk::location(4)]] float4 normal : TEXCOORD4;
 };
 
-Vertex project_vertex(GeometryVertexInput input) {
-    let paint = draws[input.draw];
+Vertex project_vertex(GeometryVertexInput input, Paint paint) {
     let depth = clamp(dot(paint.depth.xyz, float3(input.local, 1.0)), 0.0, 1.0);
     float4 clip_position = float4(input.position.xy, depth, 1.0);
     if (paint.projection[3].w != 0.0) {
@@ -164,13 +163,9 @@ float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
     return float3(edge.xy / max(length(edge.xy), 1e-5), edge.z);
 }
 
-float geometry_opacity_paint(float2 position, Paint draw) {
-    float opacity = draw.axis_opacity.w;
-    if (draw.clips.x == draw.clips.y) {
-        return opacity;
-    }
+float clip_opacity(float2 position, uint2 range, float opacity) {
     let device = float3(position, 1.0);
-    for (uint i = draw.clips.x; i < draw.clips.y; i++) {
+    for (uint i = range.x; i < range.y; i++) {
         let clip = clips[i];
         let local = float2(dot(clip.x_axis.xyz, device), dot(clip.y_axis.xyz, device));
         // Negative radii subtract the inner rounded box of an outline.
@@ -203,6 +198,10 @@ float geometry_opacity_paint(float2 position, Paint draw) {
         }
     }
     return opacity;
+}
+
+float geometry_opacity_paint(float2 position, Paint draw) {
+    return clip_opacity(position, draw.clips, draw.axis_opacity.w);
 }
 
 float geometry_opacity(float2 position, uint draw_index) {

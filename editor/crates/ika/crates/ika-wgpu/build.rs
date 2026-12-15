@@ -23,7 +23,8 @@ fn compile() {
             &[
                 "vertex",
                 "fragment",
-                "solid_fragment",
+                "flat_vertex",
+                "flat_fragment",
                 "spatial_opaque",
                 "translucent",
             ][..],
@@ -47,6 +48,7 @@ fn compile() {
         ("material_paper", material_entries, false),
         ("material_eggshell", material_entries, false),
         ("material_ripple", material_entries, false),
+        ("material_stretch", material_entries, false),
         ("material_layer", material_entries, true),
         ("custom_surface", material_entries, false),
     ] {

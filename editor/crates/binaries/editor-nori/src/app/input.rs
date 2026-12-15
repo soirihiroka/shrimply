@@ -1094,13 +1094,6 @@ impl App {
                 return false;
             }
             self.pan(origin, delta, nori_ui::ScrollInput::Momentum);
-            // Once the edge absorbs the fling, only its own spring needs frames.
-            if self
-                .scroll_target(Some(origin))
-                .is_some_and(|list| list.limit() == 0. || list.overscroll() != 0.)
-            {
-                self.ui.touch_scroll = Default::default();
-            }
             return true;
         }
         let Some(origin) = self
@@ -1394,22 +1387,16 @@ impl App {
     }
 
     fn pan(&mut self, origin: Vec2, delta: Vec2, input: nori_ui::ScrollInput) {
-        let behavior = self.appearance().style.scroll_behavior();
-        if self.projects_at(origin)
-            && let Screen::Launcher(launcher) = &mut self.screen
-        {
-            launcher.projects.set_scroll_behavior(behavior);
-            if input == nori_ui::ScrollInput::Gesture {
+        if input == nori_ui::ScrollInput::Gesture && self.projects_at(origin) {
+            let behavior = self.appearance().style.scroll_behavior();
+            if let Screen::Launcher(launcher) = &mut self.screen {
+                launcher.projects.set_scroll_behavior(behavior);
                 if launcher
                     .projects
                     .pull_to_refresh(-delta.y, launcher.refreshing())
                 {
                     self.start_pull_refresh();
                 }
-            } else {
-                launcher
-                    .projects
-                    .scroll_view(-delta.y, behavior, input, false);
             }
         } else {
             self.scroll_at(origin, delta, TimelineScrollInput::Surface, input);
@@ -2549,6 +2536,13 @@ impl App {
             return false;
         };
         list.scroll_view(delta, behavior, input, programmatic);
+        // Once the edge absorbs a fling, only its own spring needs frames.
+        if input == nori_ui::ScrollInput::Momentum
+            && !list.can_fling()
+            && self.ui.touch_scroll.animating()
+        {
+            self.ui.touch_scroll = Default::default();
+        }
         true
     }
 

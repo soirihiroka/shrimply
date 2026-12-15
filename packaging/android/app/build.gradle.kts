@@ -33,6 +33,8 @@ val bundledAssets = tasks.register<Sync>("bundledAssets") {
 }
 android {
     namespace = "dev.shrimply.app"
+    sourceSets["main"].res.srcDir(rootProject.file("shared-res"))
+    sourceSets["main"].kotlin.directories.add(rootProject.file("shared").path)
     compileSdk = 37
     ndkVersion = "28.2.13676358"
     defaultConfig {

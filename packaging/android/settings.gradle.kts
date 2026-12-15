@@ -11,4 +11,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Shrimply"
-include(":app")
+include(":app", ":nori-demo")

@@ -1,4 +1,3 @@
-use raw_window_handle::HasDisplayHandle;
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -16,16 +15,8 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(target_os = "linux")]
 const TIMED_OUT: &str = "Clipboard owner did not respond";
 
-pub fn attach(display: &impl HasDisplayHandle) {
-    #[cfg(target_os = "linux")]
-    if let Ok(handle) = display.display_handle()
-        && let raw_window_handle::RawDisplayHandle::Wayland(handle) = handle.as_raw()
-    {
-        wayland::attach(handle.display.as_ptr());
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = display;
-}
+#[cfg(target_os = "linux")]
+pub use wayland::attach;
 
 pub fn copy(text: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
