@@ -1530,12 +1530,14 @@ impl App {
             self.ui.gesture = Gesture::None;
         }
         if self.ui.presenter.is_none()
-            && self.ui.dialog.is_none()
+            && self.ui.no_overlay()
             && let Screen::Editor(editor) = &self.screen
-            && editor
+            && (editor
                 .property_edit
                 .as_ref()
                 .is_some_and(|edit| self.ui.controls.focused() != Some(edit.action))
+                || (editor.preview_text.is_some()
+                    && self.ui.controls.focused() != Some(Action::PreviewText)))
         {
             self.finish_edit(true);
             self.window().request_redraw();
