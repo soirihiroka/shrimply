@@ -17,16 +17,40 @@ type GpuContext = {
   getConfiguration?(): { device: { lost: Promise<unknown> } } | null;
 };
 
-export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: AbortSignal, repaint: () => void, createGpu?: () => Promise<EditorGpu | undefined>) {
-  const context = canvas.getContext("2d", { willReadFrequently: true })!;
+type TextContext = CanvasRenderingContext2D & { lang?: string };
+
+let fontVersion = 0;
+let fontsObserved = false;
+
+function observeFonts() {
+  if (fontsObserved || typeof document === "undefined" || !document.fonts) return;
+  fontsObserved = true;
+  document.fonts.addEventListener("loadingdone", () => { fontVersion++; });
+}
+
+export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: AbortSignal, repaint: (relayout?: boolean) => void, createGpu?: () => Promise<EditorGpu | undefined>) {
+  const context = canvas.getContext("2d", { willReadFrequently: true })! as TextContext;
   const colors = new Map<string, Uint8Array>();
   let glyphCanvas: HTMLCanvasElement | undefined;
-  let glyphs: CanvasRenderingContext2D | undefined;
+  let glyphs: TextContext | undefined;
   let layer: HTMLCanvasElement | undefined;
   let gpu: EditorGpuCanvas | undefined;
+  let lang = "";
   let scale = 1;
   let frame = 0;
   let presented = false;
+
+  function syncLang() {
+    lang = canvas.closest("[lang]")?.getAttribute("lang") ?? "";
+    if (glyphCanvas && glyphCanvas.lang !== lang) glyphCanvas.lang = lang;
+  }
+
+  function configureText(target: TextContext) {
+    target.direction = "ltr";
+    if ("lang" in target) target.lang = lang || "inherit";
+    target.font = font;
+    target.textBaseline = "middle";
+  }
 
   function disposeGpu() {
     cancelAnimationFrame(frame);
@@ -69,14 +93,14 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
   }
 
   function begin(width: number, height: number, ratio: number) {
+    syncLang();
     scale = ratio;
     const pixelWidth = Math.max(1, Math.floor(width * scale));
     const pixelHeight = Math.max(1, Math.floor(height * scale));
     if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
     if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
     context.setTransform(scale, 0, 0, scale, 0, 0);
-    context.font = font;
-    context.textBaseline = "middle";
+    configureText(context);
     if (gpu && layer) {
       try {
         if (layer.width !== pixelWidth) layer.width = pixelWidth;
@@ -114,9 +138,12 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
   // The font rasterizer supplies immutable glyph runs, including browser font
   // fallback. Ika places and clips those runs alongside GPU-drawn decorations.
   function raster() {
-    glyphCanvas ??= document.createElement("canvas");
-    glyphs ??= glyphCanvas.getContext("2d", { willReadFrequently: true })!;
-    return { image: glyphCanvas, context: glyphs };
+    if (!glyphCanvas) {
+      glyphCanvas = document.createElement("canvas");
+      if (lang) glyphCanvas.lang = lang;
+      glyphs = glyphCanvas.getContext("2d", { willReadFrequently: true })! as TextContext;
+    }
+    return { image: glyphCanvas, context: glyphs! };
   }
 
   function rgba(color: string, alpha = 1) {
@@ -153,14 +180,13 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
     if (width <= 0 || height <= 0) return;
     const bounds = Float32Array.of(left / scale, top / scale, width / scale, height / scale);
     const [glyphX, glyphY] = [x - left / scale, y - top / scale];
-    const key = `${font}\0${value}\0${color}\0${alpha}\0${scale}\0${width}\0${height}\0${glyphX.toFixed(3)}\0${glyphY.toFixed(3)}`;
+    const key = `${fontVersion}\0${lang}\0${font}\0${value}\0${color}\0${alpha}\0${scale}\0${width}\0${height}\0${glyphX.toFixed(3)}\0${glyphY.toFixed(3)}`;
     if (gpu.glyph(key, bounds)) return;
     const glyph = raster();
     glyph.image.width = width;
     glyph.image.height = height;
     glyph.context.setTransform(scale, 0, 0, scale, 0, 0);
-    glyph.context.font = font;
-    glyph.context.textBaseline = "middle";
+    configureText(glyph.context);
     glyph.context.fillStyle = color;
     glyph.context.globalAlpha = alpha;
     glyph.context.fillText(value, glyphX, glyphY);
@@ -168,7 +194,33 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
     gpu.upload_glyph(key, bounds, width, height, new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
   }
 
-  context.font = font;
+  syncLang();
+  configureText(context);
+  observeFonts();
+  const fonts = document.fonts;
+  if (fonts) {
+    let pending = false;
+    const refresh = () => {
+      if (pending || signal.aborted) return;
+      pending = true;
+      queueMicrotask(() => {
+        pending = false;
+        if (signal.aborted) return;
+        context.font = "10px sans-serif";
+        configureText(context);
+        repaint(true);
+      });
+    };
+    fonts.addEventListener("loadingdone", refresh, { signal });
+    if (!fonts.check(font, "a")) {
+      const initialVersion = fontVersion;
+      void fonts.load(font, "a").then((faces) => {
+        if (!faces.length) return;
+        if (fontVersion === initialVersion) fontVersion++;
+        refresh();
+      }, () => {});
+    }
+  }
   return {
     begin, finish, text,
     fallback() {

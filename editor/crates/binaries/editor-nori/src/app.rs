@@ -198,6 +198,10 @@ pub enum Event {
     ReportError(String),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectCreated(Result<PathBuf, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    CloseFlushed(Result<(), String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsFinished(Result<(PathBuf, Option<Box<shrimply_project_document::project::Project>>), String>),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     EditorClosed(Result<launcher::EditorExit, String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -990,6 +994,8 @@ pub struct App {
     inspector_backend: bool,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: Vec<automation::Waiter>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_file_op: bool,
 }
 
 pub fn run(
@@ -1150,6 +1156,8 @@ pub fn run(
         inspector_backend: inspect,
         #[cfg(not(target_arch = "wasm32"))]
         waiters: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        pending_file_op: false,
     };
     #[cfg(target_arch = "wasm32")]
     {
@@ -1544,12 +1552,82 @@ impl App {
                 return Ok(());
             }
             #[cfg(not(target_arch = "wasm32"))]
-            editor.session.close()?;
+            {
+                if self.pending_file_op {
+                    return Ok(());
+                }
+                if shrimply_project_document::project::has_unpublished_edits() {
+                    let flush = shrimply_project_document::project::request_flush()?;
+                    let mut progress = Dialog::new(shrimply_i18n::text("Saving project…"), vec![]);
+                    progress.busy = true;
+                    self.ui.dialog = Some(progress);
+                    self.pending_file_op = true;
+                    let proxy = self.proxy.clone();
+                    shrimply_rpc::spawn_blocking(move || {
+                        let _ = proxy.send_event(Event::CloseFlushed(flush.wait()));
+                    });
+                    return Ok(());
+                }
+                editor.session.close()?;
+            }
             #[cfg(target_arch = "wasm32")]
             self.close_project();
         }
         #[cfg(not(target_arch = "wasm32"))]
         event_loop.exit();
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn request_project_save(&mut self) -> Result<(), String> {
+        let save = shrimply_project_document::project::request_save()?;
+        let proxy = self.proxy.clone();
+        shrimply_rpc::spawn_blocking(move || {
+            if let Err(error) = save.wait() {
+                let _ = proxy.send_event(Event::ReportError(error));
+            }
+        });
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn start_save_as(&mut self, path: PathBuf) -> Result<(), String> {
+        if self.pending_file_op {
+            return Ok(());
+        }
+        let Some(crate::cross_ui::editor::PreparedSaveAs {
+            path,
+            source,
+            flush,
+        }) = self.active_editor()?.session.prepare_save_as(path)?
+        else {
+            return self.request_project_save();
+        };
+        let mut progress = Dialog::new(shrimply_i18n::text("Saving project copy…"), vec![]);
+        progress.busy = true;
+        self.ui.dialog = Some(progress);
+        self.pending_file_op = true;
+        let proxy = self.proxy.clone();
+        shrimply_rpc::spawn_blocking(move || {
+            let result = (|| {
+                flush.wait()?;
+                shrimply_editing_runtime::attached::save_copy(&path, &source)?;
+                #[cfg(target_os = "android")]
+                {
+                    shrimply_project_service::catalog::register(&path, &source)?;
+                    Ok((path, None))
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let mut candidate = shrimply_editing_runtime::attached::open(&path, &[], None)
+                        .map_err(|error| error.to_string())?
+                        .expect("opening a new copy cannot relaunch the editor");
+                    candidate.copy_view_state_from(&source);
+                    Ok((path, Some(Box::new(candidate))))
+                }
+            })();
+            let _ = proxy.send_event(Event::SaveAsFinished(result));
+        });
         Ok(())
     }
 
@@ -2159,6 +2237,34 @@ impl ApplicationHandler<Event> for App {
                     Ok(path) => self.launch_editor(path),
                     Err(error) => self.report(error),
                 }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::CloseFlushed(result) => {
+                self.pending_file_op = false;
+                self.ui.dialog = None;
+                match result {
+                    Ok(()) => {
+                        if let Screen::Editor(editor) = &mut self.screen
+                            && let Err(error) = editor.session.close()
+                        {
+                            self.report(error);
+                            return;
+                        }
+                        event_loop.exit();
+                    }
+                    Err(error) => self.report(error),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::SaveAsFinished(result) => {
+                self.pending_file_op = false;
+                self.ui.dialog = None;
+                let res = result.and_then(|(path, candidate)| {
+                    self.active_editor()?
+                        .session
+                        .finish_save_as(path, candidate)
+                });
+                self.report_err(res);
             }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Event::EditorClosed(result) => {

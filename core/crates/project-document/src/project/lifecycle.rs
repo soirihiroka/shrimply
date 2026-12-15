@@ -284,6 +284,27 @@ impl Project {
         validate_project_frame_alignment(self)
     }
 
+    pub fn validate_shared(&self) -> Result<(), String> {
+        for clip in self.video_items() {
+            match &clip.content {
+                VideoItemContent::Ebi(_) if clip.project_text_path().is_none() => {
+                    return Err(format!(
+                        "Shared source projects require project-owned Ebi files. Import {} into the project",
+                        clip.file.path().display()
+                    ));
+                }
+                VideoItemContent::Manim(_) | VideoItemContent::Blender(_) => {
+                    return Err(format!(
+                        "Shared source projects require a media export before importing {}",
+                        clip.file.path().display()
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn validate_without_frame_alignment(&self) -> Result<(), String> {
         if self.format_version != PROJECT_FORMAT_VERSION {
             return Err(format!(

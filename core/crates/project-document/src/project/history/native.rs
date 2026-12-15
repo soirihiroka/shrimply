@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -10,6 +11,8 @@ use view::View;
 
 const RECOVERY_FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 const ATTACHED_SAVE_DEBOUNCE: Duration = Duration::from_millis(20);
+const ATTACHED_COALESCE_DEBOUNCE: Duration = Duration::from_millis(200);
+const ATTACHED_COALESCE_MAX_WAIT: Duration = Duration::from_secs(1);
 const ATTACHED_SAVE_RETRY: Duration = Duration::from_secs(1);
 
 const HISTORY_SAVE_INTERVAL: Duration = Duration::from_secs(30);
@@ -19,11 +22,35 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().expect("project history lock poisoned")
 }
 
+#[derive(Clone)]
+struct QueuedAction {
+    step: u64,
+    project: Arc<Project>,
+    label: String,
+    coalesce: Option<(u64, String)>,
+    first_at: Instant,
+    updated_at: Instant,
+}
+
 #[derive(Default)]
 struct PendingUpdates {
-    content: Option<(u64, Arc<Project>)>,
+    actions: VecDeque<QueuedAction>,
     view: Option<View>,
     count: usize,
+}
+
+fn push_action(queue: &mut VecDeque<QueuedAction>, action: QueuedAction) {
+    if action.coalesce.is_some()
+        && let Some(tail) = queue.back_mut()
+        && tail.coalesce == action.coalesce
+    {
+        tail.step = action.step;
+        tail.project = action.project;
+        tail.label = action.label;
+        tail.updated_at = action.updated_at;
+        return;
+    }
+    queue.push_back(action);
 }
 
 #[derive(Clone)]
@@ -42,19 +69,20 @@ impl HistorySender {
         }
         let pending = pending.get_or_insert_with(PendingUpdates::default);
         change(pending);
-        if pending.content.is_some() {
+        if !pending.actions.is_empty() {
             self.awaiting_publish.store(true, Ordering::Release);
         }
         true
     }
 }
 
-type PublishAttached = dyn FnMut(&Project, &Project, bool) -> Result<(), PublishError> + Send;
+type PublishAttached =
+    dyn FnMut(&Project, &Project, &str, bool) -> Result<(), PublishError> + Send;
 
 pub(super) struct Attachment {
     published: Arc<Project>,
     published_at: Instant,
-    publish_before_commit: bool,
+    remote: bool,
     recovery: PathBuf,
     conflict: Arc<Mutex<Option<String>>>,
     staged: Option<Arc<Project>>,
@@ -74,8 +102,8 @@ pub fn restore_editor_view(path: &Path, project: &mut Project) {
 pub fn activate_attached_project(
     project: &Project,
     path: &Path,
-    publish_before_commit: bool,
-    publish: impl FnMut(&Project, &Project, bool) -> Result<(), PublishError> + Send + 'static,
+    remote: bool,
+    publish: impl FnMut(&Project, &Project, &str, bool) -> Result<(), PublishError> + Send + 'static,
 ) {
     set_active_project_path(path);
     let project = Arc::new(project.clone());
@@ -86,7 +114,7 @@ pub fn activate_attached_project(
     let attachment = Attachment {
         published: project.clone(),
         published_at: Instant::now(),
-        publish_before_commit,
+        remote,
         recovery,
         conflict: Arc::default(),
         staged: None,
@@ -228,10 +256,9 @@ pub fn commit_edit_saved(project: &Project, message: &str) -> Result<(), String>
     Ok(())
 }
 
-fn send_worker_request(
+fn send_worker_request_async(
     build: impl FnOnce(Sender<Result<(), String>>) -> HistoryJob,
-    dropped_label: &str,
-) -> Result<(), String> {
+) -> Result<mpsc::Receiver<Result<(), String>>, String> {
     let sender = with_session(|s| s.sender.clone())
         .ok_or_else(|| "project history is unavailable".to_string())?;
     let (response_tx, response_rx) = mpsc::channel();
@@ -239,7 +266,14 @@ fn send_worker_request(
         .jobs
         .send(build(response_tx))
         .map_err(|_| "project history worker stopped unexpectedly".to_string())?;
-    response_rx
+    Ok(response_rx)
+}
+
+fn send_worker_request(
+    build: impl FnOnce(Sender<Result<(), String>>) -> HistoryJob,
+    dropped_label: &str,
+) -> Result<(), String> {
+    send_worker_request_async(build)?
         .recv()
         .map_err(|_| format!("project history worker dropped the {dropped_label} response"))?
 }
@@ -249,12 +283,13 @@ pub(super) fn save_candidate(project: Arc<Project>, message: &str) -> Result<(),
     let result = send_worker_request(
         |response_tx| HistoryJob::CommitSaved {
             project,
+            label: message.to_owned(),
             response_tx,
         },
         "commit",
     );
     finish_commit_status();
-    if result.is_err() && requires_publication() {
+    if result.is_err() && is_remote() {
         REJECTED_REMOTE_EDIT.set(true);
     }
     result
@@ -265,7 +300,7 @@ pub fn take_rejected_remote_edit() -> bool {
 }
 
 pub fn clear_remote_save_error() {
-    if requires_publication() {
+    if is_remote() {
         set_save_status(SaveStatus::Saved);
     }
 }
@@ -303,7 +338,7 @@ pub fn adopt_attached_snapshot(project: &Project, read_started: Instant) -> Resu
 pub fn commit_peer_snapshot(project: &Project) -> Result<(), String> {
     project.validate()?;
     let project = Arc::new(project.clone());
-    if !queue_project(project.clone(), "Shared project update") {
+    if !queue_project(project.clone(), "Shared project update", None) {
         return Err("project history worker stopped unexpectedly".into());
     }
     adopt_peer(project);
@@ -337,14 +372,34 @@ pub fn flush_history() -> Result<(), String> {
     save_history(true)
 }
 
+pub struct PendingSave(mpsc::Receiver<Result<(), String>>);
+
+impl PendingSave {
+    pub fn wait(self) -> Result<(), String> {
+        self.0
+            .recv()
+            .map_err(|_| "project history worker dropped the save response".to_string())?
+    }
+}
+
+pub fn request_save() -> Result<PendingSave, String> {
+    request_save_history(false)
+}
+
+pub fn request_flush() -> Result<PendingSave, String> {
+    request_save_history(true)
+}
+
+fn request_save_history(only_pending: bool) -> Result<PendingSave, String> {
+    send_worker_request_async(|response_tx| HistoryJob::Save {
+        response_tx,
+        only_pending,
+    })
+    .map(PendingSave)
+}
+
 fn save_history(only_pending: bool) -> Result<(), String> {
-    send_worker_request(
-        |response_tx| HistoryJob::Save {
-            response_tx,
-            only_pending,
-        },
-        "save",
-    )
+    request_save_history(only_pending)?.wait()
 }
 
 pub fn shutdown_history() -> Result<(), String> {
@@ -406,15 +461,30 @@ pub fn save_view_state(project: &Project) {
     }
 }
 
-pub(super) fn queue_project(project: Arc<Project>, action: &str) -> bool {
+pub(super) fn queue_project(
+    project: Arc<Project>,
+    action: &str,
+    coalesce: Option<(u64, &str)>,
+) -> bool {
     let sender = history_worker(|| project.clone());
     let step = NEXT_HISTORY_STEP
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
+    let now = Instant::now();
     begin_commit_status(action);
     tracing::trace!(step, action, "Queueing project snapshot");
     if sender.update(|pending| {
-        pending.content = Some((step, project));
+        push_action(
+            &mut pending.actions,
+            QueuedAction {
+                step,
+                project,
+                label: action.to_owned(),
+                coalesce: coalesce.map(|(generation, group)| (generation, group.to_owned())),
+                first_at: now,
+                updated_at: now,
+            },
+        );
         pending.view = None;
         pending.count += 1;
     }) {
@@ -437,6 +507,7 @@ enum HistoryJob {
     },
     CommitSaved {
         project: Arc<Project>,
+        label: String,
         response_tx: Sender<Result<(), String>>,
     },
     Update,
@@ -498,12 +569,9 @@ pub(super) fn start_history_worker(
         awaiting_publish: awaiting_publish.clone(),
         publication_conflict: attachment
             .as_ref()
-            .filter(|attachment| attachment.publish_before_commit)
             .map(|attachment| attachment.conflict.clone()),
     };
-    let publish_before_commit = attachment
-        .as_ref()
-        .is_some_and(|attachment| attachment.publish_before_commit);
+    let remote = attachment.as_ref().is_some_and(|attachment| attachment.remote);
     let fingerprint = Arc::new(Mutex::new(initial_fingerprint));
     let observed_fingerprint = fingerprint.clone();
     let attached = attachment.is_some();
@@ -520,6 +588,7 @@ pub(super) fn start_history_worker(
         attachment,
         in_memory,
         updates,
+        queue: VecDeque::new(),
         awaiting_publish,
         pending_save: recovered,
         pending_content: recovered,
@@ -529,10 +598,11 @@ pub(super) fn start_history_worker(
         save_failed: false,
     };
     thread::spawn(move || worker.run(receiver));
+    bump_coalesce_generation();
     ACTIVE_SESSION.with(|slot| {
         *slot.borrow_mut() = Some(ActiveSession {
             attached,
-            publish_before_commit,
+            remote,
             document,
             sender: sender.clone(),
             fingerprint,
@@ -548,6 +618,11 @@ enum SaveMode {
     Immediate,
 }
 
+enum PublishOutcome {
+    Published,
+    Conflict(String),
+}
+
 struct HistoryWorker {
     project: Arc<Project>,
     path: PathBuf,
@@ -556,6 +631,7 @@ struct HistoryWorker {
     attachment: Option<Attachment>,
     in_memory: bool,
     updates: Arc<Mutex<Option<PendingUpdates>>>,
+    queue: VecDeque<QueuedAction>,
     awaiting_publish: Arc<AtomicBool>,
     pending_save: bool,
     pending_content: bool,
@@ -566,27 +642,162 @@ struct HistoryWorker {
 }
 
 impl HistoryWorker {
+    fn drain_updates(&mut self) -> bool {
+        let Some(pending) = lock(&self.updates).take() else {
+            return false;
+        };
+        let had_actions = !pending.actions.is_empty();
+        for action in pending.actions {
+            let step = action.step;
+            self.project = action.project.clone();
+            if self.attachment.is_some() {
+                push_action(&mut self.queue, action);
+            }
+            self.pending_content = true;
+            self.save_failed = false;
+            if self.attachment.is_none() {
+                self.recovery_due
+                    .get_or_insert(Instant::now() + RECOVERY_FLUSH_INTERVAL);
+            }
+            tracing::debug!(step, "Queued project snapshot");
+        }
+        if had_actions {
+            post_status(StatusEvent::Save(SaveStatus::Pending));
+            for _ in 0..pending.count {
+                post_status(StatusEvent::Finish);
+            }
+        }
+        if let Some(view) = pending.view {
+            view.apply(Arc::make_mut(&mut self.project));
+        }
+        self.pending_save = true;
+        self.last_update = Instant::now();
+        true
+    }
+
     fn finish_publish(&self) {
-        if lock(&self.updates)
-            .as_ref()
-            .is_none_or(|p| p.content.is_none())
+        if self.queue.is_empty()
+            && lock(&self.updates)
+                .as_ref()
+                .is_none_or(|p| p.actions.is_empty())
         {
             self.awaiting_publish.store(false, Ordering::Release);
         }
     }
 
-    fn save_doc(&mut self, project: &Arc<Project>, mode: SaveMode) -> Result<(), String> {
-        save_project(
-            &self.path,
-            project,
-            &self.observed_fingerprint,
-            self.attachment.as_mut(),
-            self.in_memory,
-            mode,
-        )
+    fn save_doc(
+        &mut self,
+        project: &Arc<Project>,
+        label: &str,
+        mode: SaveMode,
+    ) -> Result<(), String> {
+        let result = if let Some(attachment) = self.attachment.as_mut() {
+            post_status(StatusEvent::Save(SaveStatus::Saving));
+            let result = publish_attached(project, label, attachment, mode);
+            let status = match &result {
+                Ok(PublishOutcome::Published) => lock(&attachment.conflict)
+                    .clone()
+                    .map_or(SaveStatus::Saved, SaveStatus::Failed),
+                Ok(PublishOutcome::Conflict(error)) => {
+                    SaveStatus::Failed(preserve_conflict(attachment, project, project, error))
+                }
+                Err(error) => SaveStatus::Failed(error.clone()),
+            };
+            post_status(StatusEvent::Save(status));
+            if result.is_ok() {
+                write_editor_view(&self.path, project);
+            }
+            result.map(|_| ())
+        } else if self.in_memory {
+            View::capture(project).write(&self.path)
+        } else {
+            write_project(&self.path, project, &self.observed_fingerprint, true)
+        };
+        if let Err(error) = &result {
+            tracing::warn!(path = %self.path.display(), "Could not save project: {error}");
+        }
+        result
+    }
+
+    fn publish_next_queued(&mut self) -> Result<(), String> {
+        let Some(action) = self.queue.front().cloned() else {
+            return Ok(());
+        };
+        post_status(StatusEvent::Save(SaveStatus::Saving));
+        let outcome = {
+            let attachment = self
+                .attachment
+                .as_mut()
+                .expect("queued action requires attachment");
+            publish_attached(&action.project, &action.label, attachment, SaveMode::Queued)
+        };
+        match outcome {
+            Ok(PublishOutcome::Published) => {
+                self.queue.pop_front();
+                self.drain_updates();
+                self.save_failed = false;
+                if self.queue.is_empty() {
+                    write_editor_view(&self.path, &self.project);
+                    self.clear_pending();
+                    let status = self
+                        .attachment
+                        .as_ref()
+                        .and_then(|attachment| lock(&attachment.conflict).clone())
+                        .map_or(SaveStatus::Saved, SaveStatus::Failed);
+                    post_status(StatusEvent::Save(status));
+                } else {
+                    self.pending_save = true;
+                    post_status(StatusEvent::Save(SaveStatus::Pending));
+                }
+                Ok(())
+            }
+            Ok(PublishOutcome::Conflict(error)) => {
+                self.drain_updates();
+                let latest = self
+                    .queue
+                    .back()
+                    .map_or_else(|| self.project.clone(), |entry| entry.project.clone());
+                self.queue.clear();
+                let message = {
+                    let attachment = self
+                        .attachment
+                        .as_mut()
+                        .expect("queued action requires attachment");
+                    let message = preserve_conflict(attachment, &action.project, &latest, &error);
+                    attachment.published = latest;
+                    attachment.published_at = Instant::now();
+                    attachment.staged = None;
+                    message
+                };
+                write_editor_view(&self.path, &self.project);
+                self.save_failed = false;
+                self.clear_pending();
+                post_status(StatusEvent::Save(SaveStatus::Failed(message)));
+                Ok(())
+            }
+            Err(error) => {
+                tracing::warn!(path = %self.path.display(), "Could not publish queued edit: {error}");
+                self.save_failed = true;
+                self.pending_save = true;
+                self.last_update = Instant::now();
+                post_status(StatusEvent::Save(SaveStatus::Failed(error.clone())));
+                Err(error)
+            }
+        }
     }
 
     fn flush_pending(&mut self, only_pending: bool) -> Result<(), String> {
+        self.drain_updates();
+        if self.attachment.is_some() {
+            while !self.queue.is_empty() {
+                self.publish_next_queued()?;
+            }
+            if !only_pending || self.pending_save {
+                save_view_state_project(&self.path, &self.project, &self.observed_fingerprint, true)?;
+                self.clear_pending();
+            }
+            return Ok(());
+        }
         if only_pending && !self.pending_save {
             return Ok(());
         }
@@ -595,12 +806,43 @@ impl HistoryWorker {
                 &self.path,
                 &self.project,
                 &self.observed_fingerprint,
-                self.attachment.is_some() || self.in_memory,
+                self.in_memory,
             )
         } else {
             let project = self.project.clone();
-            self.save_doc(&project, SaveMode::Queued)
+            self.save_doc(&project, "Save project", SaveMode::Queued)
         }
+    }
+
+    fn next_wait(&self, now: Instant) -> Duration {
+        if self.attachment.is_some() {
+            if let Some(front) = self.queue.front() {
+                return if self.save_failed {
+                    ATTACHED_SAVE_RETRY.saturating_sub(now.duration_since(self.last_update))
+                } else if self.queue.len() > 1 {
+                    Duration::ZERO
+                } else if front.coalesce.is_some() {
+                    let idle = ATTACHED_COALESCE_DEBOUNCE
+                        .saturating_sub(now.duration_since(front.updated_at));
+                    let max = ATTACHED_COALESCE_MAX_WAIT
+                        .saturating_sub(now.duration_since(front.first_at));
+                    idle.min(max)
+                } else {
+                    ATTACHED_SAVE_DEBOUNCE.saturating_sub(now.duration_since(front.updated_at))
+                };
+            }
+            return HISTORY_SAVE_DEBOUNCE.saturating_sub(now.duration_since(self.last_update));
+        }
+        let idle_wait = HISTORY_SAVE_DEBOUNCE.saturating_sub(now.duration_since(self.last_update));
+        let periodic_wait =
+            HISTORY_SAVE_INTERVAL.saturating_sub(now.duration_since(self.last_snapshot));
+        let wait = if self.pending_content {
+            idle_wait.min(periodic_wait)
+        } else {
+            idle_wait
+        };
+        self.recovery_due
+            .map_or(wait, |due| wait.min(due.duration_since(now)))
     }
 
     fn clear_pending(&mut self) {
@@ -622,6 +864,7 @@ impl HistoryWorker {
 
     fn run(&mut self, receiver: mpsc::Receiver<HistoryJob>) {
         loop {
+            self.drain_updates();
             let now = Instant::now();
             if self.recovery_due.is_some_and(|due| due <= now) {
                 self.recovery_due = None;
@@ -633,28 +876,20 @@ impl HistoryWorker {
                     post_status(StatusEvent::Save(SaveStatus::Failed(error)));
                 }
             }
-            let job = if self.pending_save {
-                let debounce = if self.attachment.is_some() && self.pending_content {
-                    if self.save_failed {
-                        ATTACHED_SAVE_RETRY
-                    } else {
-                        ATTACHED_SAVE_DEBOUNCE
+            let job = if self.pending_save || !self.queue.is_empty() {
+                let wait = self.next_wait(now);
+                let received = if wait.is_zero() {
+                    match receiver.try_recv() {
+                        Ok(job) => Ok(job),
+                        Err(mpsc::TryRecvError::Empty) => Err(mpsc::RecvTimeoutError::Timeout),
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            Err(mpsc::RecvTimeoutError::Disconnected)
+                        }
                     }
                 } else {
-                    HISTORY_SAVE_DEBOUNCE
+                    receiver.recv_timeout(wait)
                 };
-                let idle_wait = debounce.saturating_sub(now.duration_since(self.last_update));
-                let periodic_wait =
-                    HISTORY_SAVE_INTERVAL.saturating_sub(now.duration_since(self.last_snapshot));
-                let wait = if self.pending_content && self.attachment.is_none() {
-                    idle_wait.min(periodic_wait)
-                } else {
-                    idle_wait
-                };
-                let wait = self
-                    .recovery_due
-                    .map_or(wait, |due| wait.min(due.duration_since(now)));
-                match receiver.recv_timeout(wait) {
+                match received {
                     Ok(job) => job,
                     Err(mpsc::RecvTimeoutError::Timeout)
                         if self.recovery_due.is_some_and(|due| due <= Instant::now()) =>
@@ -662,6 +897,13 @@ impl HistoryWorker {
                         continue;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        self.drain_updates();
+                        if self.attachment.is_some() && !self.queue.is_empty() {
+                            if self.next_wait(Instant::now()).is_zero() {
+                                let _ = self.publish_next_queued();
+                            }
+                            continue;
+                        }
                         let saving_content = self.pending_content;
                         let result = self.flush_pending(true);
                         self.apply_save_result(&result);
@@ -693,13 +935,14 @@ impl HistoryWorker {
                     read_started,
                     response_tx,
                 } => {
+                    self.drain_updates();
                     if let Some(attachment) = &self.attachment
                         && read_started < attachment.published_at
                     {
                         let _ = response_tx.send(Err("a newer local edit was published".into()));
                         continue;
                     }
-                    if self.pending_content {
+                    if self.pending_content || !self.queue.is_empty() {
                         let _ = response_tx.send(Err(
                             "project changed outside Shrimply while it had unsaved edits".into(),
                         ));
@@ -712,14 +955,10 @@ impl HistoryWorker {
                     recovery::discard(&self.recovery_path);
                     self.pending_save &= self.attachment.is_some();
                     self.pending_content = false;
-                    let had_conflict = self.attachment.as_ref().is_some_and(|attachment| {
-                        let mut conflict = lock(&attachment.conflict);
-                        if attachment.publish_before_commit {
-                            conflict.take().is_some()
-                        } else {
-                            conflict.is_some()
-                        }
-                    });
+                    let had_conflict = self
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|attachment| lock(&attachment.conflict).take().is_some());
                     if !had_conflict {
                         post_status(StatusEvent::Save(SaveStatus::Saved));
                     }
@@ -727,17 +966,18 @@ impl HistoryWorker {
                 }
                 HistoryJob::CommitSaved {
                     project: updated,
+                    label,
                     response_tx,
                 } => {
-                    if self.pending_content {
-                        let current = self.project.clone();
-                        if let Err(error) = self.save_doc(&current, SaveMode::Queued) {
+                    self.drain_updates();
+                    if self.pending_content || !self.queue.is_empty() {
+                        if let Err(error) = self.flush_pending(true) {
                             let _ = response_tx.send(Err(error));
                             continue;
                         }
                         self.clear_pending();
                     }
-                    let result = self.save_doc(&updated, SaveMode::Immediate);
+                    let result = self.save_doc(&updated, &label, SaveMode::Immediate);
                     if result.is_ok() {
                         self.project = updated;
                         self.clear_pending();
@@ -745,28 +985,7 @@ impl HistoryWorker {
                     let _ = response_tx.send(result);
                 }
                 HistoryJob::Update => {
-                    let pending = lock(&self.updates)
-                        .take()
-                        .expect("an update signal has pending edits or view state");
-                    if let Some((step, updated)) = pending.content {
-                        self.project = updated;
-                        self.pending_content = true;
-                        self.save_failed = false;
-                        if self.attachment.is_none() {
-                            self.recovery_due
-                                .get_or_insert(Instant::now() + RECOVERY_FLUSH_INTERVAL);
-                        }
-                        post_status(StatusEvent::Save(SaveStatus::Pending));
-                        tracing::debug!(step, "Updated pending project snapshot");
-                        for _ in 0..pending.count {
-                            post_status(StatusEvent::Finish);
-                        }
-                    }
-                    if let Some(view) = pending.view {
-                        view.apply(Arc::make_mut(&mut self.project));
-                    }
-                    self.pending_save = true;
-                    self.last_update = Instant::now();
+                    self.drain_updates();
                 }
                 HistoryJob::Save {
                     response_tx,
@@ -781,8 +1000,8 @@ impl HistoryWorker {
                     response_tx,
                 } => {
                     if self.attachment.is_some() {
-                        let current = self.project.clone();
-                        let result = self.save_doc(&current, SaveMode::Queued);
+                        let result = self.flush_pending(true);
+                        self.apply_save_result(&result);
                         if result.is_err() || new_path == self.path {
                             let _ = response_tx.send(result);
                             continue;
@@ -801,6 +1020,7 @@ impl HistoryWorker {
                         recovery::discard(&self.recovery_path);
                         self.recovery_path = recovery::path(&self.path);
                         self.attachment = None;
+                        self.queue.clear();
                         self.clear_pending();
                     }
                     let _ = response_tx.send(result);
@@ -821,41 +1041,52 @@ impl HistoryWorker {
     }
 }
 
-fn save_project(
-    path: &Path,
-    project: &Arc<Project>,
-    fingerprint: &Mutex<Option<String>>,
-    attachment: Option<&mut Attachment>,
-    in_memory: bool,
-    mode: SaveMode,
-) -> Result<(), String> {
-    let result = if let Some(attachment) = attachment {
-        let result = publish_attached(path, project, attachment, mode);
-        post_status(StatusEvent::Save(match &result {
-            Ok(()) => lock(&attachment.conflict)
-                .clone()
-                .map_or(SaveStatus::Saved, SaveStatus::Failed),
-            Err(error) => SaveStatus::Failed(error.clone()),
-        }));
-        result
-    } else if in_memory {
-        View::capture(project).write(path)
-    } else {
-        write_project(path, project, fingerprint, true)
-    };
-    if let Err(error) = &result {
-        tracing::warn!(path = %path.display(), "Could not save project: {error}");
+fn write_editor_view(path: &Path, project: &Project) {
+    if let Err(error) = View::capture(project).write(path) {
+        tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
     }
-    result
+}
+
+fn preserve_conflict(
+    attachment: &mut Attachment,
+    staged_project: &Arc<Project>,
+    latest: &Arc<Project>,
+    error: &str,
+) -> String {
+    let backup = &attachment.recovery;
+    let conflict = backup.with_file_name(format!("{}.shrimp", Uuid::new_v4()));
+    let saved = if Arc::ptr_eq(staged_project, latest) && backup.is_file() {
+        fs::rename(backup, &conflict).map_err(|e| e.to_string())
+    } else {
+        let write = fs::create_dir_all(backup.parent().expect("recovery path has a parent"))
+            .map_err(|e| e.to_string())
+            .and_then(|()| storage::write_project(&conflict, latest).map(|_| ()));
+        if write.is_ok() {
+            recovery::discard(backup);
+        }
+        write
+    };
+    let message = match saved {
+        Ok(()) => format!(
+            "{error}. Conflicting edits were preserved in {}",
+            conflict.display()
+        ),
+        Err(save_error) => format!(
+            "{error}. Pending edits remain at {} ({save_error})",
+            backup.display()
+        ),
+    };
+    *lock(&attachment.conflict) = Some(message.clone());
+    message
 }
 
 fn publish_attached(
-    path: &Path,
     project: &Arc<Project>,
+    label: &str,
     attachment: &mut Attachment,
     mode: SaveMode,
-) -> Result<(), String> {
-    let preserve = !attachment.publish_before_commit || matches!(mode, SaveMode::Queued);
+) -> Result<PublishOutcome, String> {
+    let preserve = matches!(mode, SaveMode::Queued);
     if !preserve && let Some(conflict) = lock(&attachment.conflict).clone() {
         return Err(conflict);
     }
@@ -873,7 +1104,7 @@ fn publish_attached(
                 .map_err(|error| format!("Could not preserve the pending edit: {error}"))?;
             attachment.staged = Some(project.clone());
         }
-        match (attachment.publish)(&attachment.published, project, preserve) {
+        match (attachment.publish)(&attachment.published, project, label, preserve) {
             Ok(()) => {
                 if preserve {
                     recovery::discard(backup);
@@ -886,17 +1117,7 @@ fn publish_attached(
                 ));
             }
             Err(PublishError::Conflict(error)) if preserve => {
-                let conflict = backup.with_file_name(format!("{}.shrimp", Uuid::new_v4()));
-                fs::rename(backup, &conflict).map_err(|rename_error| {
-                    format!(
-                        "{error}. Pending edits remain at {} ({rename_error})",
-                        backup.display()
-                    )
-                })?;
-                *lock(&attachment.conflict) = Some(format!(
-                    "{error}. Conflicting edits were preserved in {}",
-                    conflict.display()
-                ));
+                return Ok(PublishOutcome::Conflict(error));
             }
             Err(PublishError::Retry(error) | PublishError::Conflict(error)) => return Err(error),
         }
@@ -904,10 +1125,7 @@ fn publish_attached(
         attachment.published_at = Instant::now();
         attachment.staged = None;
     }
-    if let Err(error) = View::capture(project).write(path) {
-        tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
-    }
-    Ok(())
+    Ok(PublishOutcome::Published)
 }
 
 fn save_view_state_project(

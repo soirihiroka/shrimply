@@ -242,7 +242,7 @@ pub(crate) fn decimal_places(step: Fraction) -> usize {
 
 fn commit_speech(project: &mut project::Project, message: &str, live: bool) -> Result<(), String> {
     let commit = if live {
-        project::commit_optimistic_coalesced_edit
+        project::commit_coalesced_edit_checked
     } else {
         project::commit_edit_checked
     };

@@ -245,7 +245,7 @@ pub fn activate(path: &Path, project: &Project) {
         .is_some();
     let mut in_flight: Option<(ApplyChanges, Arc<Project>)> = None;
     let mut canonical_media = MediaRewrites::new();
-    project::activate_attached_project(project, path, remote, move |before, after, retry| {
+    project::activate_attached_project(project, path, remote, move |before, after, label, retry| {
         let mut acknowledged = None;
         if let Some((operation, sent)) = &mut in_flight {
             let sent = sent.clone();
@@ -279,7 +279,11 @@ pub fn activate(path: &Path, project: &Project) {
         if !changes.is_empty() {
             let mut operation = ApplyChanges {
                 id: Uuid::new_v4(),
-                label: "Edit project".into(),
+                label: if label.is_empty() {
+                    "Edit project".into()
+                } else {
+                    label.to_owned()
+                },
                 changes,
                 replay: false,
                 asset_import_sources: after.asset_import_sources.clone(),
@@ -328,6 +332,12 @@ struct PollState {
     file_sync_revision: Option<std::time::SystemTime>,
 }
 
+type PollReply = (
+    Instant,
+    Option<std::time::SystemTime>,
+    Result<SessionState, String>,
+);
+
 pub struct Editor {
     project: Rc<RefCell<Project>>,
     player: SharedPlayerState,
@@ -337,7 +347,7 @@ pub struct Editor {
     media: Option<RemoteMedia>,
     accepted_server_version: Option<ServerVersion>,
     state: RefCell<PollState>,
-    worker: WorkerChannel<SessionUpdates, (Instant, Result<SessionState, String>)>,
+    worker: WorkerChannel<SessionUpdates, PollReply>,
 }
 
 impl Editor {
@@ -360,9 +370,13 @@ impl Editor {
             })
         });
         let target = target.to_path_buf();
+        let worker_media = media.clone();
         let mut next_performance = Instant::now();
         let worker = WorkerChannel::spawn(move |mut update: SessionUpdates| {
             let started = Instant::now();
+            let file_sync_rev = worker_media.as_ref().and_then(|media| {
+                shrimply_project_service::file_sync::Store::new(media.workspace.link()).modified()
+            });
             let send_perf = started >= next_performance;
             if send_perf {
                 update.performance = Some(
@@ -379,11 +393,19 @@ impl Editor {
                     )
                     .map_err(text)
                 })
-                .and_then(|v| serde_json::from_value(v).map_err(text));
+                .and_then(|v| serde_json::from_value::<SessionState>(v).map_err(text))
+                .and_then(|mut state| {
+                    if let Some(media) = &worker_media
+                        && let Some(project) = &mut state.project
+                    {
+                        media.bind(project)?;
+                    }
+                    Ok(state)
+                });
             if send_perf && result.is_ok() {
                 next_performance = started + PERFORMANCE_INTERVAL;
             }
-            (started, result)
+            (started, file_sync_rev, result)
         });
         if let Some(media) = &media {
             shrimply_project_service::live::set_connection(
@@ -427,17 +449,6 @@ impl Editor {
     }
 
     pub fn poll(&self) -> Option<String> {
-        if let Some(media) = &self.media {
-            let rev =
-                shrimply_project_service::file_sync::Store::new(media.workspace.link()).modified();
-            let changed = {
-                let mut s = self.state.borrow_mut();
-                std::mem::replace(&mut s.file_sync_revision, rev) != rev
-            };
-            if changed {
-                refresh_inspector(&self.player);
-            }
-        }
         if project::take_rejected_remote_edit()
             && let Some(committed) = project::committed_project()
         {
@@ -452,7 +463,16 @@ impl Editor {
             );
         }
         let mut version_notice = None;
-        if let Ok((started, result)) = self.worker.receive.try_recv() {
+        if let Ok((started, file_sync_rev, result)) = self.worker.receive.try_recv() {
+            if self.media.is_some() {
+                let changed = {
+                    let mut s = self.state.borrow_mut();
+                    std::mem::replace(&mut s.file_sync_revision, file_sync_rev) != file_sync_rev
+                };
+                if changed {
+                    refresh_inspector(&self.player);
+                }
+            }
             match result {
                 Err(error) => {
                     {
@@ -594,6 +614,9 @@ impl Editor {
             .collect();
         player_state::set_collaborators(&self.player, collaborators);
         if let Some(mut candidate) = state.project {
+            if project::has_unpublished_edits() {
+                return Err("local edits are waiting to be published".into());
+            }
             let project = self.project.borrow();
             let committed = project::committed_project().ok_or("editor session is closed")?;
             let revision = content_revision(&project)?;
@@ -605,9 +628,6 @@ impl Editor {
             let candidate_revision = content_revision(&candidate)?;
             if candidate_revision != revision || project::attached_publication_conflict().is_some()
             {
-                if let Some(media) = &self.media {
-                    media.bind(&mut candidate)?;
-                }
                 project::adopt_attached_snapshot(&candidate, started)?;
                 if candidate_revision != revision {
                     replace_live_project(

@@ -16,6 +16,7 @@
   --ebi-border: light-dark(rgb(0 0 6 / 15%), rgb(255 255 255 / 15%));
   --ebi-accent: light-dark(#3584e4, #78aeed);
   --ebi-row-radius: 9px;
+  --ebi-font-mono: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
   --muted: var(--ebi-muted);
   color: var(--ebi-text);
   min-inline-size: 0;
@@ -42,7 +43,7 @@
   background: transparent;
   border-radius: inherit;
   color: var(--ebi-text);
-  font: 14px/22px ui-monospace, monospace;
+  font: 14px/22px var(--ebi-font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -228,7 +229,7 @@
   padding: 6px 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--ebi-view) 60%, var(--ebi-popover));
-  font: 13px/1.5 ui-monospace, monospace;
+  font: 13px/1.5 var(--ebi-font-mono);
   white-space: pre-wrap;
 }
 .ebi-hover p {
@@ -280,7 +281,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: .83rem ui-monospace, monospace;
+  font: .83rem var(--ebi-font-mono);
 }
 .ebi-completion-kind {
   margin-inline-start: auto;
@@ -588,7 +589,7 @@
   border-radius: var(--ebi-row-radius);
   color: var(--ebi-text);
   background: color-mix(in srgb, var(--ebi-text) 8%, transparent);
-  font: .8rem ui-monospace, monospace;
+  font: .8rem var(--ebi-font-mono);
   cursor: pointer;
   transition: background-color var(--control-motion, 160ms) ease;
 }
@@ -712,7 +713,7 @@
   border-radius: 9px;
   background: var(--cp-card);
   color: inherit;
-  font: .85rem ui-monospace, monospace;
+  font: .85rem var(--ebi-font-mono);
 }
 .ebi-color-hex-input.error {
   border-color: light-dark(#c01c28, #ff7b63);
@@ -916,7 +917,7 @@
   --ebi-result-key-width: clamp(4.5rem, 28%, 9rem);
   max-block-size: 24rem;
   overflow: auto;
-  font: .85rem/1.5 ui-monospace, monospace;
+  font: .85rem/1.5 var(--ebi-font-mono);
 }
 .ebi-result-view { position: relative; }
 .ebi-result-view:has(> .ebi-result-content > .ebi-result-branch:empty) { display: none; }
@@ -952,7 +953,6 @@
 }
 .ebi-result-content:has(> .ebi-result-branch) {
   padding: .4rem;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 .ebi-result [data-gpu-text] { -webkit-text-fill-color: transparent; }
 .ebi-result-row, .ebi-result-tree > summary {

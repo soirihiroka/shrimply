@@ -76,12 +76,16 @@ pub fn register(
     path: &Path,
     project: &shrimply_project_document::project::Project,
 ) -> Result<(), String> {
+    register_metadata(path, &project.name, &project.tags)
+}
+
+pub fn register_metadata(path: &Path, name: &str, tags: &[String]) -> Result<(), String> {
     if SharedWorkspace::open(path)?.is_some()
         || shrimply_path_core::cache_directory().is_ok_and(|cache| path.starts_with(cache))
     {
         return Ok(());
     }
-    shrimply_recent_projects::touch(path, &project.name, &project.tags)
+    shrimply_recent_projects::touch(path, name, tags)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

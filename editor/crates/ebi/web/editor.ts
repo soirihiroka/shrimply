@@ -4,7 +4,7 @@ import { inlinePixelScale } from "./preview";
 const graphemes = new Intl.Segmenter();
 const isMac = navigator.platform.startsWith("Mac");
 const minDiagnosticWidth = 2;
-const editorFont = "14px ui-monospace, monospace";
+const editorFont = '14px "JetBrains Mono", ui-monospace, monospace';
 const foldWidth = 16;
 const controlPressed = ({ ctrlKey, metaKey }: KeyboardEvent | PointerEvent) => ctrlKey || (isMac && metaKey);
 const modifiers = (event: KeyboardEvent | PointerEvent) => ({
@@ -110,7 +110,12 @@ type TextUpdate = Event & {
 };
 
 export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void, createGpu?: () => Promise<EditorGpu | undefined>) {
-  const paint = editorPaint(canvas, editorFont, signal, () => draw(), createGpu);
+  const paint = editorPaint(canvas, editorFont, signal, (relayout) => {
+    if (relayout) {
+      layoutRevision = undefined;
+      refreshHover();
+    } else draw();
+  }, createGpu);
   const viewport = canvas.parentElement!;
   const scroller = viewport.parentElement!;
   const editor = scroller.parentElement!;

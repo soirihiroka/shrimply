@@ -31,6 +31,8 @@ thread_local! {
     static HISTORY_REVISION: Cell<u64> = const { Cell::new(0) };
     #[cfg(not(target_arch = "wasm32"))]
     static REJECTED_REMOTE_EDIT: Cell<bool> = const { Cell::new(false) };
+    #[cfg(not(target_arch = "wasm32"))]
+    static COALESCE_GENERATION: Cell<u64> = const { Cell::new(1) };
 }
 
 struct ActiveSession {
@@ -38,7 +40,7 @@ struct ActiveSession {
     file: browser::FileSession,
     attached: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    publish_before_commit: bool,
+    remote: bool,
     document: ProjectSession,
     #[cfg(not(target_arch = "wasm32"))]
     sender: HistorySender,
@@ -152,53 +154,71 @@ pub fn commit_coalesced_edit(project: &Project, group: &str) -> bool {
 }
 
 pub fn commit_edit_checked(project: &Project, message: &str) -> Result<(), String> {
-    commit_checked(project, message, None, false)
+    commit_checked(project, message, None)
 }
 
-/// Apply an interactive edit to local history and publish it through the save worker.
-pub fn commit_optimistic_coalesced_edit(project: &Project, group: &str) -> Result<(), String> {
-    commit_checked(project, group, Some(group), true)
+pub fn commit_coalesced_edit_checked(project: &Project, group: &str) -> Result<(), String> {
+    commit_checked(project, group, Some(group))
 }
 
 fn commit_unchecked(project: &Project, message: &str, coalesce_group: Option<&str>) -> bool {
     project
         .validate()
         .unwrap_or_else(|error| panic!("cannot commit invalid project: {error}"));
-    commit_validated(project, message, coalesce_group, false).is_ok()
+    let ok = commit_validated(project, message, coalesce_group).is_ok();
+    #[cfg(not(target_arch = "wasm32"))]
+    if !ok && is_remote() {
+        REJECTED_REMOTE_EDIT.set(true);
+    }
+    ok
 }
 
 fn commit_checked(
     project: &Project,
     message: &str,
     coalesce_group: Option<&str>,
-    optimistic: bool,
 ) -> Result<(), String> {
     project
         .validate()
         .map_err(|error| format!("cannot commit invalid project: {error}"))?;
-    commit_validated(project, message, coalesce_group, optimistic)
+    commit_validated(project, message, coalesce_group)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn requires_publication() -> bool {
-    with_session(|s| s.publish_before_commit).unwrap_or(false)
+fn is_remote() -> bool {
+    with_session(|s| s.remote).unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bump_coalesce_generation() {
+    COALESCE_GENERATION.set(COALESCE_GENERATION.get().wrapping_add(1));
 }
 
 fn commit_validated(
     project: &Project,
     message: &str,
     coalesce_group: Option<&str>,
-    _optimistic: bool,
 ) -> Result<(), String> {
     if PROVISIONAL_EDIT.get() {
         return Ok(());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_remote() {
+        project.validate_shared()?;
+    }
     let project = Arc::new(project.clone());
     #[cfg(not(target_arch = "wasm32"))]
-    if !_optimistic && requires_publication() {
-        save_candidate(project.clone(), message)?;
-    } else if !queue_project(project.clone(), message) {
-        return Err("project history worker rejected the edit".into());
+    {
+        let coalesce = match coalesce_group {
+            Some(group) => Some((COALESCE_GENERATION.get(), group)),
+            None => {
+                bump_coalesce_generation();
+                None
+            }
+        };
+        if !queue_project(project.clone(), message, coalesce) {
+            return Err("project history worker rejected the edit".into());
+        }
     }
     #[cfg(target_arch = "wasm32")]
     browser::queue_project(project.clone(), message);
@@ -208,6 +228,8 @@ fn commit_validated(
 
 pub fn finish_coalesced_edit() {
     with_session_mut(|s| s.document.finish_coalesced_edit());
+    #[cfg(not(target_arch = "wasm32"))]
+    bump_coalesce_generation();
 }
 
 pub fn can_undo() -> bool {
@@ -219,22 +241,25 @@ pub fn can_redo() -> bool {
 }
 
 pub fn undo(project: &mut Project) -> bool {
-    queue_history_change(project, false, "undo")
+    queue_history_change(project, false, "Undo edit")
 }
 
 pub fn redo(project: &mut Project) -> bool {
-    queue_history_change(project, true, "redo")
+    queue_history_change(project, true, "Redo edit")
 }
 
 fn queue_history_change(project: &mut Project, redo: bool, action: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    if requires_publication() {
-        return change_history_saved(project, redo).unwrap_or(false);
-    }
     if !change_session_history(project, redo) {
         return false;
     }
-    queue_project(Arc::new(project.clone()), action);
+    #[cfg(not(target_arch = "wasm32"))]
+    queue_project(
+        Arc::new(project.clone()),
+        action,
+        Some((COALESCE_GENERATION.get(), "history")),
+    );
+    #[cfg(target_arch = "wasm32")]
+    browser::queue_project(Arc::new(project.clone()), action);
     true
 }
 
@@ -243,7 +268,7 @@ mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 #[cfg(not(target_arch = "wasm32"))]
-use native::{HistorySender, HistoryStorage, queue_project, save_candidate, start_history_worker};
+use native::{HistorySender, HistoryStorage, queue_project, start_history_worker};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]

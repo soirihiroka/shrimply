@@ -31,6 +31,13 @@ pub struct EditorTitle {
     pub save_error: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PreparedSaveAs {
+    pub path: PathBuf,
+    pub source: Project,
+    pub flush: project::PendingSave,
+}
+
 #[derive(Default)]
 pub struct SessionUpdate {
     pub audio_playback_stopped: Option<String>,
@@ -138,9 +145,6 @@ impl EditorSession {
                 &self.selection_state,
                 redo,
             );
-        } else if action == project_menu::Action::Save && cfg!(not(target_arch = "wasm32")) {
-            #[cfg(not(target_arch = "wasm32"))]
-            project::save()?;
         } else {
             return Ok(Some(action));
         }
@@ -297,17 +301,25 @@ impl EditorSession {
             let project = self.project.borrow();
             let mut metadata = self.project_metadata.borrow_mut();
             if metadata.0 != project.name || metadata.1 != project.tags {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Err(error) = shrimply_project_service::catalog::register(
-                    &project::active_project_path(),
-                    &project,
-                ) {
-                    tracing::warn!(%error, "could not register project");
-                }
                 if metadata.0 != project.name {
                     self.title_dirty.set(true);
                 }
                 *metadata = (project.name.clone(), project.tags.clone());
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let (path, name, tags) = (
+                        project::active_project_path(),
+                        metadata.0.clone(),
+                        metadata.1.clone(),
+                    );
+                    shrimply_rpc::spawn_blocking(move || {
+                        if let Err(error) =
+                            shrimply_project_service::catalog::register_metadata(&path, &name, &tags)
+                        {
+                            tracing::warn!(%error, "could not register project");
+                        }
+                    });
+                }
             }
         }
         if let Some(position) = self.pending_cursor.take() {
@@ -399,24 +411,31 @@ impl EditorSession {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn save_as(&self, path: PathBuf) -> Result<PathBuf, String> {
+    pub fn prepare_save_as(&self, path: PathBuf) -> Result<Option<PreparedSaveAs>, String> {
         let path = project::with_project_extension(path);
         let current = project::active_project_path();
         if project::normalized_project_path(&path) == project::normalized_project_path(&current) {
-            project::save()?;
-            return Ok(current);
+            return Ok(None);
         }
-        project::flush_history()?;
-        let source = self.project.borrow().clone();
-        attached::save_copy(&path, &source)?;
+        let flush = project::request_flush()?;
+        Ok(Some(PreparedSaveAs {
+            path,
+            source: self.project.borrow().clone(),
+            flush,
+        }))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish_save_as(
+        &self,
+        path: PathBuf,
+        candidate: Option<Box<Project>>,
+    ) -> Result<(), String> {
         #[cfg(target_os = "android")]
-        shrimply_project_service::catalog::register(&path, &source)?;
+        let _ = (path, candidate);
         #[cfg(not(target_os = "android"))]
-        {
-            let mut candidate = attached::open(&path, &[], None)
-                .map_err(|error| error.to_string())?
-                .expect("opening a new copy cannot relaunch the editor");
-            candidate.copy_view_state_from(&source);
+        if let Some(candidate) = candidate {
+            let candidate = *candidate;
             let editing = attached::Editor::new(
                 &path,
                 self.project.clone(),
@@ -426,14 +445,17 @@ impl EditorSession {
             )?;
             project::shutdown_history()?;
             attached::activate(&path, &candidate);
+            let (name, tags) = (candidate.name.clone(), candidate.tags.clone());
             *self.project.borrow_mut() = candidate;
             self.editing.replace(Some(editing));
             player_state::set_collaborators(&self.player_state, Vec::new());
-            if let Err(error) =
-                shrimply_project_service::catalog::register(&path, &self.project.borrow())
-            {
-                tracing::warn!(%error, "could not register project");
-            }
+            shrimply_rpc::spawn_blocking(move || {
+                if let Err(error) =
+                    shrimply_project_service::catalog::register_metadata(&path, &name, &tags)
+                {
+                    tracing::warn!(%error, "could not register project");
+                }
+            });
             player_state::refresh_project(
                 &self.player_state,
                 player_state::ProjectChange {
@@ -443,7 +465,7 @@ impl EditorSession {
                 },
             );
         }
-        Ok(path)
+        Ok(())
     }
 }
 

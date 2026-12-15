@@ -786,6 +786,7 @@ async fn apply_attached_changes(
         &original,
         &request.label,
         Some(request.id),
+        request.replay,
         canceled,
     )
     .await?;
@@ -793,6 +794,7 @@ async fn apply_attached_changes(
     to_json(&rewrites)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn commit_candidate(
     live: &Rc<RefCell<Project>>,
     remote: Option<&Rc<RefCell<remote::Session>>>,
@@ -800,6 +802,7 @@ pub(crate) async fn commit_candidate(
     original: &str,
     label: &str,
     operation_id: Option<Uuid>,
+    replay: bool,
     canceled: &CancelToken,
 ) -> Result<(Project, MediaRewrites), String> {
     candidate.index_assets()?;
@@ -817,6 +820,7 @@ pub(crate) async fn commit_candidate(
             candidate,
             label,
             operation_id.unwrap_or_else(Uuid::new_v4),
+            replay,
             canceled.clone(),
         )
         .await?;

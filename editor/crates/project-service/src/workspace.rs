@@ -15,7 +15,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use shrimply_asset::{Asset, ProjectHttpAssets, remote};
 use shrimply_editing_api::protocol::MediaRewrites;
-use shrimply_project_document::project::{self, Project, ProjectChanges, VideoItemContent};
+use shrimply_project_document::project::{self, Project, ProjectChanges};
 use shrimply_project_protocol::PublishRequest;
 use shrimply_resource_pipeline::fingerprint;
 use shrimply_rpc::project::Blob;
@@ -264,6 +264,7 @@ impl SharedWorkspace {
             .map_err(text)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn publish(
         &self,
         client: &ProjectClient,
@@ -271,9 +272,10 @@ impl SharedWorkspace {
         after: Project,
         label: &str,
         operation: Uuid,
+        replay: bool,
         canceled: &AtomicBool,
     ) -> Result<(ProjectVersion, MediaRewrites), String> {
-        self.publish_candidate(client, head, after, label, operation, canceled, true)
+        self.publish_candidate(client, head, after, label, operation, replay, canceled, true)
     }
 
     pub fn publish_synced_asset(
@@ -284,8 +286,17 @@ impl SharedWorkspace {
         label: &str,
         canceled: &AtomicBool,
     ) -> Result<ProjectVersion, String> {
-        self.publish_candidate(client, head, after, label, Uuid::new_v4(), canceled, false)
-            .map(|(version, _)| version)
+        self.publish_candidate(
+            client,
+            head,
+            after,
+            label,
+            Uuid::new_v4(),
+            false,
+            canceled,
+            false,
+        )
+        .map(|(version, _)| version)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -296,6 +307,7 @@ impl SharedWorkspace {
         mut after: Project,
         label: &str,
         operation: Uuid,
+        replay: bool,
         canceled: &AtomicBool,
         rebase: bool,
     ) -> Result<(ProjectVersion, MediaRewrites), String> {
@@ -334,31 +346,35 @@ impl SharedWorkspace {
             }
             Ok::<_, String>(version)
         };
-        if let Some(receipt) = client.receipt(id, operation).map_err(text)? {
+        if replay
+            && let Some(receipt) = client.receipt(id, operation).map_err(text)?
+        {
             return Ok((
                 recover(&head.project, receipt.revision)?,
                 MediaRewrites::new(),
             ));
         }
-        let staging = crate::staging_directory()?;
-        let (uploads, rewrites) = prepare_uploads(staging.path(), &mut after)?;
+        let staged = prepare_uploads(&mut after)?;
+        let rewrites = staged.rewrites;
         let mut durations = BTreeMap::new();
-        for (source, blob) in uploads {
-            check_canceled(canceled)?;
-            let name = source.file_name().map(|n| n.to_string_lossy().into_owned());
-            client
-                .upload_blob(id, &staging.path().join(&blob.digest), &blob, name)
-                .map_err(text)?;
-            let metadata = client.blob_metadata(id, &blob.digest).map_err(text)?;
-            let info: shrimply_media_info::FileInfo =
-                shrimply_rpc::decode(&metadata).map_err(text)?;
-            if let Some(duration) = info.playback_duration() {
-                durations.insert(blob.digest.clone(), duration);
+        if let Some(staging) = &staged.staging {
+            for (source, blob) in staged.uploads {
+                check_canceled(canceled)?;
+                let name = source.file_name().map(|n| n.to_string_lossy().into_owned());
+                client
+                    .upload_blob(id, &staging.path().join(&blob.digest), &blob, name)
+                    .map_err(text)?;
+                let metadata = client.blob_metadata(id, &blob.digest).map_err(text)?;
+                let info: shrimply_media_info::FileInfo =
+                    shrimply_rpc::decode(&metadata).map_err(text)?;
+                if let Some(duration) = info.playback_duration() {
+                    durations.insert(blob.digest.clone(), duration);
+                }
+                self.media
+                    .lock()
+                    .expect("shared media indexes poisoned")
+                    .insert(blob.digest.clone(), blob);
             }
-            self.media
-                .lock()
-                .expect("shared media indexes poisoned")
-                .insert(blob.digest.clone(), blob);
         }
         if !durations.is_empty() {
             let duration = |asset: &Asset| {
@@ -532,28 +548,16 @@ fn http_asset(
     Ok(asset)
 }
 
-fn prepare_uploads(
-    directory: &Path,
-    project: &mut Project,
-) -> Result<(Vec<(PathBuf, MediaBlob)>, MediaRewrites), String> {
-    for clip in project.video_items() {
-        match &clip.content {
-            VideoItemContent::Ebi(_) if clip.project_text_path().is_none() => {
-                return Err(format!(
-                    "Shared source projects require project-owned Ebi files. Import {} into the project",
-                    clip.file.path().display()
-                ));
-            }
-            VideoItemContent::Manim(_) | VideoItemContent::Blender(_) => {
-                return Err(format!(
-                    "Shared source projects require a media export before importing {}",
-                    clip.file.path().display()
-                ));
-            }
-            _ => {}
-        }
-    }
-    let (mut rewrites, mut sources, mut result) = (
+struct StagedUploads {
+    staging: Option<tempfile::TempDir>,
+    uploads: Vec<(PathBuf, MediaBlob)>,
+    rewrites: MediaRewrites,
+}
+
+fn prepare_uploads(project: &mut Project) -> Result<StagedUploads, String> {
+    project.validate_shared()?;
+    let (mut staging, mut rewrites, mut sources, mut result) = (
+        None::<tempfile::TempDir>,
         MediaRewrites::new(),
         BTreeMap::<PathBuf, MediaBlob>::new(),
         Ok(()),
@@ -566,10 +570,16 @@ fn prepare_uploads(
             return;
         }
         let source = asset.path().to_path_buf();
-        let blob = sources
-            .get(&source)
-            .cloned()
-            .map_or_else(|| stage_media(directory, asset), Ok);
+        let blob = match sources.get(&source).cloned() {
+            Some(blob) => Ok(blob),
+            None => (|| {
+                let directory = match &staging {
+                    Some(dir) => dir.path(),
+                    None => staging.insert(crate::staging_directory()?).path(),
+                };
+                stage_media(directory, asset)
+            })(),
+        };
         match blob {
             Ok(blob) => {
                 let reference = blob.reference_path(&source);
@@ -583,13 +593,14 @@ fn prepare_uploads(
     result?;
     project.bind_project_files();
     let mut seen = BTreeSet::new();
-    Ok((
-        sources
+    Ok(StagedUploads {
+        staging,
+        uploads: sources
             .into_iter()
             .filter(|(_, b)| seen.insert(b.digest.clone()))
             .collect(),
         rewrites,
-    ))
+    })
 }
 
 fn stage_media(directory: &Path, asset: &Asset) -> Result<MediaBlob, String> {

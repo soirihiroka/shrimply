@@ -257,6 +257,7 @@ impl Session {
         after: Project,
         label: &str,
         operation: Uuid,
+        replay: bool,
         canceled: CancelToken,
     ) -> Result<(Project, MediaRewrites), String> {
         let (media, revision) = {
@@ -287,6 +288,7 @@ impl Session {
                 after,
                 &label,
                 operation,
+                replay,
                 canceled.flag(),
             )?;
             let mut project = Arc::unwrap_or_clone(version.project);

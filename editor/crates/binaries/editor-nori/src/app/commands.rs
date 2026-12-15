@@ -701,6 +701,10 @@ impl App {
     }
 
     pub(super) fn dismiss(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pending_file_op {
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         if self.export.is_some()
             && self
@@ -991,6 +995,8 @@ impl App {
             Project::OpenProject => self.open_path(PathAction::Open),
             #[cfg(target_arch = "wasm32")]
             Project::Save => self.attach_generated_audio(true)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            Project::Save => self.request_project_save()?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -1287,7 +1293,7 @@ impl App {
             }
             PathAction::Open => self.launch_editor(path),
             PathAction::SaveAs => {
-                self.active_editor()?.session.save_as(path)?;
+                self.start_save_as(path)?;
             }
             PathAction::ImportBin => {
                 let editor = self.active_editor()?;

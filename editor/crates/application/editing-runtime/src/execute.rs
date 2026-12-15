@@ -27,6 +27,7 @@ impl Context<'_> {
             original,
             label,
             None,
+            false,
             canceled,
         )
         .await?;
@@ -216,6 +217,7 @@ pub(super) async fn call(
                         candidate,
                         if redo { "Redo edit" } else { "Undo edit" },
                         Uuid::new_v4(),
+                        false,
                         canceled,
                     )
                     .await?;

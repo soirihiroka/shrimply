@@ -30,7 +30,7 @@ const localeFont: Partial<Record<LocaleCode, string>> = {
 };
 
 function webfontStylesheet(locale: LocaleCode) {
-  const families = ["Inter:wght@400..800", "JetBrains+Mono:wght@400..700"];
+  const families = ["Inter:wght@400..800", "JetBrains+Mono:ital,wght@0,400..800;1,400..800"];
   const scriptFont = localeFont[locale];
   if (scriptFont) families.push(scriptFont);
   return "https://fonts.googleapis.com/css2?" + families.map((f) => "family=" + f).join("&") + "&display=swap";

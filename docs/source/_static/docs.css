@@ -1086,7 +1086,7 @@ pre {
   color: var(--muted);
   user-select: none;
 }
-code, .ebi-editor-fallback, .ebi-hover, .ebi-completions { font-family: var(--font-mono); }
+code { font-family: var(--font-mono); }
 :not(pre) > code, kbd, .guilabel {
   border-radius: 6px;
   padding: .1em .35em;

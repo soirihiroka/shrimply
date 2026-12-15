@@ -41,11 +41,19 @@ fn start_tts_task(
     server_url: &str,
     model: TtsModel,
     settings: TtsSettings,
+    #[cfg(not(target_arch = "wasm32"))] flush: Option<project::PendingSave>,
 ) -> Result<GenerationTask<TtsGeneration>, String> {
     let url = server_url.to_string();
     #[cfg(not(target_arch = "wasm32"))]
     let dir = project::project_directory();
     GenerationTask::spawn(server_url, move |token, progress| async move {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(flush) = flush {
+            progress("Saving pending edits…");
+            tokio::task::spawn_blocking(move || flush.wait())
+                .await
+                .map_err(|e| e.to_string())??;
+        }
         let req = shrimply_tts::speech_request(&model, &settings)?;
         let speech = shrimply_tts::synthesize(&url, &token, &req, |m| progress(m)).await?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -166,16 +174,21 @@ impl InspectorController {
         }
         let settings = self.tts_model_settings(target, model)?;
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            if project::has_unpublished_edits() {
-                project::flush_history()?;
-            }
-            if let Some(conflict) = project::attached_publication_conflict() {
-                return Err(conflict);
-            }
+        if let Some(conflict) = project::attached_publication_conflict() {
+            return Err(conflict);
         }
         self.set_tts_settings(target, settings.clone(), false)?;
-        let task = start_tts_task(server_url, model.clone(), settings)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let flush = project::has_unpublished_edits()
+            .then(project::request_flush)
+            .transpose()?;
+        let task = start_tts_task(
+            server_url,
+            model.clone(),
+            settings,
+            #[cfg(not(target_arch = "wasm32"))]
+            flush,
+        )?;
         self.tts_runtime
             .borrow_mut()
             .jobs

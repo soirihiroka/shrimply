@@ -277,7 +277,8 @@ impl Editor {
         let native = !self.retiring.is_empty()
             || (self.scopes_visible && self.scope.pending())
             || self.inspection.as_ref().is_some_and(|i| i.video.is_some())
-            || shrimply_editor_state::live_state::is_recording();
+            || shrimply_editor_state::live_state::is_recording()
+            || shrimply_project_document::project::has_unpublished_edits();
         #[cfg(target_arch = "wasm32")]
         let native = false;
         native
