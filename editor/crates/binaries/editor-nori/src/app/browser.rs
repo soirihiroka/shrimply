@@ -850,13 +850,17 @@ impl App {
     }
 
     // Binding keys include the new asset ID or a unique relink path.
-    fn reject_import(&mut self, bindings: Array, reason: String) -> Result<(), String> {
+    fn discard_import(
+        &mut self,
+        bindings: Array,
+        finish: impl FnOnce(&mut App) -> Result<(), String> + 'static,
+    ) -> Result<(), String> {
         if bindings.length() == 0 {
-            return Err(reason);
+            return finish(self);
         }
         self.file_task(
             async move { store_files(&bindings, true).await.map_err(error) },
-            move |_, _| Err(reason),
+            move |app, _| finish(app),
         );
         Ok(())
     }
@@ -1085,15 +1089,18 @@ impl App {
                 if bindings.length() > 0 {
                     store_files(&bindings, false).await.map_err(error)?;
                 }
-                Ok((candidate, entries, infos, bindings))
+                Ok((candidate, entries, infos, bindings, files))
             },
-            move |app, (candidate, entries, infos, bindings)| {
+            move |app, (candidate, entries, infos, bindings, files)| {
                 use capture::Destination;
                 if project::history_revision() != revision {
-                    return app.reject_import(
-                        bindings,
-                        "Project changed during import. Please try again.".into(),
-                    );
+                    return app.discard_import(bindings, move |app| {
+                        // A recording has no external copy the user can re-import.
+                        if recording.is_some() {
+                            return app.import_files(action, files, placement, recording);
+                        }
+                        Err("Project changed during import. Please try again.".into())
+                    });
                 }
                 let destination = recording.map(|rec| rec.destination(&candidate));
                 let targets = match &destination {
@@ -1160,7 +1167,7 @@ impl App {
                                         fallback
                                     }
                                     Err(e) => {
-                                        return app.reject_import(bindings, e);
+                                        return app.discard_import(bindings, move |_| Err(e));
                                     }
                                 }
                             }
