@@ -30,13 +30,17 @@ pub(crate) enum EncoderKind {
     VideoToolbox,
     MediaCodecHw,
     MediaCodecSw,
+    WebCodecs,
     Software,
     Gif,
 }
 
 impl EncoderKind {
     pub(crate) fn is_hardware(self) -> bool {
-        !matches!(self, Self::MediaCodecSw | Self::Software | Self::Gif)
+        !matches!(
+            self,
+            Self::WebCodecs | Self::MediaCodecSw | Self::Software | Self::Gif
+        )
     }
 }
 
@@ -92,6 +96,16 @@ define_encoders! {
     Vp8 => (Vp8, "vp8", "VP8 (CPU)", "libvpx", Software),
     Vp9 => (Vp9, "vp9", "VP9 (CPU)", "libvpx-vp9", Software),
     Av1 => (Av1, "av1-cpu", "AV1 (CPU)", "libaom-av1", Software),
+    #[cfg(target_arch = "wasm32")]
+    H264WebCodecs => (H264, "h264-webcodecs", "H.264 (WebCodecs)", "h264", WebCodecs),
+    #[cfg(target_arch = "wasm32")]
+    H265WebCodecs => (H265, "h265-webcodecs", "H.265 (WebCodecs)", "hevc", WebCodecs),
+    #[cfg(target_arch = "wasm32")]
+    Vp8WebCodecs => (Vp8, "vp8-webcodecs", "VP8 (WebCodecs)", "vp8", WebCodecs),
+    #[cfg(target_arch = "wasm32")]
+    Vp9WebCodecs => (Vp9, "vp9-webcodecs", "VP9 (WebCodecs)", "vp9", WebCodecs),
+    #[cfg(target_arch = "wasm32")]
+    Av1WebCodecs => (Av1, "av1-webcodecs", "AV1 (WebCodecs)", "av1", WebCodecs),
     ProRes => (ProRes, "prores", "Apple ProRes", "prores_ks", Software),
     Png => (Png, "png", "PNG", "png", Software),
     Animation => (Animation, "qtrle", "QuickTime Animation", "qtrle", Software),
@@ -154,7 +168,7 @@ impl VideoEncoder {
     }
 }
 
-pub struct Encoders(Vec<VideoEncoder>);
+pub struct Encoders(Vec<VideoEncoder>, #[cfg(target_arch = "wasm32")] Value);
 
 impl Encoders {
     pub fn probe(mut supported: impl FnMut(VideoEncoder) -> bool) -> Self {
@@ -170,7 +184,17 @@ impl Encoders {
                     _ => supported(e),
                 })
                 .collect(),
+            #[cfg(target_arch = "wasm32")]
+            Value::Null,
         )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser(capabilities: Value) -> Self {
+        let mut encoders =
+            Self::probe(|e| e.is_software() || capabilities[e.format().ffmpeg].is_array());
+        encoders.1 = capabilities;
+        encoders
     }
 
     pub fn formats(&self) -> &[VideoEncoder] {
@@ -287,6 +311,7 @@ pub(super) fn rate_controls(encoder: VideoEncoder) -> &'static [RateMode] {
         (Vaapi, _) => &[QP, CBR, VVBR],
         (VideoToolbox, _) => &[CBR, CVBR],
         (MediaCodecHw | MediaCodecSw, _) => &[QP, CBR, VBR],
+        (WebCodecs, _) => &[VBR, CBR],
         (Software, H264 | H265) => &[QP, CBR, CVBR, XCRF, LL],
         (Software, Vp8) => &[VBR, CBR, CQ],
         (Software, Vp9 | Av1) => &[CRF, VBR, CBR, CQ],
@@ -478,6 +503,7 @@ pub fn parse_configuration(
         })?;
     if !gif {
         let transparent = values.get("transparent_background") == Some(&Value::Bool(true))
+            && video_encoder.kind() != EncoderKind::WebCodecs
             && transparency(
                 settings.container,
                 codec,

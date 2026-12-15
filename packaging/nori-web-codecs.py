@@ -1,15 +1,19 @@
 """Build the editor's single-threaded FFmpeg encoders for Emscripten."""
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
-from native_sources import (source, lame_source, opus_source, ogg_source, vorbis_source,
-                            vpx_source, x264_source, x265_source)
+from native_sources import EXTERNAL, encoder_identity, lame_source
 
 root = Path(sys.argv[1]).resolve()
 sources = root / "sources"
 sources.mkdir(parents=True, exist_ok=True)
 prefix = root / "prefix"
+stamp = root / "encoders"
+identity = encoder_identity(__file__, "aom").hex()
+if stamp.is_file() and stamp.read_text() == identity and (prefix / "lib/libaom.a").is_file():
+    sys.exit(0)
 jobs = sys.argv[2]
 os.environ.update(CC="emcc", CXX="em++", RANLIB="emranlib", AR="emar", NM="emnm",
                   CFLAGS="-O3 -msimd128", CXXFLAGS="-O3 -msimd128",
@@ -32,12 +36,12 @@ def build(src, *args, cmake=False):
 # x265 normally always starts a worker even for a single frame thread. Run
 # initialization and compression inline in our non-pthread wasm module.
 def synchronous_x265():
-    src = x265_source(sources) / "source"
+    src = root / "x265" / "source"
+    shutil.copytree(EXTERNAL / "x265" / "source", src, dirs_exist_ok=True)
+
     def replace(file, old, new):
         path = src / "encoder" / file
         text = path.read_text()
-        if new in text:
-            return
         if text.count(old) != 1:
             raise RuntimeError("Unexpected x265 source in " + file)
         path.write_text(text.replace(old, new))
@@ -55,19 +59,18 @@ def synchronous_x265():
 host = "--host=i686-unknown-linux"
 build(lame_source(sources), host, "--disable-shared", "--disable-frontend", "--disable-decoder",
       "--disable-analyzer-hooks")
-build(x264_source(sources), host, "--enable-static", "--disable-asm", "--disable-cli",
+build(EXTERNAL / "x264", host, "--enable-static", "--disable-asm", "--disable-cli",
       "--disable-opencl", "--disable-thread", "--bit-depth=8", "--chroma-format=420")
 build(synchronous_x265(), "-DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32", "-DENABLE_ASSEMBLY=OFF", "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF",
       "-DENABLE_LIBNUMA=OFF", cmake=True)
-build(ogg_source(sources), "-DBUILD_TESTING=OFF", "-DINSTALL_DOCS=OFF", cmake=True)
-build(vorbis_source(sources), f"-DOGG_ROOT={prefix}", "-DVORBIS_LIBS=-lm", cmake=True)
-build(opus_source(sources), "-DOPUS_BUILD_PROGRAMS=OFF", "-DOPUS_BUILD_TESTING=OFF",
+build(EXTERNAL / "ogg", "-DBUILD_TESTING=OFF", "-DINSTALL_DOCS=OFF", cmake=True)
+build(EXTERNAL / "vorbis", f"-DOGG_ROOT={prefix}", "-DVORBIS_LIBS=-lm", cmake=True)
+build(EXTERNAL / "opus", "-DOPUS_BUILD_PROGRAMS=OFF", "-DOPUS_BUILD_TESTING=OFF",
       "-DOPUS_DISABLE_INTRINSICS=ON", cmake=True)
-build(vpx_source(sources), "--target=generic-gnu", "--disable-examples", "--disable-tools",
+build(EXTERNAL / "libvpx", "--target=generic-gnu", "--disable-examples", "--disable-tools",
       "--disable-docs", "--disable-unit-tests", "--disable-multithread", "--disable-runtime-cpu-detect",
       "--disable-vp8-decoder", "--disable-vp9-decoder")
-aom = source(sources, "aom-3.12.1", "https://deb.debian.org/debian/pool/main/a/aom/aom_3.12.1.orig.tar.gz",
-             "40c929a41b2a59c24319a699c358351422829b3ae646de31b18cbabed0191962")
-build(aom, "-DAOM_TARGET_CPU=generic", "-DENABLE_DOCS=OFF", "-DENABLE_EXAMPLES=OFF",
+build(EXTERNAL / "aom", "-DAOM_TARGET_CPU=generic", "-DENABLE_DOCS=OFF", "-DENABLE_EXAMPLES=OFF",
       "-DENABLE_TESTS=OFF", "-DENABLE_TOOLS=OFF", "-DCONFIG_MULTITHREAD=0",
       "-DCONFIG_AV1_DECODER=0", "-DCONFIG_AV1_HIGHBITDEPTH=0", cmake=True)
+stamp.write_text(identity)

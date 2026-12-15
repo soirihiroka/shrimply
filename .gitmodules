@@ -24,3 +24,31 @@
 	path = external/winit
 	url = https://github.com/rust-windowing/winit.git
 	shallow = true
+[submodule "external/ogg"]
+	path = external/ogg
+	url = https://github.com/xiph/ogg.git
+	shallow = true
+[submodule "external/vorbis"]
+	path = external/vorbis
+	url = https://github.com/xiph/vorbis.git
+	shallow = true
+[submodule "external/opus"]
+	path = external/opus
+	url = https://github.com/xiph/opus.git
+	shallow = true
+[submodule "external/libvpx"]
+	path = external/libvpx
+	url = https://github.com/webmproject/libvpx.git
+	shallow = true
+[submodule "external/x264"]
+	path = external/x264
+	url = https://code.videolan.org/videolan/x264.git
+	shallow = true
+[submodule "external/x265"]
+	path = external/x265
+	url = https://github.com/Multicorewareinc/x265.git
+	shallow = true
+[submodule "external/aom"]
+	path = external/aom
+	url = https://aomedia.googlesource.com/aom.git
+	shallow = true

@@ -156,7 +156,7 @@ jobs:
 
       - name: Check out web editor inputs
         if: steps.wasm.outputs.cache-hit != 'true'
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/winit external/vtracer
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/winit external/vtracer external/ogg external/vorbis external/opus external/libvpx external/x264 external/x265 external/aom
 
       - name: Free space for web editor build
         if: steps.wasm.outputs.cache-hit != 'true'

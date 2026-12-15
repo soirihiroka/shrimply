@@ -312,7 +312,17 @@ impl Settings {
                 }
             }
             #[cfg(target_arch = "wasm32")]
-            let _ = (document, full);
+            if (full || active == Some(PreferencePage::Performance))
+                && let Some(name) = crate::gpu::WEBGPU_ADAPTER.get()
+                && let Some(group) = document
+                    .page_mut("preferences:performance")
+                    .and_then(|page| page.groups.first_mut())
+            {
+                group.rows.push(preferences::remote::server_info_row(
+                    "Active WebGPU adapter",
+                    name,
+                ));
+            }
         })
     }
 

@@ -207,6 +207,7 @@ define_preferences! {
         timeline_snap_radius_px => "timeline_snap_radius_px" = 10, MIN_TIMELINE_SNAP_RADIUS_PX => MAX_TIMELINE_SNAP_RADIUS_PX, set_timeline_snap_radius_px;
         preview_padding_px => "preview_padding_px" = 20, 0 => MAX_PREVIEW_PADDING_PX, set_preview_padding_px;
         preview_shadow_size_px => "preview_shadow_size_px" = 20, 0 => MAX_PREVIEW_SHADOW_SIZE_PX, set_preview_shadow_size_px;
+        webgpu_power => "webgpu_power" = 0, 0 => 2, set_webgpu_power;
         temporal_decoder_pool_size => "temporal_decoder_pool_size" = 16, MIN_TEMPORAL_DECODER_POOL_SIZE => MAX_TEMPORAL_DECODER_POOL_SIZE, set_temporal_decoder_pool_size;
     }
     colors {
@@ -442,9 +443,9 @@ macro_rules! define_preference_ids {
                     group,
                     choices,
                     category,
-                    in_settings: self != Self::PreviewControlsVisible,
+                    in_settings: self != Self::PreviewControlsVisible && (self != Self::WebGpuPower || cfg!(target_arch = "wasm32")),
                     #[cfg(not(target_arch = "wasm32"))]
-                    available: self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED,
+                    available: self != Self::WebGpuPower && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED),
                     #[cfg(target_arch = "wasm32")]
                     available: self != Self::BlenderBinary,
                 }
@@ -467,6 +468,7 @@ define_preference_ids! {
     PreviewUpsampleMethod => ("preview-upsample-method", Appearance, "Preview", "Preview Upsample Method", "Filter used when the preview is larger than the video", ["Nearest", "Bilinear"]),
     PreviewDownsampleMethod => ("preview-downsample-method", Appearance, "Preview", "Preview Downsample Method", "Filter used when the preview is smaller than the video", ["Nearest", "Bilinear", "Trilinear"]),
     PreviewVideoRecording => ("preview-video-recording", Appearance, "Preview", "Show Video Recording in Preview", "Composite active video recordings into the preview while recording", []),
+    WebGpuPower => ("webgpu-power", Performance, "Acceleration Device", "GPU preference", "Reload to apply. The browser chooses the device.", ["High performance", "Browser default", "Low power"]),
     TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
     GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Memory Budget", "Maximum memory for GPU buffers and caches in GiB (0 uses automatic GPU limits)", []),
     BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
@@ -496,6 +498,7 @@ impl PreferenceId {
             Self::PreviewDownsampleMethod => {
                 IntegerRange::unit(0, PreviewDownsampleMethod::ALL.len() as i64 - 1)
             }
+            Self::WebGpuPower => IntegerRange::unit(0, 2),
             Self::TemporalDecoderPoolSize => IntegerRange::unit(
                 i64::from(MIN_TEMPORAL_DECODER_POOL_SIZE),
                 i64::from(MAX_TEMPORAL_DECODER_POOL_SIZE),

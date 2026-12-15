@@ -29,10 +29,15 @@ Run `nix develop --accept-flake-config` for a development shell.
 Requires the `wasm32-unknown-unknown` target, Clang, Emscripten, Bun, `uv`, and a `wasm-bindgen` CLI matching `Cargo.lock`:
 
 ```console
+$ git submodule update --init --recursive
 $ make dev-nori-web
 ```
 
 `make nori-web` builds the static site into `target/nori-web/site`. Serve it over HTTPS or localhost and open it in a WebGPU-enabled browser. `make nori-web-check` checks the browser target.
+
+The player uses WebCodecs and a dedicated FFmpeg WASM module for demuxing and fallback decoding. Export loads a separate FFmpeg worker on demand. The web and Android builds share pinned codec checkouts under `external/`. The web build also uses libaom. Both verify the LAME release archive against its SHA-256.
+
+In **Settings → Performance**, choose a WebGPU power preference and reload to apply it. The browser selects the adapter. The export dialog lists supported WebCodecs encoders alongside the CPU encoders and checks the requested resolution and frame rate before encoding.
 
 New projects default to **This browser**, which uses the origin private file system and IndexedDB. Reopen them from the same site and browser profile. Clearing site data removes these projects. Browsers with a native save picker also offer **Local file**. Use **Save As** to save a `.shrimp` copy to disk. Keep the source media alongside your backup so you can relink it if needed.
 

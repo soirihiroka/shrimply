@@ -48,9 +48,9 @@ ifneq ($(EDITOR_EXPORT),1)
 web: $(OUTPUT)/ika-video-worker.js
 endif
 
-$(BUILD)/encoders: $(REPO_ROOT)/packaging/nori-web-codecs.py $(REPO_ROOT)/packaging/native_sources.py
+.PHONY: check-encoders
+$(BUILD)/encoders: $(REPO_ROOT)/packaging/nori-web-codecs.py check-encoders
 	uv run --no-project --python 3.13 python "$<" "$(BUILD)" "$(JOBS)"
-	touch "$@"
 
 $(BUILD)/configured: $(FFMPEG_INPUTS) Makefile
 	mkdir -p "$(BUILD)"

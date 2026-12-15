@@ -2,6 +2,7 @@
 // One FFmpeg instance per export worker. AVIO writes into a seekable browser transaction.
 #include <emscripten.h>
 #include <libavcodec/avcodec.h>
+#include <libavcodec/codec_desc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/mem.h>
@@ -67,6 +68,33 @@ static int open_encoder(AVCodecContext *ctx, AVStream *stream, const char *setti
     return avcodec_parameters_from_context(stream->codecpar, ctx);
 }
 
+static void set_video_tag(void) {
+    if (picture->codecpar->codec_id == AV_CODEC_ID_HEVC) {
+        const char *mux = format->oformat->name;
+        if (!strcmp(mux, "avi")) picture->codecpar->codec_tag = MKTAG('H','E','V','C');
+        if (!strcmp(mux, "mp4") || !strcmp(mux, "mov"))
+            picture->codecpar->codec_tag = MKTAG('h','v','c','1');
+    }
+}
+
+// WebCodecs provides the container configuration record with its first chunk.
+EMSCRIPTEN_KEEPALIVE int ika_mux_webcodecs(const char *name, int width, int height, int num, int den) {
+    const AVCodecDescriptor *desc = avcodec_descriptor_get_by_name(name);
+    if (!desc || desc->type != AVMEDIA_TYPE_VIDEO) return AVERROR(EINVAL);
+    picture = avformat_new_stream(format, NULL);
+    if (!picture) return AVERROR(ENOMEM);
+    picture->avg_frame_rate = (AVRational){num, den};
+    picture->time_base = av_inv_q(picture->avg_frame_rate);
+    AVCodecParameters *par = picture->codecpar;
+    par->codec_id = desc->id;
+    par->codec_type = AVMEDIA_TYPE_VIDEO;
+    par->width = width;
+    par->height = height;
+    par->format = AV_PIX_FMT_YUV420P;
+    set_video_tag();
+    return picture->index;
+}
+
 EMSCRIPTEN_KEEPALIVE int ika_mux_video(const char *name, const char *pixel, int width, int height,
                                       int num, int den, const char *settings) {
     const AVCodec *codec = avcodec_find_encoder_by_name(name);
@@ -94,14 +122,7 @@ EMSCRIPTEN_KEEPALIVE int ika_mux_video(const char *name, const char *pixel, int 
         }
     }
     int ret = open_encoder(video, picture, settings);
-    if (ret >= 0 && codec->id == AV_CODEC_ID_HEVC) {
-        // AVI only lists HEVC in its unofficial tag table. Without a
-        // FourCC readers treat the compressed packets as raw bitmaps.
-        const char *mux = format->oformat->name;
-        if (!strcmp(mux, "avi")) picture->codecpar->codec_tag = MKTAG('H','E','V','C');
-        if (!strcmp(mux, "mp4") || !strcmp(mux, "mov"))
-            picture->codecpar->codec_tag = MKTAG('h','v','c','1');
-    }
+    if (ret >= 0) set_video_tag();
     return ret;
 }
 
@@ -171,7 +192,14 @@ EMSCRIPTEN_KEEPALIVE int ika_mux_subtitle(const char *language, const char *head
     return stream->index;
 }
 
-EMSCRIPTEN_KEEPALIVE int ika_mux_start(int repeat) {
+EMSCRIPTEN_KEEPALIVE int ika_mux_start(int repeat, const uint8_t *description, int size) {
+    if (size) {
+        AVCodecParameters *par = picture->codecpar;
+        par->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!par->extradata) return AVERROR(ENOMEM);
+        par->extradata_size = size;
+        memcpy(par->extradata, description, size);
+    }
     if (!strcmp(format->oformat->name,"apng")) av_opt_set_int(format->priv_data,"plays",repeat ? 0 : 1,0);
     if (!strcmp(format->oformat->name,"gif")) av_opt_set_int(format->priv_data,"loop",repeat ? 0 : -1,0);
     return avformat_write_header(format, NULL);
@@ -183,14 +211,15 @@ static int write_encoded(AVStream *stream, AVRational time_base) {
     return av_interleaved_write_frame(format, packet);
 }
 
-EMSCRIPTEN_KEEPALIVE int ika_mux_packet(int index, uint8_t *data, int size, double start, double duration) {
+EMSCRIPTEN_KEEPALIVE int ika_mux_packet(int index, uint8_t *data, int size, double start, double duration, int key) {
     AVStream *stream = index < 0 ? sound : format->streams[index];
     int ret = av_new_packet(packet, size);
     if (ret < 0) return ret;
     memcpy(packet->data, data, size);
     packet->pts = packet->dts = start;
     packet->duration = duration;
-    packet->flags = AV_PKT_FLAG_KEY;
+    if (key) packet->flags = AV_PKT_FLAG_KEY;
+    if (stream == picture) return write_encoded(stream, av_inv_q(picture->avg_frame_rate));
     if (index < 0 && (start < 0 || duration < sound->codecpar->frame_size)) {
         uint8_t *skip = av_packet_new_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, 10);
         if (!skip) return AVERROR(ENOMEM);

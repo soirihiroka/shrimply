@@ -1,6 +1,37 @@
 // Browser-only capture and muxing. Nori owns the track, position and project edits.
 import {finishOutput} from "./files.js"
 
+// Probe independently of editor startup. Recheck the exact project in the worker.
+const videoCodecs = {
+    h264: {high:"avc1.640034", main:"avc1.4d0034", baseline:"avc1.420034"},
+    hevc: {default:"hvc1.1.6.L156.B0"},
+    vp8: {default:"vp8"},
+    vp9: {default:"vp09.00.52.08"},
+    av1: {default:"av01.0.13M.08"},
+}
+let available
+export function web_encoders() { return available }
+
+async function probeVideo() {
+    const supported = {}
+    const probes = []
+    for (const [name,profiles] of Object.entries(videoCodecs)) {
+        for (const [webProfile,codec] of Object.entries(profiles))
+        for (const hardwareAcceleration of ["no-preference","prefer-hardware","prefer-software"])
+        for (const latencyMode of ["quality","realtime"])
+        for (const bitrateMode of ["variable","constant"]) {
+            const options = {hardwareAcceleration,latencyMode,bitrateMode}
+            probes.push(VideoEncoder.isConfigSupported({codec,width:1920,height:1080,framerate:30,bitrate:8000000,...options})
+                .then(result=>{
+                    if (result.supported) (supported[name] ??= []).push({...options,webProfile})
+                }).catch(()=>{}))
+        }
+    }
+    await Promise.all(probes)
+    available = JSON.stringify(supported)
+}
+if (globalThis.VideoEncoder) probeVideo()
+
 let active
 let stopping=false
 let publish
@@ -186,7 +217,21 @@ async function mix(tracks, decoded, duration, hz, signal) {
 
 export async function encode(handle, size, json, subtitles, helpers, tracks, decoded, duration) {
     const settings = JSON.parse(json)
-    const job = {handle, helpers, settings, cursor:0, pending:0, packets:0, opened:Promise.withResolvers(), finished:Promise.withResolvers()}
+    const profiles = videoCodecs[settings.video]
+    if (profiles) {
+        const [num,den] = settings.rate
+        settings.web = {
+            codec: profiles.default ?? profiles[settings.webProfile],
+            ...(settings.muxer === "avi" && settings.video === "h264" && {avc:{format:"annexb"}}),
+            ...(settings.muxer === "avi" && settings.video === "hevc" && {hevc:{format:"annexb"}}),
+            width:size[0],height:size[1],framerate:num/den,
+            bitrate:settings.bitrate_kbps*1000,
+            bitrateMode:settings.rate_control==="constant_bitrate" ? "constant" : "variable",
+            hardwareAcceleration:settings.hardwareAcceleration,
+            latencyMode:settings.latencyMode,
+        }
+    }
+    const job = {handle, helpers, settings, cursor:0, pending:0, frames:0, packets:0, opened:Promise.withResolvers(), finished:Promise.withResolvers()}
     const fail = error => {
         job.error ??= error
         job.opened.reject(error)
@@ -233,7 +278,12 @@ export function ready(job) {
 export function submit(job, canvas, end) {
     const message = {end}
     const transfer = []
-    if (canvas) {
+    if (canvas && job.settings.web) {
+        const [num,den] = job.settings.rate
+        const timestamp = Math.round(job.frames++ * den * 1e6 / num)
+        message.image = new VideoFrame(canvas,{timestamp,alpha:"discard"})
+        transfer.push(message.image)
+    } else if (canvas) {
         const image = canvas.transferToImageBitmap()
         if (job.surface) {
             try {

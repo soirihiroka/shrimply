@@ -787,6 +787,7 @@ fn apply_integer_pref(store: &SharedPreferences, id: Id, v: i64) -> Result<(), S
             store,
             PreviewDownsampleMethod::from_index(v).ok_or("Unknown preview downsample method")?,
         ),
+        Id::WebGpuPower => preferences::set_webgpu_power(store, v as u32),
         Id::TemporalDecoderPoolSize => {
             preferences::set_temporal_decoder_pool_size(store, v.max(0) as u32)
         }

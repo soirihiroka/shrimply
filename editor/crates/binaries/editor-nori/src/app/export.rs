@@ -24,10 +24,25 @@ use shrimply_export_core::{media::Request, project::Project, video::settings::sc
 #[cfg(target_arch = "wasm32")]
 mod backend {
     use shrimply_export_core::video::settings::Encoders;
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(module = "/web/media.js")]
+    extern "C" {
+        fn web_encoders() -> Option<String>;
+    }
+
     pub fn settings_backend() -> &'static Encoders {
-        static ENCODERS: std::sync::LazyLock<Encoders> =
-            std::sync::LazyLock::new(|| Encoders::probe(|_| true));
-        &ENCODERS
+        static ENCODERS: std::sync::OnceLock<Encoders> = std::sync::OnceLock::new();
+        if let Some(encoders) = ENCODERS.get() {
+            return encoders;
+        }
+        if let Some(json) = web_encoders() {
+            return ENCODERS
+                .get_or_init(|| Encoders::browser(serde_json::from_str(&json).unwrap()));
+        }
+        static CPU: std::sync::LazyLock<Encoders> =
+            std::sync::LazyLock::new(|| Encoders::browser(serde_json::Value::Null));
+        &CPU
     }
 }
 

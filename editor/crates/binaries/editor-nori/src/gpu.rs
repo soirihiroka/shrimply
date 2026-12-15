@@ -14,6 +14,9 @@ use {
     winit::{event_loop::ActiveEventLoop, window::Window},
 };
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) static WEBGPU_ADAPTER: std::sync::OnceLock<Box<str>> = std::sync::OnceLock::new();
+
 #[cfg(not(target_arch = "wasm32"))]
 struct Popup {
     window: Arc<PopupWindow>,
@@ -82,13 +85,20 @@ impl Gpu {
 
     #[cfg(target_arch = "wasm32")]
     pub async fn for_canvas(canvas: web_sys::HtmlCanvasElement) -> Result<Self, String> {
+        use shrimply_preferences_core as preferences;
+        let power_preference =
+            match preferences::snapshot(&preferences::open_with_defaults()).webgpu_power {
+                1 => wgpu::PowerPreference::None,
+                2 => wgpu::PowerPreference::LowPower,
+                _ => wgpu::PowerPreference::HighPerformance,
+            };
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|e| e.to_string())?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference,
                 compatible_surface: Some(&surface),
                 ..Default::default()
             })
@@ -102,6 +112,20 @@ impl Gpu {
             .await
             .map_err(|e| e.to_string())?;
         ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
+        if let Some(device) = device.as_webgpu()
+            && let info = device.adapter_info()
+            && !info.is_undefined()
+            && !info.is_null()
+        {
+            let name = if info.description().is_empty() {
+                format!("{} {}", info.vendor(), info.architecture())
+            } else {
+                info.description()
+            };
+            if !name.trim().is_empty() {
+                let _ = WEBGPU_ADAPTER.set(name.trim().into());
+            }
+        }
         device.set_device_lost_callback(|reason, message| {
             if reason != wgpu::DeviceLostReason::Destroyed {
                 crate::startup_error(&format!(

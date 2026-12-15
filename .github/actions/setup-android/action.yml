@@ -65,10 +65,10 @@ runs:
         key: android-gradle-v1-${{ runner.os }}-${{ hashFiles('packaging/android/**/*.kts', 'packaging/android/gradle/libs.versions.toml', 'packaging/android/gradle/wrapper/gradle-wrapper.properties') }}
         restore-prefix: '*'
 
-    - name: Read the pinned FFmpeg commit
+    - name: Read pinned media library commits
       id: ffmpeg
       shell: bash
-      run: echo "revision=$(git rev-parse :external/ffmpeg)" >> "${GITHUB_OUTPUT}"
+      run: echo "revision=$(git ls-files -s external/{ffmpeg,ogg,vorbis,opus,libvpx,x264,x265} | git hash-object --stdin)" >> "${GITHUB_OUTPUT}"
 
     - name: Restore Android native dependencies
       id: android-native-cache

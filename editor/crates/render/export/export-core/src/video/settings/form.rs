@@ -307,7 +307,22 @@ fn build_schema(
 
     let prores: ProResProfile = serde_json::from_value(f.values["prores_profile"].clone())
         .unwrap_or(FormatOptions::default().prores_profile);
+    let web = kind == EncoderKind::WebCodecs;
     let rcs = super::rate_controls(selected);
+    #[cfg(target_arch = "wasm32")]
+    let mut configs: Vec<_> = encoders.1[fmt.ffmpeg]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    #[cfg(target_arch = "wasm32")]
+    let rcs = if web && !configs.iter().any(|v| v["bitrateMode"] == "constant") {
+        &rcs[..1]
+    } else if web && !configs.iter().any(|v| v["bitrateMode"] == "variable") {
+        &rcs[1..]
+    } else {
+        rcs
+    };
     let ctrl = rcs
         .iter()
         .find(|m| f.values["rate_control"] == json!(m.id))
@@ -375,7 +390,8 @@ fn build_schema(
     if h264_nv && f.values["tuning"] == "ultra_high_quality" {
         f.set("tuning", "high_quality");
     }
-    let no_b = rcs.is_empty()
+    let no_b = web
+        || rcs.is_empty()
         || matches!(
             selected,
             VideoEncoder::Vp8 | VideoEncoder::Vp9 | VideoEncoder::Av1
@@ -458,6 +474,49 @@ fn build_schema(
         "constant_qp", "Constant QP", DEFAULT_CONSTANT_QP, Num(qr("constant_qp", 0, MAX_CONSTANT_QP), low_q), qv("constant_qp");
         "keyframe_interval_seconds", "Keyframe Interval", 0, Num([0, 10, 1], Some("Seconds; 0 lets the encoder choose")), video && !rcs.is_empty();
     );
+    #[cfg(target_arch = "wasm32")]
+    if web {
+        let mode = if rate == ExportRateControl::ConstantBitrate {
+            "constant"
+        } else {
+            "variable"
+        };
+        configs.retain(|v| v["bitrateMode"] == mode);
+        for (key, label, options) in [
+            (
+                "hardwareAcceleration",
+                "Acceleration",
+                &[
+                    ("no-preference", "Browser default"),
+                    ("prefer-hardware", "Prefer hardware"),
+                    ("prefer-software", "Prefer software"),
+                ][..],
+            ),
+            (
+                "latencyMode",
+                "Latency mode",
+                &[("quality", "Quality"), ("realtime", "Realtime")],
+            ),
+            (
+                "webProfile",
+                "H.264 profile",
+                &[("high", "High"), ("main", "Main"), ("baseline", "Baseline")],
+            ),
+        ] {
+            let mut choices = opts(options, true);
+            choices.retain(|option| configs.iter().any(|v| v[key] == option.value));
+            let Some(first) = choices.first() else {
+                continue;
+            };
+            let default = json!(first.value);
+            let value = f.seed(key, default.clone());
+            if !configs.iter().any(|v| v[key] == value) {
+                f.set(key, &default);
+            }
+            configs.retain(|v| v[key] == f.values[key]);
+            f.add(key, label, default, Choice(choices), video);
+        }
+    }
     if has_nv {
         let mut t = opts(TUNINGS, true);
         if h264_nv {
@@ -563,7 +622,7 @@ fn build_schema(
         @group "Output";
         "fps", "Frame rate", project.fps.to_string(), Choice(fps_c), video;
         "background_alpha", "Background Alpha", 0, Num([0, 255, 1], Some("Values below 128 are transparent in GIF output")), video && gif;
-        "transparent_background", "Transparent background", false, Toggle, video && !gif && transparency(container, fmt.codec, prores);
+        "transparent_background", "Transparent background", false, Toggle, video && !gif && !web && transparency(container, fmt.codec, prores);
         "loop_animation", "Loop animation", fo.loop_animation, Toggle, video && matches!(container, ExportContainer::Gif | ExportContainer::Apng);
         @group "Subtitles";
         "subtitle_tracks", "Tracks", "merge", Choice(opts(SUB_TRACKS, true)), f.values["kind"] == "captions" && subs > 1;

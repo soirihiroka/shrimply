@@ -617,6 +617,7 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
         Id::TimelineSnapRadius => number(i64::from(s.timeline_snap_radius_px)),
         Id::PreviewPadding => number(i64::from(s.preview_padding_px)),
         Id::PreviewShadowSize => number(i64::from(s.preview_shadow_size_px)),
+        Id::WebGpuPower => choice(s.webgpu_power as usize),
         Id::TemporalDecoderPoolSize => number(i64::from(s.temporal_decoder_pool_size)),
         Id::GpuHostMemory => number(fraction_scaled_integer(
             s.gpu_host_memory_gib,

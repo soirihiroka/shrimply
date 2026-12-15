@@ -3,6 +3,50 @@ import load from "./ika-encode.js"
 
 let codec, surface, frame = 0, cursor = 0, block = 0
 const cues = []
+let encoder, keyInterval, encoded = 0
+const waiting = []
+
+function fail(error) {
+    postMessage({type:"error",message:String(error)})
+}
+
+async function configureVideo(s) {
+    const {supported} = await VideoEncoder.isConfigSupported(s.web)
+    if (!supported) throw new Error("WebCodecs does not support these settings at this size and frame rate")
+    const index = call("webcodecs",s.video,s.web.width,s.web.height,...s.rate)
+    keyInterval = s.keyframe_interval_seconds ? s.gop : 0
+    encoder = new VideoEncoder({
+        error:fail,
+        output(chunk,metadata) {
+            try {
+                const bytes = new Uint8Array(chunk.byteLength)
+                chunk.copyTo(bytes)
+                if (!encoded) {
+                    const description = metadata.decoderConfig?.description
+                    // libavformat extracts av1C from the sequence header OBU.
+                    const header = description?.byteLength ? new Uint8Array(description) : s.video==="av1" ? bytes : null
+                    if (header) input(header,ptr=>call("start",0,ptr,header.byteLength))
+                    else call("start",0,0,0)
+                }
+                const [num,den] = s.rate
+                if (Math.round(chunk.timestamp * num / (1e6 * den)) !== encoded)
+                    throw new Error("WebCodecs dropped or reordered a frame. Try quality mode or a CPU encoder.")
+                packet(index,encoded++,1,bytes,chunk.type==="key")
+                for (const item of waiting.splice(0)) soundAndCues(item)
+            } catch (error) { fail(error) }
+        }
+    })
+    encoder.configure(s.web)
+    encoder.ondequeue = acknowledge
+}
+
+let pending = 0
+function acknowledge() {
+    while (pending > (encoder?.encodeQueueSize ?? 0)) {
+        pending--
+        postMessage({type:"processed"})
+    }
+}
 
 function check(value, operation) {
     if (value < 0) throw new Error(operation + " failed (" + codec.UTF8ToString(codec._ika_mux_error(value)) + ")")
@@ -79,7 +123,8 @@ async function open({settings:s, size, subtitles}) {
         postMessage({type:"write",position,data},[data.buffer])
     }
     call("open",s.muxer)
-    if (size) {
+    if (s.web) await configureVideo(s)
+    else if (size) {
         const [pixel,options] = videoOptions(s)
         call("video",s.video,pixel,...size,...s.rate,options)
         if (s.video!=="gif") surface = new OffscreenCanvas(...size).getContext("2d",{willReadFrequently:true})
@@ -94,12 +139,12 @@ async function open({settings:s, size, subtitles}) {
         for (const [start,duration,data] of samples) cues.push({index,start,duration,data})
     }
     cues.sort((a,b)=>b.start-a.start)
-    call("start",Number(s.loop_animation))
+    if (!encoder) call("start",Number(s.loop_animation),0,0)
     postMessage({type:"opened",block})
 }
 
-function packet(index, start, duration, data) {
-    input(data,ptr=>check(codec._ika_mux_packet(index,ptr,data.length,start,duration),"Write packet"))
+function packet(index, start, duration, data, key=true) {
+    input(data,ptr=>check(codec._ika_mux_packet(index,ptr,data.length,start,duration,Number(key)),"Write packet"))
 }
 
 function subtitlesUntil(end) {
@@ -109,8 +154,13 @@ function subtitlesUntil(end) {
     }
 }
 
-function submit({image,pixels,samples,aac,end}) {
-    if (image) {
+function submit({image,pixels,...audio}) {
+    if (encoder && image) {
+        try {
+            encoder.encode(image,{keyFrame:frame===0 || !!keyInterval && frame%keyInterval===0})
+            frame++
+        } finally { image.close() }
+    } else if (image) {
         try {
             surface.globalCompositeOperation = "copy"
             surface.drawImage(image,0,0)
@@ -118,6 +168,14 @@ function submit({image,pixels,samples,aac,end}) {
         } finally { image.close() }
     }
     if (pixels) input(pixels,ptr=>check(codec._ika_mux_picture(ptr,frame++),"Encode frame"))
+    // FFmpeg needs the first decoder configuration before writing any stream.
+    if (encoder && !encoded) waiting.push(audio)
+    else soundAndCues(audio)
+    pending++
+    acknowledge()
+}
+
+function soundAndCues({samples,aac,end}) {
     if (samples) input(samples,ptr=>{
         for (let offset = 0; offset < samples.length/2; offset+=block) {
             const length = Math.min(block,samples.length/2-offset)
@@ -127,15 +185,19 @@ function submit({image,pixels,samples,aac,end}) {
     })
     if (aac) for (const [start,duration,data] of aac) packet(-1,start,duration,data)
     subtitlesUntil(end)
-    postMessage({type:"processed"})
 }
 
 onmessage = async ({data}) => {
     try {
         if (data.type==="open") await open(data)
         else if (data.type==="finish") {
+            if (encoder) {
+                await encoder.flush()
+                encoder.close()
+                if (!encoded || encoded !== frame) throw new Error("Incomplete WebCodecs export")
+            }
             check(codec._ika_mux_finish(),"Finalize export")
             postMessage({type:"finished"})
         } else submit(data)
-    } catch (error) { postMessage({type:"error",message:String(error)}) }
+    } catch (error) { fail(error) }
 }

@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 import subprocess
 import tomllib
-from native_sources import (ffmpeg_source, source, ogg_source, vorbis_source, lame_source, opus_source, vpx_source, x264_source, x265_source)
+from native_sources import EXTERNAL, encoder_identity, ffmpeg_source, source, lame_source
 
 ANDROID_API = 33
 ABIS = {
@@ -38,8 +38,8 @@ def cmake_build(args, root, name, directory, options):
 
 def build_audio_encoders(args, sources, root, compiler):
     prefix, toolchain = root / "install", compiler.parent
-    ogg = ogg_source(sources)
-    vorbis = vorbis_source(sources)
+    ogg = EXTERNAL / "ogg"
+    vorbis = EXTERNAL / "vorbis"
     lame = lame_source(sources)
     cmake_build(args, root, "ogg", ogg, ["-DBUILD_TESTING=OFF", "-DINSTALL_DOCS=OFF"])
     cmake_build(args, root, "vorbis", vorbis, [f"-DOGG_ROOT={prefix}", "-DVORBIS_LIBS=-lm"])
@@ -66,17 +66,18 @@ def build_media(args, sources, root, compiler):
     qp_patch = Path(__file__).resolve().with_name("ffmpeg-android-qp.patch")
     capture_patch = Path(__file__).resolve().with_name("ffmpeg-android-capture.patch")
     ffmpeg = ffmpeg_source(sources, hardware_patch, encoder_patch, qp_patch, capture_patch)
-    identity = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("native_sources.py").read_bytes() + ffmpeg.name.encode() + (ndk / "source.properties").read_bytes()).hexdigest()
+    identity = hashlib.sha256(encoder_identity(__file__) + ffmpeg.name.encode()
+                              + (ndk / "source.properties").read_bytes()).hexdigest()
     if stamp.exists() and stamp.read_text() == identity and all(
         (prefix / "lib" / name).is_file()
         for name in ("libavcodec.a", "libopus.a", "libmp3lame.a", "libogg.a", "libvorbis.a", "libvorbisenc.a", "libvpx.a", "libx264.a", "libx265.a")
     ):
         print(f"Android media dependencies are current: {prefix}", flush=True)
         return
-    opus = opus_source(sources)
+    opus = EXTERNAL / "opus"
     cmake_build(args, root, "opus", opus, ["-DOPUS_BUILD_TESTING=OFF", "-DOPUS_BUILD_PROGRAMS=OFF"])
     build_audio_encoders(args, sources, root, compiler)
-    vpx = vpx_source(sources)
+    vpx = EXTERNAL / "libvpx"
     vpx_build = root / vpx.name
     vpx_build.mkdir(exist_ok=True)
     vpx_arch = "arm64" if arch == "aarch64" else arch
@@ -85,7 +86,7 @@ def build_media(args, sources, root, compiler):
                    cwd=vpx_build, env=dict(os.environ, CC=str(compiler), CXX=f"{compiler}++", AR=str(toolchain / "llvm-ar"),
                                            STRIP=str(toolchain / "llvm-strip")), check=True)
     subprocess.run(["make", f"-j{args.jobs}", "install"], cwd=vpx_build, check=True)
-    x264 = x264_source(sources)
+    x264 = EXTERNAL / "x264"
     x264_build = root / x264.name
     x264_build.mkdir(exist_ok=True)
     subprocess.run([str(x264 / "configure"), f"--prefix={prefix}", f"--host={triple}",
@@ -93,7 +94,7 @@ def build_media(args, sources, root, compiler):
                     "--enable-static", "--enable-pic", "--disable-cli", "--disable-opencl"],
                    cwd=x264_build, env=dict(os.environ, CC=str(compiler)), check=True)
     subprocess.run(["make", f"-j{args.jobs}", "install"], cwd=x264_build, check=True)
-    x265 = x265_source(sources)
+    x265 = EXTERNAL / "x265"
     # x265's assembly rules call Clang without the Android target flags.
     cmake_build(args, root, "x265-ndk", x265 / "source", ["-DCMAKE_BUILD_TYPE=Release", "-DENABLE_ASSEMBLY=OFF", "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF", "-DENABLE_LIBNUMA=OFF", "-DENABLE_PIC=ON"])
     # The generated .pc file prefixes NDK linker flags with an extra -l.
