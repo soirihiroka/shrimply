@@ -165,12 +165,17 @@ fn commit_unchecked(project: &Project, message: &str, coalesce_group: Option<&st
     project
         .validate()
         .unwrap_or_else(|error| panic!("cannot commit invalid project: {error}"));
-    let ok = commit_validated(project, message, coalesce_group).is_ok();
-    #[cfg(not(target_arch = "wasm32"))]
-    if !ok && is_remote() {
-        REJECTED_REMOTE_EDIT.set(true);
+    match commit_validated(project, message, coalesce_group) {
+        Ok(()) => true,
+        Err(_error) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if is_remote() {
+                status::set_save(SaveStatus::Failed(_error));
+                REJECTED_REMOTE_EDIT.set(true);
+            }
+            false
+        }
     }
-    ok
 }
 
 fn commit_checked(

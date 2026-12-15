@@ -306,20 +306,11 @@ impl EditorSession {
                 }
                 *metadata = (project.name.clone(), project.tags.clone());
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let (path, name, tags) = (
-                        project::active_project_path(),
-                        metadata.0.clone(),
-                        metadata.1.clone(),
-                    );
-                    shrimply_rpc::spawn_blocking(move || {
-                        if let Err(error) =
-                            shrimply_project_service::catalog::register_metadata(&path, &name, &tags)
-                        {
-                            tracing::warn!(%error, "could not register project");
-                        }
-                    });
-                }
+                register_project_async(
+                    project::active_project_path(),
+                    metadata.0.clone(),
+                    metadata.1.clone(),
+                );
             }
         }
         if let Some(position) = self.pending_cursor.take() {
@@ -449,13 +440,7 @@ impl EditorSession {
             *self.project.borrow_mut() = candidate;
             self.editing.replace(Some(editing));
             player_state::set_collaborators(&self.player_state, Vec::new());
-            shrimply_rpc::spawn_blocking(move || {
-                if let Err(error) =
-                    shrimply_project_service::catalog::register_metadata(&path, &name, &tags)
-                {
-                    tracing::warn!(%error, "could not register project");
-                }
-            });
+            register_project_async(path, name, tags);
             player_state::refresh_project(
                 &self.player_state,
                 player_state::ProjectChange {
@@ -467,6 +452,17 @@ impl EditorSession {
         }
         Ok(())
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn register_project_async(path: PathBuf, name: String, tags: Vec<String>) {
+    shrimply_rpc::spawn_blocking(move || {
+        if let Err(error) =
+            shrimply_project_service::catalog::register_metadata(&path, &name, &tags)
+        {
+            tracing::warn!(%error, "could not register project");
+        }
+    });
 }
 
 fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTitle {

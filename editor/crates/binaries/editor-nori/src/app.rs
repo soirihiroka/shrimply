@@ -202,6 +202,8 @@ pub enum Event {
     CloseFlushed(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
     SaveAsFinished(Result<(PathBuf, Option<Box<shrimply_project_document::project::Project>>), String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    ProjectDeleted(Result<(), String>),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     EditorClosed(Result<launcher::EditorExit, String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -996,6 +998,8 @@ pub struct App {
     waiters: Vec<automation::Waiter>,
     #[cfg(not(target_arch = "wasm32"))]
     pending_file_op: bool,
+    #[cfg(target_os = "android")]
+    pending_launcher: Option<&'static str>,
 }
 
 pub fn run(
@@ -1158,6 +1162,8 @@ pub fn run(
         waiters: Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
         pending_file_op: false,
+        #[cfg(target_os = "android")]
+        pending_launcher: None,
     };
     #[cfg(target_arch = "wasm32")]
     {
@@ -1558,13 +1564,8 @@ impl App {
                 }
                 if shrimply_project_document::project::has_unpublished_edits() {
                     let flush = shrimply_project_document::project::request_flush()?;
-                    let mut progress = Dialog::new(shrimply_i18n::text("Saving project…"), vec![]);
-                    progress.busy = true;
-                    self.ui.dialog = Some(progress);
-                    self.pending_file_op = true;
-                    let proxy = self.proxy.clone();
-                    shrimply_rpc::spawn_blocking(move || {
-                        let _ = proxy.send_event(Event::CloseFlushed(flush.wait()));
+                    self.begin_file_op("Saving project…", move || {
+                        Event::CloseFlushed(flush.wait())
                     });
                     return Ok(());
                 }
@@ -1579,7 +1580,37 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn begin_file_op(
+        &mut self,
+        title: &str,
+        work: impl FnOnce() -> Event + Send + 'static,
+    ) {
+        if self.pending_file_op {
+            return;
+        }
+        let mut progress = Dialog::new(shrimply_i18n::text(title), vec![]);
+        progress.busy = true;
+        self.ui.dialog = Some(progress);
+        self.pending_file_op = true;
+        let proxy = self.proxy.clone();
+        shrimply_rpc::spawn_blocking(move || {
+            let _ = proxy.send_event(work());
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_file_op(&mut self) {
+        self.pending_file_op = false;
+        if self.ui.dialog.as_ref().is_some_and(|d| d.busy) {
+            self.ui.dialog = None;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn request_project_save(&mut self) -> Result<(), String> {
+        if self.pending_file_op {
+            return Ok(());
+        }
         let save = shrimply_project_document::project::request_save()?;
         let proxy = self.proxy.clone();
         shrimply_rpc::spawn_blocking(move || {
@@ -1603,12 +1634,7 @@ impl App {
         else {
             return self.request_project_save();
         };
-        let mut progress = Dialog::new(shrimply_i18n::text("Saving project copy…"), vec![]);
-        progress.busy = true;
-        self.ui.dialog = Some(progress);
-        self.pending_file_op = true;
-        let proxy = self.proxy.clone();
-        shrimply_rpc::spawn_blocking(move || {
+        self.begin_file_op("Saving project copy…", move || {
             let result = (|| {
                 flush.wait()?;
                 shrimply_editing_runtime::attached::save_copy(&path, &source)?;
@@ -1626,7 +1652,7 @@ impl App {
                     Ok((path, Some(Box::new(candidate))))
                 }
             })();
-            let _ = proxy.send_event(Event::SaveAsFinished(result));
+            Event::SaveAsFinished(result)
         });
         Ok(())
     }
@@ -2229,7 +2255,14 @@ impl ApplicationHandler<Event> for App {
                     return;
                 }
             }
-            Event::ReportError(error) => self.report(error),
+            Event::ReportError(error) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.pending_file_op {
+                    self.status = error;
+                    return;
+                }
+                self.report(error);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectCreated(result) => {
                 self.refresh_catalog();
@@ -2240,31 +2273,51 @@ impl ApplicationHandler<Event> for App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::CloseFlushed(result) => {
-                self.pending_file_op = false;
-                self.ui.dialog = None;
+                self.finish_file_op();
                 match result {
                     Ok(()) => {
                         if let Screen::Editor(editor) = &mut self.screen
                             && let Err(error) = editor.session.close()
                         {
+                            #[cfg(target_os = "android")]
+                            {
+                                self.pending_launcher = None;
+                            }
                             self.report(error);
                             return;
                         }
+                        #[cfg(target_os = "android")]
+                        if let Some(target) = self.pending_launcher.take()
+                            && let Err(error) = nori_sys::android::call("launcher", target)
+                        {
+                            self.report(error);
+                        }
                         event_loop.exit();
                     }
-                    Err(error) => self.report(error),
+                    Err(error) => {
+                        #[cfg(target_os = "android")]
+                        {
+                            self.pending_launcher = None;
+                        }
+                        self.report(error);
+                    }
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::SaveAsFinished(result) => {
-                self.pending_file_op = false;
-                self.ui.dialog = None;
+                self.finish_file_op();
                 let res = result.and_then(|(path, candidate)| {
                     self.active_editor()?
                         .session
                         .finish_save_as(path, candidate)
                 });
                 self.report_err(res);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::ProjectDeleted(result) => {
+                self.finish_file_op();
+                self.refresh_catalog();
+                self.report_err(result);
             }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Event::EditorClosed(result) => {

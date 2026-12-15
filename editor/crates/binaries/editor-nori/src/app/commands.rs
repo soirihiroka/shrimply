@@ -974,18 +974,20 @@ impl App {
         match action {
             #[cfg(target_os = "android")]
             Project::NewProject | Project::OpenProject => {
+                let target = if action == Project::NewProject {
+                    "new"
+                } else {
+                    "open"
+                };
+                self.pending_launcher = Some(target);
                 self.close(event_loop)?;
-                if !event_loop.exiting() {
-                    return Ok(());
+                if event_loop.exiting() {
+                    if let Some(target) = self.pending_launcher.take() {
+                        nori_sys::android::call("launcher", target)?;
+                    }
+                } else if !self.pending_file_op {
+                    self.pending_launcher = None;
                 }
-                nori_sys::android::call(
-                    "launcher",
-                    if action == Project::NewProject {
-                        "new"
-                    } else {
-                        "open"
-                    },
-                )?;
             }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
@@ -1202,10 +1204,14 @@ impl App {
             }
             Command::ConfirmDeleteProject(entry) => {
                 #[cfg(target_arch = "wasm32")]
-                self.delete_project(entry)?;
+                {
+                    self.delete_project(entry)?;
+                    self.refresh_catalog();
+                }
                 #[cfg(not(target_arch = "wasm32"))]
-                launcher::delete_project(&entry)?;
-                self.refresh_catalog();
+                self.begin_file_op("Deleting project…", move || {
+                    Event::ProjectDeleted(launcher::delete_project(&entry))
+                });
             }
             Command::SettingsApply(command) => self.apply_settings_command(command, None)?,
             Command::ExportSet(key, value) => self.export_set(&key, &value),

@@ -367,11 +367,6 @@ pub fn save() -> Result<(), String> {
     save_history(false)
 }
 
-/// Flush queued edits and view changes without rewriting an unchanged document.
-pub fn flush_history() -> Result<(), String> {
-    save_history(true)
-}
-
 pub struct PendingSave(mpsc::Receiver<Result<(), String>>);
 
 impl PendingSave {
@@ -414,33 +409,6 @@ pub fn shutdown_history() -> Result<(), String> {
     ACTIVE_SESSION.with(|slot| slot.borrow_mut().take());
     advance_history_revision();
     Ok(())
-}
-
-pub fn save_as(path: &Path) -> Result<(), String> {
-    if !is_project_path(path) {
-        return Err("projects can only be saved as .shrimp files".into());
-    }
-    let current_path = active_project_path();
-    let path_changed = current_path != path;
-    if path_changed {
-        acquire_project_lock(path).map_err(project_lock_message)?;
-    }
-    let result = send_worker_request(
-        |response_tx| HistoryJob::SaveAs {
-            path: path.to_path_buf(),
-            response_tx,
-        },
-        "save",
-    );
-
-    if result.is_ok() && path_changed {
-        with_session_mut(|s| s.attached = false);
-        release_project_lock(&current_path);
-        set_active_project_path(path);
-    } else if result.is_err() && path_changed {
-        release_project_lock(path);
-    }
-    result
 }
 
 pub fn save_project_copy(path: &Path, project: &Project) -> Result<(), String> {
@@ -514,10 +482,6 @@ enum HistoryJob {
     Save {
         response_tx: Sender<Result<(), String>>,
         only_pending: bool,
-    },
-    SaveAs {
-        path: PathBuf,
-        response_tx: Sender<Result<(), String>>,
     },
     Shutdown {
         response_tx: Sender<Result<(), String>>,
@@ -612,15 +576,22 @@ pub(super) fn start_history_worker(
     sender
 }
 
-#[derive(Clone, Copy)]
-enum SaveMode {
-    Queued,
-    Immediate,
-}
-
 enum PublishOutcome {
     Published,
     Conflict(String),
+}
+
+enum FlushError {
+    Retry(String),
+    Conflict(String),
+}
+
+impl FlushError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Retry(error) | Self::Conflict(error) => error,
+        }
+    }
 }
 
 struct HistoryWorker {
@@ -647,6 +618,7 @@ impl HistoryWorker {
             return false;
         };
         let had_actions = !pending.actions.is_empty();
+        let was_empty = self.queue.is_empty();
         for action in pending.actions {
             let step = action.step;
             self.project = action.project.clone();
@@ -654,7 +626,9 @@ impl HistoryWorker {
                 push_action(&mut self.queue, action);
             }
             self.pending_content = true;
-            self.save_failed = false;
+            if self.attachment.is_none() || was_empty {
+                self.save_failed = false;
+            }
             if self.attachment.is_none() {
                 self.recovery_due
                     .get_or_insert(Instant::now() + RECOVERY_FLUSH_INTERVAL);
@@ -676,31 +650,28 @@ impl HistoryWorker {
     }
 
     fn finish_publish(&self) {
-        if self.queue.is_empty()
-            && lock(&self.updates)
-                .as_ref()
-                .is_none_or(|p| p.actions.is_empty())
-        {
-            self.awaiting_publish.store(false, Ordering::Release);
+        if self.queue.is_empty() {
+            let pending = lock(&self.updates);
+            if pending.as_ref().is_none_or(|p| p.actions.is_empty()) {
+                self.awaiting_publish.store(false, Ordering::Release);
+            }
         }
     }
 
-    fn save_doc(
-        &mut self,
-        project: &Arc<Project>,
-        label: &str,
-        mode: SaveMode,
-    ) -> Result<(), String> {
+    fn attached_status(&self) -> SaveStatus {
+        self.attachment
+            .as_ref()
+            .and_then(|attachment| lock(&attachment.conflict).clone())
+            .map_or(SaveStatus::Saved, SaveStatus::Failed)
+    }
+
+    fn save_doc(&mut self, project: &Arc<Project>, label: &str) -> Result<(), String> {
         let result = if let Some(attachment) = self.attachment.as_mut() {
             post_status(StatusEvent::Save(SaveStatus::Saving));
-            let result = publish_attached(project, label, attachment, mode);
+            let result = publish_attached(project, label, attachment, false);
             let status = match &result {
-                Ok(PublishOutcome::Published) => lock(&attachment.conflict)
-                    .clone()
-                    .map_or(SaveStatus::Saved, SaveStatus::Failed),
-                Ok(PublishOutcome::Conflict(error)) => {
-                    SaveStatus::Failed(preserve_conflict(attachment, project, project, error))
-                }
+                Ok(PublishOutcome::Published) => self.attached_status(),
+                Ok(PublishOutcome::Conflict(_)) => unreachable!("immediate save rejects conflicts"),
                 Err(error) => SaveStatus::Failed(error.clone()),
             };
             post_status(StatusEvent::Save(status));
@@ -719,9 +690,9 @@ impl HistoryWorker {
         result
     }
 
-    fn publish_next_queued(&mut self) -> Result<(), String> {
+    fn publish_next_queued(&mut self) -> Result<PublishOutcome, String> {
         let Some(action) = self.queue.front().cloned() else {
-            return Ok(());
+            return Ok(PublishOutcome::Published);
         };
         post_status(StatusEvent::Save(SaveStatus::Saving));
         let outcome = {
@@ -729,7 +700,7 @@ impl HistoryWorker {
                 .attachment
                 .as_mut()
                 .expect("queued action requires attachment");
-            publish_attached(&action.project, &action.label, attachment, SaveMode::Queued)
+            publish_attached(&action.project, &action.label, attachment, true)
         };
         match outcome {
             Ok(PublishOutcome::Published) => {
@@ -739,17 +710,12 @@ impl HistoryWorker {
                 if self.queue.is_empty() {
                     write_editor_view(&self.path, &self.project);
                     self.clear_pending();
-                    let status = self
-                        .attachment
-                        .as_ref()
-                        .and_then(|attachment| lock(&attachment.conflict).clone())
-                        .map_or(SaveStatus::Saved, SaveStatus::Failed);
-                    post_status(StatusEvent::Save(status));
+                    post_status(StatusEvent::Save(self.attached_status()));
                 } else {
                     self.pending_save = true;
                     post_status(StatusEvent::Save(SaveStatus::Pending));
                 }
-                Ok(())
+                Ok(PublishOutcome::Published)
             }
             Ok(PublishOutcome::Conflict(error)) => {
                 self.drain_updates();
@@ -772,8 +738,8 @@ impl HistoryWorker {
                 write_editor_view(&self.path, &self.project);
                 self.save_failed = false;
                 self.clear_pending();
-                post_status(StatusEvent::Save(SaveStatus::Failed(message)));
-                Ok(())
+                post_status(StatusEvent::Save(SaveStatus::Failed(message.clone())));
+                Ok(PublishOutcome::Conflict(message))
             }
             Err(error) => {
                 tracing::warn!(path = %self.path.display(), "Could not publish queued edit: {error}");
@@ -786,14 +752,21 @@ impl HistoryWorker {
         }
     }
 
-    fn flush_pending(&mut self, only_pending: bool) -> Result<(), String> {
+    fn flush_pending(&mut self, only_pending: bool) -> Result<(), FlushError> {
         self.drain_updates();
         if self.attachment.is_some() {
             while !self.queue.is_empty() {
-                self.publish_next_queued()?;
+                match self.publish_next_queued() {
+                    Ok(PublishOutcome::Published) => {}
+                    Ok(PublishOutcome::Conflict(message)) => {
+                        return Err(FlushError::Conflict(message));
+                    }
+                    Err(error) => return Err(FlushError::Retry(error)),
+                }
             }
             if !only_pending || self.pending_save {
-                save_view_state_project(&self.path, &self.project, &self.observed_fingerprint, true)?;
+                save_view_state_project(&self.path, &self.project, &self.observed_fingerprint, true)
+                    .map_err(FlushError::Retry)?;
                 self.clear_pending();
             }
             return Ok(());
@@ -808,9 +781,11 @@ impl HistoryWorker {
                 &self.observed_fingerprint,
                 self.in_memory,
             )
+            .map_err(FlushError::Retry)
         } else {
             let project = self.project.clone();
-            self.save_doc(&project, "Save project", SaveMode::Queued)
+            self.save_doc(&project, "Save project")
+                .map_err(FlushError::Retry)
         }
     }
 
@@ -852,13 +827,18 @@ impl HistoryWorker {
         self.recovery_due = None;
     }
 
-    fn apply_save_result(&mut self, result: &Result<(), String>) {
-        self.save_failed = result.is_err();
-        if result.is_ok() {
-            self.clear_pending();
-        } else {
-            self.pending_save = true;
-            self.last_update = Instant::now();
+    fn apply_save_result(&mut self, result: &Result<(), FlushError>) {
+        match result {
+            Ok(()) => {
+                self.save_failed = false;
+                self.clear_pending();
+            }
+            Err(FlushError::Conflict(_)) => {}
+            Err(FlushError::Retry(_)) => {
+                self.save_failed = true;
+                self.pending_save = true;
+                self.last_update = Instant::now();
+            }
         }
     }
 
@@ -972,12 +952,12 @@ impl HistoryWorker {
                     self.drain_updates();
                     if self.pending_content || !self.queue.is_empty() {
                         if let Err(error) = self.flush_pending(true) {
-                            let _ = response_tx.send(Err(error));
+                            let _ = response_tx.send(Err(error.into_message()));
                             continue;
                         }
                         self.clear_pending();
                     }
-                    let result = self.save_doc(&updated, &label, SaveMode::Immediate);
+                    let result = self.save_doc(&updated, &label);
                     if result.is_ok() {
                         self.project = updated;
                         self.clear_pending();
@@ -993,43 +973,16 @@ impl HistoryWorker {
                 } => {
                     let result = self.flush_pending(only_pending);
                     self.apply_save_result(&result);
-                    let _ = response_tx.send(result);
-                }
-                HistoryJob::SaveAs {
-                    path: new_path,
-                    response_tx,
-                } => {
-                    if self.attachment.is_some() {
-                        let result = self.flush_pending(true);
-                        self.apply_save_result(&result);
-                        if result.is_err() || new_path == self.path {
-                            let _ = response_tx.send(result);
-                            continue;
-                        }
-                    }
-                    let previous_path = std::mem::replace(&mut self.path, new_path);
-                    let result = write_project(
-                        &self.path,
-                        &self.project,
-                        &self.observed_fingerprint,
-                        self.path == previous_path,
-                    );
-                    if result.is_err() {
-                        self.path = previous_path;
-                    } else {
-                        recovery::discard(&self.recovery_path);
-                        self.recovery_path = recovery::path(&self.path);
-                        self.attachment = None;
-                        self.queue.clear();
-                        self.clear_pending();
-                    }
-                    let _ = response_tx.send(result);
+                    let _ = response_tx.send(result.map_err(FlushError::into_message));
                 }
                 HistoryJob::Shutdown { response_tx } => {
                     let result = self.flush_pending(true);
-                    let saved = result.is_ok();
-                    let _ = response_tx.send(result);
-                    if saved {
+                    let done = !matches!(result, Err(FlushError::Retry(_)));
+                    let _ = response_tx.send(match result {
+                        Ok(()) | Err(FlushError::Conflict(_)) => Ok(()),
+                        Err(FlushError::Retry(error)) => Err(error),
+                    });
+                    if done {
                         break;
                     }
                     // Failed shutdown retains its owner, pending document and
@@ -1084,9 +1037,8 @@ fn publish_attached(
     project: &Arc<Project>,
     label: &str,
     attachment: &mut Attachment,
-    mode: SaveMode,
+    preserve: bool,
 ) -> Result<PublishOutcome, String> {
-    let preserve = matches!(mode, SaveMode::Queued);
     if !preserve && let Some(conflict) = lock(&attachment.conflict).clone() {
         return Err(conflict);
     }

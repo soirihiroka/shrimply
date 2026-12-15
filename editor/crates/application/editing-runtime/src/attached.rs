@@ -310,11 +310,10 @@ fn publish(target: &Path, operation: &mut ApplyChanges) -> Result<MediaRewrites,
             {
                 PublishError::Conflict(message)
             }
-            BridgeError::Transport(message) => {
+            error => {
                 operation.replay = true;
-                PublishError::Retry(message)
+                PublishError::Retry(error.to_string())
             }
-            error => PublishError::Retry(error.to_string()),
         })?;
     serde_json::from_value(receipt).map_err(|error| {
         operation.replay = true;

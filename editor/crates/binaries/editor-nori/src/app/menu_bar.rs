@@ -431,6 +431,9 @@ impl App {
     }
 
     pub(super) fn dispatch_menu_bar(&mut self, id: usize, event_loop: &ActiveEventLoop) {
+        if self.pending_file_op {
+            return;
+        }
         let Some(cmd) = self
             .ui
             .menu_bar
