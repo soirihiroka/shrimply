@@ -15,19 +15,23 @@ Color posterize_color(Color c, float levels) {
                rust_round(c.b * n) / n, c.a);
 }
 
+[ForceInline]
 Color mix_channels(Color c, Mat3 matrix) {
   float3 mixed = mat3_mul(matrix, float3(c.r, c.g, c.b));
   return color(mixed.x, mixed.y, mixed.z, c.a);
 }
 
+[ForceInline]
 Color duotone_color(Color c, Color shadow, Color highlight) {
   return color_with_alpha(color_lerp(shadow, highlight, rec709_luma(c)), c.a);
 }
 
+[ForceInline]
 Color threshold_color(Color c, float threshold, Color low, Color high) {
   return color_with_alpha(rec709_luma(c) >= threshold ? high : low, c.a);
 }
 
+[ForceInline]
 Color chroma_key_color(Color value, Color key_color, float similarity, float softness, float spill) {
   float3 src_rgb = float3(value.r, value.g, value.b);
   float3 key_rgb = float3(key_color.r, key_color.g, key_color.b);

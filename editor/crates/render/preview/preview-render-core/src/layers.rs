@@ -561,7 +561,7 @@ impl Scene {
                 &mut self.expressions,
             )
             .clamp(0.0, 1.0);
-            let mut transitions = Vec::new();
+            use shrimply_visual_core::transition;
             if let Some(vector) = vector.as_mut().filter(|v| v.is_vector)
                 && let Some(samples) = motion_blur.take()
             {
@@ -569,9 +569,8 @@ impl Scene {
                     Operation::MotionBlur(samples.into_iter().map(|s| s.matrix).collect()).into(),
                 );
             }
-            if let Some((side, transition, visible, _)) =
-                shrimply_visual_core::transition::active_visual_transition(item, time)
-            {
+            let visual = transition::active_visual_transition(item, time);
+            if let Some((_, transition, _, _)) = visual {
                 use shrimply_project_document::project::VisualTransitionKind as K;
                 let supported = matches!(
                     transition.kind,
@@ -597,43 +596,19 @@ impl Scene {
                         item.id
                     ));
                 }
-                let spatial = shrimply_visual_core::transition::spatial(
-                    transition,
-                    visible,
-                    transform.position,
-                );
-                let effect = shrimply_visual_core::transition::raster_plan(
-                    side,
-                    transition,
-                    visible,
-                    transform.position,
-                );
-                opacity *= spatial.opacity;
-                transitions.push(TransitionStage {
-                    transform: push_transition_transform(&mut vector, spatial.transform),
-                    effect,
-                });
             }
-            if let Some(transition) = clip_transition
-                && transition.definition.kind != VisualClipTransitionKind::Morph
-            {
-                use shrimply_visual_core::clip_transition::{self, ClipTransitionRole};
-                let spatial = clip_transition::spatial(transition, render_canvas);
-                opacity *= spatial.opacity;
-                let effect = (transition.role == ClipTransitionRole::Incoming)
-                    .then(|| {
-                        shrimply_visual_core::transition::clip_mask(
-                            &transition.definition,
-                            transition.progress,
-                        )
-                    })
-                    .flatten()
-                    .map(shrimply_visual_core::transition::RasterTransition::Pixel);
-                transitions.push(TransitionStage {
-                    transform: push_transition_transform(&mut vector, spatial.transform),
-                    effect,
-                });
-            }
+            let transitions = transition::raster_stages(
+                visual,
+                clip_transition,
+                transform.position,
+                render_canvas,
+                &mut opacity,
+            )
+            .map(|mut stage| {
+                stage.transform = push_transition_transform(&mut vector, stage.transform);
+                stage
+            })
+            .collect();
             let morph_scene = vector
                 .as_ref()
                 .and_then(|v| v.morph_scene(project.canvas_size));

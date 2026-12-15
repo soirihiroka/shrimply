@@ -141,7 +141,14 @@ impl GeneratedVisual for MorphFrame {
         operations: &[VectorOperation],
     ) -> Result<IkaCanvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
-        generated::draw_ika_operations(&canvas, operations, &mut || {
+        generated::VectorDrawing::draw_on(self, &canvas, operations)?;
+        Ok(canvas)
+    }
+}
+
+impl generated::VectorDrawing for MorphFrame {
+    fn draw_on(&self, canvas: &IkaCanvas, operations: &[VectorOperation]) -> Result<(), String> {
+        generated::draw_ika_operations(canvas, operations, &mut || {
             let matched: Vec<_> = self
                 .morph
                 .matching
@@ -162,13 +169,12 @@ impl GeneratedVisual for MorphFrame {
             ] {
                 if opacity > 0. {
                     canvas.save_layer_with(opacity, effect);
-                    self.draw_side(&canvas, source, &matched);
+                    self.draw_side(canvas, source, &matched);
                     canvas.restore();
                 }
             }
             Ok(())
-        })?;
-        Ok(canvas)
+        })
     }
 }
 

@@ -16,11 +16,15 @@ pub extern "system" fn Java_dev_shrimply_nori_DemoActivity_frameReady(
     right: i32,
     bottom: i32,
     ime_bottom: i32,
+    scheduled: bool,
+    keyboard_closed: bool,
 ) {
-    send(demo::HostEvent::Frame(
-        [left, top, right, bottom],
+    send(demo::HostEvent::Frame {
+        insets: [left, top, right, bottom],
         ime_bottom,
-    ));
+        scheduled,
+        keyboard_closed,
+    });
 }
 
 fn send(event: demo::HostEvent) {
@@ -42,8 +46,17 @@ pub extern "system" fn Java_dev_shrimply_nori_DemoActivity_preview(
     _: *mut std::ffi::c_void,
     _: *mut std::ffi::c_void,
     progress: f32,
+    edge: i32,
+    delta_y: f32,
+    cancelled: bool,
 ) {
-    send(demo::HostEvent::Preview(progress));
+    send(demo::HostEvent::Preview((!cancelled).then_some(
+        nori_components::BackPreview {
+            progress,
+            swipe_edge: edge as u8,
+            delta_y,
+        },
+    )));
 }
 
 #[unsafe(no_mangle)]
@@ -52,13 +65,4 @@ pub extern "system" fn Java_dev_shrimply_nori_DemoActivity_themeChanged(
     _: *mut std::ffi::c_void,
 ) {
     send(demo::HostEvent::ThemeChanged);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_shrimply_nori_DemoActivity_insetsChanged(
-    _: *mut std::ffi::c_void,
-    _: *mut std::ffi::c_void,
-    keyboard_closed: bool,
-) {
-    send(demo::HostEvent::InsetsChanged(keyboard_closed));
 }

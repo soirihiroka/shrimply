@@ -87,9 +87,9 @@ fn pixel(effect: Effect) -> Option<PixelEffect> {
     })
 }
 
-fn specialized(method:shrimply_project_types::VideoSampleMethod)->bool{
+fn specialized(method: shrimply_project_types::VideoSampleMethod) -> bool {
     use shrimply_project_types::VideoSampleMethod::*;
-    !matches!(method,Bicubic|Nearest|Bilinear|Mitchell)
+    !matches!(method, Bicubic | Nearest | Bilinear | Mitchell)
 }
 
 struct Layers<'a> {
@@ -101,37 +101,22 @@ impl Layers<'_> {
         if effect.is_identity() {
             return;
         }
-        if let Some(mut effect) = pixel(effect) {
+        let effect = raster::scaled(effect, self.canvas.pixel_scale());
+        if let Some(effect) = pixel(effect) {
             // Spatial filters operate across the project, even for a small source.
-            use shrimply_visual_core::transition::VisualTransitionMaskKind as Kind;
-            let scale = self.canvas.pixel_scale();
-            match &mut effect {
-                PixelEffect::Transition(mask) => {
-                    if !mask.normalized_center {
-                        mask.center *= scale;
-                    }
-                    if matches!(
-                        mask.kind,
-                        Kind::Dissolve | Kind::TriangularFold | Kind::StreakWipe | Kind::Circles
-                    ) {
-                        mask.grain_size = (mask.grain_size as f32 * scale.max_element())
-                            .round()
-                            .max(1.) as u32;
-                    }
-                }
-                PixelEffect::Mosaic(block) => {
-                    for (side, scale) in block.iter_mut().zip(scale.to_array()) {
-                        *side = (*side as f32 * scale).round().clamp(1., 512.) as u32;
-                    }
-                }
-                PixelEffect::Mirror { .. } | PixelEffect::Vignette { .. } => {}
-                _ => return self.push(1., LayerEffect::Pixel(effect)),
+            if !matches!(
+                effect,
+                PixelEffect::Transition(_)
+                    | PixelEffect::Mosaic(_)
+                    | PixelEffect::Mirror { .. }
+                    | PixelEffect::Vignette { .. }
+            ) {
+                return self.push(1., LayerEffect::Pixel(effect));
             }
             self.canvas
                 .save_layer_in(bounds, LayerEffect::Pixel(effect));
             self.count += 1;
         } else {
-            let effect = raster::scaled(effect, self.canvas.pixel_scale());
             self.push(
                 1.,
                 LayerEffect::Compute(filters::pixels(effect, self.canvas.size()).into()),
@@ -139,56 +124,84 @@ impl Layers<'_> {
         }
     }
 
-    fn spatial_filter(&self,mut state:SpatialState, source:bool, opacity:f32) -> Result<ika::compositing::compute::Filter,String>{
-        state.parameters.opacity=opacity;
-        let mut params=state.sampled();
-        let size=self.canvas.size();
-        let device=self.canvas.local_to_device();
-        let mut input_size=[params.source_width,params.source_height];
+    fn spatial_filter(
+        &self,
+        mut state: SpatialState,
+        source: bool,
+        opacity: f32,
+    ) -> Result<ika::compositing::compute::Filter, String> {
+        state.parameters.opacity = opacity;
+        let mut params = state.sampled();
+        let size = self.canvas.size();
+        let device = self.canvas.local_to_device();
+        let mut input_size = [params.source_width, params.source_height];
         if input_size.contains(&0) || !device.is_finite() || !device.inverse().is_finite() {
             return Err("Invalid raster source dimensions or transform".into());
         }
         // Inner effects already rendered a full preview image. Convert back
         // through project space before applying a later crop or transform.
-        params.inverse*=raster::affine_matrix(device.inverse());
+        params.inverse *= raster::affine_matrix(device.inverse());
         if !source {
-            input_size=size;
-            params.inverse=raster::affine_matrix(device)*params.inverse;
-            let scale=self.canvas.pixel_scale();
-            for (i,edge) in params.padding.iter_mut().enumerate(){*edge*=scale[1-i%2];}
+            input_size = size;
+            params.inverse = raster::affine_matrix(device) * params.inverse;
+            let scale = self.canvas.pixel_scale();
+            for (i, edge) in params.padding.iter_mut().enumerate() {
+                *edge *= scale[1 - i % 2];
+            }
         }
-        Ok(filters::spatial(size,input_size,params))
+        Ok(filters::spatial(size, input_size, params))
     }
 
-    fn spatial(&mut self, state: SpatialState, source:bool, method:&mut shrimply_project_types::VideoSampleMethod) -> Result<(),String> {
-        let params=state.sampled();
-        if params.padding == [0.;4] {
+    fn spatial(
+        &mut self,
+        state: SpatialState,
+        source: bool,
+        method: &mut shrimply_project_types::VideoSampleMethod,
+    ) -> Result<(), String> {
+        let params = state.sampled();
+        if params.padding == [0.; 4] {
             if source && !specialized(params.sample_method) {
-                *method=params.sample_method;
-                if state.transform!=panko::Mat3::IDENTITY || params.crop!=[0.;4] {
+                *method = params.sample_method;
+                if state.transform != panko::Mat3::IDENTITY || params.crop != [0.; 4] {
                     self.canvas.save();
-                    self.count+=1;
+                    self.count += 1;
                     self.canvas.concat(state.transform);
-                    if params.crop!=[0.;4] {
-                        let [top,right,bottom,left]=params.crop;
-                        let w=params.source_width as f32;
-                        let h=params.source_height as f32;
-                        self.canvas.clip_rect(ika_rect(Rect::from_xywh(left*w,top*h,(1.-left-right)*w,(1.-top-bottom)*h)),Corners::Round(0.));
+                    if params.crop != [0.; 4] {
+                        let [top, right, bottom, left] = params.crop;
+                        let w = params.source_width as f32;
+                        let h = params.source_height as f32;
+                        self.canvas.clip_rect(
+                            ika_rect(Rect::from_xywh(
+                                left * w,
+                                top * h,
+                                (1. - left - right) * w,
+                                (1. - top - bottom) * h,
+                            )),
+                            Corners::Round(0.),
+                        );
                     }
                 }
                 return Ok(());
             }
-            if !source && params.crop==[0.;4] && state.transform==panko::Mat3::IDENTITY {return Ok(());}
+            if !source && params.crop == [0.; 4] && state.transform == panko::Mat3::IDENTITY {
+                return Ok(());
+            }
         }
-        self.compute(self.spatial_filter(state,source,1.)?, source, method);
+        self.compute(self.spatial_filter(state, source, 1.)?, source, method);
         Ok(())
     }
 
-    fn compute(&mut self,filter:ika::compositing::compute::Filter,source:bool,method:&mut shrimply_project_types::VideoSampleMethod) {
-        self.push(1.,LayerEffect::Compute(filter.into()));
+    fn compute(
+        &mut self,
+        filter: ika::compositing::compute::Filter,
+        source: bool,
+        method: &mut shrimply_project_types::VideoSampleMethod,
+    ) {
+        self.push(1., LayerEffect::Compute(filter.into()));
         if source {
-            *method=shrimply_project_types::VideoSampleMethod::Nearest;
-            self.canvas.transform(self.canvas.local_to_device().inverse());
+            *method = shrimply_project_types::VideoSampleMethod::Nearest;
+            self.canvas
+                .transform(self.canvas.local_to_device().inverse());
         }
     }
 
@@ -212,8 +225,15 @@ pub enum Pass<'a> {
     Scope(&'a project::ItemAddress),
 }
 
+type Morphs = HashMap<
+    (uuid::Uuid, uuid::Uuid),
+    std::rc::Rc<shrimply_visual_core::vector_morph::PreparedVectorMorph>,
+>;
+
 #[derive(Default)]
 pub struct Video {
+    morphs: Morphs,
+    morph_revision: u64,
     composite: nori_ui::Surface,
     pub toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
     rendered: Option<(player_state::Snapshot, [u32; 2])>,
@@ -254,6 +274,31 @@ fn target_selection(target: &InspectorTarget, root_only: bool) -> Option<Selecti
     }
 }
 
+fn vector_endpoint(item: &project::VideoItem, time: Time) -> bool {
+    use shrimply_visual_core::transition;
+    use shrimply_visual_modifiers::VectorModifierEffect as Vector;
+    if let Some((side, transition, visible, _)) = transition::active_visual_transition(item, time)
+        && transition::raster_plan(side, transition, visible, Vec2::ZERO).is_some()
+    {
+        return false;
+    }
+    use project::VideoItemContent;
+    matches!(
+        item.content,
+        VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_)
+    ) && item.alpha_mask_video.is_none()
+        && !item
+            .compositing
+            .alpha_mask
+            .as_ref()
+            .is_some_and(|m| m.enabled)
+        && !item.motion_blur.enabled
+        && item.modifiers.iter().filter(|m| m.enabled).all(|m| {
+            matches!(&m.effect, ModifierEffect::Vector(v) if !matches!(**v, Vector::ShakyPath(_) | Vector::TextMask(_)))
+                && !m.alpha_mask.as_ref().is_some_and(|m| m.enabled)
+        })
+}
+
 fn is_canvas_visual(item: &project::VideoItem) -> bool {
     item.is_generated() || matches!(item.content, project::VideoItemContent::Ebi(_))
 }
@@ -268,6 +313,7 @@ impl Video {
     pub(super) fn invalidate(&mut self) {
         self.rendered = None;
         self.paint.clear();
+        self.morphs.clear();
         self.late = false;
         self.screens.clear();
         self.status.update(&self.screens);
@@ -653,6 +699,10 @@ impl Video {
         .ok_or("Missing preview frame audio analysis")?;
         self.used.clear();
         self.ancestors.clear();
+        if self.morph_revision != state.revision {
+            self.morph_revision = state.revision;
+            self.morphs.clear();
+        }
         self.path.clear();
         self.key.clear();
         let samples = match pass {
@@ -706,6 +756,7 @@ impl Video {
             scope_depth,
             audio,
             decoded_audio,
+            morphs: &mut self.morphs,
             paint: &mut self.paint,
             expressions: &mut self.expressions,
             mask_stack: Vec::new(),
@@ -848,9 +899,10 @@ struct Composition<'a> {
     target: Option<Selection<'a>>,
     samples: Samples<'a>,
     scope_depth: Option<usize>,
+    morphs: &'a mut Morphs,
     paint: &'a mut HashMap<uuid::Uuid, shrimply_visual_core::paint::Cache>,
     expressions: &'a mut shrimply_project_evaluation::TransformExpressionCache,
-    mask_stack:Vec<(usize,uuid::Uuid)>,
+    mask_stack: Vec<(usize, uuid::Uuid)>,
     sequence_path: Vec<uuid::Uuid>,
     positions: Vec<Time>,
     ancestors: Vec<uuid::Uuid>,
@@ -902,21 +954,51 @@ impl Composition<'_> {
             size.width as f32,
             size.height as f32,
         ));
-        let mask=self.mask_stack.last().copied().filter(|(depth,_)|*depth==self.ancestors.len());
-        for active in sequence::active_tracks(tracks, now, mask.as_ref().map(|(_,id)|std::slice::from_ref(id))) {
-            if self.mask_stack.is_empty() && self
-                .target
-                .is_some_and(|target| !target.includes(&active, self.ancestors.len()))
+        let mask = self
+            .mask_stack
+            .last()
+            .copied()
+            .filter(|(depth, _)| *depth == self.ancestors.len());
+        let items = sequence::active_tracks(
+            tracks,
+            now,
+            mask.as_ref().map(|(_, id)| std::slice::from_ref(id)),
+        );
+        let mut outgoing = None;
+        for (index, active) in items.iter().enumerate() {
+            if self.mask_stack.is_empty()
+                && self
+                    .target
+                    .is_some_and(|target| !target.includes(active, self.ancestors.len()))
             {
                 continue;
             }
-            let held =
-                clip_transition::held_item(active.item, now, active.clip_transition.is_some());
+            let morph = sequence::morph_endpoint(&items, index).filter(|endpoint| {
+                self.target.is_none()
+                    && mask.is_none()
+                    && vector_endpoint(active.item, endpoint.sample_time)
+                    && sequence::morph_endpoint(&items, endpoint.peer_index).is_some_and(|peer| {
+                        vector_endpoint(items[endpoint.peer_index].item, peer.sample_time)
+                    })
+            });
+            let now = morph.map_or(now, |endpoint| endpoint.sample_time);
+            let held = if morph.is_some() {
+                std::borrow::Cow::Borrowed(active.item)
+            } else {
+                clip_transition::held_item(active.item, now, active.clip_transition.is_some())
+            };
             let item = held.as_ref();
             let sample_time = item.playback_sample_time(now);
             let local = sample_time.saturating_sub(item.start);
-            let evaluation =
-                VisualEvaluation::for_item_with_audio(project, item, sample_time, self.audio);
+            let endpoint_audio = morph
+                .map(|_| audio::analysis(project, self.sources, sample_time, self.decoded_audio))
+                .transpose()?;
+            let evaluation = VisualEvaluation::for_item_with_audio(
+                project,
+                item,
+                sample_time,
+                endpoint_audio.as_ref().unwrap_or(self.audio),
+            );
             if !shrimply_project_evaluation::resolve_bool(
                 &item.visibility,
                 &evaluation,
@@ -948,62 +1030,49 @@ impl Composition<'_> {
                 }
             }
             let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
-            let mut transitions = [None, None];
-            let (matrix, mut opacity) = if isolated {
-                let matrix = if is_canvas_visual(item)
-                    && !matches!(item.content, VideoItemContent::Background(_))
-                {
-                    transform.matrix()
-                } else {
-                    panko::Mat3::IDENTITY
-                };
-                (matrix, 1.)
+            let mut matrix = if isolated
+                && (!is_canvas_visual(item)
+                    || matches!(item.content, VideoItemContent::Background(_)))
+            {
+                panko::Mat3::IDENTITY
             } else {
-                let mut matrix = transform.matrix();
-                let mut opacity =
-                    resolve_scalar(&item.compositing.opacity, &evaluation, self.expressions)
-                        .clamp(0., 1.);
-                if let Some((side, effect, visible, _)) =
-                    transition::active_visual_transition(item, now)
-                {
-                    match transition::raster_plan(side, effect, visible, transform.position) {
-                        Some(RasterTransition::Pixel(effect)) => transitions[0] = Some(effect),
-                        Some(RasterTransition::Origami(_)) if exporting => {
-                            return Err("Origami requires native rendering".into());
-                        }
-                        _ => {}
-                    }
-                    let spatial = transition::spatial(effect, visible, transform.position);
-                    matrix = spatial.transform * matrix;
-                    opacity *= spatial.opacity;
-                }
-                if let Some(clip) = active.clip_transition {
-                    if exporting && clip.definition.kind == project::VisualClipTransitionKind::Morph
-                    {
-                        return Err("Clip morph requires native rendering".into());
-                    }
-                    if clip.role == clip_transition::ClipTransitionRole::Incoming {
-                        transitions[1] = transition::clip_mask(&clip.definition, clip.progress);
-                    }
-                    let spatial = clip_transition::spatial(clip, size);
-                    matrix = spatial.transform * matrix;
-                    opacity *= spatial.opacity;
-                    if let Some((color, alpha)) =
-                        clip_transition::color_layer(clip_transition::ActiveClipTransition {
-                            role: clip_transition::ClipTransitionRole::Outgoing,
-                            ..clip
-                        })
-                        .filter(|_| clip.role == clip_transition::ClipTransitionRole::Incoming)
-                    {
-                        canvas.rect(
-                            canvas_bounds,
-                            Corners::Round(0.),
-                            color.alpha_multiply(alpha).into(),
-                        );
-                    }
-                }
-                (matrix, opacity)
+                transform.matrix()
             };
+            let mut opacity = if isolated {
+                1.
+            } else {
+                resolve_scalar(&item.compositing.opacity, &evaluation, self.expressions)
+                    .clamp(0., 1.)
+            };
+            let clip = active.clip_transition.filter(|_| !isolated);
+            let visual = if isolated {
+                None
+            } else {
+                transition::active_visual_transition(item, now)
+            };
+            let transitions =
+                transition::raster_stages(visual, clip, transform.position, size, &mut opacity);
+            if let Some(clip) = clip {
+                if exporting
+                    && morph.is_none()
+                    && clip.definition.kind == project::VisualClipTransitionKind::Morph
+                {
+                    return Err("Raster clip morph requires native rendering".into());
+                }
+                if let Some((color, alpha)) =
+                    clip_transition::color_layer(clip_transition::ActiveClipTransition {
+                        role: clip_transition::ClipTransitionRole::Outgoing,
+                        ..clip
+                    })
+                    .filter(|_| clip.role == clip_transition::ClipTransitionRole::Incoming)
+                {
+                    canvas.rect(
+                        canvas_bounds,
+                        Corners::Round(0.),
+                        color.alpha_multiply(alpha).into(),
+                    );
+                }
+            }
             use shrimply_project_types::VideoSampleMethod;
             let mut method = item.sample_method.value_at(local);
             let rect = ika_rect(Rect::from_xywh(
@@ -1015,21 +1084,60 @@ impl Composition<'_> {
             // Restore in stack order, including on early return from a missing source.
             let mut layers = Layers { canvas, count: 0 };
             let blend = item.compositing.blend_mode.value_at(local);
-            if !isolated
-                && !matches!(
-                    blend,
-                    project::LayerBlendMode::Normal | project::LayerBlendMode::PassThrough
-                )
-            {
-                layers.push(opacity, LayerEffect::Blend(blend));
+            let blend_layer = |blend| match blend {
+                project::LayerBlendMode::Normal | project::LayerBlendMode::PassThrough => {
+                    LayerEffect::Normal
+                }
+                _ => LayerEffect::Blend(blend),
+            };
+            if !isolated && morph.is_none() && matches!(blend_layer(blend), LayerEffect::Blend(_)) {
+                layers.push(opacity, blend_layer(blend));
                 opacity = 1.;
             }
-            for effect in transitions.into_iter().rev().flatten() {
-                layers.filter(effect, canvas_bounds);
+            let shape = item.compositing.alpha_mask.as_ref().filter(|m| m.enabled);
+            let has_modifiers = shape.is_some() || item.modifiers.iter().any(|m| m.enabled);
+            let vector = matches!(
+                item.content,
+                VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_)
+            );
+            let mut transitions = transitions.rev().peekable();
+            let mut outer = panko::Mat3::IDENTITY;
+            while let Some(stage) = transitions.next() {
+                if let Some(effect) = stage.effect {
+                    match effect {
+                        RasterTransition::Pixel(effect) => layers.filter(effect, canvas_bounds),
+                        RasterTransition::Origami(effect) => {
+                            let size = canvas.size();
+                            let filter = filters::origami(
+                                size,
+                                effect.grid,
+                                effect.visibility,
+                                &effect.vertices(size),
+                            );
+                            layers.push(1., LayerEffect::Compute(filter.into()));
+                        }
+                    }
+                }
+                outer *= stage.transform;
+                if !vector
+                    && outer != panko::Mat3::IDENTITY
+                    && (has_modifiers || transitions.peek().is_some_and(|s| s.effect.is_some()))
+                {
+                    let params = raster::rgba_params(
+                        size.width,
+                        size.height,
+                        size.width,
+                        panko::Mat3::IDENTITY,
+                        1.,
+                        blend,
+                        method,
+                    );
+                    layers.spatial(SpatialState::new(params, outer), false, &mut method)?;
+                    outer = panko::Mat3::IDENTITY;
+                }
             }
-            let mut matrix = matrix;
-            let shape=item.compositing.alpha_mask.as_ref().filter(|m|m.enabled);
-            if shape.is_some() || item.modifiers.iter().any(|m|m.enabled) || specialized(method) {
+            matrix = outer * matrix;
+            if morph.is_none() && (has_modifiers || specialized(method)) {
                 let address = project::ItemAddress::Video {
                     sequence_path: self.sequence_path.clone(),
                     track_id: active.track_id,
@@ -1065,107 +1173,180 @@ impl Composition<'_> {
                 let mut state = SpatialState::new(params, matrix);
                 let mut stages = Vec::new();
                 for modifier in modifiers {
-                    if !exporting && match &modifier.operation {
-                        Raster::Sam2Mask(m)=>m.mask.is_none(),
-                        Raster::TransparentFillMask(m)=>m.mask.is_none(),
-                        _=>false,
-                    }{continue;}
-                    let before=state;
-                    let spatial=modifier.operation.apply_spatial(&mut state);
+                    if !exporting
+                        && match &modifier.operation {
+                            Raster::Sam2Mask(m) => m.mask.is_none(),
+                            Raster::TransparentFillMask(m) => m.mask.is_none(),
+                            _ => false,
+                        }
+                    {
+                        continue;
+                    }
+                    let before = state;
+                    let spatial = modifier.operation.apply_spatial(&mut state);
                     if !spatial || modifier.alpha_mask.is_some() {
-                        stages.push((before,modifier,spatial.then_some(state)));
+                        stages.push((before, modifier, spatial.then_some(state)));
                         state = before.materialization((size.width, size.height)).1;
                     }
                 }
                 opacity = state.parameters.opacity;
                 // Enter outer layers first. Restore applies the filter chain in project order.
-                if (!stages.is_empty() || shape.is_some()) && opacity<1. {
-                    layers.push(opacity,LayerEffect::Normal);
-                    opacity=1.;
+                if (!stages.is_empty() || shape.is_some()) && opacity < 1. {
+                    layers.push(opacity, LayerEffect::Normal);
+                    opacity = 1.;
                 }
-                if let Some(shape)=shape {
-                    let mask=shrimply_visual_core::alpha_mask::resolve(shape,&evaluation,self.expressions);
-                    layers.push(1.,LayerEffect::Compute(mask.filter(canvas.size(),state,canvas.local_to_device(),false)?.into()));
+                if let Some(shape) = shape {
+                    let mask = shrimply_visual_core::alpha_mask::resolve(
+                        shape,
+                        &evaluation,
+                        self.expressions,
+                    );
+                    layers.push(
+                        1.,
+                        LayerEffect::Compute(
+                            mask.filter(canvas.size(), state, canvas.local_to_device(), false)?
+                                .into(),
+                        ),
+                    );
                 }
-                layers.spatial(state,stages.is_empty(),&mut method)?;
+                layers.spatial(state, stages.is_empty(), &mut method)?;
                 matrix = panko::Mat3::IDENTITY;
-                for (index,(before, modifier, affected)) in stages.into_iter().enumerate().rev() {
-                    let source=index==0;
-                    let mask=modifier.alpha_mask.map(|mut mask|{
-                        let blend = match &modifier.operation {
-                            Raster::Mask(external) => {
-                                mask.invert ^= !external.invert;
-                                false
-                            }
-                            _=>true,
-                        };
-                        mask.filter(canvas.size(),before,canvas.local_to_device(),blend)
-                    }).transpose()?;
-                    if let Some(after)=affected {
-                        let branch=shrimply_visual_core::alpha_mask::branch(before.transform,before.parameters.opacity,after.parameters.opacity)?;
-                        let base=layers.spatial_filter(before,source,1.)?;
-                        let filtered=layers.spatial_filter(after,source,branch.affected_opacity)?;
-                        layers.compute(filters::masked(filtered,Some(base),mask.unwrap()),source,&mut method);
+                for (index, (before, modifier, affected)) in stages.into_iter().enumerate().rev() {
+                    let source = index == 0;
+                    let mask = modifier
+                        .alpha_mask
+                        .map(|mut mask| {
+                            let blend = match &modifier.operation {
+                                Raster::Mask(external) => {
+                                    mask.invert ^= !external.invert;
+                                    false
+                                }
+                                _ => true,
+                            };
+                            mask.filter(canvas.size(), before, canvas.local_to_device(), blend)
+                        })
+                        .transpose()?;
+                    if let Some(after) = affected {
+                        let branch = shrimply_visual_core::alpha_mask::branch(
+                            before.transform,
+                            before.parameters.opacity,
+                            after.parameters.opacity,
+                        )?;
+                        let base = layers.spatial_filter(before, source, 1.)?;
+                        let filtered =
+                            layers.spatial_filter(after, source, branch.affected_opacity)?;
+                        layers.compute(
+                            filters::masked(filtered, Some(base), mask.unwrap()),
+                            source,
+                            &mut method,
+                        );
                         continue;
                     }
-                    let filter=match modifier.operation {
+                    let filter = match modifier.operation {
                         Raster::Pixel(effect) if mask.is_none() => {
                             layers.filter(effect, canvas_bounds);
-                            layers.spatial(before,source,&mut method)?;
+                            layers.spatial(before, source, &mut method)?;
                             continue;
                         }
-                        Raster::Pixel(effect) => filters::pixels(raster::scaled(effect,canvas.pixel_scale()),canvas.size()),
-                        Raster::Dithering(d) => filters::dithering(canvas.size(),d.pattern,d.color_mode,d.levels,d.amount,&d.palette),
+                        Raster::Pixel(effect) => filters::pixels(
+                            raster::scaled(effect, canvas.pixel_scale()),
+                            canvas.size(),
+                        ),
+                        Raster::Dithering(d) => filters::dithering(
+                            canvas.size(),
+                            d.pattern,
+                            d.color_mode,
+                            d.levels,
+                            d.amount,
+                            &d.palette,
+                        ),
                         Raster::ColorGrading(grade) => filters::grading(canvas.size(), &grade),
-                        Raster::Sam2Mask(mask)=>{
-                            use shrimply_visual_core::masks::{MASK_SIZE,MASK_LOGIT_QUANTIZATION_SCALE};
-                            let data=mask.mask.ok_or("Import sam2-masks.sqlite for this clip")?;
-                            let [w,h]=canvas.size();
-                            let params=[w,h,MASK_SIZE,mask.threshold.to_bits(),mask.softness.to_bits(),MASK_LOGIT_QUANTIZATION_SCALE.to_bits(),u32::from(mask.invert)];
-                            filters::matte("sam2_apply_mask",canvas.size(),&params,data.iter().map(|&b|b as u8).collect())
+                        Raster::Sam2Mask(mask) => {
+                            use shrimply_visual_core::masks::{
+                                MASK_LOGIT_QUANTIZATION_SCALE, MASK_SIZE,
+                            };
+                            let data = mask.mask.ok_or("Import sam2-masks.sqlite for this clip")?;
+                            let [w, h] = canvas.size();
+                            let params = [
+                                w,
+                                h,
+                                MASK_SIZE,
+                                mask.threshold.to_bits(),
+                                mask.softness.to_bits(),
+                                MASK_LOGIT_QUANTIZATION_SCALE.to_bits(),
+                                u32::from(mask.invert),
+                            ];
+                            filters::matte(
+                                "sam2_apply_mask",
+                                canvas.size(),
+                                &params,
+                                data.iter().map(|&b| b as u8).collect(),
+                            )
                         }
-                        Raster::TransparentFillMask(mask)=>{
-                            let data=mask.mask.ok_or("Import transparent-fill-masks.sqlite for this clip")?;
-                            let [w,h]=canvas.size();
-                            let params=[w,h,size.width.div_ceil(8),size.width,size.height];
-                            filters::matte("transparent_fill_scaled",canvas.size(),&params,data.to_vec())
+                        Raster::TransparentFillMask(mask) => {
+                            let data = mask
+                                .mask
+                                .ok_or("Import transparent-fill-masks.sqlite for this clip")?;
+                            let [w, h] = canvas.size();
+                            let params = [w, h, size.width.div_ceil(8), size.width, size.height];
+                            filters::matte(
+                                "transparent_fill_scaled",
+                                canvas.size(),
+                                &params,
+                                data.to_vec(),
+                            )
                         }
                         Raster::Mask(external) => {
-                            layers.count+=1;
-                            canvas.save_masked_layer(external.luminance,external.invert,||->Result<(),String>{
-                                let mut shape=mask.map(|filter|LayerEffect::Compute(filter.into()));
-                                let clip=external.invert && shape.is_some();
-                                if clip {
-                                    canvas.save_layer_with(1.,shape.take().unwrap());
-                                }
-                                let mut result=Ok(());
-                                if let Some(source)=external.source {
-                                    let id=source.address.item_id();
-                                    if id==item.id || self.mask_stack.iter().any(|(_,v)|*v==id){
-                                        result=Err("Cyclic mask source".into());
-                                    } else {
-                                        self.mask_stack.push((depth,id));
-                                        result=self.tracks(tracks,source.position());
-                                        self.mask_stack.pop();
+                            layers.count += 1;
+                            canvas.save_masked_layer(
+                                external.luminance,
+                                external.invert,
+                                || -> Result<(), String> {
+                                    let mut shape =
+                                        mask.map(|filter| LayerEffect::Compute(filter.into()));
+                                    let clip = external.invert && shape.is_some();
+                                    if clip {
+                                        canvas.save_layer_with(1., shape.take().unwrap());
                                     }
-                                }
-                                if clip {
-                                    canvas.restore();
-                                } else if let Some(shape)=shape {
-                                    canvas.save_layer_with(1.,shape);
-                                    canvas.rect(canvas_bounds,Corners::Round(0.),Color::<f32>::WHITE.into());
-                                    canvas.restore();
-                                }
-                                result
-                            })?;
-                            layers.spatial(before,source,&mut method)?;
+                                    let mut result = Ok(());
+                                    if let Some(source) = external.source {
+                                        let id = source.address.item_id();
+                                        if id == item.id
+                                            || self.mask_stack.iter().any(|(_, v)| *v == id)
+                                        {
+                                            result = Err("Cyclic mask source".into());
+                                        } else {
+                                            self.mask_stack.push((depth, id));
+                                            result = self.tracks(tracks, source.position());
+                                            self.mask_stack.pop();
+                                        }
+                                    }
+                                    if clip {
+                                        canvas.restore();
+                                    } else if let Some(shape) = shape {
+                                        canvas.save_layer_with(1., shape);
+                                        canvas.rect(
+                                            canvas_bounds,
+                                            Corners::Round(0.),
+                                            Color::<f32>::WHITE.into(),
+                                        );
+                                        canvas.restore();
+                                    }
+                                    result
+                                },
+                            )?;
+                            layers.spatial(before, source, &mut method)?;
                             continue;
                         }
                         _ => unreachable!("spatial operation already applied"),
                     };
-                    let filter=if let Some(mask)=mask {filters::masked(filter,None,mask)}else{filter};
-                    layers.push(1.,LayerEffect::Compute(filter.into()));
-                    layers.spatial(before,source,&mut method)?;
+                    let filter = if let Some(mask) = mask {
+                        filters::masked(filter, None, mask)
+                    } else {
+                        filter
+                    };
+                    layers.push(1., LayerEffect::Compute(filter.into()));
+                    layers.spatial(before, source, &mut method)?;
                 }
             }
             let sampling = match method {
@@ -1173,7 +1354,9 @@ impl Composition<'_> {
                 VideoSampleMethod::Bilinear => ImageSampling::Linear,
                 VideoSampleMethod::Mitchell => ImageSampling::Bicubic,
                 // A specialized sampler already received source pixels one-to-one.
-                VideoSampleMethod::Bicubic if self.mode == video::Mode::Playback => ImageSampling::Linear,
+                VideoSampleMethod::Bicubic if self.mode == video::Mode::Playback => {
+                    ImageSampling::Linear
+                }
                 VideoSampleMethod::Bicubic => ImageSampling::Bicubic,
                 _ if self.mode != video::Mode::Playback => ImageSampling::Bicubic,
                 _ => ImageSampling::Linear,
@@ -1242,7 +1425,7 @@ impl Composition<'_> {
                             generated::transition(item, now, false),
                             self.expressions,
                             generated::VectorOptions {
-                                masks, morph_endpoint:false,
+                                masks, morph_endpoint: morph.is_some(),
                                 paint_cache: || self.paint.entry(item.id).or_default().clone(),
                             },
                         )?;
@@ -1250,6 +1433,33 @@ impl Composition<'_> {
                             0,
                             Operation::Transform(matrix * prepared.offset.matrix).into(),
                         );
+                        if let Some(endpoint) = morph {
+                            use generated::VectorDrawing;
+                            use shrimply_visual_core::vector_morph::{
+                                PreparedVectorMorph, apply_vector_operations,
+                            };
+                            let scene = prepared.morph_scene
+                                .and_then(|scene| apply_vector_operations(scene, &operations))
+                                .ok_or("This clip pair needs a raster morph")?;
+                            if endpoint.peer_index > index {
+                                outgoing = Some((item.id, scene, opacity, blend));
+                                return Ok(());
+                            }
+                            let Some((_, source, source_opacity, source_blend)) = outgoing
+                                .take()
+                                .filter(|(id, ..)| *id == endpoint.peer_id)
+                            else {
+                                // Like desktop, omit the pair when an endpoint is hidden.
+                                return Ok(());
+                            };
+                            let progress = active.clip_transition.unwrap().progress;
+                            let pair = self.morphs.entry((endpoint.peer_id, item.id))
+                                .or_insert_with(|| std::rc::Rc::new(PreparedVectorMorph::new(source, scene)));
+                            let view = pair.presentation(progress, source_opacity, opacity);
+                            let blend = if view.target_side { blend } else { source_blend };
+                            layers.push(view.opacity, blend_layer(blend));
+                            return pair.frame(progress).draw_on(canvas, &[]);
+                        }
                         if opacity < 1. {
                             operations.insert(0, Operation::Opacity(opacity).into());
                         }

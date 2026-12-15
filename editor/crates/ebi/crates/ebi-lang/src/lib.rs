@@ -538,11 +538,14 @@ impl Engine {
     pub fn clear_cache(&mut self) {
         self.parsed.clear();
         self.checked.clear();
-        self.values.clear();
+        self.invalidate_evaluation();
         self.assets.clear();
         self.databases.clear();
-        self.states.clear();
         self.font_environment = None;
+    }
+    fn invalidate_evaluation(&mut self) {
+        self.values.clear();
+        self.states.clear();
     }
     pub(crate) fn prepare_with(
         &mut self,
@@ -551,9 +554,16 @@ impl Engine {
         overrides: Overrides<'_>,
         measure_only: bool,
     ) -> Result<Prepared, Diagnostic> {
-        self.with_progress(entry, |engine, reporter| {
+        let result = self.with_progress(entry, |engine, reporter| {
             engine.prepare_inputs(entry, sources, overrides, measure_only, reporter)
-        })
+        });
+        // A fallback (for example a system font) can yield a successful result
+        // before the requested input arrives. Never resume from that checkpoint.
+        #[cfg(not(target_arch = "wasm32"))]
+        if shrimply_dependency_queue::pending() {
+            self.invalidate_evaluation();
+        }
+        result
     }
     pub(crate) fn duration_with(
         &mut self,
@@ -672,8 +682,7 @@ impl Engine {
                 if epoch.is_none()
                     || self.font_environment.is_some() && self.font_environment != epoch
                 {
-                    self.values.clear();
-                    self.states.clear();
+                    self.invalidate_evaluation();
                 }
                 self.font_environment = epoch;
             }

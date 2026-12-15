@@ -41,8 +41,7 @@ fn compile_effects(
 ) {
     use std::fmt::Write;
     let mut code = String::new();
-    let mut entries = String::new();
-    let mut shared = None;
+    let mut modules = Vec::new();
     for module in [
         "modifiers",
         "modifiers_blur",
@@ -55,38 +54,19 @@ fn compile_effects(
             shrimply_slang_build::Target::Wgsl,
             &[],
         );
-        // Use the same single-entry layout as the native renderer. Some
-        // browsers cannot compile Slang modules with many disjoint entry bindings.
-        let layout: serde_json::Value = serde_json::from_slice(&shader.reflection).unwrap();
-        for ep in layout["entryPoints"].as_array().unwrap() {
-            let name = ep["name"].as_str().unwrap();
-            let key = format!("effect_{name}");
-            let artifact = compiler.compile_as(
-                &shaders.join(format!("{module}.slang")),
-                &key,
-                shrimply_slang_build::Target::Wgsl,
-                &[name],
-            );
-            code.push_str(&shrimply_slang_build::generate_wgpu_module_with_types(
-                &key,
-                &artifact.filename,
-                &artifact.abi,
-                &artifact.reflection,
-                shared.as_deref(),
-            ));
-            writeln!(
-                entries,
-                "Kernel {{ shader: {key}::WGSL, spec: &{key}::KERNELS[0] }},"
-            )
-            .unwrap();
-            shared.get_or_insert(key);
-        }
+        code.push_str(&shrimply_slang_build::generate_wgpu_module_with_types(
+            module,
+            &shader.filename,
+            &shader.abi,
+            &shader.reflection,
+            (module != "modifiers").then_some("modifiers"),
+        ));
+        modules.push(module);
     }
-    writeln!(
-        code,
-        "use {}::KernelSpec;\nconst EFFECTS: &[Kernel] = &[{entries}];",
-        shared.unwrap()
-    )
-    .unwrap();
+    code.push_str("const MODULES: &[(&str, &[modifiers::KernelSpec])] = &[");
+    for module in modules {
+        writeln!(code, "({module}::WGSL, {module}::KERNELS),").unwrap();
+    }
+    code.push_str("];");
     std::fs::write(output.join("kernels.rs"), code).unwrap();
 }

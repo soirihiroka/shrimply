@@ -2,7 +2,6 @@ use super::{Color, Rect, Vec2, surface::ika_rect};
 use crate::animation::{Instant, Transition};
 use nori_theme::{ButtonState, Radius};
 mod ripple;
-use ika::gpu::scene::materials::Ripple;
 use ripple::Press;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,35 +21,38 @@ pub struct Response {
 }
 
 #[derive(Clone, Copy)]
-pub struct Draw {
+pub struct Draw<'a> {
     pub bounds: Rect,
     pub radius: f32,
     pub animating: bool,
     background: Color,
-    ripple: Option<Ripple>,
+    ripples: Option<(&'a [Press], Instant, Color)>,
     pub scale: f32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Button {
     hovered: bool,
     pressed: bool,
     background: Option<Transition>,
     scale: Option<Transition>,
     corner: Option<Transition>,
-    ripple: Option<Press>,
+    ripples: Vec<Press>,
     ripple_enabled: bool,
 }
 
 impl Button {
     pub fn begin_ripple(&mut self, offset: Vec2) {
         if self.ripple_enabled {
-            self.ripple = Some(Press::new(offset));
+            self.end_ripple();
+            if self.ripples.len() <= ripple::MAX_RIPPLES {
+                self.ripples.push(Press::new(offset));
+            }
         }
     }
 
     pub fn end_ripple(&mut self) {
-        if let Some(ripple) = &mut self.ripple {
+        if let Some(ripple) = self.ripples.last_mut() {
             ripple.end(Instant::now());
         }
     }
@@ -100,7 +102,7 @@ impl Button {
         bounds: Rect,
         visual: &nori_theme::ButtonVisual,
         state: ButtonState,
-    ) -> Draw {
+    ) -> Draw<'_> {
         let nori_theme::ButtonVisual {
             appearance,
             foreground,
@@ -167,19 +169,17 @@ impl Button {
             self.corner = None;
             (normal_radius, false)
         };
-        if appearance.ripple {
-            if !pressed && let Some(ripple) = &mut self.ripple {
-                ripple.end(clock());
+        if !appearance.ripple {
+            self.ripples.clear();
+        } else if !self.ripples.is_empty() {
+            let now = clock();
+            if !pressed && let Some(ripple) = self.ripples.last_mut() {
+                ripple.end(now);
             }
-        } else {
-            self.ripple = None;
+            self.ripples.retain(|press| !press.expired(now));
         }
-        let ripple = self
-            .ripple
-            .and_then(|ripple| ripple.sample(clock(), bounds, foreground));
-        if ripple.is_none() {
-            self.ripple = None;
-        }
+        let ripples =
+            (!self.ripples.is_empty()).then(|| (self.ripples.as_slice(), clock(), foreground));
         Draw {
             bounds,
             radius,
@@ -187,17 +187,20 @@ impl Button {
                 .pressed_overlay
                 .unwrap_or(foreground)
                 .alpha_multiply(background.value() as f32),
-            animating: animating || scaling || rounding || ripple.is_some_and(|(_, active)| active),
-            ripple: ripple.map(|(wave, _)| wave),
+            animating: animating
+                || scaling
+                || rounding
+                || self.ripples.iter().any(|press| press.animating(clock())),
+            ripples,
             scale: scale_value,
         }
     }
 }
 
-impl Draw {
+impl Draw<'_> {
     /// A plain state layer can follow the control's own silhouette.
     pub fn plain_overlay(&self) -> Option<Color> {
-        self.ripple.is_none().then_some(self.background)
+        self.ripples.is_none().then_some(self.background)
     }
 
     pub fn paint_state(
@@ -208,9 +211,11 @@ impl Draw {
     ) {
         let bounds = ika_rect(self.bounds);
         canvas.rect(bounds, corners, self.background.alpha_multiply(opacity));
-        if let Some(mut ripple) = self.ripple {
-            ripple.tint = ripple.tint.alpha_multiply(opacity);
-            canvas.material(bounds, corners, ripple.material());
+        if let Some((presses, now, tint)) = self.ripples {
+            for press in presses {
+                let ripple = press.sample(now, self.bounds, tint.alpha_multiply(opacity));
+                canvas.material(bounds, corners, ripple.material());
+            }
         }
     }
 }

@@ -9375,7 +9375,6 @@ dependencies = [
  "panko-geometry",
  "panko-media",
  "serde",
- "serde_json",
  "shrimply-slang-build",
 ]
 

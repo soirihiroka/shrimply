@@ -1,4 +1,6 @@
 //! Input and composition shared by retained layers and transient overlays.
+mod navigation;
+pub use navigation::PageTransition;
 mod tooltip;
 mod view;
 pub use view::{Mount, View};
@@ -1833,6 +1835,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 canvas.outline(rect, corners, 2., color.alpha_multiply(opacity));
             }
         }
+        effects.bounds = draw.bounds;
+        effects.scale *= draw.scale;
         self.controls.animating |= draw.animating;
         if let Some(progress) = progress {
             let fraction = match progress {
@@ -1865,8 +1869,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         } else {
             visual.foreground
         };
-        effects.bounds = draw.bounds;
-        effects.scale *= draw.scale;
         if !interactive {
             effects.glow = 0.;
         }

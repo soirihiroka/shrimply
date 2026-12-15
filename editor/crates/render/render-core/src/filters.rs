@@ -4,25 +4,38 @@ use ika_compositing::compute::{Dispatch, Filter, Input};
 
 struct Kernel {
     shader: &'static str,
-    spec: &'static KernelSpec,
+    binding: u32,
+    spec: &'static modifiers::KernelSpec,
 }
 
-fn kernel(name: &str) -> &'static Kernel {
-    EFFECTS
-        .iter()
-        .find(|k| k.spec.name == name)
-        .expect("unknown effect kernel")
+fn kernel(name: &str) -> Kernel {
+    for &(shader, entries) in MODULES {
+        // Slang reports bindings relative to each entry, and emits the
+        // entries consecutively in WGSL when compiling a complete module.
+        let mut binding = 0;
+        for spec in entries {
+            if spec.name == name {
+                return Kernel {
+                    shader,
+                    binding,
+                    spec,
+                };
+            }
+            binding += u32::from(spec.uniform_binding.is_some()) + spec.bindings.len() as u32;
+        }
+    }
+    panic!("unknown effect kernel {name}")
 }
 
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
 impl Kernel {
-    fn dispatch(&self, entry: &'static str, extent: [u32; 3]) -> Dispatch {
+    fn dispatch(&self, extent: [u32; 3]) -> Dispatch {
         let groups = std::array::from_fn(|i| extent[i].div_ceil(self.spec.workgroup[i]));
         Dispatch {
-            entry,
+            entry: self.spec.name,
             shader: self.shader,
-            binding: self.spec.uniform_binding.expect("effect uniforms"),
+            binding: self.binding,
             groups,
             uniforms: vec![0; self.spec.uniform_size].into(),
             data: Vec::new(),
@@ -55,7 +68,7 @@ pub fn pixels(effect: PixelEffect, size: [u32; 2]) -> Filter {
     for pass in effect.passes(width, height) {
         let layout = kernel(pass.kernel);
         let extent = pass.dispatch_extent(width, height).map(|v| v as u32);
-        let mut step = layout.dispatch(pass.kernel, extent);
+        let mut step = layout.dispatch(extent);
         for (name, value) in pass.arguments {
             match value {
                 Value::Buffer(slot) => {
@@ -85,6 +98,33 @@ pub fn pixels(effect: PixelEffect, size: [u32; 2]) -> Filter {
     }
 }
 
+fn single(size: [u32; 2], step: Dispatch) -> Filter {
+    Filter {
+        size,
+        input_size: size,
+        lut: None,
+        scratch_words: 0,
+        passes: vec![step],
+    }
+}
+
+pub fn origami(size: [u32; 2], grid: u32, visibility: f32, vertices: &[f32]) -> Filter {
+    let layout = kernel("origami_transition");
+    let count = size[0] * size[1];
+    let mut step = layout.dispatch([count, 1, 1]);
+    for (name, value) in [
+        ("width", size[0]),
+        ("height", size[1]),
+        ("output_count", count),
+        ("grid", grid),
+        ("visibility", visibility.to_bits()),
+    ] {
+        layout.set(&mut step, name, &value.to_ne_bytes());
+    }
+    step.data = vertices.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    single(size, step)
+}
+
 pub fn dithering(
     size: [u32; 2],
     pattern: crate::DitheringPattern,
@@ -94,7 +134,7 @@ pub fn dithering(
     palette: &[u32],
 ) -> Filter {
     let layout = kernel("dithering");
-    let mut step = layout.dispatch("dithering", [size[0] * size[1], 1, 1]);
+    let mut step = layout.dispatch([size[0] * size[1], 1, 1]);
     layout.set(&mut step, "width", &size[0].to_ne_bytes());
     layout.set(&mut step, "out_len", &(size[0] * size[1]).to_ne_bytes());
     layout.set(
@@ -115,18 +155,12 @@ pub fn dithering(
         data.resize(4, 0);
     }
     step.data = data;
-    Filter {
-        size,
-        input_size: size,
-        lut: None,
-        scratch_words: 0,
-        passes: vec![step],
-    }
+    single(size, step)
 }
 
 pub fn grading(size: [u32; 2], e: &crate::ColorGradingSpec) -> Filter {
     let layout = kernel("color_grading");
-    let mut step = layout.dispatch("color_grading", [size[0], size[1], 1]);
+    let mut step = layout.dispatch([size[0], size[1], 1]);
     layout.set(&mut step, "width", &size[0].to_ne_bytes());
     layout.set(&mut step, "height", &size[1].to_ne_bytes());
     let words = crate::effects::grading_settings(e);
@@ -152,7 +186,7 @@ pub fn spatial(size: [u32; 2], input_size: [u32; 2], p: crate::Nv12LayerParams) 
         _ => "spatial",
     };
     let layout = kernel(entry);
-    let mut step = layout.dispatch(entry, [size[0], size[1], 1]);
+    let mut step = layout.dispatch([size[0], size[1], 1]);
     let mut words = Vec::new();
     words.extend(p.crop.map(f32::to_ne_bytes));
     words.extend(p.padding.map(f32::to_ne_bytes));
@@ -195,7 +229,7 @@ pub fn spatial(size: [u32; 2], input_size: [u32; 2], p: crate::Nv12LayerParams) 
 pub fn matte(entry: &'static str, size: [u32; 2], params: &[u32], mut data: Vec<u8>) -> Filter {
     let layout = kernel(entry);
     let count = size[0] * size[1];
-    let mut step = layout.dispatch(entry, [count, 1, 1]);
+    let mut step = layout.dispatch([count, 1, 1]);
     layout.set(&mut step, "output_count", &count.to_ne_bytes());
     layout.set(
         &mut step,
@@ -207,13 +241,7 @@ pub fn matte(entry: &'static str, size: [u32; 2], params: &[u32], mut data: Vec<
     );
     data.resize(data.len().max(8).next_multiple_of(4), 0);
     step.data = data;
-    Filter {
-        size,
-        input_size: size,
-        scratch_words: 0,
-        passes: vec![step],
-        lut: None,
-    }
+    single(size, step)
 }
 
 /// Blend the filtered pixels with their original input under a shape mask.

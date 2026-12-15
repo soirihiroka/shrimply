@@ -204,10 +204,7 @@ mod native {
         pub frame_index: usize,
     }
 
-    pub struct TransitionStage {
-        pub transform: Mat3,
-        pub effect: Option<shrimply_visual_core::transition::RasterTransition>,
-    }
+    pub use shrimply_visual_core::transition::TransitionStage;
 
     /// What can be isolated by sampling this completed frame without recompositing.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -293,14 +293,7 @@ pub(super) fn apply_layer(
                 RasterTransition::Origami(effect) => {
                     let size = layer.render_size;
                     let (state, input) = materialize(renderer, buffer, state, size, submissions)?;
-                    let verts = panko_media::origami_mesh_vertices(
-                        size.0,
-                        size.1,
-                        effect.grid,
-                        effect.visibility,
-                        effect.depth,
-                        effect.direction_degrees,
-                    );
+                    let verts = effect.vertices(size.into());
                     let verts = unsafe { upload_pod(renderer, &verts) }?;
                     let out = dispatch_rgba(
                         renderer,

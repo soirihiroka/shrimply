@@ -594,7 +594,7 @@ mod tests {
         });
         for _ in 0..2 {
             let asset = open_seekable(&url).await.unwrap();
-            super::super::prepare(move || -> io::Result<()> {
+            shrimply_dependency_queue::prepare(move || -> io::Result<()> {
                 let mut reader = asset.open_reader().unwrap();
                 for (position, expected) in [(0, 7), (BLOCK, 9), (0, 7)] {
                     reader.seek(SeekFrom::Start(position)).unwrap();

@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
+use shrimply_project_document::project::{ItemAddress, Project, VideoItem};
 use shrimply_rpc::db::{self, params};
 use shrimply_visual_modifiers::{RasterModifierEffect, sam2::Sam2Modifier};
 use uuid::Uuid;

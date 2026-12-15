@@ -391,18 +391,7 @@ impl crate::InspectorController {
             }
             drop(imports);
             return Some(result.and_then(|(mut edit, changes)| {
-                {
-                    let project = self.project.borrow();
-                    let mut candidate = changes.apply(&project).map_err(|e| e.to_string())?;
-                    candidate
-                        .asset_import_sources
-                        .clone_from(&project.asset_import_sources);
-                    candidate
-                        .asset_import_sources
-                        .append(&mut edit.project.asset_import_sources);
-                    edit.project = candidate;
-                    edit.project.asset_source_revision = project.asset_source_revision;
-                }
+                edit.rebase_import(&self.project.borrow(), changes)?;
                 self.apply_bin_edit(edit.commit("Add to Media Bin")?);
                 Ok(())
             }));

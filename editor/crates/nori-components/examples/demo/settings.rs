@@ -46,6 +46,9 @@ const PAGES: &[(Page, &str, &str, Color)] = &[
 
 #[derive(Default)]
 pub(super) struct Settings {
+    pub history: Vec<(Option<Page>, f32)>,
+    visited: std::collections::HashSet<Option<Page>>,
+    preparing: Option<std::sync::mpsc::Receiver<nori_components::canvas::PreparedText>>,
     pub page: Option<Page>,
     pub accent: Option<Color<u8>>,
     pub system_accent: Option<Color<u8>>,
@@ -55,7 +58,9 @@ pub(super) struct Settings {
     fraction: Option<f32>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Values {
+    pub page: Option<Page>,
     pub dark: bool,
     pub spin: i32,
     pub enabled: bool,
@@ -68,6 +73,50 @@ pub(super) struct Values {
 }
 
 impl Settings {
+    // The outgoing fade gives the destination a head start on text shaping.
+    // Never wait for the worker on the frame thread.
+    pub fn prepare(
+        &mut self,
+        theme: ResolvedTheme,
+        size: Vec2,
+        scale: f32,
+        values: Values,
+        query: &str,
+    ) {
+        if let Some(task) = &self.preparing {
+            match task.try_recv() {
+                Ok(text) => text.install(),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("page preparation failed")
+                }
+            }
+            self.preparing = None;
+        }
+        if self.visited.insert(values.page) {
+            let query = query.to_owned();
+            let accent = self.seed();
+            let (send, receive) = std::sync::mpsc::channel();
+            self.preparing = Some(receive);
+            std::thread::spawn(move || {
+                let mut settings = Settings {
+                    accent: Some(accent),
+                    ..Default::default()
+                };
+                let text = Frame::prepare_text(theme, size, scale, |ui, bounds| {
+                    settings.draw(
+                        ui,
+                        bounds,
+                        &mut VirtualList::default(),
+                        values,
+                        &mut TextEntry::new(query),
+                    );
+                });
+                let _ = send.send(text);
+            });
+        }
+    }
+
     fn seed(&self) -> Color<u8> {
         self.accent
             .or(self.system_accent)
@@ -102,13 +151,13 @@ impl Settings {
         let row = sheet.row_height;
         let gap = (sheet.two_line_height - row).max(ui.theme.row_group_style().gap);
         let inset = gap.min(row / 4.);
-        let title = self
+        let title = values
             .page
             .and_then(|p| PAGES.iter().find(|item| item.0 == p))
             .map_or("Settings", |item| item.1);
         let mut bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), header));
         {
-            let action = if self.page.is_some() {
+            let action = if values.page.is_some() {
                 Action::Page(None)
             } else {
                 Action::SelectSection(Section::All)
@@ -128,7 +177,7 @@ impl Settings {
         Sheet::leading_title(ui, bar, title, colors.background);
         let mut body = Rect::from_min_max(vec2(bounds.left(), bar.bottom()), bounds.max);
         let group = RowGroup::new(&ui.theme);
-        if self.page.is_none() {
+        if values.page.is_none() {
             let field = Rect::from_xywh(
                 body.left() + inset,
                 body.top() + inset,
@@ -148,7 +197,7 @@ impl Settings {
         }
         let view = ScrollView::new(body).padding(Vec2::splat(inset));
         let mut hit = None;
-        match self.page {
+        match values.page {
             None => {
                 let query = search.text().trim().to_lowercase();
                 let mut pages = ui.scratch.vec();
@@ -226,8 +275,11 @@ impl Settings {
                             ink,
                         );
                     }
-                    hit = Some(ui.resize_handle_progress(&split, values.grip));
-                    self.split = Some(split);
+                    let handle = ui.resize_handle_progress(&split, values.grip);
+                    if ui.is_interactive() {
+                        hit = Some(handle);
+                        self.split = Some(split);
+                    }
                 });
             }
             Some(List) => {

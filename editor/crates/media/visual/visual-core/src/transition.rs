@@ -95,10 +95,62 @@ pub struct Origami {
     pub grid: u32,
 }
 
+impl Origami {
+    pub fn vertices(self, [width, height]: [u32; 2]) -> Vec<f32> {
+        panko_media::origami_mesh_vertices(
+            width,
+            height,
+            self.grid,
+            self.visibility,
+            self.depth,
+            self.direction_degrees,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum RasterTransition {
     Pixel(PixelEffect),
     Origami(Origami),
+}
+
+pub struct TransitionStage {
+    pub transform: Mat3,
+    pub effect: Option<RasterTransition>,
+}
+
+/// Stages run in clip-local then pair order. Retained canvases enter them in reverse.
+pub fn raster_stages(
+    visual: Option<(TransitionSide, &VisualTransition, f32, f32)>,
+    clip: Option<crate::clip_transition::ActiveClipTransition>,
+    center: Vec2,
+    canvas: shrimply_project_document::project::CanvasSize,
+    opacity: &mut f32,
+) -> impl DoubleEndedIterator<Item = TransitionStage> + use<> {
+    use crate::clip_transition::{self, ClipTransitionRole};
+    let local = visual.map(|(side, transition, visible, _)| {
+        let state = spatial(transition, visible, center);
+        *opacity *= state.opacity;
+        TransitionStage {
+            transform: state.transform,
+            effect: raster_plan(side, transition, visible, center),
+        }
+    });
+    let pair = clip
+        .filter(|t| t.definition.kind != VisualClipTransitionKind::Morph)
+        .map(|t| {
+            let state = clip_transition::spatial(t, canvas);
+            *opacity *= state.opacity;
+            TransitionStage {
+                transform: state.transform,
+                effect: if t.role == ClipTransitionRole::Incoming {
+                    clip_mask(&t.definition, t.progress).map(RasterTransition::Pixel)
+                } else {
+                    None
+                },
+            }
+        });
+    [local, pair].into_iter().flatten()
 }
 
 fn base_mask(

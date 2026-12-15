@@ -27,6 +27,8 @@ Color color_with_alpha(Color value, float alpha) {
   return value;
 }
 
+// Inline structured arguments to avoid nested WGSL pointers in Firefox's SPIR-V backend.
+[ForceInline]
 Color color_lerp(Color left, Color right, float amount) {
   float4 v = lerp(float4(left.r, left.g, left.b, left.a),
                   float4(right.r, right.g, right.b, right.a), amount);
@@ -552,12 +554,14 @@ Color blend_over(Color source, Color destination, LayerBlendMode mode, float sou
   return color_from_rgb(rgb, output_alpha);
 }
 
+[ForceInline]
 float3 mat3_mul(Mat3 matrix, float3 value) {
   return matrix.x_axis * value.x + (matrix.y_axis * value.y + matrix.z_axis * value.z);
 }
 
 float2 vec2_value(Vec2 value) { return float2(value.x, value.y); }
 
+[ForceInline]
 float2 transform_point2(Mat3 t, float2 p) {
   return float2(t.x_axis.x * p.x + (t.y_axis.x * p.y + t.z_axis.x),
                 t.x_axis.y * p.x + (t.y_axis.y * p.y + t.z_axis.y));

@@ -505,6 +505,32 @@ pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
         }
     };
     match &mut effect {
+        TransitionMask(mask) => {
+            use crate::transition::VisualTransitionMaskKind as Kind;
+            if !mask.normalized_center {
+                mask.center *= scale;
+            }
+            if matches!(
+                mask.kind,
+                Kind::Dissolve | Kind::TriangularFold | Kind::StreakWipe | Kind::Circles
+            ) {
+                mask.grain_size = (mask.grain_size as f32 * scale.max_element())
+                    .round()
+                    .max(1.) as u32;
+            }
+        }
+        TransitionPixelate(block) => radius(block),
+        PixelateMosaic {
+            block_width,
+            block_height,
+        } => {
+            for (side, scale) in [block_width, block_height]
+                .into_iter()
+                .zip(scale.to_array())
+            {
+                *side = (*side as f32 * scale).round().clamp(1., 512.) as u32;
+            }
+        }
         GaussianBlur {
             radius_x, radius_y, ..
         } => {

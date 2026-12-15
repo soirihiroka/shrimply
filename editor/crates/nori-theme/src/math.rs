@@ -470,6 +470,167 @@ fn smoothstep(t: f64) -> f64 {
     t * t * (3. - 2. * t)
 }
 
+/// AOSP SettingsLib/Spa AnimatedNavGraphBuilder.kt for Settings pages.
+/// AndroidX Material3 NavigationTransitions.kt for peer sections and predictive Back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MaterialNavigation {
+    Forward,
+    Backward,
+    FadeThrough,
+}
+
+#[derive(Clone, Copy)]
+pub struct PagePose {
+    pub offset: Vec2,
+    pub scale: f32,
+    pub opacity: f32,
+    pub veil: f32,
+}
+
+impl PagePose {
+    const REST: Self = Self {
+        offset: Vec2::ZERO,
+        scale: 1.,
+        opacity: 1.,
+        veil: 0.,
+    };
+
+    fn towards(self, target: Self, t: f32) -> Self {
+        Self {
+            offset: self.offset.lerp(target.offset, t).round(),
+            scale: self.scale + (target.scale - self.scale) * t,
+            opacity: self.opacity + (target.opacity - self.opacity) * t,
+            veil: self.veil + (target.veil - self.veil) * t,
+        }
+    }
+}
+
+impl MaterialNavigation {
+    // Material3 HorizontalSharedAxisNavigationTransitions.predictiveBackTransform
+    // and FadeThroughNavigationTransitions.predictiveBackTransform, in device pixels.
+    pub fn preview(
+        self,
+        size: Vec2,
+        density: f32,
+        progress: f32,
+        right: bool,
+        delta_y: f32,
+    ) -> [PagePose; 2] {
+        // At gesture start the current page covers the entire parent.
+        // Rasterize just that layer before the first reveal.
+        if progress == 0. {
+            return [
+                PagePose::REST,
+                PagePose {
+                    opacity: 0.,
+                    ..PagePose::REST
+                },
+            ];
+        }
+        let shrink = 0.15 * progress;
+        let half = size.y / 2.;
+        let max_y = (half * shrink - 8. * density).max(0.);
+        let ratio = (delta_y.abs() / half).min(1.);
+        let y = (max_y * (1. - (1. - ratio).powi(2)) * delta_y.signum()).trunc();
+        let mut front = PagePose {
+            offset: Vec2::new(0., y),
+            scale: 1. - shrink,
+            ..PagePose::REST
+        };
+        if self == Self::FadeThrough {
+            return [
+                front,
+                PagePose {
+                    scale: 0.8,
+                    opacity: 0.,
+                    ..PagePose::REST
+                },
+            ];
+        }
+        let pivot = if right { 0.5 } else { 0.9 };
+        front.offset.x = ((pivot - 0.5) * shrink * size.x).trunc();
+        [
+            front,
+            PagePose {
+                offset: Vec2::new(-(size.x / 5.).trunc(), y),
+                scale: front.scale - 0.05,
+                veil: 1.,
+                ..PagePose::REST
+            },
+        ]
+    }
+
+    pub fn sample(
+        self,
+        elapsed: Duration,
+        width_px: f32,
+        preview: Option<[PagePose; 2]>,
+    ) -> Option<[PagePose; 2]> {
+        use panko_interpolation::cubic_bezier;
+        let rest = PagePose::REST;
+        if self == Self::FadeThrough {
+            // Compose scaleIn/scaleOut use Spring.StiffnessMediumLow, no bounce.
+            const FADE_OUT: Duration = Duration::from_millis(90);
+            const FADE_IN: Duration = Duration::from_millis(210);
+            let t = critical(400_f64.sqrt() * elapsed.as_secs_f64()) as f32;
+            let [from, to] = preview.unwrap_or([rest, PagePose { scale: 0.8, ..rest }]);
+            let mut exit = from.towards(
+                PagePose {
+                    scale: 1.05,
+                    ..rest
+                },
+                t,
+            );
+            let mut enter = to.towards(rest, t);
+            if elapsed >= FADE_OUT + FADE_IN && (enter.scale - 1.).abs() <= 0.002 {
+                return None;
+            }
+            exit.opacity = 1. - elapsed.div_duration_f32(FADE_OUT).min(1.);
+            enter.opacity = elapsed
+                .saturating_sub(FADE_OUT)
+                .div_duration_f32(FADE_IN)
+                .min(1.);
+            return Some([exit, enter]);
+        }
+
+        // SettingsLib's slideOut uses tween's FastOutSlowIn default. Content
+        // enters after the outgoing fade, using LinearOutSlowIn for both tracks.
+        const OUT: Duration = Duration::from_millis(75);
+        const IN: Duration = Duration::from_millis(300);
+        if elapsed >= OUT + IN {
+            return None;
+        }
+        let step = Vec2::X * (width_px / 5.).trunc();
+        let travel = if self == Self::Backward { -step } else { step };
+        let [from, to] = preview.unwrap_or([
+            rest,
+            PagePose {
+                offset: travel,
+                opacity: 0.,
+                ..rest
+            },
+        ]);
+        let slide = cubic_bezier(elapsed.div_duration_f32(IN).min(1.), 0.4, 0., 0.2, 1.);
+        let fade = cubic_bezier(elapsed.div_duration_f32(OUT).min(1.), 0.4, 0., 1., 1.);
+        let enter = cubic_bezier(
+            elapsed.saturating_sub(OUT).div_duration_f32(IN),
+            0.,
+            0.,
+            0.2,
+            1.,
+        );
+        let mut exit = from.towards(
+            PagePose {
+                offset: -travel,
+                ..rest
+            },
+            slide,
+        );
+        exit.opacity = 1. - fade;
+        Some([exit, to.towards(rest, enter)])
+    }
+}
+
 fn critical(phase: f64) -> f64 {
     1. - (1. + phase) * (-phase).exp()
 }

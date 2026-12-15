@@ -187,7 +187,9 @@ pub fn request_inspection(
     {
         return job;
     }
-    active.retain(|_, job| job.strong_count() != 0);
+    if active.len() == active.capacity() {
+        active.retain(|_, job| job.strong_count() != 0);
+    }
     let request = key.clone();
     let job = Arc::new(shrimply_dependency_queue::enqueue_setup(
         "Inspect imported media",

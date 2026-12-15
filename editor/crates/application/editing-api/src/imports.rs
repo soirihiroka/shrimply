@@ -18,8 +18,8 @@ use crate::protocol::{
 use panko_core::Time;
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, ItemAddress, ItemKind, Project, ProjectItem, SequenceScopeId,
-    TrackAddress as ModelTrackAddress, VideoItemContent,
+    AudioItem, AudioSource, ItemAddress, ItemKind, Project, ProjectChanges, ProjectItem,
+    SequenceScopeId, TrackAddress as ModelTrackAddress, VideoItemContent,
 };
 use shrimply_timeline_edit::{TrackKind, edit as timeline_edit};
 use uuid::Uuid;
@@ -44,6 +44,28 @@ impl PreparedEdit {
             staged: Vec::new(),
             linked_sources: Vec::new(),
         }
+    }
+
+    /// Merge a staged import with edits made since inspection started. Runtime
+    /// bindings are omitted from the serialized changes.
+    pub fn rebase_import(
+        &mut self,
+        project: &Project,
+        changes: ProjectChanges,
+    ) -> Result<(), String> {
+        let mut candidate = changes.apply(project).map_err(|e| e.to_string())?;
+        candidate
+            .project_http_assets
+            .clone_from(&project.project_http_assets);
+        candidate.asset_source_revision = project.asset_source_revision;
+        candidate
+            .asset_import_sources
+            .clone_from(&project.asset_import_sources);
+        candidate
+            .asset_import_sources
+            .append(&mut self.project.asset_import_sources);
+        self.project = candidate;
+        Ok(())
     }
 
     pub fn promote(&mut self) -> Result<(), String> {
@@ -91,7 +113,7 @@ impl PreparedEdit {
     }
 }
 
-fn is_ebi(path: &Path) -> bool {
+pub fn is_ebi(path: &Path) -> bool {
     native::file_kind(path) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
 }
 
@@ -599,15 +621,20 @@ pub fn inspect_bin_file(
     }
 }
 
-pub fn prepare_ebi_asset(
-    project: Project,
-    source: &Path,
+pub fn prepare_ebi_assets(
+    project: &Project,
+    sources: &[PathBuf],
     project_path: &Path,
     default_duration: Time,
-) -> Result<(PreparedEdit, native::MediaInfo), String> {
-    let mut prepared = PreparedEdit::new(project);
-    let info = import_ebi(&mut prepared, source, None, project_path, default_duration)?;
-    Ok((prepared, info))
+) -> Result<(PreparedEdit, ProjectChanges, Vec<native::MediaInfo>), String> {
+    let mut prepared = PreparedEdit::new(project.clone());
+    prepared.project.asset_import_sources.clear();
+    let files = sources
+        .iter()
+        .map(|source| import_ebi(&mut prepared, source, None, project_path, default_duration))
+        .collect::<Result<_, _>>()?;
+    let changes = ProjectChanges::between(project, &prepared.project).map_err(|e| e.to_string())?;
+    Ok((prepared, changes, files))
 }
 
 fn import_ebi(

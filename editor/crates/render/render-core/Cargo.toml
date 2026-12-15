@@ -13,10 +13,9 @@ ika-compositing.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [features]
-background = ["dep:serde", "dep:serde_json", "dep:shrimply-slang-build"]
+background = ["dep:serde", "dep:shrimply-slang-build"]
 shaders = ["background", "ika-compositing/native"]
 webgpu = ["shaders", "ika-compositing/gpu"]
 
 [build-dependencies]
-serde_json = { workspace = true, optional = true }
 shrimply-slang-build = { workspace = true, optional = true }

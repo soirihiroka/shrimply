@@ -23,6 +23,7 @@ pub mod list_item;
 mod math;
 pub use math::{clipped, progress_bar};
 pub mod modal;
+pub use composition::PageTransition;
 mod property_row;
 pub use property_row::{PropertyLayout, PropertyRow};
 mod recycled_list;

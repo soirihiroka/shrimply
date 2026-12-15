@@ -9,6 +9,7 @@ uint sample_clamped(StructuredBuffer<uint> input, uint w, uint h, float x, float
   return input[sy * w + sx];
 }
 
+[ForceInline]
 float2 center_px(uint w, uint h, Vec2 c) {
   return float2(c.x * float(w - 1u), c.y * float(h - 1u));
 }

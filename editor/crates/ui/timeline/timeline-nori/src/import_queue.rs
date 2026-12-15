@@ -253,9 +253,10 @@ mod desktop {
     use super::*;
     use crate::{
         external_content::OwnedFile,
-        project::{Asset, AssetOrigin, AssetSnapshot, CanvasSize},
+        project::{Asset, AssetOrigin, AssetSnapshot},
     };
     use shrimply_editing_api::imports;
+    use shrimply_project_document::project::ProjectChanges;
     use shrimply_resource_pipeline::{CancelToken, process::ProcessTask};
     use shrimply_timeline_edit::{TrackKey, TrackKind};
     use std::{
@@ -306,11 +307,12 @@ mod desktop {
         }
     }
 
-    struct Inspection {
-        path: PathBuf,
-        job: Arc<ProcessTask<Arc<import::MediaInfo>>>,
-        info: Option<Arc<import::MediaInfo>>,
-    }
+    type Inspection = Arc<ProcessTask<Arc<import::MediaInfo>>>;
+    type EbiBundle = (
+        imports::PreparedEdit,
+        ProjectChanges,
+        Vec<import::MediaInfo>,
+    );
 
     struct PendingBatch {
         batch: BatchId,
@@ -329,9 +331,9 @@ mod desktop {
             job: ProcessTask<PreparedFiles>,
         },
         Inspecting {
-            inspections: Vec<Inspection>,
-            owned_files: Vec<OwnedFile>,
-            source_deletions: Vec<SourceDeletion>,
+            prepared: PreparedFiles,
+            inspections: Vec<Option<Inspection>>,
+            bundle: Option<(PathBuf, ProcessTask<EbiBundle>)>,
         },
         ProjectFile {
             project_path: PathBuf,
@@ -348,6 +350,7 @@ mod desktop {
 
     #[derive(Default)]
     struct InspectedBatch {
+        bundle: Option<(imports::PreparedEdit, ProjectChanges)>,
         files: Vec<InspectedFile>,
         owned_files: Vec<OwnedFile>,
         source_deletions: Vec<SourceDeletion>,
@@ -426,7 +429,7 @@ mod desktop {
     }
 
     impl Phase {
-        fn new(paths: Vec<PathBuf>, canvas_size: CanvasSize, default_duration: Time) -> Self {
+        fn new(paths: Vec<PathBuf>, project: &Project, default_duration: Time) -> Self {
             if paths
                 .iter()
                 .any(|path| import::file_kind(path) == Some(import::FileKind::RemuxToMp4))
@@ -438,33 +441,45 @@ mod desktop {
                         paths,
                         ..Default::default()
                     },
-                    canvas_size,
+                    project,
                     default_duration,
                 )
             }
         }
 
-        fn inspect(
-            prepared: PreparedFiles,
-            canvas_size: CanvasSize,
-            default_duration: Time,
-        ) -> Self {
-            Self::Inspecting {
-                inspections: prepared
-                    .paths
-                    .into_iter()
-                    .map(|path| Inspection {
-                        job: import::request_inspection(
+        fn inspect(prepared: PreparedFiles, project: &Project, default_duration: Time) -> Self {
+            // Resolve each Ebi bundle once, including drawing-only dependencies.
+            // All Ebi entries share one draft so their project prefixes cannot collide.
+            let mut ebi = Vec::new();
+            let inspections = prepared
+                .paths
+                .iter()
+                .map(|path| {
+                    if imports::is_ebi(path) {
+                        ebi.push(path.clone());
+                        None
+                    } else {
+                        Some(import::request_inspection(
                             path.clone(),
-                            canvas_size,
+                            project.canvas_size,
                             default_duration,
-                        ),
-                        path,
-                        info: None,
-                    })
-                    .collect(),
-                owned_files: prepared.owned_files,
-                source_deletions: prepared.source_deletions,
+                        ))
+                    }
+                })
+                .collect();
+            let bundle = (!ebi.is_empty()).then(|| {
+                let draft = project.clone();
+                let path = project::active_project_path();
+                let target = path.clone();
+                let job = shrimply_dependency_queue::enqueue_setup("Import Ebi files", move |_| {
+                    imports::prepare_ebi_assets(&draft, &ebi, &target, default_duration)
+                });
+                (path, job)
+            });
+            Self::Inspecting {
+                prepared,
+                inspections,
+                bundle,
             }
         }
 
@@ -510,32 +525,33 @@ mod desktop {
                         Ok(files) => files,
                         Err(error) => return Some(Err(error)),
                     };
-                    *self = Self::inspect(prepared, project.canvas_size, default_duration);
+                    *self = Self::inspect(prepared, project, default_duration);
                 }
                 Self::Inspecting { .. } => {}
             }
-            let Self::Inspecting { inspections, .. } = self else {
+            let Self::Inspecting {
+                inspections,
+                bundle,
+                ..
+            } = self
+            else {
                 unreachable!("prepared import must be inspecting");
             };
-            for inspection in inspections {
-                if inspection.info.is_some() {
-                    continue;
+            if let Some((path, job)) = bundle {
+                if *path != project::active_project_path() {
+                    return Some(Err(
+                        "The project changed while the file drop was pending".into()
+                    ));
                 }
-                match inspection.job.result()? {
-                    Ok(info) => {
-                        if info.source.path() != inspection.path {
-                            return Some(
-                                Err("Media inspection returned a different source".into()),
-                            );
-                        }
-                        inspection.info = Some(info);
-                    }
-                    Err(error) => {
-                        return Some(Err(format!("{}: {error}", inspection.path.display())));
-                    }
+                if !job.has_result() {
+                    return None;
                 }
             }
-            Some(Ok(()))
+            inspections
+                .iter()
+                .flatten()
+                .all(|job| job.has_result())
+                .then_some(Ok(()))
         }
 
         fn into_inspected(
@@ -544,24 +560,48 @@ mod desktop {
         ) -> (Vec<PathBuf>, Result<InspectedBatch, String>) {
             match self {
                 Self::Inspecting {
+                    prepared,
                     inspections,
-                    owned_files,
-                    source_deletions,
+                    bundle,
                 } => {
-                    let paths = inspections.iter().map(|item| item.path.clone()).collect();
-                    let batch = status.map(|()| InspectedBatch {
-                        files: inspections
-                            .into_iter()
-                            .map(|item| InspectedFile {
-                                info: item.info.expect("completed inspection has media info"),
+                    let batch = status.and_then(|()| {
+                        let (bundle, mut ebi) = if let Some((_, job)) = bundle {
+                            let (edit, changes, files) =
+                                job.try_take().expect("completed Ebi inspection")?;
+                            (Some((edit, changes)), files.into_iter())
+                        } else {
+                            (None, Vec::new().into_iter())
+                        };
+                        let mut files = Vec::with_capacity(inspections.len());
+                        for (path, job) in prepared.paths.iter().zip(inspections) {
+                            let info = if let Some(job) = job {
+                                let info = job
+                                    .result()
+                                    .expect("completed inspection")
+                                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                                if info.source.path() != path {
+                                    return Err(
+                                        "Media inspection returned a different source".into()
+                                    );
+                                }
+                                info
+                            } else {
+                                Arc::new(ebi.next().expect("inspected Ebi file"))
+                            };
+                            files.push(InspectedFile {
+                                info,
                                 project_stamp: None,
                                 sync_source: None,
-                            })
-                            .collect(),
-                        owned_files,
-                        source_deletions,
+                            });
+                        }
+                        Ok(InspectedBatch {
+                            files,
+                            bundle,
+                            owned_files: prepared.owned_files,
+                            source_deletions: prepared.source_deletions,
+                        })
                     });
-                    (paths, batch)
+                    (prepared.paths, batch)
                 }
                 Self::ProjectFile { preparation, .. } => {
                     let batch = status.map(|()| {
@@ -656,7 +696,7 @@ mod desktop {
                 AssetOrigin::Imported,
                 destination,
                 default_duration,
-                Phase::new(paths, project.canvas_size, default_duration),
+                Phase::new(paths, project, default_duration),
             ))
         }
 
@@ -706,7 +746,7 @@ mod desktop {
                 AssetOrigin::Imported,
                 dest,
                 default_duration,
-                Phase::new(paths, project.canvas_size, default_duration),
+                Phase::new(paths, project, default_duration),
             ))
         }
 
@@ -800,10 +840,12 @@ mod desktop {
                 "import-media"
             };
             let (paths, prepared) = phase.into_inspected(status);
-            let mut ebi_imports = Vec::new();
             let result = prepared.and_then(|mut prepared| {
                 if destination.sync_sources {
                     for file in &mut prepared.files {
+                        if file.info.project_file.is_some() {
+                            continue;
+                        }
                         let backing = file.info.source.path();
                         let (source, original) = match prepared
                             .source_deletions
@@ -819,14 +861,22 @@ mod desktop {
                         ));
                     }
                 }
-                let (candidate, imported) = apply_inspected_files(
-                    project,
-                    destination,
-                    &origin,
-                    prepared.files,
-                    &mut ebi_imports,
-                )?;
-                project::commit_edit_checked(&candidate, label)?;
+                let staged = if let Some((mut edit, changes)) = prepared.bundle {
+                    edit.rebase_import(project, changes)?;
+                    Some(edit)
+                } else {
+                    None
+                };
+                let base = staged.as_ref().map_or(&*project, |edit| &edit.project);
+                let (candidate, imported) =
+                    apply_inspected_files(base, destination, &origin, prepared.files)?;
+                let candidate = if let Some(mut edit) = staged {
+                    edit.project = candidate;
+                    edit.commit(label)?
+                } else {
+                    project::commit_edit_checked(&candidate, label)?;
+                    candidate
+                };
                 let duration = candidate.duration();
                 *project = candidate;
                 for file in prepared.owned_files {
@@ -840,11 +890,6 @@ mod desktop {
                 );
                 Ok((imported, duration))
             });
-            if result.is_err() {
-                for stage in ebi_imports.iter_mut().rev() {
-                    stage.discard_promoted();
-                }
-            }
             Some(Completion {
                 batch,
                 paths,
@@ -954,7 +999,6 @@ mod desktop {
         destination: Destination,
         origin: &AssetOrigin,
         files: Vec<InspectedFile>,
-        ebi_imports: &mut Vec<imports::PreparedEdit>,
     ) -> Result<(Project, import::ImportResult), String> {
         let registered_batch = files.iter().any(|file| file.project_stamp.is_some());
         let mut candidate = project.clone();
@@ -975,19 +1019,8 @@ mod desktop {
                  sync_source,
              }| {
                 let registered = project_stamp.is_some();
-                let info = if !registered && info.visual_kind == Some(import::VisualMediaKind::Ebi)
-                {
-                    let (mut assets, registered) = imports::prepare_ebi_asset(
-                        std::mem::take(candidate),
-                        info.source.path(),
-                        &project::active_project_path(),
-                        info.duration,
-                    )?;
-                    assets.promote()?;
-                    *candidate = assets.project.clone();
-                    ebi_imports.push(assets);
-                    Arc::new(registered)
-                } else if !registered
+                let info = if !registered
+                    && info.project_file.is_none()
                     && info.caption_cues.is_empty()
                     && (sync_source.is_some() || *origin != AssetOrigin::Imported)
                 {
