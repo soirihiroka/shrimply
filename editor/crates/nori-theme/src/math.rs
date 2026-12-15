@@ -132,6 +132,22 @@ pub const GLASS_LIFT: Timing = Timing {
     easing: |t| glass_progress(GLASS_LIFT_SETTLE.mul_f64(t), GLASS_PERIOD, 0.75),
 };
 
+/// A press starts on the first native animation sample. A release
+/// retargets the moving face without waiting for another lift.
+pub const GLASS_LIFT_IN: Timing = Timing {
+    duration: GLASS_LIFT_SETTLE.saturating_add(SLIDER_START),
+    easing: |t| {
+        glass_progress(
+            GLASS_LIFT_IN
+                .duration
+                .mul_f64(t)
+                .saturating_sub(SLIDER_START),
+            GLASS_PERIOD,
+            0.75,
+        )
+    },
+};
+
 fn glass_progress(elapsed: Duration, period: Duration, damping: f64) -> f64 {
     glass_spring((0., 0.), 1., elapsed, phase_per_tick(period), damping).0
 }
@@ -232,34 +248,125 @@ fn phase_per_tick(period: Duration) -> f64 {
     std::f64::consts::TAU / (period * GLASS_HZ).as_secs_f64()
 }
 
+const SLIDER_PHASE: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const SLIDER_SETTLE: Duration = Duration::from_millis(150);
+// From rest the first visible motion trails an in-flight retarget by
+// about four simulation ticks in paired 2× display captures.
+const SLIDER_START_TICKS: u32 = 4;
+const SLIDER_START: Duration =
+    Duration::from_nanos(SLIDER_START_TICKS as u64 * 1_000_000_000 / GLASS_HZ as u64);
+
 /// Residual fraction of a slider step. LiftLayer travels 78.9529% in five
 /// ticks and 97.2041% in ten, independently of control size and lift.
 pub fn glass_slider_lag(elapsed: Duration) -> f32 {
-    if elapsed >= Duration::from_millis(150) {
+    if elapsed >= SLIDER_SETTLE {
         return 0.;
     }
-    glass_spring((1., 0.), 0., elapsed, std::f64::consts::FRAC_1_SQRT_2, 1.).0 as f32
+    glass_spring((1., 0.), 0., elapsed, SLIDER_PHASE, 1.).0 as f32
+}
+
+fn spring_tick(state: &mut (f64, f64), target: f64, phase: f64, damping: f64) {
+    let (x, velocity) = state;
+    *x += *velocity;
+    *velocity += phase * phase * (target - *x) - 2. * damping * phase * *velocity;
+}
+
+fn glass_ticks(elapsed: Duration) -> u32 {
+    (elapsed.as_secs_f64() * f64::from(GLASS_HZ)).round() as u32
+}
+
+/// Deformation and pivot of the moving slider face, in units of its resting size.
+#[derive(Default)]
+pub struct GlassSliderMotion {
+    tick: u32,
+    changed: Option<u32>,
+    lag: (f64, f64),
+    drive: [Vec2; 3],
+    stretch: (f64, f64),
+    pivot: (f64, f64),
+}
+
+impl GlassSliderMotion {
+    pub fn push(&mut self, delta: f32) {
+        if self.changed.is_none() {
+            self.tick = self.tick.saturating_add(SLIDER_START_TICKS);
+        }
+        self.lag.0 += f64::from(delta);
+        self.changed = Some(self.tick);
+        // Stretch follows total travel. Pivot changes sign on reversal.
+        self.drive[0] += Vec2::new(delta.abs(), delta);
+    }
+
+    pub fn release(&mut self) {
+        self.drive = Default::default();
+    }
+
+    /// Elapsed time is measured from the first event, including when
+    /// several input samples arrive before the next paint.
+    pub fn advance(&mut self, elapsed: Duration, travel: f32) {
+        let end = glass_ticks(elapsed);
+        if end <= self.tick {
+            return;
+        }
+        if self.changed.is_none_or(|last| end - last >= GLASS_HZ) {
+            *self = Self {
+                tick: end,
+                ..Self::default()
+            };
+            return;
+        }
+        // Fit to LiftLayer and CASDFElementLayer step responses over 4–220 pt.
+        // Each movement contributes u(1-u) exp(-2u) at normalized age u.
+        // Integrate their sum before saturation so coalescing a drag does
+        // not independently saturate every input sample.
+        const CROSSING: Duration = Duration::from_millis(94);
+        const LIMIT: f32 = 0.168;
+        const GAIN: f32 = 0.049;
+        let step = 1. / (CROSSING * GLASS_HZ).as_secs_f32();
+        let decay = (-2. * step).exp();
+        let phase = phase_per_tick(Duration::from_millis(444));
+        let [mass, first, second] = &mut self.drive;
+        // The fitted response starts 5 ms into the drive.
+        let mid = Duration::from_millis(5).div_duration_f32(CROSSING);
+        let gain = (-2. * mid).exp() * GAIN * travel / LIMIT;
+        for _ in self.tick..end {
+            spring_tick(&mut self.lag, 0., SLIDER_PHASE, 1.);
+            // Track the first two moments of the decaying impulse train.
+            let force = (*first * (1. - 2. * mid) - *second + *mass * (mid * (1. - mid))) * gain;
+            let target = |x: f32| f64::from(LIMIT * x.tanh());
+            spring_tick(&mut self.stretch, target(force.x), phase, 0.554);
+            spring_tick(&mut self.pivot, target(force.y), phase, 0.554);
+            *second = (*second + (*first * 2. + *mass * step) * step) * decay;
+            *first = (*first + *mass * step) * decay;
+            *mass *= decay;
+        }
+        self.tick = end;
+    }
+
+    pub fn sample(&self) -> Option<(Vec2, f32)> {
+        let age = self.tick - self.changed?;
+        let lag = if age >= glass_ticks(SLIDER_SETTLE) {
+            0.
+        } else {
+            self.lag.0 as f32
+        };
+        Some((Vec2::new(self.stretch.0 as f32, self.pivot.0 as f32), lag))
+    }
 }
 
 /// Integrate the sampled macOS spring at its native 300 Hz, independent of
 /// display refresh. Velocity is measured in displacement per simulation tick.
 fn glass_spring(
-    (mut x, mut velocity): (f64, f64),
+    mut state: (f64, f64),
     target: f64,
     elapsed: Duration,
     phase: f64,
     damping: f64,
 ) -> (f64, f64) {
-    let stiffness = phase * phase;
-    let drag = 2. * damping * phase;
-    let steps = (elapsed.min(GLASS_PRESS_SETTLE) * GLASS_HZ)
-        .as_secs_f64()
-        .round() as u32;
-    for _ in 0..steps {
-        x += velocity;
-        velocity += stiffness * (target - x) - drag * velocity;
+    for _ in 0..glass_ticks(elapsed.min(GLASS_PRESS_SETTLE)) {
+        spring_tick(&mut state, target, phase, damping);
     }
-    (x, velocity)
+    state
 }
 
 /// Position and velocity at a change of direction. A new press can

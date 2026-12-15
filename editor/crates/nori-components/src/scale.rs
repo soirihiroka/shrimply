@@ -222,7 +222,11 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             frame.theme.scale_style(0., 0.).detail,
             ThumbDetail::Glass(_)
         ) {
-            nori_theme::GLASS_LIFT
+            if state.pressed {
+                nori_theme::GLASS_LIFT_IN
+            } else {
+                nori_theme::GLASS_LIFT
+            }
         } else {
             motion
         };

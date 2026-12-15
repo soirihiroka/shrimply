@@ -196,6 +196,7 @@ pub(crate) struct JellyState {
     movements: Vec<(Instant, f32)>,
     release: Option<Rebound>,
     released_at: Option<Instant>,
+    slider: Option<(Instant, nori_theme::GlassSliderMotion)>,
 }
 
 struct Rebound {
@@ -206,9 +207,9 @@ struct Rebound {
 
 impl Rebound {
     // Successive release peaks retain 11.5% of the previous amplitude.
-    fn sample(&self, now: Instant, slider: bool) -> (Vec2, Vec2) {
+    fn sample(&self, now: Instant) -> (Vec2, Vec2) {
         let t = now.saturating_duration_since(self.start).as_secs_f32();
-        let half_period = if slider { 0.260 } else { 0.266 };
+        let half_period = 0.266;
         let omega = std::f32::consts::PI / half_period;
         let decay = -0.115_f32.ln() / half_period;
         let (sin, cos) = (omega * t).sin_cos();
@@ -227,6 +228,7 @@ impl JellyState {
             movements: Vec::new(),
             release: None,
             released_at: None,
+            slider: None,
         }
     }
 
@@ -240,83 +242,96 @@ impl JellyState {
         }
     }
 
-    pub fn release(&mut self, now: Instant) {
-        self.released_at = Some(now);
+    pub fn release(&mut self, now: Instant, slider: bool) {
+        if slider {
+            // Only nonzero deltas are enqueued by update. A zero impulse
+            // ends the drive in event order, even on a re-grab before paint.
+            self.movements.push((now, 0.));
+        } else {
+            self.released_at = Some(now);
+        }
     }
 
     pub fn step(&mut self, travel: f32, now: Instant, slider: bool) -> (HandleMotion, bool) {
-        // Retarget once at the input timestamp, even if up and the next
-        // down arrive before the next paint.
+        if slider {
+            return self.slider_motion(travel, now);
+        }
         if let Some(end) = self.released_at.take() {
-            let (_, deformation, velocity) = self.sample(travel, end, slider);
+            let (deformation, velocity) = self.switch_motion(travel, end);
             self.release = Some(Rebound {
                 start: end,
                 deformation,
                 velocity,
             });
         }
-        let (lag, deformation, _) = self.sample(travel, now, slider);
-        // Wide sliders can pivot more than a fifth of the resting
-        // half-width on reversal. Keep the tighter switch travel limits.
-        let pose = if slider {
-            deformation.clamp(Vec2::splat(-0.25), Vec2::splat(0.25))
-        } else {
-            deformation.clamp(Vec2::splat(-0.15), vec2(0.10, 0.15))
-        };
+        let (deformation, _) = self.switch_motion(travel, now);
+        let pose = deformation.clamp(Vec2::splat(-0.15), vec2(0.10, 0.15));
         let motion = HandleMotion {
             stretch: pose.x,
             pivot: pose.y,
-            lag,
+            lag: 0.,
         };
         (motion, !self.movements.is_empty() || self.release.is_some())
     }
 
-    fn sample(&mut self, travel: f32, now: Instant, slider: bool) -> (f32, Vec2, Vec2) {
+    fn slider_motion(&mut self, travel: f32, now: Instant) -> (HandleMotion, bool) {
+        if self.slider.is_none()
+            && let Some(&(first, _)) = self.movements.first()
+        {
+            self.slider = Some((first, Default::default()));
+        }
+        let Some((origin, spring)) = self.slider.as_mut() else {
+            return (HandleMotion::default(), false);
+        };
+        for (start, delta) in self.movements.drain(..) {
+            spring.advance(start.saturating_duration_since(*origin), travel);
+            if delta == 0. {
+                spring.release();
+            } else {
+                spring.push(delta);
+            }
+        }
+        spring.advance(now.saturating_duration_since(*origin), travel);
+        let Some((pose, lag)) = spring.sample() else {
+            self.slider = None;
+            return (HandleMotion::default(), false);
+        };
+        (
+            HandleMotion {
+                stretch: pose.x,
+                pivot: pose.y,
+                lag,
+            },
+            true,
+        )
+    }
+
+    fn switch_motion(&mut self, travel: f32, now: Instant) -> (Vec2, Vec2) {
         if self.release.as_ref().is_some_and(|r| {
             now.saturating_duration_since(r.start) >= std::time::Duration::from_millis(800)
         }) {
             self.release = None;
         }
-        let mut lag = 0.;
         // X is the stretch. Y is the signed translation about the leading
         // edge. They respond in opposite directions during a reversal.
         let (mut deformation, mut velocity) = self
             .release
             .as_ref()
-            .map_or((Vec2::ZERO, Vec2::ZERO), |r| r.sample(now, slider));
+            .map_or((Vec2::ZERO, Vec2::ZERO), |r| r.sample(now));
         self.movements.retain(|&(start, delta)| {
             let Some(age) = now.checked_duration_since(start) else {
                 return true;
             };
             let elapsed = age.as_secs_f32();
-            let (peak, end) = if slider { (0.10, 0.60) } else { (0.08, 0.50) };
+            let (peak, end) = (0.08, 0.50);
             if elapsed >= end {
                 return false;
             }
-            let residual = if slider {
-                nori_theme::glass_slider_lag(age)
-            } else {
-                0.
-            };
-            lag += delta * residual;
             if self.release.as_ref().is_some_and(|r| start <= r.start) {
-                // This impulse's deformation is in the rebound already.
-                return residual != 0.;
+                return false;
             }
-            // Fit the two measured peaks. A single large slider jump
-            // saturates sooner than a series of smaller steps.
-            let distance = delta.abs() * travel;
-            let (grow, squeeze) = if slider {
-                (
-                    0.07 * (distance / 40.).tanh(),
-                    -0.16 * (distance / 115.).tanh(),
-                )
-            } else {
-                (
-                    0.053 * distance / SWITCH_SPAN,
-                    -0.042 * distance / SWITCH_SPAN,
-                )
-            };
+            let distance = delta.abs() * travel / SWITCH_SPAN;
+            let (grow, squeeze) = (0.053 * distance, -0.042 * distance);
             let (from, to, t, duration) = if elapsed < peak {
                 (0., grow, elapsed, peak)
             } else if elapsed < 0.30 {
@@ -335,7 +350,7 @@ impl JellyState {
         }) {
             self.release = None;
         }
-        (lag, deformation, velocity)
+        (deformation, velocity)
     }
 }
 

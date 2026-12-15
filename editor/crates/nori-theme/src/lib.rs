@@ -14,10 +14,11 @@ pub use colors::Colors;
 pub use resolved::ResolvedTheme;
 mod math;
 pub use math::{
-    EDGE_BOUNCE_PEAK, GLASS_DRAIN, GLASS_LIFT, GLASS_PRESS_SETTLE, GLASS_TRACK, GlassMotion,
-    OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, SWITCH_LIFT, edge_bounce, glass_slider_lag,
-    glass_switch_track, glass_track_layers, loading_indicator, overshoot_distance,
-    refresh_spin_progress, rubber_band, rubber_band_inverse, scroll_stretch, stretch_impulse,
+    EDGE_BOUNCE_PEAK, GLASS_DRAIN, GLASS_LIFT, GLASS_LIFT_IN, GLASS_PRESS_SETTLE, GLASS_TRACK,
+    GlassMotion, GlassSliderMotion, OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE,
+    SWITCH_LIFT, edge_bounce, glass_slider_lag, glass_switch_track, glass_track_layers,
+    loading_indicator, overshoot_distance, refresh_spin_progress, rubber_band, rubber_band_inverse,
+    scroll_stretch, stretch_impulse,
 };
 mod presets;
 mod scale;

@@ -763,7 +763,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             } else if (dragged || slider)
                 && let Some(jelly) = &mut entry.jelly
             {
-                jelly.release(Instant::now());
+                jelly.release(Instant::now(), slider);
             }
         }
         if let Some(button) = previous.and_then(|action| self.button_mut(depth, action)) {

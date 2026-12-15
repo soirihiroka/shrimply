@@ -39,12 +39,17 @@ impl Slider {
         let travel = self.travel;
         let origin = position[axis];
         let on_thumb = self.thumb.size().min_element() > 0. && self.thumb.contains(position);
-        // Absolute drags use the actual track origin, even when the initial
-        // press is in the margin just beyond one end of the painted rail.
-        let (origin, start) = if on_thumb {
+        // Recover a whole-point grab offset only when it reproduces the
+        // stored fraction exactly. Otherwise keep the subpoint offset.
+        let distance = origin - self.start - self.fraction * travel;
+        let anchor = self.start + distance.round();
+        let anchored =
+            ((f64::from(origin) - f64::from(anchor)) / f64::from(travel)) as f32 == self.fraction;
+        let (origin, start) = if on_thumb && (shift || !anchored) {
             (origin, self.fraction)
+        } else if on_thumb {
+            (anchor, 0.)
         } else if shift {
-            let distance = origin - self.start - self.fraction * travel;
             (
                 origin,
                 (self.fraction + page * distance.signum()).clamp(0., 1.),
@@ -60,7 +65,11 @@ impl Slider {
             fine: shift && on_thumb,
             page: shift && !on_thumb,
             initial_fraction: self.fraction,
-            live_fraction: self.follow_pointer.then_some(start),
+            live_fraction: self.follow_pointer.then_some(if on_thumb {
+                self.fraction
+            } else {
+                start
+            }),
         }
     }
 }
@@ -74,9 +83,21 @@ impl SliderDrag {
         if self.page {
             return self.start;
         }
-        let delta = (position[self.axis] - self.origin) / self.travel;
-        // GtkRange keeps the grab offset and uses quarter speed for scales.
-        let value = (self.start + if self.fine { delta * 0.25 } else { delta }).clamp(0., 1.);
+        // Preserve the grab offset and use quarter speed for fine adjustment.
+        let speed = if self.fine { 0.25 } else { 1. };
+        let distance = (f64::from(position[self.axis]) - f64::from(self.origin)) * speed;
+        let travel = f64::from(self.travel);
+        // Preserve exact stops even if projecting the stored fraction back
+        // to points loses a bit. Compare in the original fraction's precision.
+        let stop = if distance > 0. { 1. } else { 0. };
+        let value = if distance == 0. {
+            self.start
+        } else if ((stop * travel - distance) / travel) as f32 == self.start {
+            stop as f32
+        } else {
+            let grab = f64::from(self.start * self.travel);
+            ((grab + distance) / travel).clamp(0., 1.) as f32
+        };
         if let Some(fraction) = &mut self.live_fraction {
             *fraction = value;
         }
