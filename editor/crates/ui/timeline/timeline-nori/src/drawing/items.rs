@@ -149,6 +149,12 @@ pub fn draw_video_clip_full(
         y,
         true,
     );
+    // Only root clips participate in cue hit testing.
+    if address.is_root()
+        && let Some(events) = events
+    {
+        crate::cues::draw(draw, item.id, item.into(), &events.index.cues, y);
+    }
     if !matches!(
         item.content,
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
@@ -273,7 +279,6 @@ pub fn draw_source_events(
     let mut timing = crate::project::GeneratedEventTiming::from(item);
     timing.start = start;
     timing.end = end;
-    crate::cues::draw(draw, item.id, timing, &events.index.cues, y);
     let top = (y + 2.0) as f32;
     let bottom = (y + TRACK_HEIGHT - 2.0) as f32;
     let segments = std::iter::from_fn(|| {

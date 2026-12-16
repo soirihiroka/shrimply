@@ -98,6 +98,9 @@ pub(super) fn schedule(
     let sources = sources
         .iter()
         .map(|source| {
+            if !context.animation.tracks.contains_key(&source.id) {
+                return Ok(source.clone());
+            }
             context
                 .animation
                 .sample_element(source, *context.cursor)
