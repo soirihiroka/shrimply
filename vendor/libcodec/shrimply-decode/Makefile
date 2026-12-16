@@ -3,6 +3,7 @@ FF := $(ROOT)/external/ffmpeg
 OUT := $(ROOT)/target/h264
 WEB := $(OUT)/browser-run
 CARGO ?= cargo
+BUN ?= bun
 export CARGO_TARGET_DIR := $(OUT)/rust
 FFFLAGS := --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avformat --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample --enable-decoder=h264,hevc,vp8,vp9
 WASM := wasm32-unknown-unknown
@@ -48,7 +49,11 @@ $(WEB)/front.js: $(OUT)/threaded-fast/objects $(OUT)/threaded-fast/simd.o Makefi
 	mkdir -p $(WEB)
 	emcc -O3 -msimd128 -pthread -sPTHREAD_POOL_SIZE=12 -sINITIAL_MEMORY=536870912 $(addprefix $(OUT)/threaded-fast/,$(OBJECTS) simd.o) $(AV1_SPLIT) $(OUT)/threaded-fast/libavcodec/libavcodec.a $(OUT)/threaded-fast/libavutil/libavutil.a $(OUT)/threaded-fast/dav1d/src/libdav1d.a -sMODULARIZE=1 -sEXPORT_ES6=1 -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free -o $@
 
-wasm: Cargo.lock $(WEB)/front.js
+$(WEB)/webcodecs.js: ../shrimply-video-codec/src/webcodecs.ts
+	mkdir -p $(WEB)
+	$(BUN) build $< --target browser --format esm --outfile "$@"
+
+wasm: Cargo.lock $(WEB)/front.js $(WEB)/webcodecs.js
 	$(CARGO) build --lib --release --target $(WASM)
 	$(BINDGEN) --target web --out-dir $(WEB) $(CARGO_TARGET_DIR)/$(WASM)/release/shrimply_decode.wasm
 

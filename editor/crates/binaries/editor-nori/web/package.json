@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "biome check . && biome lint ../../../ika/crates/ika-video/web/worker.ts && tsc -p tsconfig.decode.json",
+    "lint": "biome check . && biome lint ../../../ika/crates/ika-video/web/worker.ts ../../../../../vendor/libcodec/shrimply-video-codec/src/webcodecs.ts && tsc -p tsconfig.decode.json",
     "check": "bun run lint && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit"
   },
   "devDependencies": {

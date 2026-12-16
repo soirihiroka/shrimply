@@ -85,6 +85,13 @@ fn grain_word(index_word:u32) -> u32 {
     return packed;
 }
 
+// Plain I420 has no AV1 tables after the planes. Bit 2 of the header
+// bypasses grain synthesis for the browser's WebCodecs output.
+fn frame_word(index_word:u32) -> u32 {
+    if ((src[3]&4u)!=0u) {return src[index_word+4u];}
+    return grain_word(index_word);
+}
+
 // One packed word of each chroma plane covers eight by two luma pixels.
 // Apply grain before conversion without materializing an intermediate image.
 @group(0) @binding(1) var rgba: texture_storage_2d<rgba8unorm, write>;
@@ -96,8 +103,8 @@ fn grain_rgba(@builtin(global_invocation_id) id:vec3u) {
     if (xy.x>=w || xy.y>=src[2]) {return;}
     let size=w*src[1];
     let chroma=size/4u+id.y*(w/8u)+id.x;
-    let u=grain_word(chroma);
-    let v=grain_word(chroma+size/16u);
+    let u=frame_word(chroma);
+    let v=frame_word(chroma+size/16u);
     let full=(src[3]&1u)!=0u;
     let bt601=(src[3]&2u)!=0u;
     let kr=select(0.2126,0.299,bt601);
@@ -106,7 +113,7 @@ fn grain_rgba(@builtin(global_invocation_id) id:vec3u) {
         for (var half_word=0u;half_word<2u;half_word++) {
             let x=xy.x+half_word*4u;
             let y=xy.y+row;
-            let luma=grain_word((y*w+x)/4u);
+            let luma=frame_word((y*w+x)/4u);
             for (var i=0u;i<4u;i++) {
                 let shift=(half_word*2u+i/2u)*8u;
                 let uv=(vec2f((vec2u(u,v)>>vec2u(shift))&vec2u(255))-128.0)/select(224.0,255.0,full);

@@ -15,6 +15,7 @@ JOBS ?= $(shell getconf _NPROCESSORS_ONLN)
 
 # Keep the player-only worker free of export codecs.
 ifeq ($(EDITOR_EXPORT),1)
+OPTIMIZATIONS := --enable-small --disable-asm --disable-inline-asm
 PREFIX := $(BUILD)/prefix
 MODULE := ika-encode
 REQUIRED := $(addsuffix _ENCODER,LIBX264 LIBX265 LIBVPX_VP8 LIBVPX_VP9 LIBAOM_AV1 PRORES_KS PNG APNG GIF FFV1 QTRLE MOVTEXT AAC FLAC PCM_S16LE LIBOPUS LIBVORBIS LIBMP3LAME)
@@ -32,6 +33,8 @@ LIBS := -L$(PREFIX)/lib -lx264 -lx265 -lvpx -laom -lopus -lvorbisenc -lvorbis -l
 ARCHIVES := libavfilter/libavfilter.a libswresample/libswresample.a $(ARCHIVES)
 SOURCES := $(addprefix $(dir $(LIBCODEC_WEB)),web_mux.c web_tempo.c)
 else
+# Keep size tuning in the offline encoder. The decoder runs on playback deadlines.
+OPTIMIZATIONS := --enable-simd128 --disable-debug
 MODULE := ika-ffmpeg
 REQUIRED := APNG_DECODER
 RUNTIME := -sENVIRONMENT=worker -sMAXIMUM_MEMORY=268435456 -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536
@@ -56,11 +59,11 @@ $(BUILD)/configured: $(FFMPEG_INPUTS) Makefile
 	mkdir -p "$(BUILD)"
 	cd "$(BUILD)" && "$(FFMPEG)/configure" \
 		--arch=wasm32 --target-os=none --enable-cross-compile --cc="$(EMCC)" \
-		--ar=emar --ranlib=emranlib --nm=emnm --disable-asm --disable-inline-asm \
+		--ar=emar --ranlib=emranlib --nm=emnm $(OPTIMIZATIONS) \
 		--disable-everything --disable-autodetect --disable-programs --disable-doc \
 		--disable-avfilter --disable-avdevice --disable-swresample \
 		--disable-pthreads --disable-network --disable-runtime-cpudetect --enable-zlib \
-		--enable-small $(FLAGS) \
+		$(FLAGS) \
 		--extra-cflags="-msimd128 $(ZLIB_FLAGS)" --extra-ldflags="$(ZLIB_FLAGS)"
 	for feature in $(REQUIRED); do grep -qx "#define CONFIG_$${feature} 1" "$(BUILD)/config_components.h" || exit 1; done
 	touch "$@"
@@ -78,6 +81,6 @@ $(OUTPUT)/$(MODULE).js: $(SOURCES) Makefile $(BUILD)/archives
 		-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free \
 		-o "$@"
 
-$(OUTPUT)/ika-video-worker.js: web/worker.ts
+$(OUTPUT)/ika-video-worker.js: web/worker.ts $(dir $(LIBCODEC_WEB))webcodecs.ts
 	mkdir -p "$(OUTPUT)"
 	$(BUN) build web/worker.ts --target browser --format esm --outfile "$@"

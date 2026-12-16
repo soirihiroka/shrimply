@@ -104,7 +104,9 @@ API Front *front_open(uint8_t *stream, int w, int h, int mode, int threads, int 
     Front *f = av_mallocz(sizeof(*f));
     f->codec = avcodec_alloc_context3(decoder);
     f->codec->thread_count = threads;
-    f->codec->thread_type = FF_THREAD_SLICE;
+    // Real H.264 commonly has just one slice and delayed B pictures. Only
+    // the constrained reconstruction kernels require slice-local hooks.
+    f->codec->thread_type = kind == H264 && !mode ? FF_THREAD_FRAME : FF_THREAD_SLICE;
     f->codec->err_recognition = AV_EF_EXPLODE;
     f->codec->apply_cropping = 0;
     f->kind = kind;
@@ -119,9 +121,9 @@ API Front *front_open(uint8_t *stream, int w, int h, int mode, int threads, int 
     if (kind == HEVC) f->records = ((w+31)/32)*((h+31)/32)*6;
     if (kind == VP8) f->records = w*h/256;
     if (kind == VP9) f->records = ((w+63)/64)*((h+63)/64)*160;
-    f->codec->opaque = kind && !mode ? NULL : f;
+    f->codec->opaque = mode ? f : NULL;
     if (avcodec_open2(f->codec, decoder, NULL) < 0) abort();
-    if (kind != AV1 && threads > 1 && !(f->codec->active_thread_type & FF_THREAD_SLICE)) abort();
+    if (kind != AV1 && threads > 1 && !(f->codec->active_thread_type & f->codec->thread_type)) abort();
     f->frame = av_frame_alloc();
     f->packet = av_packet_alloc();
     f->stream = stream;
@@ -148,10 +150,10 @@ API uint32_t *front_data(Front *f) { return f->words; }
 // Only instrument the software baseline during validation.
 API int front_configure(Front *f, int software, int kernel) {
     f->kernel = kernel;
-    f->codec->opaque = software || (f->kind && !f->mode) ? NULL : f;
+    f->codec->opaque = software || !f->mode ? NULL : f;
     if (f->kind == VP8)
         f->codec->skip_loop_filter = f->codec->opaque ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
-    if (f->kind) return f->codec->thread_count;
+    if (f->kind || !f->mode) return f->codec->thread_count;
     int peak = f->workers;
     f->workers = 0;
     return peak;
@@ -212,11 +214,11 @@ static int decode(Front *f, uint32_t offset, int length, int reset)
         f->packet->size = length;
         if (avcodec_send_packet(f->codec, f->packet) < 0) abort();
     } else if (!f->draining) {
-        if (f->kind != AV1 || avcodec_send_packet(f->codec, NULL) < 0) abort();
+        if (avcodec_send_packet(f->codec, NULL) < 0) abort();
         f->draining = 1;
     }
     int status = avcodec_receive_frame(f->codec, f->frame);
-    if (f->kind == AV1 && length && status == AVERROR(EAGAIN)) return INT32_MIN;
+    if (length && status == AVERROR(EAGAIN)) return INT32_MIN;
     if (status < 0 ||
         f->frame->format != AV_PIX_FMT_YUV420P || f->frame->width != f->width ||
         f->frame->height != (f->kind >= VP8 ? f->visible : f->height) || f->frame->decode_error_flags) abort();

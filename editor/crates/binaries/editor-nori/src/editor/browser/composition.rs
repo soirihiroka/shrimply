@@ -530,7 +530,6 @@ impl Video {
         project: &Project,
         mut state: player_state::Snapshot,
         renderer: &mut GpuRenderer,
-        pixels: Vec2,
         parent: Option<&Video>,
     ) -> Result<&wgpu::TextureView, String> {
         self.requested = Some(state);
@@ -561,8 +560,10 @@ impl Video {
         }
         // Use project coordinates, independent of panel size, zoom and pan.
         let canvas = project.canvas_size;
-        let size = pixels.ceil().max(Vec2::ONE).as_uvec2().to_array();
-        let size = [size[0].min(canvas.width), size[1].min(canvas.height)];
+        let size = [canvas.width, canvas.height];
+        if size[0].max(size[1]) > renderer.device().limits().max_texture_dimension_2d {
+            return Err("Project canvas exceeds the GPU texture size limit".into());
+        }
         if shared.is_some() {
             self.release_decoder();
         }
@@ -735,12 +736,6 @@ impl Video {
         let scope_depth = if let Pass::Scope(address) = pass {
             Some(address.sequence_path().len())
         } else {
-            let size = project.canvas_size;
-            let [width, height] = canvas.size();
-            canvas.transform(Affine2::from_scale(vec2(
-                width as f32 / size.width as f32,
-                height as f32 / size.height as f32,
-            )));
             None
         };
         let mut frame = Composition {
@@ -820,7 +815,6 @@ impl Video {
                 .min_by_key(|(start, ..)| *start);
             if let Some((_, id, video, target, next)) = upcoming {
                 let decoder = self.decoder.get_or_insert_with(|| playback_decoder(gpu));
-                decoder.preview_scale = None;
                 decoder.prewarm(video, &id.to_string(), target, next.unwrap_or(target));
             }
         }
@@ -1596,7 +1590,6 @@ impl Composition<'_> {
                         else {
                             return Ok(());
                         };
-                        decoder.preview_scale = Some(canvas.pixel_scale().max_element());
                         let sample = match decoder.sample(video, &self.key, target, next, self.mode)
                         {
                             Ok(Some(sample)) => Ok(sample),

@@ -1,4 +1,4 @@
-//! Software WebCodecs transport. The baseline receives the original chunks.
+//! WebCodecs transport. The baseline receives the original chunks.
 //! The GPU grain path clears apply_grain and reuses the compressed tiles.
 //! Only the GPU leg stages every output. CPU validation copies the final
 //! picture after the timer, like the other software decoders.
@@ -14,6 +14,7 @@ extern "C" {
     fn chunk(handle: &JsValue, offset: u32, bytes: &[u8], key: bool, index: usize);
     fn submit(handle: &JsValue, offset: u32, last: bool, software: bool);
     async fn receive(handle: &JsValue, offset: u32, last: bool);
+    async fn discard(handle: &JsValue);
     async fn stage(handle: &JsValue, buffer: &JsValue) -> JsValue;
     async fn pause(ms: u32);
     fn dispose(handle: &JsValue);
@@ -75,7 +76,7 @@ impl Video {
     }
 
     // The last packet triggers a flush even on seeks shorter than the
-    // browser's frame delay. No packet beyond the target is submitted.
+    // browser's frame delay. A B picture may need a future reference.
     pub async fn next(&mut self, packets: &[Packet]) {
         while self.queued < packets.len().min(LOOKAHEAD) {
             let offset = packets[self.queued].offset;
@@ -124,16 +125,28 @@ impl Video {
         size as usize
     }
 
-    pub async fn range(&mut self, gpu: &mut Gpu, packets: &[Packet], seek: bool) {
-        for i in 0..packets.len() {
+    pub async fn range(
+        &mut self,
+        gpu: &mut Gpu,
+        packets: &[Packet],
+        target: Option<usize>,
+    ) -> usize {
+        let count = target.map_or(packets.len(), |i| i + 1);
+        for i in 0..count {
             self.next(&packets[i..]).await;
-            if !self.software && (!seek || i + 1 == packets.len()) {
+            if !self.software && target.is_none_or(|t| i == t) {
                 self.upload(gpu).await;
             }
+        }
+        let submitted = count + self.queued;
+        if self.queued > 0 {
+            discard(&self.handle).await;
+            self.queued = 0;
         }
         if !self.software {
             gpu.finish().await;
         }
+        submitted
     }
 
     // Separate 60 Hz delivery test. Hold decoded surfaces until their

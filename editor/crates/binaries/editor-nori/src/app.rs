@@ -856,6 +856,8 @@ pub(crate) struct WindowState {
     touch_scroll: nori::input::scroll::TouchScroll,
     trackpad: Option<nori_ui::scale::ScrollGesture<Action>>,
     cursor_hidden: bool,
+    #[cfg(target_arch = "wasm32")]
+    pointer_lock_granted: Option<bool>,
     touch_pointer: Option<u64>,
     touch_text: Option<ActiveTextTouch>,
     pub(crate) text_toolbar_bounds: Option<Rect>,
@@ -2578,6 +2580,11 @@ impl ApplicationHandler<Event> for App {
         _: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
+        // The pointermove starting a drag also bubbles as raw motion.
+        #[cfg(target_arch = "wasm32")]
+        if self.ui.pointer_lock_granted != Some(true) {
+            return;
+        }
         if self
             .ui
             .gesture

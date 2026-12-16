@@ -51,12 +51,13 @@ CODECS = ["h264", "hevc", "vp8", "vp9", "av1"]
 
 
 def encode(name, w, h, args):
-    key = f"aud=1:repeat-headers=1:keyint={args.gop}:min-keyint={args.gop}:scenecut=0:bframes=0:ref=1"
+    key = f"aud=1:repeat-headers=1:keyint={args.gop}:min-keyint={args.gop}:scenecut=0"
+    if args.codec != "h264" or args.modes != [12]:
+        key += ":bframes=0:ref=1"
     if args.codec == "h264":
-        params = (
-            key + ":weightp=0:8x8dct=0:constrained-intra=1:"
-            f"no-deblock=1:slices=6:cabac={int(not args.cavlc)}"
-        )
+        params = key + f":cabac={int(not args.cavlc)}"
+        if args.modes != [12]:
+            params += ":weightp=0:8x8dct=0:constrained-intra=1:no-deblock=1:slices=6"
         opts = ["libx264", "-preset", "veryfast", "-crf", "22", "-x264-params", params]
     elif args.codec == "hevc":
         params = (
@@ -175,18 +176,12 @@ def browser(name, params):
         command = [
             chrome,
             "--user-data-dir=" + profile,
-            "--ozone-platform=x11",
             "--window-position=-2000,-2000",
             "--no-first-run",
             "--disable-background-networking",
-            "--disable-accelerated-video-decode",
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
-            "--enable-unsafe-webgpu",
             "--enable-logging=stderr",
-            "--enable-features=Vulkan",
-            "--use-angle=vulkan",
-            "--ignore-gpu-blocklist",
             url,
         ]
         with (
@@ -255,18 +250,21 @@ def main():
             "results.csv" if args.codec == "h264" else f"{args.codec}.csv"
         )
     if args.modes is None:
-        args.modes = range(5) if args.codec == "h264" else [5]
+        if args.codec == "h264":
+            args.modes = [0] if args.fixture else range(5)
+        else:
+            args.modes = [5]
     if (args.no_grain or args.av1_delay or args.av1_stock) and args.codec != "av1":
         parser.error("--no-grain, --av1-delay and --av1-stock apply to AV1")
     if set(args.modes) & {12, 13}:
         if (
-            args.codec != "av1"
+            (args.codec != "av1" and not (args.codec == "h264" and args.modes == [12]))
             or args.runtime != "wasm"
             or args.av1_delay
             or args.av1_stock
         ):
             parser.error(
-                "Browser mode requires --codec av1 --runtime wasm without dav1d overrides"
+                "Browser mode requires WASM AV1 (12/13) or H.264 (12) without dav1d overrides"
             )
         # Chromium controls its own thread count. Only validation uses six.
         args.threads = [6]

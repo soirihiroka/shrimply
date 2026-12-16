@@ -522,6 +522,45 @@ impl App {
         install(&crate::canvas(), &send, &fullscreen);
         fullscreen.forget();
         send.forget();
+        // Winit returns success before the browser grants or refuses pointer
+        // lock. Reconcile the actual owner after the current input dispatch.
+        let document = web_sys::window().unwrap().document().unwrap();
+        let done = self.complete_later();
+        let sync_lock = Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
+            let rejected = event.type_() == "pointerlockerror";
+            done(Box::new(move |app| {
+                let document = web_sys::window().unwrap().document().unwrap();
+                let locked =
+                    document.pointer_lock_element().as_ref() == Some(crate::canvas().as_ref());
+                if app.ui.gesture.pointer_lock().is_none() {
+                    if locked {
+                        // The button was released while the request was pending.
+                        document.exit_pointer_lock();
+                    }
+                } else if locked {
+                    app.ui.pointer_lock_granted = Some(true);
+                } else if app.ui.pointer_lock_granted == Some(true) {
+                    // Escape releases at the OS cursor, which may be far from
+                    // the wrapped software cursor. End the gesture there.
+                    app.cancel_input();
+                } else if rejected {
+                    // Continue with absolute positions until the next press.
+                    app.ui.pointer_lock_granted = Some(false);
+                    app.release_timeline_pointer();
+                    if let Gesture::Scrub { lock, .. } = &mut app.ui.gesture {
+                        *lock = None;
+                    }
+                    app.window().request_redraw();
+                }
+                Ok(())
+            }));
+        });
+        for event in ["pointerlockchange", "pointerlockerror"] {
+            document
+                .add_event_listener_with_callback(event, sync_lock.as_ref().unchecked_ref())
+                .unwrap();
+        }
+        sync_lock.forget();
         let guard = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
             if project::has_unpublished_edits() {
                 event.prevent_default();

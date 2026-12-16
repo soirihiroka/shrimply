@@ -92,9 +92,8 @@ impl Decoder<'_> {
         let mut pending = None;
         #[cfg(target_arch = "wasm32")]
         if let Some(video) = &mut self.video {
-            return video
-                .range(self.gpu.as_mut().unwrap(), packets, false)
-                .await;
+            video.range(self.gpu.as_mut().unwrap(), packets, None).await;
+            return;
         }
         // In cached playback keep dependent pictures on the CPU. The last
         // frame runs the GPU filter without a reference round trip. Upload
@@ -166,10 +165,28 @@ impl Decoder<'_> {
         let key = packets[target].key;
         #[cfg(target_arch = "wasm32")]
         if let Some(video) = &mut self.video {
-            video
-                .range(self.gpu.as_mut().unwrap(), &packets[key..=target], true)
+            let end = if self.codec == Codec::H264 {
+                packets.len()
+            } else {
+                target + 1
+            };
+            let submitted = video
+                .range(
+                    self.gpu.as_mut().unwrap(),
+                    &packets[key..end],
+                    Some(target - key),
+                )
                 .await;
-            return (target + 1 - key, start.elapsed().as_micros());
+            return (submitted, start.elapsed().as_micros());
+        }
+        if self.codec == Codec::H264 && self.gpu.is_none() {
+            for i in key..=target {
+                self.front.decode(&packets[i..], i == key);
+            }
+            return (
+                target + 1 - key + self.front.queued,
+                start.elapsed().as_micros(),
+            );
         }
         if self.codec != Codec::H264 && self.gpu.is_some() {
             // Output anchors are exact hits only. For forward playback keep

@@ -1106,7 +1106,6 @@ impl ProjectPreview<'_> {
             &project,
             player_state::snapshot(self.player_state),
             &mut gpu.renderer,
-            content * scale,
             None,
         )?;
         #[cfg(target_arch = "wasm32")]

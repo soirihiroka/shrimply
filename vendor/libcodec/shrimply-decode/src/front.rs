@@ -94,7 +94,7 @@ impl<'a> Front<'a> {
     fn validate(&self, p: Packet) {
         assert!(p.offset as usize + p.len as usize + 64 <= self.stream.len());
     }
-    // One visible output per packet. The slice bounds how far dav1d can
+    // One visible output per packet. The slice bounds how far the decoder can
     // read ahead. End-of-input drains the remaining pictures in order.
     pub fn decode(&mut self, upcoming: &[Packet], mut reset: bool) -> i32 {
         assert!(!upcoming.is_empty());

@@ -30,7 +30,10 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
     let browser = split || mode == 12;
     assert!(
         !browser
-            || (cfg!(target_arch = "wasm32") && codec == Codec::Av1 && stock == 0 && delay == 0)
+            || (cfg!(target_arch = "wasm32")
+                && (codec == Codec::Av1 || codec == Codec::H264 && !split)
+                && stock == 0
+                && delay == 0)
     );
     assert!(!filter || browser || matches!(mode, 0 | 4 | 5 | 7));
     // In the paired benchmark alternate order within a single session to

@@ -333,6 +333,31 @@ EMSCRIPTEN_KEEPALIVE void ika_frame_release(AVFrame *frame) { av_frame_free(&fra
 EMSCRIPTEN_KEEPALIVE double ika_frame_time(const IkaVideo *v, const AVFrame *frame) {
     return presentation_us(v, frame->best_effort_timestamp);
 }
+// Match libswscale's BT.601 default when the stream omits the matrix.
+// The shader reads four chroma samples per word. Other layouts and color
+// spaces stay on the general swscale path.
+EMSCRIPTEN_KEEPALIVE int ika_frame_i420(IkaVideo *video, const AVFrame *frame, uint8_t *bytes, int capacity) {
+    if (frame->width != ika_video_width(video) || frame->height != ika_video_height(video))
+        return AVERROR_INVALIDDATA;
+    if (frame->format != AV_PIX_FMT_YUV420P || frame->width % 8 || frame->height % 2 ||
+        (frame->flags & AV_FRAME_FLAG_INTERLACED) ||
+        (frame->colorspace != AVCOL_SPC_BT709 && frame->colorspace != AVCOL_SPC_BT470BG &&
+         frame->colorspace != AVCOL_SPC_SMPTE170M && frame->colorspace != AVCOL_SPC_UNSPECIFIED) ||
+        (frame->color_primaries != AVCOL_PRI_BT709 && frame->color_primaries != AVCOL_PRI_BT470BG &&
+         frame->color_primaries != AVCOL_PRI_SMPTE170M && frame->color_primaries != AVCOL_PRI_UNSPECIFIED) ||
+        (frame->color_trc != AVCOL_TRC_BT709 && frame->color_trc != AVCOL_TRC_SMPTE170M &&
+         frame->color_trc != AVCOL_TRC_UNSPECIFIED))
+        return 0;
+    if (capacity < 16)
+        return AVERROR(ENOMEM);
+    uint32_t header[] = {frame->width, frame->height, frame->height,
+                         4u | (frame->color_range == AVCOL_RANGE_JPEG) | ((frame->colorspace != AVCOL_SPC_BT709) << 1)};
+    memcpy(bytes, header, sizeof(header));
+    int size = av_image_copy_to_buffer(bytes + 16, capacity - 16, (const uint8_t *const *)frame->data,
+                                       frame->linesize, frame->format, frame->width, frame->height, 1);
+    return size < 0 ? size : size + 16;
+}
+
 EMSCRIPTEN_KEEPALIVE int ika_frame_rgba(IkaVideo *video, const AVFrame *frame, uint8_t *bytes, int capacity) {
     if (frame->width != ika_video_width(video) || frame->height != ika_video_height(video))
         return AVERROR_INVALIDDATA;

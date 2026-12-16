@@ -18,6 +18,7 @@ pub(super) struct Clip<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     pub main: Option<&'a crate::gpu::VideoFrame>,
     pub gpu: &'a mut Gpu,
+    #[cfg(not(target_arch = "wasm32"))]
     pub scale: f32,
     pub player: player_state::Snapshot,
 }
@@ -98,7 +99,6 @@ impl Clip<'_> {
                         &project,
                         state,
                         &mut self.gpu.renderer,
-                        bounds.size() * self.scale,
                         Some(&self.media.video),
                     )
                 };

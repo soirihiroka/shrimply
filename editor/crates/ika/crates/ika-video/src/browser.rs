@@ -1,4 +1,4 @@
-mod av1;
+mod i420;
 
 use super::{Metadata, Mode};
 use futures_channel::oneshot;
@@ -426,7 +426,6 @@ impl Source {
 
 pub struct BrowserFrame {
     data: BrowserVideo,
-    reduced: bool,
     imported: Option<wgpu::ExternalTexture>,
     id: u32,
     rotation: i32,
@@ -611,8 +610,6 @@ pub struct BrowserDecoder {
     scrub_cache: ScrubCache,
     preview: bool,
     requires_copy_support: bool,
-    /// Display pixel scale for the ImageBitmap playback fallback only.
-    pub preview_scale: Option<f32>,
     /// Keep a composed frame together while the playback clock allows a retry.
     pub require_current: bool,
 }
@@ -623,7 +620,7 @@ struct VideoGpu {
     queue: wgpu::Queue,
     prores: Option<shrimply_prores::Decoder>,
     braw: shrimply_braw::Decoder,
-    av1: Option<av1::Grain>,
+    i420: Option<i420::Decoder>,
     packet_scratch: Vec<u8>,
 }
 
@@ -717,7 +714,7 @@ impl BrowserDecoder {
             prores: enable_prores
                 .then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone())),
             braw: shrimply_braw::Decoder::new(device.clone(), queue.clone()),
-            av1: None,
+            i420: None,
             packet_scratch: Vec::new(),
             device,
             queue,
@@ -971,16 +968,6 @@ impl BrowserDecoder {
                 Err(_) => return Err("Ika video worker disconnected".into()),
             }
         }
-        // A paused or exported frame must never inherit playback downsampling.
-        if !playback
-            && let Some(DecodedSample {
-                frame: BrowserSample::Hardware(frame),
-                ..
-            }) = &slot.current
-            && frame.reduced
-        {
-            slot.current = None;
-        }
         if let Some(lookahead) = &slot.lookahead {
             if lookahead.covers(micros) {
                 slot.current = slot.lookahead.take();
@@ -1072,11 +1059,11 @@ impl BrowserDecoder {
                 ],
             )?;
             if !gpu_packet_codec {
-                let av1 = self
+                let i420 = self
                     .gpu
                     .as_ref()
                     .is_some_and(|g| g.queue.as_webgpu().is_some());
-                set(&sample, "av1", &JsValue::from_bool(av1))?;
+                set(&sample, "i420", &JsValue::from_bool(i420))?;
                 let direct = self.gpu.as_mut().is_some_and(|gpu| {
                     let support = gpu.support.get_or_insert_with(|| {
                         video_frame_support(&gpu.device, &gpu.queue, self.preview)
@@ -1096,14 +1083,6 @@ impl BrowserDecoder {
                         &JsValue::from_f64(super::FRAME_PIXEL_BUDGET as f64),
                     );
                     set(&sample, "bitmapLimits", &limits)?;
-                    if playback
-                        && self.preview
-                        && let Some(scale) = self.preview_scale
-                        && scale > 0.
-                        && scale < 1.
-                    {
-                        set(&sample, "previewScale", &scale.into())?;
-                    }
                 }
             }
             SESSIONS.with_borrow_mut(|sessions| {
@@ -1137,11 +1116,11 @@ impl BrowserDecoder {
                 && exact
                 && next == Some(request_time)
                 && let Some(next) = next_time.filter(|next| *next > time)
-                && let Some(DecodedSample {
-                    frame: BrowserSample::Hardware(frame),
-                    ..
-                }) = &slot.current
-                && matches!(frame.data(), BrowserVideo::External(_))
+                && !gpu_packet_codec
+                && matches!(
+                    slot.current.as_ref().map(|sample| &sample.frame),
+                    Some(BrowserSample::Hardware(_))
+                )
             {
                 let after = next.saturating_add(next.saturating_sub(time));
                 if after < source.metadata().duration {
@@ -1276,8 +1255,8 @@ impl DecodedSample {
                 Some(BrowserVideo::External(frame))
             }
         } else {
-            let decoded_tex = if let Ok(data) = get(&reply, "av1")?.dyn_into::<Uint8Array>() {
-                let gpu = gpu.ok_or("AV1 WebGPU device is missing")?;
+            let decoded_tex = if let Ok(data) = get(&reply, "i420")?.dyn_into::<Uint8Array>() {
+                let gpu = gpu.ok_or("I420 WebGPU device is missing")?;
                 let size = source.metadata().coded_size;
                 let recycled = cache.and_then(|(cache, _preview)| {
                     cache.recycle(
@@ -1286,8 +1265,8 @@ impl DecodedSample {
                     )
                 });
                 Some((
-                    av1::Grain::decode(
-                        &mut gpu.av1,
+                    i420::Decoder::decode(
+                        &mut gpu.i420,
                         &gpu.device,
                         &gpu.queue,
                         data,
@@ -1334,7 +1313,6 @@ impl DecodedSample {
         let frame = if let Some(data) = video {
             BrowserSample::Hardware(Rc::new(BrowserFrame {
                 data,
-                reduced: flag(&reply, "reduced"),
                 imported,
                 id: next_id(),
                 rotation: source.metadata().rotation,

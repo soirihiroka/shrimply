@@ -10,6 +10,29 @@ try {
     const {default: init, run} = await import("./shrimply_decode.js");
     const {default: open} = await import("./front.js");
     const module = await open();
+    const data = new Uint8Array(await (await fetch(file)).arrayBuffer());
+    const h264 = +args[6] === 0 && +args[2] === 12;
+    const config = h264 ? await (await import("./webcodecs.js")).decoderConfig(
+        "h264", +args[0], +args[1], data
+    ) : undefined;
+    if (h264 && !config) throw Error("Unsupported WebCodecs H.264 stream");
+    // This validation harness compares individual Y/U/V bytes. Request a
+    // software surface when available so opaque decoder textures and NV12
+    // hardware output do not prevent a bit-exact reference comparison.
+    if (config) {
+        const planar = {...config, hardwareAcceleration: "prefer-software"};
+        if ((await VideoDecoder.isConfigSupported(planar)).supported) Object.assign(config, planar);
+        await send("adapter WebCodecs " + config.hardwareAcceleration);
+    }
+    let reference;
+    function clearPadding(v, pixels) {
+        // WebCodecs exposes only visible rows, even for a cropped coded frame.
+        if (v.height === v.padded) return;
+        for (const [i, {offset, stride}] of v.layout.entries()) {
+            const end = v.layout[i + 1]?.offset ?? pixels.length;
+            pixels.fill(0, offset + stride * (i ? v.height / 2 : v.height), end);
+        }
+    }
     globalThis.ff = {
         // Rust bounds lookahead, schedules frames and owns the staging buffers.
         video(width, height, count) {
@@ -29,7 +52,8 @@ try {
                 output(frame) { v.frames.push(frame); wake(); },
                 error
             });
-            v.decoder.configure({codec: "av01.0.13M.08", codedWidth: width,
+            if (h264) reference = v;
+            v.decoder.configure(config ?? {codec: "av01.0.13M.08", codedWidth: width,
                 codedHeight: height, hardwareAcceleration: "prefer-software"});
             return v;
         },
@@ -62,20 +86,36 @@ try {
         },
         async receive(v, offset, last) {
             v.frame?.close();
-            if (!v.frames.length && !v.error && !v.drained)
-                await new Promise(resolve => v.wake = resolve);
+            if (!v.frames.length && !v.error && !v.drained) {
+                await new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => reject(Error("VideoDecoder output timed out")), 5000);
+                    v.wake = () => { clearTimeout(timer); resolve(); };
+                });
+            }
             if (v.error) throw v.error;
             const f = v.frame = v.frames.shift();
             const entry = v.chunks.get(offset);
             v.grain = !v.software && entry.clean ? entry.index : -1;
-            if (!f || f.timestamp !== entry.original.timestamp ||
+            // Annex B packet indices follow decode order. B pictures are
+            // checked against the FFmpeg reference in presentation order.
+            if (!f || (!h264 && f.timestamp !== entry.original.timestamp) ||
                 f.format !== "I420" || f.displayWidth !== v.width || f.displayHeight !== v.height)
-                throw Error("Missing, reordered or unsupported AV1 frame");
+                throw Error("Missing, reordered or unsupported video frame");
             if (last) {
                 await v.flush;
+                v.flush = undefined;
                 v.drained = false;
-                if (v.frames.length) throw Error("Unexpected AV1 output");
+                if (v.frames.length) throw Error("Unexpected video output");
             }
+        },
+        async discard(v) {
+            // Retain the selected picture while dropping extra references
+            // submitted to let the decoder reorder the target B picture.
+            await (v.flush ?? v.decoder.flush());
+            if (v.error) throw v.error;
+            v.flush = undefined;
+            v.drained = false;
+            for (const frame of v.frames.splice(0)) frame.close();
         },
         async stage(v, buffer) {
             const mapped = buffer.getMappedRange();
@@ -88,14 +128,7 @@ try {
                 table.set(module.HEAPU8.subarray(ptr, ptr + table.length));
             }
             const pixels = new Uint8Array(mapped, grain ? 16 : 0, v.size * 3 / 2);
-            // copyTo writes visible rows only. A slot can change between
-            // raw YUV and header-prefixed YUV on successive uses.
-            if (v.height !== v.padded) {
-                for (const [i, {offset, stride}] of v.layout.entries()) {
-                    const end = v.layout[i + 1]?.offset ?? pixels.length;
-                    pixels.fill(0, offset + stride * (i ? v.height / 2 : v.height), end);
-                }
-            }
+            clearPadding(v, pixels);
             await v.frame.copyTo(pixels, {layout: v.layout});
             v.frame.close();
             v.frame = null;
@@ -116,6 +149,7 @@ try {
         store(ptr, bytes) { module.HEAPU8.set(bytes, ptr); },
         download(ptr, out) {
             out.set(module.HEAPU8.subarray(ptr, ptr + out.length));
+            if (reference) clearPadding(reference, out);
         },
         write(queue, buffer, ptr, len, key) {
             const heap = module.HEAPU8;
@@ -139,11 +173,11 @@ try {
     await init();
     if (+args[2]) {
         const adapter = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
+        if (!adapter) throw Error("No WebGPU adapter for upload verification");
         const {vendor, architecture, isFallbackAdapter} = adapter.info;
         await send("adapter " + vendor + " " + architecture);
         if (isFallbackAdapter || vendor === "google") throw Error("Software adapter");
     }
-    const data = new Uint8Array(await (await fetch(file)).arrayBuffer());
     await send(await run(data, Uint32Array.from(args, Number)));
 } catch (error) {
     await send(String(error) + "\n" + error.stack);

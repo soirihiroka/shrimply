@@ -1,3 +1,5 @@
+import { decoderConfig } from "../../../../../../vendor/libcodec/shrimply-video-codec/src/webcodecs";
+
 type Module = {
   HEAPU8: Uint8Array;
   ccall(name: string, result: "number", types: string[], args: number[]): number;
@@ -18,7 +20,7 @@ type Source = {
   prefetch?: { start: number; abort: AbortController; ready: Promise<void> };
 };
 type Metadata = { audio: number; width: number; height: number; rotation: number; duration: number; proresDepth: number; braw: number; premultiplied: number };
-type Frame = { time: number; preview?: ImageBitmap; grain?: number; decoded: number | VideoFrame | Uint8Array };
+type Frame = { time: number; grain?: number; decoded: number | VideoFrame | Uint8Array };
 type Session = {
   source: number;
   context: number;
@@ -31,6 +33,7 @@ type Session = {
   target: number;
   eof: boolean;
   bitmapContext?: OffscreenCanvasRenderingContext2D;
+  planesRejected?: boolean;
   decodeReady?: () => void;
   discardedTimestamp?: number;
   needsSeek?: boolean;
@@ -43,7 +46,7 @@ type Request =
   | { type: "clearCache" }
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; accurate?: boolean; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number]; previewScale?: number }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; accurate?: boolean; previous?: number; prores: boolean; braw?: boolean; i420?: boolean; bitmapLimits?: [number, number] }
   | { type: "evict"; cursor: string }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
@@ -217,7 +220,6 @@ function check(result: number, message: string) {
 }
 
 function release(ffmpeg: Module, session: Session, frame: Frame) {
-  frame.preview?.close();
   if (frame.grain !== undefined && session.grain) session.grain.free.push(frame.grain);
   if (typeof frame.decoded === "number") call(ffmpeg, "ika_frame_release", frame.decoded);
   else if (!(frame.decoded instanceof Uint8Array)) frame.decoded.close();
@@ -294,56 +296,13 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
 }
 
 async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metadata) {
-  if (typeof VideoDecoder === "undefined") return null;
   const ref = session.context;
   const name = ffmpeg.UTF8ToString(call(ffmpeg, "ika_video_codec", ref));
   const pointer = call(ffmpeg, "ika_video_config", ref);
   const length = call(ffmpeg, "ika_video_config_size", ref);
   if (length > 1024 * 1024) return null;
   const description = ffmpeg.HEAPU8.slice(pointer, pointer + length);
-  const hex = (offset: number) => description[offset].toString(16).padStart(2, "0");
-  const pixels = metadata.width * metadata.height;
-  const vp9Level = pixels <= 36_864 ? "10" : pixels <= 221_184 ? "20" : pixels <= 552_960 ? "30"
-    : pixels <= 983_040 ? "31" : pixels <= 2_228_224 ? "41" : pixels <= 8_912_896 ? "51" : "60";
-  const av1Level = pixels <= 983_040 ? "05" : pixels <= 2_228_224 ? "08" : pixels <= 8_912_896 ? "13" : "16";
-  // ISO/IEC 14496-15 hvcC stores the compatibility flags in the
-  // opposite bit order to the WebCodecs codec string.
-  function hevcCodec() {
-    const profile = description[1];
-    const space = ["", "A", "B", "C"][profile >> 6];
-    const tier = profile & 32 ? "H" : "L";
-    let flags = 0;
-    for (let bit = 0; bit < 32; bit++)
-      flags |= ((description[2 + (bit >> 3)] >> (7 - (bit & 7))) & 1) << bit;
-    let end = 12;
-    while (end > 6 && description[end - 1] === 0) end--;
-    let codec = `hvc1.${space}${profile & 31}.${(flags >>> 0).toString(16)}.${tier}${description[12]}`;
-    for (let i = 6; i < end; i++) codec += `.${hex(i).toUpperCase()}`;
-    return codec;
-  }
-  const codec = name === "h264" && length >= 4 && description[0] === 1
-    ? `avc1.${hex(1)}${hex(2)}${hex(3)}`
-    : name === "hevc" && length >= 23 && description[0] === 1 ? hevcCodec()
-    : name === "vp8" ? "vp8"
-    : name === "vp9" ? `vp09.00.${vp9Level}.08`
-    : name === "av1" ? `av01.0.${av1Level}M.08` : undefined;
-  if (!codec) return null;
-  const info: VideoDecoderConfig = {
-    codec,
-    codedWidth: metadata.width,
-    codedHeight: metadata.height,
-    hardwareAcceleration: "prefer-hardware",
-    ...((name === "h264" || name === "hevc") && { description }),
-  };
-  try {
-    if (!(await VideoDecoder.isConfigSupported(info)).supported) {
-      info.hardwareAcceleration = "no-preference";
-      if (!(await VideoDecoder.isConfigSupported(info)).supported) return null;
-    }
-  } catch {
-    return null;
-  }
-  return info;
+  return decoderConfig(name, metadata.width, metadata.height, description);
 }
 
 function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null, split = false) {
@@ -513,24 +472,26 @@ function av1Packet(ffmpeg: Module, session: Session, pointer: number, size: numb
   return ffmpeg.HEAPU8.subarray(clean, clean + length);
 }
 
-async function grainFrame(ffmpeg: Module, handle: number, slot: number, frame: VideoFrame, { width, height }: Metadata) {
+async function i420Frame(frame: VideoFrame, { width, height }: Metadata, grain?: { ffmpeg: Module; handle: number; slot: number }) {
   const { matrix, fullRange, primaries, transfer } = frame.colorSpace;
-  if (frame.format !== "I420" || frame.visibleRect?.width !== width || frame.visibleRect.height !== height ||
+  if ((!grain && (!matrix || fullRange == null)) || width % 8 || height % 2 || frame.format !== "I420" || frame.visibleRect?.width !== width || frame.visibleRect.height !== height ||
       (matrix && !["bt709", "bt470bg", "smpte170m"].includes(matrix)) ||
       (primaries && !["bt709", "bt470bg", "smpte170m"].includes(primaries)) ||
       (transfer && !["bt709", "smpte170m", "iec61966-2-1"].includes(transfer))) {
-    throw new Error("Unsupported AV1 grain output");
+    return;
   }
   const size = width * height;
-  const length = call(ffmpeg, "split_grain_bytes", handle);
+  const length = grain ? call(grain.ffmpeg, "split_grain_bytes", grain.handle) : 0;
   const bytes = new Uint8Array(16 + size * 3 / 2 + length);
   const flags = Number(!!fullRange) | (matrix === "bt470bg" || matrix === "smpte170m" ? 2 : 0);
-  new Uint32Array(bytes.buffer, 0, 4).set([width, height, height, flags]);
+  new Uint32Array(bytes.buffer, 0, 4).set([width, height, height, flags | (grain ? 0 : 4)]);
   await frame.copyTo(bytes.subarray(16), { layout: [
     { offset: 0, stride: width },
     { offset: size, stride: width / 2 },
     { offset: size * 5 / 4, stride: width / 2 },
   ] });
+  if (!grain) return bytes;
+  const { ffmpeg, handle, slot } = grain;
   // Generate tables only for the selected output, never for seek dependencies.
   const table = call(ffmpeg, "split_grain", handle, slot);
   if (!table) throw new Error("Could not prepare AV1 grain");
@@ -613,15 +574,19 @@ async function fill(ffmpeg: Module, session: Session, previous?: number, fastSee
   }
 }
 
-function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metadata: Metadata) {
+function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metadata: Metadata, i420: boolean) {
   const { width, height, rotation } = metadata;
   const length = width * height * 4;
   const output = ffmpeg._malloc(length);
   if (!output) throw new Error("FFmpeg WASM video heap exhausted");
   try {
+    if (i420 && length >= 16 + width * height * 3 / 2) {
+      const size = check(call(ffmpeg, "ika_frame_i420", session.context, decoded, output, length), "pack video planes");
+      if (size) return { i420: ffmpeg.HEAPU8.slice(output, output + size) };
+    }
     check(call(ffmpeg, "ika_frame_rgba", session.context, decoded, output, length), "convert video frame");
     const view = ffmpeg.HEAPU8.subarray(output, output + length);
-    if (!rotation) return view.slice();
+    if (!rotation) return { rgba: view.slice() };
     const pixels = new Uint8Array(length);
     const input = new Uint32Array(view.buffer, view.byteOffset, length / 4);
     const rotated = new Uint32Array(pixels.buffer);
@@ -633,7 +598,7 @@ function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metad
           rotated[dstRow + (width - 1 - x)] = input[srcRow + x];
         }
       }
-      return pixels;
+      return { rgba: pixels };
     }
     const tile = 32;
     for (let y0 = 0; y0 < height; y0 += tile) {
@@ -651,7 +616,7 @@ function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metad
         }
       }
     }
-    return pixels;
+    return { rgba: pixels };
   } finally {
     ffmpeg._free(output);
   }
@@ -720,7 +685,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       }
       // Direct VideoFrame presentation avoids copying the entire I420 image through
       // the worker on every preview tick. Choose once per decode run to avoid re-seeking.
-      const split = request.av1 && !source.grainRejected && !!request.bitmapLimits &&
+      const split = request.i420 && !source.grainRejected && !!request.bitmapLimits &&
         source.decoderConfig?.hardwareAcceleration !== "prefer-hardware";
       configure(ffmpeg, session, source.decoderConfig, split);
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
@@ -731,12 +696,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     let selected: Frame;
     let next: number;
     let approximate = false;
-    let av1: Uint8Array | undefined;
+    let i420: Uint8Array | undefined;
     try {
       ({ selected, next, approximate } = await fill(ffmpeg, session, seek ? undefined : previous, fastSeek));
       if (selected.grain !== undefined && selected.time !== request.previous) {
         if (!session.grain || !(selected.decoded instanceof VideoFrame)) throw new Error("Missing AV1 grain data");
-        av1 = await grainFrame(ffmpeg, session.grain.handle, selected.grain, selected.decoded, source.metadata);
+        i420 = await i420Frame(selected.decoded, source.metadata, { ffmpeg, handle: session.grain.handle, slot: selected.grain });
+        if (!i420) throw new Error("Unsupported AV1 grain output");
       }
     } catch (error) {
       abortIfSuperseded();
@@ -759,13 +725,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       return;
     }
     if (typeof selected.decoded === "number") {
-      const bytes = softwarePixels(ffmpeg, session, selected.decoded, source.metadata);
-      context.postMessage({ ...result, rgba: bytes }, [bytes.buffer]);
+      const pixels = softwarePixels(ffmpeg, session, selected.decoded, source.metadata, !!request.i420);
+      context.postMessage({ ...result, ...pixels }, [(pixels.i420 ?? pixels.rgba).buffer]);
     } else if (selected.decoded instanceof Uint8Array) {
       if (session.braw) context.postMessage({ ...result, braw: selected.decoded });
       else context.postMessage({ ...result, prores: selected.decoded });
-    } else if (av1) {
-      context.postMessage({ ...result, av1 }, [av1.buffer]);
+    } else if (i420) {
+      context.postMessage({ ...result, i420 }, [i420.buffer]);
     } else if (!request.bitmapLimits) {
       const frame = selected.decoded.clone();
       context.postMessage({ ...result, video: frame }, [frame]);
@@ -775,9 +741,20 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       if (displayWidth > maxDimension || displayHeight > maxDimension || displayWidth * displayHeight > maxPixels) {
         throw new Error("Video display size exceeds Ika’s texture limits");
       }
+      // Only stage planes when the GPU cannot consume a VideoFrame directly.
+      // Keep chroma subsampled until the compute pass on the compositor device.
+      if (request.i420 && !session.planesRejected && displayWidth === source.metadata.width && displayHeight === source.metadata.height) {
+        const planes = await i420Frame(selected.decoded, source.metadata).catch(() => undefined);
+        abortIfSuperseded();
+        if (planes) {
+          context.postMessage({ ...result, i420: planes }, [planes.buffer]);
+          return;
+        }
+        session.planesRejected = true;
+      }
       // Some WebGPU implementations accept ImageBitmap but not VideoFrame.
       // Let the browser wrap the decoded frame without drawing a second canvas.
-      if (!request.previewScale && !session.bitmapContext) {
+      if (!session.bitmapContext) {
         let bitmap: ImageBitmap | undefined;
         try {
           bitmap = await createImageBitmap(selected.decoded);
@@ -792,32 +769,15 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
         }
         abortIfSuperseded();
       }
-      const scale = request.previewScale ?? 1;
-      const width = Math.ceil(displayWidth * scale);
-      const height = Math.ceil(displayHeight * scale);
-      session.bitmapContext ??= new OffscreenCanvas(width, height).getContext("2d") ?? undefined;
+      session.bitmapContext ??= new OffscreenCanvas(displayWidth, displayHeight).getContext("2d") ?? undefined;
       const ctx = session.bitmapContext;
       if (!ctx) throw new Error("Could not create a canvas for uploading video to WebGPU");
       const canvas = ctx.canvas;
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
-      const prepare = (frame: VideoFrame) => {
-        ctx.drawImage(frame, 0, 0, width, height);
-        return canvas.transferToImageBitmap();
-      };
-      let bitmap = selected.preview;
-      selected.preview = undefined;
-      if (bitmap && (bitmap.width !== width || bitmap.height !== height)) {
-        bitmap.close();
-        bitmap = undefined;
-      }
-      bitmap ??= prepare(selected.decoded);
-      context.postMessage({ ...result, video: bitmap, reduced: Number(scale < 1) }, [bitmap]);
-      // Prepare the next display-sized upload while the compositor draws this one.
-      const following = request.previewScale && session.frames.find(frame => frame.time === next);
-      if (following && !following.preview && following.decoded instanceof VideoFrame) {
-        following.preview = prepare(following.decoded);
-      }
+      if (canvas.width !== displayWidth) canvas.width = displayWidth;
+      if (canvas.height !== displayHeight) canvas.height = displayHeight;
+      ctx.drawImage(selected.decoded, 0, 0);
+      const bitmap = canvas.transferToImageBitmap();
+      context.postMessage({ ...result, video: bitmap }, [bitmap]);
     }
   } catch (error) {
     if (active?.controller.signal.aborted && !ffmpeg.ikaReadFailure) {

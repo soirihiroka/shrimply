@@ -108,6 +108,10 @@ impl App {
     }
 
     pub(super) fn capture_relative_drag(&mut self, point: Vec2) {
+        #[cfg(target_arch = "wasm32")]
+        if self.ui.pointer_lock_granted == Some(false) {
+            return;
+        }
         if self.ui.touch_pointer.is_some()
             || self.ui.presenter.is_some()
             || self.ui.gesture.pointer_lock().is_some()
@@ -121,17 +125,13 @@ impl App {
             }
             return;
         }
-        // Winit already captures the browser pointer until release. Pointer lock
-        // is asynchronous on the web and can silently reject a middle drag.
-        if cfg!(target_arch = "wasm32")
-            || !matches!(
-                self.ui.gesture,
-                Gesture::Timeline {
-                    button: PointerButton::Middle,
-                    ..
-                }
-            )
-        {
+        if !matches!(
+            self.ui.gesture,
+            Gesture::Timeline {
+                button: PointerButton::Middle,
+                ..
+            }
+        ) {
             return;
         }
         let Some(tracks) = self.layout().and_then(|layout| layout.tracks) else {
@@ -188,7 +188,7 @@ impl App {
         }
     }
 
-    fn release_timeline_pointer(&mut self) {
+    pub(super) fn release_timeline_pointer(&mut self) {
         let lock = match &mut self.ui.gesture {
             Gesture::Timeline { lock, .. } => lock.take(),
             _ => return,
@@ -533,6 +533,10 @@ impl App {
             return;
         }
         if press {
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.ui.pointer_lock_granted = None;
+            }
             self.finish_trackpad(true);
             self.cancel_touch_scroll();
             self.cancel_scroll_session();
