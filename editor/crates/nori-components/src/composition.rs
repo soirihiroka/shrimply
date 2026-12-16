@@ -1671,7 +1671,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
     }
 
-    fn glass_light(&mut self, bounds: Rect, owner: Option<A>) -> ButtonEffects {
+    fn glass_light(&mut self, bounds: Rect, target: Rect, owner: Option<A>) -> ButtonEffects {
         if self.controls.glass_presses.is_empty()
             || !self.is_interactive()
             || !self.controls.is_top_modal()
@@ -1681,7 +1681,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let local = self.controls.glass_to_local;
         let surface = crate::math::transform_rect(
             local.inverse(),
-            self.surface_bounds(self.hit_bounds(bounds)),
+            self.surface_bounds(self.hit_bounds(target)),
         );
         // Resolve the plate during layout. Reusing an old hit rectangle on
         // mouse-down can transfer a fading press to a replacement control.
@@ -1770,7 +1770,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let group = self.controls.scope.action_group;
         let grouped = group.filter(|_| !state.selected);
         let dark = self.colors().dark;
-        let inset = button.inset + Vec2::splat(if group.is_some() { 3.5 } else { 0. });
+        let inset = if group.is_some() {
+            button.inset + crate::WindowHeader::ACTION_INSET
+        } else {
+            button.inset
+        };
         let face = crate::math::inset_xy(bounds, inset.x, inset.y);
         let mut style = button.style;
         // Inside a Liquid Glass action_group platter, child Action buttons share
@@ -1787,7 +1791,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             && self.theme.header_style().glass_actions
             && !state.disabled
         {
-            self.glass_light(face, Some(button.action))
+            self.glass_light(face, bounds, Some(button.action))
         } else {
             ButtonEffects::idle(face)
         };
@@ -2174,7 +2178,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         // Only the silhouette and contents grow on press. The filter stays
         // in screen points with the resting radius and contact location.
         let radius = bounds.size().min_element() * 0.5;
-        let mut effects = self.glass_light(bounds, None);
+        let mut effects = self.glass_light(bounds, bounds, None);
         let surface = self.paint_action(
             effects.bounds,
             radius * effects.scale,

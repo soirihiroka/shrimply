@@ -129,7 +129,6 @@ pub fn draw(
     app.ui.nodes.clear();
 
     let appearance = app.appearance();
-    let editing = matches!(app.screen, Screen::Editor(_));
     let launcher_layout =
         matches!(app.screen, Screen::Launcher(_)).then(|| app.launcher_layout(size));
     let header_style = app.header_style();
@@ -276,17 +275,12 @@ pub fn draw(
         if gpu.transparent_surface || ui.colors().background != theme.colors.window_bg {
             ui.painter.rect_filled(base, 0., ui.colors().background);
         }
-        let (leading_reserved, trailing_reserved) =
-            if editing { (120.0, 130.0) } else { (0.0, 0.0) };
-        let title_bounds = header_controls.title_bounds(
-            launcher_layout.map_or(0.0, |layout| layout.sidebar.right()),
-            leading_reserved,
-            trailing_reserved,
-        );
         let body = body(size, header_style.height);
         match &mut app.screen {
             Screen::Launcher(model) => {
                 let launcher_layout = launcher_layout.expect("launcher has layout");
+                let title_bounds =
+                    header_controls.title_bounds(launcher_layout.sidebar.right(), 0., 0.);
                 launcher::draw(
                     &mut ui,
                     model,

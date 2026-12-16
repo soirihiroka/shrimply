@@ -122,7 +122,7 @@ impl BackPreview {
 #[must_use]
 pub struct Modal {
     size: Vec2,
-    margin: f32,
+    margin: Vec2,
     sheet_pull: Option<f64>,
     alert: Option<(f32, Option<nori_theme::GlassStyle>)>,
     background: Option<Color>,
@@ -136,7 +136,7 @@ impl Modal {
     pub fn new(size: Vec2) -> Self {
         Self {
             size,
-            margin: 0.0,
+            margin: Vec2::ZERO,
             sheet_pull: None,
             alert: None,
             background: None,
@@ -171,7 +171,12 @@ impl Modal {
     }
 
     pub fn margin(mut self, margin: f32) -> Self {
-        self.margin = margin.max(0.0);
+        self.margin = Vec2::splat(margin.max(0.0));
+        self
+    }
+
+    pub fn horizontal_margin(mut self, margin: f32) -> Self {
+        self.margin.x = margin.max(0.0);
         self
     }
 
@@ -215,31 +220,32 @@ impl Modal {
             compact && self.sheet_pull.is_some() && frame.theme.sheet_style().dialog_chrome;
         let grip = vec2(32., 4.);
         let handle_height = if handle { grip.y + 2. * 12. } else { 0. };
-        let attached =
-            !is_alert && !compact && matches!(style.transition, ModalTransition::SlideFromTop);
+        let slides_from_top = matches!(style.transition, ModalTransition::SlideFromTop);
+        let attached = !is_alert && !compact && slides_from_top;
         let surface = if let Some(mut size) = sheet {
-            size.y = (size.y + handle_height).min(parent.height());
+            let top = if slides_from_top {
+                frame.controls.modal_top_inset
+            } else {
+                0.
+            };
+            size.y = (size.y + handle_height).min((parent.height() - top).max(0.));
             Rect::from_min_size(
                 vec2(parent.center().x - size.x * 0.5, parent.bottom() - size.y),
                 size,
             )
         } else {
-            let mut padding = Vec2::splat(self.margin);
+            let mut padding = self.margin;
             if !is_alert {
                 padding = (style.outer_padding)(parent_size).max(padding);
             }
             let top_pad = padding.y.max(frame.controls.modal_top_inset);
-            // An attached sheet keeps its height below the title bar even
-            // when the bottom margin no longer fits. Keep its actions inside
-            // the host canvas when AppKit would overhang the window.
-            let bottom_pad = if attached { 0. } else { padding.y };
             let available = vec2(
                 (parent_size.x - padding.x * 2.).max(0.0),
-                (parent_size.y - top_pad - bottom_pad).max(0.0),
+                (parent_size.y - top_pad - padding.y).max(0.0),
             );
             let size = self.size.min(available);
             let min_y = parent.top() + top_pad;
-            let max_y = (parent.bottom() - bottom_pad - size.y).max(min_y);
+            let max_y = (parent.bottom() - padding.y - size.y).max(min_y);
             let top = (parent.center().y - size.y * 0.5).clamp(min_y, max_y);
             Rect::from_min_size(vec2(parent.center().x - size.x * 0.5, top), size)
         };

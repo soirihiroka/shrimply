@@ -267,6 +267,23 @@ pub(crate) fn draw(
     // footer row there. It must not remain in the scroll or tab order.
     let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
     let size = modal_size(panel, ui.theme, parent, appearance, form, footer_action);
+    let split_width = sp(category::COLLAPSE_WIDTH);
+    // Choose the presentation before reserving margins. A split needs
+    // strictly more than its collapse width, even at the tightest fit.
+    let minimum = if standalone {
+        size.x.min(split_width)
+    } else {
+        split_width.floor() + 1.
+    };
+    let mut modal = super::dialog::modal(dialog, size).margin(style.margin);
+    if ui.theme.style == Style::LiquidGlass {
+        let extra = parent.width() - minimum;
+        modal = if extra < 0. {
+            modal.bottom_sheet(0.)
+        } else {
+            modal.horizontal_margin(style.margin.min((extra * 0.5).floor()))
+        };
+    }
     let detail_back = (!standalone && dialog.navigation == nori_ui::NavigationPage::Detail)
         .then_some(dialog.back_preview)
         .flatten();
@@ -274,9 +291,8 @@ pub(crate) fn draw(
         .is_none()
         .then_some(dialog.back_preview)
         .flatten();
-    super::dialog::modal(dialog, size)
+    modal
         .back_preview(modal_back)
-        .margin(style.margin)
         .background(ui.colors().background)
         .show(ui, parent, pointer, |ui, bounds| {
             dialog.modal_bounds = Some(ui.surface_bounds(bounds));
@@ -327,7 +343,7 @@ pub(crate) fn draw(
                 // AdwNavigationSplitView sizes the sidebar in sp and takes
                 // the fraction of the unscaled allocation between those bounds.
                 let minimum = sp(category::SIDEBAR_MIN).ceil();
-                nori_ui::SplitView::new(minimum, sp(category::COLLAPSE_WIDTH) - minimum)
+                nori_ui::SplitView::new(minimum, split_width - minimum)
                     .width(sidebar_width.min(sp(category::SIDEBAR_MAX).ceil()))
                     .navigate_with_back(
                         ui,

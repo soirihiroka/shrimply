@@ -26,7 +26,7 @@ use nori_components::{
     ModalState, Pointer, Progress, PropertyLayout, PropertyRow, Readout, RecycledList,
     ResolvedTheme, Role, RowGroup, ScrollEdgeStyle, ScrollView, ScrollViewEffects, Sheet,
     SheetResponse, SidebarItem, SpinRow, Spinner, SplitView, Style, Switch, TextField, Theme,
-    ToggleGroup, ToolRail, ValueRow,
+    ToggleGroup, ToolRail, ValueRow, WindowHeader,
     button::Radius,
     canvas::{FontId, Rect, Vec2, vec2, with_typography},
     dropdown::DropdownKey,
@@ -1414,8 +1414,7 @@ impl DemoState {
                             let margin = 16.;
                             let mut modal = Modal::new(natural).margin(margin).opaque();
                             let compact = if style == Style::LiquidGlass {
-                                size.x < natural.x + 2. * margin
-                                    || size.y < natural.y + ui.controls.modal_top_inset.max(margin)
+                                size.x < natural.x
                             } else {
                                 (theme.modal_style().bottom_sheet)(size, natural, false).is_some()
                             };
@@ -1738,7 +1737,7 @@ fn draw_transport_group(
         .enumerate()
         {
             let slot = Rect::from_xywh(
-                bounds.left() + i as f32 * (item_h + 1.0),
+                bounds.left() + i as f32 * WindowHeader::ACTION_STRIDE,
                 bounds.top(),
                 item_h,
                 item_h,
@@ -1764,15 +1763,20 @@ fn draw_top_bar(
     tool_rail_open: bool,
     search: &mut TextEntry,
 ) {
-    let item_h = 36.0;
+    let item_h = WindowHeader::ACTION_SIZE;
     let header = ui.theme.header_style();
     let y = (bar.top() + (header.height - item_h) * 0.5).round();
-    let left_x = bar.left()
-        + if caption_inset > 0.0 {
-            caption_inset + 16.0
-        } else {
-            12.0
-        };
+    let edge = if header.glass_actions {
+        y - bar.top()
+    } else {
+        12.
+    };
+    let gap = if !header.glass_actions && caption_inset > 0. {
+        16.
+    } else {
+        edge
+    };
+    let left_x = bar.left() + caption_inset + gap;
     let sidebar_btn = Rect::from_xywh(left_x, y, item_h, item_h);
     ui.draw(
         Button::new("Toggle Sidebar", Action::ToggleSidebar)
@@ -1787,8 +1791,11 @@ fn draw_top_bar(
         sidebar_btn,
     );
 
-    let play_group = Rect::from_xywh(sidebar_btn.right() + 8.0, y, item_h * 3.0 + 2.0, item_h);
-    let rail_rect = Rect::from_xywh(bar.right() - 12.0 - item_h, y, item_h, item_h);
+    let play_group = Rect::from_min_size(
+        vec2(sidebar_btn.right() + 8.0, y),
+        WindowHeader::action_group_size(3),
+    );
+    let rail_rect = Rect::from_xywh(bar.right() - edge - item_h, y, item_h, item_h);
     let menu_rect = Rect::from_xywh(rail_rect.left() - 8.0 - item_h, y, item_h, item_h);
     let sheet_rect = Rect::from_xywh(menu_rect.left() - 8.0 - item_h, y, item_h, item_h);
     if play_group.right() < sheet_rect.left() {
@@ -1861,12 +1868,11 @@ fn draw_bottom_bar(
     playing: bool,
     scrub: f32,
 ) {
-    let pill_h = 36.0;
+    let pill_h = WindowHeader::ACTION_SIZE;
     let y = (bar.top() + (bar.height() - pill_h) * 0.5).round();
     let total_w = (bar.width() - 32.0).min(540.0);
     let x0 = (bar.left() + (bar.width() - total_w) * 0.5).round();
-    let group_w = pill_h * 3.0 + 2.0;
-    let group_rect = Rect::from_xywh(x0, y, group_w, pill_h);
+    let group_rect = Rect::from_min_size(vec2(x0, y), WindowHeader::action_group_size(3));
     draw_transport_group(
         ui,
         group_rect,
@@ -2187,7 +2193,7 @@ fn draw_scroll_content(
                 );
             }
             let by = y + 16.0;
-            let group_box = Rect::from_xywh(x0 + 16.0, by, 110.0, 36.0);
+            let group_box = Rect::from_min_size(vec2(x0 + 16.0, by), WindowHeader::action_group_size(3));
             ui.action_group(group_box, |ui, r| {
                 for (i, (label, icon_name)) in [
                     ("Undo", "edit-undo-symbolic"),
@@ -2203,7 +2209,7 @@ fn draw_scroll_content(
                             .style(ButtonStyle::ACTION)
                             .radius(r)
                             .child(Icon::new(icon_name)),
-                        Rect::from_xywh(group_box.left() + i as f32 * 37.0, by, 36.0, 36.0),
+                        Rect::from_xywh(group_box.left() + i as f32 * WindowHeader::ACTION_STRIDE, by, group_box.height(), group_box.height()),
                     );
                 }
             });

@@ -6,7 +6,7 @@ use super::*;
 use crate::cross_ui::editor::{EditorTitle, project_menu};
 use crate::editor::{Editor, layout::BUTTON};
 use nori_signals::ReadSignal;
-use nori_ui::{Layer, Mount, View};
+use nori_ui::{Layer, Mount, View, WindowHeader};
 use shrimply_editor_state::preferences::SharedPreferences;
 use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
@@ -209,14 +209,37 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             .as_ref()
             .map(nori_ui::text_entry::TextEntry::revision),
     );
+    let header = ui.theme.header_style();
     let mut paint = |ui: &mut Ui<'_>, bounds: Rect| {
-        let start = if leading <= 10.0 { 6.0 } else { leading + 6.0 };
-        let end = ctx.size.x - trailing - 6.0;
+        let (start, end, button, stride, inset) = if header.glass_actions {
+            let button = WindowHeader::ACTION_SIZE;
+            let edge = (bounds.height() - button) * 0.5;
+            // Ika paints the interactive glass contour outside the face.
+            let rim = match ui.theme.action_surface() {
+                nori_ui::theme::ButtonSurface::Glass(_) => 0.5,
+                _ => 0.,
+            };
+            (
+                leading + edge,
+                bounds.right() - trailing - edge,
+                button,
+                WindowHeader::ACTION_STRIDE,
+                WindowHeader::ACTION_INSET + Vec2::splat(rim),
+            )
+        } else {
+            (
+                if leading <= 10. { 6. } else { leading + 6. },
+                bounds.right() - trailing - 6.,
+                BUTTON,
+                40.,
+                Vec2::ZERO,
+            )
+        };
         let has_status = editor.title.saving || editor.title.save_error.is_some();
-        let middle_left = start + 120.0;
-        let middle_right = end - 80.0;
-        let left = middle_left + if has_status { BUTTON } else { 0.0 };
-        let right = middle_right - BUTTON;
+        let middle_left = start + toggles.len() as f32 * stride;
+        let middle_right = end - 2. * stride;
+        let left = middle_left + if has_status { button } else { 0.0 };
+        let right = middle_right - button;
         let raw_title = right - left;
         let title_width = if raw_title >= 48.0 {
             raw_title
@@ -229,12 +252,12 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             (right - title_width / 2.0).max(left + title_width / 2.0),
         );
         let title =
-            Rect::from_center_size(vec2(center, bounds.center().y), vec2(title_width, BUTTON));
+            Rect::from_center_size(vec2(center, bounds.center().y), vec2(title_width, button));
         ui.painter
             .rect_filled(bounds, 0.0, ui.theme.colors.window_bg);
-        let square = |x| Rect::from_xywh(x, bounds.center().y - BUTTON * 0.5, BUTTON, BUTTON);
-        let group = Rect::from_min_max(square(start).min, square(start + 80.).max);
-        ui.action_group(group.outset(vec2(2., 2.)), |ui, radius| {
+        let square = |x| Rect::from_xywh(x, bounds.center().y - button * 0.5, button, button);
+        let group = Rect::from_min_max(square(start).min, square(middle_left - stride).max);
+        ui.action_group(group, |ui, radius| {
             for (i, (action, name, label)) in [
                 (
                     Action::Inspector,
@@ -257,18 +280,18 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
                         .radius(radius)
                         .selected(toggles[i])
                         .child(Icon::new(name)),
-                    square(start + i as f32 * 40.0),
+                    square(start + i as f32 * stride),
                 );
             }
         });
         let middle = middle_right - middle_left;
         let (status_x, settings_x) = if title_width > 0.0 {
-            (Some(title.left() - BUTTON), Some(title.right()))
-        } else if has_status && middle >= BUTTON * 2.0 {
-            let x = middle_left + (middle - BUTTON * 2.0) * 0.5;
-            (Some(x), Some(x + BUTTON))
-        } else if middle >= BUTTON {
-            let x = middle_left + (middle - BUTTON) * 0.5;
+            (Some(title.left() - button), Some(title.right()))
+        } else if has_status && middle >= button * 2.0 {
+            let x = middle_left + (middle - button * 2.0) * 0.5;
+            (Some(x), Some(x + button))
+        } else if middle >= button {
+            let x = middle_left + (middle - button) * 0.5;
             if editor.title.save_error.is_some() {
                 (Some(x), None)
             } else {
@@ -304,9 +327,14 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             );
         }
         for (x, action, name, label) in [
-            (end - 74.0, Action::Export, "share-symbolic", "Export"),
             (
-                end - BUTTON,
+                end - button - stride,
+                Action::Export,
+                "share-symbolic",
+                "Export",
+            ),
+            (
+                end - button,
                 Action::ProjectMenu,
                 project_menu::ICON,
                 project_menu::LABEL,
@@ -315,6 +343,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             ui.draw(
                 Button::new(&shrimply_i18n::text(label), action)
                     .style(ButtonStyle::ACTION)
+                    .inset(inset)
                     .child(Icon::new(name)),
                 square(x),
             );
@@ -329,7 +358,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             );
         }
     };
-    if ui.theme.header_style().glass_actions {
+    if header.glass_actions {
         paint(ui, bounds);
     } else {
         editor.layers.header.draw(ui, bounds, &props, paint);

@@ -66,6 +66,18 @@ pub struct WindowHeader<'a> {
 }
 
 impl<'a> WindowHeader<'a> {
+    pub const ACTION_SIZE: f32 = 36.;
+    pub const ACTION_STRIDE: f32 = Self::ACTION_SIZE + 1.;
+    /// Keep the full toolbar hit target around a pane-sized button face.
+    pub const ACTION_INSET: Vec2 = Vec2::splat(3.5);
+
+    pub const fn action_group_size(count: usize) -> Vec2 {
+        Vec2::new(
+            Self::ACTION_SIZE + count.saturating_sub(1) as f32 * Self::ACTION_STRIDE,
+            Self::ACTION_SIZE,
+        )
+    }
+
     pub fn new(
         size: Vec2,
         buttons: &'a WindowButtons,

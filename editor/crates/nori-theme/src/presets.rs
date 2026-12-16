@@ -56,12 +56,6 @@ const ZERO_EASE_OUT: Timing = Timing {
     easing: panko_interpolation::ease_out_cubic,
 };
 
-const STANDARD_BACK: SheetButton = SheetButton {
-    size: 34.,
-    radius: Radius::Style,
-    style: ButtonStyle::TEXT,
-};
-
 const STANDARD_FOOTER: SheetFooter = SheetFooter {
     height: 64.,
     inset: 16.,
@@ -104,7 +98,11 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
         navigation: NAVIGATION,
         header_height: 46.,
         dismiss: DismissPlacement::Header(ADWAITA_CLOSE),
-        back: STANDARD_BACK,
+        back: SheetButton {
+            size: 34.,
+            radius: Radius::Style,
+            style: ButtonStyle::TEXT,
+        },
         actions_in_header: true,
         form_max_height: None,
         footer: STANDARD_FOOTER,
@@ -310,9 +308,13 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
     },
     sheet: SheetStyle {
         navigation: SHEET,
-        header_height: 46.,
+        header_height: 48.,
         dismiss: DismissPlacement::Footer,
-        back: STANDARD_BACK,
+        back: SheetButton {
+            size: 32.,
+            radius: Radius::Full,
+            style: ButtonStyle::ACTION,
+        },
         actions_in_header: false,
         form_max_height: Some(620.),
         footer: SheetFooter {

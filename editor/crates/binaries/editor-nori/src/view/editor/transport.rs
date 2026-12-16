@@ -495,8 +495,17 @@ impl Playbar {
             Vec2::splat(-GAP)
         });
         let y = row.bottom() - BUTTON;
-        let start = row.left() + 3. * (BUTTON + GAP);
-        let buttons = Rect::from_xywh(row.left(), y, start - row.left() - GAP, BUTTON);
+        let (group_size, stride) = if ui.theme.header_style().glass_actions {
+            (
+                WindowHeader::action_group_size(3),
+                WindowHeader::ACTION_STRIDE,
+            )
+        } else {
+            (vec2(3. * BUTTON + 2. * GAP, BUTTON), BUTTON + GAP)
+        };
+        let offset = (BUTTON - group_size.y) * 0.5;
+        let buttons = Rect::from_min_size(vec2(row.left(), y + offset), group_size);
+        let start = buttons.right() + GAP;
         let mut steps = |ui: &mut Ui<'_>| {
             let key = (source, player.playing, overlay, disabled);
             actions(&mut self.steps, ui, buttons, key, |ui, local| {
@@ -505,7 +514,7 @@ impl Playbar {
                 } else {
                     ("Play", toolbar::PLAY_ICON)
                 };
-                ui.action_group(local.outset(vec2(2., 2.)), |ui, group_radius| {
+                ui.action_group(local, |ui, group_radius| {
                     for (i, (action, label, name)) in [
                         (
                             Action::Previous(source),
@@ -523,10 +532,10 @@ impl Playbar {
                     .enumerate()
                     {
                         let rect = Rect::from_xywh(
-                            local.left() + i as f32 * (BUTTON + GAP),
+                            local.left() + i as f32 * stride,
                             local.top(),
-                            BUTTON,
-                            BUTTON,
+                            local.height(),
+                            local.height(),
                         );
                         icon_button(
                             ui,
@@ -548,7 +557,7 @@ impl Playbar {
             steps(ui);
         }
         let end = if trailing.is_some() {
-            row.right() - BUTTON - GAP
+            row.right() - group_size.y - GAP
         } else {
             row.right()
         };
@@ -607,7 +616,10 @@ impl Playbar {
             time,
         );
         if let Some(trailing) = trailing {
-            let rect = Rect::from_xywh(row.right() - BUTTON, row.top(), BUTTON, BUTTON);
+            let rect = Rect::from_min_size(
+                vec2(row.right() - group_size.y, row.top() + offset),
+                Vec2::splat(group_size.y),
+            );
             Self::trailing(&mut self.trailing, ui, rect, trailing, overlay);
         }
         if stacked {
