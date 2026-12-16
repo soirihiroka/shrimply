@@ -874,6 +874,8 @@ pub(crate) struct WindowState {
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<(Canvas, Color)>,
     modifiers: ModifiersState,
+    #[cfg(target_arch = "wasm32")]
+    submitted_frames: Arc<std::sync::atomic::AtomicUsize>,
     last_frame: Option<Instant>,
     deferred_redraw: bool,
     last_press: nori::input::pointer::ClickSequence,
@@ -1463,6 +1465,19 @@ impl App {
             dialog.sync_picker();
             dialog.poll_location();
         }
+        // Canvas acquisition does not throttle WebGPU like a native swapchain.
+        // Keep one frame rendering and one queued. Coalesce further redraws
+        // before recording a composite or retaining more decoder surfaces.
+        #[cfg(target_arch = "wasm32")]
+        if self
+            .ui
+            .submitted_frames
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 2
+        {
+            self.window().request_redraw();
+            return;
+        }
         let size = self.window().inner_size();
         if size.width == 0 || size.height == 0 {
             return;
@@ -1577,12 +1592,19 @@ impl App {
         } else {
             gpu.present(&canvas, clear, notify)
         };
-        self.gpu = Some(gpu);
         #[cfg(target_arch = "wasm32")]
-        if (self.ui.last_frame.is_none() || self.ui.retry_present) && matches!(presented, Ok(true))
-        {
-            crate::startup_status().set_attribute("hidden", "").unwrap();
+        if matches!(presented, Ok(true)) {
+            use std::sync::atomic::Ordering::Relaxed;
+            let submitted = self.ui.submitted_frames.clone();
+            submitted.fetch_add(1, Relaxed);
+            gpu.renderer.queue().on_submitted_work_done(move || {
+                submitted.fetch_sub(1, Relaxed);
+            });
+            if self.ui.last_frame.is_none() || self.ui.retry_present {
+                crate::startup_status().set_attribute("hidden", "").unwrap();
+            }
         }
+        self.gpu = Some(gpu);
         self.ui.last_frame = Some(frame_start);
         self.ui.deferred_redraw = false;
         self.ui.retry_present = matches!(presented, Ok(false));

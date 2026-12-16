@@ -563,3 +563,52 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
                                  device_id,
                                  phase,
                                  location,
+--- a/src/platform_impl/web/web_sys/canvas.rs
++++ b/src/platform_impl/web/web_sys/canvas.rs
+@@ -175,6 +175,20 @@
+     pub fn set_cursor_lock(&self, lock: bool) -> Result<(), RootOE> {
+         if lock {
+-            self.raw().request_pointer_lock();
++            // Newer browsers return a Promise in addition to firing the
++            // document pointerlockchange/pointerlockerror events.
++            use wasm_bindgen::prelude::wasm_bindgen;
++            #[wasm_bindgen]
++            extern "C" {
++                #[wasm_bindgen(extends = HtmlCanvasElement)]
++                type LockCanvas;
++
++                #[wasm_bindgen(method, catch, js_name = requestPointerLock)]
++                fn request(this: &LockCanvas) -> Result<Option<js_sys::Promise>, wasm_bindgen::JsValue>;
++            }
++            let canvas: &LockCanvas = self.raw().unchecked_ref();
++            if let Some(promise) = canvas.request().map_err(|_| os_error!(OsError("Pointer lock unavailable".into())))? {
++                fullscreen::observe_request(promise);
++            }
+         } else {
+             self.common.document.exit_pointer_lock();
+         }
+--- a/src/platform_impl/web/web_sys/fullscreen.rs
++++ b/src/platform_impl/web/web_sys/fullscreen.rs
+@@ -28,11 +28,16 @@
+     if has_fullscreen_api_support(canvas) {
+-        thread_local! {
+-            static REJECT_HANDLER: Closure<dyn FnMut(JsValue)> = Closure::new(|_| ());
+-        }
+-        REJECT_HANDLER.with(|handler| {
+-            let _ = canvas.request_fullscreen().catch(handler);
+-        });
++        observe_request(canvas.request_fullscreen());
+     } else {
+         canvas.webkit_request_fullscreen();
+     }
++}
++
++// The document events also report rejection on browsers without promises.
++pub(super) fn observe_request(promise: Promise) {
++    thread_local! {
++        static REJECT_HANDLER: Closure<dyn FnMut(JsValue)> = Closure::new(|_| ());
++    }
++    REJECT_HANDLER.with(|handler| {
++        let _ = promise.catch(handler);
++    });
+ }
