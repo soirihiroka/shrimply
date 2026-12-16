@@ -117,6 +117,14 @@ textarea.ebi-editor-fallback { width: 100%; height: 100%; box-sizing: border-box
   .ebi-playbar [data-playback] { transition: none; }
 }
 .ebi-preview-slot { scroll-margin-block-start: var(--header-height, 0px); }
+.ebi-webgl-warning {
+  background: light-dark(#fff3ce, #3e321b);
+  color: light-dark(#714300, #ffda91);
+  padding: .5rem .75rem;
+  font: .8125rem/1.45 system-ui, sans-serif;
+}
+.ebi-webgl-warning strong { margin-inline-end: .4rem; }
+[data-inactive] .ebi-webgl-warning { display: none; }
 .ebi-preview {
   position: relative;
   display: grid;

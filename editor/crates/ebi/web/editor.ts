@@ -126,6 +126,8 @@ export function connectEditor(canvas: HTMLCanvasElement, model: EditorModel, sig
     source.className = "ebi-editor-fallback";
     source.setAttribute("aria-label", "Source");
     source.spellcheck = false;
+    if (composing) model.commit_composition();
+    model.command("dismiss", false, false);
     source.value = model.source;
     source.addEventListener("input", () => {
       model.replace(0, model.source.length, source.value, false);

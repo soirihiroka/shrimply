@@ -32,6 +32,9 @@ function previewMarkup() {
       <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
     </div>
     <output class="ebi-preview-status" role="status"></output>
+  </div>
+  <div class="ebi-webgl-warning" role="status" hidden>
+    <strong>WebGL 2 fallback</strong> Some effects may look different or require WebGPU.
   </div>`;
 }
 

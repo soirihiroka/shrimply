@@ -268,7 +268,14 @@ async function mountAll(
       console.warn("Could not format an Ebi playground example", error);
     }
   }
-  const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
+  const createPlayer = async (canvas: HTMLCanvasElement) => {
+    const player = await ebi.Player.create(canvas, false);
+    if (!ebi.webgpu) {
+      const slot = canvas.closest(".ebi-preview-slot");
+      if (slot) slot.querySelector<HTMLElement>(".ebi-webgl-warning")!.hidden = false;
+    }
+    return player;
+  };
   let editorDevice: Promise<EditorGpu> | undefined;
   const createEditorGpu = () => editorDevice ??= ebi.load_editor_font().then(async () => {
     const device = await ebi.EditorGpu.create();
