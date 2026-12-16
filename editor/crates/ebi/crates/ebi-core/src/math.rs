@@ -26,6 +26,7 @@ pub mod spatial;
 pub mod string;
 pub mod temporal;
 pub mod texture;
+pub mod trace;
 pub mod transform;
 pub mod view;
 

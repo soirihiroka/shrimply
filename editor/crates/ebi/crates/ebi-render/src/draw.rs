@@ -93,6 +93,11 @@ pub(crate) enum Image {
     NativeVideo(crate::video::Frame),
 }
 
+enum SvgStyle<'a> {
+    Original(Option<&'a media::SvgPart>),
+    Tint(&'a Paint),
+}
+
 enum MediaImage {
     Raster(Image),
     Svg(Arc<ika::svg::Svg>),
@@ -1549,6 +1554,7 @@ impl<'a> Drawing<'a> {
             width,
             height,
             fit,
+            part,
         } = element.geometry.as_ref()
         else {
             unreachable!("image geometry")
@@ -1626,7 +1632,11 @@ impl<'a> Drawing<'a> {
                 fitted,
                 opacity,
                 hit,
-                matches!(asset.source(), media::Source::Icon(_)).then_some(&element.fill),
+                if matches!(asset.source(), media::Source::Icon(_)) {
+                    SvgStyle::Tint(&element.fill)
+                } else {
+                    SvgStyle::Original(part.as_deref())
+                },
             ),
         };
         let Some(stroke) = &element.stroke else {
@@ -1655,16 +1665,25 @@ impl<'a> Drawing<'a> {
         bounds: Rect,
         mut opacity: f32,
         hit: Arc<crate::Hit>,
-        fill: Option<&Paint>,
+        style: SvgStyle<'_>,
     ) -> Result<(), String> {
-        let brush = match fill {
-            Some(Paint::Solid(color)) => {
+        let mut selection = ika::svg::Selection::default();
+        let brush = match style {
+            SvgStyle::Tint(Paint::Solid(color)) => {
                 let [r, g, b, a] = color.srgba()?;
                 opacity *= a;
                 Some(Brush::solid(panko::Color::from_rgb(r, g, b)))
             }
-            Some(fill) => Some(brush_for_paint(fill, rect_size(svg.size()))?),
-            None => None,
+            SvgStyle::Tint(fill) => Some(brush_for_paint(fill, rect_size(svg.size()))?),
+            SvgStyle::Original(part) => {
+                if let Some(part) = part {
+                    selection = ika::svg::Selection {
+                        path: &part.path,
+                        exclude: part.exclude,
+                    };
+                }
+                None
+            }
         };
         if opacity <= 0. {
             return Ok(());
@@ -1675,7 +1694,7 @@ impl<'a> Drawing<'a> {
         ];
         let canvas = Canvas::for_scene(size, context.transform, context.clips.clone(), self.work);
         canvas.set_depth_plane(context.depth, context.normal);
-        svg.draw_with_brush(&canvas, bounds, opacity, brush.as_ref())?;
+        svg.draw_selected(&canvas, bounds, opacity, brush.as_ref(), selection)?;
         let (list, remaining) = canvas.into_display_list()?;
         self.work = remaining;
         if list.bounds().is_some() {

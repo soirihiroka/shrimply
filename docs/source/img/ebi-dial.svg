@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <g transform="translate(100 100)">
+    <circle r="96" fill="#1d2736" stroke="#34445a" stroke-width="3"/>
+    <path d="M-56 56 A79 79 0 1 1 56 56" fill="none" stroke="#62a0ea" stroke-width="10" stroke-linecap="round"/>
+    <path d="M56 -56 A79 79 0 0 1 56 56" fill="none" stroke="#ffbe6f" stroke-width="10" stroke-linecap="round"/>
+    <path d="M-48 48l7 -7 M-68 0h10 M-48 -48l7 7 M0 -68v10 M48 -48l-7 7 M68 0h-10 M48 48l-7 -7"
+          fill="none" stroke="#d8e1ed" stroke-width="3" stroke-linecap="round"/>
+    <g id="needle">
+      <path d="M0 -72 L6 0 L0 18 L-6 0Z" fill="#f6f5f4"/>
+      <circle r="10" fill="#f6f5f4"/>
+      <circle r="6" fill="#e66100"/>
+    </g>
+  </g>
+</svg>

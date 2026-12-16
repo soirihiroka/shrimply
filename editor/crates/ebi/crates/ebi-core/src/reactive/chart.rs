@@ -138,15 +138,8 @@ impl Sampler<'_> {
             self.inputs
                 .push(Value::scalar(math::chart::coordinates::sample_fraction(v)?));
         }
-        let result = self.value(root);
+        let result = self.scratch_value(root);
         self.inputs.clear();
-        // Only invalidate slots evaluated inside the callback. The rest of the
-        // frame memo (including static chart arguments) stays hot.
-        for id in self.scratch.drain(..) {
-            if let Some(page) = &mut self.values[id / SAMPLE_PAGE_SIZE] {
-                page[id % SAMPLE_PAGE_SIZE] = None;
-            }
-        }
         result
     }
 }

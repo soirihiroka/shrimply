@@ -242,22 +242,25 @@ pub fn evaluate_with(
     for element in targets() {
         let mut unsupported = false;
         element.visit_ids(&mut |id| {
-            unsupported |= animation.tracks.get(id).is_some_and(|v| {
-                v.contains_key(&Property::Rotation)
-                    || v.contains_key(&Property::Scale)
-                    || v.contains_key(&Property::StretchX)
-                    || v.get(&Property::Position).is_some_and(|ts| {
-                        ts.iter().any(|t| {
-                            t.curve.is_some()
-                                || matches!(
-                                    t.easing,
-                                    crate::Easing::Overshoot
-                                        | crate::Easing::SpringBouncy
-                                        | crate::Easing::Interpolation(_)
-                                )
+            unsupported |= animation
+                .find(id)
+                .is_some_and(|el| el.layout.trace.is_some())
+                || animation.tracks.get(id).is_some_and(|v| {
+                    v.contains_key(&Property::Rotation)
+                        || v.contains_key(&Property::Scale)
+                        || v.contains_key(&Property::StretchX)
+                        || v.get(&Property::Position).is_some_and(|ts| {
+                            ts.iter().any(|t| {
+                                t.curve.is_some()
+                                    || matches!(
+                                        t.easing,
+                                        crate::Easing::Overshoot
+                                            | crate::Easing::SpringBouncy
+                                            | crate::Easing::Interpolation(_)
+                                    )
+                            })
                         })
-                    })
-            });
+                });
         });
         if unsupported {
             return result(

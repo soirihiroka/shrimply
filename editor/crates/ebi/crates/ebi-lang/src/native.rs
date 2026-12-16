@@ -450,6 +450,10 @@ pub(crate) fn make_element(
         .map(text::parse_font_weight)
         .transpose()?;
     let geometry = match name {
+        "TracedPath" => Geometry::Polyline {
+            points: Arc::new(vec![a.element("target")?.position]),
+            width: positive(args, "width", 1.into())?,
+        },
         "Path" => {
             let start = a.vec2("start")?;
             let segments = math::path::parse(a.req("segments")?)?;
@@ -591,7 +595,11 @@ pub(crate) fn make_element_with_geometry(
         align: a.enum_or("align", Align::Start)?,
         wrap: a.bool_or("wrap", false)?,
         stroke_style: paint::StrokeStyle::from_values(a.get("cap"), a.get("join"))?,
-        width: if name == "Path" {
+        trace: (name == "TracedPath")
+            .then(|| math::trace::Trace::read(a).map(Arc::new))
+            .transpose()?,
+        projected_anchor: name == "TracedPath",
+        width: if matches!(name, "Path" | "TracedPath") {
             None
         } else {
             a.opt_number("width")?

@@ -173,6 +173,7 @@ fn image(
             width: pos_frac((right - left).abs(), "field width")?,
             height: pos_frac((bottom - top).abs(), "field height")?,
             fit: media::Fit::Fill,
+            part: None,
         }),
     )
 }

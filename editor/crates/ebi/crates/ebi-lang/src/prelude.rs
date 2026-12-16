@@ -375,6 +375,8 @@ fn build_builtins() -> Vec<Builtin> {
     register_builtins! { out;
         pure "Box"(..common(), ?"children": Type::list(Element), ..[corner_radius_parameter()], ?"corner_style": ebi_core::CornerStyle::ty(), ?"material": ebi_core::Material::ty())
             -> Element, native::element, "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.";
+        pure "TracedPath"("target": Element, ?"window": Type::duration(), ?"samples": num.clone(), ?"width": length.clone(), ?"fill": ebi_core::Paint::ty(), ?"opacity": num.clone(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty(), ?"id": String)
+            -> Element, native::element, "Draw the recent positions of a centered sibling over a sliding window of time.";
         pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight and circular segments.";
         pure "Text"("text": String, ?"font": Font, ..common(), ?"font_size": length.clone(), ?"font_weight": num.clone(), ?"cursors": ebi_core::text::Cursor::list_type())
             -> Element, native::element, concat!(

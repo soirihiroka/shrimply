@@ -21,6 +21,8 @@ pub(crate) fn flow_position_error(id: &str, reactive: &crate::reactive::Reactive
 pub enum Geometry {
     Media {
         asset: Arc<crate::media::Asset>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<Arc<crate::media::SvgPart>>,
         width: Fraction,
         height: Fraction,
         #[serde(default)]
@@ -222,6 +224,8 @@ pub struct Layout {
     pub plot: Option<Arc<math::projection::Plot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Arc<math::view::Placement>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Arc<math::trace::Trace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_depth: Option<[f32; 3]>,
     /// Generated geometry positions are already expressed relative to the chart center.
@@ -1501,6 +1505,9 @@ impl Animation {
                 }
             }
         }
+        if let Some(trace) = out.layout.trace.clone() {
+            trace.sample(self, out, time, sampler)?;
+        }
         if let Some(children) = self.list_views.visual_children(&out.id, time)? {
             let Geometry::Box {
                 children: current, ..
@@ -1526,7 +1533,8 @@ impl Animation {
     }
 
     fn subtree_needs_sample(&self, el: &Element) -> bool {
-        self.code_views.contains_key(&el.id)
+        el.layout.trace.is_some()
+            || self.code_views.contains_key(&el.id)
             || self.reactive.properties(&el.id).is_some()
             || self.tracks.contains_key(&el.id)
             || self.list_views.view_cell(&el.id).is_some()

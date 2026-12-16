@@ -361,6 +361,7 @@ fn lower_layout(
             .map_err(|message| error_at(action.placement, message))?;
     }
 
+    animation.validate_traces()?;
     animation.indefinite = layout.duration.is_none();
     animation.duration = layout.finite_prefix;
     if animation.element_count() > limits.max_elements {

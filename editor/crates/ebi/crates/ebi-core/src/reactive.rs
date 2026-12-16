@@ -742,6 +742,9 @@ impl ReactiveGraph {
             evaluated: 0,
             inputs: Vec::new(),
             scratch: Vec::new(),
+            history: Vec::new(),
+            historical: false,
+            history_work: 0,
             native_work: 0,
             texture_bytes: self.native_byte_limit,
             texture_items: MAX_REACTIVE_NODES,
@@ -1121,6 +1124,9 @@ pub struct Sampler<'a> {
     evaluated: usize,
     inputs: Vec<Value>,
     scratch: Vec<NodeId>,
+    history: Vec<Option<Box<[Option<Value>]>>>,
+    historical: bool,
+    history_work: usize,
     native_work: usize,
     texture_bytes: usize,
     texture_items: usize,
@@ -1190,6 +1196,35 @@ impl Sampler<'_> {
         Ok(Some(asset))
     }
 
+    // Historical positions share a second sparse memo for the entire frame. The current
+    // sample stays intact, and all times use the same native work and texture budgets.
+    pub(crate) fn historical_value(&mut self, id: NodeId, time: Fraction) -> Result<Value, String> {
+        if time == self.time {
+            return self.value(id);
+        }
+        if self.history.is_empty() {
+            self.history.resize_with(self.values.len(), || None);
+        }
+        let current = std::mem::replace(&mut self.time, time);
+        std::mem::swap(&mut self.values, &mut self.history);
+        self.historical = true;
+        let result = self.scratch_value(id);
+        self.historical = false;
+        std::mem::swap(&mut self.values, &mut self.history);
+        self.time = current;
+        result
+    }
+
+    fn scratch_value(&mut self, root: NodeId) -> Result<Value, String> {
+        let result = self.value(root);
+        for id in self.scratch.drain(..) {
+            if let Some(page) = &mut self.values[id / SAMPLE_PAGE_SIZE] {
+                page[id % SAMPLE_PAGE_SIZE] = None;
+            }
+        }
+        result
+    }
+
     pub fn value(&mut self, id: NodeId) -> Result<Value, String> {
         let (page, slot) = (id / SAMPLE_PAGE_SIZE, id % SAMPLE_PAGE_SIZE);
         if let Some(Some(value)) = self
@@ -1206,6 +1241,20 @@ impl Sampler<'_> {
             .get(id)
             .ok_or("retained sampler references a missing node")?
             .operation;
+        if self.historical {
+            self.history_work += 1;
+            if self.history_work > MAX_REACTIVE_NODES {
+                return Err(
+                    "TracedPath exceeds the frame expression budget; reduce samples".into(),
+                );
+            }
+            if matches!(node, Node::Chart(_)) {
+                return Err(
+                    "TracedPath cannot resample live plot kernels. Animate the position directly"
+                        .into(),
+                );
+            }
+        }
         let value = match node {
             Node::SampleInput(i) => self
                 .inputs
@@ -1331,7 +1380,7 @@ impl Sampler<'_> {
                 .into_boxed_slice()
         });
         values[slot] = Some(value.clone());
-        if !self.inputs.is_empty() {
+        if self.historical || !self.inputs.is_empty() {
             self.scratch.push(id);
         }
         self.evaluated += 1;

@@ -141,10 +141,14 @@ impl TimelineDiff {
                 .collect()
         }
         let (old_layers, new_layers) = (layers(old), layers(new));
-        let births = |a: &Animation| {
+        let mut traced = BTreeSet::new();
+        let mut births = |a: &Animation| {
             let mut result = BTreeMap::new();
             a.list_views
                 .visit_reachable(a.layers.iter().map(|l| (&l.element, l.birth)), |r| {
+                    if let Some(trace) = &r.element.layout.trace {
+                        traced.insert(trace.target.clone());
+                    }
                     result.insert(r.element.id.clone(), r.birth);
                 });
             result
@@ -220,6 +224,10 @@ impl TimelineDiff {
                 for cycle in a.into_iter().chain(b).flatten().filter_map(|t| t.cycle) {
                     dirty_from = earlier(dirty_from, Some(cycle.start()));
                 }
+                // A trail can still show a changed position after the next writer takes over.
+                if *property == Property::Position && traced.contains(id.as_str()) {
+                    dirty_from = earlier(dirty_from, Some(birth));
+                }
                 changed.push((id, *property, birth));
                 boundaries.insert(birth);
                 boundaries.extend(paired_changes);
@@ -292,6 +300,65 @@ impl ClockEvents {
             track.cycle,
         );
     }
+    fn trace(
+        &mut self,
+        animation: &Animation,
+        trace: &math::trace::Trace,
+        birth: Fraction,
+        budget: &mut usize,
+    ) {
+        // Include instantaneous writes. Their jump remains in the trail for one window.
+        // Never expand a repeated cycle, even when it is clipped at a finite time.
+        let mut add = |tracks: &imbl::Vector<Track>, budget: &mut usize| {
+            for track in tracks {
+                if *budget == 0 {
+                    return;
+                }
+                *budget -= 1;
+                let start = track.start.max(birth);
+                let end = track
+                    .cycle
+                    .map_or(Some(track.end), |c| c.until())
+                    .and_then(|end| math::arithmetic("+", end, trace.window).ok());
+                if end.is_none_or(|t| t > start) {
+                    self.moving.push(TimeRange { start, end });
+                    self.boundaries.extend(end);
+                }
+            }
+        };
+        if let Some(tracks) = animation
+            .tracks
+            .get(trace.target.as_ref())
+            .and_then(|p| p.get(&Property::Position))
+        {
+            add(tracks, budget);
+        } else if *budget > 0
+            && let Some(node) = animation
+                .reactive
+                .binding(&trace.target, Property::Position)
+        {
+            for cell in animation
+                .reactive
+                .cell_dependencies(node)
+                .expect("validated position signal")
+            {
+                if let Some(cell) = animation.reactive.cells.get(&cell) {
+                    add(&cell.tracks, budget);
+                    if *budget == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        // Many trails can reference a single long timeline. Prefer exact-time rendering
+        // over retaining an unbounded product of trail count and track count.
+        if *budget == 0 {
+            self.moving.push(TimeRange {
+                start: birth,
+                end: None,
+            });
+        }
+    }
     fn record(
         &mut self,
         start: Fraction,
@@ -355,12 +422,16 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
     }
     let mut elements = BTreeMap::new();
     let mut views = BTreeMap::new();
+    let mut trace_budget = crate::reactive::MAX_REACTIVE_NODES;
     animation.list_views.visit_reachable(
         animation.layers.iter().map(|l| (&l.element, l.birth)),
         |r| {
             let root = if layered { r.root } else { 0 };
             let id = r.element.id.as_str();
             events[root].boundaries.insert(r.birth);
+            if let Some(trace) = &r.element.layout.trace {
+                events[root].trace(animation, trace, r.birth, &mut trace_budget);
+            }
             elements.insert(id, (root, r.birth));
             if let Some(props) = animation.reactive.properties(id) {
                 nodes[root].extend(props.values().copied());
