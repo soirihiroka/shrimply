@@ -1959,6 +1959,7 @@ name = "ebi-editor"
 version = "0.1.0"
 dependencies = [
  "ebi-core",
+ "ebi-data",
  "ebi-lang",
  "ika",
  "ika-fonts",
@@ -5167,6 +5168,8 @@ name = "nori-components"
 version = "0.1.0"
 dependencies = [
  "cached",
+ "ebi-editor",
+ "ebi-lsp",
  "ika",
  "ika-fonts",
  "lyon_path",

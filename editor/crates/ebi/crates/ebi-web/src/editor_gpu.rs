@@ -77,12 +77,15 @@ impl EditorCanvas {
         editor.themed_viewport(
             width as f32 / scale,
             height as f32 / scale,
-            nori_theme::Colors::new(dark),
+            nori_theme::ResolvedTheme::new(nori_theme::Style::Adwaita, dark),
+            13.,
         );
         let caret = editor.selected_text().is_empty() && editor.composition_utf16().is_none();
-        let animating = editor
-            .draw(&canvas, None, f32::from(caret))
+        let mut animating = editor
+            .draw(&canvas, None, f32::from(caret), 0.)
             .map_err(js_err)?;
+        let indicators = editor.draw_indicators(&canvas, |_| animating = true);
+        editor.draw_completion(&canvas).map_err(js_err)?;
         let retry = self
             .surface
             .present(&mut graphics, |gpu, view| gpu.render_canvas(&canvas, view))?
@@ -93,7 +96,7 @@ impl EditorCanvas {
             rect.top(),
             rect.width(),
             rect.height(),
-            f32::from(animating || retry),
+            f32::from(animating || indicators || retry),
         ])
     }
 }

@@ -3,10 +3,7 @@
 pub mod category_dialog {
     pub const WIDTH: i32 = 880;
     pub const HEIGHT: i32 = 620;
-    pub const SIDEBAR_MIN: f32 = 210.;
-    pub const SIDEBAR_MAX: f32 = 244.;
-    pub const SIDEBAR_FRACTION: f32 = 0.25;
-    pub const COLLAPSE_WIDTH: f32 = 550.;
+    pub use nori_ui::split_view::settings::*;
 }
 
 pub const PANEL_ANIMATION_DURATION_MS: u32 = 250;

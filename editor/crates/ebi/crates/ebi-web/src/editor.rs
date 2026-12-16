@@ -142,6 +142,7 @@ impl CodeEditor {
     }
 
     pub fn shortcut(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.shortcut(web::key(json).map_err(js_err)?))
+        let input = web::key(json).map_err(js_err)?;
+        Ok(self.0.editing_shortcut(input) || self.0.shortcut(input))
     }
 }

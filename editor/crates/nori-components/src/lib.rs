@@ -7,6 +7,10 @@ pub mod button;
 pub mod canvas;
 mod check_button;
 pub use check_button::CheckButton;
+#[cfg(feature = "code-editor")]
+pub mod code_editor;
+#[cfg(feature = "code-editor")]
+pub use code_editor::CodeEditor;
 mod combo_row;
 pub use combo_row::ComboRow;
 mod composition;
@@ -20,6 +24,8 @@ pub use image::{Icon, Image};
 pub mod label;
 pub mod layout;
 pub mod list_item;
+#[cfg(feature = "lsp")]
+pub mod lsp;
 mod math;
 pub use math::{clipped, progress_bar};
 pub mod modal;

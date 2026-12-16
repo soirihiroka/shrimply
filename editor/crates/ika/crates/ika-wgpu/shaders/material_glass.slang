@@ -158,11 +158,14 @@ float4 glass_fill(float4 ray, float2 pixel, float2 outside, float scale, float l
     return lip > 0.0 ? lerp(filled, glass_sample(outside, glass_lod(4.0 * scale)), lip * 0.60009765625) : filled;
 }
 
-float3 frosted_face(float4 sample, bool dark, float frost, float ceiling, bool alert, out float luma) {
-    let rgb = sample.rgb / max(sample.a, 1e-5);
+float3 glass_compress(float3 rgb, float ceiling, out float luma) {
     luma = dot(rgb, REC709_LUMA);
     let compression = saturate(luma * (1.0 - ceiling));
-    let color = (1.0 - compression) * (rgb + 0.3 * compression * (rgb - luma));
+    return (1.0 - compression) * (rgb + 0.3 * compression * (rgb - luma));
+}
+
+float3 frosted_face(float4 sample, bool dark, float frost, float ceiling, bool alert, out float luma) {
+    let color = glass_compress(sample.rgb / max(sample.a, 1e-5), ceiling, luma);
     // Clear SDR face_cm from the Metal glass background pass. The native
     // fill color and opacity change slope halfway through the range.
     let rgba = float4(color, 1.0);
@@ -465,6 +468,25 @@ float4 lifted_handle(SurfaceInput input, float2 p, float2 extent, float4 tint, f
     return float4(result.rgb / max(result.a, 1e-5), result.a);
 }
 
+// A broad ray gathers color from beyond the silhouette. The native
+// contribution falls off with the fourth power of face luminance.
+float3 glass_bleed(float3 face, float2 pixel, float2 normal, float inset, float reach, float magnitude, bool dark, bool sidebar) {
+    let at = pixel + normal * (reach * glass_falloff(inset, reach) / magnitude);
+    let bleed = glass_sample(at, glass_lod(0.4 * reach / magnitude));
+    let rgb = bleed.rgb / max(bleed.a, 1e-5);
+    let y = dot(rgb, REC709_LUMA);
+    let tint = sidebar
+        ? 1.5 * rgb + (dark ? 0.1 - 1.1 * y : 0.75 - 1.35 * y)
+        : dark ? rgb - 0.625 * y + 0.125 : 1.2 * rgb - 1.1 * y + 0.9;
+    let value = saturate(dot(face, REC709_LUMA));
+    let weight = dark ? 1.0 - value : value;
+    let opacity = sidebar ? (dark ? 0.7998047 : 0.5) : (dark ? 0.34155273 : 0.21350098);
+    // A bounded sidebar pyramid is cleared outside its capture footprint.
+    // Normalise those taps, which encode coverage rather than translucency.
+    let alpha = sidebar ? float(bleed.a > 0.0) : bleed.a;
+    return lerp(face, tint, opacity * pow(weight, 4.0) * alpha);
+}
+
 // In motion the three dimmer layers share a half-float transparency
 // group. Once settled, each pass writes directly to the UNORM8 window.
 float4 scrim_layer(float4 dst, float4 ink, bool grouped) {
@@ -536,7 +558,7 @@ float4 material(SurfaceInput input) {
     let continuous = options.w > 0.5;
     let menu = flags.x == 3.0;
     let alert = flags.x == 4.0;
-    if (flags.x > 0.5 && !menu && !alert) return lifted_handle(input, p, half_size - param(3u).z, tint, flags);
+    if (flags.x > 0.5 && flags.x < 2.5) return lifted_handle(input, p, half_size - param(3u).z, tint, flags);
     let pointer = param(3u).zw;
     float4 bounds = input.bounds;
     if (menu || alert) bounds += float4(flags.z, flags.z, -flags.z, -flags.z);
@@ -555,21 +577,35 @@ float4 material(SurfaceInput input) {
     let normal = derivative / magnitude;
     let inset = max(-edge, 0.0);
     let pixels_inside = inset / magnitude;
-    if (menu || alert) {
-        let appearance = param(3u).x;
-        let frost = param(3u).y;
+    let sidebar = flags.x == 6.0;
+    if (menu || alert || sidebar) {
+        let dark = sidebar ? flags.y > 0.5 : param(3u).x < 0.0;
+        let frost = sidebar ? options.y : param(3u).y;
         let radius = min(half_extent, 60.0);
         let inner = radius * glass_falloff(inset, min(0.5 * radius, 20.0));
         let outer = 0.5 * radius * glass_falloff(inset, 0.4 * radius);
         let inside = input.pixel - normal * (inner / magnitude);
         let outside = input.pixel + normal * (outer / magnitude);
         let active = !alert || flags.y > 0.5;
-        let lip = active ? saturate(1.0 - inset) : 0.0;
-        let depth = saturate((inset + inner - 1.0) / max(radius - 1.0, 1.0));
-        let focus = alert ? 0.64160156 : lerp(0.17077637, 0.34155273, depth);
+        // The split-view filter has no outer reflection overlay. Its inner
+        // ray still moves the focus across the last 20pt of the pane.
+        let lip = active && !sidebar ? saturate(1.0 - inset) : 0.0;
+        let depth = saturate((inset + inner - 1.0) / max((sidebar ? half_extent : radius) - 1.0, 1.0));
+        let focus = sidebar ? lerp(0.4, 0.8, depth)
+                  : alert ? 0.64160156 : lerp(0.17077637, 0.34155273, depth);
         let focused = glass_sample(inside, glass_lod(4.0 * focus / magnitude));
-        let dark = appearance < 0.0;
         let sample = glass_fill(focused, input.pixel, outside, 1.0 / magnitude, lip, dark, frost);
+        if (sidebar) {
+            let rgb = sample.rgb + tint.rgb * (1.0 - sample.a);
+            float luma;
+            let color = glass_compress(rgb, dark ? 1.0 : 0.85, luma);
+            let y = dot(color, REC709_LUMA);
+            let face = dark ? 0.6 * color - 0.2 * y + 0.1
+                            : 0.96 * color - 0.456 * y + 0.52;
+            let lit = saturate(glass_bleed(face, input.pixel, normal, inset, options.x, magnitude, dark, true));
+            // The neutral window's color-blend layer attenuates chroma.
+            return float4(half_channels(lerp(lit, float3(dot(lit, REC709_LUMA)), dark ? 0.10 : 0.05)), 1.0);
+        }
         let ceiling = dark ? max(0.35, 0.45 - 0.2 * frost) : 0.94;
         float luma;
         let face = frosted_face(sample, dark, frost, ceiling, alert, luma);
@@ -596,18 +632,7 @@ float4 material(SurfaceInput input) {
             let mixed = lerp(original, stroke, outer_cover) + cover * (float4(lit, 1.0) - stroke);
             return float4(mixed.rgb / max(mixed.a, 1e-5), mixed.a);
         }
-        // The broad ray gathers color from outside the silhouette. Its
-        // contribution falls off with the fourth power of face luminance.
-        let reach = 0.7 * radius;
-        let bleed_at = input.pixel + normal * (reach * glass_falloff(inset, reach) / magnitude);
-        let bleed = glass_sample(bleed_at, glass_lod(0.4 * reach / magnitude));
-        let rgb = bleed.rgb / max(bleed.a, 1e-5);
-        let y = dot(rgb, REC709_LUMA);
-        let tint_bleed = dark ? rgb - 0.625 * y + 0.125 : 1.2 * rgb - 1.1 * y + 0.9;
-        let value = saturate(dot(face, REC709_LUMA));
-        let weight = dark ? 1.0 - value : value;
-        let amount = (dark ? 0.34155273 : 0.21350098) * pow(weight, 4.0) * bleed.a;
-        let color = lerp(tint.rgb, lerp(face, tint_bleed, amount), sample.a);
+        let color = lerp(tint.rgb, glass_bleed(face, input.pixel, normal, inset, 0.7 * radius, magnitude, dark, false), sample.a);
         let lit = surface_light(color * ring_transmission(shifted), abs(normal.y), inset);
         let spread = dark ? 0.258789 : -0.275637;
         let key = saturate((abs(normal.x) - spread) / (1.0 - spread));

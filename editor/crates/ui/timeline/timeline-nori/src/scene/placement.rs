@@ -29,14 +29,15 @@ impl Scene {
         let tools = self.preferences.tools.get();
         match point {
             Some(point) => {
-                let start = crate::math::time_at_x(self.view, point.x.into());
+                let view = self.presented_view();
+                let start = crate::math::time_at_x(view, point.x.into());
                 Placement {
                     start: if tools.snap_radius_px.is_some() {
                         self.snap_repository.snap(start).unwrap_or(start)
                     } else {
                         start
                     },
-                    target: NewItemTarget::AtY(pointer::content_y(self.view, point.y.into())),
+                    target: NewItemTarget::AtY(pointer::content_y(view, point.y.into())),
                     collision: tools.drag_collision,
                 }
             }

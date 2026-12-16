@@ -11,7 +11,7 @@ use std::{hash::Hash, time::Duration};
 pub struct TextField<'a> {
     entry: &'a mut TextEntry,
     placeholder: &'a str,
-    focused: bool,
+    pub(crate) focused: bool,
     focus_progress: Option<f32>,
     autofocus: bool,
     search: bool,

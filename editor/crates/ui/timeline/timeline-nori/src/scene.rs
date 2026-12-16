@@ -87,6 +87,10 @@ impl TrackControlsState {
 #[derive(Default)]
 pub(super) struct ScrollState {
     pub overscroll: Option<TimelineOverscroll>,
+    behavior: nori_theme::ScrollBehavior,
+    axes: [nori_ui::VirtualList; 2],
+    displacement: Vec2,
+    stretch: Vec2,
     pub horizontal: nori::slider::Lifecycle,
     pub vertical: nori::slider::Lifecycle,
 }

@@ -17,7 +17,7 @@ ika = { workspace = true, features = ["icon-draw", "svg"] }
 nori = { workspace = true, features = ["surface"] }
 inventory = "0.3"
 nori-signals.workspace = true
-nori-ui.workspace = true
+nori-ui = { workspace = true, features = ["code-editor"] }
 web-time = "1"
 shrimply-preview-interaction-nori.workspace = true
 nori-winit.workspace = true

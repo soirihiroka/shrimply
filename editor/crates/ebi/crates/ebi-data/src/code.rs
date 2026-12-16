@@ -159,7 +159,8 @@ fn build_grammar(language: Language) -> Result<Option<Grammar>, String> {
             },
             [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                "(function_signature name: (identifier) @function) (method_signature name: (property_identifier) @function.method)"
             ],
             "[(function_declaration) (function_expression) (arrow_function) (method_definition) (class_declaration) (interface_declaration) (if_statement) (for_statement) (for_in_statement) (while_statement) (switch_statement) (try_statement) (object) (array)] @fold"
         ),

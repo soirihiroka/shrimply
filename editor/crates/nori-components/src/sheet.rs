@@ -37,7 +37,6 @@ pub struct Sheet {
     pub header: Rect,
     pub leading: Rect,
     pub content: Rect,
-    back: nori_theme::SheetButton,
 }
 
 impl Sheet {
@@ -232,8 +231,38 @@ impl Sheet {
             header,
             content,
             leading,
-            back: style.back,
         }
+    }
+
+    /// Row height and spacing for a searchable settings sidebar.
+    pub fn sidebar_row(theme: &impl Theme) -> (f32, f32) {
+        let sheet = theme.sheet_style();
+        if sheet.grouped_sidebar {
+            (sheet.row_height, theme.row_group_style().gap)
+        } else if theme.header_style().glass_actions {
+            // A 20pt tile with six points above and below.
+            ((FontId::body().line_height().max(20.) + 12.), 0.)
+        } else {
+            (
+                (FontId::body().line_height().max(Icon::SIZE) + 16.).max(36.),
+                2.,
+            )
+        }
+    }
+
+    pub fn draw_back<A: Copy + Eq + Hash, T: Theme>(
+        ui: &mut Frame<'_, A, T>,
+        center: Vec2,
+        action: A,
+    ) {
+        let back = ui.theme.sheet_style().back;
+        ui.draw(
+            Button::new("Back", action)
+                .style(back.style)
+                .radius(back.radius)
+                .child(Icon::new("go-previous-symbolic")),
+            square_at(center, back.size),
+        );
     }
 
     pub fn back_button<A: Copy + Eq + Hash, T: Theme>(
@@ -241,13 +270,7 @@ impl Sheet {
         ui: &mut Frame<'_, A, T>,
         action: A,
     ) {
-        ui.draw(
-            Button::new("Back", action)
-                .style(self.back.style)
-                .radius(self.back.radius)
-                .child(Icon::new("go-previous-symbolic")),
-            square_at(self.leading.center(), self.back.size),
-        );
+        Self::draw_back(ui, self.leading.center(), action);
         let clearance = self.leading.right() - self.content.left();
         self.header.min.x = self.header.left().max(self.leading.right());
         self.header.max.x = self.header.right().min(self.content.right() - clearance);

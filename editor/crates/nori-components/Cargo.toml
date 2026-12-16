@@ -4,8 +4,14 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+[features]
+code-editor = ["dep:ebi-editor"]
+lsp = ["code-editor", "dep:ebi-lsp", "dep:serde_json"]
+
 [dependencies]
 cached.workspace = true
+ebi-editor = { workspace = true, features = ["surface"], optional = true }
+ebi-lsp = { workspace = true, optional = true }
 ika = { workspace = true, features = ["portable-text", "icon-draw"] }
 ika-fonts = { workspace = true, features = ["system"] }
 lyon_path = "1"
@@ -16,9 +22,11 @@ nori-signals.workspace = true
 nori-theme.workspace = true
 panko.workspace = true
 panko-geometry.workspace = true
+serde_json = { workspace = true, optional = true }
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+nori-sys.workspace = true
 nori-winit.workspace = true
 pollster = "1"
 winit.workspace = true
@@ -29,7 +37,6 @@ objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "android")'.dev-dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }
-nori-sys.workspace = true
 serde_json.workspace = true
 
 [[example]]

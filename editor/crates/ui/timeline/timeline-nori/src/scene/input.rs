@@ -75,14 +75,18 @@ impl Scene {
     }
 
     pub fn pointer_event(&mut self, event: PointerEvent<'_>) {
+        self.pointer_event_from(event, nori_ui::ScrollInput::Wheel);
+    }
+
+    pub fn pointer_event_from(&mut self, event: PointerEvent<'_>, source: nori_ui::ScrollInput) {
         self.prepare_input(match event {
             PointerEvent::Hover(input) => Some(input.sample.position),
             _ => None,
         });
-        self.dispatch_pointer(event);
+        self.dispatch_pointer(event, source);
     }
 
-    fn dispatch_pointer(&mut self, event: PointerEvent<'_>) {
+    fn dispatch_pointer(&mut self, event: PointerEvent<'_>, source: nori_ui::ScrollInput) {
         match event {
             PointerEvent::Hover(input) | PointerEvent::Samples { input, .. } => {
                 let history = match event {
@@ -115,7 +119,7 @@ impl Scene {
                 self.pointer_exited();
             }
             PointerEvent::Scroll { input, delta, unit } => {
-                pointer::on_scroll(self, input, delta, unit)
+                pointer::on_scroll(self, input, delta, unit, source)
             }
             PointerEvent::Cancel => {
                 self.cancel_contacts();
@@ -153,17 +157,19 @@ impl Scene {
         if let Some((origin, point)) = self.touch.input.single_contact() {
             if previous.is_none() {
                 let project = self.project.borrow();
+                let view = self.presented_view();
                 self.touch.button =
-                    track_button_at(&project, self.view, origin.x.into(), origin.y.into())
-                        .and_then(|button| {
+                    track_button_at(&project, view, origin.x.into(), origin.y.into()).and_then(
+                        |button| {
                             let bounds =
-                                track_controls::track_button_bounds(&project, self.view, button)?;
+                                track_controls::track_button_bounds(&project, view, button)?;
                             Some(TouchButtonState {
                                 button,
                                 bounds,
                                 cancelled: false,
                             })
-                        });
+                        },
+                    );
             }
             if self
                 .touch
@@ -194,11 +200,15 @@ impl Scene {
                         playhead: player.position,
                         playing: player.playing,
                     });
-                    self.dispatch_pointer(PointerEvent::Begin(PointerInput::touch(point)));
+                    self.dispatch_pointer(
+                        PointerEvent::Begin(PointerInput::touch(point)),
+                        nori_ui::ScrollInput::Gesture,
+                    );
                 }
                 TouchAction::Move(point) => {
                     self.dispatch_pointer(
                         PointerInput::touch(point).event(nori::input::TouchPhase::Move),
+                        nori_ui::ScrollInput::Gesture,
                     );
                 }
                 TouchAction::Release(point) => {
@@ -212,7 +222,10 @@ impl Scene {
                         self.pointer_cancelled();
                     }
                     if !self.touch.button.is_some_and(|tb| tb.cancelled) {
-                        self.dispatch_pointer(PointerEvent::End(PointerInput::touch(point)));
+                        self.dispatch_pointer(
+                            PointerEvent::End(PointerInput::touch(point)),
+                            nori_ui::ScrollInput::Gesture,
+                        );
                     }
                     self.touch.button = None;
                     self.pointer.leave();
@@ -239,16 +252,34 @@ impl Scene {
     }
 
     fn apply_transform(&mut self, gesture: nori::input::TransformGesture) {
+        use nori::input::{TouchPhase, scroll::ScrollEvent};
+        if gesture.phase == TouchPhase::Begin {
+            self.scroll_phase(&ScrollEvent::Begin);
+        }
         if !gesture.is_noop() {
             self.cancel_scrollbars();
             let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
-            crate::math::transform_view(&mut self.view, gesture, minimum);
             let viewport = self.track_viewport();
             if viewport.timeline_width > 0.0 {
-                viewport.clamp(&mut self.view, minimum);
+                if self.scroll.elastic() && gesture.scale == 1. {
+                    viewport.clamp(&mut self.view, minimum);
+                    self.scroll.pan(
+                        &mut self.view,
+                        viewport,
+                        -gesture.pan,
+                        nori_ui::ScrollInput::Gesture,
+                    );
+                } else {
+                    self.scroll.cancel_edges();
+                    crate::math::transform_view(&mut self.view, gesture, minimum);
+                    viewport.clamp(&mut self.view, minimum);
+                }
             }
         }
         if gesture.phase.finished() {
+            self.scroll_phase(&ScrollEvent::End {
+                cancelled: gesture.phase == TouchPhase::Cancel,
+            });
             self.save_zoom();
         }
     }
@@ -429,7 +460,7 @@ impl Scene {
             }
             DragMode::None => items::timeline_cursor(
                 &self.project.borrow(),
-                self.view,
+                self.presented_view(),
                 point.x.into(),
                 point.y.into(),
             ),

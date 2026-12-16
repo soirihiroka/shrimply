@@ -158,6 +158,7 @@ impl Scene {
             min_seconds_per_pixel(frame_step_seconds(&project)),
         );
         self.scroll.horizontal.cancel_scroll();
+        self.scroll.cancel_edges();
         drop(project);
         self.save_zoom();
     }

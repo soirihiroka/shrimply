@@ -1104,6 +1104,7 @@ name = "ebi-editor"
 version = "0.1.0"
 dependencies = [
  "ebi-core",
+ "ebi-data",
  "ebi-lang",
  "ika",
  "ika-fonts",

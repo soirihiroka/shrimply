@@ -1,6 +1,6 @@
 //! Reusable sidebar navigation row shared by launcher, settings, and split views.
 use crate::{
-    Button, Component, Frame, Icon, Theme,
+    Button, ButtonStyle, Component, Frame, Icon, Theme,
     button::Radius,
     canvas::{Color, FontId, Rect, vec2},
 };
@@ -44,7 +44,14 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SidebarItem<'_, A> {
         } else {
             colors.corner_radius.min(8.)
         };
+        let highlighted =
+            liquid_glass && self.accent.is_some() && self.selected && ui.controls.window_active;
         let button = Button::new(self.label, self.action)
+            .style(if highlighted {
+                ButtonStyle::PRIMARY
+            } else {
+                ButtonStyle::default()
+            })
             .radius(Radius::Fixed(radius))
             .selected(self.selected);
         let font = if colors.tonal_surface && !self.grouped {
@@ -54,7 +61,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SidebarItem<'_, A> {
         } else {
             FontId::body()
         };
-        button.draw_with(ui, slot, |painter, bounds, _| {
+        button.draw_with(ui, slot, |painter, bounds, foreground| {
             let icon_size = if self.grouped {
                 30.
             } else if liquid_glass && self.accent.is_some() {
@@ -95,12 +102,25 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for SidebarItem<'_, A> {
                         colors.on_sidebar,
                     )
                 }
+                (_, true, Some(_)) if self.icon == "appearance-symbolic" => (
+                    Icon::new("contrast-symbolic").tile(Color::BLACK),
+                    colors.on_sidebar,
+                ),
                 (_, true, Some(base)) => (icon.tile(base), colors.on_sidebar),
                 (_, true, None) => (icon, colors.primary),
                 _ => (icon, colors.on_sidebar),
             };
             icon.paint(painter, symbol, fallback_ink);
-            painter.text_ellipsized(label, self.label, font, colors.on_sidebar);
+            painter.text_ellipsized(
+                label,
+                self.label,
+                font,
+                if highlighted {
+                    foreground
+                } else {
+                    colors.on_sidebar
+                },
+            );
         });
     }
 }

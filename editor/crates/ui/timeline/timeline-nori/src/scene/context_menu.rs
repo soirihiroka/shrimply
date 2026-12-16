@@ -131,25 +131,26 @@ impl Scene {
         if !self.pointer_in_viewport(point) || self.scrollbar_at(point).is_some() {
             return None;
         }
+        let view = self.presented_view();
         let (x, y) = (f64::from(point.x), f64::from(point.y));
-        if y < RULER_HEIGHT && x < self.view.timeline_x() {
+        if y < RULER_HEIGHT && x < view.timeline_x() {
             return Some(TimelineContextTarget::Header);
         }
         let position = player_state::current_time(&self.player);
-        if crate::math::playhead_handle_contains(self.view, position, x, y) {
+        if crate::math::playhead_handle_contains(view, position, x, y) {
             return Some(TimelineContextTarget::Playhead { position });
         }
         if y < RULER_HEIGHT {
             return None;
         }
         let project = self.project.borrow();
-        if let Some(hit) = folded_sequence::hit_projected_item(&project, self.view, x, y) {
+        if let Some(hit) = folded_sequence::hit_projected_item(&project, view, x, y) {
             return Some(TimelineContextTarget::Item {
                 address: hit.key,
                 folded: true,
             });
         }
-        if let Some(hit) = items::hit_item_at(&project, self.view, x, y)
+        if let Some(hit) = items::hit_item_at(&project, view, x, y)
             && let Some(address) = selection_state::item_address(&project, hit)
         {
             return Some(TimelineContextTarget::Item {
@@ -157,8 +158,8 @@ impl Scene {
                 folded: false,
             });
         }
-        if x < self.view.timeline_x()
-            && let Some(row) = crate::math::track_row_at_y(y + self.view.scroll_y)
+        if x < view.timeline_x()
+            && let Some(row) = crate::math::track_row_at_y(y + view.scroll_y)
                 .and_then(|r| crate::rows::rows(&project).into_iter().nth(r))
         {
             return Some(TimelineContextTarget::Track {
@@ -218,7 +219,7 @@ impl Scene {
 
         let recording = match track_controls::track_button_at(
             &self.project.borrow(),
-            self.view,
+            self.presented_view(),
             f64::from(point.x),
             f64::from(point.y),
         ) {

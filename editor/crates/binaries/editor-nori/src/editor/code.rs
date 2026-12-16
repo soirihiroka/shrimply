@@ -6,9 +6,7 @@ use crate::{app::Action, view::Ui};
 #[cfg(not(target_arch = "wasm32"))]
 use copilot::Inline;
 use ebi_editor::surface::Editor;
-use nori_ui::{
-    Button, Component, ResolvedTheme, Role, ScrollAxes, canvas::Affine2, text_entry::CursorTimer,
-};
+use nori_ui::{Button, CodeEditor, Component, ResolvedTheme};
 use shrimply_components_nori::Rect;
 use shrimply_inspector_core::{
     InspectorController, InspectorDocument, InspectorTarget, video::ebi_inspection::Source,
@@ -23,13 +21,9 @@ use std::{
 use web_time::Instant;
 
 pub(crate) struct CodeField {
-    pub editor: Editor,
+    pub widget: CodeEditor,
     #[cfg(not(target_arch = "wasm32"))]
     pub inline: Option<copilot::Inline>,
-    pub to_local: Affine2,
-    pub caret: Rect,
-    pub axes: Option<ScrollAxes>,
-    blink: CursorTimer,
 }
 
 impl CodeField {
@@ -38,85 +32,34 @@ impl CodeField {
         #[cfg(not(target_arch = "wasm32"))] inline: Option<copilot::Inline>,
     ) -> Self {
         Self {
-            editor,
+            widget: CodeEditor::new(editor),
             #[cfg(not(target_arch = "wasm32"))]
             inline,
-            to_local: Affine2::IDENTITY,
-            caret: Rect::default(),
-            axes: None,
-            blink: CursorTimer::default(),
         }
-    }
-
-    pub(crate) fn focus(&mut self, focus: bool) -> bool {
-        if self.editor.focused() == focus {
-            return false;
-        }
-        if !focus {
-            self.editor.cancel_composition();
-        }
-        self.editor.focus(focus);
-        self.blink.restart();
-        true
-    }
-
-    pub(crate) fn changed(&mut self) -> bool {
-        self.blink.restart();
-        self.editor.changed()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll(&mut self) -> bool {
         self.inline
             .as_mut()
-            .is_some_and(|inline| inline.tick(&self.editor))
+            .is_some_and(|inline| inline.tick(&self.widget.editor))
     }
 
     pub(crate) fn component(&mut self, id: CodeId) -> impl Component<Action, ResolvedTheme> + '_ {
-        move |ui: &mut Ui<'_>, bounds: Rect| {
-            let label = match id {
-                CodeId::Script => "Ebi source",
-                CodeId::Expression(_) => "Expression",
-            };
-            if bounds.height() <= 0. || bounds.width() <= 0. {
-                return;
-            }
-            self.to_local =
-                Affine2::from_translation(-bounds.min) * ui.surface_transform().inverse();
-            ui.register_control(
-                Action::Code(id),
-                label,
-                bounds,
-                Default::default(),
-                Role::MultilineTextInput,
-            );
-            let editor = &mut self.editor;
-            editor.themed_viewport(bounds.width(), bounds.height(), ui.theme.colors);
-            let visible = editor.focused()
-                && ui.controls.window_active
-                && editor.composition_utf16().is_none()
-                && editor.selected_text().is_empty();
-            let (alpha, deadline) = self.blink.alpha(visible, ui.controls.cursor_blink);
-            if let Some(at) = deadline {
-                ui.controls.redraw_at(at);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let ghost = self.inline.as_mut().and_then(|inline| inline.ghost(editor));
-            #[cfg(target_arch = "wasm32")]
-            let ghost = None;
-            let canvas = ui.painter.canvas();
-            canvas.save();
-            canvas.translate(bounds.min);
-            let result = editor.draw(canvas, ghost, alpha);
-            canvas.restore();
-            match result {
-                Ok(animating) => ui.controls.animating |= animating,
-                Err(error) => ui.label(bounds, &error, 13.),
-            }
-            self.caret = ui.surface_bounds(editor.caret_rect().translated(bounds.min));
-            let (viewport, content) = editor.scroll_extents();
-            self.axes = ScrollAxes::overflow(content.into(), viewport.into());
+        let label = match id {
+            CodeId::Script => "Ebi source",
+            CodeId::Expression(_) => "Expression",
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let inline = &mut self.inline;
+            self.widget
+                .component_with_ghost(Action::Code(id), label, move |editor| {
+                    inline.as_mut().and_then(|inline| inline.ghost(editor))
+                })
         }
+        #[cfg(target_arch = "wasm32")]
+        self.widget.component(Action::Code(id), label)
     }
 }
 
@@ -168,7 +111,7 @@ impl Scripts {
                 *target != draft.target || source.path() != draft.source.path()
             })
         {
-            draft.view.focus(false);
+            draft.view.widget.focus(false);
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(inline) = &mut draft.view.inline {
                 inline.close();
@@ -217,7 +160,9 @@ impl Scripts {
         draft.target = target.clone();
         draft.source = source.clone();
         match loaded {
-            Ok(text) if draft.view.editor.source() == draft.original.as_ref() => draft.reload(text),
+            Ok(text) if draft.view.widget.editor.source() == draft.original.as_ref() => {
+                draft.reload(text)
+            }
             Err(error) => draft.error = Some(error),
             _ => {}
         }
@@ -227,7 +172,7 @@ impl Scripts {
 
     pub fn close(&mut self, controller: &InspectorController) -> Result<(), (PathBuf, String)> {
         for draft in self.drafts.values_mut() {
-            draft.view.focus(false);
+            draft.view.widget.focus(false);
             draft.save(controller);
             if let Some(error) = &draft.error {
                 return Err((draft.source.path().to_owned(), error.clone()));
@@ -251,7 +196,7 @@ impl Scripts {
             self.mounted = None;
             Ok(None)
         } else {
-            Ok(Some(draft.view.editor.source().to_owned()))
+            Ok(Some(draft.view.widget.editor.source().to_owned()))
         }
     }
 
@@ -284,9 +229,9 @@ pub enum CodeId {
 
 impl Draft {
     fn reload(&mut self, text: Arc<str>) {
-        if self.view.editor.source() != text.as_ref() {
-            self.view.focus(false);
-            self.view.editor.synchronize(text.to_string());
+        if self.view.widget.editor.source() != text.as_ref() {
+            self.view.widget.focus(false);
+            self.view.widget.editor.synchronize(text.to_string());
         }
         self.original = text;
         self.error = None;
@@ -300,13 +245,13 @@ impl Draft {
     }
 
     pub fn edited(&mut self) {
-        if self.view.changed() {
+        if self.view.widget.changed() {
             self.save_at = Some(Instant::now() + AUTOSAVE);
         }
     }
 
     pub fn save(&mut self, controller: &InspectorController) {
-        if self.view.editor.composition_utf16().is_some() {
+        if self.view.widget.editor.composition_utf16().is_some() {
             return;
         }
         self.save_at = None;
@@ -315,7 +260,7 @@ impl Draft {
                 &self.target,
                 &self.source,
                 &mut self.original,
-                self.view.editor.source(),
+                self.view.widget.editor.source(),
             )
             .err();
     }
@@ -326,7 +271,7 @@ impl Draft {
         #[cfg(target_arch = "wasm32")]
         let mut changed = false;
         if self.save_at.is_some_and(|at| Instant::now() >= at)
-            && self.view.editor.composition_utf16().is_none()
+            && self.view.widget.editor.composition_utf16().is_none()
         {
             self.save(controller);
             changed = true;

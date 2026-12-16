@@ -1,6 +1,9 @@
-//! Interactive Nori component & layout showcase (no FFmpeg required).
+//! Interactive Nori component & layout showcase. Use CODE=0 for a media-free build.
 //! Build with `make nori-demo` and run `./target/debug/examples/demo`.
 
+#[cfg(feature = "lsp")]
+#[path = "demo/code.rs"]
+mod code;
 #[path = "demo/settings.rs"]
 mod settings;
 #[path = "demo/touch.rs"]
@@ -83,10 +86,12 @@ enum Section {
     Forms,
     Overlays,
     Layouts,
+    #[cfg(feature = "lsp")]
+    Code,
 }
 
 impl Section {
-    const ALL: [Self; 8] = [
+    const ALL: &'static [Self] = &[
         Self::All,
         Self::Settings,
         Self::Dividers,
@@ -95,6 +100,8 @@ impl Section {
         Self::Forms,
         Self::Overlays,
         Self::Layouts,
+        #[cfg(feature = "lsp")]
+        Self::Code,
     ];
 
     fn title(self) -> &'static str {
@@ -107,6 +114,8 @@ impl Section {
             Self::Forms => "Forms & Inputs",
             Self::Overlays => "Overlays & Popups",
             Self::Layouts => "Layouts & Lists",
+            #[cfg(feature = "lsp")]
+            Self::Code => "Code Editor",
         }
     }
 
@@ -120,6 +129,8 @@ impl Section {
             Self::Forms => "document-edit-symbolic",
             Self::Overlays => "layers-symbolic",
             Self::Layouts => "view-list-symbolic",
+            #[cfg(feature = "lsp")]
+            Self::Code => "code-symbolic",
         }
     }
 
@@ -130,10 +141,17 @@ impl Section {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Action {
+    #[cfg(feature = "lsp")]
+    Code,
+    #[cfg(feature = "lsp")]
+    Suggest,
+    #[cfg(feature = "lsp")]
+    CodeTools,
     ToggleSidebar,
     ToggleToolRail,
     SelectSection(Section),
     Page(Option<settings::Page>),
+    Category(settings::Page),
     Channel(usize),
     Tool(usize),
     Search,
@@ -305,6 +323,8 @@ const DEFAULT_SWITCHES: [bool; 6] = [true, false, true, true, false, true];
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollPane {
     Main,
+    #[cfg(feature = "lsp")]
+    Code,
     Sidebar,
     Sheet,
     Dropdown,
@@ -317,7 +337,14 @@ struct PreviousPage {
     search: Option<TextEntry>,
 }
 
+enum Resize {
+    Sidebar(f32),
+    Example(nori::split::Drag),
+}
+
 struct DemoState {
+    #[cfg(feature = "lsp")]
+    code: code::Code,
     navigation: nori_components::PageTransition<PreviousPage>,
     settings: settings::Settings,
     style: Style,
@@ -334,9 +361,10 @@ struct DemoState {
     sidebar_bounds: Option<Rect>,
     scroll_owner: Option<ScrollPane>,
     sidebar_scroll: VirtualList,
-    dragging_split: bool,
+    resize: Option<Resize>,
     grip: nori::animation::Transition,
     split_hit: Option<Rect>,
+    rail: nori::animation::Transition,
     tool_rail_open: bool,
     active_tool: usize,
     search: TextEntry,
@@ -385,6 +413,8 @@ impl Default for DemoState {
     fn default() -> Self {
         let glass = system_glass_settings();
         Self {
+            #[cfg(feature = "lsp")]
+            code: Default::default(),
             settings: Default::default(),
             navigation: Default::default(),
             style: Style::LiquidGlass,
@@ -401,9 +431,10 @@ impl Default for DemoState {
             sidebar_bounds: None,
             scroll_owner: None,
             sidebar_scroll: VirtualList::default(),
-            dragging_split: false,
+            resize: None,
             grip: Default::default(),
             split_hit: None,
+            rail: nori::animation::Transition::new(1.),
             tool_rail_open: true,
             active_tool: 0,
             search: TextEntry::new(String::new()),
@@ -495,11 +526,19 @@ impl DemoState {
         self.refresh_until = Some(Instant::now() + Duration::from_millis(1200));
     }
 
-    fn divider_at(&self, point: Vec2) -> bool {
-        self.dropdown.is_none()
-            && !self.modal.is_active()
-            && self.split_hit.is_some_and(|r| r.contains(point))
-            && !self.sidebar_scroll.hit(point)
+    fn divider_at(&self, point: Vec2) -> Option<Resize> {
+        if self.dropdown.is_some() || self.modal.is_active() || self.sidebar_scroll.hit(point) {
+            return None;
+        }
+        if let Some((split, hit)) = &self.settings.split
+            && hit.contains(point)
+        {
+            return Some(Resize::Example(split.begin_drag(point)));
+        }
+        let sidebar = self.sidebar_bounds?;
+        self.split_hit
+            .filter(|r| r.contains(point))
+            .map(|_| Resize::Sidebar(point.x - sidebar.right()))
     }
 
     fn scroll_lists(&mut self) -> impl Iterator<Item = (ScrollPane, &mut VirtualList)> {
@@ -535,6 +574,10 @@ impl DemoState {
                 return None;
             }
         }
+        #[cfg(feature = "lsp")]
+        if self.section == Section::Code {
+            return (self.controls.hit(point) == Some(Action::Code)).then_some(Code);
+        }
         Some(Main)
     }
 
@@ -545,19 +588,26 @@ impl DemoState {
     }
 
     fn begin_scrollbar_drag(&mut self, point: Vec2) -> bool {
-        self.scroll_owner = self.scroll_at(point);
-        self.scroll_target()
-            .is_some_and(|list| list.hit(point) && list.begin_drag(point))
+        let owner = self.scroll_at(point);
+        self.scroll_lists()
+            .any(|(pane, list)| Some(pane) == owner && list.hit(point) && list.begin_drag(point))
     }
 
     fn cancel_pointer(&mut self) {
         self.pointer.pressed = false;
-        self.dragging_split = false;
+        self.resize = None;
         if let Some(list) = self.dragged_scrollbar() {
             list.end_drag();
         }
         if let Some(entry) = self.active_text_entry() {
             entry.release();
+        }
+        #[cfg(feature = "lsp")]
+        if self.controls.captured() == Some(Action::Code) {
+            self.code
+                .field
+                .editor
+                .pointer_event(nori_input::PointerEvent::Cancel);
         }
         self.controls.dispatch(ControlEvent::Cancel);
     }
@@ -568,7 +618,8 @@ impl DemoState {
             .find(|list| list.dragging())
     }
 
-    fn scroll_event(&mut self, event: nori::input::scroll::ScrollEvent, dy: f32) {
+    // Delta carries logical pixels. On touch release, pass the fling velocity.
+    fn scroll_event(&mut self, event: nori::input::scroll::ScrollEvent, motion: Vec2) {
         use nori::input::scroll::ScrollEvent;
         if matches!(
             event,
@@ -579,7 +630,13 @@ impl DemoState {
                 .position
                 .and_then(|point| self.scroll_at(point));
         }
+        #[cfg(feature = "lsp")]
+        if self.scroll_owner == Some(ScrollPane::Code) {
+            self.code.field.scroll(&event, motion);
+            return;
+        }
         if let ScrollEvent::Delta(input) = event {
+            let dy = motion.y;
             let behavior = self.style.scroll_behavior();
             let refreshing = self.refreshing();
             let refreshable =
@@ -601,20 +658,18 @@ impl DemoState {
             ScrollEvent::Begin => self
                 .scroll_lists()
                 .for_each(|(_, list)| list.catch_scroll()),
-            ScrollEvent::End { cancelled } => self.end_scroll(cancelled, 0.),
+            ScrollEvent::End { cancelled } => {
+                if self
+                    .scroll_target()
+                    .is_some_and(|list| list.release(cancelled, motion.y))
+                {
+                    self.start_refresh();
+                }
+            }
             ScrollEvent::EndMomentum => self
                 .scroll_lists()
                 .for_each(|(_, list)| list.end_momentum()),
             ScrollEvent::Delta(_) => unreachable!(),
-        }
-    }
-
-    fn end_scroll(&mut self, cancelled: bool, velocity: f32) {
-        if self
-            .scroll_target()
-            .is_some_and(|list| list.release(cancelled, velocity))
-        {
-            self.start_refresh();
         }
     }
 
@@ -707,7 +762,11 @@ impl DemoState {
 
     fn text_changed(&mut self, action: Action) {
         if action == Action::Search {
-            self.scroll.set_offset(0.0);
+            if self.settings_visible() && self.sidebar_bounds.is_some() {
+                self.sidebar_scroll.set_offset(0.);
+            } else {
+                self.scroll.set_offset(0.);
+            }
             return;
         }
         if action != Action::DropdownSearch {
@@ -752,6 +811,9 @@ impl DemoState {
     fn navigate(&mut self, section: Section, page: Option<settings::Page>) {
         let changed_section = self.section != section;
         let changed_search = self.settings_visible() != (section == Section::Settings);
+        if changed_search {
+            self.sidebar_scroll = VirtualList::default();
+        }
         if changed_search || (changed_section && self.style == Style::MaterialExpressive) {
             self.drawer = nori::animation::Transition::new(f64::from(self.sidebar_open));
         }
@@ -795,13 +857,33 @@ impl DemoState {
         self.settings.split = None;
         self.split_hit = None;
         self.sidebar_bounds = None;
-        self.dragging_split = false;
+        self.resize = None;
         self.controls.focus(None);
+        #[cfg(feature = "lsp")]
+        if section == Section::Code {
+            self.code.entering = true;
+        }
     }
 
     fn activate(&mut self, action: Action) {
         match action {
+            #[cfg(feature = "lsp")]
+            Action::CodeTools => {
+                self.controls.focus(Some(Action::Code));
+                self.code.field.code_tools();
+            }
+            #[cfg(feature = "lsp")]
+            Action::Suggest => {
+                self.controls.focus(Some(Action::Code));
+                self.code.suggest();
+            }
             Action::Page(page) => self.navigate(self.section, page),
+            Action::Category(page) => {
+                if self.settings.page != Some(page) {
+                    self.navigate(Section::Settings, Some(page));
+                }
+                self.settings.history.clear();
+            }
             Action::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Action::ToggleToolRail => self.tool_rail_open = !self.tool_rail_open,
             Action::SelectSection(section) => {
@@ -994,7 +1076,7 @@ impl DemoState {
                 self.follow_system_glass = false;
                 self.glass.tint = value;
             }
-            Action::Channel(index) => self.settings.set_channel(index, value),
+            Action::Channel(index) => self.settings.set_channel(index, value, self.theme()),
             Action::SliderMain => self.slider_main = value,
             Action::SliderFine => self.slider_fine = value,
             Action::SliderVertical => self.slider_vertical = value,
@@ -1028,7 +1110,7 @@ impl DemoState {
         }
         let refreshing = self.refreshing();
         self.scroll.set_scroll_behavior(behavior);
-        self.compact = size.x < SIDEBAR_MIN + DETAIL_MIN;
+        self.compact = !self.settings_visible() && size.x < SIDEBAR_MIN + DETAIL_MIN;
         self.scroll
             .set_refreshing(refreshing, nori_theme::RefreshIndicator::RADIAL_INSET);
         let window_active = self.effective_active();
@@ -1047,7 +1129,7 @@ impl DemoState {
         }
         self.controls.animating |= self.grip.advance(
             Instant::now(),
-            f64::from(self.dragging_split),
+            f64::from(self.resize.is_some()),
             theme.button_appearance().spatial_timing,
         );
         let grip = self.grip.value() as f32;
@@ -1065,6 +1147,8 @@ impl DemoState {
 
         let values = settings::Values {
             page: self.settings.page,
+            caption_inset,
+            wide: false,
             dark: self.dark,
             spin: self.spin_value,
             enabled: self.switches[0],
@@ -1099,12 +1183,37 @@ impl DemoState {
                         None => (self.section, self.settings.page, &mut self.scroll, &mut self.search),
                     };
                     if section == Section::Settings {
-                        if ui.is_interactive() {
-                            self.sidebar_bounds = None;
-                            self.sidebar_scroll.detach();
+                        let split = SplitView::settings(bounds.width());
+                        let wide = style == Style::LiquidGlass && split.fits(bounds);
+                        let panes = wide.then(|| self.settings.sidebar_width.map_or(split, |width| split.width(width)).resolve(bounds));
+                        let detail = panes.as_ref().map_or(bounds, |panes| panes.split.trailing);
+                        let mut page = page;
+                        if wide {
+                            page.get_or_insert(settings::Page::Appearance);
+                            if ui.is_interactive() {
+                                self.settings.page = page;
+                            }
                         }
-                        let hit = self.settings.draw(ui, bounds, scroll, settings::Values { page, ..values }, search);
                         if ui.is_interactive() {
+                            self.settings.split = None;
+                        }
+                        self.settings.draw(ui, detail, scroll, settings::Values {
+                            page, wide, caption_inset: (caption_inset - detail.left()).max(0.), ..values
+                        }, search);
+                        let hit = panes.as_ref().map(|panes| {
+                            panes.paint_sidebar(ui);
+                            let mut nav = panes.split.leading;
+                            if caption_inset > 0. {
+                                nav.min.y += theme.header_style().height;
+                            }
+                            settings::Settings::index(ui, nav, &mut self.sidebar_scroll, page, search);
+                            ui.resize_handle_progress(&panes.split, grip)
+                        });
+                        if ui.is_interactive() {
+                            if !wide {
+                                self.sidebar_scroll.detach();
+                            }
+                            self.sidebar_bounds = panes.map(|panes| panes.split.leading);
                             self.split_hit = hit;
                         }
                     } else {
@@ -1119,119 +1228,6 @@ impl DemoState {
                             .resolve(bounds);
 
                         let top_bar_h = theme.header_style().height;
-                        let bottom_bar_h = 56.0;
-                        let detail_bounds = if self.tool_rail_open {
-                            Rect::from_min_max(
-                                panes.split.trailing.min,
-                                vec2(
-                                    panes.split.trailing.right() - ToolRail::WIDTH,
-                                    panes.split.trailing.bottom(),
-                                ),
-                            )
-                        } else {
-                            panes.split.trailing
-                        };
-                        let rail_bounds = if detail_bounds.right() < panes.split.trailing.right() {
-                            Some(Rect::from_min_max(
-                                vec2(detail_bounds.right(), panes.split.trailing.top()),
-                                vec2(
-                                    panes.split.trailing.right(),
-                                    panes.split.trailing.bottom(),
-                                ),
-                            ))
-                        } else {
-                            None
-                        };
-
-                        let sidebar_visible = !panes.overlay && panes.split.leading.width() > 1.0;
-                        let detail_caption_inset = if sidebar_visible { 0.0 } else { caption_inset };
-
-                        // Main detail pane with unified ScrollView::with_chrome
-                        let playing = self.playing;
-                        let scrub = self.scrub;
-                        let sidebar_open = self.sidebar_open;
-                        let tool_rail_open = self.tool_rail_open;
-                        let dark = self.dark;
-                        let simulate_unfocused = self.simulate_unfocused;
-                        let follow_system_glass = self.follow_system_glass;
-                        let loading_active = self.loading_active;
-                        let switches = self.switches;
-                        let checks = self.checks;
-                        let radio = self.radio;
-                        let slider_main = self.slider_main;
-                        let slider_fine = self.slider_fine;
-                        let slider_vertical = self.slider_vertical;
-                        let segment = self.segment;
-                        let spin_value = self.spin_value;
-                        let combo_index = self.combo_index;
-                        let preset_index = self.preset_index;
-                        let expander_open = self.expander_open;
-                        let expander_switch = self.expander_switch;
-                        let expander_slider = self.expander_slider;
-                        let search_height = if detail_bounds.width() < DETAIL_MIN {
-                            let sheet = theme.sheet_style();
-                            sheet.sidebar_search.unwrap_or(sheet.control_height) + theme.header_style().gap
-                        } else {
-                            0.
-                        };
-                        let search_query = search.text().to_owned();
-
-                        ScrollView::new(detail_bounds)
-                            .padding(vec2(20., 16.))
-                            .edge_styles(ScrollEdgeStyle::Hard, ScrollEdgeStyle::Fade)
-                            .with_chrome(
-                            ui,
-                            scroll,
-                            (top_bar_h + search_height, |ui, bar| {
-                                draw_top_bar(
-                                    ui,
-                                    bar,
-                                    detail_caption_inset,
-                                    playing,
-                                    sidebar_open,
-                                    tool_rail_open,
-                                    search,
-                                );
-                            }),
-                            (bottom_bar_h, |ui, bar| {
-                                draw_bottom_bar(ui, bar, playing, scrub);
-                            }),
-                            |ui, view, scroll| {
-                                draw_scroll_content(
-                                    ui,
-                                    view,
-                                    scroll,
-                                    &mut self.card_list,
-                                    section,
-                                    style,
-                                    dark,
-                                    window_active,
-                                    simulate_unfocused,
-                                    follow_system_glass,
-                                    loading_active,
-                                    switches,
-                                    checks,
-                                    radio,
-                                    slider_main,
-                                    slider_fine,
-                                    slider_vertical,
-                                    segment,
-                                    spin_value,
-                                    combo_index,
-                                    preset_index,
-                                    expander_open,
-                                    &mut self.expander_reveal,
-                                    expander_switch,
-                                    expander_slider,
-                                    &mut self.project_name,
-                                    &mut self.property_codec,
-                                    &search_query,
-                                    &self.status,
-                                );
-                                ui.draw(ScrollViewEffects::refresh(scroll, refreshing), view.safe_viewport());
-                            },
-                        );
-
                         // Adwaita paints each border one logical pixel inside its pane.
                         let adwaita = style == Style::Adwaita;
                         let sidebar_edge = |ui: &Frame<'_, Action, ResolvedTheme>, x, active: bool| {
@@ -1242,49 +1238,154 @@ impl DemoState {
                                 ui.divider(edge, active);
                             }
                         };
-                        // Trailing ToolRail
-                        if let Some(rail_rect) = rail_bounds {
-                            ui.painter
-                                .rect_filled(rail_rect, 0., ui.colors().sidebar);
-                            sidebar_edge(ui, rail_rect.left(), false);
-                            let content_rect = Rect::from_min_max(
-                                vec2(rail_rect.left(), rail_rect.top() + top_bar_h),
-                                rail_rect.max,
-                            );
-                            let mut rail = ToolRail::new(content_rect);
-                            for (i, (label, icon_name)) in TOOL_ITEMS.iter().enumerate() {
-                                if i == 5 {
-                                    rail.divider(&ui);
-                                }
-                                let slot = rail.slot();
-                                ui.draw(
-                                    ToolRail::button(label, Action::Tool(i))
-                                        .selected(self.active_tool == i)
-                                        .child(Icon::new(icon_name)),
-                                    slot,
+
+                        let detail_caption_inset = (caption_inset - panes.split.trailing.left()).max(0.);
+                        match section {
+                            #[cfg(feature = "lsp")]
+                            Section::Code => self.code.draw(
+                                ui, panes.split.trailing, detail_caption_inset, self.sidebar_open,
+                            ),
+                            _ => {
+                                let bottom_bar_h = 56.0;
+                                ui.controls.animating |= self.rail.advance(
+                                    Instant::now(), f64::from(self.tool_rail_open), theme.sheet_style().navigation,
                                 );
+                                let rail = nori::split::Split::reveal_trailing(
+                                    Axis::Horizontal, panes.split.trailing, ToolRail::WIDTH, self.rail.value() as f32,
+                                );
+                                let detail_bounds = rail.leading;
+
+                                // Main detail pane with unified ScrollView::with_chrome
+                                let playing = self.playing;
+                                let scrub = self.scrub;
+                                let dark = self.dark;
+                                let simulate_unfocused = self.simulate_unfocused;
+                                let follow_system_glass = self.follow_system_glass;
+                                let loading_active = self.loading_active;
+                                let switches = self.switches;
+                                let checks = self.checks;
+                                let radio = self.radio;
+                                let slider_main = self.slider_main;
+                                let slider_fine = self.slider_fine;
+                                let slider_vertical = self.slider_vertical;
+                                let segment = self.segment;
+                                let spin_value = self.spin_value;
+                                let combo_index = self.combo_index;
+                                let preset_index = self.preset_index;
+                                let expander_open = self.expander_open;
+                                let expander_switch = self.expander_switch;
+                                let expander_slider = self.expander_slider;
+                                let search_height = if panes.split.trailing.width() - ToolRail::WIDTH - detail_caption_inset < DETAIL_MIN {
+                                    let sheet = theme.sheet_style();
+                                    sheet.sidebar_search.unwrap_or(sheet.control_height) + theme.header_style().gap
+                                } else {
+                                    0.
+                                };
+                                let search_query = search.text().to_owned();
+
+                                ScrollView::new(detail_bounds)
+                                    .padding(vec2(20., 16.))
+                                    .edge_styles(ScrollEdgeStyle::Hard, ScrollEdgeStyle::Fade)
+                                    .with_chrome(
+                                    ui,
+                                    scroll,
+                                    (top_bar_h + search_height, |ui, bar| {
+                                        draw_top_bar(
+                                            ui,
+                                            bar,
+                                            detail_caption_inset,
+                                            playing,
+                                            self.sidebar_open,
+                                            self.tool_rail_open,
+                                            search,
+                                        );
+                                    }),
+                                    (bottom_bar_h, |ui, bar| {
+                                        draw_bottom_bar(ui, bar, playing, scrub);
+                                    }),
+                                    |ui, view, scroll| {
+                                        draw_scroll_content(
+                                            ui,
+                                            view,
+                                            scroll,
+                                            &mut self.card_list,
+                                            section,
+                                            style,
+                                            dark,
+                                            window_active,
+                                            simulate_unfocused,
+                                            follow_system_glass,
+                                            loading_active,
+                                            switches,
+                                            checks,
+                                            radio,
+                                            slider_main,
+                                            slider_fine,
+                                            slider_vertical,
+                                            segment,
+                                            spin_value,
+                                            combo_index,
+                                            preset_index,
+                                            expander_open,
+                                            &mut self.expander_reveal,
+                                            expander_switch,
+                                            expander_slider,
+                                            &mut self.project_name,
+                                            &mut self.property_codec,
+                                            &search_query,
+                                            &self.status,
+                                        );
+                                        ui.draw(ScrollViewEffects::refresh(scroll, refreshing), view.safe_viewport());
+                                    },
+                                );
+
+                                // Trailing ToolRail
+                                if rail.trailing.width() > 0. {
+                                    let rail_rect = rail.trailing;
+                                    ui.with_clip(rail_rect, |ui| {
+                                        ui.painter
+                                            .rect_filled(rail_rect, 0., ui.colors().sidebar);
+                                        sidebar_edge(ui, rail_rect.left(), false);
+                                        let content_rect = Rect::from_min_max(
+                                            vec2(rail_rect.left(), rail_rect.top() + top_bar_h),
+                                            vec2(rail_rect.left() + ToolRail::WIDTH, rail_rect.bottom()),
+                                        );
+                                        let mut rail = ToolRail::new(content_rect);
+                                        for (i, (label, icon_name)) in TOOL_ITEMS.iter().enumerate() {
+                                            if i == 5 {
+                                                rail.divider(ui);
+                                            }
+                                            let slot = rail.slot();
+                                            ui.draw(
+                                                ToolRail::button(label, Action::Tool(i))
+                                                    .selected(self.active_tool == i)
+                                                    .child(Icon::new(icon_name)),
+                                                slot,
+                                            );
+                                        }
+                                    });
+                                }
                             }
                         }
 
                         // SplitView Sidebar (painted last if overlay, or beside detail)
                         let sidebar_bounds = if panes.split.leading.right() > bounds.left() {
-                            let sidebar_bg = if adwaita && panes.overlay {
-                                ui.colors().background
-                            } else {
-                                ui.colors().sidebar
-                            };
                             if panes.overlay {
                                 ui.controls.modal();
                             }
-                            panes.paint(ui, sidebar_bg);
-                            draw_sidebar(
+                            if adwaita && panes.overlay {
+                                panes.paint(ui, ui.colors().background);
+                            } else {
+                                panes.paint_sidebar(ui);
+                            }
+                            ui.with_clip(panes.split.leading, |ui| draw_sidebar(
                                 ui,
-                                panes.split.leading,
+                                panes.leading_content,
                                 caption_inset,
                                 top_bar_h,
                                 section,
                                 &mut self.sidebar_scroll,
-                            );
+                            ));
                             Some(panes.split.leading)
                         } else {
                             self.sidebar_scroll.detach();
@@ -1293,7 +1394,7 @@ impl DemoState {
 
                         let hit = panes.handle().map(|split| {
                             if adwaita {
-                                sidebar_edge(ui, split.leading.right() - 1., self.dragging_split);
+                                sidebar_edge(ui, split.leading.right() - 1., self.resize.is_some());
                                 split.hit_bounds()
                             } else {
                                 ui.resize_handle_progress(split, grip)
@@ -1690,7 +1791,7 @@ fn draw_sidebar(
             heading(ui, header_y - offset);
         }
         let mut y = list_top - offset;
-        for section in Section::ALL {
+        for &section in Section::ALL {
             let slot = Rect::from_xywh(area.left() + 8.0, y, area.width() - 16.0, row_h);
             ui.draw(
                 SidebarItem::new(
@@ -1764,15 +1865,12 @@ fn draw_transport_group(
     });
 }
 
-fn draw_top_bar(
+fn draw_sidebar_toggle(
     ui: &mut Frame<'_, Action, ResolvedTheme>,
     bar: Rect,
     caption_inset: f32,
-    playing: bool,
     sidebar_open: bool,
-    tool_rail_open: bool,
-    search: &mut TextEntry,
-) {
+) -> (Rect, f32) {
     let item_h = WindowHeader::ACTION_SIZE;
     let header = ui.theme.header_style();
     let y = (bar.top() + (header.height - item_h) * 0.5).round();
@@ -1800,7 +1898,22 @@ fn draw_top_bar(
             .child(Icon::new("sidebar-show-symbolic")),
         sidebar_btn,
     );
+    (sidebar_btn, edge)
+}
 
+fn draw_top_bar(
+    ui: &mut Frame<'_, Action, ResolvedTheme>,
+    bar: Rect,
+    caption_inset: f32,
+    playing: bool,
+    sidebar_open: bool,
+    tool_rail_open: bool,
+    search: &mut TextEntry,
+) {
+    let (sidebar_btn, edge) = draw_sidebar_toggle(ui, bar, caption_inset, sidebar_open);
+    let y = sidebar_btn.top();
+    let item_h = sidebar_btn.height();
+    let header = ui.theme.header_style();
     let play_group = Rect::from_min_size(
         vec2(sidebar_btn.right() + 8.0, y),
         WindowHeader::action_group_size(3),
@@ -1816,10 +1929,10 @@ fn draw_top_bar(
             [Action::StepBack, Action::PlayPause, Action::StepForward],
         );
     }
-    let separate = bar.width() < DETAIL_MIN;
+    let separate = bar.height() > header.height + 0.5;
     let search_rect = if separate {
         Rect::from_min_max(
-            vec2(left_x, bar.top() + header.height + header.gap),
+            vec2(bar.left() + edge, bar.top() + header.height + header.gap),
             vec2(rail_rect.right(), bar.bottom()),
         )
     } else {
@@ -2651,10 +2764,10 @@ impl App {
 
     fn update_cursor(&mut self) {
         let Some(host) = &self.host else { return };
-        let cursor = if self.state.dragging_split {
+        let cursor = if self.state.resize.is_some() {
             CursorIcon::ColResize
         } else if let Some(point) = self.state.pointer.position {
-            if self.state.divider_at(point) {
+            if self.state.divider_at(point).is_some() {
                 CursorIcon::ColResize
             } else if self
                 .state
@@ -2664,6 +2777,10 @@ impl App {
                 .rev()
                 .find(|t| t.bounds.contains(point))
                 .is_some_and(|t| {
+                    #[cfg(feature = "lsp")]
+                    if t.action == Action::Code {
+                        return self.state.code.field.text_cursor(point);
+                    }
                     matches!(
                         t.role,
                         Role::TextInput
@@ -2687,12 +2804,34 @@ impl App {
     }
 
     fn motion(&mut self, point: Vec2, touch: bool) {
+        #[cfg(feature = "lsp")]
+        if self
+            .state
+            .pointer
+            .position
+            .and_then(|p| self.state.controls.hit(p))
+            == Some(Action::Code)
+            && self.state.controls.hit(point) != Some(Action::Code)
+            && self.state.controls.captured() != Some(Action::Code)
+        {
+            self.state
+                .code
+                .field
+                .editor
+                .pointer_event(nori_input::PointerEvent::Leave);
+        }
         self.state.pointer.position = Some(point);
-        if self.state.dragging_split {
-            if self.state.settings_visible() {
-                self.state.settings.drag(point);
-            } else {
-                self.state.sidebar_width = point.x.clamp(SIDEBAR_MIN, SIDEBAR_MIN * 2.);
+        if let Some(resize) = &self.state.resize {
+            match resize {
+                Resize::Example(drag) => self.state.settings.drag(drag, point),
+                Resize::Sidebar(offset) => {
+                    let width = point.x - offset;
+                    if self.state.settings_visible() {
+                        self.state.settings.sidebar_width = Some(width);
+                    } else {
+                        self.state.sidebar_width = width.clamp(SIDEBAR_MIN, SIDEBAR_MIN * 2.);
+                    }
+                }
             }
             self.request_redraw();
             return;
@@ -2703,6 +2842,12 @@ impl App {
             return;
         }
         self.state.controls.motion(point, touch);
+        #[cfg(feature = "lsp")]
+        if self.state.controls.captured() == Some(Action::Code)
+            || (!self.state.pointer.pressed && self.state.controls.hit(point) == Some(Action::Code))
+        {
+            self.code_pointer(point, nori_input::TouchPhase::Move);
+        }
         if let Some(dropdown) = &mut self.state.dropdown {
             let hovered = self.state.controls.hit(point).and_then(|a| match a {
                 Action::DropdownPick(idx) => Some(idx),
@@ -2735,8 +2880,7 @@ impl App {
             return;
         }
         self.state.pointer.pressed = pressed;
-        if !pressed && self.state.dragging_split {
-            self.state.dragging_split = false;
+        if !pressed && self.state.resize.take().is_some() {
             self.request_redraw();
             return;
         }
@@ -2759,9 +2903,8 @@ impl App {
                 self.request_redraw();
                 return;
             }
-            if pressed && self.state.divider_at(point) {
-                self.state.dragging_split = true;
-                self.state.settings.begin_drag(point);
+            if pressed && let Some(resize) = self.state.divider_at(point) {
+                self.state.resize = Some(resize);
                 self.request_redraw();
                 return;
             }
@@ -2787,7 +2930,21 @@ impl App {
             } else {
                 ControlEvent::Release(point)
             };
+            #[cfg(feature = "lsp")]
+            let end_code = !pressed && self.state.controls.captured() == Some(Action::Code);
             let dispatch = self.state.controls.dispatch(event);
+            #[cfg(feature = "lsp")]
+            if end_code || (pressed && self.state.controls.captured() == Some(Action::Code)) {
+                self.state.controls.focus(Some(Action::Code));
+                self.code_pointer(
+                    point,
+                    if pressed {
+                        nori_input::TouchPhase::Begin
+                    } else {
+                        nori_input::TouchPhase::End
+                    },
+                );
+            }
             if pressed && let Some(action) = self.state.controls.captured() {
                 if let Some(entry) = self.state.text_entry_mut(action) {
                     if let Some(geom) = entry.geometry() {
@@ -2901,8 +3058,12 @@ impl ApplicationHandler<HostEvent> for App {
                 } else if !self.state.close_dropdown() && !self.state.modal.close() {
                     if self.state.compact && self.state.sidebar_open {
                         self.state.sidebar_open = false;
-                    } else if self.state.settings_visible() && self.state.settings.page.is_some() {
-                        self.state.activate(Action::Page(None));
+                    } else if self.state.settings_visible() {
+                        let action = self.state.settings.back_action(
+                            self.state.settings.page,
+                            self.state.sidebar_bounds.is_some(),
+                        );
+                        self.state.activate(action);
                     } else if self.state.section != Section::All {
                         self.state.activate(Action::SelectSection(Section::All));
                     } else {
@@ -2948,7 +3109,7 @@ impl ApplicationHandler<HostEvent> for App {
         }
         let mut host = WindowBuilder::new("Nori Component & Layout Showcase")
             .size([980, 780])
-            .minimum_size([580, 460])
+            .minimum_size([360, 460])
             .client_decorations(ResizeBorder::new(12.0).corner_extent(24.0))
             .build(event_loop)
             .expect("create demo window");
@@ -2996,6 +3157,14 @@ impl ApplicationHandler<HostEvent> for App {
                 self.motion(point, false);
             }
             WindowEvent::CursorLeft { .. } => {
+                #[cfg(feature = "lsp")]
+                if self.state.section == Section::Code {
+                    self.state
+                        .code
+                        .field
+                        .editor
+                        .pointer_event(nori_input::PointerEvent::Leave);
+                }
                 self.state.pointer.position = None;
                 self.update_cursor();
                 self.request_redraw();
@@ -3015,28 +3184,43 @@ impl ApplicationHandler<HostEvent> for App {
                     .map_or(1.0, |h| h.native().scale_factor());
                 match delta {
                     MouseScrollDelta::PixelDelta(pixels) => {
-                        let dy = -pixels.to_logical::<f32>(scale).y;
+                        let logical = pixels.to_logical::<f32>(scale);
+                        let delta = -vec2(logical.x, logical.y);
                         for event in nori_winit::scroll_events(
                             &mut self.state.scroll_session,
                             nori_winit::touch_phase(phase),
                         ) {
-                            self.state.scroll_event(event, dy);
+                            let motion =
+                                if matches!(event, nori::input::scroll::ScrollEvent::Delta(_)) {
+                                    delta
+                                } else {
+                                    Vec2::ZERO
+                                };
+                            self.state.scroll_event(event, motion);
                         }
                     }
-                    MouseScrollDelta::LineDelta(_, y) => {
+                    MouseScrollDelta::LineDelta(x, y) => {
                         if let Some(end) = self.state.scroll_session.cancel() {
-                            self.state.scroll_event(end, 0.);
+                            self.state.scroll_event(end, Vec2::ZERO);
                         }
                         self.state.scroll_event(
                             nori::input::scroll::ScrollEvent::Delta(ScrollInput::Wheel),
-                            -y * 40.,
+                            -vec2(x, y) * 40.,
                         );
                     }
                 }
                 self.request_redraw();
             }
+            #[cfg(feature = "lsp")]
+            WindowEvent::Ime(event) if self.state.controls.focused() == Some(Action::Code) => {
+                self.code_ime(event)
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let focused = self.state.controls.focused();
+                #[cfg(feature = "lsp")]
+                if focused == Some(Action::Code) && self.code_key(&event) {
+                    return;
+                }
                 let glass_search =
                     focused == Some(Action::Search) && self.state.style == Style::LiquidGlass;
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
@@ -3097,6 +3281,12 @@ impl ApplicationHandler<HostEvent> for App {
                     && matches!(&event.logical_key, Key::Character(k) if k.eq_ignore_ascii_case("f"))
                     && !self.state.modal.is_active()
                     && self.state.dropdown.is_none()
+                    && self
+                        .state
+                        .controls
+                        .targets()
+                        .iter()
+                        .any(|t| t.action == Action::Search)
                 {
                     self.state.controls.focus(Some(Action::Search));
                     self.state.search.select_all();
@@ -3116,7 +3306,10 @@ impl ApplicationHandler<HostEvent> for App {
                             &mut dropdown.state.list
                         } else if self.state.modal.is_active() {
                             &mut self.state.sheet_scroll
-                        } else if matches!(target.action, Action::SelectSection(_)) {
+                        } else if matches!(
+                            target.action,
+                            Action::SelectSection(_) | Action::Category(_)
+                        ) {
                             &mut self.state.sidebar_scroll
                         } else {
                             &mut self.state.scroll
@@ -3234,6 +3427,8 @@ impl ApplicationHandler<HostEvent> for App {
                     return;
                 }
                 self.advance_touch();
+                #[cfg(feature = "lsp")]
+                self.code_frame();
                 // Android batches moves in Choreographer's input phase. Keep the
                 // animation callback armed for the first move after down, too.
                 // Consume the flag once so a stationary finger can sleep.
@@ -3277,6 +3472,8 @@ impl ApplicationHandler<HostEvent> for App {
                 let clear = self
                     .state
                     .draw(&canvas, logical, caption_inset, gpu.renderer.format());
+                #[cfg(feature = "lsp")]
+                self.state.code.position_ime(host);
                 #[cfg(target_os = "macos")]
                 host.set_sheet_visible(self.state.controls.sheet_visible);
                 canvas.restore();
@@ -3368,6 +3565,8 @@ fn main() {
         && let Some(name) = args.get(i + 1)
     {
         state.section = match name.as_str() {
+            #[cfg(feature = "lsp")]
+            "code" => Section::Code,
             "settings" => Section::Settings,
             "buttons" => Section::Buttons,
             "controls" => Section::Controls,

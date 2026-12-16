@@ -143,10 +143,9 @@ impl Editor {
                     {
                         let mut expr = expressions.remove(&index).unwrap();
                         expr.property = property.clone();
-                        if expr.field.editor.source() != control.layered.expression_source {
-                            expr.field
-                                .editor
-                                .synchronize(control.layered.expression_source.clone());
+                        let editor = &mut expr.field.widget.editor;
+                        if editor.source() != control.layered.expression_source {
+                            editor.synchronize(control.layered.expression_source.clone());
                         }
                         expr
                     } else {

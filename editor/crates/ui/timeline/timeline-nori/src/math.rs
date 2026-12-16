@@ -63,6 +63,22 @@ pub fn time_at_x(view: crate::view::TimelineViewState, x: f64) -> Time {
     .max(Time::ZERO)
 }
 
+/// Move the paint origin and visible time together so clips keep their screen
+/// coordinates while extending behind frozen labels. Never draw before time zero.
+pub(crate) fn track_paint_view(
+    mut view: crate::view::TimelineViewState,
+    width: f64,
+    underlap: bool,
+) -> (crate::view::TimelineViewState, f64, f64) {
+    let origin = view.timeline_x();
+    if !underlap || view.scroll_seconds <= 0. {
+        return (view, origin, width);
+    }
+    let extension = (view.scroll_seconds / view.seconds_per_pixel).min(origin);
+    view.scroll_seconds = (view.scroll_seconds - extension * view.seconds_per_pixel).max(0.);
+    (view, origin - extension, width + extension)
+}
+
 /// Conservative bounds include the minimum-width pixel used for subpixel clips.
 pub fn visible_item_times(view: crate::view::TimelineViewState, width: f64) -> (Time, Time) {
     let origin = view.timeline_x();

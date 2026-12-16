@@ -211,19 +211,38 @@ impl ScrollView {
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
         ui.with_vertical_scroll_areas(self.viewport, self.safe_viewport(), |ui| {
-            if self.stretch == 0. {
-                return draw(ui, self.content);
-            }
-            // As in HWUI, stretch only the rendered scroll content. The
-            // viewport, scrollbar and gesture coordinates remain fixed.
-            let canvas = ui.painter.canvas();
-            canvas.save_layer_in(
-                ika_rect(self.viewport),
-                ika::gpu::scene::LayerEffect::Stretch(self.stretch),
+            self.stretch_layer(
+                ui.painter.canvas(),
+                self.viewport,
+                vec2(0., self.stretch),
+                || draw(ui, self.content),
             );
-            draw(ui, self.content);
-            canvas.restore();
         });
+    }
+
+    /// Stretch only rendered content inside a fixed viewport. Keep scrollbars
+    /// and gesture coordinates outside this layer.
+    pub fn stretch_layer<R>(
+        self,
+        canvas: &ika::gpu::canvas::Canvas,
+        scrollable: Rect,
+        stretch: Vec2,
+        draw: impl FnOnce() -> R,
+    ) -> R {
+        if stretch == Vec2::ZERO || self.viewport.size().min_element() <= 0. {
+            return draw();
+        }
+        canvas.save_layer_in(
+            ika_rect(self.viewport),
+            ika::gpu::scene::LayerEffect::Stretch {
+                amount: stretch,
+                origin: (scrollable.min - self.viewport.min) / self.viewport.size(),
+                extent: scrollable.size() / self.viewport.size(),
+            },
+        );
+        let result = draw();
+        canvas.restore();
+        result
     }
 }
 
@@ -420,7 +439,7 @@ pub struct Controls<A> {
     input: Dispatcher<A>,
     pub(crate) slider: Option<nori_input::SliderDrag>,
     switch: Option<crate::math::SwitchDrag>,
-    touch: bool,
+    pub(crate) touch: bool,
     pub(crate) scope: FrameScope<A>,
     depth: usize,
     previous_depth: usize,
@@ -971,6 +990,33 @@ pub trait Component<A, T> {
 impl<A, T, F: FnOnce(&mut Frame<'_, A, T>, Rect)> Component<A, T> for F {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         self(frame, bounds);
+    }
+}
+
+impl Painter<'_> {
+    pub(crate) fn divider(&self, theme: &impl Theme, bounds: Rect, active: bool) {
+        let colors = theme.palette();
+        let color = if active {
+            colors.primary
+        } else if theme.header_style().glass_actions {
+            if colors.dark {
+                Color::<f32>::WHITE.alpha_multiply(0.12)
+            } else {
+                Color::<f32>::BLACK.alpha_multiply(0.10)
+            }
+        } else {
+            colors.border
+        };
+        self.paint_separator(theme, bounds, color);
+    }
+
+    fn paint_separator(&self, theme: &impl Theme, bounds: Rect, color: Color) {
+        let bounds = if theme.header_style().glass_actions {
+            crate::math::snap_separator(self.canvas().local_to_device(), bounds)
+        } else {
+            bounds
+        };
+        self.rect_filled(bounds, 0., color);
     }
 }
 
@@ -2110,32 +2156,30 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn resize_handle_progress(&self, split: &nori::split::Split, progress: f32) -> Rect {
-        if !cfg!(target_os = "android") && !self.controls.touch {
-            self.split_line(split.divider, split.axis, progress > 0.);
-            return split.hit_bounds();
+        let glass = self.theme.header_style().glass_actions;
+        let touch = cfg!(target_os = "android") || self.controls.touch;
+        let hit = crate::split_view::divider_hit_bounds(split, glass, touch);
+        if !touch {
+            self.split_line(split.divider, split.axis, !glass && progress > 0.);
+            return hit;
         }
-        // Keep the Material touch target even when the grip is compact.
-        const TOUCH_TARGET: f32 = 48.;
         let gutter = self.theme.entry_style(true).horizontal_padding;
         let grip = vec2(3., 36.).lerp(vec2(8., 44.), progress);
         let center = split.divider.center();
         let size = split.bounds().size();
-        let strip = |width| {
-            Rect::from_center_size(
-                center,
-                (split.divider.size() + split.axis.vector(width, 0.)).min(size),
-            )
-        };
         let colors = self.colors();
-        self.painter
-            .rect_filled(strip(gutter), 0., colors.background);
+        let strip = Rect::from_center_size(
+            center,
+            (split.divider.size() + split.axis.vector(gutter, 0.)).min(size),
+        );
+        self.painter.rect_filled(strip, 0., colors.background);
         let ink = colors.foreground.alpha_multiply(colors.dim_opacity);
         self.painter.rect_filled(
             Rect::from_center_size(center, split.axis.vector(grip.x, grip.y).min(size)),
             grip.x / 2.,
             ink.lerp(colors.primary, progress),
         );
-        strip(TOUCH_TARGET)
+        hit
     }
 
     /// Fixed navigation sidebars have the same leading-pane edge as a draggable split.
@@ -2162,28 +2206,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn divider(&self, bounds: Rect, active: bool) {
-        let colors = self.colors();
-        let color = if active {
-            colors.primary
-        } else if self.theme.header_style().glass_actions {
-            if colors.dark {
-                Color::<f32>::WHITE.alpha_multiply(0.12)
-            } else {
-                Color::<f32>::BLACK.alpha_multiply(0.10)
-            }
-        } else {
-            colors.border
-        };
-        self.paint_separator(bounds, color);
+        self.painter.divider(&self.theme, bounds, active);
     }
 
     pub(crate) fn paint_separator(&self, bounds: Rect, color: Color) {
-        let bounds = if self.theme.header_style().glass_actions {
-            crate::math::snap_separator(self.painter.canvas().local_to_device(), bounds)
-        } else {
-            bounds
-        };
-        self.painter.rect_filled(bounds, 0., color);
+        self.painter.paint_separator(&self.theme, bounds, color);
     }
 
     /// Draw a floating action pill with the theme's opaque fallback.

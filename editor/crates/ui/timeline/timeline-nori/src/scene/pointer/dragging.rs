@@ -2,12 +2,13 @@ use super::*;
 use crate::drop_area;
 
 pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DVec2) {
+    let view = runtime.presented_view();
     if let Some(drag) = runtime.drags.folded_drag.as_mut() {
         crate::dragging::update_nested(
             drag,
             project,
             crate::dragging::DragRequest {
-                view: runtime.view,
+                view,
                 position,
                 collision_mode: runtime.preferences.tools.get().drag_collision,
                 snap_repository: &runtime.snap_repository,
@@ -17,7 +18,7 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
         update_dragged_group(
             group,
             project,
-            runtime.view,
+            view,
             position.x,
             position.y,
             &runtime.snap_repository,
@@ -25,20 +26,14 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
         drop_area::update_root_preview(
             drop_area::DragDropContext {
                 project,
-                view: runtime.view,
+                view,
                 position,
                 collision_mode: runtime.preferences.tools.get().drag_collision,
             },
             group,
         );
     } else if let Some(resize) = runtime.drags.resize_drag.as_mut() {
-        update_resize_drag(
-            resize,
-            project,
-            runtime.view,
-            position.x,
-            &runtime.snap_repository,
-        );
+        update_resize_drag(resize, project, view, position.x, &runtime.snap_repository);
     }
 }
 
@@ -73,7 +68,7 @@ fn finish_nested(runtime: &mut Scene, position: panko::DVec2) -> bool {
         &mut drag,
         &mut project,
         crate::dragging::DragRequest {
-            view: runtime.view,
+            view: runtime.presented_view(),
             position,
             collision_mode: runtime.preferences.tools.get().drag_collision,
             snap_repository: &runtime.snap_repository,
@@ -142,7 +137,7 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
     if let Some(item_drop) = drop_area::root_item_drop(
         drop_area::DragDropContext {
             project: &project,
-            view: runtime.view,
+            view: runtime.presented_view(),
             position,
             collision_mode: runtime.preferences.tools.get().drag_collision,
         },

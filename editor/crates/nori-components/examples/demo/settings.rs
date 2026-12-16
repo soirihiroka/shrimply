@@ -1,5 +1,5 @@
 use super::*;
-use nori::split::{Drag, Split};
+use nori::split::Split;
 
 type Ui<'a> = Frame<'a, Action, ResolvedTheme>;
 
@@ -19,7 +19,7 @@ const PAGES: &[(Page, &str, &str, Color)] = &[
     (
         Appearance,
         "Appearance",
-        "preferences-color-symbolic",
+        "appearance-symbolic",
         Color::PURPLE3,
     ),
     (
@@ -53,8 +53,8 @@ pub(super) struct Settings {
     pub accent: Option<Color<u8>>,
     pub system_accent: Option<Color<u8>>,
     pub material: Option<[panko::perceptual::material::Expressive; 2]>,
-    pub split: Option<Split>,
-    drag: Option<Drag>,
+    pub split: Option<(Split, Rect)>,
+    pub sidebar_width: Option<f32>,
     fraction: Option<f32>,
 }
 
@@ -70,9 +70,25 @@ pub(super) struct Values {
     pub checked: bool,
     pub combo: usize,
     pub grip: f32,
+    pub caption_inset: f32,
+    pub wide: bool,
 }
 
 impl Settings {
+    pub fn back_action(&self, page: Option<Page>, wide: bool) -> Action {
+        if page.is_some()
+            && (!wide
+                || self
+                    .history
+                    .last()
+                    .is_some_and(|(parent, _)| parent.is_some()))
+        {
+            Action::Page(None)
+        } else {
+            Action::SelectSection(Section::All)
+        }
+    }
+
     // The outgoing fade gives the destination a head start on text shaping.
     // Never wait for the worker on the frame thread.
     pub fn prepare(
@@ -95,7 +111,7 @@ impl Settings {
         }
         if self.visited.insert(values.page) {
             let query = query.to_owned();
-            let accent = self.seed();
+            let accent = self.seed(theme);
             let (send, receive) = std::sync::mpsc::channel();
             self.preparing = Some(receive);
             std::thread::spawn(move || {
@@ -117,26 +133,106 @@ impl Settings {
         }
     }
 
-    fn seed(&self) -> Color<u8> {
-        self.accent
-            .or(self.system_accent)
-            .unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED)
+    fn seed(&self, theme: ResolvedTheme) -> Color<u8> {
+        self.accent.or(self.system_accent).unwrap_or_else(|| {
+            if theme.style == Style::MaterialExpressive {
+                panko::perceptual::material::Expressive::DEFAULT_SEED
+            } else {
+                Color::from_srgba(theme.colors.accent_bg.to_array())
+            }
+        })
     }
-    pub fn set_channel(&mut self, index: usize, value: f32) {
-        let mut color = self.seed().to_array();
+    pub fn set_channel(&mut self, index: usize, value: f32, theme: ResolvedTheme) {
+        let mut color = self.seed(theme).to_array();
         color[index] = (value * f32::from(u8::MAX)).round() as u8;
         self.accent = Some(color.into());
     }
-    pub fn begin_drag(&mut self, point: Vec2) {
-        self.drag = self.split.as_ref().map(|s| s.begin_drag(point));
-    }
-    pub fn drag(&mut self, point: Vec2) {
-        if let (Some(split), Some(drag)) = (&self.split, &self.drag) {
+    pub fn drag(&mut self, drag: &nori::split::Drag, point: Vec2) {
+        if let Some((split, _)) = &self.split {
             let bounds = split.bounds();
-            self.fraction =
-                Some((drag.position(bounds, point) / split.axis.available(bounds)).clamp(0., 1.));
+            let width = split.axis.available(bounds);
+            if width > 0. {
+                self.fraction = Some((drag.position(bounds, point) / width).clamp(0., 1.));
+            }
         }
     }
+
+    pub fn index(
+        ui: &mut Ui<'_>,
+        bounds: Rect,
+        scroll: &mut VirtualList,
+        selected: Option<Page>,
+        search: &mut TextEntry,
+    ) {
+        let sheet = ui.theme.sheet_style();
+        let glass = ui.theme.header_style().glass_actions;
+        let inset = ui.theme.header_style().inset;
+        let field = Rect::from_xywh(
+            bounds.left() + inset,
+            bounds.top() + inset,
+            bounds.width() - 2. * inset,
+            sheet.sidebar_search.unwrap_or(sheet.control_height),
+        );
+        let top = field.bottom() + inset;
+        let view = if glass {
+            ScrollView::sidebar(bounds, top - bounds.top(), 0.)
+        } else {
+            ScrollView::new(Rect::from_min_max(vec2(bounds.left(), top), bounds.max))
+        }
+        .padding(vec2(inset, 0.));
+        scroll.bounce_when_short = glass;
+        let (row, gap) = Sheet::sidebar_row(&ui.theme);
+        let group = if sheet.grouped_sidebar {
+            RowGroup::new(&ui.theme)
+        } else {
+            RowGroup::spaced(gap)
+        };
+        let query = search.text().trim().to_lowercase();
+        let mut pages = ui.scratch.vec();
+        pages.extend(
+            PAGES
+                .iter()
+                .filter(|item| query.is_empty() || item.1.to_lowercase().contains(&query)),
+        );
+        let height = group.extent(pages.len(), row);
+        view.show(ui, scroll, height, |ui, area, offset| {
+            if pages.is_empty() {
+                ui.draw(Label::new("No matching settings"), area);
+                return;
+            }
+            let list = Rect::from_xywh(area.left(), area.top() - offset, area.width(), height);
+            group.show(
+                ui,
+                list,
+                &pages,
+                |_| row,
+                |ui, &&(page, title, icon, accent), slot| {
+                    let action = if selected.is_some() {
+                        Action::Category(page)
+                    } else {
+                        Action::Page(Some(page))
+                    };
+                    ui.draw(
+                        SidebarItem::new(title, action, icon)
+                            .selected(selected == Some(page))
+                            .grouped(sheet.grouped_sidebar)
+                            .accent(Color::from_srgba(accent.to_array())),
+                        slot,
+                    );
+                },
+            );
+        });
+        TextField::new(search)
+            .placeholder(if glass { "Search" } else { "Search settings" })
+            .show_search(
+                ui,
+                field,
+                Action::Search,
+                Action::ClearSearch,
+                "Search settings",
+            );
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui<'_>,
@@ -144,7 +240,7 @@ impl Settings {
         scroll: &mut VirtualList,
         values: Values,
         search: &mut TextEntry,
-    ) -> Option<Rect> {
+    ) {
         let sheet = ui.theme.sheet_style();
         let colors = ui.colors();
         let header = ui.theme.header_style().height;
@@ -156,80 +252,18 @@ impl Settings {
             .and_then(|p| PAGES.iter().find(|item| item.0 == p))
             .map_or("Settings", |item| item.1);
         let mut bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), header));
-        {
-            let action = if values.page.is_some() {
-                Action::Page(None)
-            } else {
-                Action::SelectSection(Section::All)
-            };
-            ui.draw(
-                Button::new("Back", action)
-                    .style(ButtonStyle::SURFACE)
-                    .radius(Radius::Full)
-                    .child(Icon::new("go-previous-symbolic")),
-                Rect::from_center_size(
-                    bar.min + Vec2::splat(header / 2.),
-                    Vec2::splat(sheet.control_height.min(header - inset)),
-                ),
-            );
-            bar.min.x += header;
-        }
-        Sheet::leading_title(ui, bar, title, colors.background);
-        let mut body = Rect::from_min_max(vec2(bounds.left(), bar.bottom()), bounds.max);
+        bar.min.x += values.caption_inset;
+        let action = self.back_action(values.page, values.wide);
+        let body = Rect::from_min_max(vec2(bounds.left(), bar.bottom()), bounds.max);
         let group = RowGroup::new(&ui.theme);
-        if values.page.is_none() {
-            let field = Rect::from_xywh(
-                body.left() + inset,
-                body.top() + inset,
-                body.width() - inset * 2.,
-                sheet.sidebar_search.unwrap_or(sheet.control_height),
-            );
-            TextField::new(search)
-                .placeholder("Search settings")
-                .show_search(
-                    ui,
-                    field,
-                    Action::Search,
-                    Action::ClearSearch,
-                    "Search settings",
-                );
-            body.min.y = field.bottom() + inset;
+        let view = if ui.theme.header_style().glass_actions {
+            ScrollView::new(bounds).edge_insets(header, 0.)
+        } else {
+            ScrollView::new(body)
         }
-        let view = ScrollView::new(body).padding(Vec2::splat(inset));
-        let mut hit = None;
+        .padding(Vec2::splat(inset));
         match values.page {
-            None => {
-                let query = search.text().trim().to_lowercase();
-                let mut pages = ui.scratch.vec();
-                pages.extend(
-                    PAGES
-                        .iter()
-                        .filter(|item| query.is_empty() || item.1.to_lowercase().contains(&query)),
-                );
-                let height = group.extent(pages.len(), row);
-                view.show(ui, scroll, height, |ui, area, offset| {
-                    if pages.is_empty() {
-                        ui.draw(Label::new("No matching settings"), area);
-                        return;
-                    }
-                    let list =
-                        Rect::from_xywh(area.left(), area.top() - offset, area.width(), height);
-                    group.show(
-                        ui,
-                        list,
-                        &pages,
-                        |_| row,
-                        |ui, &&(page, title, icon, accent), slot| {
-                            ui.draw(
-                                SidebarItem::new(title, Action::Page(Some(page)), icon)
-                                    .grouped(true)
-                                    .accent(Color::from_srgba(accent.to_array())),
-                                slot,
-                            );
-                        },
-                    );
-                });
-            }
+            None => Self::index(ui, body, scroll, None, search),
             Some(Dividers) => {
                 let height = view.content.height().max(row * 5.);
                 view.show(ui, scroll, height, |ui, area, offset| {
@@ -256,30 +290,31 @@ impl Settings {
                         region.width() * self.fraction.unwrap_or(0.5),
                         [row; 2],
                     );
-                    for (pane, fill, ink) in [
-                        (
-                            split.leading,
-                            colors.primary_container,
-                            colors.on_primary_container,
-                        ),
-                        (split.trailing, colors.list_surface, colors.on_list_surface),
-                    ] {
-                        ui.painter.rect_filled(pane, colors.corner_radius, fill);
-                        let percent = format!("{:.0}%", 100. * pane.width() / region.width());
-                        let font = FontId::body().semibold();
-                        Label::new(&percent).font(font).paint_row(
-                            &ui.painter,
-                            Rect::from_center_size(
-                                pane.center(),
-                                vec2(font.width(&percent).ceil(), row),
+                    ui.with_rounded_clip(region, colors.corner_radius, |ui| {
+                        for (pane, fill, ink) in [
+                            (
+                                split.leading,
+                                colors.primary_container,
+                                colors.on_primary_container,
                             ),
-                            ink,
-                        );
-                    }
+                            (split.trailing, colors.list_surface, colors.on_list_surface),
+                        ] {
+                            ui.painter.rect_filled(pane, 0., fill);
+                            let percent = format!("{:.0}%", 100. * pane.width() / region.width());
+                            let font = FontId::body().semibold();
+                            Label::new(&percent).font(font).paint_row(
+                                &ui.painter,
+                                Rect::from_center_size(
+                                    pane.center(),
+                                    vec2(font.width(&percent).ceil(), row),
+                                ),
+                                ink,
+                            );
+                        }
+                    });
                     let handle = ui.resize_handle_progress(&split, values.grip);
                     if ui.is_interactive() {
-                        hit = Some(handle);
-                        self.split = Some(split);
+                        self.split = Some((split, ui.hit_bounds(handle)));
                     }
                 });
             }
@@ -334,7 +369,7 @@ impl Settings {
                                     inner,
                                 );
                             } else if page == Colors {
-                                let color = self.seed();
+                                let color = self.seed(ui.theme);
                                 if index == 0 {
                                     let hex =
                                         format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b);
@@ -428,7 +463,10 @@ impl Settings {
                                     ),
                                     9 => draw_transport_group(
                                         ui,
-                                        inner,
+                                        Rect::from_center_size(
+                                            inner.center(),
+                                            WindowHeader::action_group_size(3),
+                                        ),
                                         values.playing,
                                         [Action::StepBack, Action::PlayPause, Action::StepForward],
                                     ),
@@ -448,6 +486,8 @@ impl Settings {
                 });
             }
         }
-        hit
+        Sheet::draw_back(ui, bar.min + Vec2::splat(header / 2.), action);
+        bar.min.x += header;
+        Sheet::leading_title(ui, bar, title, colors.background);
     }
 }

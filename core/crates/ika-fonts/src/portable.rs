@@ -478,18 +478,36 @@ impl OutlinePen for TransformPen {
     }
 }
 
+/// Seek directly to the first visible line. Parley stores lines in block order,
+/// including wrapped lines. Keep both lines touching a viewport boundary.
+pub fn visible_lines<B: Brush>(
+    layout: &Layout<B>,
+    visible_y: Option<[f32; 2]>,
+) -> impl Iterator<Item = parley::layout::Line<'_, B>> {
+    let [top, bottom] = visible_y.unwrap_or([f32::NEG_INFINITY, f32::INFINITY]);
+    let (mut first, mut end) = (0, layout.len());
+    if top > 0. {
+        while first < end {
+            let mid = first + (end - first) / 2;
+            if layout.get(mid).unwrap().metrics().block_max_coord < top {
+                first = mid + 1;
+            } else {
+                end = mid;
+            }
+        }
+    }
+    layout
+        .lines()
+        .skip(first)
+        .take_while(move |line| line.metrics().block_min_coord <= bottom)
+}
+
 /// Visit styled glyphs in top-left layout coordinates and in painting order.
 pub fn glyph_runs<B: Brush>(
     layout: &Layout<B>,
     visible_y: Option<[f32; 2]>,
 ) -> impl Iterator<Item = GlyphRun<'_, B>> {
-    layout
-        .lines()
-        .filter(move |line| {
-            let m = line.metrics();
-            visible_y
-                .is_none_or(|[top, bottom]| m.block_max_coord >= top && m.block_min_coord <= bottom)
-        })
+    visible_lines(layout, visible_y)
         .flat_map(|line| line.items())
         .filter_map(|item| match item {
             PositionedLayoutItem::GlyphRun(run) => Some(run),

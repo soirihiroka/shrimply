@@ -1,6 +1,8 @@
 //! The expression editor’s buffer, history, and completion state shared by native and web hosts.
-use std::{borrow::Cow, collections::VecDeque, ops::Range};
+use std::{borrow::Cow, collections::VecDeque, ops::Range, sync::Arc};
 
+use cursors::Edit;
+use ebi_core::code::Language;
 pub use ebi_core::text::{byte_at_utf16, utf16_at_byte};
 pub use ebi_lang::LintSeverity;
 use ebi_lang::{
@@ -16,7 +18,10 @@ use nori_input::{Key, KeyboardEvent};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod context;
+mod cursors;
 mod display;
+mod external;
+pub use external::CompletionEdit;
 mod find;
 mod pointer;
 #[cfg(feature = "surface")]
@@ -73,9 +78,11 @@ impl Command {
 
 #[derive(Clone)]
 struct Text {
+    group: Option<Arc<[String]>>,
     source: String,
     anchor: usize,
     caret: usize,
+    secondary: Vec<cursors::Selection>,
 }
 
 pub(crate) struct Composition {
@@ -86,7 +93,7 @@ pub(crate) struct Composition {
 #[derive(Clone)]
 pub struct DiagnosticMark {
     pub range: Range<usize>,
-    pub(crate) bytes: Range<usize>,
+    pub bytes: Range<usize>,
     pub severity: LintSeverity,
     pub message: String,
 }
@@ -119,6 +126,7 @@ pub(crate) struct TextCore {
     pub(crate) source: String,
     pub(crate) anchor: usize,
     pub(crate) caret: usize,
+    secondary: Vec<cursors::Selection>,
     undo: VecDeque<Text>,
     redo: Vec<Text>,
     pub(crate) composition: Option<Composition>,
@@ -139,6 +147,7 @@ impl TextCore {
             source,
             anchor: 0,
             caret: 0,
+            secondary: Vec::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             composition: None,
@@ -149,19 +158,22 @@ impl TextCore {
 
     fn snapshot(&self) -> Text {
         Text {
+            group: None,
             source: self.source.clone(),
             anchor: self.anchor,
             caret: self.caret,
+            secondary: self.secondary.clone(),
         }
     }
 
     fn restore(&mut self, text: Text) {
         (self.source, self.anchor, self.caret) = (text.source, text.anchor, text.caret);
+        self.secondary = text.secondary;
         self.revision += 1;
     }
 
     pub(crate) fn selection(&self) -> Range<usize> {
-        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+        self.primary().range()
     }
     pub(crate) fn selected_text(&self) -> &str {
         &self.source[self.selection()]
@@ -196,6 +208,7 @@ impl TextCore {
     }
 
     pub(crate) fn set_caret(&mut self, caret: usize, extend: bool) {
+        self.secondary.clear();
         self.caret = caret;
         if !extend {
             self.anchor = caret;
@@ -203,6 +216,7 @@ impl TextCore {
     }
 
     pub(crate) fn select_bytes(&mut self, anchor: usize, caret: usize) {
+        self.secondary.clear();
         (self.anchor, self.caret) = (anchor, caret);
     }
 
@@ -217,16 +231,20 @@ impl TextCore {
         );
     }
 
+    fn normalized_input<'a>(&self, value: &'a str) -> Cow<'a, str> {
+        if self.single_line && value.contains(['\r', '\n']) {
+            Cow::Owned(value.replace(['\r', '\n'], " "))
+        } else {
+            Cow::Borrowed(value)
+        }
+    }
+
     fn resolve_edit<'a>(
         &mut self,
         range: Option<Range<usize>>,
         value: &'a str,
     ) -> (Cow<'a, str>, Range<usize>, Text) {
-        let value = if self.single_line && value.contains(['\r', '\n']) {
-            Cow::Owned(value.replace(['\r', '\n'], " "))
-        } else {
-            Cow::Borrowed(value)
-        };
+        let value = self.normalized_input(value);
         let range = range.map(|r| self.byte_range(r)).unwrap_or_else(|| {
             self.composition
                 .as_ref()
@@ -240,6 +258,7 @@ impl TextCore {
     }
 
     fn replace_raw(&mut self, range: Range<usize>, value: &str) {
+        self.secondary.clear();
         self.caret = range.start + value.len();
         self.anchor = self.caret;
         self.source.replace_range(range, value);
@@ -247,7 +266,8 @@ impl TextCore {
     }
 
     fn record(&mut self, previous: Text) -> bool {
-        if self.source == previous.source {
+        // Even a net-zero participant needs the same undo boundary as its peers.
+        if previous.group.is_none() && self.source == previous.source {
             return false;
         }
         if self.undo.len() >= MAX_UNDO {
@@ -317,11 +337,23 @@ impl TextCore {
         self.redo.clear();
         self.composition = None;
         self.restore(Text {
+            group: None,
             source,
             anchor: 0,
             caret: 0,
+            secondary: Vec::new(),
         });
         true
+    }
+
+    fn take_text(&mut self) -> Text {
+        Text {
+            group: None,
+            source: std::mem::take(&mut self.source),
+            anchor: self.anchor,
+            caret: self.caret,
+            secondary: std::mem::take(&mut self.secondary),
+        }
     }
 
     fn undo_or_redo(&mut self, undo: bool) -> bool {
@@ -331,11 +363,8 @@ impl TextCore {
             self.redo.pop()
         };
         let Some(next) = next else { return false };
-        let current = Text {
-            source: std::mem::take(&mut self.source),
-            anchor: self.anchor,
-            caret: self.caret,
-        };
+        let mut current = self.take_text();
+        current.group = next.group.clone();
         if undo {
             self.redo.push(current);
         } else {
@@ -421,20 +450,45 @@ impl TextCore {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionTrigger {
+    Automatic,
+    Manual,
+}
+
+enum CompletionState {
+    Pending(CompletionTrigger),
+    InFlight,
+    Ready(Completion),
+}
+
+struct Syntax {
+    ebi: Option<Recovery>,
+    highlights: Vec<Highlight>,
+}
+
+impl Syntax {
+    fn markup(&self) -> &[ebi_lang::parser::MarkupOpening] {
+        self.ebi.as_ref().map_or(&[], |r| r.markup.as_slice())
+    }
+}
+
 pub struct EditorBuffer {
     pub(crate) core: TextCore,
     word_wrap: bool,
     names: Vec<String>,
-    completion: Option<Completion>,
+    language: Language,
+    completion: Option<CompletionState>,
     pub(crate) completion_scope: CompletionScope,
     selected: usize,
     focused: bool,
-    parsed: Option<(Recovery, Vec<Highlight>)>,
+    parsed: Option<Syntax>,
     analysis: Option<display::SourceAnalysis>,
     context: Option<context::Context>,
     display: Option<DisplayText>,
     folds: Vec<Range<usize>>,
     find: find::Find,
+    external: external::External,
     preview_error: Option<DiagnosticMark>,
     pending_source: Option<String>,
     pub(crate) pointer: pointer::SelectionGesture,
@@ -452,6 +506,7 @@ impl EditorBuffer {
             core: TextCore::new(source, false),
             word_wrap: true,
             names,
+            language: Language::Ebi,
             completion: None,
             completion_scope: CompletionScope::Expression,
             selected: 0,
@@ -462,6 +517,7 @@ impl EditorBuffer {
             display: None,
             folds: Vec::new(),
             find: find::Find::default(),
+            external: Default::default(),
             preview_error: None,
             pending_source: None,
             pointer: pointer::SelectionGesture::default(),
@@ -486,6 +542,9 @@ impl EditorBuffer {
     }
     pub fn revision(&self) -> u64 {
         self.core.revision
+    }
+    pub fn selection_bytes(&self) -> Range<usize> {
+        self.core.selection()
     }
     pub fn caret_byte(&self) -> usize {
         self.core.caret
@@ -543,13 +602,13 @@ impl EditorBuffer {
         write: impl FnOnce(&str) -> Result<(), E>,
     ) -> Result<bool, E> {
         self.pointer.clear_press();
-        let text = self.selected_text();
+        let text = self.core.clipboard_text();
         if text.is_empty() {
             return Ok(false);
         }
-        write(text)?;
+        write(&text)?;
         if cut {
-            self.replace_utf16(Some(self.selection_utf16()), "");
+            self.insert("");
         }
         Ok(true)
     }
@@ -570,13 +629,16 @@ impl EditorBuffer {
             return;
         }
         let selection = self.core.selection();
-        let after = self.source()[selection.end..].chars().next();
-        if character == '>' && selection.is_empty() {
+        if self.has_secondary() {
+            self.edit_many(|buffer| buffer.typed_edit(character, value));
+            return;
+        }
+        if self.language == Language::Ebi && character == '>' && selection.is_empty() {
             let before = self.core.snapshot();
             self.replace(selection, value);
             let mut cursor = self.core.caret;
             self.parse_if_needed();
-            let openings = &self.parsed.as_ref().expect("parsed editor source").0.markup;
+            let openings = self.parsed.as_ref().expect("editor syntax").markup();
             let opening = openings
                 .iter()
                 .rev()
@@ -606,29 +668,44 @@ impl EditorBuffer {
             self.record(before);
             return;
         }
+        let edit = self.typed_edit(character, value);
+        let start = edit.range.start;
+        if self.source()[edit.range.clone()] == *edit.text {
+            self.set_caret(start + edit.selected.end, false);
+            return;
+        }
+        self.commit_replace(edit.range, &edit.text);
+        self.core
+            .select_bytes(start + edit.selected.start, start + edit.selected.end);
+        self.request_completion(true);
+    }
+
+    fn typed_edit<'a>(&self, character: char, value: &'a str) -> Edit<'a> {
+        let selection = self.core.selection();
+        let after = self.source()[selection.end..].chars().next();
         if selection.is_empty()
             && matches!(character, ')' | ']' | '}' | '\'' | '"')
             && after == Some(character)
         {
-            self.set_caret(self.core.caret + character.len_utf8(), false);
-            return;
+            return Edit::insert(selection.start..selection.end + value.len(), value);
         }
         let Some(close) = closing_delimiter(character).filter(|_| {
             !selection.is_empty() || after.is_none_or(|a| a.is_whitespace() || ")]}".contains(a))
         }) else {
-            self.insert(value);
-            return;
+            return Edit::insert(selection, value);
         };
-        let before = self.core.snapshot();
-        let replacement = format!("{character}{}{close}", &self.source()[selection.clone()]);
-        let (start, len) = (selection.start + character.len_utf8(), selection.len());
-        self.replace(selection, &replacement);
-        self.core.select_bytes(start, start + len);
-        self.record(before);
-        self.request_completion(true);
+        Edit {
+            selected: value.len()..value.len() + selection.len(),
+            range: selection,
+            text: Cow::Owned(format!("{character}{}{close}", self.selected_text())),
+        }
     }
 
     pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
+        if self.has_secondary() && range.is_none() {
+            self.insert_many(value);
+            return;
+        }
         let (replaced, len, recorded) = self.core.replace_utf16(range, value);
         self.after_replace(replaced, len);
         if recorded {
@@ -645,7 +722,6 @@ impl EditorBuffer {
     ) {
         let (replaced, len) = self.core.compose_utf16(range, value, selection);
         self.after_replace(replaced, len);
-        self.completion = None;
     }
 
     pub fn commit_composition(&mut self) {
@@ -669,20 +745,23 @@ impl EditorBuffer {
     ) -> bool {
         self.pointer.clear_press();
         use Command::*;
-        if let Some(choice) = &self.completion {
+        if matches!(command, Dismiss) && self.completion.take().is_some() {
+            return true;
+        }
+        if self.snippet_command(command, extend) {
+            return true;
+        }
+        if let Some(CompletionState::Ready(choice)) = &self.completion {
             match command {
                 Up | Down if !extend => {
                     let count = choice.candidates.len().max(1);
-                    self.selected =
-                        (self.selected + if matches!(command, Up) { count - 1 } else { 1 }) % count;
+                    self.select_completion(
+                        (self.selected + if matches!(command, Up) { count - 1 } else { 1 }) % count,
+                    );
                     return true;
                 }
                 Newline | Tab if !extend => {
                     self.accept_completion(self.selected);
-                    return true;
-                }
-                Dismiss => {
-                    self.completion = None;
                     return true;
                 }
                 _ => {}
@@ -702,7 +781,9 @@ impl EditorBuffer {
             Complete => self.request_completion(false),
             ToggleWordWrap => self.word_wrap = !self.word_wrap,
             Fold | Unfold => return self.fold(matches!(command, Fold)),
-            Format => self.format_buffer(),
+            Format if self.language == Language::Ebi => self.format_buffer(),
+            Format => return false,
+            Dismiss if self.has_secondary() => self.core.secondary.clear(),
             Dismiss => return false,
             SelectAll | Home | End => {
                 self.core.basic_command(command, extend, by_word);
@@ -742,24 +823,17 @@ impl EditorBuffer {
                 {
                     return self.fold(false);
                 }
-                let mut range = self.core.delete_range(forward, by_word);
-                if sel.is_empty()
-                    && !forward
-                    && !by_word
-                    && let (Some(open), Some(close)) = (
-                        self.source()[..sel.start].chars().next_back(),
-                        self.source()[sel.start..].chars().next(),
-                    )
-                    && closing_delimiter(open) == Some(close)
-                {
-                    range.end += close.len_utf8();
+                if self.has_secondary() {
+                    self.edit_many(|buffer| Edit::insert(buffer.deletion(forward, by_word), ""));
+                    return true;
                 }
+                let range = self.deletion(forward, by_word);
                 self.commit_replace(range, "");
                 self.request_completion(true);
             }
             Newline => self.newline(),
             Tab => self.insert(&FormatOptions::EDITOR.indentation(1)),
-            ToggleComment => self.toggle_comment(),
+            ToggleComment => return self.line_comment(None),
         }
         true
     }
@@ -769,6 +843,23 @@ impl EditorBuffer {
             self.command(cmd, false, false, None);
             true
         })
+    }
+
+    fn deletion(&self, forward: bool, by_word: bool) -> Range<usize> {
+        let sel = self.core.selection();
+        let mut range = self.core.delete_range(forward, by_word);
+        if sel.is_empty()
+            && !forward
+            && !by_word
+            && let (Some(open), Some(close)) = (
+                self.source()[..sel.start].chars().next_back(),
+                self.source()[sel.start..].chars().next(),
+            )
+            && closing_delimiter(open) == Some(close)
+        {
+            range.end += close.len_utf8();
+        }
+        range
     }
 
     fn format_buffer(&mut self) {
@@ -784,29 +875,44 @@ impl EditorBuffer {
         }
         let previous = self.core.snapshot();
         self.core.restore(Text {
+            group: None,
             source: formatted,
             anchor,
             caret,
+            secondary: Vec::new(),
         });
         self.invalidate_syntax();
-        self.completion = None;
         self.record(previous);
     }
 
     fn newline(&mut self) {
         self.parse_if_needed();
-        let (recovery, highlights) = self.parsed.as_ref().expect("parsed editor source");
-        let edit = newline_edit(
+        if self.has_secondary() {
+            self.edit_many(|buffer| {
+                let edit = buffer.newline_at_cursor();
+                let caret = edit.caret - edit.range.start;
+                Edit {
+                    range: edit.range,
+                    text: Cow::Owned(edit.text),
+                    selected: caret..caret,
+                }
+            });
+            return;
+        }
+        let edit = self.newline_at_cursor();
+        self.commit_replace(edit.range, &edit.text);
+        self.set_caret(edit.caret, false);
+    }
+
+    fn newline_at_cursor(&self) -> ebi_lang::formatter::NewlineEdit {
+        let syntax = self.parsed.as_ref().expect("parsed editor source");
+        newline_edit(
             self.source(),
             self.core.selection(),
-            &recovery.markup,
-            highlights,
+            syntax.markup(),
+            &syntax.highlights,
             FormatOptions::EDITOR,
-        );
-        let before = self.core.snapshot();
-        self.replace(edit.range, &edit.text);
-        self.set_caret(edit.caret, false);
-        self.record(before);
+        )
     }
 
     pub fn diagnostics(&mut self) -> impl Iterator<Item = &DiagnosticMark> {
@@ -821,6 +927,7 @@ impl EditorBuffer {
             .diagnostics
             .iter()
             .chain(self.preview_error.iter())
+            .chain(self.external.diagnostics.iter())
     }
 
     pub fn set_preview_error(&mut self, error: Option<(Range<usize>, String)>) {
@@ -836,7 +943,7 @@ impl EditorBuffer {
     }
 
     fn hover_at(&mut self, offset: usize, displayed: bool) -> Option<Hover<'_>> {
-        if self.completion.is_some() || self.pointer.active() {
+        if self.completion().is_some() || self.pointer.active() {
             return None;
         }
         let byte = if displayed {
@@ -854,8 +961,11 @@ impl EditorBuffer {
             byte_at_utf16(self.source(), offset)
         };
         self.display();
-        let (recovery, highlights) = self.parsed.as_ref()?;
-        let (signature, documentation) = function_hover(self.source(), recovery, highlights, byte)
+        let syntax = self.parsed.as_ref()?;
+        let (signature, documentation) = syntax
+            .ebi
+            .as_ref()
+            .and_then(|r| function_hover(self.source(), r, &syntax.highlights, byte))
             .map_or((None, ""), |(s, d)| (Some(s), d));
         let diagnostic = self
             .cached_diagnostics()
@@ -872,10 +982,25 @@ impl EditorBuffer {
         })
     }
 
+    pub fn dismiss_completion(&mut self) {
+        self.completion = None;
+        self.set_completion_edits(Vec::new());
+    }
+
+    pub fn select_completion(&mut self, index: usize) {
+        if let Some((choices, _)) = self.completion()
+            && index < choices.len()
+        {
+            self.selected = index;
+            self.external.deferred = None;
+        }
+    }
+
     pub fn completion(&self) -> Option<(&[CompletionCandidate], usize)> {
-        self.completion
-            .as_ref()
-            .map(|c| (c.candidates.as_slice(), self.selected))
+        let CompletionState::Ready(c) = self.completion.as_ref()? else {
+            return None;
+        };
+        Some((&c.candidates, self.selected))
     }
 
     fn record(&mut self, previous: Text) {
@@ -899,9 +1024,8 @@ impl EditorBuffer {
         }
     }
 
-    fn after_replace(&mut self, range: Range<usize>, value_len: usize) {
-        let mut folds = std::mem::take(&mut self.folds);
-        folds.retain_mut(|fold| {
+    fn update_folds(&mut self, range: &Range<usize>, value_len: usize) {
+        self.folds.retain_mut(|fold| {
             if range.end <= fold.start {
                 let shift = |o: usize| o - range.len() + value_len;
                 *fold = shift(fold.start)..shift(fold.end);
@@ -910,7 +1034,15 @@ impl EditorBuffer {
                 range.start >= fold.end
             }
         });
+    }
+
+    fn after_replace(&mut self, range: Range<usize>, value_len: usize) {
+        self.update_folds(&range, value_len);
+        let mut snippet = std::mem::take(&mut self.external.snippet);
+        snippet.adjust(self, &range, value_len);
+        let folds = std::mem::take(&mut self.folds);
         self.invalidate_syntax();
+        self.external.snippet = snippet;
         self.restore_folds(folds);
     }
 
@@ -920,19 +1052,44 @@ impl EditorBuffer {
     }
 
     fn invalidate_syntax(&mut self) {
+        self.completion = None;
         self.parsed = None;
         self.analysis = None;
         self.context = None;
         self.display = None;
         self.folds.clear();
         self.find.refresh(&self.core);
+        self.external = Default::default();
         self.preview_error = None;
         self.pointer.clear_press();
     }
 
     fn parse_if_needed(&mut self) {
-        if self.parsed.is_none() {
-            self.parsed = Some(parse_source(self.source()));
+        if self.parsed.is_some() {
+            return;
+        }
+        self.parsed = Some(self.syntax(self.source(), "editor"));
+    }
+
+    fn syntax(&self, source: &str, _scope: &str) -> Syntax {
+        #[cfg(feature = "surface")]
+        if self.language != Language::Ebi {
+            use ebi_core::code::{Document, normalize_highlights};
+            let path = format!("{_scope}-{}", self.core.identity);
+            let highlights = Document::source_shared(&path, source.into(), self.language)
+                .and_then(ebi_data::code::parse)
+                .map(|doc| normalize_highlights(&doc.highlights, source))
+                // Syntax limits must not prevent editing a large or incomplete document.
+                .unwrap_or_default();
+            return Syntax {
+                ebi: None,
+                highlights,
+            };
+        }
+        let (recovery, highlights) = parse_source(source);
+        Syntax {
+            ebi: Some(recovery),
+            highlights,
         }
     }
 
@@ -947,24 +1104,85 @@ impl EditorBuffer {
     }
 
     fn request_completion(&mut self, automatic: bool) {
+        self.completion = None;
         self.selected = 0;
+        if self.has_secondary()
+            || self.core.composition.is_some()
+            || !self.core.selection().is_empty()
+        {
+            return;
+        }
+        if self.language != Language::Ebi {
+            let trigger = if automatic {
+                if !self.source()[..self.core.caret]
+                    .ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | ':'))
+                {
+                    return;
+                }
+                CompletionTrigger::Automatic
+            } else {
+                CompletionTrigger::Manual
+            };
+            self.completion = Some(CompletionState::Pending(trigger));
+            return;
+        }
         self.parse_if_needed();
-        self.completion = (self.core.composition.is_none() && self.core.selection().is_empty())
-            .then(|| {
-                expression_completion(
-                    self.source(),
-                    self.core.caret,
-                    self.names.iter().map(String::as_str),
-                    automatic,
-                    self.completion_scope,
-                    self.parsed.as_ref().map(|(r, h)| (r, h.as_slice())),
-                )
-            })
-            .flatten();
+        let syntax = self.parsed.as_ref().expect("editor syntax");
+        self.completion = expression_completion(
+            self.source(),
+            self.core.caret,
+            self.names.iter().map(String::as_str),
+            automatic,
+            self.completion_scope,
+            syntax
+                .ebi
+                .as_ref()
+                .map(|r| (r, syntax.highlights.as_slice())),
+        )
+        .map(CompletionState::Ready);
+    }
+
+    /// Take this input position's request once. Moving, editing, or dismissing
+    /// cancels it, even if the response is already on its way.
+    pub fn take_completion_request(&mut self) -> Option<CompletionTrigger> {
+        let Some(CompletionState::Pending(trigger)) = self.completion else {
+            return None;
+        };
+        self.completion = Some(CompletionState::InFlight);
+        Some(trigger)
+    }
+
+    /// The host must discard superseded responses. The replacement is in UTF-8 bytes.
+    pub fn set_completions(&mut self, replacement: Range<usize>, choices: Vec<String>) -> bool {
+        if !matches!(self.completion, Some(CompletionState::InFlight)) {
+            return false;
+        }
+        self.completion = None;
+        if choices.is_empty()
+            || self.source().get(replacement.clone()).is_none()
+            || !(replacement.start..=replacement.end).contains(&self.core.caret)
+        {
+            return false;
+        }
+        self.set_completion_edits(Vec::new());
+        self.completion = Some(CompletionState::Ready(Completion {
+            replacement,
+            candidates: choices
+                .into_iter()
+                .map(|name| CompletionCandidate {
+                    name,
+                    kind: ebi_lang::editing::CompletionKind::Variable,
+                })
+                .collect(),
+        }));
+        true
     }
 
     pub fn accept_completion(&mut self, index: usize) {
-        let Some(completion) = self.completion.take() else {
+        if self.completion().is_some() && self.accept_external(index) {
+            return;
+        }
+        let Some(CompletionState::Ready(completion)) = self.completion.take() else {
             return;
         };
         let Some(candidate) = completion.candidates.get(index) else {
@@ -973,49 +1191,68 @@ impl EditorBuffer {
         self.commit_replace(completion.replacement, &candidate.name);
     }
 
-    fn toggle_comment(&mut self) {
-        const PREFIX: &str = "# ";
+    fn line_comment(&mut self, remove: Option<bool>) -> bool {
+        let prefix = match self.language {
+            Language::Ebi | Language::Python | Language::Bash | Language::Yaml | Language::Toml => {
+                "# "
+            }
+            Language::Sql => "-- ",
+            Language::Json | Language::Auto | Language::Plain => return false,
+            _ => "// ",
+        };
+
+        let marker = prefix.trim_end();
         const TAB_COLUMNS: usize = 4;
-        let sel = self.core.selection();
         let src = self.source();
-        let start = line_at(src, sel.start).start;
-        let last = sel.end - usize::from(!sel.is_empty() && src[..sel.end].ends_with('\n'));
-        let end = line_at(src, last).end;
-        let lines: Vec<_> = src[start..end]
-            .split('\n')
-            .map(|line| {
-                let body = line.trim_start_matches([' ', '\t']);
-                (line, line.len() - body.len(), matches!(body, "" | "\r"))
+        let mut lines: Vec<_> = self
+            .core
+            .selections()
+            .flat_map(|sel| {
+                let r = selected_lines(src, sel.range());
+                let mut pos = r.start;
+                src[r].split('\n').map(move |line| {
+                    let start = pos;
+                    pos += line.len() + 1;
+                    let body = line.trim_start_matches([' ', '\t']);
+                    (
+                        start,
+                        line,
+                        line.len() - body.len(),
+                        matches!(body, "" | "\r"),
+                    )
+                })
             })
             .collect();
-        let only_blank = lines.iter().all(|&(_, _, blank)| blank);
-        let uncomment = !only_blank && lines.iter().all(|&(l, i, b)| b || l[i..].starts_with('#'));
+        lines.sort_unstable_by_key(|row| row.0);
+        lines.dedup_by_key(|row| row.0);
+        let only_blank = lines.iter().all(|&(_, _, _, blank)| blank);
+        let uncomment = remove.unwrap_or_else(|| {
+            !only_blank
+                && lines
+                    .iter()
+                    .all(|&(_, l, i, b)| b || l[i..].starts_with(marker))
+        });
         let cols = |b| if b == b'\t' { TAB_COLUMNS } else { 1 };
         let common = if uncomment {
             0
         } else {
             let min = lines
                 .iter()
-                .filter(|&&(_, _, blank)| only_blank || !blank)
-                .map(|&(line, indent, _)| line[..indent].bytes().map(cols).sum::<usize>())
+                .filter(|&&(_, _, _, blank)| only_blank || !blank)
+                .map(|&(_, line, indent, _)| line[..indent].bytes().map(cols).sum::<usize>())
                 .min()
                 .unwrap_or(0);
             min - min % FormatOptions::EDITOR.indent_width
         };
-        let (mut code, mut first, mut last) =
-            (String::with_capacity(end - start), sel.start, sel.end);
-        for (row, &(line, indent, blank)) in lines.iter().enumerate() {
-            if row != 0 {
-                code.push('\n');
-            }
-            if blank && !only_blank {
-                code.push_str(line);
+        let mut edits = Vec::new();
+        for (start, line, indent, blank) in lines {
+            if blank && !only_blank || uncomment && !line[indent..].starts_with(marker) {
                 continue;
             }
             let (offset, removed, inserted) = if uncomment {
                 (
                     indent,
-                    1 + usize::from(line[indent..].starts_with(PREFIX)),
+                    marker.len() + usize::from(line[indent..].starts_with(prefix)),
                     "",
                 )
             } else {
@@ -1027,31 +1264,19 @@ impl EditorBuffer {
                         width <= common
                     })
                     .count();
-                (offset, 0, PREFIX)
+                (offset, 0, prefix)
             };
-            let at = start + code.len() + offset;
-            let track = |o: usize, after: bool| {
-                if o > at || o == at && after {
-                    o - (o - at).min(removed) + inserted.len()
-                } else {
-                    o
-                }
-            };
-            (first, last) = (track(first, true), track(last, sel.is_empty()));
-            code.push_str(&line[..offset]);
-            code.push_str(inserted);
-            code.push_str(&line[offset + removed..]);
+            let at = start + offset;
+            edits.push((at..at + removed, inserted.to_owned()));
         }
-        let before = self.core.snapshot();
-        self.replace(start..end, &code);
-        let (anchor, caret) = if before.anchor <= before.caret {
-            (first, last)
-        } else {
-            (last, first)
-        };
-        self.select_bytes(anchor, caret);
-        self.record(before);
+        self.apply_edits(edits).expect("disjoint comment markers");
+        true
     }
+}
+
+fn selected_lines(source: &str, range: Range<usize>) -> Range<usize> {
+    let last = range.end - usize::from(!range.is_empty() && source[..range.end].ends_with('\n'));
+    line_at(source, range.start).start..line_at(source, last).end
 }
 
 fn line_at(source: &str, offset: usize) -> Range<usize> {

@@ -155,6 +155,29 @@ impl Glass {
         m
     }
 
+    /// Split views use 70% of the half-extent for ambient color. The
+    /// corresponding blur radius is 40% of that distance.
+    pub fn sidebar(
+        short_side: f32,
+        background: Color,
+        dark: bool,
+        frost: f32,
+    ) -> Material<'static> {
+        let reach = 0.35 * short_side;
+        material(
+            GLASS,
+            &[
+                background.to_array(),
+                [reach, frost, 0., 0.],
+                [6., f32::from(dark), 0., 0.],
+            ],
+            Some(Backdrop::Gaussian {
+                sigma: 0.4 * reach,
+                displacement: reach,
+            }),
+        )
+    }
+
     /// The sign selects the edge. A magnitude of two keeps the band uniform.
     pub fn edge_pocket(self, top: bool, strength: f32, style: EdgePocket) -> Material<'static> {
         let mut m = self.material();

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+[features]
+code-editor = ["nori-components/code-editor"]
+lsp = ["code-editor", "nori-components/lsp"]
+
 [dependencies]
 nori-components.workspace = true
 nori-signals.workspace = true
