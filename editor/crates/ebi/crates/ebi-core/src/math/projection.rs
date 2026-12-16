@@ -1487,6 +1487,19 @@ pub fn vector_list<const N: usize>(points: &[[f64; N]], unit: Unit) -> Result<Va
         .map(Value::List)
 }
 
+// Projected coordinates feed expressions such as point + label offset.
+// Bound their denominators so a near-zero component leaves room for addition.
+pub(super) fn projected_point([x, y]: [f64; 2]) -> Result<Value, String> {
+    use super::functions::approximate;
+    Ok(Value::List(
+        vec![
+            Value::length(approximate(x)?),
+            Value::length(approximate(y)?),
+        ]
+        .into(),
+    ))
+}
+
 pub fn output_vector(values: impl IntoIterator<Item = f64>, unit: Unit) -> Result<Value, String> {
     values
         .into_iter()

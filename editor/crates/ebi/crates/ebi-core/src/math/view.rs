@@ -1,6 +1,6 @@
 //! Centered 2D camera projection and bounds-based placement.
 use super::{
-    projection::{output_vector, read_vector},
+    projection::{output_vector, projected_point, read_vector},
     to_f64, transform,
 };
 use crate::{Element, Fraction, Property, Type, Unit, Value, Vec2, args::Args, verify};
@@ -81,11 +81,10 @@ pub fn convert(transform: DAffine2, point: [f64; 2], inverse: bool) -> Result<Va
     } else {
         transform
     };
-    output_vector(
+    projected_point(
         transform
             .transform_point2(DVec2::from_array(point))
             .to_array(),
-        Unit::Length,
     )
 }
 

@@ -232,7 +232,7 @@ impl Op {
                 let cam = camera(a.get("camera"))?;
                 let [x, y, z] = read_vector(a.req("point")?, Unit::Length)?;
                 let depth = Scene::depth(a.f64_or("depth", Scene::full_depth())?)?;
-                output_vector(cam.project([x, y, z * depth])?, Unit::Length)
+                projected_point(cam.project([x, y, z * depth])?)
             }
             Self::Arrow => {
                 let (start, end) = (a.req("start")?, a.req("end")?);
