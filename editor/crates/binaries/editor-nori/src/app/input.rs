@@ -430,6 +430,7 @@ impl App {
         self.ui.last_press = Default::default();
         self.ui.entry_press = Default::default();
         self.ui.touch_pointer = None;
+        self.ui.touch_code = None;
         self.cancel_text_touch();
         self.text_release();
         self.ui.pointer.pressed = false;
@@ -641,6 +642,15 @@ impl App {
             {
                 self.activate(action, event_loop);
             }
+            return;
+        }
+        if press
+            && (button == MouseButton::Right
+                || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
+            && let Some(Action::Code(id)) = self.ui.controls.hit(position)
+        {
+            self.finish_edit(true);
+            self.code_context_menu(id, Some(position), false);
             return;
         }
         if primary

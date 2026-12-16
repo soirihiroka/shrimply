@@ -9,6 +9,12 @@ use shrimply_inspector_core::CategoryIcon;
 use winit::event::Ime;
 
 register! { Code {
+    CODE_SELECT_ALL ("code-select-all", "Select All"): ["Primary+A"] => Sync(|app, _| app.code_command(Command::SelectAll));
+    CODE_MENU ("code-context-menu", "Show Context Menu"): ["Shift+F10"] once => Sync(|app, _| {
+        if let Some(Action::Code(id)) = app.ui.controls.focused() {
+            app.code_context_menu(id, None, false);
+        }
+    });
     CODE_FIND ("code-find", "Find"): ["Primary+F"] => Sync(|app, _| app.code_command(Command::Find));
     CODE_NEXT ("code-find-next", "Find next"): { Apple: ["F3", "Primary+G"], Standard: ["F3"] } => Sync(|app, _| app.code_command(Command::FindNext));
     CODE_PREVIOUS ("code-find-previous", "Find previous"): { Apple: ["Shift+F3", "Primary+Shift+G"], Standard: ["Shift+F3"] } => Sync(|app, _| app.code_command(Command::FindPrevious));
@@ -202,7 +208,7 @@ impl App {
         let Some(Action::Code(id)) = self.ui.controls.focused() else {
             return None;
         };
-        if self.ui.dropdown.is_some()
+        if self.popup_active()
             || self.ui.dialog.as_ref().is_some_and(|d| {
                 d.expression.as_ref().map(|v| CodeId::Expression(v.index)) != Some(id)
             })
@@ -275,13 +281,115 @@ impl App {
                     return;
                 }
             }
-            handled =
-                draft.widget.editor.editing_shortcut(event) || draft.widget.edit_key(event, text);
+            handled = draft.widget.editor.editing_shortcut(event)
+                || draft.widget.editor.shortcut(event)
+                || draft.widget.edit_key(event, text);
         });
         handled
     }
 
+    pub(super) fn code_context_menu(&mut self, id: CodeId, point: Option<Vec2>, touch: bool) {
+        let Screen::Editor(editor) = &mut self.screen else {
+            return;
+        };
+        let Some(field) = editor.field_mut(id) else {
+            return;
+        };
+        let Some(point) = field.widget.prepare_context_menu(point, touch) else {
+            return;
+        };
+        if touch {
+            field
+                .widget
+                .pointer(PointerInput::touch(point), TouchPhase::Cancel);
+            self.ui.cancel_controls();
+            self.ui.touch_pointer = None;
+        }
+        self.ui.pointer.pressed = false;
+        editor.code_edited(id);
+        invalidate_code(editor, self.ui.dialog.as_ref());
+        self.ui.controls.focus(Some(Action::Code(id)));
+        self.pane_focus = Some(Pane::Inspector);
+        self.show_code_menu(id, point, touch);
+    }
+
+    fn show_code_menu(&mut self, id: CodeId, point: Vec2, touch: bool) {
+        use shortcuts::Command as Shortcut;
+        let Some(field) = self.focused_code() else {
+            return;
+        };
+        let editor = &field.editor;
+        let Some(stamp) = editor.input_stamp() else {
+            return;
+        };
+        let choice = |key: Shortcut| {
+            Choice::new(
+                shrimply_i18n::text(key.entry().label),
+                super::Command::CodeMenu(id, stamp, key),
+            )
+            .selector(key.0)
+        };
+        let mut state = nori_ui::DropdownState::default();
+        state.bottom_sheet = touch;
+        let mut items = vec![
+            choice(Shortcut::UNDO).enabled(editor.can_undo()),
+            choice(Shortcut::REDO).enabled(editor.can_redo()),
+        ];
+        state.section_before(items.len());
+        let copy = !editor.input_text().is_empty() && !editor.clipboard_text().is_empty();
+        items.extend([
+            choice(Shortcut::TEXT_CUT).enabled(copy),
+            choice(Shortcut::TEXT_COPY).enabled(copy),
+            choice(Shortcut::TEXT_PASTE),
+            choice(Shortcut::CODE_SELECT_ALL).enabled(!editor.input_text().is_empty()),
+        ]);
+        if !editor.find_focused() {
+            state.section_before(items.len());
+            items.push(choice(Shortcut::CODE_FIND));
+            if id == CodeId::Script {
+                items.push(choice(Shortcut::CODE_COMMENT));
+                state.checkable(items.len());
+                items.push(choice(Shortcut::CODE_WRAP).selected(editor.word_wrap()));
+            }
+        }
+        self.command_menu(
+            MenuAnchor::Context(point, Some(Action::Code(id))),
+            items,
+            state,
+        );
+    }
+
+    pub(super) fn poll_code_touch(&mut self, now: Instant) -> bool {
+        if let Some((id, point, _)) = self.ui.touch_code.take_if(|(_, _, at)| now >= *at)
+            && self.ui.touch_pointer.is_some()
+            && self.ui.controls.captured() == Some(Action::Code(id))
+            && !self.popup_active()
+        {
+            self.code_context_menu(id, Some(point), true);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn code_pointer(&mut self, id: CodeId, pos: Vec2, phase: TouchPhase) {
+        if self.ui.touch_pointer.is_some() {
+            match phase {
+                TouchPhase::Begin => {
+                    self.ui.touch_code =
+                        Some((id, pos, Instant::now() + nori::input::LONG_PRESS_DELAY))
+                }
+                TouchPhase::Move
+                    if self
+                        .ui
+                        .touch_code
+                        .is_some_and(|(_, start, _)| nori::input::touch_dragged(start, pos)) =>
+                {
+                    self.ui.touch_code = None
+                }
+                TouchPhase::End | TouchPhase::Cancel => self.ui.touch_code = None,
+                _ => {}
+            }
+        }
         if let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
         {

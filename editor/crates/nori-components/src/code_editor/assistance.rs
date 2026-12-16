@@ -12,7 +12,7 @@ use ebi_editor::{
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
-enum Tool {
+pub enum Tool {
     Definition,
     References,
     Rename,
@@ -31,7 +31,7 @@ enum Tool {
     SelectNext,
     Files,
 }
-const fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
+pub const fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
     } else {
@@ -138,22 +138,30 @@ pub(super) struct Assistance {
     files: bool,
     cycle_file: Option<bool>,
     pub(super) chord: bool,
-    pub(super) hint: Option<Rect>,
-    pub(super) hint_offset: f32,
-    pub(super) hint_limit: f32,
+    pub(super) hints: hints::Hints,
+    pub(super) bulb: Option<(Rect, InputStamp)>,
+    pub(super) dismissed_hover: Option<Vec2>,
     pub(super) quick_fix: Option<(Rect, usize)>,
     filter: String,
     indices: Vec<usize>,
     selected: usize,
     popup: Option<CompletionPopup>,
     activate: bool,
-    connected: bool,
+    pub(super) connected: bool,
     dismiss: bool,
     request: Option<Action>,
     pub(super) signature: Option<Signature>,
 }
 
 impl Assistance {
+    pub(super) fn dismissed(connected: bool) -> Self {
+        Self {
+            connected,
+            dismiss: true,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn filtering(&self) -> bool {
         matches!(
             self.panel,
@@ -236,7 +244,8 @@ impl Assistance {
     }
     pub(super) fn contains(&self, point: Vec2) -> bool {
         self.popup.is_some_and(|p| p.bounds.contains(point))
-            || self.hint.is_some_and(|r| r.contains(point))
+            || self.hints.contains(point)
+            || self.bulb.is_some_and(|(rect, _)| rect.contains(point))
     }
     pub(super) fn pointer(&mut self, point: Vec2, phase: TouchPhase) -> bool {
         if phase != TouchPhase::Begin {
@@ -267,7 +276,15 @@ impl CodeEditor {
             self.assistance.chord = false;
             self.assistance.invalidate(&self.editor);
         }
-        if phase == TouchPhase::Begin && self.assistance.hint.is_some_and(|r| r.contains(point)) {
+        if phase == TouchPhase::Begin
+            && let Some((rect, stamp)) = self.assistance.bulb
+            && rect.contains(point)
+            && Some(stamp) == self.editor.input_stamp()
+        {
+            self.run_tool(Tool::Fix);
+            return true;
+        }
+        if phase == TouchPhase::Begin && self.assistance.hints.contains(point) {
             if let Some((rect, byte)) = self.assistance.quick_fix
                 && rect.contains(point)
                 && self.editor.source().is_char_boundary(byte)
@@ -300,9 +317,9 @@ impl CodeEditor {
         delta: f32,
     ) -> bool {
         let a = &mut self.assistance;
-        if a.hint.is_some_and(|r| r.contains(point)) {
+        if let Some(hint) = a.hints.at_mut(point) {
             if matches!(event, nori_input::scroll::ScrollEvent::Delta(_)) {
-                a.hint_offset = (a.hint_offset + delta).clamp(0., a.hint_limit);
+                hint.offset = (hint.offset + delta).clamp(0., hint.limit);
             }
             return true;
         }
@@ -349,14 +366,27 @@ impl CodeEditor {
         );
     }
 
-    fn run_tool(&mut self, tool: Tool) {
-        self.editor.dismiss_completion();
+    /// Use the same language actions, titles and key equivalents as the palette.
+    pub fn context_tools(&self) -> impl Iterator<Item = (Tool, &'static str, &'static str)> {
+        let selection = !self.editor.selected_text().is_empty();
+        TOOLS.iter().copied().filter(move |(tool, ..)| match tool {
+            Tool::Definition | Tool::References | Tool::Rename | Tool::Fix | Tool::Hover => true,
+            Tool::FormatSelection => selection,
+            Tool::Format => !selection,
+            _ => false,
+        })
+    }
+
+    pub fn run_tool(&mut self, tool: Tool) {
+        if !matches!(tool, Tool::Hover) {
+            self.editor.dismiss_completion();
+            self.assistance.signature = None;
+            self.assistance.dismiss = true;
+        }
         self.assistance.panel = None;
         self.assistance.popup = None;
-        self.assistance.signature = None;
         self.assistance.pinned = None;
         self.assistance.peek = None;
-        self.assistance.dismiss = true;
         self.assistance.stamp = self.editor.input_stamp();
         self.assistance.request = None;
         self.assistance.request = Some(match tool {
@@ -491,7 +521,17 @@ impl CodeEditor {
         if matches!(key.key, Key::Control | Key::Shift | Key::Alt) {
             return true;
         }
-        if key.key == Key::Escape && self.editor.completion().is_none() {
+        if key.key == Key::Escape && (a.hints.hover.is_some() || a.pinned.is_some()) {
+            a.pinned = None;
+            a.hints.hover = None;
+            a.dismissed_hover = self.hover.take().map(|(p, _)| p);
+            return true;
+        }
+        if key.key == Key::Escape {
+            if self.editor.completion().is_some() {
+                self.editor.dismiss_completion();
+                return true;
+            }
             a.dismiss = true;
         }
         if std::mem::take(&mut a.chord) {
@@ -522,15 +562,10 @@ impl CodeEditor {
         }
         if key.key == Key::Escape
             && (a.panel.is_some()
-                || a.pinned.is_some()
                 || a.peek.is_some()
                 || (a.signature.is_some() && self.editor.completion().is_none()))
         {
-            *a = Assistance {
-                connected: true,
-                dismiss: true,
-                ..Default::default()
-            };
+            *a = Assistance::dismissed(a.connected);
             return true;
         }
         if !m.primary() && !m.alt && !m.ctrl {
@@ -816,7 +851,7 @@ impl CodeEditor {
         let Some(panel) = &mut a.panel else {
             return false;
         };
-        let style = ui.theme.dropdown_style();
+        let style = popup_style(ui);
         let pad = style.padding;
         let font = FontId::body();
         let row = if matches!(panel, Panel::Prompt(..)) {
@@ -825,8 +860,27 @@ impl CodeEditor {
             style.row_height.max(font.line_height() + style.row_gap)
         };
         let header = if a.filter.is_empty() { 0. } else { row };
+        let width = match panel {
+            Panel::Prompt(..) => 260.,
+            Panel::Tools => 310.,
+            Panel::Fixes(labels) => {
+                labels
+                    .iter()
+                    .map(|text| font.width(text))
+                    .fold(style.minimum_width, f32::max)
+                    .min(440.)
+                    + 2. * (pad + style.row_padding)
+            }
+            _ => 440.,
+        };
+        let mut caret = self.editor.caret_rect();
+        if matches!(panel, Panel::Fixes(_)) {
+            caret.min.x = hints::MARKER_WIDTH * 0.5;
+        }
+        let room = self.editor.popup_room(caret, width).translated(bounds.min);
+        let caret = caret.translated(bounds.min);
         let len = a.indices.len().max(1);
-        let count = (((bounds.height() - pad * 2. - header) / row) as usize)
+        let count = (((popup_height(room, caret) - pad * 2. - header) / row) as usize)
             .min(9)
             .min(len);
         if count == 0 || bounds.width() <= 2. * pad {
@@ -834,14 +888,8 @@ impl CodeEditor {
             return true;
         }
         let first = first_choice(a.popup, a.selected, count, len);
-        let width = match panel {
-            Panel::Prompt(..) => 260.,
-            Panel::Tools => 310.,
-            _ => 440.,
-        };
-        let caret = self.editor.caret_rect().translated(bounds.min);
         let popup = code_popup(
-            bounds,
+            room,
             caret,
             vec2(width, 2. * pad + row * count as f32 + header),
             false,

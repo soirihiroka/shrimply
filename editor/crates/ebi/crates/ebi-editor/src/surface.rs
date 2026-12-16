@@ -18,7 +18,7 @@ mod column;
 mod editing;
 mod math;
 mod paint;
-pub use math::{code_popup, first_choice};
+pub use math::{code_popup, first_choice, popup_height};
 pub use paint::Signature;
 
 /// Identity and edit position of the active document or find field.
@@ -75,16 +75,16 @@ pub struct Editor {
     hover_pointer: Option<PointerInput>,
     layout: Option<parley::Layout<panko::Color>>,
     layout_revision: u64,
-    signature: Option<Signature>,
+    signatures: Vec<Signature>,
+    marker_width: f32,
     gutter_width: f32,
     width: f32,
     height: f32,
-    surface_height: f32,
     theme: nori_theme::ResolvedTheme,
     font_size: f32,
     find_focus: bool,
-    find_drag: bool,
-    find_press: bool,
+    find_bottom: bool,
+    find_press: Option<(FindControl, f32)>,
 }
 
 impl Deref for Editor {
@@ -148,16 +148,16 @@ impl Editor {
             hover_pointer: None,
             layout: None,
             layout_revision: 0,
-            signature: None,
+            signatures: Vec::new(),
+            marker_width: 0.,
             gutter_width: 0.0,
             width: 0.0,
             height: 0.0,
-            surface_height: 0.0,
             theme: nori_theme::ResolvedTheme::new(nori_theme::Style::Adwaita, false),
             font_size: 13.,
             find_focus: false,
-            find_drag: false,
-            find_press: false,
+            find_bottom: false,
+            find_press: None,
         }
     }
 
@@ -202,8 +202,7 @@ impl Editor {
         self.hover_pointer = None;
         self.column = None;
         self.selection_drag = None;
-        self.find_drag = false;
-        self.find_press = false;
+        self.find_press = None;
     }
 
     pub fn focus(&mut self, focused: bool) {
@@ -329,9 +328,15 @@ impl Editor {
         }
         if self.find_focus {
             return match command {
-                Left | Right | Home | End | SelectAll | Backspace | Delete | Undo | Redo => self
-                    .buffer
-                    .edit_find_field(|f| f.basic_command(command, extend, by_word)),
+                Left | Right | Home | End | SelectAll | Backspace | Delete | Undo | Redo => {
+                    let handled = self
+                        .buffer
+                        .edit_find_field(|f| f.basic_command(command, extend, by_word));
+                    if handled && matches!(command, Backspace | Delete | Undo | Redo) {
+                        self.reveal_caret();
+                    }
+                    handled
+                }
                 Up => self.find_action(FindAction::Previous),
                 Down => self.find_action(FindAction::Next),
                 Tab => {
@@ -431,14 +436,13 @@ impl Editor {
                 self.buffer
                     .edit_find_field(|f| f.select_bytes(0, f.source.len()));
             }
-            FindFocus::Editor => self.set_find_focus(false),
+            FindFocus::Editor => {
+                self.find_bottom = false;
+                self.find_press = None;
+                self.set_find_focus(false);
+            }
             FindFocus::Unchanged => {}
         }
-        let height = (self.surface_height - self.find_panel_height()).max(0.);
-        if self.height != height && self.is_script() {
-            self.layout = None;
-        }
-        self.height = height;
         self.reveal_caret();
         true
     }
@@ -450,17 +454,24 @@ impl Editor {
         }
     }
 
-    fn find_panel_height(&self) -> f32 {
-        if self.buffer.find_visible() {
-            EditorBuffer::FIND_PANEL_HEIGHT as f32
-                * if self.buffer.find.replace_visible {
-                    2.
-                } else {
-                    1.
-                }
-        } else {
-            0.
-        }
+    fn find_panel(&self) -> Option<math::FindPanel> {
+        (self.buffer.find_visible() && self.width > 0. && self.height > 0.).then(|| {
+            math::FindPanel::new(
+                Vec2::new(self.width, self.height),
+                self.buffer.find.replace_visible,
+                self.find_bottom,
+            )
+        })
+    }
+
+    /// The floating Find widget in editor-local coordinates, for popup avoidance.
+    pub fn find_bounds(&self) -> Option<Rect> {
+        self.find_panel().map(|panel| panel.bounds)
+    }
+
+    fn over_find(&self, point: Vec2) -> bool {
+        self.find_bounds()
+            .is_some_and(|bounds| bounds.contains(point))
     }
 
     fn focus_find_field(&mut self, replacement: bool) {
@@ -471,53 +482,84 @@ impl Editor {
         self.set_find_focus(true);
     }
 
-    fn find_controls(&self) -> impl Iterator<Item = (FindControl, [f64; 4])> {
-        let first = self.buffer.find_panel_layout(self.width.into());
-        let second = first
-            .filter(|_| self.buffer.find.replace_visible)
-            .map(|row| {
-                let [x, y, _, h] = row[0].1;
-                let y = y + EditorBuffer::FIND_PANEL_HEIGHT;
-                let width = (f64::from(self.width) - 2. * x - 6.).max(0.);
-                let action = (width / 4.).min(90.);
-                let field = width - 2. * action;
-                let left = x + field + 3.;
-                [
-                    (FindControl::Replacement, [x, y, field, h]),
-                    (FindControl::Replace, [left, y, action, h]),
-                    (FindControl::ReplaceAll, [left + action + 3., y, action, h]),
-                ]
-            });
-        first
-            .into_iter()
-            .flatten()
-            .chain(second.into_iter().flatten())
-    }
-
     fn find_pointer_down(&mut self, pointer: PointerInput) -> bool {
         let point = pointer.sample.position;
-        if !self.buffer.find_visible() || point.y >= self.find_panel_height() {
+        let Some(panel) = self.find_panel().filter(|p| p.bounds.contains(point)) else {
             self.set_find_focus(false);
             return false;
+        };
+        self.hover_pointer = Some(pointer);
+        // Keep presses on padding inside the overlay, with no action.
+        let target = panel.hit(point).unwrap_or(FindControl::Status);
+        self.find_press = Some((target, point.x));
+        if matches!(target, FindControl::Query | FindControl::Replacement) {
+            let replacement = target == FindControl::Replacement;
+            let extend = pointer.modifiers.shift
+                && self.find_focus
+                && self.buffer.find.replace_focus == replacement;
+            self.focus_find_field(replacement);
+            self.find_select(point.x, extend);
         }
-        self.find_press = true;
-        let state = self.buffer.find_state();
-        let [x, y] = [f64::from(point.x), f64::from(point.y)];
-        let hit = self.find_controls().find_map(|(c, [l, t, w, h])| {
-            ((l..l + w).contains(&x) && (t..t + h).contains(&y)).then_some(c)
-        });
-        if let Some(control) = hit {
-            if matches!(control, FindControl::Query | FindControl::Replacement) {
-                self.focus_find_field(matches!(control, FindControl::Replacement));
-                self.find_drag = true;
-                let byte = self.find_offset_byte(point.x);
-                self.buffer
-                    .edit_find_field(|f| f.set_caret(byte, pointer.modifiers.shift));
-            } else if control.enabled(&state)
-                && let Some(action) = control.action()
-            {
-                self.find_action(action);
-            }
+        true
+    }
+
+    fn find_select(&mut self, x: f32, extend: bool) {
+        let byte = self.find_offset_byte(x);
+        self.buffer.edit_find_field(|f| f.set_caret(byte, extend));
+    }
+
+    fn find_drag(&mut self, point: Vec2) -> bool {
+        let Some((control, x)) = self.find_press else {
+            return false;
+        };
+        if !matches!(control, FindControl::Query | FindControl::Replacement) {
+            return false;
+        }
+        // A click can reveal the start of a horizontally scrolled field.
+        // Only hit-test again if the pointer actually changed columns.
+        if x != point.x {
+            self.find_select(point.x, true);
+            self.find_press = Some((control, point.x));
+        }
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.active_core().undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.active_core().redo.is_empty()
+    }
+
+    /// Preserve all selections when a context gesture targets any one of them.
+    pub fn context_target(&mut self, point: Vec2, touch: bool) -> bool {
+        if !self.text_cursor(point) || self.over_find(point) {
+            return false;
+        }
+        self.clear_pointer();
+        self.buffer.pointer.clear();
+        self.commit_composition();
+        self.set_find_focus(false);
+        let glyph = self.source_glyph(point);
+        if glyph.is_some_and(|at| {
+            self.buffer
+                .core
+                .selections()
+                .any(|selection| selection.range().contains(&at))
+        }) {
+            return true;
+        }
+        self.remember_cursors();
+        if touch
+            && let Some(at) = glyph
+            && self.source()[at..].starts_with(crate::is_word_char)
+        {
+            let word = crate::pointer::code_word(self.source(), at);
+            self.buffer.select_bytes(word.start, word.end);
+        } else {
+            let at = self.code_offset_at_utf16(point.x, point.y);
+            self.buffer.select_utf16(at, at);
         }
         true
     }
@@ -552,13 +594,12 @@ impl Editor {
         true
     }
 
-    fn pointer_down(&mut self, mut pointer: PointerInput) {
+    fn pointer_down(&mut self, pointer: PointerInput) {
         self.clear_pointer();
         if self.find_pointer_down(pointer) {
             return;
         }
         self.remember_cursors();
-        pointer.sample.position.y -= self.find_panel_height();
         let mut hit = PointerHit {
             input: pointer,
             ..Default::default()
@@ -599,7 +640,7 @@ impl Editor {
     }
 
     fn pointer_controls(&mut self, x: f32, y: f32, drag: bool) -> bool {
-        let point = Vec2::new(x, y + self.find_panel_height());
+        let point = Vec2::new(x, y);
         if let Some(menu) = self.completion_popup
             && self.buffer.completion().is_some()
             && menu.bounds.contains(point)
@@ -637,22 +678,14 @@ impl Editor {
         false
     }
 
-    fn pointer_move(&mut self, mut pointer: PointerInput) -> bool {
-        if self.find_drag {
-            let byte = self.find_offset_byte(pointer.sample.position.x);
-            self.buffer.edit_find_field(|f| f.set_caret(byte, true));
-            return true;
-        }
-        if self.find_press
-            || (pointer.sample.position.y < self.find_panel_height()
-                && self.buffer.pointer.mouse.is_none()
-                && self.scroll_press.is_none())
-        {
-            return self.pointer_leave();
-        }
-        pointer.sample.position.y -= self.find_panel_height();
+    fn pointer_move(&mut self, pointer: PointerInput) -> bool {
         let point = pointer.sample.position;
         let mouse = pointer.tool != PointerTool::Touch;
+        if self.find_press.is_some() {
+            self.hover_pointer = Some(pointer);
+            self.find_drag(point);
+            return true;
+        }
         let redraw_link = self.hover_pointer.is_some_and(|p| p.modifiers.primary())
             || pointer.modifiers.primary();
         let previous_hover = std::mem::replace(&mut self.hover_pointer, mouse.then_some(pointer));
@@ -666,6 +699,10 @@ impl Editor {
 
             if self.buffer.pointer.mouse.is_none() {
                 return redraw_link
+                    || self.find_panel().is_some_and(|panel| {
+                        panel.hit(point)
+                            != previous_hover.and_then(|p| panel.hit(p.sample.position))
+                    })
                     || self.buffer.completion().is_some()
                     || self.scrollbars().into_iter().flatten().any(|bar| {
                         slider::hit_test(bar, point)
@@ -705,14 +742,23 @@ impl Editor {
         self.hover_pointer.take().is_some()
     }
 
-    fn pointer_up(&mut self, mut pointer: PointerInput) {
-        self.find_drag = false;
-        if std::mem::take(&mut self.find_press) {
-            return;
-        }
-        pointer.sample.position.y -= self.find_panel_height();
+    fn pointer_up(&mut self, pointer: PointerInput) {
         let point = pointer.sample.position;
         let mouse = pointer.tool != PointerTool::Touch;
+        if let Some((pressed, _)) = self.find_press {
+            self.hover_pointer = mouse.then_some(pointer);
+            let field = self.find_drag(point);
+            self.find_press = None;
+            if !field
+                && self.find_panel().and_then(|p| p.hit(point)) == Some(pressed)
+                && pressed.enabled(&self.buffer.find_state())
+                && let Some(action) = pressed.action()
+            {
+                self.active_composition(true);
+                self.find_action(action);
+            }
+            return;
+        }
         if mouse && self.buffer.pointer.mouse.is_some() {
             self.selection_drag = None;
             self.update_selection_drag(pointer, false);

@@ -56,6 +56,7 @@ struct Contact {
     id: u64,
     last: Vec2,
     dragging: bool,
+    pan: bool,
     pressed: bool,
     press_at: Instant,
     tap_bounds: Option<Rect>,
@@ -64,7 +65,11 @@ struct Contact {
 impl Contact {
     fn can_tap(&self, point: Vec2) -> bool {
         !self.dragging
-            && (point.y - self.motion.origin.y).abs() <= touch_slop()
+            && if self.pan {
+                !crate::touch_dragged(self.motion.origin, point)
+            } else {
+                (point.y - self.motion.origin.y).abs() <= touch_slop()
+            }
             && self.tap_bounds.is_none_or(|bounds| bounds.contains(point))
     }
 }
@@ -83,6 +88,7 @@ impl TouchScroll {
             id,
             last: origin,
             dragging: false,
+            pan: false,
             pressed: false,
             press_at: now + crate::tap_timeout(),
             tap_bounds: target.map(|bounds| bounds.expand(touch_slop())),
@@ -93,6 +99,14 @@ impl TouchScroll {
                 time: now,
             },
         });
+    }
+    /// A two-axis document pans in either direction. Defer its press so a
+    /// stationary finger can open a context menu without moving the caret.
+    pub fn begin_pan(&mut self, id: u64, origin: Vec2, now: Instant, bounds: Rect) {
+        self.begin(id, origin, now, Some(bounds));
+        let contact = self.contact.as_mut().unwrap();
+        contact.pan = true;
+        contact.press_at = now + crate::LONG_PRESS_DELAY;
     }
     pub fn owner(&self) -> Option<u64> {
         self.contact.as_ref().map(|c| c.id)
@@ -139,9 +153,15 @@ impl TouchScroll {
         if !contact.dragging {
             let slop = touch_slop();
             contact.dragging = true;
-            delta.y -= delta.y.clamp(-slop, slop);
+            if contact.pan {
+                delta -= delta.normalize_or_zero() * slop.min(delta.length());
+            } else {
+                delta.y -= delta.y.clamp(-slop, slop);
+            }
         }
-        delta.x = 0.;
+        if !contact.pan {
+            delta.x = 0.;
+        }
         #[cfg(not(target_os = "android"))]
         {
             let elapsed = now.saturating_duration_since(motion.time).as_secs_f32();

@@ -49,6 +49,11 @@ impl App {
                 self.state
                     .scroll_event(ScrollEvent::EndMomentum, Vec2::ZERO);
             }
+            #[cfg(feature = "lsp")]
+            if self.state.controls.hit(point) == Some(Action::Code) {
+                // Route the entire swipe to the popup or document beneath its first contact.
+                self.motion(point, true);
+            }
             self.state.pointer.position = Some(point);
             self.state.scroll_event(ScrollEvent::Begin, Vec2::ZERO);
             let on_bar = self
@@ -69,6 +74,15 @@ impl App {
                 self.motion(point, true);
                 self.button(true);
             } else {
+                #[cfg(feature = "lsp")]
+                if let Some(target) = target
+                    && target.action == Action::Code
+                {
+                    self.touch.scroll.begin_pan(id, point, now, target.bounds);
+                    self.touch.sampled = true;
+                    self.request_redraw();
+                    return;
+                }
                 let bounds = target.map(|t| t.bounds);
                 if let Some((swipe, bounds, top)) = self.state.sheet_swipe() {
                     swipe.begin(top && bounds.contains(point));
@@ -142,6 +156,17 @@ impl App {
     pub(super) fn advance_touch(&mut self) {
         let now = Instant::now();
         if let Some(origin) = self.touch.scroll.poll_press(now) {
+            #[cfg(feature = "lsp")]
+            if self.state.scroll_owner == Some(ScrollPane::Code)
+                && self.state.code_context(Some(origin), true)
+            {
+                self.touch.scroll = TouchScroll::default();
+                self.state
+                    .scroll_event(ScrollEvent::End { cancelled: true }, Vec2::ZERO);
+                self.state.pointer = Pointer::default();
+                self.request_redraw();
+                return;
+            }
             self.motion(origin, true);
             self.button(true);
         }

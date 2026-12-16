@@ -14,7 +14,7 @@ use ebi_editor::{
 };
 use ebi_lsp::TextDocument;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, ops::Range, process::Command, time::Instant};
+use std::{collections::VecDeque, ops::Range, process::Command, sync::Arc, time::Instant};
 use transport::Transport;
 
 /// The UI requests operations against the active editor's current caret.
@@ -64,9 +64,14 @@ enum Query {
     Detail(usize, InputStamp),
     Hover,
     Signature,
-    Locations { peek: bool },
+    Locations {
+        peek: bool,
+    },
     Symbols,
-    QuickFixes,
+    QuickFixes {
+        preview: bool,
+        stamp: Option<InputStamp>,
+    },
     Edit(Edit),
 }
 
@@ -94,6 +99,14 @@ impl Query {
     }
 }
 
+#[derive(Default)]
+struct QuickFixes {
+    // A diagnostics refresh can replace the preview while the picker is open.
+    available: Arc<[Value]>,
+    displayed: Arc<[Value]>,
+    stamp: Option<InputStamp>,
+}
+
 /// Keep one server alongside each editor. Drop it to stop the child process.
 pub struct LanguageServer {
     transport: Option<Transport>,
@@ -104,7 +117,7 @@ pub struct LanguageServer {
     id: u64,
     pending: Vec<(u64, Query)>,
     events: VecDeque<Event>,
-    fixes: Vec<Value>,
+    fixes: QuickFixes,
     last_caret: usize,
     signature: bool,
     overloads: Value,
@@ -133,7 +146,7 @@ impl LanguageServer {
             id: 0,
             pending: Vec::new(),
             events: VecDeque::new(),
-            fixes: Vec::new(),
+            fixes: QuickFixes::default(),
             last_caret: 0,
             signature: false,
             overloads: Value::Null,
@@ -172,13 +185,12 @@ impl LanguageServer {
         let caret = editor.caret_byte();
         if self.last_caret != caret {
             self.last_caret = caret;
-            self.fixes.clear();
+            self.fixes = QuickFixes::default();
             self.dismiss_navigation()?;
             self.cancel(|q| {
                 matches!(
                     q,
                     Query::Edit(Edit::ResolveFix | Edit::Rename | Edit::FormatSelection { .. })
-                        | Query::Completion(..)
                         | Query::Detail(..)
                 )
             })?;
@@ -192,7 +204,7 @@ impl LanguageServer {
             return Ok(());
         }
         self.cancel(|_| true)?;
-        self.fixes.clear();
+        self.fixes = QuickFixes::default();
         self.hovered = None;
         self.hint = None;
         self.events.clear();
@@ -205,7 +217,7 @@ impl LanguageServer {
 
     fn clear_assistance(&mut self) {
         self.events.clear();
-        self.fixes.clear();
+        self.fixes = QuickFixes::default();
         self.items.clear();
         self.hovered = None;
         self.hint = None;
@@ -299,9 +311,65 @@ impl LanguageServer {
         self.cancel(|q| {
             matches!(
                 q,
-                Query::Locations { .. } | Query::Symbols | Query::QuickFixes
+                Query::Locations { .. }
+                    | Query::Symbols
+                    | Query::QuickFixes { .. }
+                    | Query::Completion(..)
             )
         })
+    }
+
+    pub(crate) fn has_fixes(&self, editor: &Editor) -> bool {
+        !self.fixes.available.is_empty()
+            && self.fixes.stamp.is_some()
+            && self.fixes.stamp == editor.input_stamp()
+    }
+
+    fn show_fixes(&mut self) {
+        self.fixes.displayed = self.fixes.available.clone();
+        self.events.push_back(Event::QuickFixes(
+            self.fixes
+                .displayed
+                .iter()
+                .map(|a| a["title"].as_str().unwrap().to_owned())
+                .collect(),
+        ));
+    }
+
+    fn request_fixes(&mut self, editor: &Editor, preview: bool) -> Result<(), String> {
+        let stamp = editor.input_stamp();
+        let mut range = editor.selection_bytes();
+        let doc = &self.current.doc;
+        if range.is_empty() {
+            // Include diagnostics elsewhere on the active line, including at EOL.
+            range.start = doc.text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+            range.end = doc.text[range.end..]
+                .find('\n')
+                .map_or(doc.text.len(), |i| range.end + i);
+        }
+        let matching: Vec<_> = self
+            .current
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                byte_range(doc, &d["range"])
+                    .is_some_and(|r| r.start <= range.end && range.start <= r.end)
+            })
+            .collect();
+        if preview && matching.is_empty() {
+            self.fixes.stamp = stamp;
+            self.fixes.available = Arc::default();
+            return Ok(());
+        }
+        let params = json!({"textDocument":{"uri":self.current.uri},
+            "range":{"start":doc.position(range.start),"end":doc.position(range.end)},
+            "context":{"diagnostics":matching,"only":["quickfix"]}
+        });
+        self.send(
+            Query::QuickFixes { preview, stamp },
+            "textDocument/codeAction",
+            params,
+        )
     }
 
     pub fn request(&mut self, editor: &Editor, action: Action) -> Result<(), String> {
@@ -315,7 +383,10 @@ impl LanguageServer {
             self.cancel(|q| {
                 matches!(
                     q,
-                    Query::Edit(_) | Query::Detail(..) | Query::Completion(..) | Query::QuickFixes
+                    Query::Edit(_)
+                        | Query::Detail(..)
+                        | Query::Completion(..)
+                        | Query::QuickFixes { .. }
                 )
             })?;
             self.events.retain(|e| {
@@ -388,25 +459,16 @@ impl LanguageServer {
                 (Query::Edit(edit), method)
             }
             Action::QuickFixes => {
-                let range = editor.selection_bytes();
-                let matching: Vec<_> = self
-                    .current
-                    .diagnostics
-                    .iter()
-                    .filter(|d| {
-                        byte_range(&self.current.doc, &d["range"])
-                            .is_some_and(|r| r.start <= range.end && range.start <= r.end)
-                    })
-                    .collect();
-                params = json!({"textDocument":{"uri":self.current.uri},
-                    "range":{"start":self.current.doc.position(range.start),"end":self.current.doc.position(range.end)},
-                    "context":{"diagnostics":matching,"only":["quickfix"]}
-                });
-                (Query::QuickFixes, "textDocument/codeAction")
+                if self.has_fixes(editor) {
+                    self.show_fixes();
+                    return Ok(());
+                }
+                return self.request_fixes(editor, false);
             }
             Action::QuickFix(index) => {
                 let fix = self
                     .fixes
+                    .displayed
                     .get(index)
                     .ok_or("Quick fix is no longer available")?;
                 if let Some(edit) = fix.get("edit").filter(|value| value.is_object()) {
@@ -481,7 +543,7 @@ impl LanguageServer {
         while let Ok(message) = self.transport.as_ref().unwrap().replies.try_recv() {
             let mut message = message?;
             if message["method"] == "textDocument/publishDiagnostics" {
-                self.publish(message["params"].take());
+                self.publish(editor, message["params"].take())?;
                 continue;
             }
             let Some(id) = message["id"].as_u64() else {
@@ -499,7 +561,11 @@ impl LanguageServer {
             if let Some(error) = message.get("error")
                 && !matches!(
                     query,
-                    Query::Completion(..) | Query::Hover | Query::Detail(..) | Query::Signature
+                    Query::Completion(..)
+                        | Query::Hover
+                        | Query::Detail(..)
+                        | Query::Signature
+                        | Query::QuickFixes { preview: true, .. }
                 )
             {
                 self.events.push_back(Event::Message(
@@ -535,29 +601,55 @@ impl LanguageServer {
         } else {
             self.items.clear();
         }
+        if stamp.is_some()
+            && self.fixes.stamp != stamp
+            && !editor.find_focused()
+            && !self.current.diagnostics.is_empty()
+            && !self.capabilities["codeActionProvider"].is_null()
+            && self.capabilities["codeActionProvider"] != false
+            && !self
+                .pending
+                .iter()
+                .any(|(_, q)| matches!(q, Query::QuickFixes { .. } | Query::Edit(_)))
+        {
+            self.request_fixes(editor, true)?;
+        }
         Ok(())
     }
 
-    fn publish(&mut self, mut params: Value) {
+    fn publish(&mut self, editor: &Editor, mut params: Value) -> Result<(), String> {
         let Some(doc) = std::iter::once(&mut self.current)
             .chain(self.others.iter_mut().map(|(doc, _)| doc))
             .find(|doc| params["uri"] == doc.uri)
         else {
-            return;
+            return Ok(());
         };
         if params["version"]
             .as_i64()
             .is_some_and(|v| v != doc.doc.version)
         {
-            return;
+            return Ok(());
         }
         let Value::Array(diagnostics) = params["diagnostics"].take() else {
-            return;
+            return Ok(());
         };
+        if doc.diagnostics == diagnostics {
+            return Ok(());
+        }
         doc.diagnostics = diagnostics;
         if params["uri"] == self.current.uri {
+            let reopen = self
+                .pending
+                .iter()
+                .any(|(_, q)| matches!(q, Query::QuickFixes { preview: false, .. }));
+            self.cancel(|q| matches!(q, Query::QuickFixes { .. }))?;
+            self.fixes.stamp = None;
             self.publish_current();
+            if reopen {
+                self.request_fixes(editor, false)?;
+            }
         }
+        Ok(())
     }
 
     fn publish_current(&mut self) {
@@ -648,12 +740,16 @@ impl LanguageServer {
                 symbols.sort_by_key(|(_, range)| range.start);
                 Event::Symbols(symbols)
             }
-            Query::QuickFixes => {
-                self.fixes = match result {
+            Query::QuickFixes { preview, stamp } => {
+                if stamp != editor.input_stamp() {
+                    return Ok(());
+                }
+                self.fixes.stamp = stamp;
+                let mut fixes = match result {
                     Value::Array(items) => items,
                     _ => Vec::new(),
                 };
-                self.fixes.retain(|fix| {
+                fixes.retain(|fix| {
                     fix["title"].is_string()
                         && fix["disabled"].is_null()
                         && (fix["edit"].is_object()
@@ -661,12 +757,11 @@ impl LanguageServer {
                                 && self.capabilities["codeActionProvider"]["resolveProvider"]
                                     == true))
                 });
-                Event::QuickFixes(
-                    self.fixes
-                        .iter()
-                        .map(|a| a["title"].as_str().unwrap().to_owned())
-                        .collect(),
-                )
+                self.fixes.available = fixes.into();
+                if !preview {
+                    self.show_fixes();
+                }
+                return Ok(());
             }
             Query::Edit(Edit::Rename) => Event::Workspace(self.workspace_edits(&result)?),
             Query::Edit(Edit::ResolveFix) => {

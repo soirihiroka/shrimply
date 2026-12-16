@@ -9,13 +9,17 @@ pub use ebi_editor::{
     surface::{Editor, Language},
 };
 use ebi_editor::{
-    surface::{code_popup, first_choice},
+    surface::{code_popup, first_choice, popup_height},
     utf16_at_byte,
 };
 use nori_input::{Key, KeyState, KeyboardEvent, PointerInput, TouchPhase};
 use std::hash::Hash;
 #[cfg(feature = "lsp")]
 mod assistance;
+#[cfg(feature = "lsp")]
+pub use assistance::{Tool as CodeTool, shortcut};
+#[cfg(feature = "lsp")]
+mod hints;
 
 /// Keep one instance per document to retain its history, selection and viewport.
 /// Route input to the focused editor and call `changed` after editing.
@@ -87,6 +91,31 @@ impl CodeEditor {
             return true;
         }
         self.editor.pointer_event(input.event(phase))
+    }
+
+    /// Resolve a context gesture in surface coordinates. Keyboard invocation
+    /// uses the current caret and preserves even a selection ending at EOL.
+    pub fn prepare_context_menu(&mut self, point: Option<Vec2>, touch: bool) -> Option<Vec2> {
+        if let Some(point) = point {
+            let local = self.to_local.transform_point2(point);
+            #[cfg(feature = "lsp")]
+            if self.assistance.contains(local) {
+                return None;
+            }
+            if !self.editor.context_target(local, touch) {
+                return None;
+            }
+        }
+        self.editor.dismiss_completion();
+        self.editor.completion_popup = None;
+        self.focus(true);
+        #[cfg(feature = "lsp")]
+        {
+            self.hover = None;
+            self.assistance = assistance::Assistance::dismissed(self.assistance.connected);
+        }
+        self.blink.restart();
+        Some(point.unwrap_or_else(|| self.caret.center()))
     }
 
     pub fn text_cursor(&mut self, position: Vec2) -> bool {
@@ -194,21 +223,26 @@ impl CodeEditor {
                 Key::Character('/') => Command::ToggleComment,
                 _ => return self.edit_key(input, text),
             };
-            #[cfg(feature = "lsp")]
-            if matches!(command, Command::Undo | Command::Redo)
-                && !self.editor.find_focused()
-                && self
-                    .editor
-                    .history_group(matches!(command, Command::Redo))
-                    .is_some()
-            {
-                self.assistance.history = Some(matches!(command, Command::Redo));
-                return true;
-            }
-            self.editor.command(command, false, false);
+            self.command(command);
             return true;
         }
         self.edit_key(input, text)
+    }
+
+    /// Run a menu or shortcut command with the same workspace undo handling.
+    pub fn command(&mut self, command: Command) {
+        #[cfg(feature = "lsp")]
+        if matches!(command, Command::Undo | Command::Redo)
+            && !self.editor.find_focused()
+            && self
+                .editor
+                .history_group(matches!(command, Command::Redo))
+                .is_some()
+        {
+            self.assistance.history = Some(matches!(command, Command::Redo));
+            return;
+        }
+        self.editor.command(command, false, false);
     }
 
     /// Dispatch editing keys after the host resolves its own shortcuts.
@@ -294,6 +328,11 @@ impl CodeEditor {
         header: f32,
         server: Option<&'a crate::lsp::LanguageServer>,
     ) -> impl Component<A, ResolvedTheme> + 'a {
+        self.editor.set_marker_width(if server.is_some() {
+            hints::MARKER_WIDTH
+        } else {
+            0.
+        });
         self.view(
             action,
             label,
@@ -362,10 +401,25 @@ impl CodeEditor {
             let local = Rect::from_min_size(Vec2::ZERO, bounds.size());
             let result =
                 ScrollView::new(local).stretch_layer(canvas, editor.text_bounds(), stretch, || {
-                    editor.draw(canvas, ghost, alpha, underlap)
+                    editor.draw_content(canvas, ghost, alpha, underlap)
                 });
             let animating = editor.draw_indicators(canvas, |at| ui.controls.redraw_at(at));
             ui.controls.animating |= animating;
+            let result = result.and_then(|animating| {
+                if let Some(panel) = editor.find_bounds() {
+                    ui.popover_surface(panel, None);
+                    editor.draw_find(canvas, alpha, |bounds, text, color, size| {
+                        ui.painter.centered_text_ellipsized(
+                            bounds,
+                            text,
+                            FontId::proportional(size),
+                            color,
+                        );
+                        Ok(())
+                    })?;
+                }
+                Ok(animating)
+            });
             canvas.restore();
             match result {
                 Ok(animating) => ui.controls.animating |= animating,
@@ -388,16 +442,17 @@ impl CodeEditor {
                 && bounds.contains(caret.center())
                 && let Some((items, selected)) = editor.completion()
             {
-                let style = ui.theme.dropdown_style();
+                let style = popup_style(ui);
                 let font = FontId::monospace();
                 let row = style.row_height.max(font.line_height() + style.row_gap);
                 let pad = style.padding;
                 let icon_space = style.indicator_size + style.indicator_gap;
                 let chrome = 2. * (pad + style.row_padding) + icon_space;
-                let mut room = bounds;
-                room.min.y += editor.text_bounds().top();
-                let available = (caret.top() - room.top()).max(room.bottom() - caret.bottom());
-                let count = (((available - 2. * pad - 4.) / row) as usize)
+                let max_width = 360.;
+                let room = editor
+                    .popup_room(caret.translated(-bounds.min), max_width)
+                    .translated(bounds.min);
+                let count = (((popup_height(room, caret) - 2. * pad) / row) as usize)
                     .min(9)
                     .min(items.len());
                 if count == 0 || room.width() <= chrome {
@@ -415,7 +470,7 @@ impl CodeEditor {
                     // arrives so that navigating suggestions never moves the menu.
                     + chrome + font.resolved_size() * 6.;
                 let size = vec2(
-                    width.max(style.minimum_width).min(360.),
+                    width.max(style.minimum_width).min(max_width),
                     2. * pad + row * count as f32,
                 );
                 let popup = code_popup(room, caret, size, false);
@@ -494,248 +549,14 @@ impl CodeEditor {
             }
         }
     }
+}
 
-    #[cfg(feature = "lsp")]
-    pub fn type_hint<A: Copy + Eq + Hash>(
-        &mut self,
-        ui: &mut Frame<'_, A, ResolvedTheme>,
-        bounds: Rect,
-        server: &mut crate::lsp::LanguageServer,
-    ) -> Result<(), String> {
-        use nori::animation::Instant;
-        let previous = self.assistance.hint.take();
-        self.assistance.quick_fix = None;
-        if !self.editor.focused()
-            || self.editor.find_focused()
-            || !ui.controls.window_active
-            || self.draw_assistance(ui, bounds)
-        {
-            self.hover = None;
-            return Ok(());
-        }
-        let now = Instant::now();
-        let menu = self
-            .editor
-            .completion_popup
-            .map(|p| p.bounds.translated(bounds.min));
-        let caret = self.editor.caret_rect().translated(bounds.min);
-        let over_hint = ui.pointer.position.is_some_and(|point| {
-            previous.is_some_and(|area| {
-                let point = point - bounds.min;
-                area.contains(point)
-                    || self.hover.is_some_and(|(origin, _)| {
-                        let origin = origin - bounds.min;
-                        let edge = origin.clamp(area.min, area.max);
-                        Rect::from_min_max(origin.min(edge), origin.max(edge))
-                            .outset(Vec2::splat(6.))
-                            .contains(point)
-                    })
-            })
-        });
-        let target = if over_hint {
-            self.hover.map(|(p, _)| p)
-        } else {
-            ui.pointer.position.filter(|&point| {
-                !ui.pointer.pressed
-                    && !ui.controls.touch
-                    && bounds.contains(point)
-                    && self.assistance.signature.is_none()
-                    && menu.is_none()
-                    && self
-                        .editor
-                        .scroll_axes
-                        .iter()
-                        .all(|list| list.overscroll() == 0.)
-                    && self.editor.composition_utf16().is_none()
-            })
-        };
-        let mut byte = self.assistance.pinned;
-        let target = if byte.is_some() {
-            Some(caret.center())
-        } else {
-            target
-        };
-        if byte.is_none()
-            && let Some(point) = target
-        {
-            if let Some((previous, deadline)) = self.hover
-                && point == previous
-            {
-                if now < deadline {
-                    ui.controls.redraw_at(deadline);
-                } else {
-                    byte = self.editor.source_glyph(point - bounds.min);
-                }
-            } else {
-                let deadline = now + std::time::Duration::from_millis(400);
-                self.hover = Some((point, deadline));
-                ui.controls.redraw_at(deadline);
-            }
-        } else {
-            self.hover = None;
-        }
-        let symbol = byte.filter(|&at| {
-            self.editor.source()[at..]
-                .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
-        });
-        server.hover(&self.editor, symbol)?;
-        let style = ui.theme.dropdown_style();
-        let pad = vec2(
-            style.row_padding + style.padding,
-            style.padding + style.row_gap + 3.,
-        );
-        let mut room = bounds;
-        let mut anchor = caret;
-        let mut active = 0..0;
-        let mut problem = None;
-        let mut beside = false;
-        let mut heading = String::new();
-        let body;
-        if let Some(location) = &self.assistance.peek
-            && let Some(src) = server.source(&location.uri)
-        {
-            let r = &location.range;
-            let start = src[..r.start].rfind('\n').map_or(0, |i| i + 1);
-            let end = src[r.end..]
-                .match_indices('\n')
-                .nth(4)
-                .map_or(src.len(), |(i, _)| r.end + i);
-            heading.push_str(&src[start..end]);
-            active = r.start - start..r.end - start;
-            body = location.uri.rsplit('/').next().unwrap().to_owned();
-        } else if let Some(help) = &self.assistance.signature
-            && bounds.contains(caret.center())
-        {
-            active = help.active.clone().unwrap_or_default();
-            heading.push_str(&help.label);
-            body = if help.count > 1 {
-                format!(
-                    "↑ ↓  {} of {}   {}",
-                    help.index + 1,
-                    help.count,
-                    help.documentation
-                )
-            } else {
-                help.documentation.clone()
-            };
-        } else if let Some(menu) = menu
-            && let Some((_, selected)) = self.editor.completion()
-        {
-            let detail = server
-                .completion_info(selected)
-                .map_or("", |(_, text)| text);
-            let doc = server.completion_documentation(selected).unwrap_or("");
-            if doc.is_empty() && FontId::monospace().width(detail) < menu.width() * 0.6 {
-                return Ok(());
-            }
-            heading.push_str(detail);
-            body = doc.to_owned();
-        } else if let Some(point) = target
-            && let Some(at) = byte
-        {
-            anchor = Rect::from_center_size(point, vec2(0., FontId::monospace().line_height()));
-            if let Some(d) = self.editor.diagnostic_at(at) {
-                problem = Some(at);
-                body = d.message.clone();
-            } else if let Some((ty, docs)) = server.hover_info() {
-                heading.push_str(ty);
-                body = docs.to_owned();
-            } else {
-                return Ok(());
-            }
-        } else {
-            return Ok(());
-        };
-        // Prefer signatures opposite the list and documentation beside it.
-        // At the first or last line, use the space beyond the list as well.
-        if let Some(menu) = menu {
-            let left = bounds.left();
-            let right = bounds.right();
-            let top = caret.top().min(menu.top()) - 4.;
-            let bottom = caret.bottom().max(menu.bottom()) + 4.;
-            let above = top - bounds.top();
-            let below = bounds.bottom() - bottom;
-            let side_space = (right - menu.right()).max(menu.left() - left);
-            if side_space >= 210.
-                && (self.assistance.signature.is_none()
-                    || above.max(below) < 4. * FontId::monospace().line_height())
-            {
-                beside = true;
-                if right - menu.right() >= menu.left() - left {
-                    room.min.x = menu.right() + 4.;
-                } else {
-                    room.max.x = menu.left() - 4.;
-                }
-            } else if above >= below {
-                room.max.y = top;
-            } else {
-                room.min.y = bottom;
-            }
-        }
-        let foot = if problem.is_some() {
-            style.row_height
-        } else {
-            0.
-        };
-        let width = (room.width() - 2. * pad.x).min(460.);
-        if width < 1. || room.height() <= 2. * pad.y + foot {
-            return Ok(());
-        }
-        let code_len = heading.len();
-        if !body.is_empty() {
-            if !heading.is_empty() {
-                heading.push('\n');
-            }
-            heading.push_str(&body);
-        }
-        let layout = self.editor.signature(&heading, code_len, width);
-        let mut size = layout.size() + pad * 2.;
-        if problem.is_some() {
-            size.x = size.x.max(150.);
-        }
-        size.y += foot;
-        let popup = if let Some(menu) = menu
-            && beside
-        {
-            let size = size.min(room.size());
-            let x = if menu.left() > room.left() {
-                room.right() - size.x
-            } else {
-                room.left()
-            };
-            Rect::from_min_size(vec2(x, menu.top().min(room.bottom() - size.y)), size)
-        } else {
-            code_popup(room, anchor, size, true)
-        };
-        ui.menu_surface(popup, None, None, &style);
-        let mut content = crate::math::inset_xy(popup, pad.x, pad.y);
-        content.max.y -= foot;
-        self.assistance.hint = Some(popup.translated(-bounds.min));
-        self.assistance.hint_limit = (layout.size().y - content.height()).max(0.);
-        self.assistance.hint_offset = if previous == self.assistance.hint {
-            self.assistance.hint_offset.min(self.assistance.hint_limit)
-        } else {
-            0.
-        };
-        layout.draw_active(
-            ui.painter.canvas(),
-            content,
-            active,
-            ui.colors().primary.alpha_multiply(0.26),
-            self.assistance.hint_offset,
-        )?;
-        if let Some(at) = problem {
-            let action = crate::math::hbar(content, content.bottom(), foot);
-            self.assistance.quick_fix = Some((action.translated(-bounds.min), at));
-            ui.painter.draw_ellipsized(
-                action,
-                "Quick Fix…",
-                FontId::body(),
-                ui.theme.colors.accent_blue_standalone,
-            );
-        }
-        Ok(())
+fn popup_style<A: Copy + Eq + Hash>(ui: &Frame<'_, A, ResolvedTheme>) -> nori_theme::DropdownStyle {
+    let mut style = ui.theme.dropdown_style();
+    if ui.controls.touch {
+        style.row_height = style.row_height.max(ui.theme.sheet_style().row_height);
     }
+    style
 }
 
 fn menu_row<A: Copy + Eq + Hash>(

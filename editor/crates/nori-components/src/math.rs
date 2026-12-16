@@ -612,3 +612,64 @@ pub(crate) fn expand_segment(slots: &mut [Rect], index: usize, press: f32) {
         slots[index].max.x += growth;
     }
 }
+
+/// Widen the safe pointer path from the source glyph to the popup's entire facing
+/// edge. A narrow vertical strip loses diagonal movement toward a popup action.
+#[cfg(feature = "lsp")]
+pub(crate) fn approaching_hint(origin: Vec2, point: Vec2, popup: Rect) -> bool {
+    let gap = origin.clamp(popup.min, popup.max) - origin;
+    if gap == Vec2::ZERO {
+        return popup.contains(point);
+    }
+    let axis = usize::from(gap.y.abs() >= gap.x.abs());
+    let t = ((point[axis] - origin[axis]) / gap[axis]).clamp(0., 1.);
+    Rect::from_min_max(origin.lerp(popup.min, t), origin.lerp(popup.max, t))
+        .outset(Vec2::splat(6.))
+        .contains(point)
+}
+
+/// Find space near a symbol without covering it or an existing editor popup.
+#[cfg(feature = "lsp")]
+pub(crate) fn hint_room(
+    view: Rect,
+    anchor: Rect,
+    occupied: &[Rect],
+    beside: bool,
+    min: Vec2,
+) -> Option<Rect> {
+    let gap = Vec2::splat(4.);
+    let mut rooms = vec![view];
+    for obstacle in std::iter::once(anchor).chain(occupied.iter().copied().filter(|r| *r != anchor))
+    {
+        let obstacle = obstacle.outset(gap);
+        let mut next = Vec::new();
+        for room in rooms {
+            if is_empty(clipped(room, Some(obstacle))) {
+                next.push(room);
+                continue;
+            }
+            let [mut above, mut below, mut left, mut right] = [room; 4];
+            above.max.y = obstacle.top();
+            below.min.y = obstacle.bottom();
+            left.max.x = obstacle.left();
+            right.min.x = obstacle.right();
+            for candidate in [above, below, left, right] {
+                if candidate.size().cmpge(min).all() && !next.contains(&candidate) {
+                    next.push(candidate);
+                }
+            }
+        }
+        rooms = next;
+    }
+    let score = |room: &Rect| {
+        let side = room.right() <= anchor.left() || room.left() >= anchor.right();
+        let near = anchor.center().clamp(room.min, room.max);
+        // Prefer the top for signatures and the side for completion details.
+        let align = if side == beside { 1. } else { 0.65 };
+        let distance = (near - near.clamp(anchor.min, anchor.max)).length();
+        align * room.width().min(360.) * room.height().min(88.) / (1. + distance / 400.)
+    };
+    rooms
+        .into_iter()
+        .max_by(|a, b| score(a).total_cmp(&score(b)))
+}

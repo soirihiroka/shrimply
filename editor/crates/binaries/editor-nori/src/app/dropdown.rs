@@ -161,6 +161,7 @@ impl App {
         for (index, item) in choices.iter().enumerate() {
             let shortcut = match item.action {
                 Command::Project(action) => Shortcut::from_id(action.id()),
+                Command::CodeMenu(_, _, shortcut) => Some(shortcut),
                 Command::Timeline(action) => match action {
                     Item::Copy => Some(Shortcut::COPY),
                     Item::Cut => Some(Shortcut::CUT),
@@ -325,6 +326,7 @@ impl App {
             choices: &[Choice],
             state: Option<&nori_ui::DropdownState>,
             commands: &mut Vec<Command>,
+            bindings: &shortcuts::Keymap,
         ) -> Vec<NativeMenuItem> {
             let mut items = Vec::with_capacity(choices.len());
             for (index, choice) in choices.iter().enumerate() {
@@ -336,7 +338,7 @@ impl App {
                 }
                 match &choice.action {
                     Command::Submenu(children) => {
-                        let sub = build(children, None, commands);
+                        let sub = build(children, None, commands, bindings);
                         items.push(NativeMenuItem::Submenu {
                             label: choice.label.clone(),
                             enabled: choice.enabled,
@@ -351,7 +353,10 @@ impl App {
                             enabled: choice.enabled,
                             checked: choice.selected.then_some(true),
                             id,
-                            shortcut: None,
+                            shortcut: match action {
+                                Command::CodeMenu(_, _, key) => bindings.bindings(*key).next(),
+                                _ => None,
+                            },
                         });
                     }
                 }
@@ -360,7 +365,7 @@ impl App {
         }
 
         let mut commands = Vec::new();
-        let items = build(choices, Some(state), &mut commands);
+        let items = build(choices, Some(state), &mut commands, &self.shortcuts.get());
         if items.is_empty() {
             return;
         }

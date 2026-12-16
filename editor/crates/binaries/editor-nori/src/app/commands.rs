@@ -1090,6 +1090,20 @@ impl App {
         }
         match command {
             Command::TextToolbar(target, action) => self.activate_text_toolbar(target, action),
+            Command::CodeMenu(id, stamp, shortcut) => {
+                // Menu navigation owns focus until dismissal. Restore the
+                // original code field before running its normal key binding.
+                if self
+                    .code_field(id)
+                    .and_then(|field| field.editor.input_stamp())
+                    == Some(stamp)
+                {
+                    self.ui.controls.focus(Some(Action::Code(id)));
+                    if self.code_focused() {
+                        self.dispatch_command(shortcut, false, event_loop);
+                    }
+                }
+            }
             Command::Preview(action) => {
                 if let Some(request) = action.activate(&self.active_editor()?.session.preferences) {
                     self.capture_frame(None, request)?;

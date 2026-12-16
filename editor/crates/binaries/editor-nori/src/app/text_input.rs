@@ -725,7 +725,7 @@ impl App {
 
     pub(super) fn poll_text_touch(&mut self) -> bool {
         let now = Instant::now();
-        let mut changed = false;
+        let mut changed = self.poll_code_touch(now);
         // Exit inline preview text editing if playback starts.
         if let Screen::Editor(editor) = &mut self.screen
             && editor.preview_text.is_some()
@@ -776,7 +776,15 @@ impl App {
         let ocr = self
             .text_entry(TextTarget::PreviewOcr)
             .and_then(TextField::touch_deadline);
-        [active, focused, ocr].into_iter().flatten().min()
+        [
+            active,
+            focused,
+            ocr,
+            self.ui.touch_code.map(|(_, _, at)| at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn invalidate_preview_surface(&mut self) {

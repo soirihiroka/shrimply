@@ -230,6 +230,8 @@ enum DropdownKind {
     CommandMenu,
     Searchable,
     CardMenu(usize),
+    #[cfg(feature = "lsp")]
+    CodeMenu(bool),
 }
 
 struct ActiveDropdown {
@@ -718,6 +720,10 @@ impl DemoState {
                 .unwrap_or_else(|| Rect::from_xywh(420.0, 64.0, 140.0, 36.0));
             (rect, None)
         };
+        self.open_dropdown_at(kind, anchor, arrow);
+    }
+
+    fn open_dropdown_at(&mut self, kind: DropdownKind, anchor: Rect, arrow: Option<Rect>) {
         self.preview = Default::default();
         let mut state = DropdownState::default();
         let filtered = match kind {
@@ -739,6 +745,11 @@ impl DemoState {
             DropdownKind::Searchable => {
                 state.search = Some(Box::new(TextEntry::new(String::new())));
                 (0..SEARCH_PRESETS.len()).collect()
+            }
+            #[cfg(feature = "lsp")]
+            DropdownKind::CodeMenu(_) => {
+                self.code.menu_items(&mut state);
+                (0..self.code.menu.len()).collect()
             }
             DropdownKind::CardMenu(_) => {
                 state.command_menu();
@@ -1038,6 +1049,11 @@ impl DemoState {
                             self.status = format!("Preset: {}", SEARCH_PRESETS[preset]);
                         }
                     }
+                    #[cfg(feature = "lsp")]
+                    DropdownKind::CodeMenu(_) => {
+                        self.controls.focus(Some(Action::Code));
+                        self.code.choose(idx);
+                    }
                     DropdownKind::CardMenu(card) => {
                         let label = ["Open", "Duplicate", "Share", "Delete"][idx.min(3)];
                         self.status = format!("Card #{}: {}", card + 1, label);
@@ -1243,7 +1259,7 @@ impl DemoState {
                         match section {
                             #[cfg(feature = "lsp")]
                             Section::Code => self.code.draw(
-                                ui, panes.split.trailing, detail_caption_inset, self.sidebar_open,
+                                ui, panes.split.trailing, detail_caption_inset, self.sidebar_open, self.dropdown.is_some(),
                             ),
                             _ => {
                                 let bottom_bar_h = 56.0;
@@ -1581,6 +1597,10 @@ impl DemoState {
                 // Active Dropdown Popup
                 if let Some(dropdown) = &mut self.dropdown {
                     dropdown.state.bottom_sheet = (theme.modal_style().bottom_sheet)(size, size, false).is_some();
+                    #[cfg(feature = "lsp")]
+                    if matches!(dropdown.kind, DropdownKind::CodeMenu(true)) {
+                        dropdown.state.bottom_sheet = true;
+                    }
                     let elapsed = dropdown.opened_at.elapsed();
                     let kind = dropdown.kind;
                     let anchor = dropdown.anchor;
@@ -1598,6 +1618,8 @@ impl DemoState {
                             filtered.iter().position(|&p| p == preset_index),
                         ),
                         DropdownKind::CardMenu(_) => (4, None),
+                        #[cfg(feature = "lsp")]
+                        DropdownKind::CodeMenu(_) => (filtered.len(),None),
                     };
                     let option_fn = |index: usize| -> DropdownOption<'_, Action> {
                         match kind {
@@ -1636,6 +1658,17 @@ impl DemoState {
                                     trailing_icon: None,
                                 }
                             }
+                            #[cfg(feature = "lsp")]
+                            DropdownKind::CodeMenu(_) => {
+                                let item = &self.code.menu[index];
+                                DropdownOption {
+                                    action: Action::DropdownPick(index),
+                                    label: item.label,
+                                    selected: false,
+                                    disabled: !item.enabled,
+                                    trailing_icon: None,
+                                }
+                            }
                             DropdownKind::CardMenu(_) => {
                                 let (label, icon_name) = match index {
                                     0 => ("Open Card", Some("document-open-symbolic")),
@@ -1661,6 +1694,8 @@ impl DemoState {
                         widget = widget.arrow_anchor(ar);
                     }
                     match (kind, style) {
+                        #[cfg(feature = "lsp")]
+                        (DropdownKind::CodeMenu(_),_) => widget = widget.context_menu().stable_labels(),
                         (DropdownKind::CommandMenu, Style::MaterialExpressive)
                         | (DropdownKind::CardMenu(_), Style::Adwaita | Style::MaterialExpressive) => {
                             widget = widget.context_menu().stable_labels();
@@ -3169,6 +3204,23 @@ impl ApplicationHandler<HostEvent> for App {
                 self.update_cursor();
                 self.request_redraw();
             }
+            #[cfg(feature = "lsp")]
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } if (button == MouseButton::Right
+                || (cfg!(target_os = "macos")
+                    && button == MouseButton::Left
+                    && self.modifiers.control_key()))
+                && self
+                    .state
+                    .pointer
+                    .position
+                    .is_some_and(|point| self.state.code_context(Some(point), false)) =>
+            {
+                self.request_redraw();
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -3212,14 +3264,27 @@ impl ApplicationHandler<HostEvent> for App {
                 self.request_redraw();
             }
             #[cfg(feature = "lsp")]
-            WindowEvent::Ime(event) if self.state.controls.focused() == Some(Action::Code) => {
+            WindowEvent::Ime(event)
+                if self.state.dropdown.is_none()
+                    && self.state.controls.focused() == Some(Action::Code) =>
+            {
                 self.code_ime(event)
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let focused = self.state.controls.focused();
                 #[cfg(feature = "lsp")]
-                if focused == Some(Action::Code) && self.code_key(&event) {
-                    return;
+                if self.state.dropdown.is_none() && focused == Some(Action::Code) {
+                    if (matches!(event.logical_key, Key::Named(NamedKey::ContextMenu))
+                        || (self.modifiers.shift_key()
+                            && matches!(event.logical_key, Key::Named(NamedKey::F10))))
+                        && self.state.code_context(None, false)
+                    {
+                        self.request_redraw();
+                        return;
+                    }
+                    if self.code_key(&event) {
+                        return;
+                    }
                 }
                 let glass_search =
                     focused == Some(Action::Search) && self.state.style == Style::LiquidGlass;
@@ -3252,6 +3317,14 @@ impl ApplicationHandler<HostEvent> for App {
                     let nav_key = match &event.logical_key {
                         Key::Named(NamedKey::ArrowDown) => Some(DropdownKey::Next),
                         Key::Named(NamedKey::ArrowUp) => Some(DropdownKey::Previous),
+                        Key::Named(NamedKey::PageDown) => Some(DropdownKey::PageDown),
+                        Key::Named(NamedKey::PageUp) => Some(DropdownKey::PageUp),
+                        #[cfg(feature = "lsp")]
+                        Key::Character(text)
+                            if matches!(dropdown.kind, DropdownKind::CodeMenu(_)) =>
+                        {
+                            Some(DropdownKey::Prefix(text.as_str()))
+                        }
                         Key::Named(NamedKey::Home) => Some(DropdownKey::First),
                         Key::Named(NamedKey::End) => Some(DropdownKey::Last),
                         Key::Named(NamedKey::Enter)
@@ -3263,11 +3336,22 @@ impl ApplicationHandler<HostEvent> for App {
                     };
                     if let Some(key) = nav_key {
                         let count = dropdown.filtered.len();
-                        let picked = dropdown.state.navigate(key, count, None, |_| Some("item"));
+                        let picked = dropdown.state.navigate(key, count, None, |_i| {
+                            #[cfg(feature = "lsp")]
+                            if matches!(dropdown.kind, DropdownKind::CodeMenu(_)) {
+                                let item = &self.state.code.menu[_i];
+                                return item.enabled.then_some(item.label);
+                            }
+                            Some("item")
+                        });
                         if let Some(idx) = picked {
                             self.state.activate(Action::DropdownPick(idx));
                         }
                         self.request_redraw();
+                        return;
+                    }
+                    #[cfg(feature = "lsp")]
+                    if matches!(dropdown.kind, DropdownKind::CodeMenu(_)) {
                         return;
                     }
                 }
