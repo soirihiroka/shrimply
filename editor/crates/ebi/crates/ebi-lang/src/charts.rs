@@ -3,6 +3,8 @@ mod field;
 mod graph;
 mod plots;
 mod retained;
+mod scales;
+use scales::{MAX_TICKS, scale_type};
 
 use crate::{
     native::{self, Context},
@@ -27,14 +29,6 @@ fn point_rows() -> Type {
     Type::list(Type::record([("x", Type::number()), ("y", Type::number())]))
 }
 
-fn scale_type() -> Type {
-    Type::record([
-        ("domain", Type::vec(Type::number(), 2)),
-        ("range", Type::vec(Type::length(), 2)),
-        ("clamp", Type::Bool),
-    ])
-}
-
 fn summary_type() -> Type {
     Type::record(SUMMARY_FIELDS.map(|n| (n, Type::number())))
 }
@@ -57,14 +51,10 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     let axis_shared = || params!["scale": scale_type(), ?"ticks": nums.clone(), ?"tick_count": num.clone(), ?"vertical": Type::Bool, ?"width": len.clone()];
     let mut out = Vec::new();
     register_builtins! { out;
-        pure "LinearScale"("domain": Type::vec(num.clone(), 2), "range": Type::vec(len.clone(), 2), ?"clamp": Type::Bool)
-            -> scale_type(), evaluate, "Map a numeric input domain onto an output range, with optional clamping.";
-        pure "scale_value"("scale": scale_type(), "value": num.clone())
-            -> len.clone(), evaluate, "Apply a numeric scale to one value.";
         pure "BoxSummary"("values": nums.clone())
             -> summary_type(), evaluate, "Calculate quartiles, whiskers, and outliers for a box plot.";
         pure "Axis"(..chart_params(&common, axis_shared()), ?"font": Type::Font, ?"show_labels": Type::Bool, ?"font_size": len.clone(), ?"labels": Type::list(Type::String), ?"format": Type::String, ?"tick_length": len.clone(), ?"label_gap": len.clone(), ?"title": Type::String)
-            -> Type::Element, evaluate, "Draw a quantitative axis with ticks and labels from a scale.";
+            -> Type::Element, evaluate, "Draw ticks and labels for a numeric, category or UTC date scale.";
         pure "Grid"(..chart_params(&common, axis_shared()), "spans": Type::list(Type::vec(len.clone(), 2)), ?"highlight": nums.clone(), ?"grid_opacity": num.clone(), ?"highlight_opacity": num.clone())
             -> Type::Element, evaluate, "Draw plot grid lines from a numeric scale.";
         pure "Scatter"(..chart_params(&common, []), "data": point_rows(), "x_scale": scale_type(), "y_scale": scale_type(), ?"radius": len.clone(), ?"point_opacity": num.clone(), ?"keys": Type::list(Type::String), ?"colors": Type::list(Type::Color), ?"radii": Type::list(len.clone()))
@@ -72,6 +62,7 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
         pure "BoxPlot"(..chart_params(&common, []), "scale": scale_type(), "summary": summary_type(), ?"height": len.clone(), ?"width": len, ?"median_color": Type::Color)
             -> Type::Element, evaluate, "Draw a box-and-whisker representation of a distribution.";
     }
+    scales::register(&mut out);
     field::register(&mut out, &common);
     out.extend(plots::builtins(&common));
     out.extend(graph::builtins());
@@ -631,9 +622,6 @@ fn ticks(a: Args<'_>, scale: LinearScale) -> Result<Vec<f64>, String> {
         Some(values) => f64_list(values)?,
         None => scale.ticks(a.usize_in("tick_count", 2, 100, 6)?)?,
     };
-    if ticks.len() > 1000 {
-        return Err("chart allows at most 1000 explicit ticks".into());
-    }
     if ticks.windows(2).any(|v| v[0] >= v[1]) {
         return Err("chart ticks must be strictly increasing and unique".into());
     }
@@ -649,40 +637,15 @@ pub(crate) fn evaluate(
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
-    match name {
-        "LinearScale" => {
-            let scale = LinearScale {
-                domain: a.vec2("domain")?.values,
-                range: a.vec2("range")?.values,
-                clamp: a.bool_or("clamp", false)?,
-            }
-            .validate()?;
-            return Ok(Value::record([
-                (
-                    "domain",
-                    Value::from_vector(scale.domain.to_vec(), Unit::Number)?,
-                ),
-                ("range", vec2(scale.range[0], scale.range[1])?),
-                ("clamp", Value::Bool(scale.clamp)),
-            ]));
-        }
-        "scale_value" => {
-            return Value::approx(
-                parse_scale(a.req("scale")?)?.map(a.f64("value")?)?,
-                Unit::Length,
-            );
-        }
-        "BoxSummary" => {
-            let summary = math::chart::summary(&f64_list(a.req("values")?)?)?;
-            return Ok(Value::Record(
-                SUMMARY_FIELDS
-                    .into_iter()
-                    .zip(summary)
-                    .map(|(k, v)| Ok((k.to_owned(), Value::approx(v, Unit::Number)?)))
-                    .collect::<Result<_, String>>()?,
-            ));
-        }
-        _ => {}
+    if name == "BoxSummary" {
+        let summary = math::chart::summary(&f64_list(a.req("values")?)?)?;
+        return Ok(Value::Record(
+            SUMMARY_FIELDS
+                .into_iter()
+                .zip(summary)
+                .map(|(k, v)| Ok((k.to_owned(), Value::approx(v, Unit::Number)?)))
+                .collect::<Result<_, String>>()?,
+        ));
     }
     let mut chart = Chart::new(name, args, &context)?;
     let ink = paint_or(
@@ -807,6 +770,13 @@ pub(crate) fn evaluate(
         }
         "Grid" | "Axis" => {
             let scale = parse_scale(a.req("scale")?)?;
+            if a.opt_list("ticks")?
+                .is_some_and(|ticks| ticks.len() > MAX_TICKS)
+            {
+                return Err(format!("chart allows at most {MAX_TICKS} explicit ticks"));
+            }
+            let custom = scales::axis_args(a, name == "Axis")?;
+            let a = custom.as_ref().map_or(a, Args::new);
             let values = ticks(a, scale)?;
             let vertical = a.bool_or("vertical", false)?;
             let dir = if vertical {

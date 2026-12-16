@@ -26,6 +26,33 @@ x-axis range unless you give it a separate `x_range`. For axes, a third range
 value is the tick step. In a plot's sampling range it controls the sampling
 step. Ebi lengths such as `320pt` set `x_length` and `y_length`.
 
+**Shared axes, categories and dates**
+
+```ebi-scene
+../scenes/scales.ebi
+```
+
+These two stations share a time axis. The lines reuse one x scale and
+one wind speed scale, so a reading at the same instant lines up across
+both panels. In the enclosing `Box`, `Grid(spans=...)` draws a separate
+segment for each panel. One `Axis` below the panels labels both.
+
+Use `scale_input(scale, text)` for numeric coordinates in data rows.
+Use `scale_value(scale, value)` for a position in points, such as a label
+or the moving cursor. It accepts the original text or a numeric coordinate.
+
+- `CategoryScale(domain=["North", "South"], range=[-72pt, 72pt])` puts each
+  category at the center of an equal band. Coordinates start at zero in
+  the given order. Supply up to 1,000 distinct, nonempty labels.
+- `DateTimeScale` accepts two increasing dates (`YYYY-MM-DD`) or RFC 3339
+  timestamps such as `2026-12-01T10:30:00.125+02:00`. Dates start at midnight
+  UTC. Coordinates are seconds since the first instant. The supported
+  interval is about 292 years, with up to nine fractional digits.
+  `Axis` formats ticks in UTC. Use `format="%Y-%m-%d"` for dates or
+  `format="%H:%M:%S%.3f"` for a clock with milliseconds. To place a tick
+  on each calendar month, pass `ticks` with the first day of each month
+  converted by `scale_input`.
+
 **Heatmaps and contours**
 
 ```ebi-scene

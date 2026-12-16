@@ -1,0 +1,60 @@
+let days: DateTimeScale = DateTimeScale(
+    domain = ["2026-12-01", "2026-12-07"],
+    range = [-154pt, 112pt]
+)
+let stations: CategoryScale = CategoryScale(domain = ["North", "South"], range = [-72pt, 72pt])
+let wind = LinearScale(domain = [0, 20], range = [28pt, -28pt])
+
+fn reading(day: String, speed: Number): { x: Number, y: Number } {
+    return { x = scale_input(days, day), y = speed }
+}
+
+let north = [
+    reading("2026-12-01", 6),
+    reading("2026-12-02", 15),
+    reading("2026-12-05", 9),
+    reading("2026-12-07", 13)
+]
+let south = [
+    reading("2026-12-01", 9),
+    reading("2026-12-03", 4),
+    reading("2026-12-04", 12),
+    reading("2026-12-07", 7)
+]
+mut elapsed = 0
+
+<Box w-360 h-200 x_align={Align.Center} y_align={Align.Center}>
+    <Grid absolute scale={days} spans={[[-64pt, -8pt], [8pt, 64pt]]} />
+    <Axis absolute scale={days} position={[0pt, 72pt]} font_size={10pt} format="%b %d" />
+    <Axis absolute scale={stations} vertical position={[112pt, 0pt]} font_size={10pt} />
+    <LinePlot
+        absolute
+        data={north}
+        x_scale={days}
+        y_scale={wind}
+        position={[0pt, scale_value(stations, "North")]}
+        fill="blue2"
+        width={2pt}
+    />
+    <LinePlot
+        absolute
+        data={south}
+        x_scale={days}
+        y_scale={wind}
+        position={[0pt, scale_value(stations, "South")]}
+        fill="orange2"
+        width={2pt}
+    />
+    <Box
+        absolute
+        width={1pt}
+        height={136pt}
+        position={[scale_value(days, elapsed), 0pt]}
+        x_align={Align.Center}
+        y_align={Align.Center}
+        fill="light1"
+    />
+    <Text absolute font_size={12pt} position={[0pt, -84pt]}>Wind speed (km/h)</Text>
+</Box>
+animate(elapsed, to = scale_input(days, "2026-12-07"), duration = 4s, ease = "linear")
+wait(500ms)

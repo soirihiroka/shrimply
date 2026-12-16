@@ -1,4 +1,5 @@
 //! Checked chart mathematics, independent of language and rendering.
+pub mod calendar;
 pub mod coordinates;
 pub mod field;
 pub mod series;
