@@ -1349,7 +1349,9 @@ impl Sampler<'_> {
             }
         };
         match node {
+            // Constants and chart results are validated before publication.
             Node::Constant(_)
+            | Node::Chart(_)
             | Node::Index { .. }
             | Node::Field { .. }
             | Node::Conditional { .. } => {}
@@ -1363,7 +1365,7 @@ impl Sampler<'_> {
                     MAX_REACTIVE_NODES,
                 )?;
             }
-            _ => validate_leaf(&value)?,
+            _ => validate_leaf(&value, false)?,
         }
         if matches!(value, Value::Texture(_)) {
             crate::value_budget::charge_with_budget(
@@ -1469,7 +1471,7 @@ fn interpolated_type(ty: &Type) -> bool {
     ) || matches!(ty, Type::List(inner, _) if math::operations::scalar_unit(inner).is_some())
 }
 
-fn validate_leaf(value: &Value) -> Result<(), String> {
+fn validate_leaf(value: &Value, already_charged: bool) -> Result<(), String> {
     match value {
         Value::Number(n) if math::finite(&n.value) => Ok(()),
         Value::Fraction(v) if math::finite(v) => Ok(()),
@@ -1488,8 +1490,10 @@ fn validate_leaf(value: &Value) -> Result<(), String> {
         | Value::Some(_)
         | Value::None
         | Value::Variant { .. } => {
-            let (mut bytes, mut items) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_NODES);
-            crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
+            if !already_charged {
+                let (mut bytes, mut items) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_NODES);
+                crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
+            }
             crate::validate_value(&value.ty(), value)
         }
         Value::Color(c) if c.has_valid_channels() => Ok(()),
@@ -1501,7 +1505,7 @@ fn validate_leaf(value: &Value) -> Result<(), String> {
 }
 
 fn leaf_type(value: &Value) -> Result<Type, String> {
-    validate_leaf(value)?;
+    validate_leaf(value, false)?;
     Ok(constant_schema(value))
 }
 

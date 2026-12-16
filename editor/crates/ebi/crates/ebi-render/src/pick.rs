@@ -5,7 +5,7 @@ use crate::{
 };
 use ebi_core::Fraction;
 use panko::Vec2;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -150,7 +150,7 @@ fn hit(
     point: Vec2,
     tolerance: f32,
     depth_test: bool,
-) -> Result<Option<Hit>, String> {
+) -> Result<Option<Cow<'_, Hit>>, String> {
     let (mut nearest, mut best_z) = (None, f32::INFINITY);
     for command in commands.iter().rev() {
         let candidate = match command {
@@ -161,32 +161,9 @@ fn hit(
             Command::Layer {
                 commands, depth, ..
             } if !depth_test => hit(commands, point, tolerance, *depth)?.map(|h| (h, 0.)),
-            Command::Canvas { list, hit } => {
-                list.depth_at(point).map(|z| (hit.as_ref().clone(), z))
-            }
-            Command::Draw(draw) if let Payload::Discs(discs) = &draw.payload => {
-                let (Some(parent), Some(local)) = (&draw.hit, draw.geometry.visible_local(point))
-                else {
-                    continue;
-                };
-                let Some(disc) = discs.iter().rev().find(|d| {
-                    local.distance_squared(Vec2::from_array(d.center)) <= d.radius * d.radius
-                }) else {
-                    continue;
-                };
-                let item = marker(&parent.id, draw.geometry.transform, disc, 0);
-                let mut ancestors = parent.ancestors.clone();
-                ancestors.push(parent.id.clone());
-                Some((
-                    Hit {
-                        id: item.id,
-                        kind: "Circle",
-                        ancestors,
-                        quad: item.quad,
-                    },
-                    0.,
-                ))
-            }
+            Command::Canvas { list, hit } => list
+                .depth_at(point)
+                .map(|z| (Cow::Borrowed(hit.as_ref()), z)),
             Command::Draw(draw) => {
                 let Some((candidate, z, local)) = pick_primitive(draw, point, tolerance) else {
                     continue;
@@ -210,7 +187,7 @@ fn hit(
                         continue;
                     }
                 }
-                Some((candidate.clone(), z))
+                Some((candidate, z))
             }
             _ => None,
         };
@@ -227,9 +204,36 @@ fn hit(
     Ok(nearest)
 }
 
-fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit, f32, Vec2)> {
-    let hit = draw.hit.as_deref()?;
+fn pick_primitive(
+    draw: &Primitive,
+    point: Vec2,
+    tolerance: f32,
+) -> Option<(Cow<'_, Hit>, f32, Vec2)> {
+    let hit = Cow::Borrowed(draw.hit.as_deref()?);
     let local = draw.geometry.visible_local(point)?;
+    if let Payload::Discs(discs) = &draw.payload {
+        if !draw.geometry.bounds.contains(local.to_array().into()) {
+            return None;
+        }
+        // Projection omits fully transparent markers. Later discs cover earlier ones.
+        let disc = discs
+            .iter()
+            .rev()
+            .find(|d| local.distance_squared(Vec2::from_array(d.center)) <= d.radius * d.radius)?;
+        let item = marker(&hit.id, draw.geometry.transform, disc, 0);
+        let mut ancestors = hit.ancestors.clone();
+        ancestors.push(hit.id.clone());
+        return Some((
+            Cow::Owned(Hit {
+                id: item.id,
+                kind: "Circle",
+                ancestors,
+                quad: item.quad,
+            }),
+            0.,
+            local,
+        ));
+    }
     if let Payload::Stroke(stroke, width) = &draw.payload {
         let inv = draw.geometry.transform.inverse().matrix2;
         let margin = tolerance * inv.x_axis.length().max(inv.y_axis.length());
@@ -282,5 +286,6 @@ impl Renderer {
             tolerance,
             false,
         )
+        .map(|hit| hit.map(Cow::into_owned))
     }
 }

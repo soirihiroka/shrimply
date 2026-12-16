@@ -55,12 +55,15 @@ The final `wait` lets the trail shrink away after the marker stops.
 Ebi samples the motion at the requested time, so jumping straight to a
 frame gives the same trail as playing from the beginning.
 
-Use a centered sibling with a position in points. Both elements must be
-mounted outside layout flow and live lists. The trace follows position
-animations, including curves, and signals that can be evaluated without
-running a live plot. It starts when both elements appear. It uses their
-shared parent coordinates and ignores changes to the marker's opacity,
-rotation and scale.
+Use a centered marker with a position in points. Place both elements at
+the top level or in one `Box` with a width and height. In a `Box`, give the marker
+the `absolute` utility or set `position_mode="absolute"`. The trace uses
+absolute positioning automatically. Keep both elements outside live lists.
+
+The trace starts when both elements appear. It follows position animations,
+including curves, and signals that can be evaluated without running a live
+plot. It uses shared parent coordinates and ignores changes to the marker's
+opacity, rotation and scale.
 
 The window defaults to `1s`. Increase `samples` from the default of 64 for
 tighter bends or faster motion. Each trace accepts 2 to 4,096 samples,

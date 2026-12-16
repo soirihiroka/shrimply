@@ -557,6 +557,7 @@ pub(crate) fn make_element_with_geometry(
         return Err("opacity must be in [0, 1]".into());
     }
     let default_align = if group { Align::Start } else { Align::Center };
+    let traced = name == "TracedPath";
     let mut layout = Layout {
         text: text::Layout {
             cursors: a
@@ -570,11 +571,15 @@ pub(crate) fn make_element_with_geometry(
         },
         x_align: a.enum_or("x_align", default_align)?,
         y_align: a.enum_or("y_align", default_align)?,
-        position_mode: a.parsed(
-            "position_mode",
-            PositionMode::default(),
-            PositionMode::parse,
-        )?,
+        position_mode: if traced {
+            PositionMode::Absolute
+        } else {
+            a.parsed(
+                "position_mode",
+                PositionMode::default(),
+                PositionMode::parse,
+            )?
+        },
         direction: a
             .opt_parsed("flex_direction", Direction::parse)?
             .or_else(|| (name == "Box").then_some(Direction::Column)),
@@ -595,11 +600,11 @@ pub(crate) fn make_element_with_geometry(
         align: a.enum_or("align", Align::Start)?,
         wrap: a.bool_or("wrap", false)?,
         stroke_style: paint::StrokeStyle::from_values(a.get("cap"), a.get("join"))?,
-        trace: (name == "TracedPath")
+        trace: traced
             .then(|| math::trace::Trace::read(a).map(Arc::new))
             .transpose()?,
-        projected_anchor: name == "TracedPath",
-        width: if matches!(name, "Path" | "TracedPath") {
+        projected_anchor: traced,
+        width: if traced || name == "Path" {
             None
         } else {
             a.opt_number("width")?

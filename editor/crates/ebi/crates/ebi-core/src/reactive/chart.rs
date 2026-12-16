@@ -119,6 +119,7 @@ impl Sampler<'_> {
                     output_bytes: 0,
                 })?;
                 crate::value_budget::charge(&value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
+                validate_leaf(&value, true)?;
                 let cost = MAX_REACTIVE_BYTES - bytes
                     + cells.len() * size_of::<(CellId, Value)>()
                     + size_of::<Cached>();

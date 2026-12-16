@@ -213,7 +213,7 @@ fn contours(
         let mut prior = 0.;
         for boundary in levels.iter().copied().chain([colors.axis.domain.ends[1]]) {
             let next = colors.normalize(boundary)?;
-            bands.push(colors.sample((prior + next) * 0.5));
+            bands.push(colors.sample(next.midpoint(prior)));
             prior = next;
         }
         let texture = raster.texture(|pos| {
