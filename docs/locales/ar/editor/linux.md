@@ -9,10 +9,10 @@
 ## التثبيت
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-nori.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
-تتوفر أيضًا حزم Flatpak اليدوية (`shrimply-nori-x86_64.flatpak`) على [إصدارات GitHub](https://github.com/soirihiroka/shrimply/releases).
+تتوفر أيضًا حزم Flatpak اليدوية (`shrimply-x86_64.flatpak`) على [إصدارات GitHub](https://github.com/soirihiroka/shrimply/releases).
 
 ## تحديد وحدة معالجة الرسوميات
 

@@ -20,6 +20,10 @@ finish-args:
   - --talk-name=org.freedesktop.Flatpak
   - --device=all
   - --filesystem=host
+  # Keep absolute media paths usable where the host mount masks them.
+  - --filesystem=/tmp
+  - --filesystem=~/.var/app
+  - --filesystem=xdg-run/gvfs
   - --filesystem=/run/media
   - --filesystem=xdg-run/pipewire-0
   - --env=CUDA_MODULE_LOADING=EAGER
@@ -164,7 +168,7 @@ modules:
         archive-type: tar-gzip
         sha256: 18487761f5ca626a036d65ef2db8ad9923bf61685e06e7533676c56d7d60eb14
 
-  - name: shrimply-nori
+  - name: shrimply
     buildsystem: simple
     build-options:
       build-args:
@@ -197,8 +201,7 @@ modules:
         find . -exec touch -h -d "@$SHRIMPLY_SOURCE_MTIME" {} +
         # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
         # The source archive already contains the patched winit tree.
-        SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app CARGO='cargo --locked' \
-          APP_ID=@SHRIMPLY_APP_ID@ BIN_NAME=@SHRIMPLY_COMMAND@ NORI_PACKAGE=@SHRIMPLY_PACKAGE@
+        SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app CARGO='cargo --locked'
         SOURCE_DATE_EPOCH=315532800 make -C vendor/nonfree-codec worker WORKER_TARGET_DIR="$CARGO_TARGET_DIR"
         install -Dm755 -t /app/libexec/shrimply/codecs \
           target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker

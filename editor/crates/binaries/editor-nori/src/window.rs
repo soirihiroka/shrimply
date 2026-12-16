@@ -28,11 +28,11 @@ pub fn builder(title: &str) -> WindowBuilder {
     WindowBuilder::new(title)
         .application_id(
             if cfg!(debug_assertions) {
-                "dev.shrimply.Shrimply.Nori.Devel"
+                "dev.shrimply.Shrimply.Devel"
             } else {
-                "dev.shrimply.Shrimply.Nori"
+                "dev.shrimply.Shrimply"
             },
-            "shrimply-nori",
+            "shrimply",
         )
         .client_decorations(ResizeBorder::new(12.0).corner_extent(24.0))
         .transparent(cfg!(any(target_os = "linux", target_os = "macos", windows)))

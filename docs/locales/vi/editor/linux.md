@@ -9,10 +9,10 @@
 ## Cài đặt
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-nori.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
-Các gói Flatpak thủ công (`shrimply-nori-x86_64.flatpak`) cũng có sẵn trên [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+Các gói Flatpak thủ công (`shrimply-x86_64.flatpak`) cũng có sẵn trên [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## Chọn GPU
 

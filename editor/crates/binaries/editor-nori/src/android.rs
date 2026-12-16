@@ -51,7 +51,7 @@ pub fn theme_changed() {
 pub fn android_main(activity: winit::platform::android::activity::AndroidApp) {
     nori_sys::android::attach(activity.clone());
     if let Err(error) = app::run(activity) {
-        eprintln!("Shrimply Nori: {error}");
+        eprintln!("Shrimply: {error}");
         let _ = nori_sys::android::call("error", &error);
     }
     nori_sys::android::detach();

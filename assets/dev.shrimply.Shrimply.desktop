@@ -9,6 +9,6 @@ Icon=dev.shrimply.Shrimply
 Terminal=false
 StartupNotify=true
 PrefersNonDefaultGPU=true
-Categories=AudioVideo;Video;GTK;
+Categories=AudioVideo;Video;
 MimeType=application/x-shrimply-project;
 Keywords=video;audio;editor;timeline;

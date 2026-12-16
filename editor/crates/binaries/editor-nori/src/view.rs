@@ -372,13 +372,16 @@ pub fn draw(
         };
         if !ready && app.ui.dialog.is_some() {
             ui.controls.modal();
-            ui.draw(
-                nori_ui::Spinner::default(),
-                Rect::from_center_size(
-                    content_bounds.center(),
-                    Vec2::splat(ui.theme.spinner_style().default_diameter()),
-                ),
-            );
+            #[cfg(not(target_arch = "wasm32"))]
+            if !matches!(app.screen, Screen::Loading(_)) {
+                ui.draw(
+                    nori_ui::Spinner::default(),
+                    Rect::from_center_size(
+                        content_bounds.center(),
+                        Vec2::splat(ui.theme.spinner_style().default_diameter()),
+                    ),
+                );
+            }
         } else if let Some(dialog) = &mut app.ui.dialog {
             if dialog.properties().is_some()
                 && let Screen::Editor(editor) = &app.screen

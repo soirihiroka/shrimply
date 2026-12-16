@@ -179,7 +179,7 @@ runs:
           clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
         native=$(
           {
-            sed -e '/^  - name: shrimply-nori$/,$d' \
+            sed -e '/^  - name: shrimply$/,$d' \
               -e '/^  - --env=SHRIMPLY_CODEC_\(WORKER\|PACKAGES\)=/d' dev.shrimply.Shrimply.yml
             git rev-parse :external/ffmpeg
             printf '%s\n' "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"
@@ -197,7 +197,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: flatpak-dep${{ env.CACHE_SUFFIX }}
+        scope: flatpak-dep
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.native }}
 
@@ -243,7 +243,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: flatpak-cargo-target${{ env.CACHE_SUFFIX }}
+        scope: flatpak-cargo-target
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.target }}
         restore-prefix: ${{ steps.cache-keys.outputs.target-prefix }}
@@ -282,14 +282,14 @@ runs:
         test "$REQUIRE_CACHE" != true
         read -ra builder_options <<< "$FLATPAK_BUILDER_OPTIONS"
         flatpak-builder "${builder_options[@]}" --state-dir="$FLATPAK_STATE_DIR" \
-          --stop-at="shrimply-$FLATPAK_VARIANT" "$FLATPAK_BUILD_DIR" "$FLATPAK_MANIFEST"
+          --stop-at=shrimply "$FLATPAK_BUILD_DIR" "$FLATPAK_MANIFEST"
 
     - name: Save Flatpak dependencies in the draft release
       if: steps.native.outputs.cache-hit != 'true'
       uses: ./.github/actions/release-cache
       with:
         mode: save
-        scope: flatpak-dep${{ env.CACHE_SUFFIX }}
+        scope: flatpak-dep
         root: ${{ env.FLATPAK_STATE_DIR }}
         paths: |
           cache

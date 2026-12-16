@@ -9,10 +9,10 @@
 ## इंस्टॉल करें
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-nori.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
-मैनुअल Flatpak बंडल (`shrimply-nori-x86_64.flatpak`) [GitHub Releases](https://github.com/soirihiroka/shrimply/releases) पर भी उपलब्ध हैं।
+मैनुअल Flatpak बंडल (`shrimply-x86_64.flatpak`) [GitHub Releases](https://github.com/soirihiroka/shrimply/releases) पर भी उपलब्ध हैं।
 
 ## GPU चयन
 

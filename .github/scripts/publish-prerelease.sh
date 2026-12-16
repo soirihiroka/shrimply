@@ -17,7 +17,7 @@ Platform assets are added as their builds finish. GitHub displays the SHA-256 ch
 - **Windows x86-64:** [Install with WinGet](https://github.com/soirihiroka/shrimply-winget#install) for rolling Dev updates. To run this build, extract \`shrimply-windows-x86_64.zip\` and run \`shrimply.exe\`.
 - **macOS Apple Silicon:** Unzip \`shrimply-macos-arm64.zip\` and move \`Shrimply.app\` to Applications. It is ad-hoc signed.
 - **Android ARM64:** Unzip \`shrimply-android-arm64.zip\` and install the enclosed APK or [use Obtainium](https://shrimply.pages.dev/docs/editor/android).
-- **Linux Flatpak:** [Install Nori with updates](https://soirihiroka.github.io/shrimply/) or download the bundle and run \`flatpak install --user ./shrimply-nori-x86_64.flatpak\`.
+- **Linux Flatpak:** [Install Shrimply with updates](https://soirihiroka.github.io/shrimply/) or download the bundle and run \`flatpak install --user ./shrimply-x86_64.flatpak\`.
 EOF
 
 release_api="repos/${GITHUB_REPOSITORY}/releases/tags/${tag}"

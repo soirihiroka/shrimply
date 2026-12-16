@@ -223,18 +223,18 @@ ifeq ($(HOST_OS),Linux)
 .PHONY: nori-dev-entry
 nori-dev-entry:
 	@dir="$(or $(XDG_DATA_HOME),$(HOME)/.local/share)/applications"; \
-	entry="$$dir/dev.shrimply.Shrimply.Nori.Devel.desktop"; \
+	entry="$$dir/$(APP_ID).Devel.desktop"; \
 	mkdir -p "$$dir" && sed \
-		-e 's|^Name=.*|Name=Shrimply Nori (Development)|' \
+		-e 's|^Name=.*|Name=$(APP_NAME) (Development)|' \
 		-e 's|^Exec=.*|Exec=/usr/bin/env "LD_LIBRARY_PATH=$(FFMPEG_PREFIX)/lib" "$(abspath $(CARGO_TARGET_DIR))/debug/$(NORI_BIN)" %f|' \
 		-e 's|^TryExec=.*|TryExec=$(abspath $(CARGO_TARGET_DIR))/debug/$(NORI_BIN)|' \
 		-e 's|^Icon=.*|Icon=$(abspath $(APP_ICON))|' \
-		-e 's|^MimeType=.*|NoDisplay=true|' assets/dev.shrimply.Shrimply.Nori.desktop > "$$entry"
+		-e 's|^MimeType=.*|NoDisplay=true|' $(DESKTOP_FILE) > "$$entry"
 dev-nori: nori-dev-entry
 endif
 
 dev-nori: nori-build
-	@echo Launching Shrimply Nori
+	@echo Launching $(APP_NAME)
 	@$(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" "$(CARGO_TARGET_DIR)/debug/$(NORI_BIN)$(if $(filter Windows_NT,$(HOST_OS)),.exe)" $(ARGS)
 
 nori-dev: dev-nori

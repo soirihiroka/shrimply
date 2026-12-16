@@ -61,29 +61,17 @@ defaults:
 
 env:
   TZ: UTC
+  FLATPAK_APP_ID: dev.shrimply.Shrimply
+  FLATPAK_COMMAND: shrimply
   FLATPAK_REPO_DIR: target/flatpak/repo
   FLATPAK_PAGES_DIR: target/flatpak-pages
   FLATPAK_PAGES_URL: https://soirihiroka.github.io/shrimply
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: nori
-            app: dev.shrimply.Shrimply.Nori
-            command: shrimply-nori
-            package: shrimply-editor-nori
-    name: Build ${{ matrix.variant }} Flatpak
-    env:
-      FLATPAK_VARIANT: ${{ matrix.variant }}
-      FLATPAK_APP_ID: ${{ matrix.app }}
-      FLATPAK_COMMAND: ${{ matrix.command }}
-      FLATPAK_PACKAGE: ${{ matrix.package }}
-      CACHE_SUFFIX: ${{ matrix.variant == 'nori' && '-nori' || '' }}
+    name: Build Shrimply Flatpak
     concurrency:
-      group: flatpak-build-${{ matrix.variant }}-${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'verify' || github.ref }}
+      group: flatpak-build-${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'verify' || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -113,6 +101,8 @@ jobs:
         run: |
           desktop="share/applications/$FLATPAK_APP_ID.desktop"
           test -x "$FLATPAK_BUILD_DIR/files/bin/$FLATPAK_COMMAND"
+          grep -Fx 'Name=Shrimply' "$FLATPAK_BUILD_DIR/export/$desktop"
+          grep -Fx "Icon=$FLATPAK_APP_ID" "$FLATPAK_BUILD_DIR/export/$desktop"
           grep -Fx "Exec=$FLATPAK_COMMAND %f" "$FLATPAK_BUILD_DIR/export/$desktop"
           if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
             exit 1
@@ -170,7 +160,7 @@ jobs:
           echo "Cargo reused $fresh compiled units and compiled $compiled"
           test "$fresh" -ge 50
           test "$fresh" -gt "$compiled"
-          if grep -E 'Downloading crates|Updating crates.io index|Building module ' "$log" | grep -v "Building module shrimply-$FLATPAK_VARIANT"; then
+          if grep -E 'Downloading crates|Updating crates.io index|Building module ' "$log" | grep -Ev 'Building module shrimply( |$)'; then
             exit 1
           fi
 
@@ -179,20 +169,20 @@ jobs:
         uses: ./.github/actions/release-cache
         with:
           mode: save
-          scope: flatpak-cargo-target${{ env.CACHE_SUFFIX }}
+          scope: flatpak-cargo-target
           root: ${{ env.FLATPAK_STATE_DIR }}
           paths: ccache/cargo-target
           key: ${{ steps.setup.outputs.target-key }}
 
       - name: Export verified build
         if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
-        run: flatpak build-bundle "$FLATPAK_REPO_DIR" "$FLATPAK_VARIANT.flatpak" "$FLATPAK_APP_ID"
+        run: flatpak build-bundle "$FLATPAK_REPO_DIR" shrimply.flatpak "$FLATPAK_APP_ID"
 
       - uses: actions/upload-artifact@v7
         if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         with:
-          name: unsigned-${{ matrix.variant }}
-          path: ${{ matrix.variant }}.flatpak
+          name: unsigned-shrimply
+          path: shrimply.flatpak
           if-no-files-found: error
           retention-days: 1
 
@@ -202,19 +192,18 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      commits: ${{ steps.release.outputs.commits }}
+      commit: ${{ steps.release.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: unsigned-*
-          merge-multiple: true
+          name: unsigned-shrimply
           path: unsigned
       - name: Install repository tools
         run: bash packaging/flatpak/install-tools.sh ostree gnupg
-      - name: Sign and verify both Flatpaks
+      - name: Sign and verify Shrimply Flatpak
         id: release
         env:
           FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
@@ -255,7 +244,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      EXPECTED_COMMITS: ${{ needs.package.outputs.commits }}
+      EXPECTED_COMMIT: ${{ needs.package.outputs.commit }}
 
     steps:
       - uses: actions/checkout@v7
@@ -301,15 +290,13 @@ jobs:
               "${FLATPAK_PAGES_URL}/$filename" --output "$RUNNER_TEMP/$filename"
           done
           for extension in flatpakref flatpakrepo; do
-            cmp "${RUNNER_TEMP}/shrimply-dev.${extension}" "${RUNNER_TEMP}/shrimply-prerelease.${extension}"
+            cmp "$RUNNER_TEMP/shrimply-dev.$extension" "$RUNNER_TEMP/shrimply-prerelease.$extension"
           done
-          grep -Fx 'Name=dev.shrimply.Shrimply.Nori' "$RUNNER_TEMP/shrimply-nori.flatpakref"
-          descriptor="${RUNNER_TEMP}/shrimply-dev.flatpakrepo"
-          flatpak remote-add --user shrimply-prerelease "${descriptor}"
-          for entry in $EXPECTED_COMMITS; do
-            actual=$(flatpak remote-info --user --show-commit shrimply-prerelease "${entry%=*}")
-            test "$actual" = "${entry#*=}"
-          done
+          cmp "$RUNNER_TEMP/shrimply-dev.flatpakref" "$RUNNER_TEMP/shrimply-nori.flatpakref"
+          grep -Fx "Name=$FLATPAK_APP_ID" "$RUNNER_TEMP/shrimply-dev.flatpakref"
+          flatpak remote-add --user shrimply-prerelease "$RUNNER_TEMP/shrimply-dev.flatpakrepo"
+          actual=$(flatpak remote-info --user --show-commit shrimply-prerelease "$FLATPAK_APP_ID")
+          test "$actual" = "$EXPECTED_COMMIT"
 
       - name: Publish Dev release
         if: steps.revision.outputs.current == 'true'

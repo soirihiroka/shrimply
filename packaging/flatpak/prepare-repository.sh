@@ -8,7 +8,7 @@ set -euo pipefail
 : "${GITHUB_SHA:?}"
 : "${GITHUB_REPOSITORY:?}"
 
-declare -A apps=([nori]=dev.shrimply.Shrimply.Nori)
+app_id="${FLATPAK_APP_ID:?}"
 branch=master
 arch=x86_64
 runtime_repo=https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -27,15 +27,13 @@ unset FLATPAK_GPG_PRIVATE_KEY
 
 mkdir -p "$FLATPAK_REPO_DIR" "$FLATPAK_PAGES_DIR/repo" dist
 ostree init --repo="$FLATPAK_REPO_DIR" --mode=archive-z2
-for variant in "${!apps[@]}"; do
-  flatpak build-import-bundle --gpg-sign="$fingerprint" --no-update-summary \
-    "$FLATPAK_REPO_DIR" "unsigned/$variant.flatpak"
-done
+flatpak build-import-bundle --gpg-sign="$fingerprint" --no-update-summary \
+  "$FLATPAK_REPO_DIR" unsigned/shrimply.flatpak
 flatpak build-update-repo \
   --gpg-sign="${fingerprint}" \
   --gpg-import="${public_key}" \
   --title='Shrimply Dev' \
-  --comment='Pre-alpha Nori builds from main' \
+  --comment='Pre-alpha builds from main' \
   --homepage="${FLATPAK_PAGES_URL%/}/" \
   --default-branch="${branch}" \
   --generate-static-deltas --prune --prune-depth=0 \
@@ -50,7 +48,7 @@ encoded_key="$(base64 --wrap=0 < "${FLATPAK_PAGES_DIR}/shrimply.gpg")"
 cat > "${FLATPAK_PAGES_DIR}/shrimply-dev.flatpakrepo" <<EOF
 [Flatpak Repo]
 Title=Shrimply Dev
-Comment=Pre-alpha Nori builds from main
+Comment=Pre-alpha builds from main
 Url=${repo_url}
 Homepage=${FLATPAK_PAGES_URL%/}/
 DefaultBranch=${branch}
@@ -59,24 +57,19 @@ EOF
 
 verify_repo="$RUNNER_TEMP/flatpak-verify"
 ostree init --repo="$verify_repo" --mode=archive-z2
-commits=()
-for variant in "${!apps[@]}"; do
-  app_id="${apps[$variant]}"
-  bundle="dist/shrimply-$variant-$arch.flatpak"
-  flatpak build-bundle --arch="$arch" --repo-url="$repo_url" \
-    --gpg-keys="$FLATPAK_PAGES_DIR/shrimply.gpg" --runtime-repo="$runtime_repo" \
-    "$FLATPAK_REPO_DIR" "$bundle" "$app_id" "$branch"
-  flatpak build-import-bundle "$verify_repo" "$bundle"
-  ref="$app_id/$arch/$branch"
-  commit=$(ostree --repo="$FLATPAK_REPO_DIR" rev-parse "app/$ref")
-  test "$(ostree --repo="$verify_repo" rev-parse "app/$ref")" = "$commit"
-  commits+=("$ref=$commit")
+bundle="dist/shrimply-$arch.flatpak"
+flatpak build-bundle --arch="$arch" --repo-url="$repo_url" \
+  --gpg-keys="$FLATPAK_PAGES_DIR/shrimply.gpg" --runtime-repo="$runtime_repo" \
+  "$FLATPAK_REPO_DIR" "$bundle" "$app_id" "$branch"
+flatpak build-import-bundle "$verify_repo" "$bundle"
+ref="app/$app_id/$arch/$branch"
+commit=$(ostree --repo="$FLATPAK_REPO_DIR" rev-parse "$ref")
+test "$(ostree --repo="$verify_repo" rev-parse "$ref")" = "$commit"
+echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-  channel=nori
-  title="Shrimply Nori Dev"
-  cat > "$FLATPAK_PAGES_DIR/shrimply-$channel.flatpakref" <<EOF
+cat > "$FLATPAK_PAGES_DIR/shrimply-dev.flatpakref" <<EOF
 [Flatpak Ref]
-Title=${title}
+Title=Shrimply Dev
 Name=${app_id}
 Branch=${branch}
 Url=${repo_url}
@@ -86,14 +79,12 @@ RuntimeRepo=${runtime_repo}
 IsRuntime=false
 GPGKey=${encoded_key}
 EOF
-done
-echo "commits=${commits[*]}" >> "$GITHUB_OUTPUT"
 
-cp "${FLATPAK_PAGES_DIR}/shrimply-nori.flatpakref" "${FLATPAK_PAGES_DIR}/shrimply-dev.flatpakref"
+# Keep previously published installer URLs working.
 for extension in flatpakref flatpakrepo; do
-  cp "${FLATPAK_PAGES_DIR}/shrimply-dev.${extension}" \
-    "${FLATPAK_PAGES_DIR}/shrimply-prerelease.${extension}"
+  cp "$FLATPAK_PAGES_DIR/shrimply-dev.$extension" "$FLATPAK_PAGES_DIR/shrimply-prerelease.$extension"
 done
+cp "$FLATPAK_PAGES_DIR/shrimply-dev.flatpakref" "$FLATPAK_PAGES_DIR/shrimply-nori.flatpakref"
 
 cat > "${FLATPAK_PAGES_DIR}/index.html" <<EOF
 <!doctype html>
@@ -102,12 +93,12 @@ cat > "${FLATPAK_PAGES_DIR}/index.html" <<EOF
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shrimply Dev</title>
 <h1>Shrimply Dev</h1>
-<p>Pre-alpha Nori builds for x86_64 Linux, updated from main.
+<p>Pre-alpha builds for x86_64 Linux, updated from main.
 Use a compatible AMD, Intel, or NVIDIA GPU with Vulkan 1.3 and OpenGL drivers.</p>
-<p><a href="shrimply-nori.flatpakref">Install Shrimply Nori</a> ·
+<p><a href="shrimply-dev.flatpakref">Install Shrimply</a> ·
 <a href="shrimply-dev.flatpakrepo">Add Flatpak repository</a> ·
 <a href="https://github.com/${GITHUB_REPOSITORY}/releases">Download bundles</a></p>
-<pre>flatpak install --user ${FLATPAK_PAGES_URL%/}/shrimply-nori.flatpakref</pre>
+<pre>flatpak install --user ${FLATPAK_PAGES_URL%/}/shrimply-dev.flatpakref</pre>
 <p>Source: <a href="https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}">${GITHUB_SHA}</a></p>
 </html>
 EOF

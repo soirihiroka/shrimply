@@ -9,10 +9,10 @@
 ## 설치
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-nori.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
-수동 Flatpak 번들(`shrimply-nori-x86_64.flatpak`)도 [GitHub Releases](https://github.com/soirihiroka/shrimply/releases)에서 다운로드할 수 있습니다.
+수동 Flatpak 번들(`shrimply-x86_64.flatpak`)도 [GitHub Releases](https://github.com/soirihiroka/shrimply/releases)에서 다운로드할 수 있습니다.
 
 ## GPU 선택
 
