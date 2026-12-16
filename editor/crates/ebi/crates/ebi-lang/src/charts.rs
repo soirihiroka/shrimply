@@ -163,9 +163,16 @@ fn vec2(x: f64, y: f64) -> Result<Value, String> {
 }
 
 fn number_label(value: f64, percent: bool) -> String {
-    let raw = format!("{:.6}", if percent { value * 100. } else { value });
-    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    let value = if percent { value * 100. } else { value };
+    let raw = if value != 0. && value.abs() < 1e-4 {
+        format!("{value:.6e}")
+    } else {
+        format!("{value:.6}")
+    };
+    let (mantissa, exponent) = raw.split_at(raw.find('e').unwrap_or(raw.len()));
+    let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
     let mut text = if trimmed == "-0" { "0" } else { trimmed }.to_owned();
+    text.push_str(exponent);
     if percent {
         text.push('%');
     }
@@ -454,19 +461,11 @@ impl<'a> Chart<'a> {
     }
 
     fn finish(self) -> Result<Value, String> {
-        let common = crate::prelude::element_parameters();
         let builtin = crate::prelude::builtin(&self.name).expect("registered chart constructor");
         let mut args: OrdMap<String, Value> = self
             .args
             .iter()
-            .filter(|(name, _)| {
-                common.iter().any(|parameter| {
-                    parameter.name == name.as_str()
-                        && builtin.parameters.iter().any(|actual| {
-                            actual.name == parameter.name && actual.ty == parameter.ty
-                        })
-                })
-            })
+            .filter(|(name, _)| builtin.takes_element_parameter(name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         args.insert("id".into(), Value::String(self.id.into()));

@@ -17,10 +17,12 @@ pub struct Chart {
 }
 
 pub type Sample<'a> = dyn FnMut(&str, &[f64]) -> Result<Value, String> + 'a;
+pub type Evaluator =
+    fn(&Chart, OrdMap<String, Value>, &mut Sample<'_>) -> Result<(Value, u64), String>;
+
 pub struct Backend {
     pub check: fn(&Chart, &ReactiveGraph) -> Result<Type, String>,
-    pub evaluate:
-        fn(&Chart, OrdMap<String, Value>, &mut Sample<'_>) -> Result<(Value, u64), String>,
+    pub evaluate: Evaluator,
 }
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 

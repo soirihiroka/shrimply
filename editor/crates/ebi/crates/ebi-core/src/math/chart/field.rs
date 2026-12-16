@@ -74,9 +74,13 @@ impl ColorScale {
         })
     }
 
-    pub fn rgba(&self, value: f64) -> Result<[u8; 4], String> {
+    pub fn normalize(&self, value: f64) -> Result<f64, String> {
         let [min, max] = self.axis.domain.ends;
-        Ok(self.sample(self.axis.coordinate(value.clamp(min, max))?))
+        self.axis.coordinate(value.clamp(min, max))
+    }
+
+    pub fn rgba(&self, value: f64) -> Result<[u8; 4], String> {
+        Ok(self.sample(self.normalize(value)?))
     }
 
     pub fn sample(&self, t: f64) -> [u8; 4] {

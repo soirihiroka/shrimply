@@ -59,6 +59,6 @@ impl Runtime<'_, '_> {
         ordered.insert("query".into(), Value::Record(query));
         ordered.insert("view".into(), view);
         self.native_ordered(action.name, ordered, expression.span)
-            .map(Some)
+            .map(|(value, _)| Some(value))
     }
 }

@@ -209,11 +209,11 @@ fn contours(
         check_raster(context, raster)?;
         context.charge_work(raster.size[0] * raster.size[1] * count.ilog2() as usize)?;
         let mut bands = Vec::with_capacity(count + 1);
-        let [min, max] = colors.axis.domain.ends;
-        let mut prior = min;
-        for boundary in levels.iter().copied().chain([max]) {
-            let next = boundary.clamp(min, max);
-            bands.push(colors.rgba(prior * 0.5 + next * 0.5)?);
+        // Interpolate in palette coordinates so log bands use geometric means.
+        let mut prior = 0.;
+        for boundary in levels.iter().copied().chain([colors.axis.domain.ends[1]]) {
+            let next = colors.normalize(boundary)?;
+            bands.push(colors.sample((prior + next) * 0.5));
             prior = next;
         }
         let texture = raster.texture(|pos| {

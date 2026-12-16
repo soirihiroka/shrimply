@@ -307,25 +307,18 @@ impl Runtime<'_, '_> {
                     expr.span,
                 );
             }
-            if constructor.chart.is_some() && projection.is_none() && label != "id" {
-                let common = prelude::element_parameters();
-                if label == "fill"
-                    || !common.iter().any(|param| {
-                        param.name == label
-                            && builtin
-                                .parameters
-                                .iter()
-                                .any(|p| p.name == label && p.ty == param.ty)
-                    })
-                {
-                    if !matches!(label, "function" | "bounded_function") {
-                        inputs.insert(
-                            label.to_owned(),
-                            self.lower_retained_argument(expr, observed, env)?,
-                        );
-                    }
-                    continue;
+            if constructor.chart.is_some()
+                && projection.is_none()
+                && label != "id"
+                && (label == "fill" || !builtin.takes_element_parameter(label))
+            {
+                if !matches!(label, "function" | "bounded_function") {
+                    inputs.insert(
+                        label.to_owned(),
+                        self.lower_retained_argument(expr, observed, env)?,
+                    );
                 }
+                continue;
             }
             // Constructor shorthand supplies only axes without an explicit
             // override. Both axis bindings share the same expression node.

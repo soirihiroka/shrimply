@@ -96,6 +96,14 @@ pub struct Builtin {
     pub(crate) check: TypeRule,
 }
 impl Builtin {
+    pub(crate) fn takes_element_parameter(&self, name: &str) -> bool {
+        element_parameter_type(name).is_some_and(|ty| {
+            self.parameters
+                .iter()
+                .any(|p| p.name == name && &p.ty == ty)
+        })
+    }
+
     pub(crate) fn new(
         name: &'static str,
         documentation: &'static str,
@@ -253,6 +261,17 @@ macro_rules! register_builtins {
     };
 }
 pub(crate) use register_builtins;
+
+pub(crate) fn element_parameter_type(name: &str) -> Option<&'static Type> {
+    static TYPES: std::sync::LazyLock<std::collections::BTreeMap<&str, Type>> =
+        std::sync::LazyLock::new(|| {
+            element_parameters()
+                .into_iter()
+                .map(|p| (p.name, p.ty))
+                .collect()
+        });
+    TYPES.get(name)
+}
 
 /// Shared element layout and visual inputs. Specialized arguments declared later
 /// override a shared name (for example Line.width remains stroke thickness).

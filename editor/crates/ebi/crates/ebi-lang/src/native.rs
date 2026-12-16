@@ -711,10 +711,9 @@ pub(crate) fn projected_element(
     projection: math::projection::Plot,
     size: [f64; 2],
 ) -> Result<Value, String> {
-    let common = crate::prelude::element_parameters();
     let mut layout: imbl::OrdMap<String, Value> = args
         .iter()
-        .filter(|(key, _)| common.iter().any(|p| p.name == key.as_str()))
+        .filter(|(key, _)| crate::prelude::element_parameter_type(key).is_some())
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     for (key, size) in ["width", "height"].into_iter().zip(size) {

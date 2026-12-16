@@ -1721,18 +1721,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         evaluated.push((label.clone(), value));
                     }
                     self.infer_constructor_id(&name, args, &mut evaluated, expr.span);
-                    let (value, chart) = if let Some(builtin) = prelude::builtin(&name)
-                        .filter(|b| b.chart && retaining && self.host.is_none())
-                    {
-                        let inputs =
-                            order_values(&evaluated, builtin.parameters.iter().map(|p| p.name));
-                        (
-                            self.native_ordered(&name, inputs.clone(), expr.span)?,
-                            Some(inputs),
-                        )
-                    } else {
-                        (self.native(&name, evaluated, expr.span)?, None)
-                    };
+                    let (value, chart) = self.native(&name, evaluated, expr.span)?;
                     if let Some(attributes) = markup {
                         self.record_element_utilities(&value, attributes, expr.span)?;
                     }
