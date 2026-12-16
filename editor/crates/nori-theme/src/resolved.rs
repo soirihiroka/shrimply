@@ -267,17 +267,17 @@ impl crate::Theme for ResolvedTheme {
                 Color::WHITE,
                 Color::<f32>::WHITE.alpha_multiply(0.1),
             )
+        } else if self.style == Style::LiquidGlass {
+            // Sampled from light and dark NSToolTipPanel content views.
+            let (fill, ink) = if self.colors.dark {
+                (0x3a3a3a, 0xebebeb)
+            } else {
+                (0xe4e4e4, 0x454545)
+            };
+            (crate::rgb(fill), crate::rgb(ink), Color::TRANSPARENT)
         } else {
-            let (fill, ink, border) = self.palette.tooltip_colors();
-            (
-                fill,
-                ink,
-                if self.material.is_some() {
-                    Color::TRANSPARENT
-                } else {
-                    border
-                },
-            )
+            let (fill, ink, _) = self.palette.tooltip_colors();
+            (fill, ink, Color::TRANSPARENT)
         }
     }
 

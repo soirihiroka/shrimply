@@ -32,7 +32,16 @@ float4 fragment(BlurVertex pixel) : SV_Target {
     if (pixel.axis >= 2u) {
         let step = 2.0 / src_size;
         let center = source.SampleLevel(source_sampler, pixel.position.xy * step, 0.0);
-        if (pixel.axis == 2u) return center;
+        let sidebar = blur_input.parameters_and_bounds[2].x == 6.0;
+        if (pixel.axis == 2u) {
+            // Resolve genuine source transparency over the window before
+            // reusing alpha for the bounded pyramid's sample coverage.
+            if (sidebar) {
+                let bg = blur_input.parameters_and_bounds[0].rgb;
+                return float4(center.rgb + bg * (1.0 - center.a), 1.0);
+            }
+            return center;
+        }
         float4 sum = 0.105469 * center;
         for (int i = 0; i < 4; ++i) {
             let x = (i & 1) == 0 ? 1.0 : -1.0;
@@ -42,6 +51,10 @@ float4 fragment(BlurVertex pixel) : SV_Target {
             sum += 0.0770874 * source.SampleLevel(source_sampler, (pixel.position.xy + float2(x, y)) * step, 0.0);
             sum += 0.05633545 * source.SampleLevel(source_sampler, (pixel.position.xy + 2.0 * axis) * step, 0.0);
         }
+        // The bounded sidebar pyramid is cleared beyond the capture.
+        // Renormalize before storing each mip so a uniform backdrop stays
+        // uniform even when the filter straddles the edge of the snapshot.
+        if (sidebar && sum.a > 0.0) return float4(sum.rgb / sum.a, 1.0);
         return sum;
     }
     let axis = pixel.axis == 1u ? float2(0., 1.) : float2(1., 0.);

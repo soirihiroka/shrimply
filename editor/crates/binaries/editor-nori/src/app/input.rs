@@ -247,7 +247,19 @@ impl App {
             && let Some(Action::Code(id)) = code
         {
             self.code_pointer(id, position, Phase::Move);
-            self.set_cursor(CursorIcon::Text);
+            let text = if let Screen::Editor(editor) = &mut self.screen {
+                editor
+                    .field_mut(id)
+                    .is_some_and(|d| d.widget.text_cursor(position))
+            } else {
+                false
+            };
+            self.ui.text_cursor = text;
+            self.set_cursor(if text {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            });
             return;
         }
         self.ui.text_cursor = false;
@@ -308,7 +320,11 @@ impl App {
                 }
                 cursor = self.preview_cursor(cursor);
             }
-            if let Some((_, split)) = layout.handle_at(position) {
+            if let Some((_, split)) = layout.handle_at(
+                position,
+                self.appearance().style == Style::LiquidGlass,
+                self.ui.touch_pointer.is_some(),
+            ) {
                 cursor = match split.axis {
                     Axis::Horizontal => CursorIcon::EwResize,
                     Axis::Vertical => CursorIcon::NsResize,
@@ -321,7 +337,7 @@ impl App {
     fn leave_code(&mut self, id: CodeId) {
         if let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
-            && draft.editor.pointer_event(PointerEvent::Leave)
+            && draft.widget.editor.pointer_event(PointerEvent::Leave)
         {
             invalidate_code(editor, self.ui.dialog.as_ref());
         }
@@ -683,7 +699,13 @@ impl App {
             {
                 self.finish_edit(true);
             }
-            if primary && let Some((panel, split)) = layout.handle_at(position) {
+            if primary
+                && let Some((panel, split)) = layout.handle_at(
+                    position,
+                    self.appearance().style == Style::LiquidGlass,
+                    self.ui.touch_pointer.is_some(),
+                )
+            {
                 self.ui.gesture = Gesture::Divider(Divider {
                     panel,
                     split: split.begin_drag(position),
@@ -1084,10 +1106,7 @@ impl App {
             && let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
         {
-            if draft
-                .editor
-                .pointer_event(scroll(draft.to_local.transform_point2(position)))
-            {
+            if draft.widget.scroll(&ScrollEvent::Delta(source), -delta) {
                 invalidate_code(editor, self.ui.dialog.as_ref());
             }
             return;
@@ -1135,7 +1154,7 @@ impl App {
                         source,
                     )
             };
-            editor.timeline.pointer_event(event);
+            editor.timeline.pointer_event_from(event, source);
         } else if layout.preview_contains(position) {
             let event: InputEvent = if matches!(input, ScrollUnit::Pixel) {
                 InputEvent::Transform(TransformGesture::new(
@@ -1475,7 +1494,7 @@ impl App {
             let divider = owner.is_none()
                 && layout
                     .as_ref()
-                    .is_some_and(|l| l.handle_at(point).is_some());
+                    .is_some_and(|l| l.handle_at(point, false, true).is_some());
             let canvas = layout.filter(|_| !divider).and_then(|layout| {
                 if owner.is_none()
                     && self
@@ -1596,6 +1615,22 @@ impl App {
     }
 
     fn scroll_event(&mut self, event: ScrollEvent, pan: Vec2) {
+        if let Screen::Editor(editor) = &mut self.screen {
+            editor.timeline.scroll_phase(&event);
+            if !matches!(event, ScrollEvent::Delta(_))
+                && let Some(origin) = self
+                    .ui
+                    .trackpad
+                    .as_ref()
+                    .map(|g| g.origin)
+                    .or(self.ui.pointer.position)
+                && let Some(Action::Code(id)) = self.ui.controls.hit(origin)
+                && let Some(draft) = editor.field_mut(id)
+                && draft.widget.scroll(&event, Vec2::ZERO)
+            {
+                invalidate_code(editor, self.ui.dialog.as_ref());
+            }
+        }
         match event {
             ScrollEvent::Begin => {
                 for (_, list) in self.scroll_lists() {

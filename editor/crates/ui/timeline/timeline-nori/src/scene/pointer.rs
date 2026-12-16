@@ -55,7 +55,7 @@ fn activate_track_button(runtime: &mut Scene, (key, action): TrackButtonId, pos:
             let selected_tracks = selection_state::selected_tracks(&runtime.selection);
             let button_bounds = track_controls::track_button_bounds(
                 &runtime.project.borrow(),
-                runtime.view,
+                runtime.presented_view(),
                 (key, action),
             );
             let point = button_bounds.map_or(pos, |b| Vec2::new(b.center().x, b.max.y));
@@ -99,8 +99,14 @@ fn active_viewport(runtime: &mut Scene) -> Option<(TrackViewport, f64)> {
 }
 
 fn sync_hover_at(runtime: &mut Scene, project: &Project, hover_pos: Option<Vec2>) {
-    let hovered_button = hover_pos
-        .and_then(|pos| track_button_at(project, runtime.view, pos.x.into(), pos.y.into()));
+    let hovered_button = hover_pos.and_then(|pos| {
+        track_button_at(
+            project,
+            runtime.presented_view(),
+            pos.x.into(),
+            pos.y.into(),
+        )
+    });
     update_track_button_hover(runtime, hovered_button);
     if let Some(pos) = hover_pos {
         update_cut_preview(runtime, project, pos.x.into(), pos.y.into());
@@ -125,7 +131,13 @@ fn prepare_pointer(
     Some((viewport, step, playhead))
 }
 
-pub(super) fn on_scroll(runtime: &mut Scene, input: PointerInput, delta: Vec2, unit: ScrollUnit) {
+pub(super) fn on_scroll(
+    runtime: &mut Scene,
+    input: PointerInput,
+    delta: Vec2,
+    unit: ScrollUnit,
+    source: nori_ui::ScrollInput,
+) {
     let Some((viewport, frame_step_seconds)) = active_viewport(runtime) else {
         return;
     };
@@ -142,7 +154,7 @@ pub(super) fn on_scroll(runtime: &mut Scene, input: PointerInput, delta: Vec2, u
                 .handled
         }) {
             runtime.scroll.horizontal.cancel_scroll();
-            runtime.scroll.overscroll = None;
+            runtime.scroll.cancel_edges();
             return;
         }
         let pages = crate::math::scrollbar_wheel_pages(primary_delta(delta.x, delta.y));
@@ -155,23 +167,32 @@ pub(super) fn on_scroll(runtime: &mut Scene, input: PointerInput, delta: Vec2, u
             .handled
         {
             runtime.scroll.vertical.cancel_scroll();
-            runtime.scroll.overscroll = None;
+            runtime.scroll.cancel_edges();
             return;
         }
     }
     runtime.cancel_scrollbars();
+    if runtime.scroll.elastic() {
+        if !(input.modifiers.primary() && unit == ScrollUnit::Line) && !runtime.pointer.any_down() {
+            runtime
+                .scroll
+                .pan(&mut runtime.view, viewport, delta, source);
+            return;
+        }
+        runtime.scroll.cancel_edges();
+    }
     let previous_zoom = runtime.view.seconds_per_pixel;
-    TimelineOverscroll::update(
-        &mut runtime.scroll.overscroll,
-        handle_scroll(
-            &mut runtime.view,
-            input,
-            delta,
-            unit,
-            viewport,
-            frame_step_seconds,
-        ),
+    let edge = handle_scroll(
+        &mut runtime.view,
+        input,
+        delta,
+        unit,
+        viewport,
+        frame_step_seconds,
     );
+    if !runtime.scroll.elastic() {
+        TimelineOverscroll::update(&mut runtime.scroll.overscroll, edge);
+    }
     if runtime.view.seconds_per_pixel != previous_zoom {
         runtime.save_zoom();
     }
@@ -205,7 +226,10 @@ pub(super) fn on_press(runtime: &mut Scene) {
         .drag()
         .expect("press must capture a pointer");
     match drag.button {
-        PointerButton::Middle => runtime.view.begin_pan(drag.position.as_dvec2()),
+        PointerButton::Middle => {
+            runtime.scroll.cancel_edges();
+            runtime.view.begin_pan(drag.position.as_dvec2())
+        }
         PointerButton::Primary => {
             begin_pointer_action(drag, &project, runtime, viewport);
             if matches!(
@@ -294,7 +318,7 @@ fn update_cut_preview(runtime: &mut Scene, project: &Project, x: f64, y: f64) {
         &selection_state::selected_item_addresses(&runtime.selection, project),
         runtime.drags.cut_preview.as_ref(),
         crate::cutting::PreviewRequest {
-            view: runtime.view,
+            view: runtime.presented_view(),
             position: panko::DVec2::new(x, y),
             active: runtime.view.drag_mode == DragMode::Cut,
             snaps: &runtime.snap_repository,
@@ -307,7 +331,7 @@ fn insert_caption_on_double_click(runtime: &Scene, pos: Vec2) -> Option<(ItemKey
     let item_key = crate::caption_creation::insert(
         &mut project_state,
         pos.as_dvec2(),
-        runtime.view,
+        runtime.presented_view(),
         &runtime.snap_repository,
         runtime.default_visual_duration(),
     )?;

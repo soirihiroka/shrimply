@@ -1,8 +1,9 @@
 use crate::{
     AutoScroll, Component, Frame, ScrollAxes, ScrollEdgeStyle, ScrollView, ScrollViewEffects,
     Theme, VirtualList,
-    canvas::{Rect, vec2},
+    canvas::{Color, Painter, Rect, vec2},
     math::{square_at, transform_rect},
+    scroll_effect::Edge,
 };
 pub use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
 use nori_input::accesskit::{Action, ActionData, ActionRequest, Node, Orientation, Role};
@@ -64,6 +65,55 @@ pub fn scroll_offset<A, T: Theme>(ui: &mut Frame<'_, A, T>, list: &mut VirtualLi
     list.set_scroll_behavior(behavior);
     ui.controls.animating |= list.advance_overscroll();
     list.displaced_offset(behavior)
+}
+
+pub(crate) fn paint_edge_blur(
+    painter: &Painter<'_>,
+    theme: &impl Theme,
+    band: Rect,
+    edge: Edge,
+    background: Color,
+    style: ScrollEdgeStyle,
+    strength: f32,
+) -> bool {
+    let glass = theme.glass_settings();
+    if glass.reduce_transparency || theme.glass_style().is_none() {
+        return false;
+    }
+    let canvas = painter.canvas();
+    if matches!(edge, Edge::Left | Edge::Right) {
+        let palette = theme.palette();
+        canvas.material(
+            crate::canvas::ika_rect(band),
+            ika::draw::Corners::Round(0.),
+            ika::gpu::scene::materials::Glass::sidebar(
+                band.width().min(band.height()),
+                palette.background,
+                palette.dark,
+                glass.tint,
+            ),
+        );
+        return true;
+    }
+    let frost = glass.tint.clamp(0., 1.);
+    let radius = 4.5 + 3. * frost;
+    let (veil, radius) = match style {
+        ScrollEdgeStyle::Hard => (0.5 + 0.22 * frost, radius),
+        ScrollEdgeStyle::Soft { .. } => (0.85, 2.),
+        ScrollEdgeStyle::Fade => (0.14 + 0.22 * frost, radius),
+    };
+    let pocket = ika::gpu::scene::materials::Glass {
+        tint: background.alpha_multiply(veil),
+        blur: radius * strength * canvas.pixel_scale().x,
+        refraction: 0.,
+        corners: ika::draw::Corners::Round(0.),
+    };
+    canvas.material(
+        crate::canvas::ika_rect(band),
+        pocket.corners,
+        pocket.edge_pocket(edge == Edge::Top, strength, style),
+    );
+    true
 }
 
 impl ScrollView {
@@ -156,18 +206,24 @@ impl ScrollView {
         list: &mut VirtualList,
     ) {
         self.paint_edge_effects(ui, list);
+        self.paint_overscroll(ui, Axis::Vertical, list);
+        self.indicator(ui, list);
+    }
+
+    /// Custom surfaces can scroll on both axes while owning their own indicators.
+    pub fn paint_overscroll<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        axis: Axis,
+        list: &VirtualList,
+    ) {
         let overscroll = list.overscroll();
         if overscroll != 0. {
             ui.draw(
-                ScrollViewEffects::new(nori_theme::ScrollEffect {
-                    overscroll,
-                    pull_progress: 0.,
-                    refreshing: false,
-                }),
+                ScrollViewEffects::edge(axis, overscroll),
                 self.safe_viewport(),
             );
         }
-        self.indicator(ui, list);
     }
 
     /// Draw after the moving rows and before the fixed controls.
@@ -182,8 +238,6 @@ impl ScrollView {
         {
             return;
         }
-        let glass = ui.theme.glass_settings();
-        let frost = glass.tint.clamp(0., 1.);
         let bg = if self.sidebar {
             ui.colors().sidebar
         } else if ui.controls.in_modal() {
@@ -192,9 +246,6 @@ impl ScrollView {
             ui.colors().background
         };
         let offset = list.displaced_offset(ui.theme.scroll_behavior());
-        let canvas = ui.painter.canvas();
-        let scale = canvas.pixel_scale();
-        let blur = !glass.reduce_transparency && ui.theme.glass_style().is_some();
         let mut available = self.viewport.height();
         for (i, style) in self.edge_styles.into_iter().enumerate() {
             let inset = self.edge_insets[i];
@@ -212,39 +263,22 @@ impl ScrollView {
             if distance <= 0. {
                 continue;
             }
-            // Even a short list can put text behind a fixed title or button.
-            let hard = style == ScrollEdgeStyle::Hard;
-            let strength = if hard {
-                1.
-            } else {
-                (distance / height.min(20.)).min(1.)
-            };
             let y = if top {
                 self.viewport.top()
             } else {
                 self.viewport.bottom() - height
             };
             let band = crate::math::hbar(self.viewport, y, height);
-            let corners = ika::draw::Corners::Round(0.);
-            if blur {
-                let radius = 4.5 + 3. * frost;
-                let (veil, radius) = match style {
-                    ScrollEdgeStyle::Hard => (0.5 + 0.22 * frost, radius),
-                    ScrollEdgeStyle::Soft { .. } => (0.85, 2.),
-                    ScrollEdgeStyle::Fade => (0.14 + 0.22 * frost, radius),
-                };
-                let pocket = ika::gpu::scene::materials::Glass {
-                    tint: bg.alpha_multiply(veil),
-                    blur: radius * strength * scale.x,
-                    refraction: 0.,
-                    corners,
-                };
-                canvas.material(
-                    crate::canvas::ika_rect(band),
-                    corners,
-                    pocket.edge_pocket(top, strength, style),
-                );
-            } else if style != ScrollEdgeStyle::Fade && inset >= height {
+            let edge = if top { Edge::Top } else { Edge::Bottom };
+            if style == ScrollEdgeStyle::Hard {
+                Self::paint_pinned_edge(&ui.painter, &ui.theme, band, edge, bg, distance);
+                continue;
+            }
+            let strength = (distance / height.min(20.)).min(1.);
+            if paint_edge_blur(&ui.painter, &ui.theme, band, edge, bg, style, strength) {
+                continue;
+            }
+            if style != ScrollEdgeStyle::Fade && inset >= height {
                 ui.painter.rect_filled(band, 0., bg.with_alpha(1.));
             } else {
                 // Without blur, keep the pinned field opaque. Only fade the
@@ -260,18 +294,54 @@ impl ScrollView {
                 } else {
                     [(0., clear), (1. - stop, solid)]
                 };
-                ui.painter.linear_gradient(band, true, corners, stops);
-            }
-            if hard {
-                let pixel = scale.y.recip();
-                let y = if top {
-                    band.bottom() - pixel
-                } else {
-                    band.top()
-                };
-                ui.divider(crate::math::hbar(band, y, pixel), false);
+                ui.painter
+                    .linear_gradient(band, true, ika::draw::Corners::Round(0.), stops);
             }
         }
+    }
+
+    /// Draw a fixed bar over externally scrolled content, before drawing its controls.
+    /// Only filter content actually painted under the fixed bar.
+    /// Pass the content displacement under this edge in points.
+    /// Scrolling reveals a one-device-pixel divider inside the bar.
+    pub fn paint_pinned_edge(
+        painter: &Painter<'_>,
+        theme: &impl Theme,
+        band: Rect,
+        edge: Edge,
+        background: Color,
+        distance: f32,
+    ) {
+        if crate::math::is_empty(band) {
+            return;
+        }
+        let scrolled = distance > 0.;
+        if !scrolled
+            || !paint_edge_blur(
+                painter,
+                theme,
+                band,
+                edge,
+                background,
+                ScrollEdgeStyle::Hard,
+                1.,
+            )
+        {
+            painter.rect_filled(band, 0., background.with_alpha(1.));
+        }
+        if !scrolled {
+            return;
+        }
+        let pixel = painter.canvas().pixel_scale().recip();
+        let divider = match edge {
+            Edge::Top => crate::math::hbar(band, band.bottom() - pixel.y, pixel.y),
+            Edge::Bottom => crate::math::hbar(band, band.top(), pixel.y),
+            Edge::Left => {
+                Rect::from_xywh(band.right() - pixel.x, band.top(), pixel.x, band.height())
+            }
+            Edge::Right => Rect::from_xywh(band.left(), band.top(), pixel.x, band.height()),
+        };
+        painter.divider(theme, divider, false);
     }
 
     /// Advance the rebound and paint the overlay for retained content.

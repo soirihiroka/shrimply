@@ -97,6 +97,7 @@ pub fn draw_overshoot(
 
 #[must_use]
 pub struct ScrollViewEffects {
+    axis: crate::scrollbar::Axis,
     effect: ScrollEffect,
     animation: Option<(std::time::Duration, bool)>,
     speed: f32,
@@ -106,6 +107,7 @@ pub struct ScrollViewEffects {
 impl ScrollViewEffects {
     pub fn new(effect: ScrollEffect) -> Self {
         Self {
+            axis: crate::scrollbar::Axis::Vertical,
             effect,
             animation: None,
             speed: 0.,
@@ -113,8 +115,20 @@ impl ScrollViewEffects {
         }
     }
 
+    pub(crate) fn edge(axis: crate::scrollbar::Axis, overscroll: f32) -> Self {
+        Self {
+            axis,
+            ..Self::new(ScrollEffect {
+                overscroll,
+                pull_progress: 0.,
+                refreshing: false,
+            })
+        }
+    }
+
     pub fn refresh(list: &crate::VirtualList, refreshing: bool) -> Self {
         Self {
+            axis: crate::scrollbar::Axis::Vertical,
             effect: ScrollEffect {
                 overscroll: list.overscroll(),
                 pull_progress: list.pull_progress(),
@@ -136,10 +150,11 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for ScrollViewEff
         }
         let visual = frame.theme.scroll_visual(self.effect);
         if let Some((distance, color)) = visual.edge {
-            let edge = if distance > 0. {
-                Edge::Top
-            } else {
-                Edge::Bottom
+            let edge = match (self.axis, distance > 0.) {
+                (crate::scrollbar::Axis::Horizontal, true) => Edge::Left,
+                (crate::scrollbar::Axis::Horizontal, false) => Edge::Right,
+                (_, true) => Edge::Top,
+                (_, false) => Edge::Bottom,
             };
             draw_overshoot(
                 frame.painter.canvas(),

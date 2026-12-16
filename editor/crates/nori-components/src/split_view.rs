@@ -2,10 +2,33 @@
 //! compact sizes, including when the user has dragged the divider.
 use crate::{
     Frame, Theme,
-    canvas::{Color, Rect},
+    canvas::{Color, Rect, sp},
 };
 use nori::split::{Axis, Split};
 use std::hash::Hash;
+
+/// Shared settings navigation metrics in scaled points.
+pub mod settings {
+    pub const SIDEBAR_MIN: f32 = 210.;
+    pub const SIDEBAR_MAX: f32 = 244.;
+    pub const SIDEBAR_FRACTION: f32 = 0.25;
+    pub const COLLAPSE_WIDTH: f32 = 550.;
+}
+
+/// AppKit's thin split accepts two points on either side of its one-point divider.
+pub fn divider_hit_bounds(split: &Split, glass: bool, touch: bool) -> Rect {
+    if touch {
+        let size = split.divider.size() + split.axis.vector(48., 0.);
+        return Rect::from_center_size(split.divider.center(), size.min(split.bounds().size()));
+    }
+    if !glass {
+        return split.hit_bounds();
+    }
+    Rect::from_min_max(
+        split.divider.min - split.axis.vector(3., 0.),
+        split.divider.max + split.axis.vector(2., 0.),
+    )
+}
 
 #[derive(Clone, Copy)]
 pub struct SplitView {
@@ -18,6 +41,8 @@ pub struct SplitView {
 
 pub struct Panes {
     pub split: Split,
+    /// The list keeps its full width while the reveal clip moves.
+    pub leading_content: Rect,
     pub compact: bool,
     pub overlay: bool,
     reveal: f32,
@@ -34,6 +59,18 @@ pub enum NavigationPage {
 }
 
 impl SplitView {
+    /// The preferred sidebar takes a fraction of the unscaled allocation.
+    pub fn settings(width: f32) -> Self {
+        let minimum = sp(settings::SIDEBAR_MIN).ceil();
+        let preferred = (width * settings::SIDEBAR_FRACTION).floor();
+        Self::new(minimum, sp(settings::COLLAPSE_WIDTH) - minimum)
+            .width(preferred.min(sp(settings::SIDEBAR_MAX).ceil()))
+    }
+
+    pub fn fits(self, bounds: Rect) -> bool {
+        bounds.width() > self.minimum + self.content_minimum
+    }
+
     /// Show both panes when they fit, otherwise slide between full-width pages.
     pub fn navigate<A: Copy + Eq + Hash, T: Theme>(
         self,
@@ -55,7 +92,7 @@ impl SplitView {
         back: Option<crate::modal::BackPreview>,
         mut draw: impl FnMut(&mut Frame<'_, A, T>, Option<Rect>, Option<Rect>),
     ) {
-        if bounds.width() > self.minimum + self.content_minimum {
+        if self.fits(bounds) {
             *page = NavigationPage::Both;
             slide.settle(false);
             let split = self.resolve(bounds).split;
@@ -125,7 +162,10 @@ impl SplitView {
         if overlay || self.reveal == 0. {
             split.trailing = bounds;
         }
+        let mut leading_content = split.leading;
+        leading_content.min.x = leading_content.right() - width;
         Panes {
+            leading_content,
             split,
             compact,
             overlay,
@@ -141,6 +181,26 @@ impl Panes {
 
     pub fn dismiss_at(&self, point: crate::canvas::Vec2) -> bool {
         self.overlay && self.split.trailing.contains(point) && !self.split.leading.contains(point)
+    }
+
+    /// Paint after the detail pane so navigation glass sees the real backdrop.
+    pub fn paint_sidebar<A: Copy + Eq + Hash, T: Theme>(&self, ui: &mut Frame<'_, A, T>) {
+        let bg = ui.colors().sidebar;
+        if self.reveal > 0.
+            && !self.overlay
+            && crate::scrollbar::paint_edge_blur(
+                &ui.painter,
+                &ui.theme,
+                ui.controls.safe_area.background(self.split.leading),
+                crate::scroll_effect::Edge::Left,
+                bg,
+                crate::ScrollEdgeStyle::Hard,
+                1.,
+            )
+        {
+            return;
+        }
+        self.paint(ui, bg);
     }
 
     pub fn paint<A: Copy + Eq + Hash, T: Theme>(

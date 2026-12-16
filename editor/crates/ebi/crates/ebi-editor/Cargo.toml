@@ -7,12 +7,13 @@ license.workspace = true
 [features]
 surface = [
     "dep:ika", "dep:ika-fonts", "dep:nori", "dep:panko", "dep:panko-geometry", "dep:parley",
-    "dep:nori-theme", "dep:web-time",
+    "dep:ebi-data", "dep:nori-theme", "dep:web-time",
     "ika/portable-text",
 ]
 
 [dependencies]
 ebi-core.workspace = true
+ebi-data = { workspace = true, default-features = false, optional = true }
 ebi-lang.workspace = true
 ika = { workspace = true, optional = true }
 web-time = { version = "1", optional = true }

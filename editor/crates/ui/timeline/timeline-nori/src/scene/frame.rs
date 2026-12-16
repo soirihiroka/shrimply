@@ -40,6 +40,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
 
     viewport.clamp(&mut scene.view, min_spp);
     scene.follow_playhead();
+    scene.controls.animating |= scene.scroll.advance(nori_ui::Theme::scroll_behavior(theme));
+    let view = scene.presented_view();
+    let effects = nori_ui::ScrollView::new(scene.viewport);
 
     let source_project = scene.project.borrow();
     let preview_project = scene
@@ -101,38 +104,45 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
     let focused_transition = selection_state::focused_transition_address(&scene.selection, project);
     scene.waveform_demand.borrow_mut().clear();
 
-    let waveform_animating = scene.scratch.frame(|scratch| {
-        draw_timeline(TimelineInput {
-            scratch,
-            painter,
-            project,
-            layout,
-            #[cfg(not(target_arch = "wasm32"))]
-            waveforms: &scene.waveforms.values,
-            #[cfg(target_arch = "wasm32")]
-            waveforms: &scene.waveforms,
-            waveform_demand: &scene.waveform_demand,
-            beats: &scene.beats.map,
-            tools: scene.preferences.tools.get(),
-            selected_items: &selected_items,
-            selected_nested_items: &selected_nested_items,
-            selected_tracks: &selected_tracks,
-            selected_gap,
-            track_control_draw: &mut track_control_draw,
-            theme,
-            drags: &mut scene.drags,
-            drag_pointer: scene.pointer.position,
-            focused_transition,
-            import_preview: scene.import_preview.as_ref(),
-            live_recording: live_recording.as_ref(),
-            view: scene.view,
-            width,
-            height: viewport.height,
-            timeline_width: viewport.timeline_width,
-            animation_seconds: scene.started_at.elapsed().as_secs_f64(),
-            waveform_chunks_per_second,
-        })
-    });
+    let waveform_animating = effects.stretch_layer(
+        painter.canvas(),
+        viewport.track_bounds(view),
+        scene.scroll.stretch,
+        || {
+            scene.scratch.frame(|scratch| {
+                draw_timeline(TimelineInput {
+                    scratch,
+                    painter,
+                    project,
+                    layout,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    waveforms: &scene.waveforms.values,
+                    #[cfg(target_arch = "wasm32")]
+                    waveforms: &scene.waveforms,
+                    waveform_demand: &scene.waveform_demand,
+                    beats: &scene.beats.map,
+                    tools: scene.preferences.tools.get(),
+                    selected_items: &selected_items,
+                    selected_nested_items: &selected_nested_items,
+                    selected_tracks: &selected_tracks,
+                    selected_gap,
+                    track_control_draw: &mut track_control_draw,
+                    theme,
+                    drags: &mut scene.drags,
+                    drag_pointer: scene.pointer.position,
+                    focused_transition,
+                    import_preview: scene.import_preview.as_ref(),
+                    live_recording: live_recording.as_ref(),
+                    view,
+                    width,
+                    height: viewport.height,
+                    timeline_width: viewport.timeline_width,
+                    animation_seconds: scene.started_at.elapsed().as_secs_f64(),
+                    waveform_chunks_per_second,
+                })
+            })
+        },
+    );
     #[cfg(not(target_arch = "wasm32"))]
     {
         let visible = scene.waveform_demand.borrow();
@@ -172,7 +182,7 @@ impl Scene {
         drop_clip: Option<&project::ItemAddress>,
     ) {
         use crate::drawing::{draw_collaborators, draw_playhead, draw_timeline_overscroll};
-        let view = self.view;
+        let view = self.presented_view();
         let width = f64::from(self.viewport.width());
         let player = player_state::snapshot(&self.player);
         let Some(layout) = &self.track_layout else {
@@ -190,60 +200,65 @@ impl Scene {
         }
         let canvas = painter.canvas();
         let theme = resolved.colors;
-        crate::drawing::draw_performance_ranges(
-            painter,
-            &self.performance.snapshot(),
-            view,
-            timeline_x,
-            timeline_width,
-            theme.view_fg,
-        );
-        if view.scroll_y > 0.0 && resolved.style != nori_ui::Style::LiquidGlass {
-            ruler::draw_scroll_shadow(painter, width, theme.shade);
-        }
-
-        let playhead_x = time_to_x(player.position.as_secs_f64(), timeline_x, view);
-        {
-            let playhead_painter =
-                painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, height));
-            let track_clip = rect(
-                timeline_x,
-                RULER_HEIGHT,
-                timeline_width,
-                visible_track_height(height),
-            );
-            if let Some(address) = drop_clip
-                && let Some(bounds) =
-                    crate::drawing::clip_bounds(&self.project.borrow(), layout, view, address)
-            {
-                crate::drawing::decoration::draw_item_border(
-                    &playhead_painter.with_clip_rect(track_clip),
-                    bounds,
-                    theme.accent_bg,
-                );
-            }
-            let collaborators = player_state::collaborators(&self.player);
-            if !collaborators.is_empty() {
-                let project = self.project.borrow();
-                draw_collaborators(
-                    &playhead_painter,
-                    &project,
-                    &collaborators,
-                    layout,
-                    &self.selection,
+        let track_clip = viewport.track_bounds(view);
+        nori_ui::ScrollView::new(self.viewport).stretch_layer(
+            canvas,
+            track_clip,
+            self.scroll.stretch,
+            || {
+                crate::drawing::draw_performance_ranges(
+                    painter,
+                    &self.performance.snapshot(),
                     view,
-                    track_clip,
+                    timeline_x,
+                    timeline_width,
+                    theme.view_fg,
                 );
-            }
-            draw_playhead(
-                &playhead_painter,
-                playhead_x,
-                frame_width(view, frame_step_seconds(&self.project.borrow())),
-                height,
-                theme.accent_bg,
-            );
-        }
+                if view.scroll_y > 0.0 && resolved.style != nori_ui::Style::LiquidGlass {
+                    ruler::draw_scroll_shadow(painter, width, theme.shade);
+                }
 
+                let playhead_x = time_to_x(player.position.as_secs_f64(), timeline_x, view);
+                {
+                    let playhead_painter =
+                        painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, height));
+                    if let Some(address) = drop_clip
+                        && let Some(bounds) = crate::drawing::clip_bounds(
+                            &self.project.borrow(),
+                            layout,
+                            view,
+                            address,
+                        )
+                    {
+                        crate::drawing::decoration::draw_item_border(
+                            &playhead_painter.with_clip_rect(track_clip),
+                            bounds,
+                            theme.accent_bg,
+                        );
+                    }
+                    let collaborators = player_state::collaborators(&self.player);
+                    if !collaborators.is_empty() {
+                        let project = self.project.borrow();
+                        draw_collaborators(
+                            &playhead_painter,
+                            &project,
+                            &collaborators,
+                            layout,
+                            &self.selection,
+                            view,
+                            track_clip,
+                        );
+                    }
+                    draw_playhead(
+                        &playhead_painter,
+                        playhead_x,
+                        frame_width(view, frame_step_seconds(&self.project.borrow())),
+                        height,
+                        theme.accent_bg,
+                    );
+                }
+            },
+        );
         let overscroll = TimelineOverscroll::sample(&mut self.scroll.overscroll);
         let (horizontal, vertical) = self.scrollbars_for(viewport);
         let h_frame = self

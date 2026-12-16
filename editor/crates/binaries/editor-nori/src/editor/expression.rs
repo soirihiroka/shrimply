@@ -92,8 +92,8 @@ impl Expression {
     }
 
     pub fn edited(&mut self, controller: &InspectorController) {
-        if self.field.changed() {
-            let source = self.field.editor.source();
+        if self.field.widget.changed() {
+            let source = self.field.widget.editor.source();
             let property = &self.property;
             if let Err(error) = controller.set_control_expression_source(
                 &property.target,
@@ -108,7 +108,7 @@ impl Expression {
     }
 
     pub fn focus(&mut self, focus: bool) -> bool {
-        let changed = self.field.focus(focus);
+        let changed = self.field.widget.focus(focus);
         if changed && !focus {
             shrimply_project_document::project::finish_coalesced_edit();
         }

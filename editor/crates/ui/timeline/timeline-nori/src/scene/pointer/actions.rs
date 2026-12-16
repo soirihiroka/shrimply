@@ -2,10 +2,11 @@ use super::*;
 use crate::selection::commit_rectangle_selection;
 
 fn snapped_selection_point(runtime: &Scene, x: f64, y: f64) -> (Time, f64) {
-    let time = Time::from_seconds_f64(x_to_time(x, runtime.view).max(0.0));
+    let view = runtime.presented_view();
+    let time = Time::from_seconds_f64(x_to_time(x, view).max(0.0));
     (
         runtime.snap_repository.snap(time).unwrap_or(time),
-        content_y(runtime.view, y),
+        content_y(view, y),
     )
 }
 
@@ -15,9 +16,13 @@ fn begin_cut(
     address: project::ItemAddress,
     x: f64,
 ) -> DragMode {
-    let Some(time) =
-        cut_time_for_address(project, runtime.view, &address, x, &runtime.snap_repository)
-    else {
+    let Some(time) = cut_time_for_address(
+        project,
+        runtime.presented_view(),
+        &address,
+        x,
+        &runtime.snap_repository,
+    ) else {
         runtime.drags.cut_preview = None;
         return DragMode::None;
     };
@@ -38,12 +43,15 @@ pub(super) fn begin_pointer_action(
     let (x, y) = (f64::from(pos.x), f64::from(pos.y));
     runtime.view.begin_drag(x, y);
     runtime.clear_active_drags();
+    let view = runtime.presented_view();
+    runtime.view.drag_start_scroll_seconds = view.scroll_seconds;
+    runtime.view.drag_start_scroll_y = view.scroll_y;
     runtime.cancel_scrollbars();
     runtime.controls.pressed_selection = None;
 
     use nori::slider::Begin;
     let (horizontal, vertical) = runtime.scrollbars_for(viewport);
-    let tx = runtime.view.timeline_x();
+    let tx = view.timeline_x();
     runtime.view.drag_mode = if vertical.is_some_and(|bar| {
         runtime
             .scroll
@@ -60,7 +68,7 @@ pub(super) fn begin_pointer_action(
     {
         DragMode::SliderMove
     } else if double_click
-        && let Some(path) = crate::folded_sequence::hit_folded_item(project, runtime.view, x, y)
+        && let Some(path) = crate::folded_sequence::hit_folded_item(project, view, x, y)
     {
         runtime.pending.sequence_toggle = Some(path);
         DragMode::None
@@ -70,7 +78,7 @@ pub(super) fn begin_pointer_action(
             .button_event(id, nori::button::Event::Pressed);
         runtime.controls.pressed = response.handled.then_some(id);
         DragMode::None
-    } else if let Some((key, action)) = track_label_action_at(project, runtime.view, x, y) {
+    } else if let Some((key, action)) = track_label_action_at(project, view, x, y) {
         debug_assert_eq!(action, TrackLabelAction::Select);
         runtime.controls.pressed_selection = Some(key);
         DragMode::None
@@ -82,7 +90,7 @@ pub(super) fn begin_pointer_action(
     } else if let Some(gesture) = crate::transitions::Gesture::begin(
         project,
         &runtime.selection,
-        runtime.view,
+        view,
         panko::DVec2::new(x, y),
     ) {
         runtime.drags.transition = gesture;
@@ -92,10 +100,8 @@ pub(super) fn begin_pointer_action(
         } else {
             DragMode::None
         }
-    } else if let Some(hit) =
-        crate::folded_sequence::hit_projected_item(project, runtime.view, x, y)
-    {
-        let drag_kind = match projected_resize_edge(runtime.view, hit.start, hit.end, x) {
+    } else if let Some(hit) = crate::folded_sequence::hit_projected_item(project, view, x, y) {
+        let drag_kind = match projected_resize_edge(view, hit.start, hit.end, x) {
             Some(ItemEdge::Start) => crate::folded_sequence::FoldedDragKind::ResizeStart,
             Some(ItemEdge::End) => crate::folded_sequence::FoldedDragKind::ResizeEnd,
             None => crate::folded_sequence::FoldedDragKind::Move,
@@ -117,7 +123,7 @@ pub(super) fn begin_pointer_action(
                     project,
                     hit,
                     drag_kind,
-                    x_to_time(x, runtime.view),
+                    x_to_time(x, view),
                     &selection_state::selected_item_addresses(&runtime.selection, project),
                 );
                 runtime.pending.pause_playback = true;
@@ -131,7 +137,7 @@ pub(super) fn begin_pointer_action(
             DragMode::None
         }
     } else if let Some((hit, edge)) =
-        hit_resize_handle_at(project, runtime.view, x, y, ITEM_RESIZE_HANDLE_WIDTH)
+        hit_resize_handle_at(project, view, x, y, ITEM_RESIZE_HANDLE_WIDTH)
     {
         let selected_items = selection_state::selected_items(&runtime.selection);
         if !selected_items.contains(&hit) {
@@ -146,7 +152,7 @@ pub(super) fn begin_pointer_action(
             DragMode::None
         }
     } else if tools.cursor == CursorTool::Cut {
-        if let Some(hit) = hit_item_at(project, runtime.view, x, y) {
+        if let Some(hit) = hit_item_at(project, view, x, y) {
             let address = selection_state::item_address(project, hit)
                 .expect("hit-tested root item must have an address");
             begin_cut(runtime, project, address, x)
@@ -154,13 +160,13 @@ pub(super) fn begin_pointer_action(
             runtime.drags.cut_preview = None;
             if !runtime.pointer.modifiers.primary()
                 && !runtime.pointer.modifiers.shift
-                && let Some(gap) = hit_gap_at(project, runtime.view, x, y)
+                && let Some(gap) = hit_gap_at(project, view, x, y)
             {
                 selection_state::set_selected_gap(&runtime.selection, Some(gap));
             }
             DragMode::None
         }
-    } else if let Some(hit) = hit_item_at(project, runtime.view, x, y) {
+    } else if let Some(hit) = hit_item_at(project, view, x, y) {
         let address = selection_state::item_address(project, hit)
             .expect("hit-tested root item must have an address");
         if select_item_in_context(
@@ -174,7 +180,7 @@ pub(super) fn begin_pointer_action(
             project,
             &selection_state::selected_items(&runtime.selection),
             hit,
-            runtime.view,
+            view,
             x,
             tools.drag_collision,
         ) {
@@ -208,10 +214,11 @@ pub(super) fn update_pointer_action(
 ) {
     let [x, y] = drag.position.to_array().map(f64::from);
     runtime.view.drag_moved = drag.moved;
+    let view = runtime.presented_view();
     match runtime.view.drag_mode {
         DragMode::None | DragMode::MiddlePan | DragMode::Cut => {}
         DragMode::Seek => {
-            let pos_time = crate::math::time_at_x(runtime.view, x);
+            let pos_time = crate::math::time_at_x(view, x);
             runtime.pending.seek = Some(
                 runtime
                     .snap_repository
@@ -234,7 +241,7 @@ pub(super) fn update_pointer_action(
         DragMode::Transition => runtime.drags.transition.update(
             project,
             &runtime.selection,
-            runtime.view,
+            view,
             x,
             &runtime.snap_repository,
         ),
@@ -266,6 +273,7 @@ pub(super) fn update_pointer_action(
 
 pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
     let (x, y) = (f64::from(pos.x), f64::from(pos.y));
+    let view = runtime.presented_view();
     let seeking = runtime.view.drag_mode == DragMode::Seek;
     if let Some(id) = runtime.controls.pressed.take()
         && runtime
@@ -277,7 +285,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
     }
     if let Some(pressed_key) = runtime.controls.pressed_selection.take()
         && !runtime.view.drag_moved
-        && track_label_action_at(&runtime.project.borrow(), runtime.view, x, y)
+        && track_label_action_at(&runtime.project.borrow(), view, x, y)
             == Some((pressed_key, TrackLabelAction::Select))
     {
         select_track(
@@ -307,7 +315,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
                     commit_rectangle_selection(&context, &project, &runtime.selection, selection);
                 } else if !selection.add_to_selection {
                     if !selection.ignore_grouping
-                        && let Some(gap) = hit_gap_at(&project, runtime.view, x, y)
+                        && let Some(gap) = hit_gap_at(&project, view, x, y)
                     {
                         selection_state::set_selected_gap(&runtime.selection, Some(gap));
                     } else {

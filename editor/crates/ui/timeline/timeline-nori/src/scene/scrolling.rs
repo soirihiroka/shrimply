@@ -1,10 +1,117 @@
 use super::*;
 use nori::{
+    input::scroll::{ScrollEvent, ScrollInput},
     scrollbar::{Axis, Scrollbar},
     slider,
 };
 
+impl ScrollState {
+    pub(super) fn elastic(&self) -> bool {
+        self.behavior.displace_content || self.behavior.stretch_content
+    }
+
+    pub(super) fn cancel_edges(&mut self) {
+        self.overscroll = None;
+        self.displacement = Vec2::ZERO;
+        self.stretch = Vec2::ZERO;
+        for list in &mut self.axes {
+            list.reset();
+        }
+    }
+
+    pub(super) fn advance(&mut self, behavior: nori_theme::ScrollBehavior) -> bool {
+        if self.behavior.displace_content != behavior.displace_content
+            || self.behavior.stretch_content != behavior.stretch_content
+        {
+            self.cancel_edges();
+        }
+        self.behavior = behavior;
+        let mut running = false;
+        for (i, list) in self.axes.iter_mut().enumerate() {
+            running |= list.advance_overscroll();
+            self.displacement[i] = if behavior.displace_content {
+                list.overscroll()
+            } else {
+                0.
+            };
+            self.stretch[i] = list.stretch();
+        }
+        running
+    }
+
+    pub(super) fn pan(
+        &mut self,
+        view: &mut TimelineViewState,
+        viewport: TrackViewport,
+        delta: Vec2,
+        input: ScrollInput,
+    ) {
+        let spp = view.seconds_per_pixel;
+        let width = viewport.timeline_width;
+        let height = visible_track_height(viewport.height);
+        let max_x =
+            crate::math::max_horizontal_scroll_seconds(viewport.duration_seconds, width, spp);
+        let max_y = max_scroll_y(viewport.track_content_height, viewport.height);
+        let [x, y] = &mut self.axes;
+        for (list, offset, maximum, extent, scale, amount) in [
+            (x, &mut view.scroll_seconds, max_x, width, spp, delta.x),
+            (y, &mut view.scroll_y, max_y, height, 1., delta.y),
+        ] {
+            if !amount.is_finite() || amount == 0. || extent <= 0. {
+                continue;
+            }
+            // Use a local pixel range. At frame zoom, the far end of a long
+            // sequence may be millions of pixels away and lose subpixel input.
+            let reach = extent + f64::from(amount.abs());
+            let before = (*offset / scale).min(reach);
+            let after = ((maximum - *offset) / scale).min(reach);
+            list.bounce_when_short = true;
+            list.set_extent((before + extent + after) as f32, extent as f32);
+            list.offset = (before as f32).min(list.limit());
+            // Use the exact timeline delta for free movement. Only a reversal
+            // out of a pull or absorbed momentum can consume any of it.
+            let consumed =
+                list.overscroll() != 0. || (input == ScrollInput::Momentum && !list.can_fling());
+            let start = list.offset;
+            list.scroll_view(amount, self.behavior, input, false);
+            let movement = if consumed {
+                list.offset - start
+            } else {
+                amount
+            };
+            *offset = (*offset + f64::from(movement) * scale).clamp(0., maximum);
+        }
+    }
+}
+
 impl Scene {
+    /// Paint and hit-test the same sample. Playback, saved state and scrollbar
+    /// geometry always use the undistorted, bounded timeline view.
+    pub(super) fn presented_view(&self) -> TimelineViewState {
+        let shift = self.scroll.displacement.as_dvec2();
+        TimelineViewState {
+            scroll_seconds: self.view.scroll_seconds - shift.x * self.view.seconds_per_pixel,
+            scroll_y: self.view.scroll_y - shift.y,
+            ..self.view
+        }
+    }
+
+    pub fn scroll_phase(&mut self, phase: &ScrollEvent) {
+        for list in &mut self.scroll.axes {
+            match *phase {
+                ScrollEvent::Begin => list.catch_scroll(),
+                ScrollEvent::End { cancelled } => {
+                    list.end_gesture(cancelled);
+                }
+                ScrollEvent::EndMomentum => list.end_momentum(),
+                ScrollEvent::Delta(_) => return,
+            }
+            if list.overscroll() != 0. {
+                self.media_refresh.redraw.set(true);
+            }
+        }
+    }
+
     pub(super) fn scrollbars_for(&self, viewport: TrackViewport) -> (Scrollbar, Option<Scrollbar>) {
         viewport.scrollbars(self.view, self.scrollbar_layout)
     }
@@ -29,7 +136,7 @@ impl Scene {
         slider.cancel_scroll();
         slider.end_drag();
         *offset = value;
-        self.scroll.overscroll = None;
+        self.scroll.cancel_edges();
         self.media_refresh.redraw.set(true);
     }
 

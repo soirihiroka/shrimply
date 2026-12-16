@@ -1,7 +1,7 @@
 use super::*;
 use crate::rows::TrackLayout;
-use ika::draw::Corners;
-use nori::surface::Background;
+use nori_theme::Theme;
+use nori_ui::{ScrollView, scroll_effect::Edge};
 
 pub(crate) mod decoration;
 mod folded;
@@ -52,20 +52,19 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     let timeline_x = view.timeline_x();
     let content_height = input.height.max(0.0);
     let theme = input.theme.colors;
-    let blur_ruler = input.theme.style == nori_ui::Style::LiquidGlass;
-    let track_top = if blur_ruler { 0.0 } else { RULER_HEIGHT };
+    let glass = input.theme.header_style().glass_actions;
+    let underlap = glass && input.theme.glass_style().is_some();
+    let track_top = if underlap { 0. } else { RULER_HEIGHT };
     let layout = input.layout;
-
-    Background::Fill(theme.view_bg).draw(
-        painter.canvas(),
-        rect(0.0, 0.0, input.width, input.height),
-        Corners::Round(0.0),
-    );
-    painter.rect_filled(
-        rect(0.0, RULER_HEIGHT, input.width, 1.0),
-        0.,
-        theme.sidebar_border,
-    );
+    let viewport = rect(0., 0., input.width, content_height);
+    painter.rect_filled(viewport, 0., theme.view_bg);
+    if !glass {
+        painter.rect_filled(
+            rect(0., RULER_HEIGHT, input.width, 1.),
+            0.,
+            theme.sidebar_border,
+        );
+    }
 
     let timeline_empty = project.caption_tracks.iter().all(|t| t.items.is_empty())
         && project.video_tracks.iter().all(|t| t.items.is_empty())
@@ -80,25 +79,12 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         &theme,
     );
     ruler.draw_grid(painter);
-    track_controls::draw_track_label_pane(
-        painter,
-        project,
-        layout,
-        input.selected_tracks,
-        input.track_control_draw,
-        view,
-        track_top..content_height,
-        input.theme,
-    );
-
     let waveform_animating = {
         let rows = visible_row_range(view, track_top..content_height);
-        let track_painter = painter.with_clip_rect(rect(
-            timeline_x,
-            track_top,
-            input.timeline_width,
-            content_height - track_top,
-        ));
+        let (track_view, left, width) =
+            crate::math::track_paint_view(view, input.timeline_width, underlap);
+        let track_painter =
+            painter.with_clip_rect(rect(left, track_top, width, content_height - track_top));
         let batch = std::cell::RefCell::new(WaveformBatch::default());
         let draw = TimelineDraw {
             scratch: input.scratch,
@@ -118,8 +104,15 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         let drags = input.drags;
         let dragged_group = drags.active_group(view.drag_moved);
         let folded_drag = drags.active_folded(view.drag_moved);
+        // Expand only the track paint pass. Interaction, labels and drag overlays
+        // retain the original timeline origin and scroll range.
         draw_tracks(
-            &draw,
+            &TimelineDraw {
+                view: track_view,
+                timeline_x: left,
+                timeline_width: width,
+                ..draw
+            },
             TrackDrawInput {
                 selected_items: input.selected_items,
                 selected_nested_items: input.selected_nested_items,
@@ -131,7 +124,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 transition: &drags.transition,
                 focused_transition: input.focused_transition.as_ref(),
                 live_recording: input.live_recording,
-                visible_times: crate::math::visible_item_times(view, input.timeline_width),
+                visible_times: crate::math::visible_item_times(track_view, width),
             },
             rows,
         );
@@ -185,30 +178,34 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         batch.borrow().animating
     };
 
-    if blur_ruler {
-        const BLUR_SIGMA: f32 = 9.0;
-        const TINT_ALPHA: f32 = 0.82;
-        let scrolled = (view.scroll_y / f64::from(BLUR_SIGMA)).min(1.0) as f32;
-        Background::Gaussian {
-            tint: theme
-                .view_bg
-                .alpha_multiply(1.0 - (1.0 - TINT_ALPHA) * scrolled),
-            sigma: BLUR_SIGMA,
-        }
-        .draw(
-            painter.canvas(),
-            rect(0.0, 0.0, input.width, RULER_HEIGHT.min(content_height)),
-            Corners::Round(0.0),
+    track_controls::draw_track_label_pane(
+        painter,
+        project,
+        layout,
+        input.selected_tracks,
+        input.track_control_draw,
+        view,
+        track_top..content_height,
+        input.theme,
+    );
+
+    if glass {
+        ScrollView::paint_pinned_edge(
+            painter,
+            input.theme,
+            rect(0., 0., input.width, RULER_HEIGHT.min(content_height)),
+            Edge::Top,
+            theme.view_bg,
+            view.scroll_y as f32,
         );
-    }
-    if timeline_x > 0.0 {
+    } else if timeline_x > 0. {
         painter.rect_filled(
-            rect(timeline_x - 1.0, 0.0, 1.0, content_height),
+            rect(timeline_x - 1., 0., 1., content_height),
             0.,
             theme.sidebar_border,
         );
         painter.rect_filled(
-            rect(0.0, RULER_HEIGHT, timeline_x, 1.0),
+            rect(0., RULER_HEIGHT, timeline_x, 1.),
             0.,
             theme.sidebar_border,
         );

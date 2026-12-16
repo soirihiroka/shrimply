@@ -339,22 +339,16 @@ pub(crate) fn draw(
                 {
                     page = nori_ui::NavigationPage::Sidebar;
                 }
-                let sidebar_width = (bounds.width() * category::SIDEBAR_FRACTION).floor();
-                // AdwNavigationSplitView sizes the sidebar in sp and takes
-                // the fraction of the unscaled allocation between those bounds.
-                let minimum = sp(category::SIDEBAR_MIN).ceil();
-                nori_ui::SplitView::new(minimum, split_width - minimum)
-                    .width(sidebar_width.min(sp(category::SIDEBAR_MAX).ceil()))
-                    .navigate_with_back(
-                        ui,
-                        bounds,
-                        &mut page,
-                        &mut slide,
-                        detail_back,
-                        |ui, sidebar, detail| {
-                            navigation(dialog, ui, bounds, sidebar, detail, appearance);
-                        },
-                    );
+                nori_ui::SplitView::settings(bounds.width()).navigate_with_back(
+                    ui,
+                    bounds,
+                    &mut page,
+                    &mut slide,
+                    detail_back,
+                    |ui, sidebar, detail| {
+                        navigation(dialog, ui, bounds, sidebar, detail, appearance);
+                    },
+                );
                 dialog.slide = slide;
                 dialog.navigation = page;
                 match page {
@@ -567,23 +561,17 @@ fn draw_sidebar(
     } else {
         panel.pages.len()
     };
-    let height = if searching {
-        sheet_style
-            .two_line_height
-            .max(FontId::body().line_height() + FontId::supporting().line_height() + 12.)
-    } else if grouped {
-        sheet_style.row_height
+    let (height, gap) = if searching {
+        (
+            sheet_style
+                .two_line_height
+                .max(FontId::body().line_height() + FontId::supporting().line_height() + 12.),
+            NAV_GAP,
+        )
     } else {
-        // CategoryDialog adds 8px on each side of the label. Adwaita's
-        // .navigation-sidebar > row also specifies a 36px minimum.
-        (FontId::body().line_height().max(ICON_SIZE) + 16.).max(36.)
+        nori_ui::Sheet::sidebar_row(&theme)
     };
     let grouped = grouped && !searching;
-    let gap = if grouped {
-        theme.row_group_style().gap
-    } else {
-        NAV_GAP
-    };
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
     search_scroll.set_extent(extent, nav.height());

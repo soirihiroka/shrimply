@@ -44,7 +44,19 @@ pub(crate) fn draw_track_label_pane(
         return;
     }
 
-    painter.rect_filled(rect(0.0, 0.0, label_width, height), 0., theme.view_bg);
+    let band = rect(0., 0., label_width, height);
+    if resolved.header_style().glass_actions {
+        nori_ui::ScrollView::paint_pinned_edge(
+            painter,
+            resolved,
+            band,
+            nori_ui::scroll_effect::Edge::Left,
+            theme.view_bg,
+            (view.scroll_seconds / view.seconds_per_pixel) as f32,
+        );
+    } else {
+        painter.rect_filled(band, 0., theme.view_bg);
+    }
     let row_painter = painter.with_clip_rect(rect(0.0, row_top, label_width, height - row_top));
     let mut text_buf = [0u8; 24];
 

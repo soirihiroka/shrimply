@@ -155,12 +155,13 @@ impl Layout {
         }
     }
 
-    pub fn handle_at(&self, point: Vec2) -> Option<(Panel, &Split)> {
+    pub fn handle_at(&self, point: Vec2, glass: bool, touch: bool) -> Option<(Panel, &Split)> {
         [Panel::Timeline, Panel::Inspector, Panel::Scopes]
             .into_iter()
             .find_map(|panel| {
                 let split = self.handle(panel)?;
-                (split.hit_bounds().contains(point) && !(self.overlay && panel == Panel::Scopes))
+                (nori_ui::split_view::divider_hit_bounds(split, glass, touch).contains(point)
+                    && !(self.overlay && panel == Panel::Scopes))
                     .then_some((panel, split))
             })
     }

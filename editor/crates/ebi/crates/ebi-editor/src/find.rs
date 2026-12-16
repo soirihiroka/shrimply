@@ -17,6 +17,9 @@ pub enum FindOption {
 #[serde(rename_all = "snake_case")]
 pub enum FindControl {
     Query,
+    Replacement,
+    Replace,
+    ReplaceAll,
     Status,
     CaseSensitive,
     WholeWord,
@@ -32,6 +35,9 @@ impl FindControl {
         let t = |option| Some(A::Toggle { option });
         match self {
             Query => ("Find", "", None),
+            Replacement => ("Replace", "", None),
+            Replace => ("Replace", "Replace", Some(A::Replace { all: false })),
+            ReplaceAll => ("Replace all", "Replace All", Some(A::Replace { all: true })),
             Status => ("", "", None),
             CaseSensitive => ("Match case", "Aa", t(O::CaseSensitive)),
             WholeWord => ("Match whole word", "Ab", t(O::WholeWord)),
@@ -60,7 +66,10 @@ impl FindControl {
         }
     }
     pub fn enabled(self, state: &FindState) -> bool {
-        !matches!(self, Self::Previous | Self::Next) || state.count != 0
+        !matches!(
+            self,
+            Self::Previous | Self::Next | Self::Replace | Self::ReplaceAll
+        ) || state.count != 0
     }
 }
 
@@ -74,6 +83,10 @@ pub enum FindAction {
         in_field: bool,
     },
     Open,
+    OpenReplace,
+    Replace {
+        all: bool,
+    },
     Close,
     Next,
     Previous,
@@ -130,6 +143,9 @@ pub struct FindState<'a> {
 pub(super) struct Find {
     pub(super) visible: bool,
     pub(super) field: TextCore,
+    pub(super) replacement: TextCore,
+    pub(super) replace_visible: bool,
+    pub(super) replace_focus: bool,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
@@ -144,6 +160,9 @@ impl Default for Find {
         Self {
             visible: false,
             field: TextCore::new(String::new(), true),
+            replacement: TextCore::new(String::new(), true),
+            replace_visible: false,
+            replace_focus: false,
             case_sensitive: false,
             whole_word: false,
             regex: false,
@@ -228,6 +247,19 @@ impl Find {
     fn key(&self, input: KeyboardEvent, in_field: bool) -> Option<FindAction> {
         let m = input.modifiers;
         let primary = m.primary() || m.meta;
+        if (m.meta && m.alt && matches!(input.key, Key::Character('f' | 'F')))
+            || (!m.meta && m.ctrl && m.primary() && matches!(input.key, Key::Character('h' | 'H')))
+        {
+            return Some(FindAction::OpenReplace);
+        }
+        if in_field && self.replace_visible && input.key == Key::Enter {
+            if m.alt && primary {
+                return Some(FindAction::Replace { all: true });
+            }
+            if self.replace_focus && !m.alt && !primary {
+                return Some(FindAction::Replace { all: false });
+            }
+        }
         if in_field && m.alt && !primary {
             let option = match input.key {
                 Key::Character('c' | 'C') => FindOption::CaseSensitive,
@@ -283,11 +315,18 @@ impl EditorBuffer {
 
     #[cfg(feature = "surface")]
     pub(crate) fn find_field(&self) -> &TextCore {
-        &self.find.field
+        if self.find.replace_focus {
+            &self.find.replacement
+        } else {
+            &self.find.field
+        }
     }
 
     #[cfg(feature = "surface")]
     pub(crate) fn edit_find_field<T>(&mut self, edit: impl FnOnce(&mut TextCore) -> T) -> T {
+        if self.find.replace_focus {
+            return edit(&mut self.find.replacement);
+        }
         let rev = self.find.field.revision;
         let result = edit(&mut self.find.field);
         if self.find.field.revision != rev && self.find.visible {
@@ -411,7 +450,9 @@ impl EditorBuffer {
             action => action,
         };
         Some(match action {
-            Open => {
+            Open | OpenReplace => {
+                self.find.replace_visible = matches!(action, OpenReplace);
+                self.find.replace_focus = false;
                 self.commit_composition();
                 let selected = self.selected_text();
                 if !self.find.visible {
@@ -437,6 +478,8 @@ impl EditorBuffer {
                     return None;
                 }
                 self.find.visible = false;
+                self.find.replace_visible = false;
+                self.find.replace_focus = false;
                 self.find.last_match = self.find.active.map(|i| self.find.matches[i].clone());
                 self.find.matches.clear();
                 self.find.active = None;
@@ -455,6 +498,13 @@ impl EditorBuffer {
                 };
                 *flag = !*flag;
                 self.update_find(false);
+                FindFocus::Unchanged
+            }
+            Replace { all } => {
+                if !self.find.replace_visible {
+                    return None;
+                }
+                self.replace_matches(all);
                 FindFocus::Unchanged
             }
             Next | Previous => {
@@ -478,6 +528,71 @@ impl EditorBuffer {
             }
             Key { .. } | Activate { .. } => unreachable!(),
         })
+    }
+
+    #[cfg(feature = "surface")]
+    pub(super) fn select_find_matches(&mut self) {
+        if self.find.matches.is_empty() {
+            return;
+        }
+        let active = self.find.active.unwrap_or(0);
+        self.unfold_where(|_| false);
+        self.select_find(Some(active));
+        let matches = self
+            .find
+            .matches
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != active)
+            .map(|(_, r)| crate::cursors::Selection {
+                anchor: r.start,
+                caret: r.end,
+            })
+            .chain([self.core.primary()])
+            .collect();
+        self.select_many(matches);
+    }
+
+    fn replace_matches(&mut self, all: bool) {
+        let find = &self.find;
+        let Some(Ok(pattern)) = &find.pattern else {
+            return;
+        };
+        let matches = if all {
+            &find.matches[..]
+        } else {
+            let Some(index) = find
+                .active
+                .filter(|&i| find.matches[i] == self.core.selection())
+                .or_else(|| find.near(self.core.selection().start, false))
+            else {
+                return;
+            };
+            &find.matches[index..=index]
+        };
+        let Some(first) = matches.first() else { return };
+        let replacement = &find.replacement.source;
+        let edits: Vec<_> = matches
+            .iter()
+            .map(|r| {
+                let text = if find.regex && replacement.contains('$') {
+                    let mut result = String::new();
+                    pattern
+                        .captures_at(self.source(), r.start)
+                        .expect("cached match")
+                        .expand(replacement, &mut result);
+                    result
+                } else {
+                    replacement.clone()
+                };
+                (r.clone(), text)
+            })
+            .collect();
+        let next = first.start + edits[0].1.len() + usize::from(first.is_empty());
+        self.apply_edits(edits).expect("disjoint find matches");
+        if !all {
+            self.select_find(self.find.near(next, false));
+        }
     }
 
     fn update_find(&mut self, backwards: bool) {

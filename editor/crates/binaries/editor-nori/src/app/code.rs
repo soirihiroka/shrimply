@@ -1,9 +1,10 @@
 use super::shortcuts::register;
 use super::*;
 use crate::editor::code::CodeField;
-use ebi_editor::{Command, FindAction, FindOption, utf16_at_byte};
+use ebi_editor::{Command, FindAction, FindOption};
 use nori::input::shortcut::Handler::Sync;
 use nori::input::{Key, KeyboardEvent, PointerInput, PointerTool, TouchPhase};
+use nori_ui::CodeEditor;
 use shrimply_inspector_core::CategoryIcon;
 use winit::event::Ime;
 
@@ -15,9 +16,9 @@ register! { Code {
     CODE_WRAP ("code-wrap", "Toggle word wrap"): ["Alt+Z"] => Sync(|app, _| app.code_command(Command::ToggleWordWrap));
     CODE_COMPLETE ("code-complete", "Show completions"): ["Primary+Space"] => Sync(|app, _| app.code_command(Command::Complete));
     #[cfg(not(target_arch = "wasm32"))]
-    CODE_INLINE ("code-inline", "Request inline suggestion"): ["Primary+Shift+Space"] => Sync(|app, _| app.edit_code(|draft| {
-        if draft.inline.as_mut().is_some_and(|inline| inline.request(&draft.editor)) {
-            draft.editor.command(Command::Dismiss, false, false);
+    CODE_INLINE ("code-inline", "Request inline suggestion"): ["Primary+Shift+Space"] => Sync(|app, _| app.edit_field(|draft| {
+        if draft.inline.as_mut().is_some_and(|inline| inline.request(&draft.widget.editor)) {
+            draft.widget.editor.command(Command::Dismiss, false, false);
         }
     }));
     CODE_FOLD ("code-fold", "Fold"): ["Primary+[", "Primary+{"] => Sync(|app, _| app.code_command(Command::Fold));
@@ -176,6 +177,7 @@ impl App {
         if let Some(draft) = editor.code.current_mut() {
             dirty |= draft
                 .view
+                .widget
                 .focus(self.ui.dialog.is_none() && focused == Some(Action::Code(CodeId::Script)));
         }
         for (&i, expr) in &mut editor.inspector_state.graphs.expressions.active {
@@ -189,14 +191,14 @@ impl App {
         }
     }
 
-    pub(super) fn code_field(&self, id: CodeId) -> Option<&CodeField> {
+    pub(super) fn code_field(&self, id: CodeId) -> Option<&CodeEditor> {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        editor.field(id)
+        Some(&editor.field(id)?.widget)
     }
 
-    pub(super) fn focused_code(&self) -> Option<&CodeField> {
+    pub(super) fn focused_code(&self) -> Option<&CodeEditor> {
         let Some(Action::Code(id)) = self.ui.controls.focused() else {
             return None;
         };
@@ -214,12 +216,16 @@ impl App {
         self.focused_code().is_some()
     }
 
-    pub(super) fn edit_code(&mut self, edit: impl FnOnce(&mut CodeField)) {
+    pub(super) fn edit_code(&mut self, edit: impl FnOnce(&mut CodeEditor)) {
+        self.edit_field(|field| edit(&mut field.widget));
+    }
+
+    fn edit_field(&mut self, edit: impl FnOnce(&mut CodeField)) {
         if let Some(Action::Code(id)) = self.ui.controls.focused()
             && let Screen::Editor(editor) = &mut self.screen
             && let Some(field) = editor.field_mut(id)
         {
-            field.focus(true);
+            field.widget.focus(true);
             edit(field);
             editor.code_edited(id);
             invalidate_code(editor, self.ui.dialog.as_ref());
@@ -227,24 +233,11 @@ impl App {
     }
 
     pub(super) fn code_ime(&mut self, event: Ime) {
-        self.edit_code(|draft| {
-            let editor = &mut draft.editor;
-            match event {
-                Ime::Commit(text) => {
-                    editor.cancel_composition();
-                    editor.insert(&text);
-                }
-                Ime::Preedit(text, cursor) if !text.is_empty() => {
-                    let (a, b) = cursor.unwrap_or((text.len(), text.len()));
-                    editor.compose_utf16(
-                        None,
-                        &text,
-                        utf16_at_byte(&text, a)..utf16_at_byte(&text, b),
-                    );
-                }
-                Ime::Preedit(..) | Ime::Disabled => editor.cancel_composition(),
-                Ime::Enabled => {}
-            }
+        self.edit_code(|field| match event {
+            Ime::Commit(text) => field.commit(&text),
+            Ime::Preedit(text, cursor) => field.preedit(&text, cursor),
+            Ime::Disabled => field.editor.cancel_composition(),
+            Ime::Enabled => {}
         });
     }
 
@@ -269,55 +262,21 @@ impl App {
             return false;
         }
         let mut handled = true;
-        self.edit_code(|draft| {
-            let editor = &mut draft.editor;
-            if editor.composition_utf16().is_some() && key != Key::Escape {
-                return;
-            }
-            let primary = modifiers.primary() && !modifiers.alt;
-            let shift = modifiers.shift;
-            use Command::*;
-            let command = match key {
-                #[cfg(not(target_arch = "wasm32"))]
-                Key::Tab
-                    if !shift
-                        && draft
-                            .inline
-                            .as_mut()
-                            .is_some_and(|inline| inline.accept(editor)) =>
+        self.edit_field(|draft| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(inline) = &mut draft.inline {
+                let editor = &mut draft.widget.editor;
+                if editor.composition_utf16().is_none()
+                    && key == Key::Tab
+                    && !modifiers.shift
+                    && inline.accept(editor)
+                    || key == Key::Escape && inline.dismiss()
                 {
                     return;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                Key::Escape if draft.inline.as_mut().is_some_and(|inline| inline.dismiss()) => {
-                    return;
-                }
-                Key::ArrowLeft => Left,
-                Key::ArrowRight => Right,
-                Key::ArrowUp => Up,
-                Key::ArrowDown => Down,
-                Key::Home => Home,
-                Key::End => End,
-                Key::Delete => Delete,
-                Key::Backspace => Backspace,
-                Key::Enter => Newline,
-                Key::Tab => Tab,
-                Key::Escape => Dismiss,
-                Key::Character('a' | 'A') if primary => SelectAll,
-                _ => {
-                    if !primary
-                        && !modifiers.meta
-                        && let Some(value) =
-                            text.filter(|value| !value.chars().any(char::is_control))
-                    {
-                        editor.type_text(value);
-                    }
-                    return;
-                }
-            };
-            if !editor.command(command, shift, primary) && key == Key::Escape {
-                handled = false;
             }
+            handled =
+                draft.widget.editor.editing_shortcut(event) || draft.widget.edit_key(event, text);
         });
         handled
     }
@@ -326,15 +285,11 @@ impl App {
         if let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
         {
-            let point = draft.to_local.transform_point2(pos);
-            let mut input = PointerInput::new(point, self.ui.modifiers);
+            let mut input = PointerInput::new(pos, self.ui.modifiers);
             if self.ui.touch_pointer.is_some() {
                 input.tool = PointerTool::Touch;
             }
-            if phase == TouchPhase::Begin {
-                draft.focus(true);
-            }
-            if !draft.editor.pointer_event(input.event(phase)) {
+            if !draft.widget.pointer(input, phase) {
                 return;
             }
             if phase != TouchPhase::Move || self.ui.controls.captured() == Some(Action::Code(id)) {

@@ -23,6 +23,8 @@ FFMPEG_RUNTIME_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(PATH)" LD_LIBRARY_PATH="$(FFMP
 HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) FFMPEG_DIR="$(FFMPEG_PREFIX)" SHRIMPLY_FFMPEG_PREFIX="$(FFMPEG_PREFIX)" \
     PKG_CONFIG_PATH="$(FFMPEG_PREFIX)/lib/pkgconfig:$(PKG_CONFIG_PATH)" LIBRARY_PATH="$(FFMPEG_PREFIX)/lib:$${LIBRARY_PATH}"
 else ifeq ($(HOST_OS),Darwin)
+# Keep xcrun and native builds on the macOS SDK from the selected developer tools.
+export SDKROOT := $(shell xcrun --sdk macosx --show-sdk-path)
 FFMPEG_PREFIX = $(MACOS_FFMPEG)/install
 FFMPEG_RUNTIME_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(PATH)" FFMPEG_DIR="$(FFMPEG_PREFIX)"
 HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) PKG_CONFIG_PATH="$(MACOS_FFMPEG)/install/lib/pkgconfig:$$PKG_CONFIG_PATH"
@@ -243,8 +245,13 @@ SLICE ?= slice
 nori-slice: prepare-winit
 	@$(NORI_ENV) $(CARGO) run --locked -p nori-components --example $(SLICE) -- $(ARGS)
 
+# CODE=0 omits the Ebi-backed code editor and its native media dependencies.
+ifneq ($(CODE),0)
+nori-demo: $(if $(filter Linux,$(HOST_OS)),linux-ffmpeg,$(NORI_DEPS))
+nori-demo: DEMO_FEATURES := --features lsp
+endif
 nori-demo: prepare-winit
-	@$(NORI_ENV) $(CARGO) build --locked -p nori-components --example demo $(ARGS)
+	@$(NORI_ENV) $(CARGO) build --locked -p nori-components $(DEMO_FEATURES) --example demo $(ARGS)
 
 -include editor/crates/ebi/web/wasm.mk
 NORI_WEB_TARGET := wasm32-unknown-unknown

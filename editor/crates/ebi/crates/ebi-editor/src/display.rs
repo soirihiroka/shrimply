@@ -105,6 +105,7 @@ impl DisplayText {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct SourceAnalysis {
     inlays: Vec<(usize, String, Type)>,
     issues: Vec<ebi_lang::LintDiagnostic>,
@@ -114,10 +115,14 @@ impl EditorBuffer {
     pub fn display(&mut self) -> &DisplayText {
         if self.display.is_none() {
             self.parse_if_needed();
-            let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
+            let syntax = self.parsed.as_ref().expect("editor syntax");
+            let highlights = &syntax.highlights;
             let source = &self.core.source;
             let source_utf16 = Utf16Index::new(source);
             let analysis = self.analysis.get_or_insert_with(|| {
+                let Some(recovery) = &syntax.ebi else {
+                    return SourceAnalysis::default();
+                };
                 const ENTRY: &str = "editor.ebi";
                 let (mut engine, mut sources) =
                     (Engine::new(Default::default()), MemorySources::default());
@@ -225,9 +230,19 @@ impl EditorBuffer {
                 });
             }
             styled.extend(inlays);
-            let display_utf16 = Utf16Index::new(&visual);
+            // The parser already normalized source spans. Only projection or
+            // diagnostic overrides can introduce overlaps in the display.
+            let display_utf16 = if projections.is_empty() {
+                source_utf16.clone()
+            } else {
+                Utf16Index::new(&visual)
+            };
             self.display = Some(DisplayText {
-                highlights: normalize_highlights(&styled, &visual),
+                highlights: if projections.is_empty() && styled.len() == highlights.len() {
+                    styled
+                } else {
+                    normalize_highlights(&styled, &visual)
+                },
                 text: visual,
                 diagnostics,
                 gutter: OnceLock::new(),

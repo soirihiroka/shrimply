@@ -24,7 +24,7 @@ impl App {
             .scroll_session
             .cancel()
             .unwrap_or(ScrollEvent::End { cancelled: true });
-        self.state.scroll_event(end, 0.);
+        self.state.scroll_event(end, Vec2::ZERO);
     }
 
     pub(super) fn touch(&mut self, change: TouchChange) {
@@ -46,10 +46,11 @@ impl App {
                 return;
             }
             if self.touch.scroll.animating() {
-                self.state.scroll_event(ScrollEvent::EndMomentum, 0.);
+                self.state
+                    .scroll_event(ScrollEvent::EndMomentum, Vec2::ZERO);
             }
             self.state.pointer.position = Some(point);
-            self.state.scroll_event(ScrollEvent::Begin, 0.);
+            self.state.scroll_event(ScrollEvent::Begin, Vec2::ZERO);
             let on_bar = self
                 .state
                 .scroll_target()
@@ -58,7 +59,7 @@ impl App {
                 nori_input::Dispatcher::target_at(self.state.controls.targets().iter(), point)
                     .filter(|t| !t.disabled);
             if on_bar
-                || self.state.divider_at(point)
+                || self.state.divider_at(point).is_some()
                 || target.is_some_and(|t| t.role == Role::Slider)
             {
                 self.touch = Input {
@@ -98,22 +99,17 @@ impl App {
                         swipe.drag(point - origin, bounds.height())
                     }) {
                         self.state
-                            .scroll_event(ScrollEvent::Delta(ScrollInput::Gesture), -delta.y);
+                            .scroll_event(ScrollEvent::Delta(ScrollInput::Gesture), -delta);
                     }
                 }
             } else if phase.finished() {
                 let pressed = self.touch.scroll.take_pressed();
                 let cancelled = phase == TouchPhase::Cancel;
-                let velocity = self
-                    .touch
-                    .scroll
-                    .release_velocity(now)
-                    .unwrap_or_default()
-                    .y;
+                let velocity = self.touch.scroll.release_velocity(now).unwrap_or_default();
                 let dismiss = self
                     .state
                     .sheet_swipe()
-                    .and_then(|(swipe, _, _)| swipe.end(cancelled, velocity));
+                    .and_then(|(swipe, _, _)| swipe.end(cancelled, velocity.y));
                 if dismiss == Some(true) && !self.state.close_dropdown() {
                     self.state.modal.close();
                 }
@@ -121,8 +117,12 @@ impl App {
                     .touch
                     .scroll
                     .end(point, cancelled || dismiss.is_some(), now);
-                self.state
-                    .end_scroll(cancelled || dismiss.is_some(), velocity);
+                self.state.scroll_event(
+                    ScrollEvent::End {
+                        cancelled: cancelled || dismiss.is_some(),
+                    },
+                    velocity,
+                );
                 if let Some(origin) = tap {
                     if !pressed {
                         self.motion(origin, true);
@@ -147,16 +147,18 @@ impl App {
         }
         if let Some((_, delta)) = self.touch.scroll.advance(now) {
             self.state
-                .scroll_event(ScrollEvent::Delta(ScrollInput::Momentum), -delta.y);
-            if !self
-                .state
-                .scroll_target()
-                .is_some_and(|list| list.can_fling())
+                .scroll_event(ScrollEvent::Delta(ScrollInput::Momentum), -delta);
+            if self.state.scroll_owner.is_none()
+                || self
+                    .state
+                    .scroll_target()
+                    .is_some_and(|list| !list.can_fling())
             {
                 self.touch.scroll = TouchScroll::default();
             }
             if !self.touch.scroll.animating() {
-                self.state.scroll_event(ScrollEvent::EndMomentum, 0.);
+                self.state
+                    .scroll_event(ScrollEvent::EndMomentum, Vec2::ZERO);
             }
         }
     }

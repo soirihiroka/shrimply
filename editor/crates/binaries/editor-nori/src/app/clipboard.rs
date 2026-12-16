@@ -186,13 +186,16 @@ impl App {
             return;
         };
         let (selected, writable) = match input {
-            Input::Code(_) => (self.focused_code().unwrap().editor.selected_text(), true),
+            Input::Code(_) => (self.focused_code().unwrap().editor.clipboard_text(), true),
             Input::Entry(_) => {
                 let field = self.text_field().unwrap();
                 if !paste && field.is_password() {
                     return;
                 }
-                (field.selected_text(), !field.is_read_only())
+                (
+                    std::borrow::Cow::Borrowed(field.selected_text()),
+                    !field.is_read_only(),
+                )
             }
         };
         if !paste {
@@ -200,13 +203,13 @@ impl App {
                 return;
             }
             if !cut || !writable {
-                self.submit_clipboard(Request::Write(CopyText::Selection(selected.to_owned())));
+                self.submit_clipboard(Request::Write(CopyText::Selection(selected.into_owned())));
                 return;
             }
         } else if !writable {
             return;
         }
-        let copied = cut.then(|| selected.to_owned());
+        let copied = cut.then(|| selected.into_owned());
         // Consecutive paste gestures share an insertion point. Advance it only
         // after our own edits. Typing, moving the caret, or replacing the field
         // invalidates pending edits, even if the action ID is reused.
@@ -221,7 +224,11 @@ impl App {
                 && (!cut || expected == input)
                 && app.clipboard_input() == Some(expected)
             {
-                app.text(text);
+                if cut && matches!(expected, Input::Code(_)) {
+                    app.edit_code(|draft| draft.editor.cut_selection());
+                } else {
+                    app.text(text);
+                }
                 target.set(app.clipboard_input());
             } else {
                 target.set(None);

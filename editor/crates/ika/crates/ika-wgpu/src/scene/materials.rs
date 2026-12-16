@@ -259,6 +259,7 @@ pub(super) struct Prepared {
     pub(super) copy_bounds: [u32; 4],
     blur: Option<BlurPlan>,
     pyramid_levels: u32,
+    bounded_pyramid: bool,
     layer: Option<wgpu::TextureView>,
     values: Option<wgpu::Buffer>,
 }
@@ -547,9 +548,16 @@ impl Renderer {
         }
         let axes = geometry.transform.matrix2;
         let scale = axes.x_axis.length().max(axes.y_axis.length());
-        let interactive = is_glass && !has_uv_clip && inputs[2][0] < 0.;
-        let menu = is_glass && !has_uv_clip && inputs[2][0] == 3.;
-        let alert = is_glass && !has_uv_clip && inputs[2][0] == 4.;
+        // Edge pockets use the same slot for the overlap in points.
+        let mode = if is_glass && !has_uv_clip {
+            inputs[2][0]
+        } else {
+            0.
+        };
+        let interactive = mode < 0.;
+        let menu = mode == 3.;
+        let alert = mode == 4.;
+        let sidebar = mode == 6.;
         // Interactive glass stores a resting radius in points, with an
         // independent 16pt outer ray, even when filtering is disabled.
         let lens_displacement = if interactive && inputs[3][0] != 0. {
@@ -562,20 +570,40 @@ impl Renderer {
             Some(Backdrop::Gaussian {
                 sigma,
                 displacement,
-            }) if sigma > 0. && (interactive || menu || alert) => {
+            }) if sigma > 0. && (interactive || menu || alert || sidebar) => {
                 // Half-resolution glass samples a 6.4pt fill. Menus also sample
                 // the wider color bleed, at 40% of the 70% bleed distance.
                 let displacement = displacement.max(lens_displacement);
-                let bleed = if menu { 0.28 * displacement } else { 0. };
+                let bleed = if sidebar {
+                    sigma * scale
+                } else if menu {
+                    0.28 * displacement
+                } else {
+                    0.
+                };
                 let radius = (6.4 * scale).max(bleed);
                 pyramid_levels = 1 + radius.log2().ceil().clamp(1., 7.) as u32;
                 // Two texels per side at each reduction, plus bilinear sampling.
-                let pad = 5.5 * (1 << pyramid_levels) as f32 + displacement;
+                let pad = if sidebar {
+                    displacement * scale
+                } else {
+                    5.5 * (1 << pyramid_levels) as f32 + displacement
+                };
+                let mut copy = screen_rect(points, pad, region.size);
+                if sidebar {
+                    // The first 2x2 reduction must never read an uncopied
+                    // texel beyond the edge of a reused snapshot.
+                    for axis in 0..2 {
+                        let end = (copy[axis] + copy[axis + 2]).next_multiple_of(2);
+                        copy[axis] &= !1;
+                        copy[axis + 2] = end.min(region.size[axis]) - copy[axis];
+                    }
+                }
                 (
                     sigma,
                     None,
                     Some(screen_rect(points, 2., region.size)),
-                    screen_rect(points, pad, region.size),
+                    copy,
                 )
             }
             Some(Backdrop::Gaussian {
@@ -640,6 +668,7 @@ impl Renderer {
         prepared.blur = area;
         prepared.bounds = bounds;
         prepared.pyramid_levels = pyramid_levels;
+        prepared.bounded_pyramid = sidebar;
         prepared.copy_bounds = copy_bounds;
         Ok(prepared)
     }
@@ -747,9 +776,14 @@ impl Renderer {
                 }
             }
             LayerEffect::Offset(shift) => inputs[0] = [10., opacity, shift.x, shift.y],
-            LayerEffect::Stretch(amount) => {
+            LayerEffect::Stretch {
+                amount,
+                origin,
+                extent,
+            } => {
                 shader = STRETCH;
-                inputs[0] = [*amount, opacity, 0., 0.];
+                inputs[0] = [0., opacity, amount.x, amount.y];
+                inputs[1] = [origin.x, origin.y, extent.x, extent.y];
             }
             LayerEffect::DirectionalBlur { sigma, linear } => {
                 let direction = sigma.try_normalize().unwrap_or(Vec2::X);
@@ -959,6 +993,7 @@ impl Renderer {
             copy_bounds: [0; 4],
             blur: None,
             pyramid_levels: 0,
+            bounded_pyramid: false,
             layer,
             values,
         })
@@ -1518,9 +1553,13 @@ impl<'a> FlatFrame<'a> {
                 encoder,
                 target,
                 None,
-                // Only the padded footprint is sampled. Preserve untouched tiles
-                // instead of clearing the window-sized mip for each control.
-                wgpu::LoadOp::Load,
+                // Outside the panel's sampling range, transparent texels
+                // contribute no color. Other lenses share a padded footprint.
+                if material.bounded_pyramid {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                },
                 wgpu::StoreOp::Store,
             );
             pass.set_pipeline(self.blur_pipeline());
@@ -1719,6 +1758,14 @@ fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
         // A nearby material can refract a preceding draw even when their
         // visible edges are disjoint. Only share snapshots outside its input.
         if rects_overlap(prev.screen_bounds, cand_copy) {
+            return false;
+        }
+        // A clipped pyramid must be reduced independently of other lenses.
+        if let (Some(a), Some(b)) = (prev.material(), candidate.material())
+            && a.pyramid_levels > 0
+            && b.pyramid_levels > 0
+            && (a.bounded_pyramid || b.bounded_pyramid)
+        {
             return false;
         }
         if let (Some(a), Some(b)) = (prev.material().and_then(|m| m.blur.as_ref()), cand_blur)

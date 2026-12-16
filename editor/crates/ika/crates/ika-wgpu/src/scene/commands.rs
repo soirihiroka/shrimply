@@ -610,8 +610,13 @@ pub enum LayerEffect {
     },
     /// Move the resolved layer by a device-space vector, clearing newly exposed pixels.
     Offset(Vec2),
-    /// Signed normalized vertical edge stretch, positive at the top.
-    Stretch(f32),
+    /// Signed normalized edge stretch, positive at the left and top.
+    /// Each axis stretches inside its own normalized interval, preserving frozen panes.
+    Stretch {
+        amount: Vec2,
+        origin: Vec2,
+        extent: Vec2,
+    },
     /// Gaussian sampling along the resolved layer's device-space direction.
     DirectionalBlur {
         sigma: Vec2,

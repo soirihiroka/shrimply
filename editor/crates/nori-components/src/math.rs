@@ -157,15 +157,45 @@ pub(crate) fn radial_alpha(head: f32, index: f32) -> f32 {
     0.56 * lerp(1., 8. / 70., fade)
 }
 
-pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: Vec2) -> Rect {
-    const GAP: f32 = 4.;
-    let below = anchor.bottom() + GAP;
+pub(crate) fn tooltip_bounds(
+    viewport: Rect,
+    anchor: Rect,
+    size: Vec2,
+    pointer: Option<Vec2>,
+) -> Rect {
+    let (size, x, below, above) = if let Some(point) = pointer {
+        // At 2× NSToolTipPanel rounds out to whole points except within
+        // 1/8 pt of an integral pointer coordinate. Include the panel inset.
+        let point = Vec2::from_array(point.to_array().map(|p| {
+            let aligned = p.round();
+            if (p - aligned).abs() < 0.125 {
+                aligned
+            } else {
+                p
+            }
+        }));
+        let size = (size.round() + point.ceil() - point.floor()).min(viewport.size());
+        let gap = 18.;
+        (
+            size,
+            point.x.floor().min(viewport.right() - size.x - 1.),
+            point.y.floor() + gap + 1.,
+            point.y.ceil() - gap + 1.,
+        )
+    } else {
+        (
+            size,
+            anchor.center().x - size.x / 2.,
+            anchor.bottom() + 4.,
+            anchor.top() - 4.,
+        )
+    };
     let y = if below + size.y <= viewport.bottom() {
         below
     } else {
-        anchor.top() - GAP - size.y
+        above - size.y
     };
-    let origin = vec2(anchor.center().x - size.x / 2., y);
+    let origin = vec2(x, y);
     Rect::from_min_size(origin.min(viewport.max - size).max(viewport.min), size)
 }
 
@@ -581,4 +611,19 @@ pub(crate) fn expand_segment(slots: &mut [Rect], index: usize, press: f32) {
         slots[index + 1].min.x += growth;
         slots[index].max.x += growth;
     }
+}
+
+#[cfg(feature = "code-editor")]
+pub(crate) fn code_popup(view: Rect, anchor: Rect, size: Vec2, prefer_above: bool) -> Rect {
+    let gap = 4.;
+    let size = size.min(view.size());
+    let top = anchor.top() - gap - size.y;
+    let bottom = anchor.bottom() + gap;
+    let above = if prefer_above {
+        top >= view.top() || bottom + size.y > view.bottom()
+    } else {
+        bottom + size.y > view.bottom() && top >= view.top()
+    };
+    let pos = vec2(anchor.left(), if above { top } else { bottom });
+    Rect::from_min_size(pos.min(view.max - size).max(view.min), size)
 }

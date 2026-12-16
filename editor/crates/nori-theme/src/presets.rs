@@ -454,7 +454,7 @@ pub(crate) fn palette(
                 window_fg: foreground,
                 view_bg: color(0xffffff, 0x1e1e1e),
                 view_fg: foreground,
-                alternate_bg: color(0xededed, 0x252525),
+                alternate_bg: color(0xededed, 0x262626),
                 button_bg: ink.with_alpha(if dark { 0.14 } else { 0.08 }),
                 button_fg: foreground,
                 border: color(0xd5d5d5, 0x3c3c3c),

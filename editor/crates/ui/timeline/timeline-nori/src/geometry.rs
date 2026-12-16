@@ -37,6 +37,15 @@ impl TrackViewport {
         visible > 0. && self.track_content_height > visible
     }
 
+    pub fn track_bounds(self, view: TimelineViewState) -> Rect {
+        rect(
+            view.timeline_x(),
+            RULER_HEIGHT,
+            self.timeline_width,
+            visible_track_height(self.height),
+        )
+    }
+
     pub fn scrollbars(
         self,
         view: TimelineViewState,
@@ -46,12 +55,7 @@ impl TrackViewport {
         let horizontal = Scrollbar {
             axis: Axis::Horizontal,
             layout,
-            bounds: rect(
-                view.timeline_x(),
-                RULER_HEIGHT,
-                self.timeline_width,
-                visible_track_height(self.height),
-            ),
+            bounds: self.track_bounds(view),
             content_length: crate::math::max_horizontal_scroll_seconds(
                 self.duration_seconds,
                 self.timeline_width,

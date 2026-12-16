@@ -4,7 +4,6 @@ use ebi_core::text::Utf16Index;
 use ebi_lang::{
     core::code::Highlight,
     editing::{SymbolOccurrences, closing_delimiter, symbol_occurrences},
-    parser::Recovery,
 };
 use serde::Serialize;
 use std::{collections::HashSet, ops::Range};
@@ -54,9 +53,9 @@ impl EditorBuffer {
     pub(super) fn context(&mut self) -> &Context {
         self.parse_if_needed();
         let (source, names) = (&self.core.source, &self.names);
-        let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
+        let syntax = self.parsed.as_ref().expect("editor syntax");
         self.context
-            .get_or_insert_with(|| Context::new(source, recovery, highlights, names))
+            .get_or_insert_with(|| Context::new(source, syntax, names))
     }
 
     fn definition_at_display(&mut self, byte: usize) -> Option<(Range<usize>, usize)> {
@@ -90,6 +89,56 @@ impl EditorBuffer {
                 .as_ref()
                 .map(|t| (range.clone(), t.start))
         })?
+    }
+
+    #[cfg(feature = "surface")]
+    pub(super) fn fold_all(&mut self, collapse: bool, local: bool) {
+        let caret = self.core.caret;
+        let scope = if local {
+            let line = line_at(self.source(), caret);
+            let Some(parent) = self
+                .context()
+                .fold_regions
+                .iter()
+                .filter(|r| r.start == line.end || r.contains(&caret))
+                .min_by_key(|r| r.len())
+                .cloned()
+            else {
+                return;
+            };
+            parent
+        } else {
+            0..self.source().len()
+        };
+        let inside = |r: &Range<usize>| r.start >= scope.start && r.end <= scope.end;
+        if !collapse {
+            self.unfold_where(|r| !inside(r));
+            return;
+        }
+        let mut regions: Vec<_> = self
+            .context()
+            .fold_regions
+            .iter()
+            .filter(|r| inside(r))
+            .cloned()
+            .collect();
+        regions.extend(self.folds.iter().filter(|r| !inside(r)).cloned());
+        if self.folds == regions {
+            return;
+        }
+        self.folds = regions;
+        if let Some(start) = self
+            .folds
+            .iter()
+            .filter(|f| f.contains(&caret))
+            .map(|f| f.start)
+            .min()
+        {
+            self.set_caret(start, false);
+        }
+        self.completion = None;
+        self.display = None;
+        self.core.revision += 1;
     }
 
     pub(super) fn fold(&mut self, collapse: bool) -> bool {
@@ -283,13 +332,13 @@ impl Context {
     pub(super) fn code_brackets(&self) -> &[[Range<usize>; 2]] {
         &self.brackets[..self.code_brackets]
     }
-    fn new(source: &str, recovery: &Recovery, highlights: &[Highlight], names: &[String]) -> Self {
-        let mut brackets: Vec<_> = delimiter_pairs(source, highlights)
+    fn new(source: &str, syntax: &crate::Syntax, names: &[String]) -> Self {
+        let mut brackets: Vec<_> = delimiter_pairs(source, &syntax.highlights)
             .into_iter()
             .map(|[o, c]| [o..o + 1, c..c + 1])
             .collect();
         let code_brackets = brackets.len();
-        brackets.extend(recovery.markup.iter().filter_map(|tag| {
+        brackets.extend(syntax.markup().iter().filter_map(|tag| {
             let close = tag.closing?;
             (source.get(close.start..close.end) == Some(tag.name.as_str())).then_some([
                 tag.name_span.start..tag.name_span.end,
@@ -328,8 +377,10 @@ impl Context {
                 })
             })
             .collect();
-        let occurrences: Vec<_> = symbol_occurrences(source, recovery, names)
-            .into_iter()
+        let occurrences: Vec<_> = syntax
+            .ebi
+            .iter()
+            .flat_map(|r| symbol_occurrences(source, r, names))
             .filter(|g| !g.ranges.is_empty())
             .collect();
         let bracket_index = range_index(brackets.iter().map(|p| p.as_slice()));

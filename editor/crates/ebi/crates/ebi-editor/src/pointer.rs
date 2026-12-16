@@ -105,6 +105,16 @@ impl EditorBuffer {
             });
             return false;
         }
+        if pointer.input.modifiers.alt && !pointer.input.modifiers.primary() {
+            let previous = self.core.secondary.len();
+            self.pointer.clear();
+            self.add_caret_utf16(pointer.offset);
+            if self.core.secondary.len() > previous {
+                self.pointer.mouse = Some(pointer.id);
+                self.start_press(pointer.position(), pointer.time(), 1, false);
+            }
+            return true;
+        }
         if pointer.input.modifiers.primary()
             && let Some(offset) = pointer.glyph_offset
             && let Some(target) = self.definition_at_glyph_utf16(offset)
@@ -236,6 +246,10 @@ impl EditorBuffer {
             let range = self.pointer_unit(offset, count);
             self.select_bytes(range.start, range.end);
         }
+        self.start_press(position, time, count, extend);
+    }
+
+    fn start_press(&mut self, position: [f32; 2], time: Duration, count: u8, extend: bool) {
         self.pointer.press = Some(Press {
             position,
             time,
@@ -258,7 +272,12 @@ impl EditorBuffer {
         self.pointer.press = Some(press);
         let offset = byte_at_utf16(self.source(), offset);
         if press.count == 1 {
-            self.set_caret(offset, true);
+            if self.has_secondary() {
+                self.core.caret = offset;
+                self.core.normalize();
+            } else {
+                self.set_caret(offset, true);
+            }
             return;
         }
         let range = self.pointer_unit(offset, press.count);
@@ -286,7 +305,7 @@ impl EditorBuffer {
         }
         self.context();
         let source = &self.core.source;
-        let highlights = &self.parsed.as_ref().expect("editor syntax").1;
+        let highlights = &self.parsed.as_ref().expect("editor syntax").highlights;
         let brackets = self
             .context
             .as_ref()
@@ -297,7 +316,7 @@ impl EditorBuffer {
     }
 }
 
-fn code_word(source: &str, offset: usize) -> Range<usize> {
+pub(super) fn code_word(source: &str, offset: usize) -> Range<usize> {
     let before = source[..offset].grapheme_indices(true).rev();
     let after = source[offset..].graphemes(true);
     if let Some(next) = after.clone().next()
