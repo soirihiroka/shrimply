@@ -1085,9 +1085,13 @@ impl ProjectPreview<'_> {
             .selection
             .filter(|_| self.preview_text.is_none())
             .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
-        let frame = self
-            .surface
-            .prepare_frame(&project, selected.as_ref(), clock, config)?;
+        let frame = self.surface.prepare_frame(
+            &project,
+            selected.as_ref(),
+            clock,
+            config,
+            &mut ui.controls.animating,
+        )?;
         let layout = frame.layout;
         let content = layout.viewport.content_rect.size();
         #[cfg(not(target_arch = "wasm32"))]

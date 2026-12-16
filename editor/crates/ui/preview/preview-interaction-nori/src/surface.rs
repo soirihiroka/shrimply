@@ -230,7 +230,7 @@ impl Surface {
             self.invalidate();
             self.live_base_pending = false;
             self.live_base_in_flight = None;
-            self.guides = Guides::default();
+            self.guides.reset_pointer();
             self.touch.cancel();
             self.navigation.cancel();
             self.committed = false;
@@ -259,10 +259,7 @@ impl Surface {
     }
 
     pub fn layout(&self, project: &Project, cfg: Configuration) -> Layout {
-        let (fit, bounds) = (
-            guides::viewport(cfg, project.canvas_size),
-            guides::bounds(cfg),
-        );
+        let (fit, bounds) = guides::layout(cfg, project.canvas_size, self.guides.progress);
         Layout {
             fit,
             bounds,
@@ -887,7 +884,9 @@ impl Surface {
         selected: Option<&ItemAddress>,
         clock: Clock,
         cfg: Configuration,
+        animating: &mut bool,
     ) -> Result<PreparedFrame<'a>, String> {
+        self.guides.advance(cfg.guides_visible, animating);
         let prepared = self
             .resolve_selection(project, selected, cfg)
             .and_then(|selection| self.ensure_prepared(project, selection, clock, cfg));
@@ -968,13 +967,14 @@ impl<A> Component<A, ResolvedTheme> for Preview<'_> {
             surface.displayed_position(clock),
             self.captions,
         );
-        if cfg.guides_visible {
+        if surface.guides.progress > 0.0 {
             guides::draw(
                 canvas,
                 &ui.theme.colors,
                 &project.preview_guides,
                 layout.viewport,
                 layout.surface_rect,
+                surface.guides.progress,
             );
         }
         let controls = painter.with_clip_rect(layout.clip_rect);

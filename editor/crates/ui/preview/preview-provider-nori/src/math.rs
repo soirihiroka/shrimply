@@ -7,12 +7,12 @@ pub const MAX_PREVIEW_ZOOM: f32 = 8.0;
 pub const PREVIEW_ZOOM_PER_STEP: f32 = 1.2;
 pub const PREVIEW_DRAG_THRESHOLD: f32 = 3.0;
 
-pub fn padded_preview_rect(surface: Vec2, padding: u32) -> Rect {
-    let size = (surface - Vec2::splat(padding as f32 * 2.0)).max(Vec2::ONE);
+pub fn padded_preview_rect(surface: Vec2, padding: f32) -> Rect {
+    let size = (surface - Vec2::splat(padding * 2.0)).max(Vec2::ONE);
     Rect::from_min_size((surface - size) * 0.5, size)
 }
 
-pub fn video_content_rect(surface: IVec2, canvas: UVec2, padding_px: u32) -> Rect {
+pub fn video_content_rect(surface: IVec2, canvas: UVec2, padding_px: f32) -> Rect {
     let bounds = padded_preview_rect(surface.max(IVec2::ONE).as_vec2(), padding_px);
     let available = bounds.size();
     let canvas_aspect = canvas.x.max(1) as f32 / canvas.y.max(1) as f32;
