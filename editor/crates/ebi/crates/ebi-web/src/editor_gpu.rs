@@ -26,30 +26,29 @@ impl EditorGpu {
         Ok(Self { shared })
     }
 
-    pub async fn attach(
-        &self,
-        element: web_sys::HtmlCanvasElement,
-    ) -> Result<EditorCanvas, JsError> {
-        let Some((adapter, shared)) = &self.shared else {
-            let (_, surface, graphics) = Graphics::connect(element, true).await?;
-            return Ok(EditorCanvas {
-                surface,
-                graphics: Rc::new(RefCell::new(graphics)),
-            });
-        };
-        let graphics = shared.borrow();
-        graphics.playback.ready()?;
-        let (w, h) = (element.width(), element.height());
-        let surface = CanvasSurface::new(
-            CanvasSurface::create(&graphics.instance, element)?,
-            adapter,
-            w,
-            h,
-        )?;
-        surface.configure(&graphics.device)?;
-        Ok(EditorCanvas {
-            surface,
-            graphics: shared.clone(),
+    // Release the wasm-bindgen borrow before awaiting a canvas. A docs page
+    // can be unmounted and free its EditorGpu while the device is pending.
+    pub fn attach(&self, element: web_sys::HtmlCanvasElement) -> js_sys::Promise {
+        let shared = self.shared.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            let (surface, graphics) = if let Some((adapter, shared)) = shared {
+                let graphics = shared.borrow();
+                graphics.playback.ready()?;
+                let (w, h) = (element.width(), element.height());
+                let surface = CanvasSurface::new(
+                    CanvasSurface::create(&graphics.instance, element)?,
+                    &adapter,
+                    w,
+                    h,
+                )?;
+                surface.configure(&graphics.device)?;
+                drop(graphics);
+                (surface, shared)
+            } else {
+                let (_, surface, graphics) = Graphics::connect(element, true).await?;
+                (surface, Rc::new(RefCell::new(graphics)))
+            };
+            Ok(EditorCanvas { surface, graphics }.into())
         })
     }
 }

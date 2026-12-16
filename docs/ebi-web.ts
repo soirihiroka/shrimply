@@ -8,6 +8,7 @@ import { ensureWasmTarget, findBindgen, run } from "./wasm-tools";
 const workspace = resolve(import.meta.dir, "../editor/crates/ebi");
 const output = join(workspace, "target", "docs-web");
 const pkg = join(output, "pkg");
+const runtimes = ["ebi_web", "ebi_gl"];
 
 async function buildRuntime() {
   await ensureWasmTarget(workspace, "Ebi");
@@ -19,7 +20,7 @@ async function buildRuntime() {
   );
 
   // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
-  for (const name of ["ebi_web", "ebi_gl"]) await bundleLocal(name);
+  for (const name of runtimes) await bundleLocal(name);
 }
 
 async function bundleLocal(name: string) {
@@ -46,8 +47,9 @@ window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, con
 const stampPath = join(pkg, "runtime-key");
 const stamp = Bun.file(stampPath);
 const key = await ebiRuntimeKey();
-export const bindings = ["ebi_web.js", "ebi_web_bg.wasm", "ebi_web_bg.wasm.gz", "ebi_web_local.js",
-  "ebi_gl.js", "ebi_gl_bg.wasm.gz", "ebi_gl_local.js",
+export const bindings = [
+  ...runtimes.flatMap((name) => [name + ".js", name + "_bg.wasm.gz", name + "_local.js"]),
+  "ebi_web_bg.wasm", // Synchronous prerendering during the docs build.
   "ika-video-worker.js", "ika-ffmpeg.js", "ika-ffmpeg.wasm"];
 const ready = await stamp.exists() && (await stamp.text()) === key &&
   (await Promise.all(bindings.map((file) => Bun.file(join(pkg, file)).exists()))).every(Boolean);

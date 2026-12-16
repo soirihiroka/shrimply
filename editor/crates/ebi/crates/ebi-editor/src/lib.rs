@@ -1,9 +1,5 @@
 //! The expression editor’s buffer, history, and completion state shared by native and web hosts.
-use std::{
-    borrow::Cow,
-    collections::{HashMap, VecDeque},
-    ops::Range,
-};
+use std::{borrow::Cow, collections::VecDeque, ops::Range};
 
 pub use ebi_core::text::{byte_at_utf16, utf16_at_byte};
 pub use ebi_lang::LintSeverity;
@@ -541,15 +537,6 @@ impl EditorBuffer {
         }
     }
 
-    pub fn display_line_ends<E>(
-        &mut self,
-        width: f64,
-        measure: impl FnMut(&str) -> Result<f64, E>,
-    ) -> Result<Vec<usize>, E> {
-        let width = if self.word_wrap { width } else { f64::INFINITY };
-        measure_rows(&self.display().text, width, measure)
-    }
-
     pub fn write_clipboard<E>(
         &mut self,
         cut: bool,
@@ -1065,46 +1052,6 @@ impl EditorBuffer {
         self.select_bytes(anchor, caret);
         self.record(before);
     }
-}
-
-fn measure_rows<E>(
-    source: &str,
-    width: f64,
-    mut measure: impl FnMut(&str) -> Result<f64, E>,
-) -> Result<Vec<usize>, E> {
-    let (mut ends, mut widths, mut offset) = (Vec::new(), HashMap::new(), 0);
-    for line in source.split('\n') {
-        let (mut edges, mut x) = (vec![(offset, 0.0, false)], 0.0);
-        for grapheme in line.graphemes(true) {
-            let advance = match widths.entry(grapheme) {
-                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
-                std::collections::hash_map::Entry::Vacant(e) => *e.insert(measure(grapheme)?),
-            };
-            x += advance;
-            offset += grapheme.encode_utf16().count();
-            edges.push((offset, x, grapheme.chars().all(char::is_whitespace)));
-        }
-        let (last, mut first) = (edges.len() - 1, 0);
-        loop {
-            let (mut next, mut word_end) = (first, first);
-            while next < last && (next == first || edges[next + 1].1 - edges[first].1 <= width) {
-                next += 1;
-                if edges[next].2 {
-                    word_end = next;
-                }
-            }
-            if next < last && word_end > first {
-                next = word_end;
-            }
-            ends.push(edges[next].0);
-            if next == last {
-                break;
-            }
-            first = next;
-        }
-        offset += 1;
-    }
-    Ok(ends)
 }
 
 fn line_at(source: &str, offset: usize) -> Range<usize> {

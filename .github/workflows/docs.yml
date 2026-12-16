@@ -95,6 +95,9 @@ jobs:
             ebi_web_bg.wasm
             ebi_web_bg.wasm.gz
             ebi_web_local.js
+            ebi_gl.js
+            ebi_gl_bg.wasm.gz
+            ebi_gl_local.js
             ika-video-worker.js
             ika-ffmpeg.js
             ika-ffmpeg.wasm
