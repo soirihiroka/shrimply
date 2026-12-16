@@ -3,7 +3,7 @@ use crate::rational::float_arithmetic as calc;
 
 pub const MAX_POINTS: usize = 16_384;
 pub const MAX_BINS: usize = 4_096;
-pub const INTERPOLATIONS: [&str; 2] = ["linear", "monotone"];
+pub const INTERPOLATIONS: [&str; 5] = ["linear", "monotone", "step", "step_before", "step_mid"];
 const NORMAL_FACTOR: f64 = 0.398_942_280_401_432_7;
 const SILVERMAN_FACTOR: f64 = 0.9;
 
@@ -316,25 +316,52 @@ pub fn curve(
     if interpolation == "linear" {
         return Ok(points.to_vec());
     }
-    if interpolation != "monotone" {
-        return Err("interpolation must be linear or monotone".into());
+    if !INTERPOLATIONS.contains(&interpolation) {
+        return Err(format!(
+            "interpolation choices are {}",
+            INTERPOLATIONS.join(", ")
+        ));
     }
     if !(1..=64).contains(&subdivisions) {
         return Err("subdivisions must be an integer from 1 to 64".into());
     }
     if points.windows(2).any(|pair| pair[0][0] >= pair[1][0]) {
-        return Err("monotone interpolation requires strictly increasing x coordinates; use linear for paths with repeated or decreasing x".into());
+        return Err(format!(
+            "{interpolation} interpolation requires strictly increasing x coordinates; use linear for paths with repeated or decreasing x"
+        ));
     }
     if points.len() < 2 {
         return Ok(points.to_vec());
     }
+    let segments = match interpolation {
+        "step_mid" => 3,
+        "step" | "step_before" => 2,
+        _ => subdivisions,
+    };
     let length = (points.len() - 1)
-        .checked_mul(subdivisions)
+        .checked_mul(segments)
         .and_then(|n| n.checked_add(1))
         .filter(|&n| n <= MAX_POINTS)
         .ok_or_else(|| {
             format!("interpolated curve exceeds {MAX_POINTS} points; reduce subdivisions or input samples")
         })?;
+    if interpolation != "monotone" {
+        let mut out = Vec::with_capacity(length);
+        out.push(points[0]);
+        for pair in points.windows(2) {
+            let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
+            match interpolation {
+                "step" => out.push([x1, y0]),
+                "step_before" => out.push([x0, y1]),
+                _ => {
+                    let mid = x0.midpoint(x1);
+                    out.extend([[mid, y0], [mid, y1]]);
+                }
+            }
+            out.push(pair[1]);
+        }
+        return Ok(out);
+    }
     let secants: Vec<_> = points
         .windows(2)
         .map(|p| div(sub(p[1][1], p[0][1])?, sub(p[1][0], p[0][0])?))

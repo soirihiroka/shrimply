@@ -43,7 +43,7 @@ pub(super) fn evaluate(
         return frame(name, args, &context, op, FrameLayer::Complete);
     }
     let a = Args::new(args);
-    let mut axes = Axes::read_2d(args)?;
+    let axes = Axes::read_2d(args)?;
     let mut chart = Chart::new(name, args, &context)?;
     let default_ink = if matches!(name, "NumberLine" | "UnitInterval")
         || matches!(operation, Some(Op::XLabel | Op::YLabel | Op::AxisLabels))
@@ -143,44 +143,7 @@ pub(super) fn evaluate(
                 ],
             );
         }
-        Op::Bars => {
-            let values = if name == "BarChart" {
-                let values = f64_list(a.req("values")?)?;
-                context.charge_work(values.len())?;
-                let mut extents = values.clone();
-                extents.push(a.f64_or("baseline", 0.)?);
-                let ends = math::chart::plot::extent(&extents, 0.08, false)?;
-                axes.0[1] = Axis::new(domain(args, "y_range", ends)?, axes.y().span(), None)?;
-                axes.0[0] = Axis::new(
-                    Domain::new(&[-0.5, (values.len() as f64 - 0.5).max(0.5)])?,
-                    axes.x().span(),
-                    None,
-                )?;
-                plot.axes = axes;
-                let axis_ink = Value::Color(Color::parse("light3")?);
-                AxisStyle::read(a, &axis_ink, 1., 12., false)?.draw_graph(
-                    plot.chart,
-                    "y",
-                    axes.y(),
-                    axes.x().span()[0],
-                    true,
-                    false,
-                )?;
-                values
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, y)| [i as f64, y])
-                    .collect()
-            } else {
-                let values = a.req("points")?.list()?;
-                context.charge_work(values.len())?;
-                values
-                    .iter()
-                    .map(|v| Ok(v.vec2()?.values))
-                    .collect::<Result<Vec<_>, String>>()?
-            };
-            plot.bars(&values)?;
-        }
+        Op::Bars => plot.bars(&mut context)?,
         Op::Area => {
             let upper = sampled
                 .iter()
@@ -395,36 +358,131 @@ impl<'a> Plot<'a, '_> {
         Ok(())
     }
 
-    fn bars(&mut self, values: &[[f64; 2]]) -> Result<(), String> {
+    fn bars(&mut self, context: &mut Context<'_>) -> Result<(), String> {
         let a = Args::new(self.args);
-        let baseline = a.f64_or("baseline", self.axes.y().baseline())?;
-        let half = a.positive_f64("bar_width", 0.7)? / 2.;
-        let colors = a.opt("colors").map(Value::list).transpose()?;
-        let labels = a.opt("bar_names").map(Value::list).transpose()?;
-        if labels.is_some_and(|l| l.len() != values.len()) {
-            return Err("BarChart needs exactly one name per bar".into());
-        }
+        let stacked = a.bool_or("stacked", false)?;
+        let horizontal = a.bool_or("horizontal", false)?;
+        let orientation = if horizontal {
+            PlotAxis::Horizontal
+        } else {
+            PlotAxis::Vertical
+        };
+        let mut positions = Vec::new();
+        let bands = if let Some(values) = a.opt_list("values")? {
+            let (along, across, key, range, unused) = if horizontal {
+                (0, 1, "x", "x_range", "y_range")
+            } else {
+                (1, 0, "y", "y_range", "x_range")
+            };
+            if a.opt(unused).is_some() {
+                return Err(format!(
+                    "use {range} for the value axis in this BarChart orientation"
+                ));
+            }
+            let baseline = a.f64_or("baseline", self.axes.0[along].baseline())?;
+            let bands = intervals(values, baseline, stacked, context)?;
+            let limits = bands
+                .iter()
+                .flatten()
+                .flatten()
+                .fold([baseline; 2], |[lo, hi], &v| [lo.min(v), hi.max(v)]);
+            let ends = plot::extent(&limits, 0.08, false)?;
+            let labels = Domain::new(&[-0.5, (bands[0].len() as f64 - 0.5).max(0.5)])?;
+            let axes = &mut self.axes.0;
+            axes[along] = Axis::new(domain(self.args, range, ends)?, axes[along].span(), None)?;
+            let mut span = axes[across].span();
+            if horizontal {
+                span.reverse();
+            }
+            axes[across] = Axis::new(labels, span, None)?;
+            let axis_ink = Value::Color(Color::parse("light3")?);
+            AxisStyle::read(a, &axis_ink, 1., 12., false)?.draw_graph(
+                self.chart,
+                key,
+                axes[along],
+                span[usize::from(horizontal)],
+                !horizontal,
+                false,
+            )?;
+            bands
+        } else {
+            let points = a.list("points")?;
+            context.charge_work(points.len())?;
+            let baseline = a.f64_or("baseline", self.axes.y().baseline())?;
+            let mut bars = Vec::with_capacity(points.len());
+            positions.reserve(points.len());
+            for point in points.iter() {
+                let [x, y] = point.vec2()?.values;
+                positions.push(x);
+                bars.push([baseline, y]);
+            }
+            vec![bars]
+        };
+        let count = bands[0].len();
+        let width = a.positive_f64("bar_width", 0.7)?;
+        let span = if stacked {
+            width
+        } else {
+            width / bands.len() as f64
+        };
+        let palette = if bands.len() > 1 {
+            Some(series_colors(a, bands.len())?)
+        } else {
+            None
+        };
+        let colors = a.opt_list("colors")?;
         if colors.is_some_and(|c| c.is_empty()) {
             return Err("colors must contain at least one color".into());
         }
-        let style = self.axis_style(a)?;
-        for (index, &[x, y]) in values.iter().enumerate() {
-            let ink = colors.map_or(self.ink, |c| &c[index % c.len()]);
-            self.rectangle(
-                &format!("bar/{index}"),
-                [x - half, baseline],
-                [x + half, y],
-                ink,
-                1.,
-            )?;
-            if let Some(labels) = labels {
-                let [px, py] = self.axes.point([x, baseline])?;
-                style.label(
-                    self.chart,
-                    &format!("name/{index}"),
-                    [px, py + style.size],
-                    labels[index].string()?,
+        for (s, band) in bands.iter().enumerate() {
+            let offset = if stacked { 0. } else { s as f64 * span };
+            for (i, &[start, end]) in band.iter().enumerate() {
+                let ink = match &palette {
+                    Some(p) => &p[s],
+                    None => colors.map_or(self.ink, |c| &c[i % c.len()]),
+                };
+                let left = positions.get(i).copied().unwrap_or(i as f64) - width / 2. + offset;
+                let key = if bands.len() == 1 {
+                    format!("bar/{i}")
+                } else {
+                    format!("bar/{s}/{i}")
+                };
+                self.rectangle(
+                    &key,
+                    orientation.point(start, left),
+                    orientation.point(end, left + span),
+                    ink,
+                    1.,
                 )?;
+            }
+        }
+        if let Some(labels) = a.opt_list("bar_names")? {
+            if labels.len() != count {
+                return Err("BarChart needs exactly one name per category".into());
+            }
+            let style = self.axis_style(a)?;
+            for (i, label) in labels.iter().enumerate() {
+                let key = format!("name/{i}");
+                if horizontal {
+                    let x = self.axes.x().span()[0];
+                    let y = self.axes.y().coordinate(i as f64)?;
+                    self.chart.text_measured(
+                        &key,
+                        label.clone(),
+                        &style.font,
+                        style.size,
+                        style.ink,
+                        |[w, _]| [x - (style.size + w) / 2., y],
+                    )?;
+                } else {
+                    let x = self.axes.x().coordinate(i as f64)?;
+                    style.label(
+                        self.chart,
+                        &key,
+                        [x, self.axes.y().span()[0] + style.size],
+                        label.string()?,
+                    )?;
+                }
             }
         }
         Ok(())

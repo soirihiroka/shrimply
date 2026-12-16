@@ -118,7 +118,7 @@ graph_ops! {
     "ParametricFunction"               => Parametric,        "Plot a curve given by [x(t), y(t)].";
     "ImplicitFunction"                 => Implicit,          "Draw the level set of f(x, y).";
     "ArrowVectorField"                 => Field,             "Draw arrows for a sampled two-dimensional vector field.";
-    "BarChart"                         => Bars,              "Draw a categorical bar chart from values and optional names.";
+    "BarChart"                         => Bars,              "Draw categorical bars from values or a matrix of grouped or stacked series.";
 }
 
 fn range() -> Type {
@@ -270,6 +270,9 @@ fn visual(
         common.retain(|c| !params.iter().any(|p| p.name == c.name));
         params.extend(common);
     }
+    if name == "BarChart" {
+        params.extend(params![?"horizontal":Type::Bool, ?"stacked":Type::Bool, ?"x_range":range()]);
+    }
     if sampled {
         if !function_graph {
             params.push(crate::prelude::opt("parameter", Type::number()));
@@ -339,7 +342,7 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
                 ps.extend(params!["points": points()]);
             } else {
                 ps.extend(params![
-                    "values": Type::list(num.clone()), ?"bar_names": Type::list(Type::String),
+                    "values": Type::union_of([Type::list(num.clone()),Type::list(Type::list(num.clone()))]), ?"bar_names": Type::list(Type::String),
                     ?"y_range": range(), ?"font": Type::Font, ?"font_size": len.clone(),
                 ]);
             }

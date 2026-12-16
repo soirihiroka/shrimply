@@ -1,6 +1,7 @@
 //! Checked chart mathematics, independent of language and rendering.
 pub mod coordinates;
 pub mod field;
+pub mod series;
 use super::float_arithmetic as calc;
 pub use panko_interpolation::plot::{self, summary};
 

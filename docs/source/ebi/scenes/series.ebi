@@ -1,0 +1,35 @@
+let colors = [Color("blue2"), Color("orange2")]
+let sales = [[2, 4, 3, 5], [1, 2, 2, 3]]
+let quarters = ["Q1", "Q2", "Q3", "Q4"]
+let names = <Legend labels={["Online", "In store"]} colors={colors} font_size={12pt} position={[0pt, -106pt]}/>
+let grouped = <BarChart values={sales} colors={colors} bar_names={quarters} font_size={10pt}/>
+let stacked = <BarChart values={sales} colors={colors} bar_names={quarters} font_size={10pt} horizontal={true} stacked={true}/>
+let xs = LinearScale(domain=[1, 4], range=[-145pt, 85pt])
+let ys = LinearScale(domain=[0, 10], range=[80pt, -80pt])
+let areas = <StackedAreaPlot x={[1, 2, 3, 4]} values={sales} colors={colors} x_scale={xs} y_scale={ys}/>
+let share = <PieChart values={[5, 3]} colors={colors} radius={38pt} inner_radius={23pt} position={[145pt, 0pt]}/>
+
+names
+grouped.fade_in()
+wait(1s)
+grouped.fade_out()
+stacked.fade_in()
+wait(1s)
+stacked.fade_out()
+areas.fade_in()
+share.fade_in()
+wait(1s)
+let overview = [names, areas, share]
+overview.fade_out()
+
+let totals = [{x=1, y=3}, {x=2, y=6}, {x=3, y=5}, {x=4, y=8}]
+let limits_by_quarter = [{x=1, low=2, high=4}, {x=2, low=5, high=7}, {x=3, low=4, high=6}, {x=4, low=7, high=9}]
+let stems = <StemPlot data={totals} x_scale={xs} y_scale={ys} width={1pt} fill="dark2"/>
+let steps = <LinePlot data={totals} x_scale={xs} y_scale={ys} interpolation="step" fill="blue2"/>
+let errors = <ErrorBarPlot data={limits_by_quarter} x_scale={xs} y_scale={ys} width={1pt} cap_size={10pt} fill="light3"/>
+let points = <Scatter data={totals} x_scale={xs} y_scale={ys} radii={[3pt, 5pt, 4pt, 6pt]}
+    colors={[colors[0], colors[0], colors[0], colors[1]]}/>
+let distribution = <ViolinPlot values={[3, 6, 5, 8]} scale={ys} position={[145pt, 0pt]} fill="orange2"/>
+let details = [stems, steps, errors, points, distribution]
+details.fade_in()
+wait(2s)

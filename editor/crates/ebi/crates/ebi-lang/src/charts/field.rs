@@ -21,7 +21,7 @@ pub(super) fn register(out: &mut Vec<Builtin>, common: &[Parameter]) {
     let pair = || Type::vec(num.clone(), 2);
     let matrix = || Type::list(Type::list(num.clone()));
     let scales = || params!["x_scale": super::scale_type(), "y_scale": super::scale_type(), "color_scale": scale_type(), ..common.iter().filter(|p| p.name != "fill").cloned()];
-    let bins = || params!["data": Type::list(Type::record([("x",num.clone()),("y",num.clone())])), "bins": pair(), ..scales()];
+    let bins = || params!["data": point_rows(), "bins": pair(), ..scales()];
     register_builtins! { out;
         pure "ColorScale"("domain": pair(), ?"palette": Palette::ty(), ?"normalization": Normalization::ty())
             -> scale_type(), evaluate, "Map an increasing numeric domain onto a continuous palette, clamping at the endpoints.";

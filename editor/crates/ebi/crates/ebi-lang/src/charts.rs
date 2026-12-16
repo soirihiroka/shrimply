@@ -12,7 +12,7 @@ use ebi_core::{
     args::Args,
     math::{
         self,
-        chart::{LinearScale, coordinates::Axis as GraphAxis, plot},
+        chart::{LinearScale, coordinates::Axis as GraphAxis, plot, series},
     },
     *,
 };
@@ -22,6 +22,10 @@ use imbl::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};
 
 const SUMMARY_FIELDS: [&str; 5] = ["low", "q1", "middle", "q3", "high"];
+
+fn point_rows() -> Type {
+    Type::list(Type::record([("x", Type::number()), ("y", Type::number())]))
+}
 
 fn scale_type() -> Type {
     Type::record([
@@ -63,7 +67,7 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
             -> Type::Element, evaluate, "Draw a quantitative axis with ticks and labels from a scale.";
         pure "Grid"(..chart_params(&common, axis_shared()), "spans": Type::list(Type::vec(len.clone(), 2)), ?"highlight": nums.clone(), ?"grid_opacity": num.clone(), ?"highlight_opacity": num.clone())
             -> Type::Element, evaluate, "Draw plot grid lines from a numeric scale.";
-        pure "Scatter"(..chart_params(&common, []), "data": Type::list(Type::record([("x", num.clone()), ("y", num.clone())])), "x_scale": scale_type(), "y_scale": scale_type(), ?"radius": len.clone(), ?"point_opacity": num.clone(), ?"keys": Type::list(Type::String))
+        pure "Scatter"(..chart_params(&common, []), "data": point_rows(), "x_scale": scale_type(), "y_scale": scale_type(), ?"radius": len.clone(), ?"point_opacity": num.clone(), ?"keys": Type::list(Type::String), ?"colors": Type::list(Type::Color), ?"radii": Type::list(len.clone()))
             -> Type::Element, evaluate, "Plot observations as individual markers.";
         pure "BoxPlot"(..chart_params(&common, []), "scale": scale_type(), "summary": summary_type(), ?"height": len.clone(), ?"width": len, ?"median_color": Type::Color)
             -> Type::Element, evaluate, "Draw a box-and-whisker representation of a distribution.";
@@ -97,6 +101,47 @@ fn f64_list(value: &Value) -> Result<Vec<f64>, String> {
         .list()?
         .iter()
         .map(|v| math::to_f64(v.number()?.value))
+        .collect()
+}
+
+/// A flat list is a single series, a matrix contains one row per series.
+fn intervals(
+    values: &Values,
+    baseline: f64,
+    stacked: bool,
+    context: &mut Context<'_>,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    let rows = if matches!(values.front(), Some(Value::List(_))) {
+        context.charge_work(values.len())?;
+        values
+            .iter()
+            .map(Value::list)
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![values]
+    };
+    let count = rows.len().saturating_mul(rows[0].len());
+    if count > context.limits.data.max_values || rows.len() > context.limits.max_elements {
+        return Err("series exceed the configured value limit".into());
+    }
+    context.charge_work(count)?;
+    series::intervals(&rows, baseline, stacked)
+}
+
+fn series_colors(a: Args<'_>, count: usize) -> Result<Vec<Value>, String> {
+    const PALETTE: [&str; 6] = ["blue3", "orange3", "green3", "purple3", "red3", "yellow3"];
+    let colors = a.opt_list("colors")?;
+    if let Some(colors) = colors {
+        if colors.len() != count {
+            return Err("colors must have exactly one Color per series, label or slice".into());
+        }
+        return Ok(colors.iter().cloned().collect());
+    }
+    PALETTE
+        .iter()
+        .cycle()
+        .take(count)
+        .map(|name| Color::parse(name).map(Value::Color))
         .collect()
 }
 
@@ -211,6 +256,26 @@ impl<'a> Chart<'a> {
         }
         self.children.push(shape);
         Ok(())
+    }
+
+    fn dot(
+        &mut self,
+        key: &str,
+        [x, y]: [f64; 2],
+        ink: &Value,
+        radius: Fraction,
+        opacity: &Value,
+    ) -> Result<(), String> {
+        self.shape(
+            "Path",
+            key,
+            [
+                ("position", vec2(x, y)?),
+                ("opacity", opacity.clone()),
+                ("fill", ink.clone()),
+            ],
+            Some(Geometry::Circle { radius }),
+        )
     }
 
     fn line(
@@ -581,7 +646,7 @@ fn ticks(a: Args<'_>, scale: LinearScale) -> Result<Vec<f64>, String> {
 pub(crate) fn evaluate(
     name: &str,
     args: &OrdMap<String, Value>,
-    context: Context<'_>,
+    mut context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
     match name {
@@ -635,41 +700,67 @@ pub(crate) fn evaluate(
                 parse_scale(a.req("x_scale")?)?,
                 parse_scale(a.req("y_scale")?)?,
             );
-            let points =
-                plots::map_points(&plots::rows(a)?, xs, ys).map_err(|e| format!("Scatter {e}"))?;
-            if points.len() + 1 > chart.max_elements {
+            let data = a.list("data")?;
+            if data.len() >= chart.max_elements {
                 return Err(format!(
                     "Scatter has {} samples; element limit is {}",
-                    points.len(),
+                    data.len(),
                     chart.max_elements
                 ));
             }
+            context.charge_work(data.len())?;
             let radius = math::from_f64(a.positive_f64("radius", 2.)?)?;
-            let point_opacity = Value::approx(a.f64_or("point_opacity", 1.)?, Unit::Number)?;
-            let keys = a.opt("keys").map(Value::list).transpose()?;
-            if keys.is_some_and(|v| v.len() != points.len()) {
+            let point_opacity =
+                Value::approx(a.f64_in("point_opacity", 0., 1., 1.)?, Unit::Number)?;
+            let keys = a.opt_list("keys")?;
+            let colors = a.opt_list("colors")?;
+            let radii = a.opt_list("radii")?;
+            if radii.is_some() && a.opt("radius").is_some() {
+                return Err("Scatter accepts radius or radii, not both".into());
+            }
+            if keys.is_some_and(|v| v.len() != data.len()) {
                 return Err("Scatter keys must have one unique String per data row".into());
             }
+            if [colors, radii]
+                .into_iter()
+                .flatten()
+                .any(|list| list.len() != data.len())
+            {
+                return Err("Scatter colors and radii require one entry per data row".into());
+            }
             let mut seen = BTreeSet::new();
-            for (index, point) in points.into_iter().enumerate() {
-                let key = keys
-                    .map(|v| v[index].string().map(str::to_owned))
-                    .transpose()?
-                    .unwrap_or_else(|| index.to_string());
-                if key.is_empty() || !seen.insert(key.clone()) {
-                    return Err(format!(
-                        "Scatter sample {index} has an empty or duplicate key '{key}'"
-                    ));
-                }
-                chart.shape(
-                    "Path",
-                    &format!("point/{key}"),
-                    [
-                        ("position", vec2(point[0], point[1])?),
-                        ("opacity", point_opacity.clone()),
-                        ("fill", ink.clone()),
-                    ],
-                    Some(Geometry::Circle { radius }),
+            for (index, item) in data.iter().enumerate() {
+                let key = if let Some(keys) = keys {
+                    let key = keys[index].string()?;
+                    if key.is_empty() || !seen.insert(key) {
+                        return Err(format!(
+                            "Scatter sample {index} has an empty or duplicate key '{key}'"
+                        ));
+                    }
+                    format!("point/{key}")
+                } else {
+                    format!("point/{index}")
+                };
+                let radius = match radii {
+                    Some(radii) => {
+                        let value = radii[index].number()?.value;
+                        if value <= 0.into() || !math::finite(&value) {
+                            return Err(format!(
+                                "Scatter radius {index} must be finite and positive"
+                            ));
+                        }
+                        value
+                    }
+                    None => radius,
+                };
+                let point = plots::map_point(index, plots::row((index, item))?, xs, ys)
+                    .map_err(|e| format!("Scatter {e}"))?;
+                chart.dot(
+                    &key,
+                    point,
+                    colors.map_or(&ink, |c| &c[index]),
+                    radius,
+                    &point_opacity,
                 )?;
             }
         }
