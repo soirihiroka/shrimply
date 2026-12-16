@@ -420,30 +420,6 @@ fn navigation(
     }
 }
 
-fn draw_sheet_page(
-    dialog: &mut Dialog,
-    ui: &mut Ui<'_>,
-    bounds: Rect,
-    content: Rect,
-    edge_insets: [f32; 2],
-    appearance: Appearance,
-    footer_action: bool,
-) {
-    let safe = nori_ui::ScrollView::new(content)
-        .edge_insets(edge_insets[0], edge_insets[1])
-        .safe_viewport();
-    let insets = sheet_scrollbar_insets(safe, bounds, ui.colors().dialog_radius);
-    draw_page(
-        dialog,
-        ui,
-        content,
-        edge_insets,
-        insets,
-        appearance,
-        footer_action,
-    );
-}
-
 fn sheet_scrollbar_insets(content: Rect, bounds: Rect, radius: f32) -> [f32; 2] {
     let inset = |at_edge: bool| if at_edge { radius * 0.75 } else { 0. };
     [
@@ -521,8 +497,9 @@ fn draw_sidebar(
         }
         component.show_search(ui, field, Action::Entry, Action::ClearSearch, search_label);
     };
+    let mut pinned = None;
+    let mut passive;
     let mut nav = if let Some(height) = sidebar_search {
-        let mut passive;
         let entry = if ui.is_interactive() {
             input.get_or_insert_with(|| TextField::new(String::new()))
         } else {
@@ -537,7 +514,11 @@ fn draw_sidebar(
                 Item::stretch(vec2(area.width(), 0.)),
             ],
         );
-        show_field(ui, entry, field);
+        if theme.header_style().glass_actions {
+            pinned = Some((entry, field));
+        } else {
+            show_field(ui, entry, field);
+        }
         rest
     } else {
         search_reveal.show(
@@ -591,25 +572,38 @@ fn draw_sidebar(
     let extent = (count as f32 * stride - gap).max(0.);
     search_scroll.set_extent(extent, nav.height());
     let search_offset = super::scroll_offset(ui, search_scroll);
-    let cells = search_scroll.cells(nav, count, stride, gap, 0.);
+    let view = if pinned.is_some() {
+        nori_ui::ScrollView::sidebar(
+            navigation,
+            nav.top() - navigation.top(),
+            navigation.bottom() - nav.bottom(),
+        )
+    } else {
+        nori_ui::ScrollView::new(Rect::from_xywh(
+            navigation.left(),
+            nav.top(),
+            navigation.width(),
+            nav.height(),
+        ))
+    };
+    let rows = Rect::from_xywh(
+        nav.left(),
+        view.viewport().top(),
+        nav.width(),
+        view.viewport().height(),
+    );
+    let cells = nori_ui::VirtualList::cells_at(
+        rows,
+        count,
+        stride,
+        gap,
+        search_offset - (nav.top() - rows.top()),
+    );
     if ui.is_interactive() {
-        header_focus(&mut dialog.focus_order, ui);
-        for index in 0..count {
-            let top = index as f32 * stride;
-            crate::app::push_focus(
-                &mut dialog.focus_order,
-                if searching {
-                    Action::SettingsSearchResult(index)
-                } else {
-                    Action::Choice(index)
-                },
-                Some(top..top + height),
-            );
-        }
+        header_focus(&mut dialog.focus_order, ui, 0);
     }
     let list = Rect::from_xywh(nav.left(), nav.top() - search_offset, nav.width(), extent);
-    let view = nori_ui::ScrollView::new(nav).scrolled(search_scroll);
-    view.clip(ui, |ui, _| {
+    view.scrolled(search_scroll).clip(ui, |ui, _| {
         if searching {
             if results.is_empty() {
                 ui.draw(Label::new("No results found"), nav);
@@ -650,13 +644,29 @@ fn draw_sidebar(
             }
         }
     });
-    let viewport = Rect::from_xywh(
-        navigation.left(),
-        nav.top(),
-        navigation.width(),
-        nav.height(),
-    );
-    nori_ui::ScrollView::new(viewport).paint_overlay(ui, search_scroll);
+    view.paint_overlay(ui, search_scroll);
+    if let Some((entry, field)) = pinned {
+        // Paint the field over the soft edge and keep it before rows in tab order.
+        let first = ui.controls.targets().iter().count();
+        show_field(ui, entry, field);
+        if ui.is_interactive() {
+            header_focus(&mut dialog.focus_order, ui, first);
+        }
+    }
+    if ui.is_interactive() {
+        for index in 0..count {
+            let top = index as f32 * stride;
+            crate::app::push_focus(
+                &mut dialog.focus_order,
+                if searching {
+                    Action::SettingsSearchResult(index)
+                } else {
+                    Action::Choice(index)
+                },
+                Some(top..top + height),
+            );
+        }
+    }
 }
 
 fn draw_sidebar_page(
@@ -677,11 +687,12 @@ fn draw_sidebar_page(
     ui.draw(item, slot);
 }
 
-fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
+fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>, first: usize) {
     focus_order.extend(
         ui.controls
             .targets()
             .iter()
+            .skip(first)
             .filter(|t| !t.disabled)
             .map(|t| FocusTarget {
                 action: t.action,
@@ -911,12 +922,12 @@ fn group_draft_revision(
         })
 }
 
-fn draw_page(
+fn draw_sheet_page(
     dialog: &mut Dialog,
     ui: &mut Ui<'_>,
+    bounds: Rect,
     content: Rect,
     edge_insets: [f32; 2],
-    bar_insets: [f32; 2],
     appearance: Appearance,
     footer_action: bool,
 ) {
@@ -949,8 +960,10 @@ fn draw_page(
     };
     let view = nori_ui::ScrollView::new(content)
         .padding(vec2(side_padding, 0.0))
-        .edge_insets(edge_insets[0], edge_insets[1])
-        .scrollbar_insets(bar_insets[0], bar_insets[1]);
+        .edge_insets(edge_insets[0], edge_insets[1]);
+    let [top, bottom] =
+        sheet_scrollbar_insets(view.safe_viewport(), bounds, ui.colors().dialog_radius);
+    let view = view.scrollbar_insets(top, bottom);
     let viewport = view.content;
     let heading = FontId::body().semibold();
     let row_group = panel_group(theme, form);
@@ -990,7 +1003,7 @@ fn draw_page(
         .groups;
     let retained = focus_order.len();
     if focus_order.is_empty() && ui.is_interactive() {
-        header_focus(focus_order, ui);
+        header_focus(focus_order, ui, 0);
     }
     let mut group_heights = ui.scratch.vec();
     let mut height = bottom_padding + page_padding;

@@ -5,8 +5,12 @@ float3 half_channels(float3 value) {
     return asfloat((bits + 0xfffu + ((bits >> 13u) & 1u)) & 0xffffe000u);
 }
 
+float half_value(float value) {
+    return half_channels(float3(value)).x;
+}
+
 float4 half_rgba(float4 color) {
-    return float4(half_channels(color.rgb), half_channels(color.aaa).x);
+    return float4(half_channels(color.rgb), half_value(color.a));
 }
 
 struct Vertex {
@@ -102,20 +106,24 @@ float corner_profile(float t) {
     return (((-0.926054 * t + 3.15601) * t - 3.64122) * t + 1.26803) * t + 0.268531;
 }
 
+float capsule_radius(float t) {
+    return 1.0 / (1.0 - t * t * corner_profile(t));
+}
+
 // Core Animation uses an image coverage pass for solid capsule fills.
 // Its normalized distance is rounded before taking screen derivatives.
 float capsule_coverage(float2 uv, float2 mix) {
     let u = abs(uv);
     let t = min(u.x, u.y) / max(max(u.x, u.y), 1e-5);
-    let profile = length(u) + 1.0 - 1.0 / (1.0 - t * t * corner_profile(t));
+    let profile = length(u) + 1.0 - capsule_radius(t);
     // Both constants are rounded independently to float, before subtraction.
     let circular = length(max(u * CORNER_SPAN - 0.528665, 0.0)) / CORNER_SPAN
                    + (1.0 - 1.0 / CORNER_SPAN);
     let normalized = lerp(profile, circular, u.y > u.x ? mix.x : mix.y);
-    let d = half_channels(float3(normalized - 1.0)).x;
+    let d = half_value(normalized - 1.0);
     let aa = fwidth(1.0 + d);
     let alpha = saturate(0.5 - d / max(aa, 1e-4));
-    return half_channels(float3(alpha)).x;
+    return half_value(alpha);
 }
 
 // Continuous corners turn before the nominal circular arc. Long controls
@@ -152,7 +160,7 @@ float capsule_edge(float2 p, float2 extent) {
     let sdf = glass_profile(p, extent, r, true);
     let span = CORNER_SPAN * r;
     let normalized = lerp(length(sdf.xy) - r, sdf.z, blend) / span;
-    return half_channels(float3(normalized)).x * span;
+    return half_value(normalized) * span;
 }
 
 // A rounded pointer joins the panel with two concave shoulders. The

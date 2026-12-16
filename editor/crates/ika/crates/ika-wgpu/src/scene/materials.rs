@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use wgpu::{BufferBindingType, ShaderStages};
 
 mod presets;
-pub use presets::{Eggshell, Glass, Hatches, Marble, Paper, Popover, Ripple};
+pub use presets::{EdgePocket, Eggshell, Glass, Hatches, Marble, Paper, Popover, Ripple};
 
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<SurfaceUniforms>();

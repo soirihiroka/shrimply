@@ -87,9 +87,12 @@ float4 sample_pill_dispersed(
 }
 
 // Circular section of the bevel. The tangent reaches zero at its inner edge.
-float glass_falloff(float inset, float height) {
-    let t = saturate(inset / max(height, 1e-5));
-    return 1.0 - sqrt(t * (2.0 - t));
+float glass_falloff(float inset, float height, bool round_arc = false) {
+    let h = max(height, 1e-5);
+    let t = round_arc ? half_value(saturate(half_value(inset) * half_value(1.0 / h))) : saturate(inset / h);
+    let arc = round_arc ? half_value(t * half_value(2.0 - t)) : t * (2.0 - t);
+    let root = sqrt(arc);
+    return 1.0 - (round_arc ? half_value(root) : root);
 }
 
 // The key and fill face opposite directions along the vertical axis.
@@ -334,7 +337,8 @@ float4 handle_ray(HandleLens lens, float2 pixel, float2 p, float2 grad, float d,
     float4 source = frosted_backdrop(pixel);
     if (inner > 0.0) {
         let height = toggle ? 0.2 * lens.radius : 0.36 * (param(1u).z > 0.0 ? param(1u).z : lens.radius);
-        let bend = abs(lens.refraction) * glass_falloff(d, height);
+        // Match the half-precision significand at each step of the slider arc.
+        let bend = abs(lens.refraction) * glass_falloff(d, height, !toggle);
         let offset = -grad * (bend / unit);
         if (inner < 1.0 && (toggle || d < 0.0) && handle_contains(lens, p)) {
             let falloff = toggle ? glass_falloff(d, 2.0 * lens.radius) : 1.0 - inner;
@@ -361,7 +365,9 @@ float4 handle_ray(HandleLens lens, float2 pixel, float2 p, float2 grad, float d,
         }
         source = lerp(source, ray, inner);
     }
-    source.rgb *= handle_shadow(lens, p);
+    // The background pass stores the mixed face in half precision.
+    // Defer output rounding until the rim lighting is applied.
+    source.rgb = half_channels(source.rgb) * handle_shadow(lens, p);
     // Two opposed horizontal lights share a flat plateau near the crest.
     let bias = (0.300048828125 / 1.5) * max(1.0, 0.5 + abs(grad.x) / unit);
     source.rgb *= 1.0 - bias * outer * (1.0 - inner) * (3.0 - 2.0 * source.rgb / max(source.a, 1e-5));
@@ -467,9 +473,9 @@ float4 scrim_layer(float4 dst, float4 ink, bool grouped) {
     if (grouped) {
         let src = half_rgba(float4(ink.rgb, alpha));
         return half_rgba(float4(half_channels(src.rgb * src.a), src.a)
-                       + dst * half_channels(1.0 - src.aaa).x);
+                       + dst * half_value(1.0 - src.a));
     }
-    let rgb = half_channels(ink.rgb * alpha + half_channels(dst.rgb) * half_channels(float3(1.0 - alpha)));
+    let rgb = half_channels(ink.rgb * alpha + half_channels(dst.rgb) * half_value(1.0 - alpha));
     return round(float4(rgb, alpha + dst.a * (1.0 - alpha)) * 255.0) / 255.0;
 }
 
@@ -481,31 +487,9 @@ float4 material(SurfaceInput input) {
     let abs_refraction = abs(refraction);
     let size = input.bounds.zw - input.bounds.xy;
     let flags = param(2u);
-    if (flags.x == 5.0) {
-        let original = backdrop(input.pixel);
-        let grouped = flags.y < 1.0;
-        let base = scrim_layer(grouped ? float4(0.0) : original, tint, grouped);
-        let adapted = scrim_layer(base, options, grouped);
-        float4 dimmed = scrim_layer(adapted, param(3u), grouped);
-        if (grouped) {
-            let opacity = half_channels(round(flags.yyy * 255.0) / 255.0).x;
-            let src = half_rgba(dimmed * opacity);
-            dimmed = half_rgba(src + half_rgba(original) * half_channels(1.0 - src.aaa).x);
-        }
-        return float4(dimmed.rgb / max(dimmed.a, 1e-5), dimmed.a);
-    }
-    let strength = clamp(flags.z, 0.0, 1.0);
-
-    let half_size = 0.5 * size;
-    let p = input.local - 0.5 * (input.bounds.xy + input.bounds.zw);
-
-    if (flags.x < 0.0) {
-        let padding = -flags.x;
-        return interactive_glass(input, p, half_size - padding, tint);
-    }
-
-    // macOS NSScrollPocket mode (flags.w = +1 top edge, -1 bottom edge):
-    // smooth vertical mask blending sharp backdrop -> Gaussian blur + soft veil.
+    let strength = saturate(flags.z);
+    // Positive for the top edge, negative for the bottom. Fixed bars stay
+    // frosted all the way to the divider.
     if (abs(flags.w) > 0.5) {
         let h = max(size.y, 1e-5);
         let raw_t = flags.w > 0.0
@@ -515,14 +499,38 @@ float4 material(SurfaceInput input) {
         // Soft pockets already vary sigma in both Gaussian passes. The
         // separate background replay starts half a point inside the mask.
         let soft = flags.y > 0.0;
-        let blur_fade = soft ? 1.0 : smoothstep(0.0, 0.78, t) * strength;
-        let veil_fade = (soft ? saturate((t * h - 0.5) / flags.y) : smoothstep(0.0, 1.0, t)) * strength;
+        let hard = abs(flags.w) > 1.5;
+        let blur_fade = hard ? strength : soft ? 1.0 : smoothstep(0.0, 0.78, t) * strength;
+        let veil_fade = hard ? strength
+            : (soft ? saturate((t * h - 0.5) / flags.y) : smoothstep(0.0, 1.0, t)) * strength;
         let sharp = backdrop(input.pixel);
         let blurred = blur > 0.0 ? frosted_backdrop(input.pixel) : sharp;
         let mixed = lerp(sharp, blurred, blur_fade);
         let veil_a = tint.a * veil_fade;
         let result = float4(tint.rgb * veil_a, veil_a) + mixed * (1.0 - veil_a);
         return float4(result.rgb / max(result.a, 1e-5), result.a);
+    }
+
+    if (flags.x == 5.0) {
+        let original = backdrop(input.pixel);
+        let grouped = flags.y < 1.0;
+        let base = scrim_layer(grouped ? float4(0.0) : original, tint, grouped);
+        let adapted = scrim_layer(base, options, grouped);
+        float4 dimmed = scrim_layer(adapted, param(3u), grouped);
+        if (grouped) {
+            let opacity = half_value(round(flags.y * 255.0) / 255.0);
+            let src = half_rgba(dimmed * opacity);
+            dimmed = half_rgba(src + half_rgba(original) * half_value(1.0 - src.a));
+        }
+        return float4(dimmed.rgb / max(dimmed.a, 1e-5), dimmed.a);
+    }
+
+    let half_size = 0.5 * size;
+    let p = input.local - 0.5 * (input.bounds.xy + input.bounds.zw);
+
+    if (flags.x < 0.0) {
+        let padding = -flags.x;
+        return interactive_glass(input, p, half_size - padding, tint);
     }
 
     let continuous = options.w > 0.5;

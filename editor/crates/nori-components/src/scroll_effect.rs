@@ -162,15 +162,13 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for ScrollViewEff
             return;
         };
         let clipped = frame.painter.with_clip_rect(bounds);
-        frame.controls.animating |= refreshing;
         let (elapsed, pull_refresh) = self
             .animation
             .unwrap_or_else(|| (activity_elapsed(), false));
         if matches!(glyph, RefreshGlyph::RadialBars) {
             let center = vec2(bounds.center().x, bounds.top() + travel * 0.5);
             if pull_refresh || refreshing && self.animation.is_some() {
-                frame.controls.animating = true;
-                crate::spinner::refresh_wheel(
+                let next = crate::spinner::refresh_wheel(
                     clipped.canvas(),
                     center,
                     diameter,
@@ -179,7 +177,15 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for ScrollViewEff
                     self.speed,
                     self.exit_elapsed,
                 );
+                if let Some(wait) = next {
+                    frame
+                        .controls
+                        .redraw_at(nori::animation::Instant::now() + wait);
+                } else {
+                    frame.controls.animating = true;
+                }
             } else {
+                frame.controls.animating |= refreshing;
                 crate::spinner::draw_radial_bars(
                     clipped.canvas(),
                     center,
@@ -191,6 +197,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for ScrollViewEff
             }
             return;
         }
+        frame.controls.animating |= refreshing;
         let center = vec2(bounds.center().x, bounds.top() + travel - diameter * 0.5);
         if matches!(glyph, RefreshGlyph::Expressive) {
             clipped.canvas().circle(center, diameter * 0.5, surface);

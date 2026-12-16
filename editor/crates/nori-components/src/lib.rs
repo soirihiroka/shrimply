@@ -63,6 +63,7 @@ pub use composition::{
     Theme, View, icon,
 };
 pub use dropdown::{Dropdown, DropdownItems, DropdownOption, DropdownState};
+pub use ika::gpu::scene::materials::EdgePocket as ScrollEdgeStyle;
 pub use label::{Label, Readout};
 pub use list_item::ListItem;
 pub use modal::{BackPreview, Modal, ModalState};

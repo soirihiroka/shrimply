@@ -6,6 +6,7 @@ use ika::{
 };
 
 use super::canvas::{Affine2, Color, Rect, Vec2, ika_rect, vec2};
+use crate::math::{SPOKES, radial_alpha, radial_phase};
 
 /// Indeterminate activity that only requests animation while mounted.
 pub struct Spinner(pub Duration);
@@ -40,12 +41,10 @@ impl<A: Copy + Eq + std::hash::Hash, T: crate::Theme> crate::Component<A, T> for
         }
         let style = frame.theme.spinner_style();
         if style == nori_theme::SpinnerStyle::Radial {
-            // 24 discrete steps over 0.8s (30 Hz): wake on the next step instead of 120 Hz.
-            const STEP_NS: u128 = 33_333_333;
-            let rem = STEP_NS - (self.0.as_nanos() % STEP_NS);
+            let (_, wait) = radial_phase(self.0);
             frame
                 .controls
-                .redraw_at(nori::animation::Instant::now() + Duration::from_nanos(rem as u64));
+                .redraw_at(nori::animation::Instant::now() + wait);
         } else {
             frame.controls.animating = true;
         }
@@ -128,7 +127,7 @@ pub fn draw(canvas: &Canvas, bounds: Rect, color: Color, elapsed: Duration) {
 /// macOS 27 SwiftUI `ProgressView()` / `NSProgressIndicator` 8-spoke radial spinner:
 /// - 8 capsule spokes (45 deg apart)
 /// - width = 0.125 * D, outer tip = 1.00 * R, inner tip = 0.41 * R
-/// - 0.8s cycle stepping in 24 discrete frames with exact linear per-spoke alpha fade.
+/// - 0.8s cycle with 24 discrete crossfade frames.
 ///
 /// When `pull_reveal` is `Some((reveal, armed))`, reveals spokes sequentially for pull-to-refresh.
 pub fn draw_radial_bars(
@@ -139,9 +138,7 @@ pub fn draw_radial_bars(
     elapsed: Duration,
     pull_reveal: Option<(f32, bool)>,
 ) {
-    // Match CUIIndeterminateProgressAnimation: 24 steps over 0.8s.
-    let step = (elapsed.as_secs_f32() / 0.8).fract() * 24.;
-    let head = step.floor() / 3.;
+    let (head, _) = radial_phase(elapsed);
     let spoke = if pull_reveal.is_some() {
         refresh_spoke(diameter, canvas.pixel_scale().x)
     } else {
@@ -154,13 +151,10 @@ pub fn draw_radial_bars(
             let opacity = if armed { 1. } else { reveal };
             opacity * (1. - (1. - opacity) * index).max(0.)
         } else {
-            let age = (head - index).rem_euclid(SPOKES);
-            0.10 + 0.46 * (1.0 - age / SPOKES)
+            radial_alpha(head, index)
         }
     });
 }
-
-const SPOKES: f32 = 8.;
 
 // The 2× and 3× wheels have 7 and 11 pixel spokes. Their leading
 // edges snap before replication, so odd widths rotate half a pixel
@@ -185,13 +179,9 @@ pub(crate) fn refresh_wheel(
     elapsed: Duration,
     speed: f32,
     exit_elapsed: Option<Duration>,
-) {
+) -> Option<Duration> {
     let fade = nori_theme::RefreshIndicator::turn(elapsed, speed);
-    let head = if exit_elapsed.is_some() {
-        0.
-    } else {
-        (elapsed.subsec_millis() / 125) as f32
-    };
+    let (head, wait) = radial_phase(elapsed);
     let exit = exit_elapsed.map_or(0., |t| nori_theme::refresh_spin_progress(t, true));
     let angle = (std::f32::consts::PI - 0.01) * (fade + exit);
     let spoke = refresh_spoke(diameter, canvas.pixel_scale().x);
@@ -204,10 +194,16 @@ pub(crate) fn refresh_wheel(
         center,
     ));
     draw_spokes(canvas, Vec2::ZERO, diameter, color, spoke, angle, |index| {
-        let step = (index - head).rem_euclid(SPOKES);
-        crate::math::lerp(1., 0.08 * step, fade)
+        let alpha = if exit_elapsed.is_some() {
+            0.08 * index
+        } else {
+            radial_alpha(head, index)
+        };
+        crate::math::lerp(1., alpha, fade)
     });
     canvas.restore();
+    // After the spring settles, the only motion is the 30 Hz spoke cycle.
+    (fade == 1. && exit_elapsed.is_none()).then_some(wait)
 }
 
 fn draw_spokes(

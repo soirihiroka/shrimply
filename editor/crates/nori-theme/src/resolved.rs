@@ -231,7 +231,9 @@ impl ResolvedTheme {
         if self.active_window {
             self.control_accent()
         } else {
-            self.palette.foreground.with_alpha(12. / 255.)
+            self.palette
+                .foreground
+                .with_alpha(crate::math::GLASS_INACTIVE_ALPHA)
         }
     }
 

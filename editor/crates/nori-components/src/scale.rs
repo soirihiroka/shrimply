@@ -217,22 +217,20 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         bounds: Rect,
         state: ButtonState,
     ) -> Option<(Rect, ScaleStyle)> {
-        let motion = frame.theme.button_appearance().spatial_timing;
-        let lift = if matches!(
+        let ((press, growth, rail), hover) = if matches!(
             frame.theme.scale_style(0., 0.).detail,
             ThumbDetail::Glass(_)
         ) {
-            if state.pressed {
-                nori_theme::GLASS_LIFT_IN
-            } else {
-                nori_theme::GLASS_LIFT
-            }
+            (
+                frame.slider_lift(self.action, self.label, state.pressed),
+                f32::from(state.hovered),
+            )
         } else {
-            motion
+            let motion = frame.theme.button_appearance().spatial_timing;
+            let (_, press, hover) = frame.control_motion(self.action, self.label, state, motion);
+            ((press, press, press), hover)
         };
-        let (_, press, hover) =
-            frame.control_transitions(self.action, self.label, state, [motion, lift, motion]);
-        let style = frame.theme.scale_style(hover.clamp(0., 1.), press.max(0.));
+        let style = frame.theme.scale_style(hover.clamp(0., 1.), growth.max(0.));
         let vertical = self.axis == Axis::Vertical;
         let orient = |along, across| {
             if vertical {
@@ -272,12 +270,12 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             );
             // Odd pixel diameters lift half a pixel toward the trailing edge.
             let half = orient(glass.expanded.x, glass.expanded.y) * pixels * 0.5;
-            let lift = press.clamp(0., 1.);
-            let offset = (half.round() - half) * lift / pixels;
+            let offset = (half.round() - half) * growth / pixels;
             // The lifted contour stays one point wide as the face squeezes.
-            let face = style.size - Vec2::splat(2. * lift);
+            let face = style.size - Vec2::splat(2. * growth);
+            let outer = style.size + Vec2::splat(2. * (press - growth));
             let stretch = vec2(1., -1.) * motion.stretch;
-            (fill, at(center) + offset, style.size + face * stretch)
+            (fill, at(center) + offset, outer + face * stretch)
         } else {
             let extent = inset + ((length - 2. * inset) * self.fraction).floor();
             (extent, at(extent), style.size)
@@ -307,19 +305,22 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let thumb = Rect::from_center_size(center, size);
         let radius = size.min_element() * 0.5;
         if let ThumbDetail::Glass(glass) = style.detail {
-            let handle = GlassHandle::new(glass, style.thumb, press).theme(&frame.theme);
+            let handle = GlassHandle::new(glass, style.thumb, press)
+                .growth(growth)
+                .theme(&frame.theme);
             let canvas = painter.canvas();
             canvas.continuous_capsule(
                 ika_rect(bar_rect(style.track_inset, length - style.track_inset)),
                 style.track,
             );
             if extent > style.track_inset {
-                handle.paint_track(
+                GlassHandle::paint_track(
                     canvas,
                     bar_rect(style.track_inset, extent),
                     style.track,
                     style.highlight,
                     frame.theme.window_active(),
+                    rail,
                 );
             }
             handle.paint(canvas, thumb, 1.);

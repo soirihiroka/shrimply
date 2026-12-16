@@ -6,19 +6,27 @@ pub struct GlassHandle {
     style: GlassHandleStyle,
     thumb: Color,
     lift: f32,
+    growth: f32,
     settings: GlassSettings,
     dark: bool,
 }
 
 impl GlassHandle {
     pub fn new(style: GlassHandleStyle, thumb: Color, press: f32) -> Self {
+        let lift = press.clamp(0., 1.);
         Self {
             style,
             thumb,
-            lift: press.clamp(0., 1.),
+            lift,
+            growth: lift,
             settings: GlassSettings::default(),
             dark: false,
         }
+    }
+
+    pub(crate) fn growth(mut self, growth: f32) -> Self {
+        self.growth = growth;
+        self
     }
 
     pub fn settings(mut self, settings: GlassSettings) -> Self {
@@ -32,14 +40,14 @@ impl GlassHandle {
     }
 
     pub(crate) fn paint_track(
-        &self,
         canvas: &ika::gpu::canvas::Canvas,
         rect: Rect,
         neutral: Color,
         accent: Color,
         active: bool,
+        lift: f32,
     ) {
-        for layer in nori_theme::glass_track_layers(neutral, accent, active, self.lift) {
+        for layer in nori_theme::glass_track_layers(neutral, accent, active, lift) {
             canvas.continuous_capsule(ika_rect(rect), layer);
         }
     }
@@ -49,6 +57,7 @@ impl GlassHandle {
             style,
             thumb,
             lift,
+            growth,
             settings,
             dark,
         } = self;
@@ -58,7 +67,7 @@ impl GlassHandle {
         let lifted = lift > 0.001;
         if lifted {
             let radius = lens.size().min_element() * 0.5;
-            let rim = scale.min(radius) * lift;
+            let rim = scale.min(radius) * growth;
             let shadow = if style.refraction < 0. {
                 0.1
             } else if dark {
@@ -69,7 +78,7 @@ impl GlassHandle {
             // The slider's optical parameters follow the unstrained face,
             // even when drag inertia stretches its painted bounds.
             let optical_radius = if style.refraction > 0. {
-                style.size(lift).min_element() * 0.5 * scale - rim
+                style.size(growth).min_element() * 0.5 * scale - rim
             } else {
                 radius - rim
             };

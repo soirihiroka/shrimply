@@ -24,9 +24,9 @@ use nori_components::{
     AlertDialog, Button, ButtonStyle, CheckButton, ComboRow, ControlEvent, Controls, Dispatch,
     Dropdown, DropdownOption, DropdownState, Expander, Frame, Icon, Label, ListItem, Modal,
     ModalState, Pointer, Progress, PropertyLayout, PropertyRow, Readout, RecycledList,
-    ResolvedTheme, Role, RowGroup, ScrollView, ScrollViewEffects, Sheet, SheetResponse,
-    SidebarItem, SpinRow, Spinner, SplitView, Style, Switch, TextField, Theme, ToggleGroup,
-    ToolRail, ValueRow,
+    ResolvedTheme, Role, RowGroup, ScrollEdgeStyle, ScrollView, ScrollViewEffects, Sheet,
+    SheetResponse, SidebarItem, SpinRow, Spinner, SplitView, Style, Switch, TextField, Theme,
+    ToggleGroup, ToolRail, ValueRow,
     button::Radius,
     canvas::{FontId, Rect, Vec2, vec2, with_typography},
     dropdown::DropdownKey,
@@ -290,8 +290,11 @@ impl Gpu {
             &formats,
             wgpu::PresentMode::Fifo,
             None,
-        )?
-        .with_low_latency();
+        )?;
+        // With only two Metal drawables the next acquire can block until a
+        // whole refresh after presentation. Keep FIFO's default queue on Mac.
+        #[cfg(not(target_os = "macos"))]
+        let presenter = presenter.with_low_latency();
         let renderer = GpuRenderer::new(device, queue, presenter.format());
         Ok(Self {
             presenter,
@@ -370,7 +373,7 @@ struct DemoState {
     dropdown: Option<ActiveDropdown>,
     modal: ModalState<ActiveModal>,
     preview: nori::animation::Transition,
-    swipe: nori_components::modal::SheetSwipe,
+    swipe: Option<nori_components::modal::SheetSwipe>,
     refresh_until: Option<Instant>,
     refresh_count: u32,
     scroll_session: nori::input::scroll::ScrollSession,
@@ -436,7 +439,7 @@ impl Default for DemoState {
             dropdown: None,
             modal: ModalState::default(),
             preview: Default::default(),
-            swipe: Default::default(),
+            swipe: None,
             refresh_until: None,
             refresh_count: 0,
             scroll_session: Default::default(),
@@ -639,7 +642,7 @@ impl DemoState {
             return None;
         }
         Some((
-            &mut self.swipe,
+            self.swipe.as_mut()?,
             self.modal.surface?,
             self.sheet_scroll.offset() == 0.,
         ))
@@ -836,7 +839,7 @@ impl DemoState {
             Action::OpenSearchDropdown => self.open_dropdown(DropdownKind::Searchable, action),
             Action::OpenSheet => {
                 self.preview = Default::default();
-                self.swipe = Default::default();
+                self.swipe = None;
                 self.sheet_scroll = VirtualList::default();
                 self.dropdown = None;
                 self.sheet_draft = self.sheet_switches;
@@ -1034,6 +1037,9 @@ impl DemoState {
             0.
         };
         self.controls.begin();
+        if let Some(until) = self.refresh_until {
+            self.controls.redraw_at(until);
+        }
         self.controls.animating |= self.grip.advance(
             Instant::now(),
             f64::from(self.dragging_split),
@@ -1165,7 +1171,10 @@ impl DemoState {
                         };
                         let search_query = search.text().to_owned();
 
-                        ScrollView::new(detail_bounds).padding(vec2(20., 16.)).with_chrome(
+                        ScrollView::new(detail_bounds)
+                            .padding(vec2(20., 16.))
+                            .edge_styles(ScrollEdgeStyle::Hard, ScrollEdgeStyle::Fade)
+                            .with_chrome(
                             ui,
                             scroll,
                             (top_bar_h + search_height, |ui, bar| {
@@ -1401,10 +1410,22 @@ impl DemoState {
                             } else {
                                 420.
                             };
-                            let pull = self.swipe.progress(&mut ui.controls.animating,
-                                sheet_style.navigation, !self.modal.is_open());
-                            let modal = Modal::new(vec2(520., height)).margin(16.).opaque()
-                                .bottom_sheet(pull).back_preview(back);
+                            let natural = vec2(520., height);
+                            let margin = 16.;
+                            let mut modal = Modal::new(natural).margin(margin).opaque();
+                            let compact = if style == Style::LiquidGlass {
+                                size.x < natural.x + 2. * margin
+                                    || size.y < natural.y + ui.controls.modal_top_inset.max(margin)
+                            } else {
+                                (theme.modal_style().bottom_sheet)(size, natural, false).is_some()
+                            };
+                            if compact {
+                                let pull = self.swipe.get_or_insert_default().progress(
+                                    &mut ui.controls.animating, sheet_style.navigation, !self.modal.is_open());
+                                modal = modal.bottom_sheet(pull).back_preview(back);
+                            } else {
+                                self.swipe = None;
+                            }
                             self.modal.show(modal, &mut ui, bounds, pointer, |ui, panel| {
                                 let sheet = Sheet::with_content(
                                     ui,
@@ -3244,9 +3265,7 @@ impl ApplicationHandler<HostEvent> for App {
                 canvas.restore();
 
                 // Arm the next vsync before GPU submission can block on the swapchain.
-                let animate = self.state.controls.animating
-                    || self.state.refreshing()
-                    || self.touch.scroll.animating();
+                let animate = self.state.controls.animating || self.touch.scroll.animating();
                 if animate {
                     self.request_redraw();
                 }

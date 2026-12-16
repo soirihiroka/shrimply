@@ -1,5 +1,6 @@
 use crate::{
-    AutoScroll, Component, Frame, ScrollAxes, ScrollView, ScrollViewEffects, Theme, VirtualList,
+    AutoScroll, Component, Frame, ScrollAxes, ScrollEdgeStyle, ScrollView, ScrollViewEffects,
+    Theme, VirtualList,
     canvas::{Rect, vec2},
     math::{square_at, transform_rect},
 };
@@ -168,96 +169,107 @@ impl ScrollView {
         self.indicator(ui, list);
     }
 
-    /// Soft Liquid Glass edge pocket over top/bottom under-chrome bands when
-    /// scrolled content passes underneath floating headers or footers.
+    /// Draw after the moving rows and before the fixed controls.
     pub fn paint_edge_effects<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
         list: &VirtualList,
     ) {
-        let [top, bottom] = self.edge_insets;
-        if (top <= 0. && bottom <= 0.) || !ui.theme.header_style().glass_actions {
+        if self.edge_insets == [0., 0.]
+            || self.viewport.width() <= 0.
+            || !ui.theme.header_style().glass_actions
+        {
             return;
         }
-        let in_modal = ui.controls.in_modal();
-        let reduce = ui.theme.glass_settings().reduce_transparency;
-        let frost = ui.theme.glass_settings().tint.clamp(0., 1.);
+        let glass = ui.theme.glass_settings();
+        let frost = glass.tint.clamp(0., 1.);
         let bg = if self.sidebar {
             ui.colors().sidebar
-        } else if in_modal {
+        } else if ui.controls.in_modal() {
             ui.colors().panel
         } else {
             ui.colors().background
         };
         let offset = list.displaced_offset(ui.theme.scroll_behavior());
-        // NSScrollPocket's soft mask extends 10 pt beyond the caption.
-        // Its background replay and blur radius ramp over separate 30 pt spans.
-        let soft = self.sidebar.then_some([10., 30.]);
-        let paint_band = |band: Rect, top_edge: bool, strength: f32| {
-            if strength <= 0.001 || band.height() <= 0. || band.width() <= 0. {
-                return;
+        let canvas = ui.painter.canvas();
+        let scale = canvas.pixel_scale();
+        let blur = !glass.reduce_transparency && ui.theme.glass_style().is_some();
+        let mut available = self.viewport.height();
+        for (i, style) in self.edge_styles.into_iter().enumerate() {
+            let inset = self.edge_insets[i];
+            if inset <= 0. || available <= 0. {
+                continue;
             }
-            let veil_alpha = if reduce || in_modal {
-                0.96
-            } else if self.sidebar {
-                0.85
-            } else {
-                0.14 + 0.22 * frost
+            let top = i == 0;
+            let overlap = match style {
+                ScrollEdgeStyle::Soft { overlap, .. } => overlap,
+                _ => 0.,
             };
-            let sigma = if !reduce && !in_modal && ui.theme.glass_style().is_some() {
-                let radius = if self.sidebar { 2. } else { 4.5 + 3.0 * frost };
-                radius * strength * ui.painter.canvas().pixel_scale().x
-            } else {
-                0.
-            };
-            if sigma <= 0. {
-                let solid = bg.alpha_multiply(veil_alpha * strength);
-                let clear = bg.with_alpha(0.);
-                let stops = if top_edge {
-                    [(0., solid), (1., clear)]
-                } else {
-                    [(0., clear), (1., solid)]
-                };
-                ui.painter
-                    .linear_gradient(band, true, ika::draw::Corners::Round(0.), stops);
-                return;
+            let height = (inset + overlap.max(0.)).min(available);
+            available -= height;
+            let distance = if top { offset } else { list.limit() - offset };
+            if distance <= 0. {
+                continue;
             }
+            // Even a short list can put text behind a fixed title or button.
+            let hard = style == ScrollEdgeStyle::Hard;
+            let strength = if hard {
+                1.
+            } else {
+                (distance / height.min(20.)).min(1.)
+            };
+            let y = if top {
+                self.viewport.top()
+            } else {
+                self.viewport.bottom() - height
+            };
+            let band = crate::math::hbar(self.viewport, y, height);
             let corners = ika::draw::Corners::Round(0.);
-            let pocket = ika::gpu::scene::materials::Glass {
-                tint: bg.alpha_multiply(veil_alpha),
-                blur: sigma,
-                refraction: 0.,
-                corners,
-            };
-            ui.painter.canvas().material(
-                crate::canvas::ika_rect(band),
-                corners,
-                pocket.edge_pocket(top_edge, strength, soft),
-            );
-        };
-        let vh = self.viewport.height();
-        let [top, bottom] = [top, bottom].map(|height| match soft {
-            Some([overlap, _]) if height > 0. => height + overlap,
-            _ => height,
-        });
-        let top_h = top.min(vh);
-        let bottom_h = bottom.min((vh - top_h).max(0.));
-        if top_h > 0. {
-            let strength = (offset / top_h.min(20.)).clamp(0., 1.);
-            paint_band(
-                crate::math::hbar(self.viewport, self.viewport.top(), top_h),
-                true,
-                strength,
-            );
-        }
-        if bottom_h > 0. {
-            let remaining = (list.limit() - offset).max(0.);
-            let strength = (remaining / bottom_h.min(20.)).clamp(0., 1.);
-            paint_band(
-                crate::math::hbar(self.viewport, self.viewport.bottom() - bottom_h, bottom_h),
-                false,
-                strength,
-            );
+            if blur {
+                let radius = 4.5 + 3. * frost;
+                let (veil, radius) = match style {
+                    ScrollEdgeStyle::Hard => (0.5 + 0.22 * frost, radius),
+                    ScrollEdgeStyle::Soft { .. } => (0.85, 2.),
+                    ScrollEdgeStyle::Fade => (0.14 + 0.22 * frost, radius),
+                };
+                let pocket = ika::gpu::scene::materials::Glass {
+                    tint: bg.alpha_multiply(veil),
+                    blur: radius * strength * scale.x,
+                    refraction: 0.,
+                    corners,
+                };
+                canvas.material(
+                    crate::canvas::ika_rect(band),
+                    corners,
+                    pocket.edge_pocket(top, strength, style),
+                );
+            } else if style != ScrollEdgeStyle::Fade && inset >= height {
+                ui.painter.rect_filled(band, 0., bg.with_alpha(1.));
+            } else {
+                // Without blur, keep the pinned field opaque. Only fade the
+                // overlap extending into the scrollable rows.
+                let (stop, solid) = if overlap > 0. {
+                    (inset / height, bg.with_alpha(1.))
+                } else {
+                    (0., bg.alpha_multiply(0.96 * strength))
+                };
+                let clear = bg.with_alpha(0.);
+                let stops = if top {
+                    [(stop, solid), (1., clear)]
+                } else {
+                    [(0., clear), (1. - stop, solid)]
+                };
+                ui.painter.linear_gradient(band, true, corners, stops);
+            }
+            if hard {
+                let pixel = scale.y.recip();
+                let y = if top {
+                    band.bottom() - pixel
+                } else {
+                    band.top()
+                };
+                ui.divider(crate::math::hbar(band, y, pixel), false);
+            }
         }
     }
 

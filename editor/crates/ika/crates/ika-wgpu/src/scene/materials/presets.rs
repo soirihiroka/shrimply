@@ -14,6 +14,17 @@ fn material(
     }
 }
 
+/// How a scrolling surface meets stationary chrome.
+#[derive(Clone, Copy, PartialEq)]
+pub enum EdgePocket {
+    /// Uniform frost through the edge of a fixed bar.
+    Hard,
+    /// Gradually vary blur and tint beyond the edge, in logical points.
+    Soft { overlap: f32, ramp: f32 },
+    /// Fade a floating bar into the content within its own bounds.
+    Fade,
+}
+
 /// A translucent lens over the current 2D layer. Gaussian standard deviation
 /// and maximum refraction displacement use destination pixels.
 #[derive(Clone, Copy)]
@@ -144,21 +155,19 @@ impl Glass {
         m
     }
 
-    /// Smoothly feathered vertical edge pocket (macOS `NSScrollPocket`):
-    /// transitions seamlessly from sharp backdrop at the inner edge to blurred + veiled under chrome.
-    pub fn edge_pocket(
-        self,
-        top: bool,
-        strength: f32,
-        soft: Option<[f32; 2]>,
-    ) -> Material<'static> {
+    /// The sign selects the edge. A magnitude of two keeps the band uniform.
+    pub fn edge_pocket(self, top: bool, strength: f32, style: EdgePocket) -> Material<'static> {
         let mut m = self.material();
-        let [overlap, ramp] = soft.unwrap_or_default();
+        let (overlap, ramp, mode) = match style {
+            EdgePocket::Hard => (0., 0., 2.),
+            EdgePocket::Soft { overlap, ramp } => (overlap, ramp, 1.),
+            EdgePocket::Fade => (0., 0., 1.),
+        };
         m.inputs[2] = [
             overlap,
             ramp,
             strength.clamp(0., 1.),
-            if top { 1. } else { -1. },
+            if top { mode } else { -mode },
         ];
         m
     }

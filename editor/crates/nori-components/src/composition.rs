@@ -86,6 +86,7 @@ pub struct ScrollView {
     pub(crate) edge_insets: [f32; 2],
     pub(crate) bar_insets: [f32; 2],
     pub(crate) sidebar: bool,
+    pub(crate) edge_styles: [crate::ScrollEdgeStyle; 2],
     stretch: f32,
 }
 
@@ -104,6 +105,7 @@ impl ScrollView {
             edge_insets: [0., 0.],
             bar_insets: [0., 0.],
             sidebar: false,
+            edge_styles: [crate::ScrollEdgeStyle::Hard; 2],
             stretch: 0.,
         }
     }
@@ -112,6 +114,10 @@ impl ScrollView {
     pub fn sidebar(viewport: Rect, top: f32, bottom: f32) -> Self {
         let mut view = Self::new(viewport).edge_insets(top, bottom);
         view.sidebar = true;
+        view.edge_styles = [crate::ScrollEdgeStyle::Soft {
+            overlap: 10.,
+            ramp: 30.,
+        }; 2];
         view
     }
 
@@ -122,6 +128,16 @@ impl ScrollView {
     pub fn padding(mut self, inset: Vec2) -> Self {
         self.padding += inset;
         self.update_content();
+        self
+    }
+
+    /// Choose the treatment of each reserved edge independently of pane placement.
+    pub fn edge_styles(
+        mut self,
+        top: crate::ScrollEdgeStyle,
+        bottom: crate::ScrollEdgeStyle,
+    ) -> Self {
+        self.edge_styles = [top, bottom];
         self
     }
 
@@ -246,10 +262,28 @@ impl Drop for ButtonRecord {
     }
 }
 
+enum ControlMotion {
+    Channels([Transition; 3]),
+    Slider {
+        start: Instant,
+        lift: nori_theme::GlassSliderLift,
+    },
+}
+
+impl ControlMotion {
+    fn slider_press(&mut self, pressed: bool, now: Instant) {
+        if let Self::Slider { start, lift } = self
+            && lift.retarget(pressed, now.saturating_duration_since(*start))
+        {
+            *start = now;
+        }
+    }
+}
+
 struct ControlEntry<A> {
     label: Option<Rc<str>>,
     button: Option<ButtonRecord>,
-    motion: Option<[Transition; 3]>,
+    motion: Option<ControlMotion>,
     jelly: Option<Box<crate::math::JellyState>>,
     switch_drag_ended: bool,
     edit: Option<(A, Transition)>,
@@ -739,15 +773,17 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         let slider = self.slider.take().is_some();
         let dragged = self.switch.take().and_then(|s| s.fraction()).is_some();
         if let Some(entry) = previous.and_then(|action| self.entries.get_mut(&(depth, action)))
-            && entry.motion.is_some()
+            && let Some(motion) = &mut entry.motion
         {
+            let now = Instant::now();
+            motion.slider_press(false, now);
             entry.switch_drag_ended = dragged && !cancel;
             if cancel {
                 entry.jelly = None;
             } else if (dragged || slider)
                 && let Some(jelly) = &mut entry.jelly
             {
-                jelly.release(Instant::now(), slider);
+                jelly.release(now, slider);
             }
         }
         if let Some(button) = previous.and_then(|action| self.button_animation_mut(depth, action)) {
@@ -800,6 +836,12 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                     self.release_capture(previous_capture, self.depth, true);
                 }
                 let now = Instant::now();
+                if let Some(motion) = captured
+                    .and_then(|action| self.entries.get_mut(&(self.depth, action)))
+                    .and_then(|e| e.motion.as_mut())
+                {
+                    motion.slider_press(true, now);
+                }
                 // The first spring step includes time since the last idle
                 // frame. SwiftUI discards that interval after one second.
                 let start = if !self.animating
@@ -1476,6 +1518,35 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         (position, press, selection, drag.is_some())
     }
 
+    fn control_entry(&mut self, action: A, label: &str) -> &mut Option<ControlMotion> {
+        let entry = self
+            .controls
+            .entries
+            .entry((self.controls.depth, action))
+            .or_default();
+        entry.sync_label(label);
+        &mut entry.motion
+    }
+
+    pub(crate) fn slider_lift(&mut self, action: A, label: &str, pressed: bool) -> (f32, f32, f32) {
+        let now = Instant::now();
+        let slot = self.control_entry(action, label);
+        let motion = match slot {
+            Some(motion @ ControlMotion::Slider { .. }) => motion,
+            _ => slot.insert(ControlMotion::Slider {
+                start: now,
+                lift: Default::default(),
+            }),
+        };
+        motion.slider_press(pressed, now);
+        let ControlMotion::Slider { start, lift } = motion else {
+            unreachable!()
+        };
+        let (value, growth, fill, running) = lift.sample(now.saturating_duration_since(*start));
+        self.controls.animating |= running;
+        (value, growth, fill)
+    }
+
     fn animate_control(
         &mut self,
         action: A,
@@ -1484,20 +1555,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         targets: [f64; 3],
         timing: [Timing; 3],
     ) -> (f32, f32, f32) {
-        let entry = self
-            .controls
-            .entries
-            .entry((self.controls.depth, action))
-            .or_default();
-        entry.sync_label(label);
-        let channels = entry
-            .motion
-            .get_or_insert_with(|| initial.map(Transition::new));
+        let motion = self.control_entry(action, label);
+        if !matches!(motion, Some(ControlMotion::Channels(_))) {
+            *motion = Some(ControlMotion::Channels(initial.map(Transition::new)));
+        }
+        let Some(ControlMotion::Channels(channels)) = motion else {
+            unreachable!()
+        };
         let now = Instant::now();
+        let mut running = false;
         for ((channel, target), timing) in channels.iter_mut().zip(targets).zip(timing) {
-            self.controls.animating |= channel.advance(now, target, timing);
+            running |= channel.advance(now, target, timing);
         }
         let [a, b, c] = channels.map(|channel| channel.value() as f32);
+        self.controls.animating |= running;
         (a, b, c)
     }
 

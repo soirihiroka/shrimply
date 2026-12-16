@@ -16,7 +16,7 @@ float shadow_edge(float2 p) {
                             : box_edge(p, param(2u), shape.x, shape.w == 1.0);
 }
 
-// Integrate horizontal strips analytically, then sample the short
+// Integrate vertical strips analytically, then sample the long
 // axis of the capsule within the Gaussian's support.
 float capsule_shadow(float2 local, float sigma) {
     let bounds = param(2u);
@@ -27,19 +27,28 @@ float capsule_shadow(float2 local, float sigma) {
         p = p.yx;
     }
     let r = half_size.y;
-    let lo = max(-r, p.y - 3.5 * sigma);
-    let hi = min( r, p.y + 3.5 * sigma);
-    if (lo >= hi || abs(p.x) >= half_size.x + 3.5 * sigma) return 0.0;
-    let step_y = (hi - lo) / 8.0;
+    let lo = max(-half_size.x, p.x - 3.5 * sigma);
+    let hi = min( half_size.x, p.x + 3.5 * sigma);
+    if (lo >= hi || abs(p.y) >= r + 3.5 * sigma) return 0.0;
+    let step_x = (hi - lo) / 8.0;
+    let shoulder = (CORNER_SPAN - 1.0) * r;
+    let blend = saturate((half_size.x - r) / shoulder);
     float mass = 0.0;
     [unroll] for (int i = 0; i < 8; ++i) {
-        let y = lo + (float(i) + 0.5) * step_y;
-        let w = half_size.x - r + sqrt(max(0.0, r * r - y * y));
-        let z = (p.y - y) / sigma;
-        let span = shadow_coverage((p.x - w) / sigma) - shadow_coverage((p.x + w) / sigma);
+        let x = lo + (float(i) + 0.5) * step_x;
+        let dx = abs(x) - half_size.x + r;
+        let arc = max(0.0, dx);
+        let h = sqrt(max(0.0, r * r - arc * arc));
+        // Evaluate the continuous part of the capsule at the circular boundary.
+        let uv = float2(max(0.0, dx + shoulder), h + shoulder);
+        let t = min(1.0, uv.x / uv.y);
+        let distance = length(uv) - CORNER_SPAN * r * capsule_radius(t);
+        let height = dx < h ? h - blend * distance : h;
+        let z = (p.x - x) / sigma;
+        let span = shadow_coverage((p.y - height) / sigma) - shadow_coverage((p.y + height) / sigma);
         mass += span * exp(-0.5 * z * z);
     }
-    return mass * step_y * 0.39894228 / sigma;
+    return mass * step_x * 0.39894228 / sigma;
 }
 
 // Only filled capsules use the backdrop pipeline. Core Animation rounds
@@ -52,7 +61,7 @@ float4 capsule_color(Vertex input, float opacity) {
     let tint = half_rgba(float4(ink.rgb * ink.a, ink.a));
     let src = half_rgba(tint * coverage);
     if (src.a * opacity <= 0.0) discard;
-    let result = half_channels(src.rgb + half_channels(original) * half_channels(1.0 - src.aaa).x);
+    let result = half_channels(src.rgb + half_channels(original) * half_value(1.0 - src.a));
     return float4(lerp(original, result, opacity), src.a * opacity);
 }
 

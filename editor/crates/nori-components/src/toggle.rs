@@ -155,12 +155,13 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
                 if frame.theme.window_active() {
                     canvas.continuous_capsule(ika_rect(track), off.alpha_multiply(1. - amount));
                 }
-                handle.paint_track(
+                GlassHandle::paint_track(
                     canvas,
                     track,
                     off,
                     on.alpha_multiply(amount),
                     frame.theme.window_active(),
+                    press.clamp(0., 1.),
                 );
                 let size = glass.size(press) * scale * stretch;
                 let lens = Rect::from_center_size(thumb_center, size);

@@ -125,15 +125,16 @@ pub(crate) fn ease_in_out(t: f64) -> f64 {
     ))
 }
 
+const SLIDER_DAMPING: f64 = 0.75;
+
 // Slider lift and collapse use the same 300 Hz integrator as button
 // feedback. The measured first five ticks reach 6.124% of full lift.
 pub const GLASS_LIFT: Timing = Timing {
     duration: GLASS_LIFT_SETTLE,
-    easing: |t| glass_progress(GLASS_LIFT_SETTLE.mul_f64(t), GLASS_PERIOD, 0.75),
+    easing: |t| glass_progress(GLASS_LIFT_SETTLE.mul_f64(t), GLASS_PERIOD, SLIDER_DAMPING),
 };
 
-/// A press starts on the first native animation sample. A release
-/// retargets the moving face without waiting for another lift.
+/// Uninterrupted lift from rest. For interactive controls use GlassSliderLift.
 pub const GLASS_LIFT_IN: Timing = Timing {
     duration: GLASS_LIFT_SETTLE.saturating_add(SLIDER_START),
     easing: |t| {
@@ -143,26 +144,177 @@ pub const GLASS_LIFT_IN: Timing = Timing {
                 .mul_f64(t)
                 .saturating_sub(SLIDER_START),
             GLASS_PERIOD,
-            0.75,
+            SLIDER_DAMPING,
         )
     },
 };
+
+/// Native cap opacity and face size usually follow the same spring.
+/// The size can settle earlier, so a late re-grab restarts growth
+/// from rest while the opacity still carries momentum.
+#[derive(Default)]
+pub struct GlassSliderLift {
+    opacity: LiftSpring,
+    face: Option<LiftSpring>,
+    rail: LiftSpring,
+}
+
+impl GlassSliderLift {
+    pub fn retarget(&mut self, pressed: bool, elapsed: Duration) -> bool {
+        if self.opacity.pressed == pressed {
+            return false;
+        }
+        let current = self.face.as_ref().unwrap_or(&self.opacity);
+        // Layer traces show the transform settling around tick 40.
+        // Once it has settled, the next transform starts ten ticks
+        // behind an opacity reversal that is still in flight.
+        let settled = current.face_settled(elapsed);
+        let interrupted = self.opacity.retarget(pressed, elapsed, settled);
+        // The rail starts fading on release even if the cap hasn't moved
+        // yet. Carry the velocity at input time across a quick re-grab.
+        self.rail = LiftSpring {
+            initial: self.rail.state(elapsed),
+            pressed,
+            delay: if pressed && !interrupted {
+                SLIDER_START
+            } else {
+                Duration::ZERO
+            },
+            lead: glass_duration(5),
+            presented: Duration::ZERO,
+        };
+        if !interrupted {
+            self.face = None;
+        } else if settled {
+            self.face = Some(LiftSpring {
+                initial: (f64::from(!pressed), 0.),
+                delay: self.opacity.delay + glass_duration(10),
+                ..self.opacity
+            });
+        } else if let Some(face) = &mut self.face {
+            face.retarget(pressed, elapsed, settled);
+        }
+        true
+    }
+
+    pub fn sample(&mut self, elapsed: Duration) -> (f32, f32, f32, bool) {
+        let (rail, fading) = self.rail.sample(elapsed);
+        // Core Animation interpolates the rail's background alpha and
+        // opacity together. Its slight overshoot is visible on the fill.
+        let base = GLASS_INACTIVE_ALPHA / GLASS_RAIL_ALPHA;
+        let fill = rail.max(0.) * (base + (1. - base) * rail);
+        let (lift, running) = self.opacity.sample(elapsed);
+        let (growth, resizing) = self
+            .face
+            .as_mut()
+            .map_or((lift, false), |face| face.sample(elapsed));
+        let face = self.face.as_ref().unwrap_or(&self.opacity);
+        let settled = face.face_settled(elapsed);
+        let growth = if settled {
+            f32::from(face.pressed)
+        } else {
+            growth.clamp(0., 1.)
+        };
+        (
+            lift.clamp(0., 1.),
+            growth,
+            fill,
+            running || fading || (!settled && resizing),
+        )
+    }
+}
+
+#[derive(Default)]
+struct LiftSpring {
+    initial: (f64, f64),
+    pressed: bool,
+    delay: Duration,
+    lead: Duration,
+    presented: Duration,
+}
+
+impl LiftSpring {
+    fn face_settled(&self, elapsed: Duration) -> bool {
+        glass_ticks(elapsed.max(self.presented).saturating_sub(self.delay)) >= 40
+    }
+
+    fn state(&self, elapsed: Duration) -> (f64, f64) {
+        let target = f64::from(self.pressed);
+        let time = elapsed.saturating_sub(self.delay);
+        if time >= GLASS_LIFT_SETTLE || self.initial == (target, 0.) {
+            (target, 0.)
+        } else {
+            glass_spring(
+                self.initial,
+                target,
+                time,
+                phase_per_tick(GLASS_PERIOD),
+                SLIDER_DAMPING,
+            )
+        }
+    }
+
+    fn retarget(&mut self, pressed: bool, elapsed: Duration, settled: bool) -> bool {
+        // Do not rewind a pose already submitted for display or spend
+        // its presentation lead twice when input arrives between paints.
+        let target = (f64::from(self.pressed), 0.);
+        let interrupted = self.initial != target && elapsed < GLASS_LIFT_SETTLE;
+        self.initial = self.state(elapsed.max(self.presented));
+        // Fit to paired 2×, 60 Hz captures in 300 Hz simulation ticks.
+        // Cold press and idle release start five and eight ticks after paint.
+        // Reversals continue the in-flight sample, with the remaining
+        // presentation lead deducted even across multiple input events.
+        if interrupted {
+            self.presented = self.presented.saturating_sub(elapsed);
+            // After the transform retires, the next input sees only
+            // the display queue, not the preceding reversal's forecast.
+            if settled {
+                self.presented = self.presented.min(glass_duration(7));
+            }
+            self.delay = self.presented;
+            self.lead = glass_duration(if pressed { 20 } else { 17 });
+        } else {
+            // A release with a frame still queued starts about one
+            // refresh earlier than one after the renderer went idle.
+            let queued = self.presented.saturating_sub(elapsed) >= glass_duration(5);
+            self.presented = Duration::ZERO;
+            self.delay = glass_duration(if pressed {
+                14
+            } else if queued {
+                12
+            } else {
+                17
+            });
+            self.lead = glass_duration(9);
+        }
+        self.pressed = pressed;
+        interrupted
+    }
+
+    fn sample(&mut self, elapsed: Duration) -> (f32, bool) {
+        self.presented = self.presented.max(elapsed.saturating_add(self.lead));
+        let state = self.state(self.presented);
+        (state.0 as f32, state != (f64::from(self.pressed), 0.))
+    }
+}
 
 fn glass_progress(elapsed: Duration, period: Duration, damping: f64) -> f64 {
     glass_spring((0., 0.), 1., elapsed, phase_per_tick(period), damping).0
 }
 
 pub(super) const GLASS_RAIL_ALPHA: f32 = 25. / 255.;
+pub(super) const GLASS_INACTIVE_ALPHA: f32 = 12. / 255.;
 
-// Core Animation composites each continuous mask independently. A flat
-// fill with the same center color leaves the curved ends too transparent.
+/// Core Animation composites each continuous mask independently. A flat
+/// fill with the same center color leaves the curved ends too transparent.
+/// The pressed overlay's opacity multiplier can exceed one during slider overshoot.
 pub fn glass_track_layers(
     neutral: panko::Color,
     accent: panko::Color,
     active: bool,
-    lift: f32,
+    opacity: f32,
 ) -> [panko::Color; 4] {
-    let pressed = neutral.alpha_multiply(lift.clamp(0., 1.));
+    let pressed = neutral.alpha_multiply(opacity);
     if active {
         [
             accent,
@@ -183,7 +335,7 @@ pub fn glass_switch_track(
     position: f32,
 ) -> panko::Color {
     let accent = palette.primary.alpha_multiply(position.clamp(0., 1.));
-    glass_track_layers(off, accent, true, lift)
+    glass_track_layers(off, accent, true, lift.clamp(0., 1.))
         .into_iter()
         .fold(off.alpha_multiply(1. - accent.a), |dst, src| {
             src.blend_over::<false>(dst, panko::LayerBlendMode::Normal, src.a)
@@ -250,11 +402,11 @@ fn phase_per_tick(period: Duration) -> f64 {
 
 const SLIDER_PHASE: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const SLIDER_SETTLE: Duration = Duration::from_millis(150);
-// From rest the first visible motion trails an in-flight retarget by
-// about four simulation ticks in paired 2× display captures.
-const SLIDER_START_TICKS: u32 = 4;
-const SLIDER_START: Duration =
-    Duration::from_nanos(SLIDER_START_TICKS as u64 * 1_000_000_000 / GLASS_HZ as u64);
+const SLIDER_START: Duration = glass_duration(4);
+
+const fn glass_duration(ticks: u32) -> Duration {
+    Duration::from_nanos(ticks as u64 * 1_000_000_000 / GLASS_HZ as u64)
+}
 
 /// Residual fraction of a slider step. LiftLayer travels 78.9529% in five
 /// ticks and 97.2041% in ten, independently of control size and lift.
@@ -280,6 +432,7 @@ fn glass_ticks(elapsed: Duration) -> u32 {
 pub struct GlassSliderMotion {
     tick: u32,
     changed: Option<u32>,
+    tracking: bool,
     lag: (f64, f64),
     drive: [Vec2; 3],
     stretch: (f64, f64),
@@ -288,11 +441,20 @@ pub struct GlassSliderMotion {
 
 impl GlassSliderMotion {
     pub fn push(&mut self, delta: f32) {
-        if self.changed.is_none() {
-            self.tick = self.tick.saturating_add(SLIDER_START_TICKS);
+        // LiftLayer accepts a retarget for about 155 ms after a tracking
+        // sample and 185 ms after a start from rest. Coalesce samples
+        // received before the pending step without restarting its clock.
+        if self.changed.is_none_or(|start| self.tick > start) {
+            self.tracking = self.changed.is_some_and(|start| {
+                self.tick - start <= glass_ticks(SLIDER_SETTLE) + if self.tracking { 2 } else { 8 }
+            });
+            self.changed = Some(if self.tracking {
+                self.tick
+            } else {
+                self.tick.saturating_add(3)
+            });
         }
         self.lag.0 += f64::from(delta);
-        self.changed = Some(self.tick);
         // Stretch follows total travel. Pivot changes sign on reversal.
         self.drive[0] += Vec2::new(delta.abs(), delta);
     }
@@ -308,13 +470,16 @@ impl GlassSliderMotion {
         if end <= self.tick {
             return;
         }
-        if self.changed.is_none_or(|last| end - last >= GLASS_HZ) {
+        let Some(start) = self
+            .changed
+            .filter(|&start| end.saturating_sub(start) < GLASS_HZ)
+        else {
             *self = Self {
                 tick: end,
                 ..Self::default()
             };
             return;
-        }
+        };
         // Fit to LiftLayer and CASDFElementLayer step responses over 4–220 pt.
         // Each movement contributes u(1-u) exp(-2u) at normalized age u.
         // Integrate their sum before saturation so coalescing a drag does
@@ -329,8 +494,10 @@ impl GlassSliderMotion {
         // The fitted response starts 5 ms into the drive.
         let mid = Duration::from_millis(5).div_duration_f32(CROSSING);
         let gain = (-2. * mid).exp() * GAIN * travel / LIMIT;
-        for _ in self.tick..end {
-            spring_tick(&mut self.lag, 0., SLIDER_PHASE, 1.);
+        for tick in self.tick..end {
+            if tick >= start {
+                spring_tick(&mut self.lag, 0., SLIDER_PHASE, 1.);
+            }
             // Track the first two moments of the decaying impulse train.
             let force = (*first * (1. - 2. * mid) - *second + *mass * (mid * (1. - mid))) * gain;
             let target = |x: f32| f64::from(LIMIT * x.tanh());
@@ -344,9 +511,13 @@ impl GlassSliderMotion {
     }
 
     pub fn sample(&self) -> Option<(Vec2, f32)> {
-        let age = self.tick - self.changed?;
+        let age = self.tick.saturating_sub(self.changed?);
         let lag = if age >= glass_ticks(SLIDER_SETTLE) {
             0.
+        } else if self.tracking {
+            // A live position spring is already updating at the next
+            // display sample. Predict one refresh without advancing input.
+            glass_spring(self.lag, 0., glass_duration(5), SLIDER_PHASE, 1.).0 as f32
         } else {
             self.lag.0 as f32
         };

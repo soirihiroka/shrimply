@@ -337,6 +337,19 @@ opt-level = 3
 [profile.dev.package.realfft]
 opt-level = 3
 
+# Command encoding and Metal message validation run on every draw in dev builds.
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+
+[profile.dev.package."objc2@0.6"]
+opt-level = 2
+
+[profile.dev.package.objc2-encode]
+opt-level = 2
+
 [profile.dev.package.ika-wgpu]
 opt-level = 2
 

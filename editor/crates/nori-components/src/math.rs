@@ -1,5 +1,6 @@
 use crate::canvas::{Affine2, Rect, Vec2, vec2};
 use nori::animation::Instant;
+use std::time::Duration;
 
 pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -126,9 +127,34 @@ pub fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
     )
 }
 
-pub(crate) fn activity_elapsed() -> std::time::Duration {
+pub(crate) fn activity_elapsed() -> Duration {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
+}
+
+pub(crate) const SPOKES: f32 = 8.;
+
+/// macOS ProgressView samples at 30 Hz, but the crossfade advances unevenly.
+/// Positions measured from the spokes' relative opacity, in 1/256 turns.
+pub(crate) fn radial_phase(elapsed: Duration) -> (f32, Duration) {
+    const PHASE: [u8; 24] = [
+        0, 10, 20, 30, 43, 56, 68, 78, 88, 99, 112, 125, 136, 146, 156, 166, 176, 186, 196, 206,
+        216, 226, 236, 246,
+    ];
+    const TURN: u128 = Duration::from_millis(800).as_nanos();
+    const STEPS: u128 = PHASE.len() as u128;
+    let ticks = elapsed.as_nanos() % TURN * STEPS;
+    let head = f32::from(PHASE[(ticks / TURN) as usize]) * (SPOKES / 256.);
+    let wait = (TURN - ticks % TURN).div_ceil(STEPS);
+    (head, Duration::from_nanos(wait as u64))
+}
+
+pub(crate) fn radial_alpha(head: f32, index: f32) -> f32 {
+    // Fade over seven spokes and brighten over one. The measured dimmest
+    // spoke is 8/70 as bright as the peak at the start of the turn.
+    let age = (head - index).rem_euclid(SPOKES);
+    let fade = (age / (SPOKES - 1.)).min(SPOKES - age);
+    0.56 * lerp(1., 8. / 70., fade)
 }
 
 pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: Vec2) -> Rect {
