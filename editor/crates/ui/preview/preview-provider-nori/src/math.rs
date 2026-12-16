@@ -1,11 +1,56 @@
-use panko::{IVec2, UVec2, Vec2, vec2};
+use panko::{IVec2, Mat3, UVec2, Vec2, vec2};
 
-use crate::Rect;
+use crate::{Rect, ResolvedTransform2D};
 
 pub const MIN_PREVIEW_ZOOM: f32 = 1.0;
 pub const MAX_PREVIEW_ZOOM: f32 = 8.0;
 pub const PREVIEW_ZOOM_PER_STEP: f32 = 1.2;
 pub const PREVIEW_DRAG_THRESHOLD: f32 = 3.0;
+
+pub const MIN_SCALE: f32 = 0.001;
+
+/// Match the renderer's rotation × scale × shear order. Remove rotation
+/// from the pointer displacement and shear the span before solving for scale.
+pub fn resize_scale(start: ResolvedTransform2D, axes: Vec2, span: Vec2, delta: Vec2) -> Vec2 {
+    let target = Vec2::from_angle(-start.rotation_degrees.to_radians()).rotate(delta);
+    let span = ResolvedTransform2D {
+        shear: start.shear,
+        ..ResolvedTransform2D::IDENTITY
+    }
+    .matrix()
+    .transform_vector2(span);
+    let mut scale = start.scale;
+    for i in 0..2 {
+        if axes[i] != 0. && span[i].abs() > f32::EPSILON {
+            scale[i] = (target[i] / span[i]).max(MIN_SCALE);
+        }
+    }
+    scale
+}
+
+pub fn uniform_factor(start: Vec2, proposed: Vec2, axes: Vec2) -> f32 {
+    [
+        (axes.x != 0.0, start.x, proposed.x),
+        (axes.y != 0.0, start.y, proposed.y),
+    ]
+    .into_iter()
+    .filter(|&(active, s, p)| active && s.abs() > f32::EPSILON && p.is_finite())
+    .map(|(_, s, p)| p / s)
+    .max_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs()))
+    .unwrap_or(1.0)
+    .max(MIN_SCALE)
+}
+
+pub fn inverse_point(map: Mat3, point: Vec2) -> Option<Vec2> {
+    let local = panko_geometry::try_inverse(map)?.transform_point2(point);
+    local.is_finite().then_some(local)
+}
+
+pub fn angle_delta_degrees(center: Vec2, start: Vec2, current: Vec2) -> f32 {
+    let a = start - center;
+    let b = current - center;
+    (b.y.atan2(b.x) - a.y.atan2(a.x)).to_degrees()
+}
 
 pub fn padded_preview_rect(surface: Vec2, padding: f32) -> Rect {
     let size = (surface - Vec2::splat(padding * 2.0)).max(Vec2::ONE);

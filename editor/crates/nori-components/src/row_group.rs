@@ -150,7 +150,7 @@ impl RowGroup {
             ui.painter.offset_shadows(
                 card,
                 self.style.outer,
-                Color::<f32>::from(Color::from_rgb_u32(0x000006)),
+                ui.colors().shade.with_alpha(1.),
                 &[(2., 2., 6., 0.03), (1., 1., 3., 0.07), (0., 1., 0., 0.03)],
             );
         }

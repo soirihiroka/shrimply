@@ -1,107 +1,78 @@
 use super::*;
-use crate::import_queue::ProjectFileInspection;
-use shrimply_editing_api::imports::dragged_bin_files;
+use crate::import_queue::{Placement, ProjectFileInspection};
+use shrimply_editing_api::bin_drag::BinFiles;
 use std::path::PathBuf;
 
 pub(super) struct DropPreview {
-    project_path: PathBuf,
-    paths: Vec<String>,
+    files: BinFiles,
     asset: project::Asset,
     kind: import::FileKind,
-    point: Option<Vec2>,
+    point: Vec2,
     inspection: Option<ProjectFileInspection>,
 }
 
 impl Scene {
-    pub fn update_project_file_preview(&mut self, payload: &str, point: Vec2) -> bool {
-        let Some((project_path, paths)) = dragged_bin_files(payload) else {
+    pub fn update_project_file_preview(&mut self, files: &BinFiles, point: Vec2) -> bool {
+        if !files.is_current() {
             self.clear_drop_preview();
             return false;
-        };
-        if !self.external_drop_target(point) {
-            if let Some(preview) = self
-                .external
-                .drop_preview
-                .as_mut()
-                .filter(|drop| drop.project_path == project_path && drop.paths == paths)
-            {
-                preview.point = None;
-                self.import_preview = None;
-                self.media_refresh.redraw.set(true);
-            } else {
-                self.clear_drop_preview();
-            }
-            return false;
         }
+        let Some(placement) = self.external_drop_placement(point) else {
+            self.hide_drop_preview();
+            return false;
+        };
         if let Some(preview) = self
             .external
             .drop_preview
             .as_mut()
-            .filter(|drop| drop.project_path == project_path && drop.paths == paths)
+            .filter(|p| &p.files == files)
         {
-            preview.point = Some(point);
-        } else {
-            let preview = self.begin_drop_preview(project_path, paths, point);
-            self.clear_drop_preview();
-            match preview {
-                Ok(preview) => self.external.drop_preview = preview,
-                Err(()) => return false,
+            preview.point = point;
+            if let Some(inspection) = &mut preview.inspection {
+                inspection.poll();
             }
+        } else {
+            self.clear_drop_preview();
+            self.external.drop_preview = self.begin_drop_preview(files, point);
         }
-        self.media_refresh.redraw.set(true);
-        self.poll_drop_preview();
-        self.external
-            .drop_preview
-            .as_ref()
-            .is_none_or(|p| !matches!(p.inspection, Some(ProjectFileInspection::Ready(Err(_)))))
+        self.refresh_drop_preview(placement)
     }
 
     pub(crate) fn take_project_file_inspection(
         &mut self,
-        project_path: &std::path::Path,
-        paths: &[String],
+        files: &BinFiles,
     ) -> Option<ProjectFileInspection> {
-        let preview = self.external.drop_preview.as_mut()?;
-        (preview.project_path == project_path && preview.paths == paths)
-            .then(|| preview.inspection.take())
-            .flatten()
+        self.external
+            .drop_preview
+            .take()
+            .filter(|p| &p.files == files)?
+            .inspection
     }
 
-    fn begin_drop_preview(
-        &self,
-        project_path: PathBuf,
-        paths: Vec<String>,
-        point: Vec2,
-    ) -> Result<Option<DropPreview>, ()> {
+    fn begin_drop_preview(&self, files: &BinFiles, point: Vec2) -> Option<DropPreview> {
         let project = self.project.borrow();
         let indexed;
-        let project = if paths.iter().any(|path| {
+        let project = if files.paths().any(|path| {
             !project.asset_files.contains_key(path) && project.text_files.get(path).is_none()
         }) {
-            indexed = project.indexed_assets().map_err(|_| ())?;
+            indexed = project.indexed_assets().ok()?;
             indexed.as_ref()
         } else {
             &project
         };
-        let first = paths
-            .first()
-            .expect("decoded project file drag is nonempty");
-        let asset = if let Some(asset) = project.asset_files.get(first) {
-            asset.clone().with_project_path(first.as_str())
+        let first = files.first();
+        let asset = project.asset_files.get(first);
+        let kind =
+            import::file_kind(asset.map_or(std::path::Path::new(first), project::Asset::path))?;
+        let asset = if let Some(asset) = asset {
+            asset.clone().with_project_path(first)
+        } else if kind == import::FileKind::Visual(import::VisualMediaKind::Ebi)
+            && project.text_files.get(first).is_some()
+        {
+            project::Asset::new(PathBuf::from(first))
         } else {
-            let asset = project::Asset::new(PathBuf::from(first));
-            if project.text_files.get(first).is_none()
-                || import::file_kind(asset.path())
-                    != Some(import::FileKind::Visual(import::VisualMediaKind::Ebi))
-            {
-                return Err(());
-            }
-            asset
+            return None;
         };
-        let kind = import::file_kind(asset.path()).ok_or(())?;
-        if kind == import::FileKind::Vtt {
-            return Ok(None);
-        }
         let requires_drop = |k| {
             matches!(
                 k,
@@ -111,46 +82,66 @@ impl Scene {
                     )
             )
         };
-        let inspection = (!paths.iter().any(|path| {
-            project
-                .asset_files
-                .get(path)
-                .and_then(|a| import::file_kind(a.path()))
-                .is_some_and(requires_drop)
-        }))
+        let inspection = (kind != import::FileKind::Vtt
+            && !requires_drop(kind)
+            && !files.paths().skip(1).any(|path| {
+                project
+                    .asset_files
+                    .get(path)
+                    .and_then(|a| import::file_kind(a.path()))
+                    .is_some_and(requires_drop)
+            }))
         .then(|| {
             ProjectFileInspection::start(
                 project,
-                &paths,
-                self.default_visual_duration,
+                files,
+                self.default_visual_duration(),
                 self.wake.clone(),
             )
         });
-        Ok(Some(DropPreview {
-            project_path,
-            paths,
+        Some(DropPreview {
+            files: files.clone(),
             asset,
             kind,
-            point: Some(point),
+            point,
             inspection,
-        }))
+        })
     }
 
     pub(super) fn poll_drop_preview(&mut self) -> bool {
         let Some(drop) = self.external.drop_preview.as_mut() else {
             return false;
         };
-        let changed = drop
-            .inspection
-            .as_mut()
-            .is_some_and(ProjectFileInspection::poll);
-        if matches!(drop.inspection, Some(ProjectFileInspection::Ready(Err(_)))) {
-            self.import_preview = None;
-            return changed;
+        if !drop.files.is_current() {
+            self.clear_drop_preview();
+            return true;
         }
-        let Some(point) = drop.point else {
+        if self.import_preview.is_none()
+            || !drop
+                .inspection
+                .as_mut()
+                .is_some_and(ProjectFileInspection::poll)
+        {
+            return false;
+        }
+        let point = drop.point;
+        if let Some(placement) = self.external_drop_placement(point) {
+            self.refresh_drop_preview(placement);
+        } else {
+            self.hide_drop_preview();
+        }
+        true
+    }
+
+    fn refresh_drop_preview(&mut self, placement: Placement) -> bool {
+        let Some(drop) = &self.external.drop_preview else {
             return false;
         };
+        if matches!(drop.inspection, Some(ProjectFileInspection::Ready(Err(_)))) {
+            // A rejected drag must not restart inspection when it re-enters the track.
+            self.hide_drop_preview();
+            return false;
+        }
         let spec = if let Some(info) = drop
             .inspection
             .as_ref()
@@ -163,21 +154,16 @@ impl Scene {
                 | import::FileKind::RemuxToMp4 => (Some(import::VisualMediaKind::Video), 1, 1),
                 import::FileKind::Visual(kind) => (Some(kind), 1, 0),
                 import::FileKind::Audio => (None, 0, 1),
-                import::FileKind::Vtt => return false,
+                import::FileKind::Vtt => return true,
             };
             placement::PreviewSpec {
                 source: drop.asset.clone(),
-                duration: self.default_visual_duration,
+                duration: self.default_visual_duration(),
                 visual_kind,
                 video_streams,
                 audio_streams,
             }
         };
-        if spec.video_streams == 0 && spec.audio_streams == 0 {
-            self.import_preview = None;
-            return changed;
-        }
-        self.set_import_preview(point, spec);
-        changed
+        self.set_import_preview(placement, spec)
     }
 }

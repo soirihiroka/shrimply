@@ -16,6 +16,7 @@ use ebi_lang::{
     formatter::{FormatOptions, format_editor_source, newline_edit, tag_indent_edit},
     parser::Recovery,
 };
+use nori_input::{Key, KeyboardEvent};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod context;
@@ -24,17 +25,11 @@ mod find;
 mod pointer;
 #[cfg(feature = "surface")]
 pub mod surface;
+pub mod web;
 pub use context::{CaretHighlights, GutterLine, ScopeGuide};
 pub use display::DisplayText;
 pub use find::{FindAction, FindControl, FindFocus, FindOption, FindState};
-pub use pointer::{Modifiers, Pointer, PointerMove};
-
-#[derive(Clone, serde::Deserialize)]
-pub struct KeyInput {
-    pub key: String,
-    #[serde(flatten)]
-    pub modifiers: Modifiers,
-}
+pub use pointer::{PointerHit, PointerMove};
 
 const MAX_UNDO: usize = 64;
 
@@ -66,38 +61,14 @@ pub enum Command {
 }
 
 impl Command {
-    pub fn from_action(action: &str) -> Option<Self> {
-        Some(match action {
-            "left" => Self::Left,
-            "right" => Self::Right,
-            "up" => Self::Up,
-            "down" => Self::Down,
-            "home" => Self::Home,
-            "end" => Self::End,
-            "backspace" => Self::Backspace,
-            "delete" => Self::Delete,
-            "newline" => Self::Newline,
-            "tab" => Self::Tab,
-            "all" => Self::SelectAll,
-            "format" => Self::Format,
-            "undo" => Self::Undo,
-            "redo" => Self::Redo,
-            "complete" => Self::Complete,
-            "dismiss" => Self::Dismiss,
-            "comment" => Self::ToggleComment,
-            "toggle-wrap" => Self::ToggleWordWrap,
-            _ => return None,
-        })
-    }
-
-    pub fn from_key(input: &KeyInput) -> Option<Self> {
+    fn from_key(input: KeyboardEvent) -> Option<Self> {
         find::shortcut(input).or_else(|| {
-            if !input.modifiers.control || input.modifiers.alt {
+            if !input.modifiers.primary() || input.modifiers.alt {
                 return None;
             }
-            match input.key.as_str() {
-                "[" | "{" => Some(Self::Fold),
-                "]" | "}" => Some(Self::Unfold),
+            match input.key {
+                Key::Character('[' | '{') => Some(Self::Fold),
+                Key::Character(']' | '}') => Some(Self::Unfold),
                 _ => None,
             }
         })
@@ -470,7 +441,7 @@ pub struct EditorBuffer {
     find: find::Find,
     preview_error: Option<DiagnosticMark>,
     pending_source: Option<String>,
-    pub(crate) pointer: pointer::PointerState,
+    pub(crate) pointer: pointer::SelectionGesture,
 }
 
 macro_rules! forward_core {
@@ -497,7 +468,7 @@ impl EditorBuffer {
             find: find::Find::default(),
             preview_error: None,
             pending_source: None,
-            pointer: pointer::PointerState::default(),
+            pointer: pointer::SelectionGesture::default(),
         }
     }
 
@@ -806,7 +777,7 @@ impl EditorBuffer {
         true
     }
 
-    pub fn shortcut(&mut self, input: &KeyInput) -> bool {
+    pub fn shortcut(&mut self, input: KeyboardEvent) -> bool {
         Command::from_key(input).is_some_and(|cmd| {
             self.command(cmd, false, false, None);
             true
@@ -851,18 +822,18 @@ impl EditorBuffer {
         self.record(before);
     }
 
-    pub fn presentation(&mut self) -> (&str, &[Highlight], impl Iterator<Item = &DiagnosticMark>) {
+    pub fn diagnostics(&mut self) -> impl Iterator<Item = &DiagnosticMark> {
         self.display();
-        (
-            &self.core.source,
-            &self.parsed.as_ref().expect("editor syntax").1,
-            self.display
-                .as_ref()
-                .expect("editor display")
-                .diagnostics
-                .iter()
-                .chain(self.preview_error.iter()),
-        )
+        self.cached_diagnostics()
+    }
+
+    fn cached_diagnostics(&self) -> impl Iterator<Item = &DiagnosticMark> {
+        self.display
+            .as_ref()
+            .expect("editor display")
+            .diagnostics
+            .iter()
+            .chain(self.preview_error.iter())
     }
 
     pub fn set_preview_error(&mut self, error: Option<(Range<usize>, String)>) {
@@ -900,11 +871,7 @@ impl EditorBuffer {
         let (signature, documentation) = function_hover(self.source(), recovery, highlights, byte)
             .map_or((None, ""), |(s, d)| (Some(s), d));
         let diagnostic = self
-            .display
-            .as_ref()?
-            .diagnostics
-            .iter()
-            .chain(self.preview_error.iter())
+            .cached_diagnostics()
             .filter(|mark| mark.bytes.contains(&byte))
             .min_by_key(|mark| match mark.severity {
                 LintSeverity::Error => 0,
@@ -1304,8 +1271,7 @@ wait(1s)
         editor.replace_utf16(Some(start..start + 7), "example");
         assert!(
             editor
-                .presentation()
-                .2
+                .diagnostics()
                 .all(|mark| mark.severity != LintSeverity::Error)
         );
     }
@@ -1413,7 +1379,7 @@ wait(1s)
         assert!(editor.anchor_utf16() > editor.caret_utf16());
 
         let mut expression = EditorBuffer::new("time/1s".into(), Vec::new());
-        expression.command(Command::from_action("format").unwrap(), false, false, None);
+        expression.command(crate::web::command("format").unwrap(), false, false, None);
         assert_eq!(expression.source(), "time / 1s");
         let mut incomplete = EditorBuffer::script("<Box".into());
         assert!(incomplete.command(Command::Format, false, false, None));

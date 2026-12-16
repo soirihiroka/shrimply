@@ -152,31 +152,31 @@ impl App {
         choices: Vec<Choice>,
         mut state: nori_ui::DropdownState,
     ) {
+        use crate::app::shortcuts::{self, Command as Shortcut};
         use ContextMenuAction as Item;
-        use shrimply_editor_state::preferences::shortcuts::{self, Command as Shortcut};
         if choices.is_empty() {
             return;
         }
-        let keymap = shortcuts::keymap(&self.preferences);
+        let keymap = self.shortcuts.get();
         for (index, item) in choices.iter().enumerate() {
             let shortcut = match item.action {
                 Command::Project(action) => Shortcut::from_id(action.id()),
                 Command::Timeline(action) => match action {
-                    Item::Copy => Some(Shortcut::Copy),
-                    Item::Cut => Some(Shortcut::Cut),
-                    Item::Paste => Some(Shortcut::Paste),
-                    Item::ReplaceProperties => Some(Shortcut::ReplaceProperties),
-                    Item::SplitAll => Some(Shortcut::Split),
-                    Item::Group => Some(Shortcut::Group),
-                    Item::Ungroup => Some(Shortcut::Ungroup),
+                    Item::Copy => Some(Shortcut::COPY),
+                    Item::Cut => Some(Shortcut::CUT),
+                    Item::Paste => Some(Shortcut::PASTE),
+                    Item::ReplaceProperties => Some(Shortcut::REPLACE_PROPERTIES),
+                    Item::SplitAll => Some(Shortcut::SPLIT),
+                    Item::Group => Some(Shortcut::GROUP),
+                    Item::Ungroup => Some(Shortcut::UNGROUP),
                     _ => None,
                 },
                 _ => None,
             };
             if let Some(command) = shortcut
-                && let Some(chord) = keymap.bindings(command, settings::PLATFORM).next()
+                && let Some(chord) = keymap.bindings(command).next()
             {
-                state.accelerator(index, chord.label(settings::PLATFORM));
+                state.accelerator(index, chord.label(shortcuts::ShortcutStyle::CURRENT));
             }
         }
         #[cfg(target_os = "macos")]

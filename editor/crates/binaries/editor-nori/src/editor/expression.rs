@@ -134,12 +134,7 @@ impl Expression {
             bounds.width() - 40.,
             EDITOR_HEIGHT as f32,
         );
-        self.field.show(
-            ui,
-            edit,
-            Action::Code(CodeId::Expression(index)),
-            "Expression",
-        );
+        ui.draw(self.field.component(CodeId::Expression(index)), edit);
         ui.draw(
             Button::new("Open larger editor", Action::ExpandExpression(index))
                 .child(Icon::new("view-fullscreen-symbolic")),

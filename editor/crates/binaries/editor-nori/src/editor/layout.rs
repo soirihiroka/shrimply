@@ -19,6 +19,9 @@ pub struct Panels {
     inspector: Transition,
     timeline: Transition,
     scopes: Transition,
+    tools: Transition,
+    track_controls: Transition,
+    audio_monitor: Transition,
 }
 
 impl Panels {
@@ -27,16 +30,34 @@ impl Panels {
             inspector: Transition::new(f64::from(view.inspector_visible)),
             timeline: Transition::new(f64::from(view.timeline_visible)),
             scopes: Transition::default(),
+            tools: Transition::new(f64::from(view.timeline_tools_visible)),
+            track_controls: Transition::new(f64::from(view.timeline_track_controls_visible)),
+            audio_monitor: Transition::new(f64::from(view.timeline_audio_monitor_visible)),
         }
     }
+}
 
-    pub fn advance(&mut self, view: EditorLayout, scopes: bool) -> bool {
-        let inspector = f64::from(view.inspector_visible);
-        let timeline = f64::from(view.timeline_visible);
-        let scopes = f64::from(scopes);
-        if self.inspector.is_settled(inspector)
-            && self.timeline.is_settled(timeline)
-            && self.scopes.is_settled(scopes)
+impl Editor {
+    pub fn advance_panels(&mut self) -> bool {
+        let panels = &mut self.panels;
+        let layout = self.panel_layout.get();
+        let targets = [
+            (&mut panels.inspector, self.view.inspector_visible),
+            (&mut panels.timeline, self.view.timeline_visible),
+            (&mut panels.scopes, self.scopes_visible),
+            (&mut panels.tools, layout.timeline_tools_visible),
+            (
+                &mut panels.track_controls,
+                layout.timeline_track_controls_visible,
+            ),
+            (
+                &mut panels.audio_monitor,
+                layout.timeline_audio_monitor_visible,
+            ),
+        ];
+        if targets
+            .iter()
+            .all(|(panel, visible)| panel.is_settled(f64::from(*visible)))
         {
             return false;
         }
@@ -45,9 +66,11 @@ impl Panels {
             easing: ease_out_cubic,
         };
         let now = Instant::now();
-        self.inspector.advance(now, inspector, timing)
-            | self.timeline.advance(now, timeline, timing)
-            | self.scopes.advance(now, scopes, timing)
+        let mut animating = false;
+        for (panel, visible) in targets {
+            animating |= panel.advance(now, f64::from(visible), timing);
+        }
+        animating
     }
 }
 
@@ -62,6 +85,7 @@ pub struct Layout {
     pub scopes: Option<Split>,
     pub transport: Rect,
     pub track_toolbar: Option<Rect>,
+    pub track_controls_progress: f64,
     pub tracks: Option<Rect>,
     pub meter: Option<Rect>,
 }
@@ -122,15 +146,23 @@ impl Layout {
                     (split.axis.available(bounds) - leading).max(1.),
                 )
             }
-            Panel::Inspector => Axis::Horizontal
-                .split(self.top, leading, [INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH])
-                .leading
-                .width(),
+            Panel::Inspector => Split::new(
+                Axis::Horizontal,
+                self.top,
+                leading,
+                [INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH],
+            )
+            .leading
+            .width(),
             Panel::Timeline => {
-                let leading = Axis::Vertical
-                    .split(self.body, leading, [PREVIEW_MIN, TIMELINE_MIN])
-                    .leading
-                    .height();
+                let leading = Split::new(
+                    Axis::Vertical,
+                    self.body,
+                    leading,
+                    [PREVIEW_MIN, TIMELINE_MIN],
+                )
+                .leading
+                .height();
                 (1.0 - leading / Axis::Vertical.available(self.body).max(1.0)).clamp(0.05, 0.95)
             }
         }
@@ -171,7 +203,12 @@ impl Editor {
             let expanded = (view.timeline_fraction * available)
                 .max(TIMELINE_MIN)
                 .min((available - PREVIEW_MIN).max(0.0));
-            Axis::Vertical.reveal_trailing(body, expanded, panels.timeline.value() as f32)
+            Split::reveal_trailing(
+                Axis::Vertical,
+                body,
+                expanded,
+                panels.timeline.value() as f32,
+            )
         });
         let top = timeline.as_ref().map_or(body, |split| split.leading);
         let inspector = (!self.fullscreen && panels.inspector.value() > 0.).then(|| {
@@ -199,7 +236,7 @@ impl Editor {
                 Axis::Horizontal
             };
             let extent = scope_size(axis, host, self.scope_extent[usize::from(stacked)]);
-            axis.reveal_trailing(host, extent, panels.scopes.value() as f32)
+            Split::reveal_trailing(axis, host, extent, panels.scopes.value() as f32)
         });
         let host = scopes.as_ref().map_or(host, |split| split.leading);
         let rail = (!self.fullscreen && self.rail_visible.get()).then(|| rail_bounds(host));
@@ -209,23 +246,23 @@ impl Editor {
         );
         let track_toolbar = timeline
             .as_ref()
-            .filter(|_| self.timeline.tools_progress() > 0.0)
+            .filter(|_| panels.tools.value() > 0.0)
             .map(|split| {
                 let bounds = split.trailing;
                 Rect::from_xywh(
                     bounds.left(),
                     bounds.top(),
-                    (ToolRail::WIDTH * self.timeline.tools_progress() as f32).round(),
+                    (ToolRail::WIDTH * panels.tools.value() as f32).round(),
                     bounds.height(),
                 )
             });
         let meter = timeline
             .as_ref()
-            .filter(|_| self.timeline.audio_monitor_progress() > 0.0)
+            .filter(|_| panels.audio_monitor.value() > 0.0)
             .map(|split| {
                 let bounds = split.trailing;
                 let width = (audio_meter::DEFAULT_WIDTH as f32
-                    * self.timeline.audio_monitor_progress() as f32)
+                    * panels.audio_monitor.value() as f32)
                     .round();
                 Rect::from_xywh(bounds.right() - width, bounds.top(), width, bounds.height())
             });
@@ -250,6 +287,7 @@ impl Editor {
             rail,
             scopes,
             track_toolbar,
+            track_controls_progress: panels.track_controls.value(),
             tracks,
             meter,
         }

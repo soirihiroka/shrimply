@@ -1,35 +1,19 @@
 use super::*;
-use crate::drawing::{TimelineInput, active_virtual_tracks, draw_timeline};
+use crate::drawing::{TimelineInput, draw_timeline};
 use crate::rows::TrackLayout;
 use crate::timeline_operation::SequenceTimeline;
-use nori::scrollbar::{ScrollAnimation, animate_scroll};
 
 pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::ResolvedTheme) {
     scene.source_events.take();
-    if let Some((started, tools, controls, monitor)) = scene.controls_animation {
-        let elapsed = started.elapsed();
-        let [(tools, t_act), (controls, c_act), (monitor, m_act)] = [
-            (tools, scene.show_tools),
-            (controls, scene.show_track_controls),
-            (monitor, scene.show_audio_monitor),
-        ]
-        .map(|(source, visible)| {
-            animate_scroll(ScrollAnimation {
-                source,
-                target: f64::from(u8::from(visible)),
-                elapsed,
-            })
-        });
-        scene.audio_monitor_progress = monitor;
-        scene.tools_progress = tools;
-        scene.view.track_controls_progress = controls;
-        scene.controls.animating = t_act || c_act || m_act;
-        if !scene.controls.animating {
-            scene.controls_animation = None;
-        }
-    }
-
     let width = f64::from(scene.viewport.width());
+    let virtual_tracks = scene.virtual_tracks();
+    if scene
+        .track_layout
+        .as_ref()
+        .is_none_or(|layout| layout.virtual_tracks.as_ref() != virtual_tracks)
+    {
+        scene.track_layout = Some(TrackLayout::build(&scene.project.borrow(), virtual_tracks));
+    }
     let viewport = scene.track_viewport();
     if viewport.timeline_width <= 0.0 {
         scene.media_refresh.overlay.set(false);
@@ -44,30 +28,20 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
         .view
         .initialize(viewport.duration_seconds, viewport.timeline_width, min_spp);
     if let Some(time) = scene.initial_center.take() {
-        scene.view.center_time(
-            time,
-            viewport.duration_seconds,
-            viewport.timeline_width,
-            min_spp,
-            viewport.track_content_height,
-            viewport.height,
-        );
+        scene.view.center_time(time, viewport.timeline_width);
     }
-    viewport.clamp(&mut scene.view, min_spp);
 
     for (bar, value) in [
         (&mut scene.scroll.horizontal, &mut scene.view.scroll_seconds),
         (&mut scene.scroll.vertical, &mut scene.view.scroll_y),
     ] {
-        let mut next = *value;
-        if bar.apply_scroll(|v| next = v) {
-            scene.controls.animating = true;
-        }
-        *value = next;
+        scene.controls.animating |= bar.apply_scroll(|v| *value = v);
     }
 
-    let project_rc = scene.project.clone();
-    let source_project = project_rc.borrow();
+    viewport.clamp(&mut scene.view, min_spp);
+    scene.follow_playhead();
+
+    let source_project = scene.project.borrow();
     let preview_project = scene
         .drags
         .transition
@@ -86,17 +60,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
                 .then_some(preview)
         });
     let project = preview_project.as_ref().unwrap_or(&source_project);
-    let virtual_tracks = active_virtual_tracks(
-        scene.drags.dragged_group.as_ref(),
-        scene.import_preview.as_ref(),
-    );
-    let layout = TrackLayout::build(project, &virtual_tracks);
-    let track_content_height = (layout.entries.len() + 1).max(1) as f64 * TRACK_HEIGHT;
-    let mut final_viewport = viewport;
-    final_viewport.track_content_height = track_content_height;
-    final_viewport.clamp(&mut scene.view, min_spp);
-    scene.track_content_height = track_content_height;
-    scene.follow_playhead();
+    let layout = scene
+        .track_layout
+        .as_ref()
+        .expect("timeline layout prepared");
 
     let waveform_chunks_per_second = waveform::chunks_per_second(project.fps);
     #[cfg(not(target_arch = "wasm32"))]
@@ -139,14 +106,14 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
             scratch,
             painter,
             project,
-            layout: &layout,
+            layout,
             #[cfg(not(target_arch = "wasm32"))]
             waveforms: &scene.waveforms.values,
             #[cfg(target_arch = "wasm32")]
             waveforms: &scene.waveforms,
             waveform_demand: &scene.waveform_demand,
             beats: &scene.beats.map,
-            beat_grid_enabled: scene.beat_grid_enabled,
+            tools: scene.preferences.tools.get(),
             selected_items: &selected_items,
             selected_nested_items: &selected_nested_items,
             selected_tracks: &selected_tracks,
@@ -155,12 +122,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
             theme,
             drags: &mut scene.drags,
             drag_pointer: scene.pointer.position,
-            snap_moves: scene.snap_enabled,
             focused_transition,
             import_preview: scene.import_preview.as_ref(),
             live_recording: live_recording.as_ref(),
             view: scene.view,
-            virtual_tracks: &virtual_tracks,
             width,
             height: viewport.height,
             timeline_width: viewport.timeline_width,
@@ -200,12 +165,20 @@ impl Scene {
         false
     }
 
-    pub fn draw_overlay(&mut self, painter: &Painter, resolved: &nori_ui::ResolvedTheme) {
+    pub fn draw_overlay(
+        &mut self,
+        painter: &Painter,
+        resolved: &nori_ui::ResolvedTheme,
+        drop_clip: Option<&project::ItemAddress>,
+    ) {
         use crate::drawing::{draw_collaborators, draw_playhead, draw_timeline_overscroll};
         let view = self.view;
         let width = f64::from(self.viewport.width());
         let player = player_state::snapshot(&self.player);
-        let viewport = self.viewport_for(player, self.track_content_height);
+        let Some(layout) = &self.track_layout else {
+            return;
+        };
+        let viewport = self.viewport_for(player, layout.entries.len());
         let TrackViewport {
             timeline_width,
             height,
@@ -233,6 +206,22 @@ impl Scene {
         {
             let playhead_painter =
                 painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, height));
+            let track_clip = rect(
+                timeline_x,
+                RULER_HEIGHT,
+                timeline_width,
+                visible_track_height(height),
+            );
+            if let Some(address) = drop_clip
+                && let Some(bounds) =
+                    crate::drawing::clip_bounds(&self.project.borrow(), layout, view, address)
+            {
+                crate::drawing::decoration::draw_item_border(
+                    &playhead_painter.with_clip_rect(track_clip),
+                    bounds,
+                    theme.accent_bg,
+                );
+            }
             let collaborators = player_state::collaborators(&self.player);
             if !collaborators.is_empty() {
                 let project = self.project.borrow();
@@ -240,15 +229,10 @@ impl Scene {
                     &playhead_painter,
                     &project,
                     &collaborators,
-                    &selection_state::selected_item_addresses(&self.selection, &project),
-                    &selection_state::selected_track_addresses(&self.selection, &project),
+                    layout,
+                    &self.selection,
                     view,
-                    rect(
-                        timeline_x,
-                        RULER_HEIGHT,
-                        timeline_width,
-                        visible_track_height(height),
-                    ),
+                    track_clip,
                 );
             }
             draw_playhead(

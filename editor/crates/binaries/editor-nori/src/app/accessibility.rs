@@ -271,10 +271,10 @@ impl App {
                 Request::Increment | Request::Decrement => {
                     let increase = request.action == Request::Increment;
                     let direction = match (saturation, increase) {
-                        (true, true) => "up",
-                        (true, false) => "down",
-                        (false, true) => "right",
-                        (false, false) => "left",
+                        (true, true) => nori::input::Key::ArrowUp,
+                        (true, false) => nori::input::Key::ArrowDown,
+                        (false, true) => nori::input::Key::ArrowRight,
+                        (false, false) => nori::input::Key::ArrowLeft,
                     };
                     dialog.update_color(|p| p.arrow(axis, direction));
                     return;

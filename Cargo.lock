@@ -1962,6 +1962,7 @@ dependencies = [
  "ika",
  "ika-fonts",
  "nori",
+ "nori-input",
  "nori-theme",
  "panko",
  "panko-geometry",
@@ -5199,6 +5200,7 @@ dependencies = [
  "accesskit",
  "nori-sys",
  "panko-geometry",
+ "serde",
  "web-time",
 ]
 
@@ -8399,6 +8401,7 @@ dependencies = [
  "getrandom 0.4.3",
  "ika",
  "ika-video-render",
+ "inventory",
  "js-sys",
  "nori",
  "nori-signals",
@@ -8636,6 +8639,7 @@ dependencies = [
  "ika",
  "lyon_path",
  "nori",
+ "nori-signals",
  "nori-theme",
  "panko",
  "panko-core",
@@ -8864,6 +8868,7 @@ dependencies = [
 name = "shrimply-paint-edit-nori"
 version = "0.1.0"
 dependencies = [
+ "nori-signals",
  "panko",
  "panko-geometry",
  "shrimply-i18n",
@@ -9074,6 +9079,7 @@ name = "shrimply-preview-provider-nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "nori",
  "nori-theme",
  "panko",
  "panko-core",
@@ -9524,6 +9530,7 @@ dependencies = [
  "ika",
  "lyon_path",
  "nori",
+ "nori-signals",
  "nori-theme",
  "nori-ui",
  "panko",

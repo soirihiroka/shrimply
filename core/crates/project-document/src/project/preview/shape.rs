@@ -1,16 +1,14 @@
 use panko::Vec2;
 use panko_geometry::EllipseSegment;
 use shrimply_preview_provider_nori::{
-    Color, Cursor, Modifiers, Paint, PointerButton, PreviewBuilder, PreviewCanvas, PreviewContext,
-    PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider, PreviewResponse,
-    PreviewTarget, Rect, Stroke, draw_control_line, draw_keypoint, hit_keypoint, selection_color,
+    Color, Cursor, DragPreview, DragProvider, Modifiers, Paint, PointerDrag, PointerInput,
+    PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey,
+    PreviewItemGeometry, PreviewProvider, PreviewTarget, Rect, Stroke, draw_control_line,
+    draw_keypoint, hit_keypoint, selection_color, target_mut,
 };
 
 use super::super::{ShapeItem, ShapeKind};
-use super::{
-    AppearanceControls, DragPreview, DragProvider, editable, finish_drag_response, screen_map,
-    screen_to_local, set_value, target_mut,
-};
+use super::{AppearanceControls, editable, screen_map, screen_to_local, set_value};
 
 pub const CONTENT_FACET: PreviewFacetKey = PreviewFacetKey::new("shape.content");
 pub const APPEARANCE_FACET: PreviewFacetKey = PreviewFacetKey::new("shape.appearance");
@@ -20,7 +18,6 @@ const MAXIMUM_PERCENT: f32 = 95.0;
 const FULL_ELLIPSE_DEGREES: f32 = 360.0;
 const GUIDE_WIDTH: f32 = 1.5;
 const ELLIPSE_SEGMENTS: usize = 48;
-const ACCENT_YELLOW: Color = Color::new(1.0, 0.82, 0.24, 1.0);
 
 pub fn provider(
     shape: &ShapeItem,
@@ -29,15 +26,16 @@ pub fn provider(
     builder: &impl PreviewBuilder,
 ) -> Box<dyn PreviewProvider> {
     assert!(matches!(target.facet(), CONTENT_FACET | APPEARANCE_FACET));
-    Box::new(DragProvider(ShapeHandler {
+    Box::new(DragProvider::new(
         target,
-        geometry,
-        controls: Controls::new(shape, geometry, builder),
-        drag: None,
-    }))
+        ShapeHandler {
+            content: target.facet() == CONTENT_FACET,
+            geometry,
+            controls: Controls::new(shape, geometry, builder),
+        },
+    ))
 }
 
-#[derive(Clone, Copy)]
 struct ScalarControl {
     value: f32,
     editable: bool,
@@ -57,7 +55,6 @@ impl ScalarControl {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Controls {
     shape: ShapeKind,
     star_points: u32,
@@ -138,18 +135,10 @@ enum Control {
     Shadow,
 }
 
-struct DragState {
-    control: Control,
-    changed: bool,
-    snapshot: ShapeItem,
-    controls: Controls,
-}
-
 struct ShapeHandler {
-    target: PreviewTarget,
+    content: bool,
     geometry: PreviewItemGeometry,
     controls: Controls,
-    drag: Option<DragState>,
 }
 
 impl ShapeHandler {
@@ -232,29 +221,9 @@ impl ShapeHandler {
         }
     }
 
-    fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<Control> {
-        let candidates: &[Control] = if self.target.facet() == CONTENT_FACET {
-            match self.controls.shape {
-                ShapeKind::Star => &[Control::StarInnerRadius],
-                ShapeKind::Arrow => &[Control::ArrowHeadLength, Control::ArrowShaftWidth],
-                ShapeKind::Cross => &[Control::CrossArmThickness],
-                ShapeKind::Ellipse => &[Control::EllipseInnerRadius],
-                _ => &[],
-            }
-        } else {
-            &[Control::CornerRadius, Control::Shadow]
-        };
-        candidates.iter().copied().find(|&control| {
-            self.control_editable(control)
-                && self
-                    .handle_pos(control)
-                    .is_some_and(|local| hit_keypoint(point, self.local_to_screen(local, context)))
-        })
-    }
-
     fn draw_content(&self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         let color = selection_color();
-        let guide = Color::new(0.88, 0.88, 0.88, 0.6);
+        let guide = Color::LIGHT3.with_alpha(0.6);
         let (origin, size, center) = (self.origin(), self.size(), self.center());
         match self.controls.shape {
             ShapeKind::Star => {
@@ -295,7 +264,7 @@ impl ShapeHandler {
                     context,
                 );
                 self.draw_handle(painter, Control::ArrowHeadLength, color, context);
-                self.draw_handle(painter, Control::ArrowShaftWidth, ACCENT_YELLOW, context);
+                self.draw_handle(painter, Control::ArrowShaftWidth, Color::YELLOW3, context);
             }
             ShapeKind::Cross => {
                 let half = size * self.controls.cross_arm.value / 200.0;
@@ -357,7 +326,7 @@ impl ShapeHandler {
             map,
             content_bounds,
             self.geometry.transform.rotation_degrees,
-            Color::new(0.86, 0.31, 1.0, 0.43),
+            0.43,
             true,
         );
         let corner_radius = self.controls.corner.value;
@@ -366,11 +335,11 @@ impl ShapeHandler {
                 painter,
                 self.origin() + Vec2::splat(corner_radius),
                 corner_radius,
-                ACCENT_YELLOW.with_alpha(0.6),
+                Color::YELLOW3.with_alpha(0.6),
                 context,
             );
         }
-        self.draw_handle(painter, Control::CornerRadius, ACCENT_YELLOW, context);
+        self.draw_handle(painter, Control::CornerRadius, Color::YELLOW3, context);
     }
 
     fn draw_handle(
@@ -421,53 +390,57 @@ impl ShapeHandler {
 }
 
 impl DragPreview for ShapeHandler {
-    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
-        if self.target.facet() == CONTENT_FACET {
+    type Target = ShapeItem;
+    type Drag = Control;
+
+    fn hit(&self, input: PointerInput, context: &dyn PreviewContext) -> Option<(Control, Cursor)> {
+        let point = input.sample.position;
+        let candidates: &[Control] = if self.content {
+            match self.controls.shape {
+                ShapeKind::Star => &[Control::StarInnerRadius],
+                ShapeKind::Arrow => &[Control::ArrowHeadLength, Control::ArrowShaftWidth],
+                ShapeKind::Cross => &[Control::CrossArmThickness],
+                ShapeKind::Ellipse => &[Control::EllipseInnerRadius],
+                _ => &[],
+            }
+        } else {
+            &[Control::CornerRadius, Control::Shadow]
+        };
+        candidates
+            .iter()
+            .copied()
+            .find(|&control| {
+                self.control_editable(control)
+                    && self.handle_pos(control).is_some_and(|local| {
+                        hit_keypoint(point, self.local_to_screen(local, context))
+                    })
+            })
+            .map(|control| (control, Cursor::Grab))
+    }
+
+    fn draw(
+        &mut self,
+        painter: &PreviewCanvas,
+        context: &dyn PreviewContext,
+        _drag: Option<&Self::Drag>,
+    ) {
+        if self.content {
             self.draw_content(painter, context);
         } else {
             self.draw_appearance(painter, context);
         }
     }
 
-    fn hover(
-        &mut self,
-        point: Vec2,
-        _modifiers: Modifiers,
-        context: &dyn PreviewContext,
-    ) -> (Option<Cursor>, bool) {
-        (self.hit(point, context).map(|_| Cursor::Grab), false)
-    }
-
-    fn begin(
-        &mut self,
-        point: Vec2,
-        _button: PointerButton,
-        _modifiers: Modifiers,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> Option<(Cursor, bool)> {
-        let control = self.hit(point, context)?;
-        let snapshot = target_mut::<ShapeItem>(edits, self.target).clone();
-        self.drag = Some(DragState {
-            control,
-            changed: false,
-            snapshot,
-            controls: self.controls,
-        });
-        Some((Cursor::Grabbing, false))
-    }
-
     fn drag(
         &mut self,
-        point: Vec2,
+        drag: &PointerDrag<Self::Drag>,
         _modifiers: Modifiers,
         context: &dyn PreviewContext,
+        target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
-        let Some(control) = self.drag.as_ref().map(|drag| drag.control) else {
-            return false;
-        };
-        let Some(local) = screen_to_local(self.geometry, context, point) else {
+        let control = drag.state;
+        let Some(local) = screen_to_local(self.geometry, context, drag.position) else {
             return false;
         };
         let time = edits.keyframe_time();
@@ -475,13 +448,13 @@ impl DragPreview for ShapeHandler {
         let ellipse = matches!(control, Control::EllipseInnerRadius)
             .then(|| self.ellipse_geometry())
             .flatten();
-        let shape = target_mut::<ShapeItem>(edits, self.target);
+        let shape = target_mut::<ShapeItem>(edits, target);
         let update = |prop: &mut _, slot: &mut ScalarControl, value: f32| {
             let changed = set_value(prop, time, value);
             slot.value = value;
             changed
         };
-        let changed = match control {
+        match control {
             Control::StarInnerRadius => update(
                 &mut shape.star_inner_radius_percent,
                 &mut self.controls.star_inner,
@@ -530,28 +503,6 @@ impl DragPreview for ShapeHandler {
                 time,
                 true,
             ),
-        };
-        if changed {
-            self.drag.as_mut().expect("shape drag disappeared").changed = true;
         }
-        changed
-    }
-
-    fn end(&mut self, _point: Vec2, _context: &dyn PreviewContext) -> PreviewResponse {
-        let Some(drag) = self.drag.take() else {
-            return PreviewResponse::IGNORED;
-        };
-        finish_drag_response(drag.changed, true, drag.changed)
-    }
-
-    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
-        let Some(drag) = self.drag.take() else {
-            return PreviewResponse::IGNORED;
-        };
-        if drag.changed {
-            *target_mut::<ShapeItem>(edits, self.target) = drag.snapshot;
-            self.controls = drag.controls;
-        }
-        finish_drag_response(drag.changed, false, drag.changed)
     }
 }

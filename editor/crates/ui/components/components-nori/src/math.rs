@@ -1,4 +1,5 @@
 use crate::color::Hsva;
+use nori::input::Key;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ColorSelection {
@@ -21,13 +22,13 @@ pub fn color_selection(mut color: Hsva, control: ColorSelection, position: [f32;
     color
 }
 
-pub fn color_selection_key(color: Hsva, control: ColorSelection, key: &str) -> Option<Hsva> {
+pub fn color_selection_key(color: Hsva, control: ColorSelection, key: Key) -> Option<Hsva> {
     let step = 1.0 / u8::MAX as f32;
     let [dx, dy] = match key {
-        "left" => [-1.0, 0.0],
-        "right" => [1.0, 0.0],
-        "up" => [0.0, -1.0],
-        "down" => [0.0, 1.0],
+        Key::ArrowLeft => [-1.0, 0.0],
+        Key::ArrowRight => [1.0, 0.0],
+        Key::ArrowUp => [0.0, -1.0],
+        Key::ArrowDown => [0.0, 1.0],
         _ => return None,
     };
     let position = match control {

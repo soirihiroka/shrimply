@@ -4,14 +4,7 @@
 #[cfg(target_os = "linux")]
 use crate::WindowHost;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MenuShortcut {
-    pub key: String,
-    pub primary: bool,
-    pub secondary: bool,
-    pub shift: bool,
-    pub alt: bool,
-}
+use nori_input::shortcut::Chord;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeMenuItem {
@@ -21,7 +14,7 @@ pub enum NativeMenuItem {
         enabled: bool,
         checked: Option<bool>,
         id: usize,
-        shortcut: Option<MenuShortcut>,
+        shortcut: Option<Chord>,
     },
     Submenu {
         label: String,
@@ -70,7 +63,8 @@ pub use macos::MenuBar;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos {
-    use super::{MenuShortcut, NativeMenuItem};
+    use super::{Chord, NativeMenuItem};
+    use nori_input::Key;
     use objc2::{
         DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
         runtime::Sel, sel,
@@ -118,21 +112,44 @@ pub(crate) mod macos {
         }
     }
 
-    fn modifier_mask(shortcut: &MenuShortcut) -> NSEventModifierFlags {
+    fn set_shortcut(item: &NSMenuItem, shortcut: Option<Chord>) {
+        use objc2_app_kit as appkit;
+        let Some(Chord { key, modifiers }) = shortcut else {
+            item.setKeyEquivalent(&NSString::from_str(""));
+            return;
+        };
+        let value = match key {
+            Key::Character(ch) => u32::from(ch),
+            Key::Space => u32::from(' '),
+            Key::Backspace => appkit::NSBackspaceCharacter,
+            Key::Delete => appkit::NSDeleteCharacter,
+            Key::ArrowLeft => appkit::NSLeftArrowFunctionKey,
+            Key::ArrowRight => appkit::NSRightArrowFunctionKey,
+            Key::ArrowUp => appkit::NSUpArrowFunctionKey,
+            Key::ArrowDown => appkit::NSDownArrowFunctionKey,
+            Key::Home => appkit::NSHomeFunctionKey,
+            Key::End => appkit::NSEndFunctionKey,
+            Key::PageUp => appkit::NSPageUpFunctionKey,
+            Key::PageDown => appkit::NSPageDownFunctionKey,
+            Key::Function(n @ 1..=24) => appkit::NSF1FunctionKey + u32::from(n - 1),
+            _ => unreachable!("unsupported menu shortcut"),
+        };
+        let ch = char::from_u32(value).expect("AppKit key equivalent");
+        item.setKeyEquivalent(&NSString::from_str(ch.encode_utf8(&mut [0; 4])));
         let mut mask = NSEventModifierFlags::empty();
-        if shortcut.primary {
+        if modifiers.meta {
             mask |= NSEventModifierFlags::Command;
         }
-        if shortcut.secondary {
+        if modifiers.ctrl {
             mask |= NSEventModifierFlags::Control;
         }
-        if shortcut.shift {
+        if modifiers.shift {
             mask |= NSEventModifierFlags::Shift;
         }
-        if shortcut.alt {
+        if modifiers.alt {
             mask |= NSEventModifierFlags::Option;
         }
-        mask
+        item.setKeyEquivalentModifierMask(mask);
     }
 
     fn selector_item(
@@ -158,7 +175,7 @@ pub(crate) mod macos {
         Action {
             label: String,
             id: usize,
-            shortcut: Option<MenuShortcut>,
+            shortcut: Option<Chord>,
             enabled: bool,
             checked: Option<bool>,
             item: Retained<NSMenuItem>,
@@ -185,19 +202,13 @@ pub(crate) mod macos {
                 .all(|(node, item)| match (node, item) {
                     (LiveNode::Separator, NativeMenuItem::Separator) => true,
                     (
-                        LiveNode::Action {
-                            label,
-                            id,
-                            shortcut,
-                            ..
-                        },
+                        LiveNode::Action { label, id, .. },
                         NativeMenuItem::Action {
                             label: next_label,
                             id: next_id,
-                            shortcut: next_shortcut,
                             ..
                         },
-                    ) => label == next_label && id == next_id && shortcut == next_shortcut,
+                    ) => label == next_label && id == next_id,
                     (
                         LiveNode::Submenu {
                             label, children, ..
@@ -219,15 +230,21 @@ pub(crate) mod macos {
                     LiveNode::Action {
                         enabled,
                         checked,
+                        shortcut,
                         item: ns_item,
                         ..
                     },
                     NativeMenuItem::Action {
                         enabled: next_enabled,
                         checked: next_checked,
+                        shortcut: next_shortcut,
                         ..
                     },
                 ) => {
+                    if *shortcut != *next_shortcut {
+                        *shortcut = *next_shortcut;
+                        set_shortcut(ns_item, *shortcut);
+                    }
                     if *enabled != *next_enabled {
                         *enabled = *next_enabled;
                         ns_item.setEnabled(*next_enabled);
@@ -288,23 +305,9 @@ pub(crate) mod macos {
                     id,
                     shortcut,
                 } => {
-                    let title = NSString::from_str(label);
-                    let modified = shortcut
-                        .as_ref()
-                        .filter(|s| s.primary || s.secondary || s.alt);
-                    let key = modified
-                        .map(|s| NSString::from_str(&s.key))
-                        .unwrap_or_else(|| empty.clone());
-                    let item = unsafe {
-                        NSMenuItem::initWithTitle_action_keyEquivalent(
-                            mtm.alloc(),
-                            &title,
-                            Some(sel!(selectItem:)),
-                            &key,
-                        )
-                    };
-                    if let Some(shortcut) = modified {
-                        item.setKeyEquivalentModifierMask(modifier_mask(shortcut));
+                    let item = selector_item(mtm, label, Some(sel!(selectItem:)), "", None);
+                    if shortcut.is_some() {
+                        set_shortcut(&item, *shortcut);
                     }
                     item.setTag(*id as isize);
                     item.setEnabled(*enabled);
@@ -318,7 +321,7 @@ pub(crate) mod macos {
                     live.push(LiveNode::Action {
                         label: label.clone(),
                         id: *id,
-                        shortcut: shortcut.clone(),
+                        shortcut: *shortcut,
                         enabled: *enabled,
                         checked: *checked,
                         item,
@@ -421,14 +424,6 @@ pub(crate) mod macos {
                 "Show All",
                 Some(sel!(unhideAllApplications:)),
                 "",
-                None,
-            ));
-            app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-            app_menu.addItem(&selector_item(
-                mtm,
-                &format!("Quit {app_name}"),
-                Some(sel!(terminate:)),
-                "q",
                 None,
             ));
             app_item.setSubmenu(Some(&app_menu));

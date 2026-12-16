@@ -111,7 +111,7 @@ macro_rules! define_preferences {
     ) => {
         #[derive(Clone, PartialEq)]
         pub struct PreferencesSnapshot {
-            pub shortcuts: shortcuts::Keymap,
+            pub shortcuts: shortcuts::Shortcuts,
             pub editor_layout: EditorLayout,
             pub compute_server_urls: Vec<String>,
             pub project_server_urls: Vec<String>,
@@ -129,7 +129,7 @@ macro_rules! define_preferences {
         impl PreferencesSnapshot {
             fn load(conn: Option<&Connection>) -> Self {
                 let mut snapshot = Self {
-                    shortcuts: shortcuts::Keymap::load(conn),
+                    shortcuts: shortcuts::Shortcuts::load(conn),
                     editor_layout: editor_layout::load(conn),
                     compute_server_urls: Vec::new(),
                     project_server_urls: Vec::new(),
@@ -274,6 +274,10 @@ define_preferences! {
 }
 
 impl PreferencesSnapshot {
+    pub fn snap_radius_px(&self) -> Option<u32> {
+        (self.timeline_magnet == "true").then_some(self.timeline_snap_radius_px)
+    }
+
     pub fn effective_google_ai_api_key(&self) -> Option<String> {
         let trimmed = self.google_ai_api_key.trim();
         if !trimmed.is_empty() {
@@ -322,7 +326,7 @@ impl PreferencePage {
         &'static str,
         &'static str,
         &'static str,
-        &'static str,
+        Color,
         &'static [&'static str],
     ) {
         match self {
@@ -330,36 +334,42 @@ impl PreferencePage {
                 "appearance",
                 "Appearance",
                 "appearance-symbolic",
-                "#7956BE",
+                Color::ACCENT_PURPLE,
                 &["Captions", "Text", "Preview", "Timeline"],
             ),
             Self::Performance => (
                 "performance",
                 "Performance",
                 "speedometer-symbolic",
-                "#B95728",
+                Color::ACCENT_ORANGE,
                 &["Acceleration Device", "Decoding", "Memory"],
             ),
-            Self::Cache => ("cache", "Cache", "folder-download-symbolic", "#007184", &[]),
+            Self::Cache => (
+                "cache",
+                "Cache",
+                "folder-download-symbolic",
+                Color::ACCENT_TEAL,
+                &[],
+            ),
             Self::Trust => (
                 "trust",
                 "Trust",
                 "security-high-symbolic",
-                "#218051",
+                Color::ACCENT_GREEN,
                 &["Trusted sources"],
             ),
             Self::Integrations => (
                 "integrations",
                 "Integrations",
                 "application-x-executable-symbolic",
-                "#7651A6",
+                Color::ACCENT_PURPLE,
                 &["Command Line", "Blender", "Google AI"],
             ),
             Self::Servers => (
                 "servers",
                 "Servers",
                 "network-server-symbolic",
-                "#336AC6",
+                Color::ACCENT_BLUE,
                 &["Project Servers", "Inference Servers"],
             ),
         }
@@ -374,7 +384,7 @@ impl PreferencePage {
     pub fn icon(self) -> &'static str {
         self.meta().2
     }
-    pub fn color(self) -> &'static str {
+    pub fn color(self) -> Color {
         self.meta().3
     }
     pub(crate) fn groups(self) -> &'static [&'static str] {
@@ -757,14 +767,6 @@ fn update_pref<T: PartialEq>(
 
 pub fn preview_downsample_method(store: &SharedPreferences) -> PreviewDownsampleMethod {
     store.borrow().snapshot.preview_downsample_method
-}
-
-pub fn timeline_snapping(store: &SharedPreferences) -> (bool, f64) {
-    let state = store.borrow();
-    (
-        state.snapshot.timeline_magnet == "true",
-        f64::from(state.snapshot.timeline_snap_radius_px),
-    )
 }
 
 pub fn nori_appearance(store: &SharedPreferences, preference: NoriAppearance) -> Option<String> {

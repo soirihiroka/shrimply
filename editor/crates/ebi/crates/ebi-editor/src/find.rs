@@ -1,5 +1,6 @@
-use crate::{Command, EditorBuffer, KeyInput, TextCore};
+use crate::{Command, EditorBuffer, TextCore};
 use ebi_core::text::Utf16Index;
+use nori_input::{Key, KeyboardEvent};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -67,8 +68,8 @@ impl FindControl {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum FindAction {
     Key {
-        #[serde(flatten)]
-        input: KeyInput,
+        #[serde(flatten, deserialize_with = "crate::web::deserialize_key")]
+        input: KeyboardEvent,
         #[serde(default)]
         in_field: bool,
     },
@@ -114,9 +115,9 @@ pub enum FindFocus {
 }
 
 #[derive(Serialize)]
-pub struct FindState {
+pub struct FindState<'a> {
     pub visible: bool,
-    pub query: String,
+    pub query: &'a str,
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub regex: bool,
@@ -152,10 +153,6 @@ impl Default for Find {
             last_match: None,
         }
     }
-}
-
-pub(crate) fn is_escape(key: &str) -> bool {
-    matches!(key, "Escape" | "Esc" | "\u{1b}")
 }
 
 fn step_index(index: usize, count: usize, backwards: bool, advance_forward: bool) -> usize {
@@ -228,14 +225,14 @@ impl Find {
         })
     }
 
-    fn key(&self, input: &KeyInput, in_field: bool) -> Option<FindAction> {
+    fn key(&self, input: KeyboardEvent, in_field: bool) -> Option<FindAction> {
         let m = input.modifiers;
-        let primary = m.control || m.meta;
+        let primary = m.primary() || m.meta;
         if in_field && m.alt && !primary {
-            let option = match input.key.to_ascii_lowercase().as_str() {
-                "c" => FindOption::CaseSensitive,
-                "w" => FindOption::WholeWord,
-                "r" => FindOption::Regex,
+            let option = match input.key {
+                Key::Character('c' | 'C') => FindOption::CaseSensitive,
+                Key::Character('w' | 'W') => FindOption::WholeWord,
+                Key::Character('r' | 'R') => FindOption::Regex,
                 _ => return None,
             };
             return Some(FindAction::Toggle { option });
@@ -247,9 +244,9 @@ impl Find {
             if primary {
                 return None;
             }
-            match input.key.as_str() {
-                k if is_escape(k) => Some(Command::Dismiss),
-                "Enter" | "Return" | "\r" | "\n" => Some(Command::Newline),
+            match input.key {
+                Key::Escape => Some(Command::Dismiss),
+                Key::Enter => Some(Command::Newline),
                 _ => None,
             }
         })?;
@@ -257,16 +254,16 @@ impl Find {
     }
 }
 
-pub(super) fn shortcut(input: &KeyInput) -> Option<Command> {
+pub(super) fn shortcut(input: KeyboardEvent) -> Option<Command> {
     let m = input.modifiers;
-    let primary = m.control || m.meta;
+    let primary = m.primary() || m.meta;
     if m.alt {
         return None;
     }
-    if primary && !m.shift && input.key.eq_ignore_ascii_case("f") {
+    if primary && !m.shift && matches!(input.key, Key::Character('f' | 'F')) {
         Some(Command::Find)
-    } else if (!primary && matches!(input.key.as_str(), "F3" | "\u{f706}"))
-        || (m.meta && input.key.eq_ignore_ascii_case("g"))
+    } else if (!primary && input.key == Key::Function(3))
+        || (m.meta && matches!(input.key, Key::Character('g' | 'G')))
     {
         Some(if m.shift {
             Command::FindPrevious
@@ -299,7 +296,7 @@ impl EditorBuffer {
         result
     }
 
-    pub(crate) fn find_panel_layout(&self, width: f64) -> Option<[(FindControl, [f64; 4]); 8]> {
+    pub fn find_panel_layout(&self, width: f64) -> Option<[(FindControl, [f64; 4]); 8]> {
         use FindControl::*;
         if !width.is_finite() || width <= 0. {
             return None;
@@ -343,12 +340,7 @@ impl EditorBuffer {
         }))
     }
 
-    pub fn find_panel(&self, width: f64) -> Vec<(FindControl, [f64; 4])> {
-        self.find_panel_layout(width)
-            .map_or_else(Vec::new, Vec::from)
-    }
-
-    pub fn find_state(&self) -> FindState {
+    pub fn find_state(&self) -> FindState<'_> {
         let find = &self.find;
         let (current, count) = (find.active.map(|i| i + 1), find.matches.len());
         let invalid_pattern = find.pattern.as_ref().is_some_and(Result::is_err);
@@ -363,7 +355,7 @@ impl EditorBuffer {
         };
         FindState {
             visible: find.visible,
-            query: find.query().to_owned(),
+            query: find.query(),
             case_sensitive: find.case_sensitive,
             whole_word: find.whole_word,
             regex: find.regex,
@@ -377,7 +369,7 @@ impl EditorBuffer {
     pub(crate) fn find_marks_bytes(
         &self,
         visible: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+    ) -> impl Iterator<Item = (Range<usize>, bool)> + Clone + '_ {
         let first = self.find.matches.partition_point(|m| m.end < visible.start);
         self.find.matches[first..]
             .iter()
@@ -414,7 +406,7 @@ impl EditorBuffer {
     pub fn find_action(&mut self, action: FindAction) -> Option<FindFocus> {
         use FindAction::*;
         let action = match action {
-            Key { input, in_field } => self.find.key(&input, in_field)?,
+            Key { input, in_field } => self.find.key(input, in_field)?,
             Activate { control } => control.action()?,
             action => action,
         };

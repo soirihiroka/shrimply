@@ -1,11 +1,8 @@
 use super::*;
 use crate::inspect::{self, Command as Request, Target};
-use nori::input::{TouchChange, TouchPhase};
+use nori::input::{Key, KeyboardEvent, TouchChange, TouchPhase};
 use serde_json::{Value, json};
-use winit::{
-    event::MouseButton,
-    keyboard::{Key, NamedKey},
-};
+use winit::event::MouseButton;
 
 pub(super) struct Waiter {
     window: WindowId,
@@ -136,7 +133,7 @@ impl App {
                     "layers": {"recorded":layers.recorded, "reused":layers.reused},
                     "screen": state,"auto_scroll":self.ui.gesture.auto_scroll().is_some(), "gpu": gpu, "theme": self.appearance().style.label(), "dark": self.appearance().dark(), "size": [size.x, size.y],
                     "pointer_locked":self.ui.gesture.pointer_lock().is_some(),
-                    "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.pointer_state().software_position.map(|p|p.to_array()), _=>None},
+                    "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.software_cursor_position().map(|p|p.to_array()), _=>None},
                     "window_inset": self.window_host().inset(),
                     "frame_size": self.ui.last_canvas.as_ref().map(|(canvas, _)| canvas.size()),
                     "dialog": self.ui.dialog.as_ref().map(Dialog::visible_title), "dialog_message": dialog_message, "status": self.status,
@@ -220,9 +217,9 @@ impl App {
                 Ok(Value::Null)
             }
             Request::Press { key } => {
-                let (key, modifiers) = parse_key(&key)?;
-                let previous = std::mem::replace(&mut self.ui.modifiers, modifiers);
-                self.key(event_loop, key, None, false);
+                let event = parse_key(&key)?;
+                let previous = std::mem::replace(&mut self.ui.modifiers, event.modifiers);
+                self.key(event_loop, event, None);
                 self.ui.modifiers = previous;
                 self.redraw(event_loop);
                 Ok(Value::Null)
@@ -475,44 +472,47 @@ fn rect(rect: Rect) -> [f32; 4] {
     [rect.left(), rect.top(), rect.width(), rect.height()]
 }
 
-fn parse_key(value: &str) -> Result<(Key, ModifiersState), String> {
+fn parse_key(value: &str) -> Result<KeyboardEvent, String> {
     let mut parts = value.split('+').peekable();
-    let mut modifiers = ModifiersState::empty();
+    let mut event = KeyboardEvent::default();
     while let Some(part) = parts.next() {
         if parts.peek().is_some() {
-            modifiers |= match part {
-                "Ctrl" => ModifiersState::CONTROL,
-                "Shift" => ModifiersState::SHIFT,
-                "Alt" => ModifiersState::ALT,
-                "Meta" => ModifiersState::SUPER,
-                "Primary" if cfg!(target_os = "macos") => ModifiersState::SUPER,
-                "Primary" => ModifiersState::CONTROL,
+            match part {
+                "Ctrl" => event.modifiers.ctrl = true,
+                "Shift" => event.modifiers.shift = true,
+                "Alt" => event.modifiers.alt = true,
+                "Meta" => event.modifiers.meta = true,
+                "Primary" if cfg!(target_os = "macos") => event.modifiers.meta = true,
+                "Primary" => event.modifiers.ctrl = true,
                 _ => return Err(format!("Unknown modifier {part:?}")),
             };
             continue;
         }
-        let key = match part {
-            "Enter" => NamedKey::Enter,
-            "Escape" => NamedKey::Escape,
-            "Tab" => NamedKey::Tab,
-            "Space" => NamedKey::Space,
-            "Backspace" => NamedKey::Backspace,
-            "Delete" => NamedKey::Delete,
-            "PageDown" => NamedKey::PageDown,
-            "PageUp" => NamedKey::PageUp,
-            "Up" => NamedKey::ArrowUp,
-            "Down" => NamedKey::ArrowDown,
-            "Left" => NamedKey::ArrowLeft,
-            "Right" => NamedKey::ArrowRight,
-            "Home" => NamedKey::Home,
-            "End" => NamedKey::End,
-            "F5" => NamedKey::F5,
-            "F6" => NamedKey::F6,
-            "F11" => NamedKey::F11,
-            key if key.chars().count() == 1 => return Ok((Key::Character(key.into()), modifiers)),
-            _ => return Err(format!("Unknown automation key {part:?}")),
+        event.key = match part {
+            "Enter" => Key::Enter,
+            "Escape" => Key::Escape,
+            "Tab" => Key::Tab,
+            "Space" => Key::Space,
+            "Backspace" => Key::Backspace,
+            "Delete" => Key::Delete,
+            "PageDown" => Key::PageDown,
+            "PageUp" => Key::PageUp,
+            "Up" => Key::ArrowUp,
+            "Down" => Key::ArrowDown,
+            "Left" => Key::ArrowLeft,
+            "Right" => Key::ArrowRight,
+            "Home" => Key::Home,
+            "End" => Key::End,
+            "F5" => Key::Function(5),
+            "F6" => Key::Function(6),
+            "F11" => Key::Function(11),
+            "BrowserBack" => Key::BrowserBack,
+            _ => Key::character(part),
         };
-        return Ok((Key::Named(key), modifiers));
+        if event.key == Key::Unknown {
+            return Err(format!("Unknown automation key {part:?}"));
+        }
+        return Ok(event);
     }
     Err("Missing automation key".into())
 }

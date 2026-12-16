@@ -66,11 +66,11 @@ pub fn transform(
 ) -> ResolvedTransform2D {
     let mut e = Eval::new(evaluation, expressions);
     ResolvedTransform2D {
-        position: e.v(effect.position()),
-        anchor: e.v(effect.anchor()),
-        scale: e.v(effect.scale()),
-        shear: e.v(effect.shear()),
-        rotation_degrees: e.s(effect.rotation_degrees()),
+        position: e.v(&effect.transform.position),
+        anchor: e.v(&effect.transform.anchor),
+        scale: e.v(&effect.transform.scale),
+        shear: e.v(&effect.transform.shear),
+        rotation_degrees: e.s(&effect.transform.rotation_degrees),
     }
 }
 
@@ -94,15 +94,11 @@ pub fn operation(
         }
         VectorModifierEffect::Opacity(m) => Operation::Opacity(e.s01(&m.opacity)).into(),
         VectorModifierEffect::Repeat(m) => {
-            use shrimply_visual_modifiers::repeat::RepeatOffsetAxis;
             let step = e.v(&m.step);
             let copies_x = e.s(&m.copies_x).round().max(1.0) as u32;
             let copies_y = e.s(&m.copies_y).round().max(1.0) as u32;
-            let offset = e.s(&m.row_offset);
-            let row_offset = match m.row_offset_axis.value_at(e.t()) {
-                RepeatOffsetAxis::X => Vec2::new(offset, 0.0),
-                RepeatOffsetAxis::Y => Vec2::new(0.0, offset),
-            };
+            let axis = panko_geometry::Axis::from(m.row_offset_axis.value_at(e.t()));
+            let row_offset = axis.vector(e.s(&m.row_offset), 0.);
             Operation::Repeat {
                 copies_x,
                 copies_y,

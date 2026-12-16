@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use shrimply_editing_api::imports::dragged_bin_files;
+use shrimply_editing_api::bin_drag::BinFiles;
 use shrimply_project_document::project::project_directory;
 
 use super::*;
@@ -14,7 +14,6 @@ pub(crate) fn clipboard_directory() -> PathBuf {
     project_directory().join("media/clipboard")
 }
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
-pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
 pub(crate) use shrimply_media_import::OwnedFile;
 
 pub enum ExternalText {
@@ -266,7 +265,7 @@ impl crate::scene::Scene {
             paths,
             &self.project.borrow(),
             destination,
-            self.default_visual_duration,
+            self.default_visual_duration(),
         )?;
         if !files.is_empty() {
             self.external.owned_files.insert(started.batch, files);
@@ -324,25 +323,19 @@ impl crate::scene::Scene {
         self.external.imports.take_source_deletion()
     }
 
-    pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
-        let files = dragged_bin_files(&payload);
-        let preparation = files.as_ref().and_then(|(project_path, paths)| {
-            self.take_project_file_inspection(project_path, paths)
-        });
-        let result = (|| {
-            let (project_path, paths) =
-                files.ok_or("Invalid drag payload or files belong to a different project")?;
-            let destination = self.external_files_destination(Some(point))?;
-            self.external.imports.enqueue_project_files(
-                project_path,
-                paths,
-                destination,
-                self.default_visual_duration,
-                preparation,
-            );
-            Ok(())
-        })();
+    pub fn drop_bin_files(&mut self, files: BinFiles, point: Vec2) -> Result<(), String> {
+        let preparation = self.take_project_file_inspection(&files);
         self.clear_drop_preview();
-        result
+        if !files.is_current() {
+            return Err("Files belong to a different project".into());
+        }
+        let destination = self.external_files_destination(Some(point))?;
+        self.external.imports.enqueue_project_files(
+            files,
+            destination,
+            self.default_visual_duration(),
+            preparation,
+        );
+        Ok(())
     }
 }

@@ -220,7 +220,7 @@ impl EditorBuffer {
         }
     }
 
-    fn resolve_highlights(&self) -> ByteHighlights<'_> {
+    pub(super) fn resolve_highlights(&self) -> ByteHighlights<'_> {
         let ctx = self.context.as_ref().expect("editor context");
         if !self.focused {
             return ByteHighlights {
@@ -276,14 +276,6 @@ impl EditorBuffer {
             brackets: h.brackets.map(|[a, b]| [map(a), map(b)]),
             occurrences: h.occurrences.iter().map(map).collect(),
         }
-    }
-
-    #[cfg(feature = "surface")]
-    pub(crate) fn display_context(&mut self) -> (&crate::DisplayText, ByteHighlights<'_>) {
-        self.display();
-        self.context();
-        let highlights = self.resolve_highlights();
-        (self.display.as_ref().expect("editor display"), highlights)
     }
 }
 

@@ -3542,7 +3542,19 @@ dependencies = [
 name = "nori"
 version = "0.1.0"
 dependencies = [
+ "ika",
+ "nori-input",
  "nori-theme",
+ "panko",
+ "panko-geometry",
+]
+
+[[package]]
+name = "nori-input"
+version = "0.1.0"
+dependencies = [
+ "panko-geometry",
+ "web-time",
 ]
 
 [[package]]
@@ -5788,6 +5800,7 @@ name = "shrimply-preview-provider-nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "nori",
  "nori-theme",
  "panko",
  "panko-core",

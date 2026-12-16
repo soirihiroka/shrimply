@@ -1,11 +1,28 @@
+use super::shortcuts::register;
 use super::*;
 use crate::editor::code::CodeField;
-use ebi_editor::{Command, KeyInput, Modifiers, Pointer, utf16_at_byte};
+use ebi_editor::{Command, utf16_at_byte};
+use nori::input::shortcut::Handler::Sync;
+use nori::input::{Key, KeyboardEvent, PointerInput, PointerTool, TouchPhase};
 use shrimply_inspector_core::CategoryIcon;
-use winit::{
-    event::Ime,
-    keyboard::{Key, NamedKey},
-};
+use winit::event::Ime;
+
+register! { Code {
+    CODE_FIND ("code-find", "Find"): ["Primary+F"] => Sync(|app, _| app.code_command(Command::Find));
+    CODE_NEXT ("code-find-next", "Find next"): { Apple: ["F3", "Primary+G"], Standard: ["F3"] } => Sync(|app, _| app.code_command(Command::FindNext));
+    CODE_PREVIOUS ("code-find-previous", "Find previous"): { Apple: ["Shift+F3", "Primary+Shift+G"], Standard: ["Shift+F3"] } => Sync(|app, _| app.code_command(Command::FindPrevious));
+    CODE_COMMENT ("code-comment", "Toggle comment"): ["Primary+/"] => Sync(|app, _| app.code_command(Command::ToggleComment));
+    CODE_WRAP ("code-wrap", "Toggle word wrap"): ["Alt+Z"] => Sync(|app, _| app.code_command(Command::ToggleWordWrap));
+    CODE_COMPLETE ("code-complete", "Show completions"): ["Primary+Space"] => Sync(|app, _| app.code_command(Command::Complete));
+    #[cfg(not(target_arch = "wasm32"))]
+    CODE_INLINE ("code-inline", "Request inline suggestion"): ["Primary+Shift+Space"] => Sync(|app, _| app.edit_code(|draft| {
+        if draft.inline.as_mut().is_some_and(|inline| inline.request(&draft.editor)) {
+            draft.editor.command(Command::Dismiss, false, false);
+        }
+    }));
+    CODE_FOLD ("code-fold", "Fold"): ["Primary+[", "Primary+{"] => Sync(|app, _| app.code_command(Command::Fold));
+    CODE_UNFOLD ("code-unfold", "Unfold"): ["Primary+]", "Primary+}"] => Sync(|app, _| app.code_command(Command::Unfold));
+}}
 
 impl Editor {
     fn field(&self, id: CodeId) -> Option<&CodeField> {
@@ -226,41 +243,32 @@ impl App {
         });
     }
 
-    fn code_modifiers(&self) -> Modifiers {
-        let m = self.ui.modifiers;
-        Modifiers {
-            control: self.primary(),
-            shift: m.shift_key(),
-            alt: m.alt_key(),
-            meta: m.super_key(),
-        }
+    pub(super) fn code_command(&mut self, command: Command) {
+        self.edit_code(|draft| {
+            draft.editor.command(command, false, false);
+        });
     }
 
-    pub(super) fn code_key(&mut self, key: &Key, text: Option<&str>) -> bool {
-        if !self.code_focused() {
-            return false;
-        }
-        let modifiers = self.code_modifiers();
-        if matches!(key, Key::Named(NamedKey::F6))
-            || (modifiers.control && matches!(key, Key::Named(NamedKey::Tab)))
+    pub(super) fn code_key(&mut self, event: KeyboardEvent, text: Option<&str>) -> bool {
+        let KeyboardEvent { key, modifiers, .. } = event;
+        if !self.code_focused()
+            || key == Key::Function(6)
+            || (modifiers.primary() && key == Key::Tab)
         {
             return false;
         }
-        let mut save = false;
         let mut handled = true;
         self.edit_code(|draft| {
             let editor = &mut draft.editor;
-            if editor.composition_utf16().is_some() && !matches!(key, Key::Named(NamedKey::Escape))
-            {
+            if editor.composition_utf16().is_some() && key != Key::Escape {
                 return;
             }
-            let primary = modifiers.control && !modifiers.alt;
+            let primary = modifiers.primary() && !modifiers.alt;
             let shift = modifiers.shift;
             use Command::*;
-            use Key::{Character, Named};
             let command = match key {
                 #[cfg(not(target_arch = "wasm32"))]
-                Named(NamedKey::Tab)
+                Key::Tab
                     if !shift
                         && draft
                             .inline
@@ -270,66 +278,21 @@ impl App {
                     return;
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                Named(NamedKey::Escape)
-                    if draft.inline.as_mut().is_some_and(|inline| inline.dismiss()) =>
-                {
+                Key::Escape if draft.inline.as_mut().is_some_and(|inline| inline.dismiss()) => {
                     return;
                 }
-                Named(NamedKey::ArrowLeft) => Left,
-                Named(NamedKey::ArrowRight) => Right,
-                Named(NamedKey::ArrowUp) => Up,
-                Named(NamedKey::ArrowDown) => Down,
-                Named(NamedKey::Home) => Home,
-                Named(NamedKey::End) => End,
-                Named(NamedKey::Delete) => Delete,
-                Named(NamedKey::Backspace) => Backspace,
-                Named(NamedKey::Enter) => Newline,
-                Named(NamedKey::Tab) => Tab,
-                Named(NamedKey::Escape) => Dismiss,
-                #[cfg(not(target_arch = "wasm32"))]
-                Named(NamedKey::Space)
-                    if primary
-                        && shift
-                        && draft
-                            .inline
-                            .as_mut()
-                            .is_some_and(|inline| inline.request(editor)) =>
-                {
-                    Dismiss
-                }
-                Named(NamedKey::Space) if primary => Complete,
-                Named(NamedKey::F3) => {
-                    editor.shortcut(&KeyInput {
-                        key: "F3".into(),
-                        modifiers,
-                    });
-                    return;
-                }
-                Character(name)
-                    if (primary || modifiers.alt)
-                        && editor.shortcut(&KeyInput {
-                            key: name.to_string(),
-                            modifiers,
-                        }) =>
-                {
-                    return;
-                }
-                Character(name) if primary => match name.to_ascii_lowercase().as_str() {
-                    "s" if !shift => {
-                        save = true;
-                        Format
-                    }
-                    "z" if !shift => Undo,
-                    "z" | "y" => Redo,
-                    "a" => SelectAll,
-                    "/" => ToggleComment,
-                    _ => return,
-                },
-                Character(name)
-                    if modifiers.alt && !modifiers.control && name.eq_ignore_ascii_case("z") =>
-                {
-                    ToggleWordWrap
-                }
+                Key::ArrowLeft => Left,
+                Key::ArrowRight => Right,
+                Key::ArrowUp => Up,
+                Key::ArrowDown => Down,
+                Key::Home => Home,
+                Key::End => End,
+                Key::Delete => Delete,
+                Key::Backspace => Backspace,
+                Key::Enter => Newline,
+                Key::Tab => Tab,
+                Key::Escape => Dismiss,
+                Key::Character('a' | 'A') if primary => SelectAll,
                 _ => {
                     if !primary
                         && !modifiers.meta
@@ -341,51 +304,29 @@ impl App {
                     return;
                 }
             };
-            if !editor.command(command, shift, primary) && matches!(key, Named(NamedKey::Escape)) {
+            if !editor.command(command, shift, primary) && key == Key::Escape {
                 handled = false;
             }
         });
-        if save
-            && let Screen::Editor(editor) = &mut self.screen
-            && let Some(draft) = editor.code.current_mut()
-        {
-            draft.save(&editor.inspector);
-        }
         handled
     }
 
-    pub(super) fn code_pointer(&mut self, id: CodeId, pos: Vec2, phase: nori::input::TouchPhase) {
-        use nori::input::TouchPhase::*;
-        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-        let modifiers = self.code_modifiers();
+    pub(super) fn code_pointer(&mut self, id: CodeId, pos: Vec2, phase: TouchPhase) {
         if let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
         {
             let point = draft.to_local.transform_point2(pos);
-            let pointer = Pointer {
-                x: point.x,
-                y: point.y,
-                touch: self.ui.touch_pointer.is_some(),
-                time: START.elapsed().as_secs_f64() * 1000.,
-                modifiers,
-                ..Default::default()
-            };
-            match phase {
-                Begin => {
-                    draft.focus(true);
-                    draft.editor.pointer_down(pointer);
-                }
-                Move => {
-                    if !draft.editor.pointer_move(pointer) {
-                        return;
-                    }
-                }
-                End => {
-                    draft.editor.pointer_up(pointer);
-                }
-                Cancel => draft.editor.pointer_cancel(pointer),
+            let mut input = PointerInput::new(point, self.ui.modifiers);
+            if self.ui.touch_pointer.is_some() {
+                input.tool = PointerTool::Touch;
             }
-            if phase != Move || self.ui.controls.captured() == Some(Action::Code(id)) {
+            if phase == TouchPhase::Begin {
+                draft.focus(true);
+            }
+            if !draft.editor.pointer_event(input.event(phase)) {
+                return;
+            }
+            if phase != TouchPhase::Move || self.ui.controls.captured() == Some(Action::Code(id)) {
                 editor.code_edited(id);
             }
             invalidate_code(editor, self.ui.dialog.as_ref());

@@ -206,7 +206,7 @@ pub struct SettingsPage {
     pub id: String,
     pub label: String,
     pub icon: String,
-    pub color: String,
+    pub color: Color,
     pub searchable: bool,
     pub groups: Vec<SettingsGroup>,
 }
@@ -216,14 +216,14 @@ impl SettingsPage {
         id: impl Into<String>,
         label: &str,
         icon: impl Into<String>,
-        color: impl Into<String>,
+        color: Color,
         groups: Vec<SettingsGroup>,
     ) -> Self {
         Self {
             id: id.into(),
             label: text(label).into_owned(),
             icon: icon.into(),
-            color: color.into(),
+            color,
             searchable: true,
             groups,
         }

@@ -46,14 +46,14 @@ pub struct FontCatalog {
     pub cache_error: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GoogleFamily {
     pub name: String,
     repository_path: String,
     faces: Vec<GoogleFace>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct GoogleFace {
     filename: String,
     style: String,

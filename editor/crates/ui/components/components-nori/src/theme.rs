@@ -1,7 +1,17 @@
 //! Resolve Shrimply preferences into a Nori theme.
+use crate::canvas::{Painter, Rect};
 pub use nori_theme::{ResolvedTheme as Theme, Style};
 use panko::{Color, parse_css_color};
 use std::sync::LazyLock;
+
+pub fn draw_selection_rect(painter: &Painter, bounds: Rect, accent: Color) {
+    painter.rect_bordered(
+        bounds,
+        0.,
+        accent.alpha_multiply(0.18),
+        accent.alpha_multiply(0.78),
+    );
+}
 
 pub fn activate(style: Style, dark: bool) -> Theme {
     activate_with(style, dark, ThemeColors::environment())

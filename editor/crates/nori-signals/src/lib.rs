@@ -2,11 +2,18 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     rc::{Rc, Weak},
 };
 
 mod future;
+mod resource;
+#[cfg(not(target_arch = "wasm32"))]
+mod shared;
 pub use future::{AsyncAction, LocalTask};
+pub use resource::AsyncState;
+#[cfg(not(target_arch = "wasm32"))]
+pub use shared::{ArcReadSignal, ArcSignal, ArcWriteSignal};
 
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc as Shared;
@@ -34,6 +41,7 @@ impl Wakeup {
 }
 
 type Work = Box<dyn FnOnce()>;
+type Publication = Cell<Option<Work>>;
 type Compute = Box<dyn FnMut() -> Option<Work>>;
 type Subscribers = RefCell<Vec<Weak<EffectNode>>>;
 const MAX_FLUSH_PASSES: usize = 100_000;
@@ -53,6 +61,7 @@ struct Scheduler {
     #[cfg(not(target_arch = "wasm32"))]
     futures: future::native::Queue,
     derived: RefCell<Vec<Weak<EffectNode>>>,
+    publications: RefCell<VecDeque<Weak<Publication>>>,
     effects: RefCell<Vec<Weak<EffectNode>>>,
 }
 
@@ -65,8 +74,8 @@ enum FlushState {
 
 impl Runtime {
     /// The callback must arrange a later call to `flush` on the same UI thread.
-    /// Native futures may wake from any thread. Only the wake callback
-    /// crosses threads, never the runtime, signals or futures themselves.
+    /// Native futures may wake from any thread. The reactive graph and
+    /// futures themselves always stay on the UI thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(schedule_flush: impl Fn() + Send + Sync + 'static) -> Self {
         Self::with_schedule(Box::new(schedule_flush))
@@ -88,10 +97,13 @@ impl Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             futures: Default::default(),
             derived: RefCell::default(),
+            publications: RefCell::default(),
             effects: RefCell::default(),
         }))
     }
 
+    /// Rc-backed, UI-local signals. Values need neither Send nor Sync.
+    /// Native callers sharing a value with workers can opt into create_arc_signal.
     pub fn create_signal<T: 'static>(&self, value: T) -> (ReadSignal<T>, WriteSignal<T>) {
         let state = Rc::new(Signal {
             committed: RefCell::new(value),
@@ -99,6 +111,15 @@ impl Runtime {
             subscribers: Rc::default(),
         });
         (ReadSignal(state.clone()), WriteSignal(state, self.clone()))
+    }
+
+    /// Subscribe to a projection. Unrelated changes to the source do not wake consumers.
+    pub fn derive<T: 'static, U: PartialEq + 'static>(
+        &self,
+        source: &ReadSignal<T>,
+        select: impl Fn(&T) -> U + 'static,
+    ) -> Memo<U> {
+        self.create_memo(source.select(select))
     }
 
     /// Derive a read-only value. Dependencies are collected afresh on each run.
@@ -128,7 +149,7 @@ impl Runtime {
     /// Track reads in `compute` and apply its result after the batch settles.
     /// The first result and any unequal subsequent results are applied.
     /// Stage writes in the apply callback or in event handlers.
-    pub fn create_effect<T: Clone + PartialEq + 'static>(
+    pub fn create_effect<T: PartialEq + 'static>(
         &self,
         mut compute: impl FnMut() -> T + 'static,
         apply: impl Fn(&T) + 'static,
@@ -137,9 +158,10 @@ impl Runtime {
         let apply = Rc::new(apply);
         let node = self.node(false, move || {
             let next = compute();
-            if previous.as_ref() == Some(&next) {
+            if previous.as_deref() == Some(&next) {
                 return None;
             }
+            let next = Rc::new(next);
             previous = Some(next.clone());
             let apply = apply.clone();
             Some(Box::new(move || apply(&next)))
@@ -206,6 +228,7 @@ impl Runtime {
         while !scheduler.writes.borrow().is_empty()
             || !scheduler.effects.borrow().is_empty()
             || !scheduler.derived.borrow().is_empty()
+            || !scheduler.publications.borrow().is_empty()
         {
             passes += 1;
             assert!(
@@ -222,7 +245,16 @@ impl Runtime {
                     node.run();
                 }
             }
-            if !scheduler.derived.borrow().is_empty() {
+            if !scheduler.derived.borrow().is_empty() || !scheduler.writes.borrow().is_empty() {
+                continue;
+            }
+            // Settle keys before publishing a result, then derive any dependents
+            // (including other resource keys) before the next result or effect.
+            let publication = scheduler.publications.borrow_mut().pop_front();
+            if let Some(queued) = publication {
+                if let Some(apply) = queued.upgrade().and_then(|slot| slot.take()) {
+                    apply();
+                }
                 continue;
             }
             std::mem::swap(&mut effects, &mut *scheduler.effects.borrow_mut());
@@ -355,13 +387,20 @@ struct Signal<T> {
     subscribers: Rc<Subscribers>,
 }
 
-impl<T: PartialEq> Signal<T> {
-    fn commit(&self, next: T) {
+impl<T> Signal<T> {
+    fn publish(&self, next: T) {
+        self.committed.replace(next);
+        for node in self.subscribers.borrow().iter().filter_map(Weak::upgrade) {
+            node.enqueue();
+        }
+    }
+
+    fn commit(&self, next: T)
+    where
+        T: PartialEq,
+    {
         if *self.committed.borrow() != next {
-            self.committed.replace(next);
-            for node in self.subscribers.borrow().iter().filter_map(Weak::upgrade) {
-                node.enqueue();
-            }
+            self.publish(next);
         }
     }
 }
@@ -404,7 +443,7 @@ impl Scope {
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }
-    pub fn effect<T: Clone + PartialEq + 'static>(
+    pub fn effect<T: PartialEq + 'static>(
         &mut self,
         compute: impl FnMut() -> T + 'static,
         apply: impl Fn(&T) + 'static,
@@ -437,7 +476,18 @@ impl<T> Clone for ReadSignal<T> {
 }
 
 impl<T> ReadSignal<T> {
+    /// Capture just the Rc accessor for a memo, effect or async source.
+    pub fn select<U, F: Fn(&T) -> U>(&self, select: F) -> impl Fn() -> U + use<T, U, F> {
+        let source = self.clone();
+        move || source.with(&select)
+    }
+
     pub fn with<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        read(&self.read())
+    }
+
+    /// Borrow a tracked value without cloning it. Release before flushing.
+    pub fn read(&self) -> std::cell::Ref<'_, T> {
         TRACKING.with_borrow(|active| {
             if let Some(node) = active {
                 let mut subscribers = self.0.subscribers.borrow_mut();
@@ -453,7 +503,7 @@ impl<T> ReadSignal<T> {
                 }
             }
         });
-        read(&self.0.committed.borrow())
+        self.0.committed.borrow()
     }
 
     pub fn get(&self) -> T
@@ -503,13 +553,32 @@ impl<T: PartialEq + 'static> WriteSignal<T> {
     /// Update from the last staged value, or the committed value before any write.
     #[track_caller]
     pub fn update(&self, update: impl FnOnce(&T) -> T) {
+        self.transform(|value| (update(value), ()));
+    }
+
+    /// Edit a private copy of the latest staged value and return the edit result.
+    #[track_caller]
+    pub fn edit<R>(&self, edit: impl FnOnce(&mut T) -> R) -> R
+    where
+        T: Clone,
+    {
+        self.transform(|value| {
+            let mut next = value.clone();
+            let result = edit(&mut next);
+            (next, result)
+        })
+    }
+
+    #[track_caller]
+    fn transform<R>(&self, update: impl FnOnce(&T) -> (T, R)) -> R {
         assert_write_phase();
-        let next = {
+        let (next, result) = {
             let pending = self.0.pending.borrow();
             let committed = self.0.committed.borrow();
             update(pending.as_ref().unwrap_or(&committed))
         };
         self.stage(next);
+        result
     }
 }
 

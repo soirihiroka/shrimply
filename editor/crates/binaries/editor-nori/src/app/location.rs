@@ -1,12 +1,14 @@
 use super::*;
+use nori_signals::{AsyncState, Memo};
 use nori_sys::PathEntry;
 use preferences::remote::{SettingsCommand, SourcePicker};
+use std::path::Path;
 
 pub(crate) struct Browser {
     pub picker: SourcePicker,
-    pub directory: PathBuf,
-    pub entries: Vec<PathEntry>,
-    pub pending: Option<nori_signals::Task<std::io::Result<Vec<PathEntry>>>>,
+    pub directory: ReadSignal<(Arc<Path>, u64)>,
+    navigate: WriteSignal<(Arc<Path>, u64)>,
+    pub listing: Memo<AsyncState<Rc<[PathEntry]>, String>>,
     pub focus_key: Option<(usize, f32, bool, bool)>,
     selected: Option<PathBuf>,
 }
@@ -18,20 +20,7 @@ impl Browser {
         {
             return path.clone();
         }
-        self.directory.join(input.text())
-    }
-}
-
-impl Dialog {
-    pub(super) fn poll_location(&mut self) {
-        if let Some(browser) = self.location.as_mut()
-            && let Some(result) = take_task(&mut browser.pending)
-        {
-            match result {
-                Ok(entries) => browser.entries = entries,
-                Err(error) => self.message = error.to_string(),
-            }
-        }
+        self.directory.with(|(path, _)| path.join(input.text()))
     }
 }
 
@@ -48,32 +37,29 @@ impl App {
         let mut dialog = Dialog::new(picker.title.clone(), vec![])
             .input(String::new())
             .return_to(category);
+        // Visiting the same directory again is an explicit refresh.
+        let (directory, navigate) = self
+            .reactive
+            .create_signal((Arc::<Path>::from(directory), 0u64));
+        let listing =
+            self.reactive
+                .create_resource(directory.select(Clone::clone), async |(path, _)| {
+                    nori_signals::run_blocking(move || nori_sys::directory(&path))
+                        .await
+                        .map(Rc::from)
+                        .map_err(|error| error.to_string())
+                });
         dialog.location = Some(Box::new(Browser {
             picker,
             directory,
-            entries: Vec::new(),
-            pending: None,
+            navigate,
+            listing,
             focus_key: None,
             selected: None,
         }));
         self.ui.dialog = Some(dialog);
-        self.load_directory();
-        Ok(())
-    }
-
-    fn load_directory(&mut self) {
-        let wake = self.window_host().surface_handle();
-        let dialog = self.ui.dialog.as_mut().expect("location dialog");
-        dialog.message.clear();
-        dialog.scroll.reset();
         self.ui.controls.focus(None);
-        let browser = dialog.location.as_mut().expect("directory");
-        let directory = browser.directory.clone();
-        browser.entries.clear();
-        browser.pending = Some(self.reactive.task(
-            move || wake.request_redraw(),
-            move || nori_sys::directory(&directory),
-        ));
+        Ok(())
     }
 
     pub(super) fn location_action(&mut self, index: usize) -> Result<(), String> {
@@ -101,16 +87,20 @@ impl App {
                 }
                 return self.apply_settings_command(command, Some(&path));
             }
-            2 => (
-                browser
+            2 => {
+                let Some(path) = browser
                     .directory
-                    .parent()
-                    .unwrap_or(&browser.directory)
-                    .to_owned(),
-                true,
-            ),
+                    .with(|(path, _)| path.parent().map(Path::to_owned))
+                else {
+                    return Ok(());
+                };
+                (path, true)
+            }
             _ => {
-                let Some(entry) = browser.entries.get(index - 3) else {
+                let AsyncState::Ready(entries) = browser.listing.get() else {
+                    return Ok(());
+                };
+                let Some(entry) = entries.get(index - 3) else {
                     return Ok(());
                 };
                 (entry.path.clone(), entry.folder)
@@ -119,8 +109,12 @@ impl App {
         *field = TextField::new(path.to_string_lossy().into_owned());
         browser.selected = Some(path.clone());
         if folder {
-            browser.directory = path;
-            self.load_directory();
+            browser
+                .navigate
+                .update(|(_, visit)| (path.into(), visit.wrapping_add(1)));
+            dialog.message.clear();
+            dialog.scroll.reset();
+            self.ui.controls.focus(None);
         }
         Ok(())
     }

@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 shrimply-media-import.workspace = true
 nori = { workspace = true, features = ["surface"] }
+nori-signals.workspace = true
 nori-ui.workspace = true
 shrimply-asset.workspace = true
 async-channel.workspace = true

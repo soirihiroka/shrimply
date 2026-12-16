@@ -2,10 +2,11 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod accessibility;
+mod input;
+pub use input::{cursor_icon, keyboard_event, modifiers, pointer_button};
 pub mod menu_bar;
 pub mod popup;
 mod resize;
-pub mod slider;
 mod window;
 #[cfg(target_os = "linux")]
 mod x11;

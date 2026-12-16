@@ -449,9 +449,6 @@ impl InspectorController {
             FrameGraphAction::TextInterpolationRequested { .. } => {
                 Err("text interpolation requires selecting an interpolation".into())
             }
-            FrameGraphAction::KeysChanged(_) | FrameGraphAction::KeysPasted(_) => {
-                Err("inspector graphs use semantic keyframe actions".into())
-            }
         }
     }
 

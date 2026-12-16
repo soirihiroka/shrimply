@@ -2,18 +2,14 @@ use super::{
     Action, ActiveTextTouch, App, Choice, Command, Pane, Screen, TextField, TextTarget,
     TextToolbarAction, clipboard,
 };
-use nori::input::{TouchChange, TouchPhase};
+use nori::input::{Key, KeyboardEvent, TouchChange, TouchPhase};
 use nori_ui::text_entry::{
     Movement, ToolbarCapabilities, ToolbarItem, TouchEventResult, draw_text_overlay,
 };
 use panko::Vec2;
 use shrimply_components_nori::Rect;
 use web_time::Instant;
-use winit::{
-    event::MouseButton,
-    event_loop::ActiveEventLoop,
-    keyboard::{Key, NamedKey},
-};
+use winit::{event::MouseButton, event_loop::ActiveEventLoop};
 
 impl super::Dialog {
     fn is_inline_panel_edit(&self, focused: Option<Action>) -> bool {
@@ -393,13 +389,10 @@ impl App {
         self.report_err(result);
     }
 
-    pub(super) fn edit_text(&mut self, key: &Key, text: Option<&str>) -> bool {
-        let (shift, control, alt) = (
-            self.ui.modifiers.shift_key(),
-            self.ui.modifiers.control_key(),
-            self.ui.modifiers.alt_key(),
-        );
-        let primary = self.primary();
+    pub(super) fn edit_text(&mut self, event: KeyboardEvent, text: Option<&str>) -> bool {
+        let KeyboardEvent { key, modifiers, .. } = event;
+        let shift = modifiers.shift;
+        let primary = modifiers.primary();
         let vertical = self.ui.controls.focused() == Some(Action::PreviewText)
             && matches!(
                 &self.screen,
@@ -407,88 +400,49 @@ impl App {
             );
         let field = self.input_field();
         let Some(field) = field else { return false };
-        let word = control || (cfg!(target_os = "macos") && alt);
+        let word = modifiers.ctrl || (cfg!(target_os = "macos") && modifiers.alt);
         let edited = match key {
-            Key::Character(value) if primary => match value.to_ascii_lowercase().as_str() {
-                "a" if shift => {
+            Key::Character(value) if primary => match value.to_ascii_lowercase() {
+                'a' if shift => {
                     field.select_none();
                     false
                 }
-                "\\" => {
+                '\\' => {
                     field.select_none();
                     false
                 }
-                "a" | "/" => {
+                'a' | '/' => {
                     field.select_all();
                     false
                 }
-                "z" | "y" if !field.is_read_only() => {
-                    field.undo(shift || value.eq_ignore_ascii_case("y"));
-                    true
-                }
                 _ => false,
             },
-            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if vertical => {
-                let dir = if *key == Key::Named(NamedKey::ArrowUp) {
+            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                let along_y = matches!(key, Key::ArrowUp | Key::ArrowDown);
+                let dir = if matches!(key, Key::ArrowUp | Key::ArrowLeft) {
                     -1
                 } else {
                     1
                 };
-                field.move_cursor(
+                let movement = if along_y == vertical {
                     if word {
                         Movement::Word(dir)
                     } else {
                         Movement::Character(dir)
-                    },
-                    shift,
-                );
-                false
-            }
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) if vertical => {
-                // vertical-rl: Left moves to the next column (+1), Right to the previous (-1).
-                let dir = if *key == Key::Named(NamedKey::ArrowLeft) {
-                    1
+                    }
+                } else if vertical {
+                    // Vertical text progresses from right to left.
+                    Movement::Line(-dir)
+                } else if field.is_read_only() || field.is_multiline() {
+                    Movement::Line(dir)
                 } else {
-                    -1
+                    return false;
                 };
-                field.move_cursor(Movement::Line(dir), shift);
+                field.move_cursor(movement, shift);
                 false
             }
-            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
-                if field.is_read_only() || field.is_multiline() =>
-            {
-                field.move_cursor(
-                    Movement::Line(if *key == Key::Named(NamedKey::ArrowUp) {
-                        -1
-                    } else {
-                        1
-                    }),
-                    shift,
-                );
-                false
-            }
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
-                let dir = if *key == Key::Named(NamedKey::ArrowLeft) {
-                    -1
-                } else {
-                    1
-                };
-                field.move_cursor(
-                    if word {
-                        Movement::Word(dir)
-                    } else {
-                        Movement::Character(dir)
-                    },
-                    shift,
-                );
-                false
-            }
-            Key::Named(NamedKey::Home | NamedKey::End) => {
-                let dir = if *key == Key::Named(NamedKey::Home) {
-                    -1
-                } else {
-                    1
-                };
+            Key::Home | Key::End => {
+                let dir = if key == Key::Home { -1 } else { 1 };
                 field.move_cursor(
                     if field.is_multiline() && !primary {
                         Movement::LineEnd(dir)
@@ -500,12 +454,12 @@ impl App {
                 false
             }
             _ if field.is_read_only() => return false,
-            Key::Named(NamedKey::Enter) if field.is_multiline() => {
+            Key::Enter if field.is_multiline() => {
                 field.insert("\n");
                 true
             }
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                field.delete(*key == Key::Named(NamedKey::Backspace), word);
+            Key::Backspace | Key::Delete => {
+                field.delete(key == Key::Backspace, word);
                 true
             }
             _ => {
@@ -583,7 +537,7 @@ impl App {
             popup.state.highlighted = None;
         }
         self.ui.controls.focus(Some(action));
-        let shift = self.ui.modifiers.shift_key();
+        let shift = self.ui.modifiers.shift;
         let mut sequence = self.ui.entry_press;
         let clicks = self
             .click_settings()
@@ -1092,17 +1046,13 @@ impl App {
                     self.focus_text_action(field_action);
                 }
                 match action {
-                    TextToolbarAction::Cut => {
-                        self.clipboard_key("x");
-                    }
-                    TextToolbarAction::Copy => {
-                        self.clipboard_key("c");
-                        if let Some(field) = self.input_field() {
+                    TextToolbarAction::Cut | TextToolbarAction::Copy | TextToolbarAction::Paste => {
+                        self.clipboard_action(action);
+                        if action == TextToolbarAction::Copy
+                            && let Some(field) = self.input_field()
+                        {
                             field.dismiss_touch_overlay();
                         }
-                    }
-                    TextToolbarAction::Paste => {
-                        self.clipboard_key("v");
                     }
                     TextToolbarAction::SelectAll => {
                         if let Some(field) = self.input_field() {

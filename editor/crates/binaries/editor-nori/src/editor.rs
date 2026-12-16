@@ -13,7 +13,7 @@ use ika::gpu::scene::ImageSampling;
 use ika::gpu::wgpu;
 pub mod layout;
 pub use layout::{Layout, Panel};
-use nori_signals::{ReadSignal, Runtime, WriteSignal};
+use nori_signals::{Memo, ReadSignal, Runtime, WriteSignal};
 use panko::{Affine2, Vec2, vec2};
 use shrimply_components_nori::audio_meter::AudioMeter;
 use shrimply_inspector_core::{
@@ -45,7 +45,9 @@ pub struct Editor {
     pub timeline: Scene,
     pub inspector: InspectorController,
     pub view: EditorLayout,
-    pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
+    pub render_prefs: ReadSignal<preferences::PreferencesSnapshot>,
+    panel_layout: Memo<EditorLayout>,
+    pub(crate) graph_snap_radius: Memo<Option<u32>>,
     pub fullscreen: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub media: PreviewMedia<VideoFrame>,
@@ -57,11 +59,9 @@ pub struct Editor {
     unfiltered_clear: bool,
     pub layers: crate::view::editor::Layers,
     pub panels: layout::Panels,
-    pub rail_visible: ReadSignal<bool>,
-    guides: ReadSignal<bool>,
-    pub paint: Option<Rc<surface::paint_toolbar::Presentation>>,
+    pub rail_visible: Memo<bool>,
+    guides: Memo<bool>,
     pub meter: AudioMeter,
-    pub meter_revision: u64,
     pub scope: scopes::Pane,
     scope_surface: nori_ui::Surface,
     audio_plot: Option<(scopes::Viewport, scopes::Mode)>,
@@ -265,32 +265,24 @@ impl Editor {
         session: EditorSession,
         wake: Arc<dyn Fn() + Send + Sync>,
         runtime: &Runtime,
+        render_prefs: ReadSignal<preferences::PreferencesSnapshot>,
         window: Arc<winit::window::Window>,
     ) -> Self {
-        let prefs = preferences::snapshot(&session.preferences);
-        let view = prefs.editor_layout;
-        let (rail_visible, set_rail) = runtime.create_signal(prefs.preview_controls_visible);
-        let (tools, set_tools) =
-            runtime.create_signal(timeline::ToolState::from_preferences(&prefs));
-        let (guides, set_guides) = runtime.create_signal(prefs.preview_guides_visible);
-        // Both previews use this snapshot. Rebuild it on changes, never on
-        // pointer motion or video presentation.
-        let render_prefs = Rc::new(RefCell::new(prefs));
-        preferences::connect_weak(
-            &session.preferences,
-            &render_prefs,
-            move |current, prefs| {
-                current.replace(prefs.clone());
-                set_rail.set(prefs.preview_controls_visible);
-                set_tools.set(timeline::ToolState::from_preferences(prefs));
-                set_guides.set(prefs.preview_guides_visible);
-            },
-        );
+        let panel_layout = runtime.derive(&render_prefs, |p| p.editor_layout);
+        let view = panel_layout.get();
+        let rail_visible = runtime.derive(&render_prefs, |p| p.preview_controls_visible);
+        let tools = runtime.derive(&render_prefs, timeline::ToolState::from_preferences);
+        let guides = runtime.derive(&render_prefs, |p| p.preview_guides_visible);
         let mut timeline = Scene::new(
             session.project.clone(),
             session.player_state.clone(),
             session.selection_state.clone(),
-            session.preferences.clone(),
+            timeline::TimelinePreferences {
+                store: session.preferences.clone(),
+                snapshot: render_prefs.clone(),
+                tools: tools.clone(),
+                runtime: runtime.clone(),
+            },
             session.property_clipboard.clone(),
             session.playback_performance.clone(),
         );
@@ -325,7 +317,7 @@ impl Editor {
             || true,
             move || invalidate.update(|n| n + 1),
         );
-        let surface = Surface::new(&session.selection_state);
+        let surface = Surface::new(&session.selection_state).with_paint(runtime);
         #[cfg(not(target_arch = "wasm32"))]
         let media = PreviewMedia::new(
             session.project.clone(),
@@ -344,7 +336,12 @@ impl Editor {
         );
         Self {
             title: Rc::new(session.title()),
+            graph_snap_radius: runtime.derive(
+                &render_prefs,
+                preferences::PreferencesSnapshot::snap_radius_px,
+            ),
             render_prefs,
+            panel_layout,
             layers: crate::view::editor::Layers::new(
                 runtime,
                 window,
@@ -357,9 +354,7 @@ impl Editor {
             session,
             view,
             rail_visible,
-            paint: None,
             meter: AudioMeter::default(),
-            meter_revision: 0,
             scope_surface: Default::default(),
             audio_plot: None,
             scope_audio: None,
@@ -467,15 +462,13 @@ impl Editor {
         now: Instant,
     ) -> (bool, Option<String>) {
         self.retiring.retain(|worker| !worker.poll_stopped());
-        let media = self
-            .media
-            .poll_with_surface(|apply| apply(&mut self.surface));
+        let media = self.media.poll(&mut self.surface);
         let mut redraw = media.toolbar_changed;
         if self
             .meter
             .update(self.session.audio_levels.take_peaks(), now)
         {
-            self.meter_revision += 1;
+            self.layers.meter.invalidate();
             redraw |= bounds.meter.is_some();
         }
         redraw |= self
@@ -529,7 +522,7 @@ impl Editor {
             && (!state.playing || self.media.video.needs_frame(state))
             && self.meter.update(self.media.audio_peaks(), now)
         {
-            self.meter_revision += 1;
+            self.layers.meter.invalidate();
             redraw = true;
         }
         let preview_visible = bounds.preview.size().min_element() > 0.;
@@ -615,15 +608,13 @@ impl Editor {
             self.cancel_preview();
         }
         let project = self.session.project.borrow();
-        let (_, paint, time) = surface::selected_paint(
+        let (paint, _) = surface::selected_paint(
             &project,
             self.timeline.focused_video_address(),
             player_state::snapshot(&self.session.player_state).position,
         )
         .ok_or("No paint item is selected")?;
-        self.surface.paint_toolbar_action(paint, action, value)?;
-        self.paint = Some(self.surface.paint_toolbar(paint, time));
-        Ok(())
+        self.surface.paint_toolbar_action(paint, action, value)
     }
 
     fn apply_interaction(&mut self, response: &surface::PreviewResponse) {
@@ -631,11 +622,19 @@ impl Editor {
         shrimply_preview_render_core::playback::apply_interaction_edit(
             &self.session.player_state,
             response,
-            |apply| apply(&mut self.surface),
+            &mut self.surface,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        self.media
-            .apply_interaction(response, |apply| apply(&mut self.surface));
+        self.media.apply_interaction(response, &mut self.surface);
+    }
+
+    pub(super) fn delete_preview_selection(&mut self) -> Result<(), String> {
+        let clock = Self::preview_clock(&self.session.player_state);
+        let response = self
+            .surface
+            .delete_selection(&mut self.session.project.borrow_mut(), clock)?;
+        self.apply_interaction(&response);
+        Ok(())
     }
 
     pub fn cancel_preview(&mut self) {
@@ -753,12 +752,7 @@ impl Editor {
         else {
             return false;
         };
-        let (clock, config) = Self::preview_config(
-            &self.session.player_state,
-            self.fullscreen,
-            preview_bounds.size(),
-            &self.render_prefs.borrow(),
-        );
+        let (clock, config) = self.input_config(preview_bounds.size());
         let info = {
             let project = self.session.project.borrow();
             self.surface.text_item_layout(
@@ -875,12 +869,7 @@ impl Editor {
     }
 
     pub fn preview_text_at(&self, preview_bounds: Rect, window_point: Vec2) -> bool {
-        let (clock, config) = Self::preview_config(
-            &self.session.player_state,
-            self.fullscreen,
-            preview_bounds.size(),
-            &self.render_prefs.borrow(),
-        );
+        let (clock, config) = self.input_config(preview_bounds.size());
         let project = self.session.project.borrow();
         let layout = self.surface.layout(&project, config);
         self.surface
@@ -898,7 +887,7 @@ impl Editor {
     }
 
     pub fn ocr_accent(&self) -> panko::Color {
-        self.render_prefs.borrow().text_selection_color.into()
+        self.render_prefs.with(|p| p.text_selection_color.into())
     }
 
     pub fn is_preview_playing(&self) -> bool {
@@ -912,10 +901,9 @@ impl Editor {
 
     pub fn insert_preview_highlights(&mut self) -> Result<(), String> {
         let clock = Self::preview_clock(&self.session.player_state);
-        let (duration, color) = {
-            let prefs = self.render_prefs.borrow();
-            (prefs.default_visual_duration, prefs.text_selection_color)
-        };
+        let (duration, color) = self
+            .render_prefs
+            .with(|p| (p.default_visual_duration, p.text_selection_color));
         let mut candidate = self.session.project.borrow().clone();
         let items = {
             let Some(selection) = self.surface.recognized_text(clock) else {
@@ -958,6 +946,12 @@ impl Editor {
         }
     }
 
+    fn input_config(&self, size: Vec2) -> (Clock, Configuration) {
+        self.render_prefs.with(|prefs| {
+            Self::preview_config(&self.session.player_state, self.fullscreen, size, prefs)
+        })
+    }
+
     fn preview_config(
         player: &player_state::SharedPlayerState,
         fullscreen: bool,
@@ -971,8 +965,7 @@ impl Editor {
                 padding: prefs.preview_padding_px,
                 guides_visible: prefs.preview_guides_visible,
                 fullscreen,
-                snap_enabled: prefs.timeline_magnet == "true",
-                snap_radius: prefs.timeline_snap_radius_px as f32,
+                snap_radius: prefs.snap_radius_px().map(|radius| radius as f32),
                 navigation_enabled: prefs.preview_zoom_pan_enabled,
                 text_selection_color: prefs.text_selection_color,
             },
@@ -984,12 +977,7 @@ impl Editor {
         size: Vec2,
         event: impl Into<surface::Event<'a>>,
     ) -> Result<surface::InteractionResponse, String> {
-        let (clock, config) = Self::preview_config(
-            &self.session.player_state,
-            self.fullscreen,
-            size,
-            &self.render_prefs.borrow(),
-        );
+        let (clock, config) = self.input_config(size);
         let response = {
             let mut project = self.session.project.borrow_mut();
             let selected = timeline::selection_state::focused_video_address(

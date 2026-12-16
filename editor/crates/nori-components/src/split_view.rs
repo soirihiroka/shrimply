@@ -112,7 +112,12 @@ impl SplitView {
             self.preferred
                 .clamp(self.minimum, available - self.content_minimum)
         };
-        let mut split = Axis::Horizontal.split(bounds, (width * self.reveal).round(), [0.; 2]);
+        let mut split = Split::new(
+            Axis::Horizontal,
+            bounds,
+            (width * self.reveal).round(),
+            [0.; 2],
+        );
         if overlay && self.reveal > 0. {
             // Slide the fully laid-out drawer past the edge without reflowing its rows.
             split.leading.min.x = split.leading.max.x - width;

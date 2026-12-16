@@ -26,25 +26,31 @@ fn transform_section(
         format!("/modifiers/{index}/effect/effect/config/transform"),
         runtime,
     );
-    b.vec2("position", "Position", value.position(), PX_INT, false)
-        .vec2("anchor", "Anchor", value.anchor(), PX_INT, false)
-        .vec2(
-            "scale",
-            "Scale",
-            value.scale(),
-            NumberSpec {
-                unit: "x",
-                ..PX_F32
-            },
-            true,
-        )
-        .vec2("shear", "Shear", value.shear(), PX_INT, false)
-        .f32(
-            "rotation_degrees",
-            "Rotation",
-            value.rotation_degrees(),
-            DEG_SYM,
-        );
+    b.vec2(
+        "position",
+        "Position",
+        &value.transform.position,
+        PX_INT,
+        false,
+    )
+    .vec2("anchor", "Anchor", &value.transform.anchor, PX_INT, false)
+    .vec2(
+        "scale",
+        "Scale",
+        &value.transform.scale,
+        NumberSpec {
+            unit: "x",
+            ..PX_F32
+        },
+        true,
+    )
+    .vec2("shear", "Shear", &value.transform.shear, PX_INT, false)
+    .f32(
+        "rotation_degrees",
+        "Rotation",
+        &value.transform.rotation_degrees,
+        DEG_SYM,
+    );
     b.finish(None)
 }
 

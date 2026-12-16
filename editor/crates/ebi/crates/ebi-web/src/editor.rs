@@ -1,5 +1,5 @@
 use crate::{js_err, js_pair};
-use ebi_editor::{Command, EditorBuffer, KeyInput, Pointer, PointerMove};
+use ebi_editor::{EditorBuffer, PointerHit, PointerMove, web};
 use js_sys::Array;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -56,15 +56,9 @@ impl CodeEditor {
         ebi_core::math::scroll::selection_drag_delta(point, viewport, elapsed).to_vec()
     }
 
-    pub fn inlay_color(&self, dark: bool) -> String {
-        let [r, g, b] = ebi_editor::DisplayText::inlay_color(dark);
-        format!("#{r:02x}{g:02x}{b:02x}")
-    }
-
     pub fn diagnostics(&mut self) -> Array {
         self.0
-            .presentation()
-            .2
+            .diagnostics()
             .map(|mark| {
                 Array::of3(
                     &JsValue::from_f64(mark.range.start as f64),
@@ -247,13 +241,11 @@ impl CodeEditor {
         by_word: bool,
         vertical: Option<usize>,
     ) -> bool {
-        Command::from_action(action)
-            .is_some_and(|cmd| self.0.command(cmd, extend, by_word, vertical))
+        web::command(action).is_some_and(|cmd| self.0.command(cmd, extend, by_word, vertical))
     }
 
     pub fn shortcut(&mut self, json: &str) -> Result<bool, JsError> {
-        let input: KeyInput = from_json(json)?;
-        Ok(self.0.shortcut(&input))
+        Ok(self.0.shortcut(web::key(json).map_err(js_err)?))
     }
 
     pub fn find_action(&mut self, json: &str) -> Result<String, JsError> {
@@ -267,8 +259,9 @@ impl CodeEditor {
         let state = self.0.find_state();
         let controls: Vec<_> = self
             .0
-            .find_panel(width)
+            .find_panel_layout(width)
             .into_iter()
+            .flatten()
             .map(|(kind, bounds)| {
                 serde_json::json!({
                     "kind": kind, "bounds": bounds, "label": kind.label(), "symbol": kind.symbol(),
@@ -304,8 +297,8 @@ impl CodeEditor {
     }
 }
 
-fn ptr(json: &str) -> Result<Pointer, JsError> {
-    Pointer::from_json(json).map_err(js_err)
+fn ptr(json: &str) -> Result<PointerHit, JsError> {
+    web::pointer(json).map_err(js_err)
 }
 
 fn to_json(value: &(impl Serialize + ?Sized)) -> Result<String, JsError> {

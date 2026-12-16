@@ -1,29 +1,36 @@
-use std::{collections::HashSet, path::PathBuf};
-pub const PROJECT_FILE_DRAG_MIME: &str = "application/x-shrimply-project-file";
+use shrimply_project_document::project::active_project_path;
+use std::{collections::HashSet, path::Path, sync::Arc};
 
-pub fn bin_drag_payload(path: &str) -> String {
-    let project = shrimply_project_document::project::active_project_path();
-    serde_json::to_string(&(project, path)).unwrap_or_default()
+/// An ordered, nonempty media selection shared by the drag, preview and import worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BinFiles {
+    project_path: Arc<Path>,
+    paths: Arc<[Box<str>]>,
 }
 
-/// Accept a native single row or an ordered group of the same scoped row payloads.
-pub fn dragged_bin_files(payload: &str) -> Option<(PathBuf, Vec<String>)> {
-    let active = shrimply_project_document::project::active_project_path();
-    let decode = |payload| {
-        let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
-        (project == active).then_some(path)
-    };
-    if let Some(path) = decode(payload) {
-        return Some((active, vec![path]));
+impl BinFiles {
+    pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut seen = HashSet::new();
+        let paths: Arc<[Box<str>]> = paths
+            .into_iter()
+            .filter(|path| !path.is_empty() && seen.insert(*path))
+            .map(Box::from)
+            .collect();
+        (!paths.is_empty()).then(|| Self {
+            project_path: active_project_path().into(),
+            paths,
+        })
     }
-    let rows = serde_json::from_str::<Vec<String>>(payload).ok()?;
-    let mut seen = HashSet::new();
-    let mut paths = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let path = decode(row)?;
-        if seen.insert(path.clone()) {
-            paths.push(path);
-        }
+
+    pub fn is_current(&self) -> bool {
+        self.project_path.as_ref() == active_project_path()
     }
-    (!paths.is_empty()).then_some((active, paths))
+
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.iter().map(AsRef::as_ref)
+    }
+
+    pub fn first(&self) -> &str {
+        &self.paths[0]
+    }
 }

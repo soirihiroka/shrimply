@@ -1,11 +1,8 @@
 //! Preview status and completed-render throughput shared by native toolbars.
 use std::time::Duration;
 
-use panko_core::Fraction;
-pub use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
-use shrimply_preview_provider_nori::playback::{
-    LoadingIndicator, playback_speed_label, rendered_frame_rate_label,
-};
+use shrimply_preview_provider_nori::playback::{LoadingIndicator, rendered_frame_rate_label};
+pub use shrimply_preview_provider_nori::playback::{STEP_REPEAT_TICK, playback_speed_label};
 
 #[derive(Clone, Copy)]
 pub enum RailSlot {
@@ -52,17 +49,6 @@ pub struct Toolbar {
     frame_rate: Option<String>,
 }
 
-pub struct Presentation {
-    pub loading: bool,
-    pub loading_status: String,
-    pub status: String,
-    pub frame_rate: String,
-    pub frame_rate_tooltip: String,
-    pub speed: String,
-    pub speed_tooltip: String,
-    pub guides: String,
-}
-
 impl Toolbar {
     pub fn update(
         &mut self,
@@ -84,31 +70,14 @@ impl Toolbar {
         changed
     }
 
-    pub fn presentation(&self, speed: Fraction) -> Presentation {
-        let loading_status = shrimply_i18n::text("Loading preview").into_owned();
-        Presentation {
-            loading: self.loading,
-            status: if self.loading {
-                loading_status.clone()
-            } else {
-                shrimply_i18n::text("Preview ready").into_owned()
-            },
-            loading_status,
-            frame_rate: self
-                .frame_rate
-                .clone()
-                .unwrap_or_else(|| shrimply_i18n::text("--").into_owned()),
-            frame_rate_tooltip: shrimply_i18n::text("Frame rate").into_owned(),
-            speed: playback_speed_label(speed),
-            speed_tooltip: shrimply_i18n::text("Playback speed").into_owned(),
-            guides: shrimply_i18n::text("Guide").into_owned(),
-        }
+    pub fn loading(&self) -> bool {
+        self.loading
     }
-}
 
-impl Default for Presentation {
-    fn default() -> Self {
-        Toolbar::default().presentation(Fraction::from(1_u64))
+    pub fn frame_rate(&self) -> std::borrow::Cow<'_, str> {
+        self.frame_rate
+            .as_deref()
+            .map_or_else(|| shrimply_i18n::text("--"), std::borrow::Cow::Borrowed)
     }
 }
 
@@ -157,37 +126,33 @@ impl ContextAction {
     }
 }
 
-/// Image services are advertised only by hosts that can actually provide them.
 pub fn context_menu(
     preferences: &shrimply_preferences_core::SharedPreferences,
-    image_services: bool,
-) -> Vec<ContextItem> {
-    let mut items = Vec::with_capacity(3);
-    if image_services {
-        items.extend([
-            ContextItem {
-                action: ContextAction::CopyImage,
-                label: shrimply_i18n::text("Copy Preview Image").into_owned(),
-                checked: None,
-            },
-            ContextItem {
-                action: ContextAction::SaveImage,
-                label: shrimply_i18n::text("Save Preview Image…").into_owned(),
-                checked: None,
-            },
-        ]);
-    }
-    items.push(ContextItem {
-        action: ContextAction::ShowPreviewControls,
-        label: shrimply_i18n::text(
-            shrimply_preferences_core::PreferenceId::PreviewControlsVisible
-                .presentation()
-                .label,
-        )
-        .into_owned(),
-        checked: Some(shrimply_preferences_core::snapshot(preferences).preview_controls_visible),
-    });
-    items
+) -> [ContextItem; 3] {
+    [
+        ContextItem {
+            action: ContextAction::CopyImage,
+            label: shrimply_i18n::text("Copy Preview Image").into_owned(),
+            checked: None,
+        },
+        ContextItem {
+            action: ContextAction::SaveImage,
+            label: shrimply_i18n::text("Save Preview Image…").into_owned(),
+            checked: None,
+        },
+        ContextItem {
+            action: ContextAction::ShowPreviewControls,
+            label: shrimply_i18n::text(
+                shrimply_preferences_core::PreferenceId::PreviewControlsVisible
+                    .presentation()
+                    .label,
+            )
+            .into_owned(),
+            checked: Some(
+                shrimply_preferences_core::snapshot(preferences).preview_controls_visible,
+            ),
+        },
+    ]
 }
 
 #[cfg(test)]

@@ -34,8 +34,8 @@ pub fn destination(project: &Project, placement: Placement) -> Result<Destinatio
     let track = match placement.target {
         NewItemTarget::Automatic => None,
         NewItemTarget::AtY(y) => {
-            let rows = crate::items::track_rows(project);
-            timeline_drop_row(&rows, y)?.map(|index| rows[index].address.clone())
+            let layout = crate::rows::TrackLayout::build(project, &[]);
+            timeline_drop_row(&layout, y)?.map(|(_, row)| row.address.clone())
         }
     };
     Ok(Destination {
@@ -48,16 +48,28 @@ pub fn destination(project: &Project, placement: Placement) -> Result<Destinatio
 }
 
 pub(crate) fn timeline_drop_row(
-    rows: &[crate::items::TrackRow],
+    layout: &crate::rows::TrackLayout,
     y: f64,
-) -> Result<Option<usize>, &'static str> {
-    let index = crate::math::track_row_at_y(y).filter(|&index| index < rows.len());
-    if index.is_some_and(|index| rows[index].root_key.is_none()) {
+) -> Result<Option<(usize, &crate::items::TrackRow)>, &'static str> {
+    use crate::rows::LayoutRow;
+    let Some(index) = crate::math::track_row_at_y(y) else {
+        return Ok(None);
+    };
+    // Provisional rows belong to the last preview, not the project being edited.
+    let row = layout
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            LayoutRow::Real(row) => Some(row),
+            LayoutRow::Virtual(_) => None,
+        })
+        .nth(index);
+    if row.is_some_and(|row| row.root_key.is_none()) {
         return Err(
             "Import into an expanded nested track is not supported yet. Drop onto a top-level track.",
         );
     }
-    Ok(index)
+    Ok(row.map(|row| (index, row)))
 }
 
 #[derive(Clone)]
@@ -255,7 +267,7 @@ mod desktop {
         external_content::OwnedFile,
         project::{Asset, AssetOrigin, AssetSnapshot},
     };
-    use shrimply_editing_api::imports;
+    use shrimply_editing_api::{bin_drag::BinFiles, imports};
     use shrimply_project_document::project::ProjectChanges;
     use shrimply_resource_pipeline::{CancelToken, process::ProcessTask};
     use shrimply_timeline_edit::{TrackKey, TrackKind};
@@ -336,8 +348,7 @@ mod desktop {
             bundle: Option<(PathBuf, ProcessTask<EbiBundle>)>,
         },
         ProjectFile {
-            project_path: PathBuf,
-            paths: Vec<String>,
+            files: BinFiles,
             preparation: Option<ProjectFileInspection>,
         },
     }
@@ -364,23 +375,22 @@ mod desktop {
     impl ProjectFileInspection {
         pub(crate) fn start(
             project: &Project,
-            paths: &[String],
+            files: &BinFiles,
             duration: Time,
             wake: Option<Arc<dyn Fn() + Send + Sync>>,
         ) -> Self {
             let project = project.clone();
-            let paths = paths.to_vec();
+            let files = files.clone();
             let job =
                 shrimply_dependency_queue::enqueue_setup("Inspect project media", move |_| {
                     let project = project.indexed_assets()?;
-                    paths
-                        .iter()
-                        .cloned()
+                    files
+                        .paths()
                         .map(|path| {
-                            imports::approve_bin_inspection(&project, &path)?;
-                            let info = imports::inspect_bin_file(&project, &path, duration)
+                            imports::approve_bin_inspection(&project, path)?;
+                            let info = imports::inspect_bin_file(&project, path, duration)
                                 .map_err(|error| format!("{path}: {error}"))?;
-                            let stamp = imports::BinFileStamp::new(&project, path);
+                            let stamp = imports::BinFileStamp::new(&project, path.to_owned());
                             Ok(InspectedFile {
                                 info: Arc::new(info),
                                 project_stamp: Some(stamp),
@@ -491,12 +501,8 @@ mod desktop {
         ) -> Option<Result<(), String>> {
             match self {
                 Self::Pending { .. } => return None,
-                Self::ProjectFile {
-                    project_path,
-                    paths,
-                    preparation,
-                } => {
-                    if *project_path != project::active_project_path() {
+                Self::ProjectFile { files, preparation } => {
+                    if !files.is_current() {
                         return Some(Err(
                             "The project changed while the file drop was pending".into()
                         ));
@@ -504,7 +510,7 @@ mod desktop {
                     let inspection = preparation.get_or_insert_with(|| {
                         ProjectFileInspection::start(
                             project,
-                            paths,
+                            files,
                             default_duration,
                             wake.cloned(),
                         )
@@ -627,8 +633,7 @@ mod desktop {
     impl ImportQueue {
         pub(crate) fn enqueue_project_files(
             &mut self,
-            project_path: PathBuf,
-            paths: Vec<String>,
+            files: BinFiles,
             destination: Destination,
             default_duration: Time,
             preparation: Option<ProjectFileInspection>,
@@ -637,11 +642,7 @@ mod desktop {
                 AssetOrigin::Imported,
                 destination.staged_sources(),
                 default_duration,
-                Phase::ProjectFile {
-                    project_path,
-                    paths,
-                    preparation,
-                },
+                Phase::ProjectFile { files, preparation },
             )
             .batch
         }

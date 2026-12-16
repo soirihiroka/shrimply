@@ -10,11 +10,7 @@ impl Scene {
     }
 
     pub fn scrollbars(&self) -> impl Iterator<Item = Scrollbar> + use<> {
-        let viewport = self.viewport_for(
-            player_state::snapshot(&self.player),
-            self.track_content_height,
-        );
-        let (horizontal, vertical) = self.scrollbars_for(viewport);
+        let (horizontal, vertical) = self.scrollbars_for(self.track_viewport());
         std::iter::once(horizontal).chain(vertical)
     }
 
@@ -51,26 +47,43 @@ impl Scene {
         }
     }
 
+    pub(super) fn virtual_tracks(&self) -> &[(TrackKind, usize)] {
+        if let Some(group) = &self.drags.dragged_group {
+            &group.new_tracks
+        } else if let Some(import) = &self.import_preview {
+            &import.preview.virtual_tracks
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn track_viewport(&self) -> TrackViewport {
-        let virtual_tracks = drawing::active_virtual_tracks(
-            self.drags.dragged_group.as_ref(),
-            self.import_preview.as_ref(),
-        );
-        self.viewport_for(
-            player_state::snapshot(&self.player),
-            timeline_track_content_height(&self.project.borrow(), &virtual_tracks),
-        )
+        let player = player_state::snapshot(&self.player);
+        // A drag can change the provisional rows between two painted frames.
+        let rows = if let Some(layout) = &self.track_layout
+            && self.revision == player.revision
+        {
+            layout.entries.len() - layout.virtual_tracks.len()
+        } else {
+            let project = self.project.borrow();
+            if project.expanded_sequence_paths.is_empty() {
+                rows::root_count(&project)
+            } else {
+                rows::TrackLayout::build(&project, &[]).entries.len()
+            }
+        };
+        self.viewport_for(player, rows + self.virtual_tracks().len())
     }
 
     pub(super) fn viewport_for(
         &self,
         player: player_state::Snapshot,
-        track_content_height: f64,
+        rows: usize,
     ) -> TrackViewport {
         TrackViewport {
             timeline_width: timeline_width(f64::from(self.viewport.width()), self.view),
             height: f64::from(self.viewport.height()),
-            track_content_height,
+            track_content_height: (rows + 1) as f64 * TRACK_HEIGHT,
             duration_seconds: self
                 .timeline_end
                 .max(player.duration)

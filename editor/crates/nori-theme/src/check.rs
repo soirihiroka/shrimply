@@ -39,7 +39,7 @@ impl CheckStyle {
         let selected = colors
             .primary
             .lerp(colors.on_primary, 0.1 * hover * (1. - press))
-            .lerp(crate::rgb(0x000006), 0.2 * press);
+            .lerp(colors.shade.with_alpha(1.), 0.2 * press);
         Self {
             size: 20.,
             radius: if radio { 10. } else { 6. },

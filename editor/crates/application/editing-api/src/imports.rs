@@ -1,5 +1,4 @@
 mod replace_source;
-pub use crate::bin_drag::*;
 pub use replace_source::replace_synced_asset;
 
 use std::collections::HashSet;

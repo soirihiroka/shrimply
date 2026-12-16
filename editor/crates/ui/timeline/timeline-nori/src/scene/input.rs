@@ -1,63 +1,16 @@
 use super::*;
 
-pub use nori::input::PointerButton;
-
-pub enum Event {
-    ContextMenu {
-        point: Vec2,
-        touch: bool,
-    },
-    Touch(nori::input::TouchChange),
-    Modifiers(TimelineModifiers),
-    Motion {
-        point: Vec2,
-        modifiers: TimelineModifiers,
-    },
-    RelativeMotion {
-        delta: Vec2,
-    },
-    Press {
-        point: Vec2,
-        button: PointerButton,
-        double: bool,
-        modifiers: TimelineModifiers,
-    },
-    Release {
-        point: Vec2,
-        button: PointerButton,
-        modifiers: TimelineModifiers,
-    },
-    Leave,
-    Scroll(TimelineScrollEvent),
-    Transform(nori::input::TransformGesture),
-    Cancel,
-}
-
-pub struct Requests {
-    pub context_menu: Option<(Vec2, bool)>,
-    pub pause_playback: bool,
-    pub track_add: Option<TrackAddMenuRequest>,
-    pub audio_record: Option<TrackRecordingRequest>,
-    pub video_record: Option<TrackRecordingRequest>,
-}
-
-#[derive(Clone, Copy)]
-pub struct PointerState {
-    pub position: Option<Vec2>,
-    pub modifiers: TimelineModifiers,
-    pub capture_requested: bool,
-    pub software_position: Option<Vec2>,
-}
-
 impl Scene {
-    pub fn pointer_state(&self) -> PointerState {
-        PointerState {
-            position: self.pointer.position,
-            modifiers: self.pointer.modifiers,
-            capture_requested: self.pointer.is_down(PointerButton::Middle)
-                && self.view.drag_mode == DragMode::MiddlePan,
-            software_position: self.touch.software_cursor.as_ref().map(|c| c.position),
-        }
+    pub fn pointer_state(&self) -> &nori::input::PointerState<bool> {
+        &self.pointer
+    }
+
+    pub fn capture_requested(&self) -> bool {
+        self.pointer.is_down(PointerButton::Middle) && self.view.drag_mode == DragMode::MiddlePan
+    }
+
+    pub fn software_cursor_position(&self) -> Option<Vec2> {
+        self.touch.software_cursor.as_ref().map(|c| c.position)
     }
 
     pub fn begin_relative_pointer(
@@ -84,7 +37,8 @@ impl Scene {
         point.cmpge(bounds.min).all() && point.cmplt(bounds.max).all()
     }
 
-    fn relative_motion(&mut self, delta: Vec2) {
+    pub fn relative_motion(&mut self, delta: Vec2) {
+        self.prepare_input(None);
         let bounds = self.pan_bounds();
         let Some(cursor) = self.touch.software_cursor.as_mut() else {
             return;
@@ -106,16 +60,10 @@ impl Scene {
         self.touch.software_cursor.take().map(|c| c.position)
     }
 
-    pub fn event(&mut self, event: Event) {
-        self.process_event(event, false);
-    }
-
-    fn process_event(&mut self, event: Event, touch: bool) {
+    fn prepare_input(&mut self, hover: Option<Vec2>) {
         self.sync_revision();
-        self.sync_preferences();
-        if matches!(event, Event::Motion { point, .. } if f64::from(point.x) >= self.view.timeline_x())
-            && !touch
-            && !self.cut_enabled
+        if hover.is_some_and(|point| f64::from(point.x) >= self.view.timeline_x())
+            && self.preferences.tools.get().cursor != CursorTool::Cut
             && self.controls.hovered.is_none()
             && !self.pointer.any_down()
             && self.view.drag_mode == DragMode::None
@@ -124,72 +72,67 @@ impl Scene {
         } else {
             self.media_refresh.redraw.set(true);
         }
+    }
+
+    pub fn pointer_event(&mut self, event: PointerEvent<'_>) {
+        self.prepare_input(match event {
+            PointerEvent::Hover(input) => Some(input.sample.position),
+            _ => None,
+        });
+        self.dispatch_pointer(event);
+    }
+
+    fn dispatch_pointer(&mut self, event: PointerEvent<'_>) {
         match event {
-            Event::ContextMenu { point, touch } => {
-                self.pointer_cancelled();
-                self.pending.context_menu = self.context_target(point).map(|_| (point, touch));
+            PointerEvent::Hover(input) | PointerEvent::Samples { input, .. } => {
+                self.pointer.move_to(input);
+                pointer::on_motion(self, input.sample.position);
             }
-            Event::Touch(changes) => {
-                self.pointer.touch = true;
-                self.touch(std::slice::from_ref(&changes));
-            }
-            Event::Modifiers(modifiers) => self.pointer.modifiers = modifiers,
-            Event::Motion { point, modifiers } => {
-                self.pointer.move_to(point, modifiers, touch);
-                pointer::on_motion(self, point);
-                self.flush_seek();
-            }
-            Event::RelativeMotion { delta } => self.relative_motion(delta),
-            Event::Press {
-                point,
-                button,
-                double,
-                modifiers,
-            } => {
-                if button == PointerButton::Middle && !self.can_pan_at(point) {
+            PointerEvent::Begin(input) => {
+                let point = input.sample.position;
+                if input.button == PointerButton::Secondary {
+                    self.open_context_menu(point, input.tool == nori::input::PointerTool::Touch);
                     return;
                 }
-                self.pointer.begin_drag(
-                    button,
-                    point,
-                    CLICK_DRAG_TOLERANCE as f32,
-                    modifiers,
-                    touch,
-                    (),
-                );
-                if button == PointerButton::Primary {
-                    self.touch.suppress_double_click_selection = double;
+                if input.button == PointerButton::Middle && !self.can_pan_at(point) {
+                    return;
                 }
-                pointer::on_press(self, button, point);
-                self.flush_seek();
+                self.pointer
+                    .begin_drag(input, CLICK_DRAG_TOLERANCE as f32, input.click_count == 2);
+                pointer::on_press(self);
             }
-            Event::Release {
-                point,
-                button,
-                modifiers,
-            } => {
-                let drag = self.pointer.end_drag(button, point, modifiers, touch);
-                pointer::on_release(self, button, point, drag.map(|d| d.moved));
-                self.flush_seek();
+            PointerEvent::End(input) => {
+                if let Some(drag) = self.pointer.end_drag(input) {
+                    pointer::on_release(self, drag);
+                }
             }
-            Event::Leave => {
+            PointerEvent::Leave => {
                 self.pointer.leave();
                 self.pointer_exited();
             }
-            Event::Scroll(scroll) => pointer::on_scroll(self, scroll),
-            Event::Transform(gesture) => self.transform(gesture),
-            Event::Cancel => {
+            PointerEvent::Scroll { input, delta, unit } => {
+                pointer::on_scroll(self, input, delta, unit)
+            }
+            PointerEvent::Cancel => {
                 self.cancel_contacts();
                 self.cancel_touch_drag();
             }
         }
+        self.flush_seek();
+    }
+
+    fn open_context_menu(&mut self, point: Vec2, touch: bool) {
+        self.pointer_cancelled();
+        self.pending.context_menu = self.context_target(point).map(|_| (point, touch));
     }
 
     pub fn touch_active(&self) -> bool {
         self.touch.input.active()
     }
 
-    fn touch(&mut self, changes: &[nori::input::TouchChange]) {
+    pub fn touch(&mut self, changes: &[nori::input::TouchChange]) {
+        self.prepare_input(None);
+        self.pointer.touch = true;
         use nori::input::{TouchAction, TouchCancelReason};
         let previous = self.touch.input.single_contact();
         let actions = self.touch.input.update(changes);
@@ -217,7 +160,6 @@ impl Scene {
             }
         }
         for action in actions {
-            let modifiers = self.pointer.modifiers;
             match action {
                 TouchAction::History { redo } => {
                     self.cancel_touch_drag();
@@ -238,18 +180,12 @@ impl Scene {
                         playhead: player.position,
                         playing: player.playing,
                     });
-                    self.process_event(
-                        Event::Press {
-                            point,
-                            button: PointerButton::Primary,
-                            double: false,
-                            modifiers,
-                        },
-                        true,
-                    );
+                    self.dispatch_pointer(PointerEvent::Begin(PointerInput::touch(point)));
                 }
                 TouchAction::Move(point) => {
-                    self.process_event(Event::Motion { point, modifiers }, true);
+                    self.dispatch_pointer(
+                        PointerInput::touch(point).event(nori::input::TouchPhase::Move),
+                    );
                 }
                 TouchAction::Release(point) => {
                     if self
@@ -260,14 +196,7 @@ impl Scene {
                         self.pointer_cancelled();
                     }
                     if !self.touch.button.is_some_and(|tb| tb.cancelled) {
-                        self.process_event(
-                            Event::Release {
-                                point,
-                                button: PointerButton::Primary,
-                                modifiers,
-                            },
-                            true,
-                        );
+                        self.dispatch_pointer(PointerEvent::End(PointerInput::touch(point)));
                     }
                     self.touch.button = None;
                     self.pointer.leave();
@@ -283,12 +212,17 @@ impl Scene {
                         player_state::set_playing(&self.player, playing);
                     }
                 }
-                TouchAction::Transform(gesture) => self.transform(gesture),
+                TouchAction::Transform(gesture) => self.apply_transform(gesture),
             }
         }
     }
 
-    fn transform(&mut self, gesture: nori::input::TransformGesture) {
+    pub fn transform(&mut self, gesture: nori::input::TransformGesture) {
+        self.prepare_input(None);
+        self.apply_transform(gesture);
+    }
+
+    fn apply_transform(&mut self, gesture: nori::input::TransformGesture) {
         if !gesture.is_noop() {
             self.cancel_scrollbars();
             let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
@@ -306,7 +240,7 @@ impl Scene {
     fn cancel_contacts(&mut self) {
         for action in self.touch.input.cancel() {
             if let nori::input::TouchAction::Transform(gesture) = action {
-                self.transform(gesture);
+                self.apply_transform(gesture);
             }
         }
     }
@@ -350,12 +284,18 @@ impl Scene {
         Ok(())
     }
 
-    pub fn draw_tracks(&mut self, painter: &Painter, size: Vec2, theme: &nori_ui::ResolvedTheme) {
+    pub fn draw_tracks(
+        &mut self,
+        painter: &Painter,
+        size: Vec2,
+        theme: &nori_ui::ResolvedTheme,
+        track_controls_progress: f64,
+    ) {
         self.scrollbar_layout = nori_ui::Theme::scrollbar_layout(theme);
-        self.sync_revision();
         self.viewport = Rect::from_min_size(Vec2::ZERO, size);
-        self.sync_preferences();
+        self.view.track_controls_progress = track_controls_progress;
         self.update_media();
+        self.sync_revision();
         self.media_refresh.redraw.set(false);
         self.controls.animating = false;
         frame::draw(self, painter, theme);
@@ -378,7 +318,8 @@ impl Scene {
     pub fn update_media(&mut self) -> bool {
         let mut changed = false;
         if let Some(point) = self.touch.input.poll_long_press() {
-            self.event(Event::ContextMenu { point, touch: true });
+            self.prepare_input(None);
+            self.open_context_menu(point, true);
             changed = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -436,6 +377,8 @@ impl Scene {
             || self.expanded_paths != self.project.borrow().expanded_sequence_paths
         {
             let project = self.project.borrow();
+            self.track_layout = None;
+            self.media_refresh.redraw.set(true);
             self.view.track_index_width = crate::math::track_index_width(&project);
             self.timeline_end = folded_sequence::expanded_timeline_end(&project);
             self.expanded_paths
@@ -457,7 +400,6 @@ impl Scene {
         self.touch.input.waiting_long_press()
             || self.controls.animating
             || self.drags.move_preview.animating()
-            || self.controls_animation.is_some()
     }
 
     pub fn overlay_pending(&self) -> bool {
@@ -475,25 +417,27 @@ impl Scene {
         self.viewport.contains(point) && point.cmplt(self.viewport.max).all()
     }
 
-    pub fn cursor_at(&self, point: Vec2) -> TimelineCursor {
-        items::timeline_cursor(
-            &self.project.borrow(),
-            items::CursorState {
-                view: self.view,
-                drag_mode: self.view.drag_mode,
-                resize_edge: self.drags.resize_drag.as_ref().map(|r| r.edge),
-                folded_drag: self.drags.folded_drag.as_ref().map(|d| d.kind),
-                item_transition_drag: self.drags.transition.item.is_some(),
-                clip_transition_center_drag: self
-                    .drags
-                    .transition
-                    .clip
-                    .as_ref()
-                    .map(|d| d.center_resize),
-            },
-            point.x.into(),
-            point.y.into(),
-        )
+    pub fn cursor_at(&self, point: Vec2) -> Cursor {
+        match self.view.drag_mode {
+            DragMode::ResizeItem => Cursor::ResizeHorizontal,
+            DragMode::Transition => {
+                let transition = &self.drags.transition;
+                if transition.clip.as_ref().is_some_and(|d| d.center_resize) {
+                    Cursor::ResizeHorizontal
+                } else if transition.item.is_some() || transition.clip.is_some() {
+                    Cursor::Crosshair
+                } else {
+                    Cursor::Default
+                }
+            }
+            DragMode::None => items::timeline_cursor(
+                &self.project.borrow(),
+                self.view,
+                point.x.into(),
+                point.y.into(),
+            ),
+            _ => Cursor::Default,
+        }
     }
 
     fn pointer_exited(&mut self) {
@@ -529,10 +473,9 @@ impl Scene {
         self.clear_active_drags();
         self.view.drag_mode = DragMode::None;
         self.view.drag_moved = false;
-        self.touch.suppress_double_click_selection = false;
     }
 
-    fn apply_internal_actions(&mut self) {
+    pub fn take_requests(&mut self) -> Requests {
         self.flush_seek();
         if std::mem::take(&mut self.pending.pause_playback) {
             player_state::set_playing(&self.player, false);
@@ -551,17 +494,6 @@ impl Scene {
             folded_sequence::toggle_sequence(&self.project, &self.selection, path);
             self.media_refresh.redraw.set(true);
         }
-    }
-
-    pub fn take_requests(&mut self) -> Requests {
-        let pause_playback = std::mem::take(&mut self.pending.pause_playback);
-        self.apply_internal_actions();
-        Requests {
-            context_menu: self.pending.context_menu.take(),
-            pause_playback,
-            track_add: self.pending.track_add_menu.take(),
-            audio_record: self.pending.audio_record.take(),
-            video_record: self.pending.video_record.take(),
-        }
+        std::mem::take(&mut self.pending)
     }
 }

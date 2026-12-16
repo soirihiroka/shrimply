@@ -1,15 +1,12 @@
 use panko::Vec2;
 use shrimply_preview_provider_nori::{
-    Cursor, Modifiers, PointerButton, PreviewBuilder, PreviewCanvas, PreviewContext,
-    PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider, PreviewResponse,
-    PreviewTarget, Rect, hit_keypoint,
+    Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
+    PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry,
+    PreviewProvider, PreviewTarget, Rect, hit_keypoint, target_mut,
 };
 
 use super::super::TextItem;
-use super::{
-    AppearanceControls, DragPreview, DragProvider, SHADOW_CONTROL_COLOR, decorated_bounds,
-    edit_outcome, screen_map, screen_to_local, shadow_offset, target_mut,
-};
+use super::{AppearanceControls, decorated_bounds, screen_map, screen_to_local, shadow_offset};
 
 pub const APPEARANCE_FACET: PreviewFacetKey = PreviewFacetKey::new("text.appearance");
 
@@ -72,118 +69,84 @@ pub fn provider(
     geometry: PreviewItemGeometry,
     builder: &impl PreviewBuilder,
 ) -> Box<dyn PreviewProvider> {
-    Box::new(DragProvider(TextAppearanceHandler {
+    Box::new(DragProvider::new(
         target,
-        snapshot: text.clone(),
-        geometry,
-        appearance: AppearanceControls::resolve(
-            &text.outline_width,
-            &text.shadow_distance,
-            &text.shadow_direction_degrees,
-            &text.shadow_width,
-            &text.shadow_blur,
-            builder,
-        ),
-        drag: None,
-    }))
+        TextAppearanceHandler {
+            geometry,
+            appearance: AppearanceControls::resolve(
+                &text.outline_width,
+                &text.shadow_distance,
+                &text.shadow_direction_degrees,
+                &text.shadow_width,
+                &text.shadow_blur,
+                builder,
+            ),
+        },
+    ))
 }
 
 struct TextAppearanceHandler {
-    target: PreviewTarget,
-    snapshot: TextItem,
     geometry: PreviewItemGeometry,
     appearance: AppearanceControls,
-    drag: Option<bool>,
 }
 
 impl TextAppearanceHandler {
     fn content_bounds(&self) -> Rect {
         Rect::from_min_size(-self.geometry.anchor_offset, self.geometry.source_size)
     }
+}
 
-    fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> bool {
+impl DragPreview for TextAppearanceHandler {
+    type Target = TextItem;
+    type Drag = ();
+
+    fn hit(&self, input: PointerInput, context: &dyn PreviewContext) -> Option<((), Cursor)> {
+        let point = input.sample.position;
         let offset = self
             .appearance
             .shadow_offset(self.geometry.transform.rotation_degrees);
         let handle = screen_map(self.geometry, context)
             .transform_point2(self.content_bounds().center() + offset);
-        self.appearance.shadow_editable() && hit_keypoint(point, handle)
+        (self.appearance.shadow_editable() && hit_keypoint(point, handle))
+            .then_some(((), Cursor::Grab))
     }
-}
 
-impl DragPreview for TextAppearanceHandler {
-    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+    fn draw(
+        &mut self,
+        painter: &PreviewCanvas,
+        context: &dyn PreviewContext,
+        _drag: Option<&Self::Drag>,
+    ) {
         self.appearance.draw(
             painter,
             screen_map(self.geometry, context),
             self.content_bounds(),
             self.geometry.transform.rotation_degrees,
-            SHADOW_CONTROL_COLOR,
+            1.0,
             false,
         );
     }
 
-    fn hover(
-        &mut self,
-        point: Vec2,
-        _modifiers: Modifiers,
-        context: &dyn PreviewContext,
-    ) -> (Option<Cursor>, bool) {
-        (self.hit(point, context).then_some(Cursor::Grab), false)
-    }
-
-    fn begin(
-        &mut self,
-        point: Vec2,
-        _button: PointerButton,
-        _modifiers: Modifiers,
-        context: &dyn PreviewContext,
-        _edits: &mut dyn PreviewEditSink,
-    ) -> Option<(Cursor, bool)> {
-        self.hit(point, context).then(|| {
-            self.drag = Some(false);
-            (Cursor::Grabbing, false)
-        })
-    }
-
     fn drag(
         &mut self,
-        point: Vec2,
+        drag: &PointerDrag<Self::Drag>,
         _modifiers: Modifiers,
         context: &dyn PreviewContext,
+        target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
-        if self.drag.is_none() {
-            return false;
-        }
-        let Some(local) = screen_to_local(self.geometry, context, point) else {
+        let Some(local) = screen_to_local(self.geometry, context, drag.position) else {
             return false;
         };
         let time = edits.keyframe_time();
-        let text = target_mut::<TextItem>(edits, self.target);
-        let changed = self.appearance.drag_shadow(
+        let text = target_mut::<TextItem>(edits, target);
+        self.appearance.drag_shadow(
             local - self.content_bounds().center(),
             self.geometry.transform.rotation_degrees,
             &mut text.shadow_distance,
             &mut text.shadow_direction_degrees,
             time,
             false,
-        );
-        if changed {
-            self.drag = Some(true);
-        }
-        changed
-    }
-
-    fn end(&mut self, _point: Vec2, _context: &dyn PreviewContext) -> PreviewResponse {
-        PreviewResponse::edited(edit_outcome(self.drag.take().unwrap_or(false), true))
-    }
-
-    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
-        let changed = self.drag.take().unwrap_or(false);
-        if changed {
-            *target_mut::<TextItem>(edits, self.target) = self.snapshot.clone();
-        }
-        PreviewResponse::edited(edit_outcome(changed, false))
+        )
     }
 }

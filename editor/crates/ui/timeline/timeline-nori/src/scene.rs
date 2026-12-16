@@ -1,7 +1,6 @@
 use super::*;
 use crate::items::*;
 use crate::timeline_operation::SequenceTimeline;
-use project::FontFamily;
 use selection_state::SharedSelectionState;
 use shrimply_player_core::{self as player_state, ProjectChange, SharedPlayerState};
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,7 +23,7 @@ mod drop_preview;
 mod frame;
 mod input;
 mod keyboard;
-pub use keyboard::{KeyAction, TrackDeletion};
+pub use keyboard::{TimelineCommand, TrackDeletion};
 mod placement;
 pub mod pointer;
 mod scrolling;
@@ -32,7 +31,7 @@ mod track_import;
 pub use track_import::TrackAddOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 mod waveforms;
-pub use input::{Event, PointerButton, PointerState, Requests};
+use nori::input::{Cursor, PointerButton, PointerEvent, PointerInput, ScrollUnit};
 
 #[derive(Clone, Copy)]
 pub(super) struct TouchButtonState {
@@ -103,19 +102,18 @@ pub(super) struct TouchState {
     pub button: Option<TouchButtonState>,
     pub snapshot: Option<TouchSnapshot>,
     pub software_cursor: Option<TimelineSoftwareCursor>,
-    pub suppress_double_click_selection: bool,
 }
 
 #[derive(Default)]
-pub(super) struct PendingRequests {
+pub struct Requests {
     pub context_menu: Option<(Vec2, bool)>,
-    pub track_toggle: Option<TrackKey>,
-    pub sequence_toggle: Option<Vec<uuid::Uuid>>,
-    pub track_add_menu: Option<TrackAddMenuRequest>,
+    track_toggle: Option<TrackKey>,
+    sequence_toggle: Option<Vec<uuid::Uuid>>,
+    pub track_add: Option<TrackAddMenuRequest>,
     pub audio_record: Option<TrackRecordingRequest>,
     pub video_record: Option<TrackRecordingRequest>,
-    pub pause_playback: bool,
-    pub seek: Option<Time>,
+    pause_playback: bool,
+    seek: Option<Time>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -195,23 +193,12 @@ impl BeatState {
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
 pub struct Scene {
     scrollbar_layout: nori::scrollbar::ScrollbarLayout,
-    snap_enabled: bool,
-    beat_grid_enabled: bool,
-    snap_radius_px: f64,
-    cut_enabled: bool,
-    pub drag_collision_mode: DragCollisionMode,
     started_at: Instant,
     scroll: ScrollState,
-    pointer: nori::input::PointerState,
+    pointer: nori::input::PointerState<bool>,
     touch: TouchState,
     view: TimelineViewState,
-    show_tools: bool,
-    show_track_controls: bool,
-    show_audio_monitor: bool,
-    tools_progress: f64,
-    audio_monitor_progress: f64,
-    controls_animation: Option<(Instant, f64, f64, f64)>,
-    pending: PendingRequests,
+    pending: Requests,
     pub(crate) recording_available: (bool, bool),
     audio_source: Option<String>,
     pub(crate) video_source: Option<String>,
@@ -219,7 +206,7 @@ pub struct Scene {
     active_audio_recording: Option<crate::recording::AudioRecording>,
     pub(crate) active_caption_speech: Option<crate::caption_speech::Job>,
     pub(crate) caption_speech_update: Option<crate::caption_speech::Update>,
-    track_content_height: f64,
+    track_layout: Option<rows::TrackLayout>,
     last_playhead_position: Option<Time>,
     initial_center: Option<Time>,
     controls: TrackControlsState,
@@ -236,17 +223,17 @@ pub struct Scene {
     beats: BeatState,
     #[cfg(target_arch = "wasm32")]
     pub waveforms: WaveformMap,
-    pub snap_repository: crate::snapping::SnapRepo,
+    snap_repository: crate::snapping::SnapRepo,
     snapping_cache: crate::snapping::Cache,
     source_events: Arc<shrimply_project_document::source_events::Change>,
     #[cfg(target_arch = "wasm32")]
     pub recording_key: Option<TrackKey>,
-    pub default_visual_duration: Time,
-    pub default_text_font_family: FontFamily,
     pub(crate) project: Rc<RefCell<Project>>,
     pub(crate) player: SharedPlayerState,
     pub(crate) selection: SharedSelectionState,
-    preferences: SharedPreferences,
+    preferences: TimelinePreferences,
+    #[cfg(not(target_arch = "wasm32"))]
+    _recording_preview: nori_signals::Effect,
     performance: crate::performance::State,
     media_refresh: Rc<MediaRefresh>,
     viewport: Rect,
@@ -265,12 +252,9 @@ pub struct Scene {
 struct MediaRefresh {
     overlay: Cell<bool>,
     redraw: Cell<bool>,
-    preferences: Cell<bool>,
     waveforms: Cell<bool>,
     beats: Cell<bool>,
 }
-
-pub use nori::input::Modifiers as TimelineModifiers;
 
 pub struct TrackAddMenuRequest {
     pub key: TrackKey,
@@ -321,14 +305,6 @@ impl Scene {
         self.recording_available = (audio, video);
     }
 
-    pub fn audio_monitor_progress(&self) -> f64 {
-        self.audio_monitor_progress
-    }
-
-    pub fn tools_progress(&self) -> f64 {
-        self.tools_progress
-    }
-
     pub(super) fn cancel_scrollbars(&mut self) {
         self.scroll.horizontal.cancel_scroll();
         self.scroll.vertical.cancel_scroll();
@@ -348,7 +324,7 @@ impl Scene {
         project: Rc<RefCell<Project>>,
         player: SharedPlayerState,
         selection: SharedSelectionState,
-        preferences: SharedPreferences,
+        preferences: TimelinePreferences,
         property_clipboard: shrimply_property_transfer::SharedClipboard,
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
@@ -390,27 +366,15 @@ impl Scene {
                 request.redraw.set(true);
             }
         });
-        let refresh_request = Rc::downgrade(&media_refresh);
-        preferences::connect(&preferences, move |_snapshot| {
-            #[cfg(not(target_arch = "wasm32"))]
-            shrimply_video_recording::live_preview::set_enabled(_snapshot.preview_video_recording);
-            if let Some(request) = refresh_request.upgrade() {
-                request.preferences.set(true);
-                request.redraw.set(true);
-            }
-        });
-
-        let snapshot = preferences::snapshot(&preferences);
         #[cfg(not(target_arch = "wasm32"))]
-        shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
-        let tools = ToolState::from_preferences(&snapshot);
+        let recording_preview = preferences.runtime.create_effect(
+            preferences.snapshot.select(|p| p.preview_video_recording),
+            |enabled| shrimply_video_recording::live_preview::set_enabled(*enabled),
+        );
         let (view, initial_center, timeline_end, expanded_paths) = {
             let p = project.borrow();
             let mut view = TimelineViewState {
                 track_index_width: crate::math::track_index_width(&p),
-                track_controls_progress: f64::from(u8::from(
-                    snapshot.editor_layout.timeline_track_controls_visible,
-                )),
                 ..Default::default()
             };
             view.restore_zoom(p.timeline_zoom);
@@ -425,20 +389,8 @@ impl Scene {
         let revision = player_state::snapshot(&player).revision;
         let performance =
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
-        let layout = snapshot.editor_layout;
         Self {
             scrollbar_layout: Default::default(),
-            show_tools: layout.timeline_tools_visible,
-            show_track_controls: layout.timeline_track_controls_visible,
-            show_audio_monitor: layout.timeline_audio_monitor_visible,
-            tools_progress: f64::from(u8::from(layout.timeline_tools_visible)),
-            audio_monitor_progress: f64::from(u8::from(layout.timeline_audio_monitor_visible)),
-            controls_animation: None,
-            snap_enabled: tools.magnet,
-            beat_grid_enabled: tools.beat_grid,
-            snap_radius_px: f64::from(snapshot.timeline_snap_radius_px),
-            cut_enabled: tools.cursor == CursorTool::Cut,
-            drag_collision_mode: tools.drag_collision,
             started_at: Instant::now(),
             scroll: Default::default(),
             pointer: Default::default(),
@@ -455,7 +407,7 @@ impl Scene {
             active_audio_recording: None,
             active_caption_speech: None,
             caption_speech_update: None,
-            track_content_height: 0.0,
+            track_layout: None,
             last_playhead_position: None,
             initial_center,
             controls: Default::default(),
@@ -477,12 +429,12 @@ impl Scene {
             source_events: shrimply_project_document::source_events::Change::subscribe(),
             #[cfg(target_arch = "wasm32")]
             recording_key: None,
-            default_visual_duration: snapshot.default_visual_duration,
-            default_text_font_family: snapshot.default_text_font_family,
             project,
             player,
             selection,
             preferences,
+            #[cfg(not(target_arch = "wasm32"))]
+            _recording_preview: recording_preview,
             performance,
             media_refresh,
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),
@@ -552,7 +504,17 @@ impl Scene {
         self.media_refresh.redraw.get() || self.tracks_animating()
     }
 
+    pub fn default_visual_duration(&self) -> Time {
+        self.preferences
+            .snapshot
+            .with(|p| p.default_visual_duration)
+    }
+
     fn update_snapping(&mut self, project: &Project, playhead: Time) {
+        let tools = self.preferences.tools.get();
+        let distance = tools
+            .snap_radius_px
+            .map(|radius| crate::math::snap_distance(self.view, f64::from(radius)));
         crate::snapping::update(
             project,
             self.revision,
@@ -562,49 +524,15 @@ impl Scene {
                 folded_drag: self.drags.folded_drag.as_ref(),
                 dragged_group: self.drags.dragged_group.as_ref(),
                 resize_drag: self.drags.resize_drag.as_ref(),
-                beats: (self.beat_grid_enabled && self.snap_enabled).then_some((
+                beats: (tools.beat_grid && distance.is_some()).then_some((
                     &self.beats.map,
                     self.beats.revision,
                     self.view,
                 )),
                 playhead,
-                distance: self
-                    .snap_enabled
-                    .then(|| crate::math::snap_distance(self.view, self.snap_radius_px)),
+                distance,
             },
         );
-    }
-
-    pub(super) fn sync_preferences(&mut self) {
-        if self.media_refresh.preferences.replace(false) {
-            self.apply_preferences(&preferences::snapshot(&self.preferences));
-        }
-    }
-
-    fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {
-        let layout = preferences.editor_layout;
-        if self.show_tools != layout.timeline_tools_visible
-            || self.show_track_controls != layout.timeline_track_controls_visible
-            || self.show_audio_monitor != layout.timeline_audio_monitor_visible
-        {
-            self.controls_animation = Some((
-                Instant::now(),
-                self.tools_progress,
-                self.view.track_controls_progress,
-                self.audio_monitor_progress,
-            ));
-            self.show_tools = layout.timeline_tools_visible;
-            self.show_track_controls = layout.timeline_track_controls_visible;
-            self.show_audio_monitor = layout.timeline_audio_monitor_visible;
-        }
-        let tools = ToolState::from_preferences(preferences);
-        self.snap_enabled = tools.magnet;
-        self.beat_grid_enabled = tools.beat_grid;
-        self.cut_enabled = tools.cursor == CursorTool::Cut;
-        self.drag_collision_mode = tools.drag_collision;
-        self.snap_radius_px = f64::from(preferences.timeline_snap_radius_px);
-        self.default_visual_duration = preferences.default_visual_duration;
-        self.default_text_font_family = preferences.default_text_font_family.clone();
     }
 
     #[cfg(target_arch = "wasm32")]

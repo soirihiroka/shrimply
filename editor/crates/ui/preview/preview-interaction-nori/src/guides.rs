@@ -10,9 +10,12 @@ use shrimply_preview_provider_nori::{
 };
 use shrimply_project_document::project::{CanvasSize, PreviewGuides};
 
-use crate::surface::Configuration;
+use crate::surface::{Configuration, Layout};
 
 const RULER_SIZE_PX: f32 = 24.0;
+const GUIDE_WIDTH_PX: f32 = 1.5;
+const REMOVAL_OPACITY: f32 = 0.3;
+const REMOVAL_FADE: Duration = Duration::from_millis(120);
 const GUIDE_HIT_RADIUS_PX: f32 = 5.0;
 const RULER_DIVISIONS: usize = 20;
 const MAJOR_TICK_INTERVAL: i32 = 5;
@@ -86,23 +89,27 @@ impl GuideAxis {
     }
 }
 
-#[derive(Clone, Copy)]
 struct ActiveDrag {
     axis: GuideAxis,
     index: usize,
     original: Option<f32>,
-    origin: Vec2,
+    position: Vec2,
+    removal: Revealer,
     moved: bool,
 }
 
 impl ActiveDrag {
-    fn update(&self, guides: &mut PreviewGuides, vp: PreviewViewport, pos: Vec2) {
-        let i = self.axis as usize;
-        self.axis.list_mut(guides)[self.index] =
-            vp.screen_point_to_canvas(pos)[i].clamp(0.0, vp.canvas_size[i]);
+    fn removing(&self, ruler_size: f32) -> bool {
+        self.position[self.axis as usize] < ruler_size
     }
 
-    fn cancel(self, guides: &mut PreviewGuides) {
+    fn update(&self, guides: &mut PreviewGuides, vp: PreviewViewport) {
+        let i = self.axis as usize;
+        self.axis.list_mut(guides)[self.index] =
+            vp.screen_point_to_canvas(self.position)[i].clamp(0.0, vp.canvas_size[i]);
+    }
+
+    fn cancel(&self, guides: &mut PreviewGuides) {
         let list = self.axis.list_mut(guides);
         match self.original {
             Some(v) => list[self.index] = v,
@@ -194,11 +201,12 @@ impl Guides {
                     axis,
                     index,
                     original,
-                    origin: pos,
+                    position: pos,
+                    removal: Revealer::default(),
                     moved: false,
                 };
                 if original.is_none() {
-                    drag.update(guides, viewport, pos);
+                    drag.update(guides, viewport);
                 }
                 self.drag = Some(drag);
                 self.cursor = Some(axis.cursor());
@@ -208,8 +216,9 @@ impl Guides {
                 if self.drag.is_some() =>
             {
                 let drag = self.drag.as_mut()?;
-                drag.moved |= drag.origin != input.sample.position;
-                drag.update(guides, viewport, input.sample.position);
+                drag.moved |= drag.position != input.sample.position;
+                drag.position = input.sample.position;
+                drag.update(guides, viewport);
                 Some((resp(CursorUpdate::Set(drag.axis.cursor())), false))
             }
             PointerEvent::Hover(input) => {
@@ -225,15 +234,15 @@ impl Guides {
                 })
             }
             PointerEvent::End(input) => {
-                let drag = self.drag.take()?;
+                let mut drag = self.drag.take()?;
                 self.cursor = None;
-                let pos = input.sample.position;
-                let changed = if pos[drag.axis as usize] < ruler_size {
+                drag.position = input.sample.position;
+                let changed = if drag.removing(ruler_size) {
                     drag.axis.list_mut(guides).remove(drag.index);
                     drag.original.is_some()
                 } else {
                     if drag.moved {
-                        drag.update(guides, viewport, pos);
+                        drag.update(guides, viewport);
                     } else {
                         drag.cancel(guides);
                     }
@@ -287,30 +296,56 @@ pub(crate) fn draw(
     canvas: &PreviewCanvas,
     theme: &nori_theme::Colors,
     guides: &PreviewGuides,
-    vp: PreviewViewport,
-    surface: Rect,
-    progress: f32,
+    layout: Layout,
+    state: &mut Guides,
+    animating: &mut bool,
 ) {
-    let ruler_size = RULER_SIZE_PX * progress;
+    let vp = layout.viewport;
+    let surface = layout.surface_rect;
+    let ruler_size = RULER_SIZE_PX * state.progress;
     let (offset, scale) = vp_scale(vp);
-    if !guides.vertical.is_empty() || !guides.horizontal.is_empty() {
-        let mut path = Path::builder();
-        for axis in GuideAxis::ALL {
-            let (lo, hi) = if axis == GuideAxis::Vertical {
-                (surface.top() + ruler_size, surface.bottom())
+    let mut lines = None;
+    let mut dragged = None;
+    for axis in GuideAxis::ALL {
+        let (lo, hi) = if axis == GuideAxis::Vertical {
+            (surface.top() + ruler_size, surface.bottom())
+        } else {
+            (surface.left() + ruler_size, surface.right())
+        };
+        let i = axis as usize;
+        for (index, &g) in axis.list(guides).iter().enumerate() {
+            let mut pos = offset[i] + g * scale[i];
+            let path = if state
+                .drag
+                .as_ref()
+                .is_some_and(|d| d.axis == axis && d.index == index)
+            {
+                // Keep the drag hint visible even when zoom puts the canvas edge behind the ruler.
+                pos = pos.max(ruler_size + GUIDE_WIDTH_PX * 0.5);
+                &mut dragged
             } else {
-                (surface.left() + ruler_size, surface.right())
+                &mut lines
             };
-            let i = axis as usize;
-            for &g in axis.list(guides) {
-                axis.push_segment(&mut path, offset[i] + g * scale[i], lo, hi);
-            }
+            axis.push_segment(path.get_or_insert_with(Path::builder), pos, lo, hi);
         }
+    }
+    let stroke = |path: ika::draw::PathBuilder, opacity| {
         canvas.stroke(
             &path.build(),
-            theme.accent_bg.alpha_multiply(progress),
-            StrokeOptions::default().with_line_width(1.5),
+            theme.accent_bg.alpha_multiply(state.progress * opacity),
+            StrokeOptions::default().with_line_width(GUIDE_WIDTH_PX),
         );
+    };
+    if let Some(path) = lines {
+        stroke(path, 1.0);
+    }
+    if let (Some(path), Some(drag)) = (dragged, &mut state.drag) {
+        let fade = drag.removal.progress(
+            animating,
+            drag.moved && drag.removing(ruler_size),
+            REMOVAL_FADE,
+        );
+        stroke(path, 1.0 - fade * (1.0 - REMOVAL_OPACITY));
     }
     for strip in [
         Rect::from_min_size(surface.min, vec2(surface.width(), ruler_size)),

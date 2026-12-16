@@ -1,13 +1,11 @@
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Cursor, PointerInput, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewProvider,
-    PreviewTarget,
+    Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
+    PreviewCanvas, PreviewContext, PreviewEditSink, PreviewProvider, PreviewTarget, target_mut,
 };
-#[cfg(feature = "preview")]
-use shrimply_property_model::Time;
 
 #[cfg(feature = "preview")]
-use super::preview::{self, DragController};
+use super::preview;
 
 shrimply_property_model::define_modifier! {
     pub struct CornerPinModifier(
@@ -36,11 +34,7 @@ struct CornerPinPreview {
 #[cfg(feature = "preview")]
 enum CornerPinDrag {
     Corner(usize),
-    Perspective {
-        start: panko::Vec2,
-        value: f32,
-        radius: f32,
-    },
+    Perspective(f32),
 }
 
 #[cfg(feature = "preview")]
@@ -57,8 +51,7 @@ impl CornerPinModifier {
             &self.bottom_right,
             &self.bottom_left,
         ];
-        preview::drag_preview(
-            self,
+        Some(Box::new(DragProvider::new(
             target,
             CornerPinPreview {
                 map,
@@ -68,7 +61,7 @@ impl CornerPinModifier {
                 perspective_editable: preview::editable(&self.perspective),
                 perspective: builder.resolve(&self.perspective),
             },
-        )
+        )))
     }
 }
 
@@ -84,10 +77,16 @@ impl CornerPinPreview {
 }
 
 #[cfg(feature = "preview")]
-impl DragController<CornerPinModifier> for CornerPinPreview {
+impl DragPreview for CornerPinPreview {
+    type Target = CornerPinModifier;
     type Drag = CornerPinDrag;
 
-    fn draw(&self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
+    fn draw(
+        &mut self,
+        painter: &PreviewCanvas,
+        _context: &dyn PreviewContext,
+        _drag: Option<&Self::Drag>,
+    ) {
         let color = preview::selection_color();
         let points = self
             .local_corners()
@@ -101,9 +100,10 @@ impl DragController<CornerPinModifier> for CornerPinPreview {
 
     fn hit(
         &self,
-        point: panko::Vec2,
+        input: PointerInput,
         _context: &dyn PreviewContext,
     ) -> Option<(CornerPinDrag, Cursor)> {
+        let point = input.sample.position;
         for (index, position) in self.local_corners().into_iter().enumerate() {
             if self.corner_editable[index]
                 && preview::hit(point, self.map.transform_point2(position))
@@ -112,29 +112,28 @@ impl DragController<CornerPinModifier> for CornerPinPreview {
             }
         }
         let center = self.map.transform_point2(self.center());
-        (self.perspective_editable && preview::hit(point, center)).then(|| {
-            (
-                CornerPinDrag::Perspective {
-                    start: preview::inverse_point(self.map, point)
-                        .expect("corner pin map is singular"),
-                    value: self.perspective,
-                    radius: self.size.min_element().max(1.0) * 0.45,
-                },
-                Cursor::ResizeHorizontal,
-            )
-        })
+        (self.perspective_editable && preview::hit(point, center)).then_some((
+            CornerPinDrag::Perspective(self.perspective),
+            Cursor::ResizeHorizontal,
+        ))
     }
 
     fn drag(
         &mut self,
-        drag: CornerPinDrag,
-        input: &PointerInput,
-        modifier: &mut CornerPinModifier,
-        time: Time,
-    ) -> Option<bool> {
-        match drag {
+        drag: &PointerDrag<Self::Drag>,
+        _modifiers: Modifiers,
+        _context: &dyn PreviewContext,
+        target: PreviewTarget,
+        edits: &mut dyn PreviewEditSink,
+    ) -> bool {
+        let time = edits.keyframe_time();
+        let modifier = target_mut::<Self::Target>(edits, target);
+        match drag.state {
             CornerPinDrag::Corner(index) => {
-                let value = preview::normalized_point(self.map, self.size, input.sample.position)?;
+                let Some(value) = preview::normalized_point(self.map, self.size, drag.position)
+                else {
+                    return false;
+                };
                 let fields = [
                     &mut modifier.top_left,
                     &mut modifier.top_right,
@@ -145,20 +144,20 @@ impl DragController<CornerPinModifier> for CornerPinPreview {
                 if changed {
                     self.corners[index] = value;
                 }
-                Some(changed)
+                changed
             }
-            CornerPinDrag::Perspective {
-                start,
-                value,
-                radius,
-            } => {
-                let local = preview::inverse_point(self.map, input.sample.position)?;
-                let value = (value + (local.x - start.x) / radius).clamp(0.0, 1.0);
+            CornerPinDrag::Perspective(start) => {
+                let radius = self.size.min_element().max(1.0) * 0.45;
+                let Some(inverse) = panko_geometry::try_inverse(self.map) else {
+                    return false;
+                };
+                let delta = inverse.transform_vector2(drag.delta()).x;
+                let value = (start + delta / radius).clamp(0.0, 1.0);
                 let changed = preview::set_scalar(&mut modifier.perspective, time, value);
                 if changed {
                     self.perspective = value;
                 }
-                Some(changed)
+                changed
             }
         }
     }

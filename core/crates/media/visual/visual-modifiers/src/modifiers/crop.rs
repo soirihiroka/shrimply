@@ -97,7 +97,7 @@ fn update_crop(
     pixels: bool,
     handle: Handle,
     mut value: [f32; 4],
-    local: panko::Vec2,
+    bounds: Rect,
     size: panko::Vec2,
 ) -> [f32; 4] {
     let (x, y) = handle.axes();
@@ -112,14 +112,16 @@ fn update_crop(
         )
     };
     if y < 0 {
-        value[0] = (local.y * scale_y).clamp(0.0, (max_y - value[2].max(0.0)).max(0.0));
+        value[0] = (bounds.min.y * scale_y).clamp(0.0, (max_y - value[2].max(0.0)).max(0.0));
     } else if y > 0 {
-        value[2] = ((size.y - local.y) * scale_y).clamp(0.0, (max_y - value[0].max(0.0)).max(0.0));
+        value[2] =
+            ((size.y - bounds.max.y) * scale_y).clamp(0.0, (max_y - value[0].max(0.0)).max(0.0));
     }
     if x < 0 {
-        value[3] = (local.x * scale_x).clamp(0.0, (max_x - value[1].max(0.0)).max(0.0));
+        value[3] = (bounds.min.x * scale_x).clamp(0.0, (max_x - value[1].max(0.0)).max(0.0));
     } else if x > 0 {
-        value[1] = ((size.x - local.x) * scale_x).clamp(0.0, (max_x - value[3].max(0.0)).max(0.0));
+        value[1] =
+            ((size.x - bounds.max.x) * scale_x).clamp(0.0, (max_x - value[3].max(0.0)).max(0.0));
     }
     value
 }

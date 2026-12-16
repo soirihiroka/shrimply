@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::shortcuts::register;
+use nori::input::shortcut::Handler::Sync;
 use shrimply_timeline_nori as timeline;
 
 #[derive(Clone, PartialEq)]
@@ -159,6 +161,12 @@ pub(super) enum Input {
     Code(ebi_editor::surface::InputStamp),
 }
 
+register! { Text {
+    TEXT_CUT ("text-cut", "Cut"): ["Primary+X"] => Sync(|app, _| app.clipboard_action(TextToolbarAction::Cut));
+    TEXT_COPY ("text-copy", "Copy"): ["Primary+C"] => Sync(|app, _| app.clipboard_action(TextToolbarAction::Copy));
+    TEXT_PASTE ("text-paste", "Paste"): ["Primary+V"] => Sync(|app, _| app.clipboard_action(TextToolbarAction::Paste));
+}}
+
 impl App {
     fn clipboard_input(&self) -> Option<Input> {
         if !self.accepts_text() {
@@ -171,35 +179,32 @@ impl App {
         (!field.composing()).then(|| Input::Entry(field.revision()))
     }
 
-    pub(super) fn clipboard_key(&mut self, key: &str) -> bool {
-        let cut = key.eq_ignore_ascii_case("x");
-        let paste = key.eq_ignore_ascii_case("v");
-        if !cut && !paste && !key.eq_ignore_ascii_case("c") {
-            return false;
-        }
+    pub(super) fn clipboard_action(&mut self, action: TextToolbarAction) {
+        let cut = action == TextToolbarAction::Cut;
+        let paste = action == TextToolbarAction::Paste;
         let Some(input) = self.clipboard_input() else {
-            return false;
+            return;
         };
         let (selected, writable) = match input {
             Input::Code(_) => (self.focused_code().unwrap().editor.selected_text(), true),
             Input::Entry(_) => {
                 let field = self.text_field().unwrap();
                 if !paste && field.is_password() {
-                    return true;
+                    return;
                 }
                 (field.selected_text(), !field.is_read_only())
             }
         };
         if !paste {
             if selected.is_empty() {
-                return true;
+                return;
             }
             if !cut || !writable {
                 self.submit_clipboard(Request::Write(CopyText::Selection(selected.to_owned())));
-                return true;
+                return;
             }
         } else if !writable {
-            return true;
+            return;
         }
         let copied = cut.then(|| selected.to_owned());
         // Consecutive paste gestures share an insertion point. Advance it only
@@ -232,6 +237,5 @@ impl App {
                 apply(app, &text)
             })),
         });
-        true
     }
 }

@@ -2,7 +2,7 @@ use crate::animation::{Instant, Transition};
 
 use super::{
     Rect, Vec2,
-    scrollbar::{self, RESIZE_TIMING, ScrollAnimation, Scrollbar, ScrollbarState},
+    scrollbar::{self, RESIZE_TIMING, SCROLL_TIMING, Scrollbar, ScrollbarState},
 };
 
 const SURFACE_SCROLL_FACTOR: f64 = 2.5;
@@ -21,11 +21,7 @@ pub enum Begin {
     Drag,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ScrollInput {
-    Wheel,
-    Surface,
-}
+use nori_input::ScrollUnit;
 
 #[derive(Clone, Copy)]
 pub struct Frame {
@@ -209,18 +205,18 @@ impl Lifecycle {
         scrollbar: Scrollbar,
         pointer: Option<Vec2>,
         delta: f64,
-        input: ScrollInput,
+        input: ScrollUnit,
         mut on_value: impl FnMut(f64),
     ) -> Event {
         let units = match input {
-            ScrollInput::Wheel => {
+            ScrollUnit::Line => {
                 let page_size = scrollbar.viewport_length;
                 delta
                     * page_size
                         .powf(WHEEL_SCROLL_EXPONENT)
                         .min(page_size * WHEEL_SCROLL_MAX_PAGE_FRACTION)
             }
-            ScrollInput::Surface => delta * SURFACE_SCROLL_FACTOR,
+            ScrollUnit::Pixel => delta * SURFACE_SCROLL_FACTOR,
         };
         let scrollbar = interaction_scrollbar(scrollbar);
         if units != 0.0 {
@@ -306,11 +302,11 @@ impl Lifecycle {
 
     fn sample_animation(&mut self) -> Option<(f64, bool)> {
         let animation = self.animation?;
-        let (value, active) = scrollbar::animate_scroll(ScrollAnimation {
-            source: animation.source,
-            target: animation.target,
-            elapsed: animation.started_at.elapsed(),
-        });
+        let (value, active) = SCROLL_TIMING.sample(
+            animation.source,
+            animation.target,
+            animation.started_at.elapsed(),
+        );
         if !active {
             self.animation = None;
         }
@@ -413,13 +409,8 @@ pub fn hit_size(layout: scrollbar::ScrollbarLayout) -> f32 {
 }
 
 pub fn hit_rect(scrollbar: Scrollbar) -> Rect {
-    let hit_size = hit_size(scrollbar.layout);
-    let axis = scrollbar.axis.index();
-    let cross = 1 - axis;
-    let size = scrollbar.bounds.size();
-    let mut origin = scrollbar.bounds.min.to_array();
-    origin[cross] += (size[cross] - hit_size).max(0.0);
-    scrollbar
-        .axis
-        .rect(origin, size[axis], size[cross].min(hit_size))
+    let mut bounds = scrollbar.bounds;
+    let cross = scrollbar.axis.perp().index();
+    bounds.min[cross] = bounds.min[cross].max(bounds.max[cross] - hit_size(scrollbar.layout));
+    bounds
 }

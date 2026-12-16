@@ -13,8 +13,8 @@ mod tracks;
 pub use crate::math::{item_rect, row_screen_y, row_y};
 use decoration::{Icon, draw_collaborator_selection, draw_framed_rect, draw_icon};
 pub(crate) use decoration::{draw_label, draw_playhead};
+pub(crate) use previews::MovePreview;
 use previews::*;
-pub(crate) use previews::{MovePreview, active_virtual_tracks};
 use tracks::{TrackDrawInput, draw_tracks};
 
 pub(crate) struct TimelineInput<'a, 'b> {
@@ -25,7 +25,7 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: &'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
     pub beats: &'a BeatMap,
-    pub beat_grid_enabled: bool,
+    pub tools: ToolState,
     pub selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
@@ -34,12 +34,10 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub track_control_draw: &'a mut TrackControlDraw<'b>,
     pub(crate) drags: &'a mut crate::scene::ActiveDrags,
     pub drag_pointer: Option<Vec2>,
-    pub snap_moves: bool,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
     pub import_preview: Option<&'a TimelineImportPreview>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
     pub view: TimelineViewState,
-    pub virtual_tracks: &'a [(TrackKind, usize)],
     pub width: f64,
     pub height: f64,
     pub timeline_width: f64,
@@ -86,7 +84,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         painter,
         project,
         layout,
-        input.virtual_tracks,
         input.selected_tracks,
         input.track_control_draw,
         view,
@@ -141,16 +138,16 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         if let Some(gap) = input.selected_gap {
             draw_selected_gap(&draw, gap);
         }
-        if input.beat_grid_enabled {
+        if input.tools.beat_grid {
             beat_grid::draw(&draw, input.beats, content_height);
         }
         if let Some(selection) = view.selection {
             draw_selection(&draw, selection, content_height);
         }
         if let Some(preview) = input.import_preview {
-            draw_import_preview(&draw, preview, input.virtual_tracks);
+            draw_import_preview(&draw, preview);
         }
-        if !input.virtual_tracks.is_empty() {
+        if !layout.virtual_tracks.is_empty() {
             draw_virtual_track_ghosts(&draw, content_height);
         }
         let dragged_group = drags.dragged_group.as_ref().filter(|_| view.drag_moved);
@@ -165,18 +162,24 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             draw_dragged_group(
                 &draw,
                 group,
-                input.virtual_tracks,
                 &mut drags.move_preview,
-                input.snap_moves,
+                input.tools.snap_radius_px.is_some(),
             );
         }
         if let Some(drag) = folded_move {
-            draw_dragged_folded_items(&draw, drag, &mut drags.move_preview, input.snap_moves);
+            draw_dragged_folded_items(
+                &draw,
+                drag,
+                &mut drags.move_preview,
+                input.tools.snap_radius_px.is_some(),
+            );
         }
         if let Some(resize) = drags.resize_drag.as_ref() {
-            draw_resize_drag(&draw, input.virtual_tracks, resize);
+            draw_resize_drag(&draw, resize);
         }
-        if let Some(cut) = drags.cut_preview.as_ref() {
+        if input.tools.cursor == CursorTool::Cut
+            && let Some(cut) = drags.cut_preview.as_ref()
+        {
             draw_cut_preview(&draw, cut);
         }
         batch.borrow().animating
@@ -327,43 +330,56 @@ fn draw_selection(draw: &TimelineDraw<'_>, selection: TimelineSelection, height:
     if right <= left || bottom <= top {
         return;
     }
-    draw_framed_rect(
+    shrimply_components_nori::theme::draw_selection_rect(
         draw.painter,
         rect(left, top, right - left, bottom - top),
-        0.,
-        Color::new(0.38, 0.62, 0.98, 0.18),
-        Stroke::new(1.0, Color::new(0.50, 0.72, 1.0, 0.78)),
+        draw.theme.accent_bg,
     );
+}
+
+pub(crate) fn clip_bounds(
+    project: &Project,
+    layout: &TrackLayout,
+    view: TimelineViewState,
+    address: &project::ItemAddress,
+) -> Option<Rect> {
+    let row = layout.row_for_address(&address.track())?;
+    let (start, end) = project.timeline_item_times(address)?;
+    let (left, width) = item_rect(start, end, view.timeline_x(), view);
+    Some(rect(
+        left,
+        row_screen_y(row, view),
+        width,
+        TRACK_HEIGHT - 1.0,
+    ))
 }
 
 pub(crate) fn draw_collaborators(
     painter: &Painter,
     project: &Project,
     collaborators: &[shrimply_player_core::Collaborator],
-    local_items: &[crate::project::ItemAddress],
-    local_tracks: &[crate::project::TrackAddress],
+    layout: &TrackLayout,
+    selection: &selection_state::SharedSelectionState,
     view: TimelineViewState,
     track_clip: Rect,
 ) {
     const TRACK_SELECTION_ALPHA: f32 = 0.14;
     const CLIP_SELECTION_ALPHA: f32 = 0.32;
     const COLORS: [Color; 6] = [
-        Color::new(0.23, 0.75, 0.80, 1.0),
-        Color::new(0.98, 0.68, 0.28, 1.0),
-        Color::new(0.85, 0.54, 0.89, 1.0),
-        Color::new(0.47, 0.84, 0.52, 1.0),
-        Color::new(0.96, 0.51, 0.58, 1.0),
-        Color::new(0.55, 0.69, 1.0, 1.0),
+        Color::ACCENT_TEAL_STANDALONE_DARK,
+        Color::ORANGE2,
+        Color::PURPLE1,
+        Color::GREEN2,
+        Color::ACCENT_PINK_STANDALONE_DARK,
+        Color::BLUE1,
     ];
     let origin = view.timeline_x();
     let right = f64::from(track_clip.max.x);
-    let layout = collaborators
-        .iter()
-        .any(|p| !p.selected_tracks.is_empty() || !p.selected.is_empty())
-        .then(|| TrackLayout::build(project, &[]));
+    let local_items = selection_state::selected_item_addresses(selection, project);
+    let local_tracks = selection_state::selected_track_addresses(selection, project);
     for peer in collaborators {
         let color = COLORS[(peer.id % COLORS.len() as u128) as usize];
-        if let Some(layout) = &layout {
+        if !peer.selected_tracks.is_empty() || !peer.selected.is_empty() {
             let tracks = painter.with_clip_rect(track_clip);
             for selected in &peer.selected_tracks {
                 if let Some(row) = layout.row_for_address(selected) {
@@ -382,13 +398,10 @@ pub(crate) fn draw_collaborators(
                 }
             }
             for selected in &peer.selected {
-                if let Some(row) = layout.row_for_address(&selected.track())
-                    && let Some((start, end)) = project.timeline_item_times(selected)
-                {
-                    let (left, width) = item_rect(start, end, origin, view);
+                if let Some(bounds) = clip_bounds(project, layout, view, selected) {
                     draw_collaborator_selection(
                         &tracks,
-                        rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0),
+                        bounds,
                         color,
                         CLIP_SELECTION_ALPHA,
                         local_items.contains(selected),

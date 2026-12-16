@@ -7,7 +7,7 @@ use crate::{app::Action, view::Ui};
 use copilot::Inline;
 use ebi_editor::surface::Editor;
 use nori_ui::{
-    Button, Frame, ResolvedTheme, Role, ScrollAxes, canvas::Affine2, text_entry::CursorTimer,
+    Button, Component, ResolvedTheme, Role, ScrollAxes, canvas::Affine2, text_entry::CursorTimer,
 };
 use shrimply_components_nori::Rect;
 use shrimply_inspector_core::{
@@ -15,7 +15,6 @@ use shrimply_inspector_core::{
 };
 use std::{
     collections::HashMap,
-    hash::Hash,
     path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
@@ -73,51 +72,51 @@ impl CodeField {
             .is_some_and(|inline| inline.tick(&self.editor))
     }
 
-    pub(crate) fn show<A: Copy + Eq + Hash>(
-        &mut self,
-        ui: &mut Frame<'_, A, ResolvedTheme>,
-        bounds: Rect,
-        action: A,
-        label: &str,
-    ) {
-        if bounds.height() <= 0. || bounds.width() <= 0. {
-            return;
+    pub(crate) fn component(&mut self, id: CodeId) -> impl Component<Action, ResolvedTheme> + '_ {
+        move |ui: &mut Ui<'_>, bounds: Rect| {
+            let label = match id {
+                CodeId::Script => "Ebi source",
+                CodeId::Expression(_) => "Expression",
+            };
+            if bounds.height() <= 0. || bounds.width() <= 0. {
+                return;
+            }
+            self.to_local =
+                Affine2::from_translation(-bounds.min) * ui.surface_transform().inverse();
+            ui.register_control(
+                Action::Code(id),
+                label,
+                bounds,
+                Default::default(),
+                Role::MultilineTextInput,
+            );
+            let editor = &mut self.editor;
+            editor.themed_viewport(bounds.width(), bounds.height(), ui.theme.colors);
+            let visible = editor.focused()
+                && ui.controls.window_active
+                && editor.composition_utf16().is_none()
+                && editor.selected_text().is_empty();
+            let (alpha, deadline) = self.blink.alpha(visible, ui.controls.cursor_blink);
+            if let Some(at) = deadline {
+                ui.controls.redraw_at(at);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let ghost = self.inline.as_mut().and_then(|inline| inline.ghost(editor));
+            #[cfg(target_arch = "wasm32")]
+            let ghost = None;
+            let canvas = ui.painter.canvas();
+            canvas.save();
+            canvas.translate(bounds.min);
+            let result = editor.draw(canvas, ghost, alpha);
+            canvas.restore();
+            match result {
+                Ok(animating) => ui.controls.animating |= animating,
+                Err(error) => ui.label(bounds, &error, 13.),
+            }
+            self.caret = ui.surface_bounds(editor.caret_rect().translated(bounds.min));
+            let (viewport, content) = editor.scroll_extents();
+            self.axes = ScrollAxes::overflow(content.into(), viewport.into());
         }
-        self.to_local = Affine2::from_translation(-bounds.min) * ui.surface_transform().inverse();
-        ui.register_control(
-            action,
-            label,
-            bounds,
-            Default::default(),
-            Role::MultilineTextInput,
-        );
-        let editor = &mut self.editor;
-        editor.themed_viewport(bounds.width(), bounds.height(), ui.theme.colors);
-        let visible = editor.focused()
-            && ui.controls.window_active
-            && editor.composition_utf16().is_none()
-            && editor.selected_text().is_empty();
-        let (alpha, deadline) = self.blink.alpha(visible, ui.controls.cursor_blink);
-        editor.set_caret_alpha(alpha);
-        if let Some(at) = deadline {
-            ui.controls.redraw_at(at);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let ghost = self.inline.as_mut().and_then(|inline| inline.ghost(editor));
-        #[cfg(target_arch = "wasm32")]
-        let ghost = None;
-        ui.controls.animating |= editor.tick().1;
-        let canvas = ui.painter.canvas();
-        canvas.save();
-        canvas.translate(bounds.min);
-        let result = editor.draw_with_inline(canvas, ghost);
-        canvas.restore();
-        if let Err(error) = result {
-            ui.label(bounds, &error, 13.);
-        }
-        self.caret = ui.surface_bounds(editor.caret_rect().translated(bounds.min));
-        let (viewport, content) = editor.scroll_extents();
-        self.axes = ScrollAxes::overflow(content.into(), viewport.into());
     }
 }
 
@@ -273,9 +272,7 @@ impl Scripts {
             );
             bounds.min.y += 76.;
         }
-        draft
-            .view
-            .show(ui, bounds, Action::Code(CodeId::Script), "Ebi source");
+        ui.draw(draft.view.component(CodeId::Script), bounds);
     }
 }
 

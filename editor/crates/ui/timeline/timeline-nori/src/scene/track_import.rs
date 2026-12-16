@@ -20,18 +20,19 @@ impl Scene {
             return Ok(TrackAddOutcome::Import);
         }
         let mut edited = self.project.borrow().clone();
-        let settings = TrackAddSettings {
-            default_visual_duration: self.default_visual_duration,
-            default_text_font_family: &self.default_text_font_family,
-        };
-        let Some(item) = shrimply_timeline_edit::insert_track_add(
-            &mut edited,
-            key,
-            action,
-            position,
-            settings,
-            None,
-        )?
+        let Some(item) = self.preferences.snapshot.with(|prefs| {
+            shrimply_timeline_edit::insert_track_add(
+                &mut edited,
+                key,
+                action,
+                position,
+                TrackAddSettings {
+                    default_visual_duration: prefs.default_visual_duration,
+                    default_text_font_family: &prefs.default_text_font_family,
+                },
+                None,
+            )
+        })?
         else {
             return Ok(TrackAddOutcome::Unchanged);
         };
@@ -59,7 +60,7 @@ impl Scene {
             &self.project.borrow(),
             targets,
             position,
-            self.default_visual_duration,
+            self.default_visual_duration(),
         )
     }
 }

@@ -1,52 +1,30 @@
 use super::{EditorBuffer, byte_at_utf16, identifier, line_at};
 use ebi_lang::{core::code::Highlight, editing::highlight_at};
-use serde::Deserialize;
+use nori_input::{PointerInput, PointerTool};
 use std::{ops::Range, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const POINTER_SLOP: f32 = 5.0;
-const TOUCH_SLOP: f32 = 8.0;
 const TOUCH_HOLD: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Modifiers {
-    pub control: bool,
-    pub shift: bool,
-    pub alt: bool,
-    pub meta: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-pub struct Pointer {
+/// Nori input plus text offsets computed by the surface that shaped the text.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PointerHit {
     pub id: i32,
-    pub x: f32,
-    pub y: f32,
-    #[serde(default)]
-    pub touch: bool,
-    #[serde(default)]
-    pub time: f64,
-    #[serde(flatten)]
-    pub modifiers: Modifiers,
-    #[serde(default)]
+    pub input: PointerInput,
     pub offset: usize,
-    #[serde(default)]
     pub glyph_offset: Option<usize>,
     /// The viewport moved while the pointer extended a selection.
-    #[serde(default)]
     pub autoscroll: bool,
 }
 
-impl Pointer {
-    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
-    }
-    pub fn time(self) -> Duration {
-        Duration::try_from_secs_f64(self.time / 1000.0).unwrap_or_default()
+impl PointerHit {
+    fn time(self) -> Duration {
+        Duration::from_millis(self.input.sample.time_millis.into())
     }
     fn position(self) -> [f32; 2] {
-        [self.x, self.y]
+        self.input.sample.position.to_array()
     }
 }
 
@@ -74,31 +52,34 @@ impl Press {
 }
 
 struct Touch {
-    down: Pointer,
+    down: PointerHit,
     last: [f32; 2],
     scrolling: bool,
 }
 
 impl Touch {
-    fn moved(&self, pointer: Pointer) -> bool {
-        (pointer.x - self.down.x).hypot(pointer.y - self.down.y) >= TOUCH_SLOP
+    fn moved(&self, pointer: PointerHit) -> bool {
+        nori_input::touch_dragged(
+            self.down.input.sample.position,
+            pointer.input.sample.position,
+        )
     }
-    fn can_select(&self, pointer: Pointer) -> bool {
+    fn can_select(&self, pointer: PointerHit) -> bool {
         self.down.id == pointer.id && !self.scrolling && !self.moved(pointer)
     }
-    fn held(&self, pointer: Pointer) -> bool {
+    fn held(&self, pointer: PointerHit) -> bool {
         pointer.time().saturating_sub(self.down.time()) >= TOUCH_HOLD
     }
 }
 
 #[derive(Default)]
-pub(crate) struct PointerState {
+pub(crate) struct SelectionGesture {
     press: Option<Press>,
     pub(crate) mouse: Option<i32>,
     touch: Option<Touch>,
 }
 
-impl PointerState {
+impl SelectionGesture {
     pub(crate) fn clear_press(&mut self) {
         self.press = None;
     }
@@ -114,8 +95,8 @@ impl PointerState {
 }
 
 impl EditorBuffer {
-    pub fn pointer_down(&mut self, pointer: Pointer) -> bool {
-        if pointer.touch {
+    pub fn pointer_down(&mut self, pointer: PointerHit) -> bool {
+        if pointer.input.tool == PointerTool::Touch {
             self.pointer.press = None;
             self.pointer.touch = Some(Touch {
                 down: pointer,
@@ -124,7 +105,7 @@ impl EditorBuffer {
             });
             return false;
         }
-        if pointer.modifiers.control
+        if pointer.input.modifiers.primary()
             && let Some(offset) = pointer.glyph_offset
             && let Some(target) = self.definition_at_glyph_utf16(offset)
         {
@@ -139,13 +120,13 @@ impl EditorBuffer {
             pointer.offset,
             pointer.position(),
             pointer.time(),
-            pointer.modifiers.shift,
+            pointer.input.modifiers.shift,
         );
         true
     }
 
-    pub fn pointer_move(&mut self, pointer: Pointer) -> PointerMove {
-        if !pointer.touch {
+    pub fn pointer_move(&mut self, pointer: PointerHit) -> PointerMove {
+        if pointer.input.tool != PointerTool::Touch {
             if self.pointer.mouse != Some(pointer.id) {
                 return PointerMove::Ignored;
             }
@@ -171,13 +152,13 @@ impl EditorBuffer {
         }
         let [x, y] = std::mem::replace(&mut touch.last, pointer.position());
         PointerMove::Scroll {
-            dx: x - pointer.x,
-            dy: y - pointer.y,
+            dx: x - pointer.input.sample.position.x,
+            dy: y - pointer.input.sample.position.y,
         }
     }
 
-    pub fn pointer_up(&mut self, pointer: Pointer) -> bool {
-        if !pointer.touch {
+    pub fn pointer_up(&mut self, pointer: PointerHit) -> bool {
+        if pointer.input.tool != PointerTool::Touch {
             self.pointer.mouse.take_if(|&mut id| id == pointer.id);
             return false;
         }
@@ -196,8 +177,8 @@ impl EditorBuffer {
         true
     }
 
-    pub fn pointer_is_tap(&self, pointer: Pointer) -> bool {
-        pointer.touch
+    pub fn pointer_is_tap(&self, pointer: PointerHit) -> bool {
+        pointer.input.tool == PointerTool::Touch
             && self
                 .pointer
                 .touch
@@ -205,8 +186,8 @@ impl EditorBuffer {
                 .is_some_and(|t| t.can_select(pointer) && !t.held(pointer))
     }
 
-    pub fn pointer_cancel(&mut self, pointer: Pointer) {
-        if pointer.touch {
+    pub fn pointer_cancel(&mut self, pointer: PointerHit) {
+        if pointer.input.tool == PointerTool::Touch {
             self.pointer.take_touch(pointer.id);
         } else if self.pointer.mouse == Some(pointer.id) {
             self.pointer.mouse = None;
@@ -214,7 +195,7 @@ impl EditorBuffer {
         }
     }
 
-    pub fn pointer_long_press(&mut self, pointer: Pointer) -> bool {
+    pub fn pointer_long_press(&mut self, pointer: PointerHit) -> bool {
         if !self
             .pointer
             .touch
@@ -382,15 +363,19 @@ mod tests {
     fn touch_distinguishes_taps_holds_and_swipes() {
         let mut editor = EditorBuffer::script("first second".into());
         editor.move_utf16(2, false);
-        let touch = Pointer {
+        let touch = PointerHit {
             id: 1,
-            touch: true,
+            input: PointerInput {
+                tool: PointerTool::Touch,
+                ..Default::default()
+            },
             offset: 8,
-            ..Pointer::default()
+            ..PointerHit::default()
         };
         assert!(!editor.pointer_down(touch));
         assert_eq!(editor.caret_utf16(), 2);
-        let swipe = Pointer { y: -30.0, ..touch };
+        let mut swipe = touch;
+        swipe.input.sample.position.y = -30.0;
         assert!(matches!(
             editor.pointer_move(swipe),
             PointerMove::Scroll { dx: 0.0, dy: 30.0 }
@@ -403,10 +388,9 @@ mod tests {
         assert_eq!(editor.caret_utf16(), 8);
 
         editor.pointer_down(touch);
-        assert!(editor.pointer_up(Pointer {
-            time: 550.0,
-            ..touch
-        }));
+        let mut held = touch;
+        held.input.sample.time_millis = 550;
+        assert!(editor.pointer_up(held));
         assert_eq!(editor.anchor_utf16()..editor.caret_utf16(), 6..12);
 
         editor.pointer_down(touch);
@@ -429,15 +413,15 @@ mod tests {
             .display()
             .offset(source.find("total").unwrap() + "total".len(), false);
         assert!(editor.definition_link(inlay).is_none());
-        let pointer = Pointer::from_json(&format!(
+        let pointer = crate::web::pointer(&format!(
             r#"{{"id":1,"x":0,"y":0,"offset":{occurrence},"glyph_offset":{glyph},"control":true,"alt":true,"shift":true,"meta":true}}"#,
         ))
         .unwrap();
         assert!(
-            pointer.modifiers.control
-                && pointer.modifiers.alt
-                && pointer.modifiers.shift
-                && pointer.modifiers.meta
+            pointer.input.modifiers.ctrl
+                && pointer.input.modifiers.alt
+                && pointer.input.modifiers.shift
+                && pointer.input.modifiers.meta
         );
         assert!(editor.pointer_down(pointer));
         assert_eq!(editor.caret_utf16(), source.find("total").unwrap());

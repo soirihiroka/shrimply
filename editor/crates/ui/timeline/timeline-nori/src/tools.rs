@@ -1,6 +1,7 @@
 //! Mounted timeline toolbar. Each section observes only its own selected tool.
-use super::{TimelineTool, TimelineTools, ToolState};
-use nori_ui::{Frame, Icon, Mount, ToolRail, View, signals::ReadSignal};
+use super::{SharedPreferences, TimelineTool, ToolState};
+use nori_signals::Memo;
+use nori_ui::{Frame, Icon, Mount, ToolRail, View};
 use shrimply_components_nori::{Rect, theme::Theme};
 use std::hash::Hash;
 
@@ -20,8 +21,8 @@ pub const MIN_HEIGHT: f32 = {
 
 pub fn toolbar<A: Copy + Hash + Eq + 'static>(
     mount: &Mount,
-    tools: TimelineTools,
-    state: ReadSignal<ToolState>,
+    store: SharedPreferences,
+    state: Memo<ToolState>,
     action: fn(usize) -> A,
 ) -> View<A, Theme> {
     let mut sections = Vec::new();
@@ -35,7 +36,7 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static>(
         start += section.len();
         heights.push(ToolRail::section_height(section.len(), divider));
         let state = state.clone();
-        let tools = tools.clone();
+        let store = store.clone();
         sections.push(mount.component(move |scope| {
             let active = scope.runtime().create_memo(move || {
                 let current = state.get();
@@ -52,10 +53,11 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static>(
                     rail.divider(ui);
                 }
                 for (index, &tool) in section.iter().enumerate() {
-                    let tools = tools.clone();
+                    let store = store.clone();
+                    let selected = selected == Some(index);
                     let button = ToolRail::button(&labels[index], action(section_start + index))
-                        .selected(selected == Some(index))
-                        .on_click(move || tool.activate(&tools));
+                        .selected(selected)
+                        .on_click(move || tool.activate(&store, selected));
                     ui.draw(
                         button.child(Icon::new(tool.description().icon)),
                         rail.slot(),

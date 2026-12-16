@@ -1,14 +1,16 @@
 use std::{any::Any, cell::RefCell, collections::HashMap};
 
 use panko::Vec2;
+use shrimply_paint_edit_nori::PaintTools;
 use shrimply_preview_provider_nori::{
     PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink,
-    PreviewExtensionKey, PreviewItemGeometry, PreviewProvider, PreviewRefresh, PreviewResponse,
-    PreviewTarget, PreviewViewport, Rect, SnapScene,
+    PreviewItemGeometry, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
+    PreviewViewport, Rect, SnapScene,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::TrackedCameraPreview;
 use shrimply_project_document::project::{
-    CanvasSize, ItemAddress, PAINT_PREVIEW_STATE, PaintPreviewState, Project,
-    TRACKED_CAMERA_PREVIEW, Time, TrackedCameraPreview, VideoItem, VideoItemContent,
+    CanvasSize, ItemAddress, PreviewInputs, Project, Time, VideoItem, VideoItemContent,
 };
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
 use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
@@ -22,7 +24,6 @@ pub(crate) struct PreparedData {
     pub keyframe_time: Time,
     pub geometry: PreviewItemGeometry,
     pub source_bounds: HashMap<Uuid, Rect>,
-    pub tracked_camera: Option<TrackedCameraPreview>,
     pub timeline_position: Time,
     pub viewport: PreviewViewport,
     pub snap_scene: Option<SnapScene>,
@@ -34,7 +35,6 @@ impl PreparedData {
     fn context<'a>(
         &'a self,
         expression_cache: &'a RefCell<TransformExpressionCache>,
-        paint_state: Option<&'a PaintPreviewState>,
     ) -> EvalContext<'a> {
         EvalContext {
             evaluation: &self.evaluation,
@@ -42,12 +42,10 @@ impl PreparedData {
             expression_cache,
             viewport: self.viewport,
             source_bounds: &self.source_bounds,
-            paint_state,
             item_id: self.item.item_id(),
             extras: EvalExtras {
                 geometry: Some(self.geometry),
                 snap_scene: self.snap_scene.as_ref(),
-                tracked_camera: self.tracked_camera.as_ref(),
                 override_bounds: None,
             },
         }
@@ -64,7 +62,6 @@ struct EvalExtras<'a> {
     geometry: Option<PreviewItemGeometry>,
     override_bounds: Option<(Uuid, Rect)>,
     snap_scene: Option<&'a SnapScene>,
-    tracked_camera: Option<&'a TrackedCameraPreview>,
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +71,6 @@ pub(crate) struct EvalContext<'a> {
     expression_cache: &'a RefCell<TransformExpressionCache>,
     viewport: PreviewViewport,
     source_bounds: &'a HashMap<Uuid, Rect>,
-    paint_state: Option<&'a PaintPreviewState>,
     item_id: Uuid,
     extras: EvalExtras<'a>,
 }
@@ -108,15 +104,6 @@ impl PreviewContext for EvalContext<'_> {
     fn snapping(&self) -> Option<&SnapScene> {
         self.extras.snap_scene
     }
-    fn extension(&self, _: PreviewTarget, key: PreviewExtensionKey) -> Option<&dyn Any> {
-        if key == TRACKED_CAMERA_PREVIEW {
-            self.extras.tracked_camera.map(|c| c as &dyn Any)
-        } else if key == PAINT_PREVIEW_STATE {
-            self.paint_state.map(|s| s as &dyn Any)
-        } else {
-            None
-        }
-    }
 }
 
 impl PreviewBuilder for EvalContext<'_> {
@@ -138,7 +125,6 @@ impl PreviewBuilder for EvalContext<'_> {
 
 pub(crate) struct Edits<'a> {
     project: &'a mut Project,
-    paint_state: &'a mut PaintPreviewState,
     item: &'a ItemAddress,
     keyframe_time: Time,
     context: EvalContext<'a>,
@@ -161,28 +147,19 @@ impl PreviewEditSink for Edits<'_> {
         }
         item.preview_geometry(&ctx)
     }
-    fn extension_mut(
-        &mut self,
-        _: PreviewTarget,
-        key: PreviewExtensionKey,
-    ) -> Option<&mut dyn Any> {
-        (key == PAINT_PREVIEW_STATE).then_some(self.paint_state as &mut dyn Any)
-    }
 }
 
 impl PreparedProvider {
     pub fn invoke(
         &mut self,
         project: &mut Project,
-        paint_state: &mut PaintPreviewState,
         expression_cache: &RefCell<TransformExpressionCache>,
         invalidate_sam2: bool,
         run: impl FnOnce(&mut dyn PreviewProvider, &EvalContext<'_>, &mut Edits<'_>) -> PreviewResponse,
     ) -> PreviewResponse {
-        let context = self.data.context(expression_cache, None);
+        let context = self.data.context(expression_cache);
         let mut edits = Edits {
             project,
-            paint_state,
             item: &self.data.item,
             keyframe_time: self.data.keyframe_time,
             context,
@@ -206,7 +183,6 @@ impl PreparedProvider {
     pub fn pointer(
         &mut self,
         project: &mut Project,
-        paint_state: &mut PaintPreviewState,
         cache: &RefCell<TransformExpressionCache>,
         snap: Option<(f32, bool)>,
         event: PointerEvent<'_>,
@@ -216,17 +192,10 @@ impl PreparedProvider {
                 let _t = shrimply_process_reporting::diagnostics::timing(
                     "Selected visual / gesture snapping preparation",
                 );
-                prepare_snap_scene(
-                    project,
-                    &mut self.data,
-                    cache,
-                    paint_state,
-                    guides_visible,
-                    radius_px,
-                )
+                prepare_snap_scene(project, &mut self.data, cache, guides_visible, radius_px)
             });
         }
-        let mut response = self.invoke(project, paint_state, cache, true, |p, ctx, e| {
+        let mut response = self.invoke(project, cache, true, |p, ctx, e| {
             p.on_pointer(event, ctx, e)
         });
         if matches!(event, PointerEvent::Cancel) {
@@ -246,9 +215,8 @@ impl PreparedProvider {
         &mut self,
         canvas: &PreviewCanvas,
         expression_cache: &RefCell<TransformExpressionCache>,
-        paint_state: &PaintPreviewState,
     ) {
-        let context = self.data.context(expression_cache, Some(paint_state));
+        let context = self.data.context(expression_cache);
         if self.provider.base_frame_exclusion().is_some() {
             self.provider.on_draw(canvas, &context);
         } else {
@@ -285,7 +253,7 @@ pub(crate) fn prepare_target(
     viewport: PreviewViewport,
     audio_analysis: FrameAudioAnalysis,
     expression_cache: &RefCell<TransformExpressionCache>,
-    paint_state: &PaintPreviewState,
+    paint: Option<&PaintTools>,
 ) -> Result<Option<PreparedProvider>, String> {
     let Some(item) = project
         .video_item(address)
@@ -343,12 +311,8 @@ pub(crate) fn prepare_target(
         expression_cache,
         viewport,
         source_bounds: &source_bounds,
-        paint_state: Some(paint_state),
         item_id: item.id,
-        extras: EvalExtras {
-            tracked_camera: tracked_camera.as_ref(),
-            ..Default::default()
-        },
+        extras: EvalExtras::default(),
     };
     let built = item.preview_geometry(&context).and_then(|geometry| {
         drop(geom_timing);
@@ -356,8 +320,15 @@ pub(crate) fn prepare_target(
         let _t = shrimply_process_reporting::diagnostics::timing(
             "Selected visual / provider construction",
         );
-        item.preview_provider(target, &context)
-            .map(|provider| (geometry, provider))
+        item.preview_provider(
+            target,
+            &context,
+            PreviewInputs {
+                paint,
+                tracked_camera,
+            },
+        )
+        .map(|provider| (geometry, provider))
     });
     let failures = audio_analysis.failures();
     if !failures.is_empty() {
@@ -375,7 +346,6 @@ pub(crate) fn prepare_target(
             keyframe_time,
             geometry,
             source_bounds,
-            tracked_camera,
             timeline_position: position,
             viewport,
             snap_scene: None,
@@ -390,7 +360,6 @@ fn prepare_snap_scene(
     project: &Project,
     data: &mut PreparedData,
     expression_cache: &RefCell<TransformExpressionCache>,
-    paint_state: &PaintPreviewState,
     guides_visible: bool,
     radius_px: f32,
 ) -> SnapScene {
@@ -442,7 +411,6 @@ fn prepare_snap_scene(
                 expression_cache,
                 viewport: data.viewport,
                 source_bounds: &data.source_bounds,
-                paint_state: Some(paint_state),
                 item_id: item.id,
                 extras: EvalExtras::default(),
             };
@@ -574,7 +542,6 @@ pub(crate) fn text_item_layout(
         expression_cache,
         viewport,
         source_bounds: &source_bounds,
-        paint_state: None,
         item_id: item.id,
         extras: EvalExtras::default(),
     };

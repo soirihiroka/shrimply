@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-nori-input.workspace = true
+nori-input = { workspace = true, features = ["dispatch"] }
 panko-geometry.workspace = true
 winit.workspace = true
 

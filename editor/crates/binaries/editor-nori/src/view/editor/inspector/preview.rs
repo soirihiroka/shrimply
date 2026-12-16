@@ -14,7 +14,7 @@ pub(super) struct Clip<'a> {
     #[cfg(target_arch = "wasm32")]
     pub media: &'a mut crate::editor::browser::Media,
     #[cfg(not(target_arch = "wasm32"))]
-    pub prefs: &'a preferences::PreferencesSnapshot,
+    pub prefs: &'a nori_signals::ReadSignal<preferences::PreferencesSnapshot>,
     #[cfg(not(target_arch = "wasm32"))]
     pub main: Option<&'a crate::gpu::VideoFrame>,
     pub gpu: &'a mut Gpu,
@@ -114,13 +114,15 @@ impl Clip<'_> {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let view = self.inspection.video_view(
-                    self.main,
-                    self.gpu,
-                    bounds.size(),
-                    self.scale,
-                    self.prefs,
-                );
+                let view = self.prefs.with(|prefs| {
+                    self.inspection.video_view(
+                        self.main,
+                        self.gpu,
+                        bounds.size(),
+                        self.scale,
+                        prefs,
+                    )
+                });
                 if !self.inspection.shared
                     && let Some(error) = self
                         .inspection

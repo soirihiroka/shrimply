@@ -1,5 +1,5 @@
 //! Pointer state, modifiers, and DOM-style drag capture shared across Nori views.
-use crate::{Instant, Vec2};
+use crate::{Instant, Modifiers, TouchPhase, Vec2};
 use std::time::Duration;
 
 /// Counts consecutive presses inside the platform's double-click bounds.
@@ -30,11 +30,113 @@ pub enum PointerButton {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Modifiers {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub meta: bool,
+pub enum PointerTool {
+    #[default]
+    Mouse,
+    Pen,
+    Eraser,
+    Touch,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointerSample {
+    pub position: Vec2,
+    pub pressure: Option<f32>,
+    pub tilt: Option<Vec2>,
+    pub time_millis: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointerInput {
+    pub sample: PointerSample,
+    pub tool: PointerTool,
+    pub button: PointerButton,
+    pub modifiers: Modifiers,
+    pub click_count: u32,
+}
+
+impl PointerInput {
+    pub fn new(position: Vec2, modifiers: Modifiers) -> Self {
+        thread_local! { static START: Instant = Instant::now(); }
+        Self {
+            sample: PointerSample {
+                position,
+                time_millis: START.with(|start| start.elapsed().as_millis() as u32),
+                ..Default::default()
+            },
+            modifiers,
+            ..Default::default()
+        }
+    }
+
+    pub fn touch(position: Vec2) -> Self {
+        Self {
+            tool: PointerTool::Touch,
+            ..Self::new(position, Modifiers::default())
+        }
+    }
+
+    pub fn event(self, phase: TouchPhase) -> PointerEvent<'static> {
+        match phase {
+            TouchPhase::Begin => PointerEvent::Begin(self),
+            TouchPhase::Move => PointerEvent::Samples {
+                input: self,
+                samples: &[],
+            },
+            TouchPhase::End => PointerEvent::End(self),
+            TouchPhase::Cancel => PointerEvent::Cancel,
+        }
+    }
+}
+
+/// Wheel steps and continuous motion use different scaling, independent of momentum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrollUnit {
+    Line,
+    Pixel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerEvent<'a> {
+    Hover(PointerInput),
+    Leave,
+    Scroll {
+        input: PointerInput,
+        delta: Vec2,
+        unit: ScrollUnit,
+    },
+    Begin(PointerInput),
+    Samples {
+        input: PointerInput,
+        samples: &'a [PointerSample],
+    },
+    End(PointerInput),
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Cursor {
+    #[default]
+    Default,
+    Pointer,
+    Crosshair,
+    Move,
+    Grab,
+    Grabbing,
+    Text,
+    ResizeHorizontal,
+    ResizeVertical,
+    ResizeDiagonalDown,
+    ResizeDiagonalUp,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CursorUpdate {
+    #[default]
+    Keep,
+    Set(Cursor),
+    Clear,
 }
 
 /// Active pointer capture tracking origin, current position, drag threshold,
@@ -42,6 +144,8 @@ pub struct Modifiers {
 #[derive(Clone, Copy, Debug)]
 pub struct PointerDrag<T> {
     pub button: PointerButton,
+    /// Modifiers held when this drag started.
+    pub modifiers: Modifiers,
     pub origin: Vec2,
     pub position: Vec2,
     pub moved: bool,
@@ -105,59 +209,37 @@ impl<T> PointerState<T> {
             .flatten()
     }
 
-    pub fn move_to(
-        &mut self,
-        position: Vec2,
-        modifiers: Modifiers,
-        touch: bool,
-    ) -> Option<&mut PointerDrag<T>> {
-        self.position = Some(position);
-        self.modifiers = modifiers;
-        self.touch = touch;
-        let drag = self.drag.as_mut()?;
-        drag.update(position);
-        Some(drag)
+    fn update(&mut self, input: PointerInput) {
+        self.position = Some(input.sample.position);
+        self.modifiers = input.modifiers;
+        self.touch = input.tool == PointerTool::Touch;
     }
 
-    pub fn begin_drag(
-        &mut self,
-        button: PointerButton,
-        origin: Vec2,
-        threshold: f32,
-        modifiers: Modifiers,
-        touch: bool,
-        state: T,
-    ) -> &mut PointerDrag<T> {
-        self.position = Some(origin);
-        self.modifiers = modifiers;
-        self.touch = touch;
-        self.drag.insert(PointerDrag {
-            button,
-            origin,
-            position: origin,
+    pub fn move_to(&mut self, input: PointerInput) {
+        self.update(input);
+        if let Some(drag) = self.drag.as_mut() {
+            drag.update(input.sample.position);
+        }
+    }
+
+    pub fn begin_drag(&mut self, input: PointerInput, threshold: f32, state: T) {
+        self.update(input);
+        self.drag = Some(PointerDrag {
+            button: input.button,
+            modifiers: input.modifiers,
+            origin: input.sample.position,
+            position: input.sample.position,
             moved: false,
             threshold,
             state,
-        })
+        });
     }
 
-    pub fn end_drag(
-        &mut self,
-        button: PointerButton,
-        position: Vec2,
-        modifiers: Modifiers,
-        touch: bool,
-    ) -> Option<PointerDrag<T>> {
-        self.position = Some(position);
-        self.modifiers = modifiers;
-        self.touch = touch;
-        if self.drag.as_ref().is_some_and(|d| d.button == button) {
-            let mut drag = self.drag.take()?;
-            drag.update(position);
-            Some(drag)
-        } else {
-            None
-        }
+    pub fn end_drag(&mut self, input: PointerInput) -> Option<PointerDrag<T>> {
+        self.update(input);
+        let mut drag = self.drag.take_if(|d| d.button == input.button)?;
+        drag.update(input.sample.position);
+        Some(drag)
     }
 
     pub fn cancel(&mut self) -> Option<PointerDrag<T>> {

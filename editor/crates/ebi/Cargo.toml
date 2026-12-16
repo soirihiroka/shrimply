@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 ika = { path = "../ika" }
 nori = { path = "../nori" }
+nori-input = { path = "../nori-input", default-features = false }
 ika-fonts = { path = "../../../core/crates/ika-fonts" }
 shrimply-dependency-queue = { path = "../../../core/crates/dependency-queue" }
 shrimply-resource-pipeline = { path = "../../../core/crates/resource-pipeline" }

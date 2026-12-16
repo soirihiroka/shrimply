@@ -23,6 +23,7 @@ parley = { workspace = true, optional = true }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+nori-input = { workspace = true, features = ["serde"] }
 nori-theme = { workspace = true, optional = true }
 unicode-segmentation = "1"
 

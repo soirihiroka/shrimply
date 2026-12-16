@@ -221,13 +221,11 @@ pub fn draw(
                     revision.rail_visible.get(),
                 );
                 app.ui.nodes.push(("preview", "canvas", preview));
-                if let Err(error) = playback.preview().draw_preview(
-                    &revision.render_prefs.borrow(),
-                    &mut ui,
-                    gpu,
-                    preview,
-                    scale,
-                ) {
+                if let Err(error) = revision.render_prefs.with(|prefs| {
+                    playback
+                        .preview()
+                        .draw_preview(prefs, &mut ui, gpu, preview, scale)
+                }) {
                     revision.error = Some(error);
                 }
             }
@@ -322,6 +320,10 @@ pub fn draw(
                         .dialog
                         .as_ref()
                         .is_some_and(|d| d.expression.is_some()),
+                    drop_clip: match app.ui.drag.target() {
+                        Some(crate::app::drag::Destination::Clip(address)) => Some(address),
+                        _ => None,
+                    },
                     inspector_tab: &mut app.inspector_tab,
                     inspector_scroll: &mut app.inspector_scroll,
                 },
@@ -422,16 +424,15 @@ pub fn draw(
             if popup.anchor.owner() == Some(Action::Paint(crate::app::PaintAction::Size)) {
                 if let Some(anchor) = anchor
                     && let Screen::Editor(editor) = &app.screen
-                    && let Some(model) = &editor.paint
                 {
-                    let size = &model.size;
+                    let size = editor.surface.paint_tools().read().toolbar_size();
                     let panel = nori_ui::scale::vertical_popover(anchor, content_bounds);
                     ui.controls.modal();
                     ui.popover_surface(panel, None);
                     popup.state.bounds = Some(panel);
                     ui.draw(
                         nori_ui::scale::Scale::new(
-                            &size.label,
+                            &size.label(),
                             Action::PaintSize,
                             (size.value - size.minimum) / (size.maximum - size.minimum),
                         )

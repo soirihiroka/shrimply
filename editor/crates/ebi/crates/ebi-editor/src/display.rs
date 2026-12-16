@@ -52,14 +52,6 @@ fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
 }
 
 impl DisplayText {
-    pub fn inlay_color(dark: bool) -> [u8; 3] {
-        if dark {
-            [183, 183, 190]
-        } else {
-            [100, 100, 105]
-        }
-    }
-
     fn edit_at_display(&self, byte: usize) -> Option<&Projection> {
         let index = self
             .edits
@@ -295,16 +287,17 @@ mod tests {
         let mut editor = EditorBuffer::script(source.into());
         let at = source.find("x=0").unwrap();
         editor.move_utf16(at, false);
-        let mut input = crate::KeyInput {
-            key: "[".into(),
-            modifiers: crate::Modifiers::default(),
+        let mut input = nori_input::KeyboardEvent {
+            key: nori_input::Key::Character('['),
+            ..Default::default()
         };
-        assert!(!editor.shortcut(&input));
-        input.modifiers.control = true;
+        assert!(!editor.shortcut(input));
+        input.modifiers.ctrl = true;
+        input.modifiers.meta = cfg!(target_os = "macos");
         input.modifiers.alt = true;
-        assert!(!editor.shortcut(&input));
+        assert!(!editor.shortcut(input));
         input.modifiers.alt = false;
-        assert!(editor.shortcut(&input));
+        assert!(editor.shortcut(input));
         let display = editor.display();
         let hint = display.text.find("List<{…},2>").unwrap();
         let offset = display.text[..hint].encode_utf16().count();
@@ -322,8 +315,8 @@ mod tests {
         assert!(editor.display().text.contains("rows"));
         assert!(!editor.display().text.contains("x=0"));
         editor.move_utf16(source.find("let rows").unwrap(), false);
-        input.key = "]".into();
-        assert!(editor.shortcut(&input));
+        input.key = nori_input::Key::Character(']');
+        assert!(editor.shortcut(input));
         assert!(editor.display().text.contains("x=0"));
         assert_eq!(editor.source(), source);
         assert!(!editor.changed());

@@ -2,26 +2,20 @@ use super::*;
 
 pub(super) fn handle_scroll(
     view: &mut TimelineViewState,
-    event: TimelineScrollEvent,
+    input: PointerInput,
+    delta: Vec2,
+    unit: ScrollUnit,
     viewport: TrackViewport,
     frame_step_seconds: f64,
 ) -> Option<(TimelineOverscrollEdge, f64)> {
-    let TimelineScrollEvent {
-        delta,
-        ctrl,
-        input,
-        pointer,
-    } = event;
     if delta.x.abs().max(delta.y.abs()) <= f32::EPSILON {
         return None;
     }
     let min_spp = min_seconds_per_pixel(frame_step_seconds);
     viewport.clamp(view, min_spp);
     let tx = view.timeline_x();
-    let pointer_x = pointer
-        .map(|p| f64::from(p.x))
-        .unwrap_or_else(|| tx + viewport.timeline_width / 2.0);
-    if ctrl && input == TimelineScrollInput::Wheel {
+    if input.modifiers.primary() && unit == ScrollUnit::Line {
+        let pointer_x = f64::from(input.sample.position.x);
         if pointer_x < tx {
             return None;
         }
@@ -38,10 +32,7 @@ pub(super) fn handle_scroll(
         viewport.clamp(view, min_spp);
         return None;
     }
-    let (dx, dy) = match input {
-        TimelineScrollInput::Wheel => (super::primary_delta(delta.x, delta.y), 0.0),
-        TimelineScrollInput::Surface => (f64::from(delta.x), f64::from(delta.y)),
-    };
+    let [dx, dy] = delta.to_array().map(f64::from);
     let target = view.scroll_seconds + dx * view.seconds_per_pixel;
     let max_scroll = crate::math::max_horizontal_scroll_seconds(
         viewport.duration_seconds,

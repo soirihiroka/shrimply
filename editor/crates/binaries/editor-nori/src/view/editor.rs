@@ -5,11 +5,11 @@ pub(crate) use transport::PlaybackControls;
 use super::*;
 use crate::cross_ui::editor::{EditorTitle, project_menu};
 use crate::editor::{Editor, layout::BUTTON};
-use nori_signals::ReadSignal;
+use nori_signals::Memo;
 use nori_ui::{Layer, Mount, View, WindowHeader};
 use shrimply_editor_state::preferences::SharedPreferences;
 use shrimply_preview_render_core::playback::toolbar;
-use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
+use shrimply_timeline_nori::{ToolState, tools};
 use std::{rc::Rc, sync::Arc};
 
 pub(super) struct PtrRc<T: ?Sized>(pub Rc<T>);
@@ -28,8 +28,8 @@ type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
-    meter: Layer<Action, u64>,
-    tracks: Layer<Action, ()>,
+    pub(crate) meter: Layer<Action, ()>,
+    tracks: Layer<Action, f64>,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, [f32; 2], Option<u64>)>,
     pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
@@ -41,8 +41,8 @@ impl Layers {
         runtime: &nori_signals::Runtime,
         window: Arc<winit::window::Window>,
         prefs: SharedPreferences,
-        state: ReadSignal<ToolState>,
-        guides: ReadSignal<bool>,
+        state: Memo<ToolState>,
+        guides: Memo<bool>,
     ) -> Self {
         let mount = Mount::new(runtime, move || window.request_redraw());
         Self {
@@ -52,12 +52,7 @@ impl Layers {
             inspector_header: mount.layer(),
             inspector: mount.layer(),
             media_bin: nori_ui::RecycledList::default(),
-            tools: tools::toolbar(
-                &mount,
-                TimelineTools::new(prefs.clone()),
-                state,
-                Action::Tool,
-            ),
+            tools: tools::toolbar(&mount, prefs.clone(), state, Action::Tool),
             playback: PlaybackControls::new(&mount, prefs, guides),
         }
     }
@@ -72,22 +67,23 @@ pub(super) struct Context<'a> {
     pub nodes: &'a mut Nodes,
     pub status: &'a mut String,
     pub expression_expanded: bool,
+    pub drop_clip: Option<&'a shrimply_project_document::project::ItemAddress>,
     pub inspector_tab: &'a mut usize,
     pub inspector_scroll: &'a mut nori::virtual_list::VirtualList,
 }
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
-    ui.controls.animating |= editor.panels.advance(editor.view, editor.scopes_visible);
+    ui.controls.animating |= editor.advance_panels();
     let layout = editor.layout(ctx.size, ctx.header_height);
     if !editor.fullscreen {
         header(editor, ui, &mut ctx);
     }
     let prefs = editor.render_prefs.clone();
-    if let Err(error) =
+    if let Err(error) = prefs.with(|p| {
         editor
             .preview()
-            .draw_preview(&prefs.borrow(), ui, ctx.gpu, layout.preview, ctx.scale)
-        && *ctx.status != error
+            .draw_preview(p, ui, ctx.gpu, layout.preview, ctx.scale)
+    }) && *ctx.status != error
     {
         tracing::warn!(%error,"Nori preview could not draw");
         *ctx.status = error;
@@ -146,7 +142,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             editor
                 .layers
                 .meter
-                .draw_local(ui, bounds, &editor.meter_revision, |ui, local| {
+                .draw_local(ui, bounds, &(), |ui, local| {
                     editor
                         .meter
                         .draw(&ui.painter, local.size(), &ui.theme.colors);
@@ -158,19 +154,18 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             if timeline.tracks_changed() {
                 editor.layers.tracks.invalidate();
             }
+            let controls = layout.track_controls_progress;
             editor
                 .layers
                 .tracks
-                .draw_local(ui, tracks, &(), |ui, local| {
-                    nori_signals::untrack(|| {
-                        timeline.draw_tracks(&ui.painter, local.size(), &ui.theme)
-                    });
+                .draw_local(ui, tracks, &controls, |ui, local| {
+                    timeline.draw_tracks(&ui.painter, local.size(), &ui.theme, controls);
                 });
             let canvas = ui.painter.canvas();
             canvas.save();
             canvas.clip_rect(ika_rect(tracks), ika::draw::Corners::Round(0.0));
             canvas.transform(Affine2::from_translation(tracks.min));
-            timeline.draw_overlay(&ui.painter, &ui.theme);
+            timeline.draw_overlay(&ui.painter, &ui.theme, ctx.drop_clip);
             canvas.restore();
             if let Some(at) = timeline.next_redraw() {
                 ui.controls.redraw_at(at);

@@ -1,5 +1,8 @@
-//! Shared paint-tool presentation and state transitions for native preview rails.
-use crate::{PaintPreviewMode, PaintPreviewState};
+//! Paint tool inputs for the Nori preview rail.
+use crate::{
+    PaintPreviewMode, PaintPreviewState,
+    math::{MAX_TOOL_SIZE, MIN_TOOL_SIZE},
+};
 use shrimply_paint_model::PaintItem;
 use shrimply_timeline_value::Time;
 use std::rc::Rc;
@@ -19,17 +22,6 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn icon(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Pen => "document-edit-symbolic",
-            Self::Fill => "bucket-fill-symbolic",
-            Self::Eraser => "eraser-symbolic",
-            Self::Adjust => "function-exponential-symbolic",
-            Self::StrokeTransform => "move-tool-symbolic",
-            _ => return None,
-        })
-    }
-
     pub fn id(self) -> String {
         match self {
             Self::Palette(id) => return format!("palette:{id}"),
@@ -46,182 +38,84 @@ impl Action {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Button {
-    pub action: Action,
-    pub label: String,
-    pub icon: Option<&'static str>,
-    pub text: Option<String>,
-    pub color: Option<[f32; 4]>,
-    pub active: bool,
-    pub separator: bool,
-}
-
-impl Button {
-    fn base(action: Action, label: String, active: bool, separator: bool) -> Self {
-        Self {
-            action,
-            label,
-            icon: None,
-            text: None,
-            color: None,
-            active,
-            separator,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Size {
-    pub label: String,
+    label: &'static str,
     pub value: f32,
     pub minimum: f32,
     pub maximum: f32,
     pub step: f32,
     pub page: f32,
-    pub digits: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Presentation {
-    pub buttons: Vec<Button>,
-    pub size: Size,
-}
-
-#[derive(PartialEq)]
-struct Tools {
-    mode: PaintPreviewMode,
-    eraser: bool,
-    adjusting: bool,
-    size: f32,
-    palette_index: usize,
-    onion_previous: bool,
-    onion_next: bool,
-}
-
-#[derive(Default)]
-pub struct Cache(Option<(Tools, Rc<Presentation>)>);
-
-impl Cache {
-    pub fn resolve(
-        &mut self,
-        state: &PaintPreviewState,
-        paint: &PaintItem,
-        time: Time,
-    ) -> Rc<Presentation> {
-        let tools = Tools {
-            mode: state.mode,
-            eraser: state.eraser,
-            adjusting: state.adjusting,
-            size: state.tool_size(),
-            palette_index: state.palette_index,
-            onion_previous: state.onion_previous,
-            onion_next: state.onion_next,
-        };
-        let colors = paint.palette.iter().map(|e| {
-            (
-                Action::Palette(e.color.id),
-                e.color.value_at(time).to_srgba(),
-            )
-        });
-        if let Some((prev, model)) = &self.0
-            && *prev == tools
-            && model
-                .buttons
-                .iter()
-                .filter_map(|b| b.color.map(|c| (b.action, c)))
-                .eq(colors)
-        {
-            return model.clone();
-        }
-        let model = Rc::new(Presentation::new(&tools, paint, time));
-        self.0 = Some((tools, model.clone()));
-        model
+impl Size {
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
+        shrimply_i18n::text(self.label)
     }
 }
 
-impl Presentation {
-    fn new(s: &Tools, paint: &PaintItem, time: Time) -> Self {
-        use Action as A;
-        use PaintPreviewMode as M;
-        let t = |key| shrimply_i18n::text(key).into_owned();
-        let fill = s.mode == M::Fill;
-        let pen = s.mode == M::Pen && !s.eraser && !s.adjusting;
-        let mut buttons: Vec<_> = [
-            (A::Pen, "Pen (B)", pen),
-            (A::Fill, "Fill (F)", fill),
-            (A::Eraser, "Eraser (E)", s.eraser),
-            (
-                A::Adjust,
-                "Adjust points (hold Ctrl for temporary adjustment)",
-                s.adjusting,
-            ),
-            (
-                A::StrokeTransform,
-                "Stroke Transform (T)",
-                s.mode == M::StrokeTransform,
-            ),
-        ]
-        .into_iter()
-        .map(|(a, l, on)| Button {
-            icon: a.icon(),
-            ..Button::base(a, t(l), on, a == A::Pen)
-        })
-        .collect();
-        let label = t(if fill {
-            "Fill gap tolerance"
-        } else if s.eraser {
-            "Eraser width scale"
-        } else {
-            "Pen width scale"
-        });
-        let size = Size {
-            label,
-            value: s.size,
-            minimum: if fill { 1.0 } else { 0.1 },
-            maximum: 99.0,
-            step: if fill { 1.0 } else { 0.1 },
+impl PaintPreviewState {
+    pub fn toolbar_size(&self) -> Size {
+        let fill = self.mode == PaintPreviewMode::Fill;
+        let minimum = if fill { 1.0 } else { MIN_TOOL_SIZE };
+        Size {
+            label: if fill {
+                "Fill gap tolerance"
+            } else if self.eraser {
+                "Eraser width scale"
+            } else {
+                "Pen width scale"
+            },
+            value: self.tool_size(),
+            minimum,
+            maximum: MAX_TOOL_SIZE,
+            step: minimum,
             page: if fill { 10.0 } else { 1.0 },
-            digits: u32::from(!fill),
-        };
-        let size_text = if fill {
-            format!("{:.0}", size.value)
-        } else if size.value < 1.0 {
-            format!(".{}x", (size.value * 10.0).round() as u8)
-        } else {
-            format!("{:.0}x", size.value)
-        };
-        buttons.push(Button {
-            text: Some(size_text),
-            ..Button::base(A::Size, size.label.clone(), false, false)
-        });
-        let sel = s.palette_index.min(paint.palette.len().saturating_sub(1));
-        for (i, e) in paint.palette.iter().enumerate() {
-            let lbl = shrimply_i18n::text_args(
-                "Paint texture %{number}",
-                &[("number", (i + 1).to_string())],
-            );
-            let rgba = e.color.value_at(time).to_srgba();
-            buttons.push(Button {
-                color: Some(rgba),
-                ..Button::base(A::Palette(e.color.id), lbl, i == sel, i == 0)
-            });
         }
-        for (a, l, txt, on) in [
-            (
-                A::Previous,
-                "Previous drawing onion skin",
-                "−1",
-                s.onion_previous,
-            ),
-            (A::Next, "Next drawing onion skin", "+1", s.onion_next),
-        ] {
-            buttons.push(Button {
-                text: Some(txt.into()),
-                ..Button::base(a, t(l), on, a == A::Previous)
-            });
+    }
+}
+
+pub type Palette = Rc<[(Uuid, panko::Color<u8>)]>;
+
+#[derive(Clone, PartialEq)]
+pub struct Tools {
+    pub active: Action,
+    pub size: Size,
+    pub palette: Palette,
+    pub selected: usize,
+    pub previous: bool,
+    pub next: bool,
+}
+
+impl Tools {
+    pub fn new(
+        state: &PaintPreviewState,
+        paint: &PaintItem,
+        time: Time,
+        palette: &mut Palette,
+    ) -> Self {
+        // Reuse unchanged colors while scrubbing through animated palettes.
+        let colors = paint
+            .palette
+            .iter()
+            .map(|e| (e.color.id, e.color.value_at(time)));
+        if !palette.iter().copied().eq(colors.clone()) {
+            *palette = colors.collect();
         }
-        Self { buttons, size }
+        Self {
+            active: match state.mode {
+                PaintPreviewMode::Fill => Action::Fill,
+                PaintPreviewMode::StrokeTransform => Action::StrokeTransform,
+                PaintPreviewMode::Pen if state.eraser => Action::Eraser,
+                PaintPreviewMode::Pen if state.adjusting => Action::Adjust,
+                PaintPreviewMode::Pen => Action::Pen,
+            },
+            size: state.toolbar_size(),
+            selected: state.palette_index.min(palette.len().saturating_sub(1)),
+            palette: palette.clone(),
+            previous: state.onion_previous,
+            next: state.onion_next,
+        }
     }
 }
 

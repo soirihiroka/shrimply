@@ -1,22 +1,16 @@
+use super::shortcuts::register;
 use super::*;
-use nori::input::{TouchChange, TouchPhase as Phase, TransformGesture, scroll::ScrollEvent};
+use crate::app::shortcuts::{self, Chord, Command, Scope};
+use nori::input::shortcut::Handler::Sync;
+use nori::input::{
+    Cursor, Event as InputEvent, Key, KeyState, KeyboardEvent, PointerButton, PointerEvent,
+    PointerInput, ScrollUnit, SliderMove, TouchChange, TouchPhase as Phase, TransformGesture,
+    scroll::ScrollEvent,
+};
 use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
-use nori_winit::slider::SliderMove;
-use shrimply_editor_state::preferences::shortcuts::{self, Chord, Command, Focus};
-use shrimply_preview_interaction_nori::surface::Event as PreviewInput;
-use shrimply_preview_interaction_nori::surface::{
-    Cursor as PreviewCursor, Key as PreviewKey, KeyState, KeyboardEvent,
-    Modifiers as PreviewModifiers, PointerButton as PreviewButton, PointerEvent, PointerInput,
-    PointerSample,
-};
 use shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK;
-use shrimply_timeline_nori::{
-    scene::{Event as TimelineEvent, KeyAction, PointerButton, TimelineModifiers},
-    view::{TimelineCursor, TimelineScrollEvent, TimelineScrollInput},
-};
 use winit::{
     event::{MouseButton, MouseScrollDelta, TouchPhase},
-    keyboard::{Key, NamedKey},
     window::CursorIcon,
 };
 
@@ -53,57 +47,10 @@ impl Dialog {
 }
 
 impl App {
-    fn timeline_modifiers(&self) -> TimelineModifiers {
-        TimelineModifiers {
-            ctrl: self.primary(),
-            shift: self.ui.modifiers.shift_key(),
-            ..Default::default()
-        }
-    }
-
-    pub(super) fn primary(&self) -> bool {
-        if cfg!(target_os = "macos") {
-            self.ui.modifiers.super_key()
-        } else {
-            self.ui.modifiers.control_key()
-        }
-    }
-
-    fn preview_modifiers(&self) -> PreviewModifiers {
-        let m = self.ui.modifiers;
-        let mut out = PreviewModifiers::NONE;
-        if m.shift_key() {
-            out |= PreviewModifiers::SHIFT;
-        }
-        if m.control_key() {
-            out |= PreviewModifiers::CONTROL;
-        }
-        if m.alt_key() {
-            out |= PreviewModifiers::ALT;
-        }
-        if m.super_key() {
-            out |= PreviewModifiers::META;
-        }
-        out
-    }
-
     fn stop_auto_scroll(&mut self, position: Option<Vec2>) {
         self.ui.gesture = Gesture::None;
         if let Some(position) = position {
             self.motion(position);
-        }
-    }
-
-    fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
-        PointerInput {
-            sample: PointerSample {
-                position,
-                ..Default::default()
-            },
-            button,
-            modifiers: self.preview_modifiers(),
-            click_count: clicks,
-            ..Default::default()
         }
     }
 
@@ -140,7 +87,7 @@ impl App {
         let Screen::Editor(editor) = &mut self.screen else {
             return;
         };
-        if !editor.timeline.pointer_state().capture_requested {
+        if !editor.timeline.capture_requested() {
             return;
         }
         let Some(acquired) = self
@@ -182,9 +129,7 @@ impl App {
         if self.ui.gesture.is_scrub() {
             self.scrub_property(delta.x);
         } else if let Screen::Editor(editor) = &mut self.screen {
-            editor
-                .timeline
-                .event(TimelineEvent::RelativeMotion { delta });
+            editor.timeline.relative_motion(delta);
         }
     }
 
@@ -210,6 +155,9 @@ impl App {
             .controls
             .motion(position, self.ui.touch_pointer.is_some());
         let pressed = self.ui.pointer.pressed;
+        if self.drag_inspector(position, false) {
+            return;
+        }
         if let Some(list) = self.scroll_target(None) {
             if pressed {
                 list.drag(position);
@@ -264,7 +212,7 @@ impl App {
         if self.drag_picker(position) {
             return;
         }
-        if self.scrub_property(position.x) || self.drag_media(position, false) {
+        if self.scrub_property(position.x) {
             return;
         }
         if let Screen::Editor(editor) = &mut self.screen
@@ -322,17 +270,16 @@ impl App {
             }
             return;
         }
-        let modifiers = self.timeline_modifiers();
+        let modifiers = self.ui.modifiers;
         let preview_capture = self.ui.gesture.preview_button();
         let timeline_capture = self.ui.gesture.timeline_button();
-        let input = self.preview_input(
-            position
-                - layout
-                    .as_ref()
-                    .map_or(Vec2::ZERO, |layout| layout.preview.min),
-            preview_capture.unwrap_or(PreviewButton::Other(0)),
-            0,
-        );
+        let motion = |point, capture| {
+            let input = PointerInput::new(point, modifiers);
+            match capture {
+                Some(button) => PointerInput { button, ..input }.event(Phase::Move),
+                None => PointerEvent::Hover(input),
+            }
+        };
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
             if let Some(split) = &layout.scopes {
                 let rect = split.trailing;
@@ -346,27 +293,14 @@ impl App {
                     let point = position - tracks.min;
                     editor
                         .timeline
-                        .event(TimelineEvent::Motion { point, modifiers });
-                    cursor = match editor.timeline.cursor_at(point) {
-                        TimelineCursor::ResizeHorizontal
-                        | TimelineCursor::ResizeStart
-                        | TimelineCursor::ResizeEnd => CursorIcon::EwResize,
-                        TimelineCursor::Crosshair => CursorIcon::Crosshair,
-                        _ => cursor,
-                    };
+                        .pointer_event(motion(point, timeline_capture));
+                    cursor = nori_winit::cursor_icon(editor.timeline.cursor_at(point), cursor);
                 } else if editor.timeline.pointer_state().position.is_some() {
-                    editor.timeline.event(TimelineEvent::Leave);
+                    editor.timeline.pointer_event(PointerEvent::Leave);
                 }
             }
             if layout.preview_contains(position) || preview_capture.is_some() {
-                let event = if preview_capture.is_some() {
-                    PointerEvent::Samples {
-                        input,
-                        samples: &[input.sample],
-                    }
-                } else {
-                    PointerEvent::Hover(input)
-                };
+                let event = motion(position - layout.preview.min, preview_capture);
                 if let Err(error) = editor.preview_event(layout.preview.size(), event) {
                     self.status = error;
                 }
@@ -385,13 +319,14 @@ impl App {
     fn leave_code(&mut self, id: CodeId) {
         if let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
-            && draft.editor.pointer_leave()
+            && draft.editor.pointer_event(PointerEvent::Leave)
         {
             invalidate_code(editor, self.ui.dialog.as_ref());
         }
     }
 
     pub(super) fn leave(&mut self) {
+        self.leave_drag();
         self.leave_graph();
         if let Some(Action::Code(id)) = self
             .ui
@@ -408,7 +343,7 @@ impl App {
         if self.ui.gesture.timeline_button().is_none()
             && let Screen::Editor(editor) = &mut self.screen
         {
-            editor.timeline.event(TimelineEvent::Leave);
+            editor.timeline.pointer_event(PointerEvent::Leave);
         }
         if self.ui.gesture.preview_button().is_none() {
             self.leave_preview();
@@ -425,24 +360,12 @@ impl App {
             return fallback;
         };
         let preview_cursor = editor.surface.cursor();
-        let hidden = preview_cursor == PreviewCursor::Hidden;
+        let hidden = preview_cursor == Cursor::Hidden;
         if self.ui.cursor_hidden != hidden {
             self.ui.cursor_hidden = hidden;
             self.window().set_cursor_visible(!hidden);
         }
-        match preview_cursor {
-            PreviewCursor::Pointer => CursorIcon::Pointer,
-            PreviewCursor::Crosshair => CursorIcon::Crosshair,
-            PreviewCursor::Move => CursorIcon::Move,
-            PreviewCursor::Grab => CursorIcon::Grab,
-            PreviewCursor::Grabbing => CursorIcon::Grabbing,
-            PreviewCursor::Text => CursorIcon::Text,
-            PreviewCursor::ResizeHorizontal => CursorIcon::EwResize,
-            PreviewCursor::ResizeVertical => CursorIcon::NsResize,
-            PreviewCursor::ResizeDiagonalDown => CursorIcon::NwseResize,
-            PreviewCursor::ResizeDiagonalUp => CursorIcon::NeswResize,
-            PreviewCursor::Default | PreviewCursor::Hidden => fallback,
-        }
+        nori_winit::cursor_icon(preview_cursor, fallback)
     }
 
     fn leave_preview(&mut self) {
@@ -482,11 +405,7 @@ impl App {
         }
         self.finish_scrub(false);
         self.ime(winit::event::Ime::Disabled);
-        if !matches!(self.ui.drag, nori_ui::drag::DragDrop::Idle) {
-            self.cancel_drag();
-            self.ui.last_cursor = CursorIcon::Default;
-            self.window().set_cursor(CursorIcon::Default);
-        }
+        self.cancel_drag();
         self.ui.cancel_controls();
         self.cancel_scroll_session();
         self.cancel_touch_scroll();
@@ -517,7 +436,7 @@ impl App {
             self.window().set_cursor_visible(true);
         }
         if let Screen::Editor(editor) = &mut self.screen {
-            editor.timeline.event(TimelineEvent::Cancel);
+            editor.timeline.pointer_event(PointerEvent::Cancel);
             editor.cancel_preview();
         }
     }
@@ -529,6 +448,9 @@ impl App {
         press: bool,
         native: bool,
     ) {
+        if !self.ui.drag.is_idle() && (press || button != MouseButton::Left) {
+            return;
+        }
         if press && self.ui.exiting_dialog.is_some() {
             return;
         }
@@ -582,7 +504,7 @@ impl App {
             }
             return;
         };
-        if primary && !press && (self.finish_scrub(true) || self.drag_media(position, true)) {
+        if primary && !press && (self.finish_scrub(true) || self.drag_inspector(position, true)) {
             return;
         }
         if button == MouseButton::Middle
@@ -658,7 +580,9 @@ impl App {
             }
             return;
         }
-        if self.graph_mouse(position, button, press) {
+        if nori_winit::pointer_button(button)
+            .is_some_and(|button| self.graph_mouse(position, button, press))
+        {
             return;
         }
         if button == MouseButton::Middle && press {
@@ -816,7 +740,7 @@ impl App {
                 }
                 let base = choices.len();
                 choices.extend(
-                    toolbar::context_menu(&editor.session.preferences, true)
+                    toolbar::context_menu(&editor.session.preferences)
                         .into_iter()
                         .enumerate()
                         .map(|(index, item)| {
@@ -889,6 +813,11 @@ impl App {
                             return;
                         }
                         if press {
+                            if let Some(action) = self.ui.controls.captured()
+                                && self.arm_drag(action, position)
+                            {
+                                return;
+                            }
                             match self.ui.controls.captured() {
                                 Some(Action::Property(index, axis))
                                     if let Screen::Editor(editor) = &mut self.screen =>
@@ -904,16 +833,6 @@ impl App {
                                             scrub: Box::new(scrub),
                                             lock: None,
                                         };
-                                    }
-                                }
-                                Some(Action::MediaFile(index))
-                                    if let Screen::Editor(editor) = &mut self.screen =>
-                                {
-                                    self.ui.drag.cancel();
-                                    if let Some((_, files)) = editor.document.media_bin()
-                                        && let Some(file) = files.get(index)
-                                    {
-                                        self.ui.drag.arm(file.path.clone(), position);
                                     }
                                 }
                                 Some(action @ (Action::Previous(_) | Action::Next(_))) => {
@@ -967,28 +886,28 @@ impl App {
         if self.ui.dialog.is_some() || self.popup_active() {
             return Dispatch::Ignored;
         }
-        let primary = button == MouseButton::Left;
-        let double = clicks == 2;
+        let Some(button) = nori_winit::pointer_button(button) else {
+            return Dispatch::Ignored;
+        };
         let Some(layout) = self.layout() else {
             return Dispatch::Ignored;
         };
-        let preview_button = match button {
-            MouseButton::Middle => PreviewButton::Middle,
-            MouseButton::Left => PreviewButton::Primary,
-            _ => PreviewButton::Other(0),
+        let modifiers = self.ui.modifiers;
+        let input = |bounds: Rect| PointerInput {
+            button,
+            click_count: clicks,
+            ..PointerInput::new(position - bounds.min, modifiers)
         };
-        let modifiers = self.timeline_modifiers();
-        let preview_input =
-            self.preview_input(position - layout.preview.min, preview_button, clicks);
         let Screen::Editor(editor) = &mut self.screen else {
             return Dispatch::Ignored;
         };
         if let Some(captured) = self.ui.gesture.preview_button() {
-            if !press && captured == preview_button {
+            if !press && captured == button {
                 self.ui.gesture = Gesture::None;
-                if let Err(error) =
-                    editor.preview_event(layout.preview.size(), PointerEvent::End(preview_input))
-                {
+                if let Err(error) = editor.preview_event(
+                    layout.preview.size(),
+                    PointerEvent::End(input(layout.preview)),
+                ) {
                     self.status = error;
                 }
                 if layout.preview.contains(position) {
@@ -999,64 +918,51 @@ impl App {
             }
             return Dispatch::Handled;
         }
-        let timeline_button = match button {
-            MouseButton::Left => Some(PointerButton::Primary),
-            MouseButton::Middle => Some(PointerButton::Middle),
-            _ => None,
-        };
         if let Some(captured) = self.ui.gesture.timeline_button() {
-            if !press && timeline_button == Some(captured) {
+            if !press && button == captured {
                 self.ui.gesture = Gesture::None;
                 let Some(tracks) = layout.tracks else {
-                    editor.timeline.event(TimelineEvent::Cancel);
+                    editor.timeline.pointer_event(PointerEvent::Cancel);
                     return Dispatch::Handled;
                 };
-                editor.timeline.event(TimelineEvent::Release {
-                    point: position - tracks.min,
-                    button: captured,
-                    modifiers,
-                });
+                editor
+                    .timeline
+                    .pointer_event(PointerEvent::End(input(tracks)));
             }
             return Dispatch::Handled;
         }
         if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
-            let point = position - tracks.min;
-            if press && button == MouseButton::Middle && !editor.timeline.can_pan_at(point) {
-                // Fixed track controls consume middle clicks without a grab or autoscroll.
-                return Dispatch::Handled;
-            }
+            let input = input(tracks);
             if press {
+                if button == PointerButton::Middle
+                    && !editor.timeline.can_pan_at(input.sample.position)
+                {
+                    return Dispatch::Handled;
+                }
                 editor.surface.clear_text_selection();
                 self.pane_focus = Some(Pane::Timeline);
+                if button != PointerButton::Secondary {
+                    self.ui.gesture = Gesture::Timeline { button, lock: None };
+                }
+                editor.timeline.pointer_event(PointerEvent::Begin(input));
             }
-            if press && button == MouseButton::Right {
-                editor.timeline.event(TimelineEvent::ContextMenu {
-                    point,
-                    touch: false,
-                });
-            } else if press && let Some(button) = timeline_button {
-                self.ui.gesture = Gesture::Timeline { button, lock: None };
-                editor.timeline.event(TimelineEvent::Press {
-                    point,
-                    button,
-                    double,
-                    modifiers,
-                });
-            }
-        } else if (primary || button == MouseButton::Middle)
-            && press
-            && layout.preview_contains(position)
-        {
+        } else if button != PointerButton::Secondary && press && layout.preview_contains(position) {
             self.pane_focus = Some(Pane::Preview);
-            if primary && double && self.begin_preview_text_edit(layout.preview, position, false) {
+            if button == PointerButton::Primary
+                && clicks == 2
+                && self.begin_preview_text_edit(layout.preview, position, false)
+            {
                 return Dispatch::Handled;
             }
             let Screen::Editor(editor) = &mut self.screen else {
                 return Dispatch::Ignored;
             };
-            match editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input)) {
+            match editor.preview_event(
+                layout.preview.size(),
+                PointerEvent::Begin(input(layout.preview)),
+            ) {
                 Ok(result) if result.response.handled => {
-                    self.ui.gesture = Gesture::Preview(preview_button);
+                    self.ui.gesture = Gesture::Preview(button);
                     self.sync_preview_cursor();
                 }
                 Ok(_) => return Dispatch::Ignored,
@@ -1125,7 +1031,7 @@ impl App {
         self.scroll_at(
             origin,
             -delta,
-            TimelineScrollInput::Surface,
+            ScrollUnit::Pixel,
             nori_ui::ScrollInput::Wheel,
         );
         true
@@ -1135,13 +1041,13 @@ impl App {
         &mut self,
         position: Vec2,
         delta: Vec2,
-        input: TimelineScrollInput,
+        input: ScrollUnit,
         source: nori_ui::ScrollInput,
     ) {
         if self.ui.exiting_dialog.is_some() {
             return;
         }
-        let wheel = matches!(input, TimelineScrollInput::Wheel);
+        let wheel = matches!(input, ScrollUnit::Line);
         let graph_delta = if wheel { delta / SCROLL_LINE } else { delta };
         if let Some((action, amount)) =
             self.ui
@@ -1177,6 +1083,12 @@ impl App {
             }
             return;
         }
+        let modifiers = self.ui.modifiers;
+        let scroll = |point| PointerEvent::Scroll {
+            input: PointerInput::new(point, modifiers),
+            delta: -delta,
+            unit: input,
+        };
         if self.graph_scroll(position, graph_delta, input) {
             return;
         }
@@ -1184,7 +1096,10 @@ impl App {
             && let Screen::Editor(editor) = &mut self.screen
             && let Some(draft) = editor.field_mut(id)
         {
-            if draft.editor.scroll(-delta.x, -delta.y) {
+            if draft
+                .editor
+                .pointer_event(scroll(draft.to_local.transform_point2(position)))
+            {
                 invalidate_code(editor, self.ui.dialog.as_ref());
             }
             return;
@@ -1209,8 +1124,6 @@ impl App {
         let Some(layout) = self.layout() else {
             return;
         };
-        let ctrl = self.primary();
-        let sample = self.preview_input(position - layout.preview.min, PreviewButton::Other(0), 0);
         let Screen::Editor(editor) = &mut self.screen else {
             return;
         };
@@ -1222,28 +1135,29 @@ impl App {
             return;
         }
         if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
-            editor
-                .timeline
-                .event(TimelineEvent::Scroll(TimelineScrollEvent {
-                    delta: -delta,
-                    ctrl: ctrl && wheel,
-                    pointer: Some(position - tracks.min),
-                    input,
-                }));
+            let event = if self.ui.gesture.auto_scroll().is_some() {
+                scroll(position - tracks.min)
+            } else {
+                nori_ui::ScrollView::new(tracks)
+                    .wheel_axis(nori_ui::scrollbar::Axis::Horizontal)
+                    .scroll_event(
+                        PointerInput::new(position, modifiers),
+                        -delta,
+                        input,
+                        source,
+                    )
+            };
+            editor.timeline.pointer_event(event);
         } else if layout.preview_contains(position) {
-            let event: PreviewInput = if matches!(input, TimelineScrollInput::Surface) {
-                PreviewInput::Transform(TransformGesture::new(
+            let event: InputEvent = if matches!(input, ScrollUnit::Pixel) {
+                InputEvent::Transform(TransformGesture::new(
                     Phase::Move,
                     position - layout.preview.min,
                     delta,
                     1.,
                 ))
             } else {
-                PointerEvent::Scroll {
-                    input: sample,
-                    delta: -delta,
-                }
-                .into()
+                scroll(position - layout.preview.min).into()
             };
             if let Err(error) = editor.preview_event(layout.preview.size(), event) {
                 self.status = error;
@@ -1280,9 +1194,7 @@ impl App {
                     return;
                 };
                 if let Screen::Editor(editor) = &mut self.screen {
-                    editor
-                        .timeline
-                        .event(TimelineEvent::Transform(gesture.local(tracks)));
+                    editor.timeline.transform(gesture.local(tracks));
                 }
             }
             TrackpadTarget::Preview => {
@@ -1292,7 +1204,7 @@ impl App {
                 if let Screen::Editor(editor) = &mut self.screen
                     && let Err(error) = editor.preview_event(
                         layout.preview.size(),
-                        PreviewInput::Transform(gesture.local(layout.preview)),
+                        InputEvent::Transform(gesture.local(layout.preview)),
                     )
                 {
                     self.status = error;
@@ -1364,10 +1276,7 @@ impl App {
     /// and synthesize pinch gestures as Ctrl + wheel events.
     #[cfg(target_arch = "wasm32")]
     fn browser_wheel_zoom(&mut self, position: Vec2, delta_y: f32) -> bool {
-        if !self.ui.modifiers.control_key()
-            || !self.ui.no_overlay()
-            || delta_y.abs() <= f32::EPSILON
-        {
+        if !self.ui.modifiers.ctrl || !self.ui.no_overlay() || delta_y.abs() <= f32::EPSILON {
             return false;
         }
         let Some(target) = self.trackpad_target(position) else {
@@ -1403,7 +1312,7 @@ impl App {
                 }
             }
         } else {
-            self.scroll_at(origin, delta, TimelineScrollInput::Surface, input);
+            self.scroll_at(origin, delta, ScrollUnit::Pixel, input);
         }
     }
 
@@ -1424,7 +1333,7 @@ impl App {
                     self.scroll_at(
                         point,
                         Vec2::new(x, y) * SCROLL_LINE,
-                        TimelineScrollInput::Wheel,
+                        ScrollUnit::Line,
                         nori_ui::ScrollInput::Wheel,
                     );
                 }
@@ -1489,10 +1398,19 @@ impl App {
                 Phase::Move => {
                     if let Some(origin) = self.ui.touch_scroll.horizontal_start(point)
                         && (self.ui.controls.switch_at(origin).is_some()
-                            || matches!(self.ui.controls.hit(origin),
-                            Some(Action::Property(index,_)) if self.inspector_control(index).is_some_and(|control|{
-                                property::numeric(control.kind) && control.value_editable()
-                            })))
+                            || match self.ui.controls.hit(origin) {
+                                Some(Action::MediaFile(index)) => {
+                                    self.draggable_file(index).is_some()
+                                }
+                                Some(Action::Property(index, _)) => {
+                                    self.inspector_control(index).is_some_and(|control| {
+                                        control.mask_source.is_some()
+                                            || property::numeric(control.kind)
+                                                && control.value_editable()
+                                    })
+                                }
+                                _ => false,
+                            })
                     {
                         let _ = self.ui.touch_scroll.take_pressed();
                         self.ui.touch_scroll = Default::default();
@@ -1633,13 +1551,14 @@ impl App {
             } else {
                 let tracks = self.layout().and_then(|layout| layout.tracks);
                 if let Screen::Editor(editor) = &mut self.screen {
-                    editor.timeline.event(match tracks {
-                        Some(bounds) => TimelineEvent::Touch(TouchChange {
+                    if let Some(bounds) = tracks {
+                        editor.timeline.touch(&[TouchChange {
                             point: point - bounds.min,
                             ..change
-                        }),
-                        None => TimelineEvent::Cancel,
-                    });
+                        }]);
+                    } else {
+                        editor.timeline.pointer_event(PointerEvent::Cancel);
+                    }
                 }
             }
             return true;
@@ -1720,53 +1639,31 @@ impl App {
         }
     }
 
-    pub(super) fn preview_key(&mut self, key: &Key, pressed: bool, repeat: bool) -> bool {
-        if self.pane_focus != Some(Pane::Preview)
-            || !self.ui.no_overlay()
-            || self
+    fn preview_focused(&self) -> bool {
+        self.pane_focus == Some(Pane::Preview)
+            && self.ui.no_overlay()
+            && self
                 .ui
                 .controls
                 .focused()
-                .is_some_and(|a| !matches!(a, Action::Paint(_)))
-        {
+                .is_none_or(|a| matches!(a, Action::Paint(_)))
+    }
+
+    pub(super) fn preview_key(&mut self, event: KeyboardEvent) -> bool {
+        if !self.preview_focused() || event.key == Key::Unknown {
             return false;
         }
-        let key = match key {
-            Key::Named(NamedKey::Backspace) => PreviewKey::Backspace,
-            Key::Named(NamedKey::Delete) => PreviewKey::Delete,
-            Key::Named(NamedKey::Escape) => PreviewKey::Escape,
-            Key::Named(NamedKey::Enter) => PreviewKey::Enter,
-            Key::Named(NamedKey::Space) => PreviewKey::Space,
-            Key::Named(NamedKey::Tab) => PreviewKey::Tab,
-            Key::Named(NamedKey::Control) => PreviewKey::Control,
-            Key::Named(NamedKey::Shift) => PreviewKey::Shift,
-            Key::Named(NamedKey::Alt) => PreviewKey::Alt,
-            Key::Character(text) if text.chars().count() == 1 => {
-                PreviewKey::Character(text.chars().next().unwrap())
-            }
-            _ => return false,
-        };
-        let event = KeyboardEvent {
-            key,
-            modifiers: self.preview_modifiers(),
-            repeat,
-            state: if pressed {
-                KeyState::Pressed
-            } else {
-                KeyState::Released
-            },
-        };
         let Some(layout) = self.layout() else {
             return false;
         };
         let Screen::Editor(editor) = &mut self.screen else {
             return false;
         };
-        match editor.preview_event(layout.preview.size(), PreviewInput::Keyboard(event)) {
+        match editor.preview_event(layout.preview.size(), InputEvent::Keyboard(event)) {
             Ok(output) => {
-                if pressed
+                if event.state == KeyState::Pressed
                     && output.response.handled
-                    && key == PreviewKey::Escape
+                    && event.key == Key::Escape
                     && editor.surface.is_idle()
                 {
                     self.ui.gesture = Gesture::None;
@@ -1789,78 +1686,87 @@ impl App {
         }
     }
 
-    fn application_shortcut(&mut self, command: Command, event_loop: &ActiveEventLoop) -> bool {
-        match command {
-            Command::NewProject => self.activate(Action::NewProject, event_loop),
-            Command::OpenProject => self.activate(Action::OpenProject, event_loop),
-            Command::Preferences => self.activate(Action::Settings, event_loop),
-            Command::Shortcuts => self.project_action(project_menu::Action::Shortcuts, event_loop),
-            _ => return false,
-        }
-        true
-    }
-
     pub(super) fn key(
         &mut self,
         event_loop: &ActiveEventLoop,
-        key: Key,
+        event: KeyboardEvent,
         text: Option<&str>,
-        repeat: bool,
     ) {
+        let KeyboardEvent {
+            key,
+            modifiers,
+            repeat,
+            ..
+        } = event;
         if self.ui.exiting_dialog.is_some() {
             return;
         }
+        if !self.ui.drag.is_idle() {
+            if key == Key::Escape {
+                self.cancel_drag();
+                self.ui.cancel_controls();
+            }
+            return;
+        }
         if self.is_revision() {
-            self.revision_key(event_loop, key, repeat);
+            self.revision_key(event_loop, event);
             return;
         }
         // Keep keyboard commands from changing the target or history mid-gesture.
         if self.ui.gesture.is_scrub() {
-            if key == Key::Named(NamedKey::Escape) {
+            if key == Key::Escape {
                 self.finish_scrub(false);
             }
             return;
         }
-        let primary = self.primary();
-        let pane_cycle = key == Key::Named(NamedKey::F6)
-            && !self
-                .ui
-                .modifiers
-                .intersects(ModifiersState::ALT | ModifiersState::SUPER | ModifiersState::CONTROL);
+        let primary = modifiers.primary();
+        let pane_cycle =
+            key == Key::Function(6) && !(modifiers.alt || modifiers.meta || modifiers.ctrl);
+        let find = primary && matches!(key, Key::Character('f' | 'F'));
         if let Some(dialog) = &mut self.ui.dialog
             && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
             && let Some(apply) = dialog.choices.first_mut()
             && let super::Command::SettingsApply(preferences::remote::SettingsCommand::Shortcut(
                 preferences::remote::ShortcutCommand::Set { chord: target, .. },
             )) = &mut apply.action
-            && !matches!(
-                key,
-                Key::Named(NamedKey::Tab | NamedKey::Escape | NamedKey::Enter)
-            )
+            && !matches!(key, Key::Tab | Key::Escape | Key::Enter)
         {
             if pane_cycle {
                 dialog.message = "F6 moves focus between panes.".into();
                 apply.enabled = false;
-            } else if !repeat && let Some(chord) = shortcut(&key, self.ui.modifiers, primary) {
-                dialog.message = chord.label(settings::PLATFORM);
+            } else if !repeat && let Some(chord) = Chord::from_event(event) {
+                dialog.message = chord.label(shortcuts::ShortcutStyle::CURRENT);
                 *target = Some(chord.to_string());
                 apply.enabled = true;
                 self.ui.controls.focus(Some(Action::Choice(0)));
             }
             return;
         }
-        if primary
-            && !self.ui.modifiers.alt_key()
-            && let Key::Character(name) = &key
-            && self.clipboard_key(name)
-        {
+        if key == Key::Escape && self.cancel_graph() {
             return;
         }
-        if self.graph_key(&key) || self.code_key(&key, text) || self.preview_key(&key, true, repeat)
+        let focus = self.shortcut_focus();
+        let command = Chord::from_event(event)
+            .and_then(|chord| self.shortcuts.with(|map| map.resolve(focus.chain(), chord)));
+        if let Some(command) = command
+            && match focus {
+                Scope::Graph | Scope::Paint => true,
+                Scope::Text | Scope::Code => {
+                    matches!(command.entry().scope, Scope::Text | Scope::Code)
+                        || matches!(command, Command::UNDO | Command::REDO)
+                        || focus == Scope::Code
+                            && (self.ui.no_overlay() || command == Command::SAVE)
+                }
+                _ => false,
+            }
         {
+            self.dispatch_command(command, repeat, event_loop);
             return;
         }
-        if key == Key::Named(NamedKey::Escape)
+        if self.code_key(event, text) || self.preview_key(event) {
+            return;
+        }
+        if key == Key::Escape
             && matches!(
                 self.ui.gesture,
                 Gesture::Timeline { .. } | Gesture::Divider(_)
@@ -1869,7 +1775,7 @@ impl App {
             self.cancel_input();
             return;
         }
-        if key == Key::Named(NamedKey::Escape)
+        if key == Key::Escape
             && self.accepts_text()
             && !self.code_focused()
             && self
@@ -1884,35 +1790,29 @@ impl App {
         if let Some(index) = self.ui.editing_number() {
             let action = Action::Choice(index);
             match key {
-                Key::Named(NamedKey::Escape) => {
+                Key::Escape => {
                     self.ui.dialog.as_mut().unwrap().number_edit = None;
                     return;
                 }
-                Key::Named(NamedKey::Enter) => {
+                Key::Enter => {
                     self.finish_number_edit(0);
                     return;
                 }
-                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
-                    self.finish_number_edit(if key == Key::Named(NamedKey::ArrowUp) {
-                        1
-                    } else {
-                        -1
-                    });
+                Key::ArrowUp | Key::ArrowDown => {
+                    self.finish_number_edit(if key == Key::ArrowUp { 1 } else { -1 });
                     self.begin_number_edit(action, false);
                     return;
                 }
-                Key::Named(NamedKey::Tab) => self.finish_number_edit(0),
-                Key::Character(ref k) if primary && k.eq_ignore_ascii_case("f") => {
-                    self.finish_number_edit(0)
-                }
+                Key::Tab => self.finish_number_edit(0),
+                _ if find => self.finish_number_edit(0),
                 _ => {
-                    self.edit_text(&key, text);
+                    self.edit_text(event, text);
                     return;
                 }
             }
         }
         if let Some(Action::Field(i)) = self.ui.controls.focused()
-            && key == Key::Named(NamedKey::Enter)
+            && key == Key::Enter
         {
             if !repeat && self.submit_tag(i) {
                 return;
@@ -1924,19 +1824,10 @@ impl App {
                 return;
             }
         }
-        if self.font_key(&key) {
+        if self.font_key(key) {
             return;
         }
-        if !matches!(self.ui.drag, nori_ui::drag::DragDrop::Idle)
-            && key == Key::Named(NamedKey::Escape)
-        {
-            self.cancel_drag();
-            self.ui.cancel_controls();
-            self.ui.last_cursor = CursorIcon::Default;
-            self.window().set_cursor(CursorIcon::Default);
-            return;
-        }
-        if self.ui.gesture.auto_scroll().is_some() && key == Key::Named(NamedKey::Escape) {
+        if self.ui.gesture.auto_scroll().is_some() && key == Key::Escape {
             self.stop_auto_scroll(self.ui.pointer.position);
             return;
         }
@@ -1944,24 +1835,22 @@ impl App {
             if self.accepts_text()
                 && !matches!(
                     key,
-                    Key::Named(
-                        NamedKey::Escape
-                            | NamedKey::Tab
-                            | NamedKey::ArrowUp
-                            | NamedKey::ArrowDown
-                            | NamedKey::PageUp
-                            | NamedKey::PageDown
-                            | NamedKey::Enter
-                    )
+                    Key::Escape
+                        | Key::Tab
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::PageUp
+                        | Key::PageDown
+                        | Key::Enter
                 )
             {
-                self.edit_text(&key, text);
+                self.edit_text(event, text);
             } else {
-                self.dropdown_key(&key, event_loop);
+                self.dropdown_key(event, text, event_loop);
             }
             return;
         }
-        if matches!(key, Key::Named(NamedKey::Escape | NamedKey::Enter))
+        if matches!(key, Key::Escape | Key::Enter)
             && self.appearance().style == Style::LiquidGlass
             && let Some(action) = self.ui.controls.focused()
             && self
@@ -1971,7 +1860,7 @@ impl App {
                 .iter()
                 .any(|target| target.action == action && target.role == nori_ui::Role::SearchInput)
         {
-            if key == Key::Named(NamedKey::Escape) {
+            if key == Key::Escape {
                 if self
                     .text_field()
                     .is_some_and(|field| !field.text().is_empty())
@@ -1993,20 +1882,18 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && let Some(panel) = &dialog.panel
         {
-            let find = !panel.pages.is_empty()
-                && primary
-                && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"));
+            let find = !panel.pages.is_empty() && find;
             if dialog.navigation == nori_ui::NavigationPage::Detail {
                 if find {
                     dialog.navigation = nori_ui::NavigationPage::Sidebar;
-                } else if matches!(key, Key::Named(NamedKey::Escape | NamedKey::BrowserBack))
-                    || self.ui.modifiers.alt_key() && key == Key::Named(NamedKey::ArrowLeft)
+                } else if matches!(key, Key::Escape | Key::BrowserBack)
+                    || modifiers.alt && key == Key::ArrowLeft
                 {
                     self.activate(Action::SettingsBack, event_loop);
                     return;
                 }
             }
-            if let Some(reverse) = arrow_reverse(&key)
+            if let Some(reverse) = arrow_reverse(key)
                 && let Some(Action::Choice(current)) = self.ui.controls.focused()
                 && let Some(group) = panel
                     .groups
@@ -2033,30 +1920,25 @@ impl App {
                 self.select_search(Action::Entry);
                 return;
             }
-            if find
-                || searching && key == Key::Named(NamedKey::Escape) && self.settings_search_active()
-            {
+            if find || searching && key == Key::Escape && self.settings_search_active() {
                 self.toggle_settings_search();
                 if find {
                     self.ui.controls.focus(Some(Action::Entry));
                 }
                 return;
             }
-            if searching
-                && self.ui.controls.focused() == Some(Action::Entry)
-                && key == Key::Named(NamedKey::Enter)
-            {
+            if searching && self.ui.controls.focused() == Some(Action::Entry) && key == Key::Enter {
                 self.select_settings_search_result(0);
                 return;
             }
         }
-        if key == Key::Named(NamedKey::Enter)
+        if key == Key::Enter
             && !primary
             && self.accepts_text()
             && !self.code_focused()
             && self.text_field().is_some_and(TextField::is_multiline)
         {
-            self.edit_text(&key, text);
+            self.edit_text(event, text);
             return;
         }
         if self.ui.dialog.is_none()
@@ -2065,7 +1947,7 @@ impl App {
             && matches!(self.screen, Screen::Editor(_))
         {
             match key {
-                Key::Named(NamedKey::Escape)
+                Key::Escape
                     if self.ui.controls.focused() == Some(Action::MediaSearch)
                         && self
                             .text_field()
@@ -2074,34 +1956,34 @@ impl App {
                     self.clear_search();
                     return;
                 }
-                Key::Named(NamedKey::Escape) => {
+                Key::Escape => {
                     let commit = self.ui.controls.focused() == Some(Action::PreviewText);
                     self.finish_edit(commit);
                     self.ui.controls.focus(None);
                     self.update_ime();
                     return;
                 }
-                Key::Named(NamedKey::Enter) => {
+                Key::Enter => {
                     self.finish_edit(true);
                     self.ui.controls.focus(None);
                     self.update_ime();
                     return;
                 }
-                Key::Named(NamedKey::Tab) => self.finish_edit(true),
+                Key::Tab => self.finish_edit(true),
                 _ => {
-                    if matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown))
+                    if matches!(key, Key::ArrowUp | Key::ArrowDown)
                         && let Screen::Editor(editor) = &mut self.screen
                         && let Some(edit) = &mut editor.property_edit
                     {
-                        edit.step(key == Key::Named(NamedKey::ArrowUp));
+                        edit.step(key == Key::ArrowUp);
                         return;
                     }
-                    self.edit_text(&key, text);
+                    self.edit_text(event, text);
                     return;
                 }
             }
         }
-        if key == Key::Named(NamedKey::Escape) {
+        if key == Key::Escape {
             if self
                 .ui
                 .dialog
@@ -2143,28 +2025,28 @@ impl App {
             return;
         }
         if self.ui.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
-            if let Some(chord) = shortcut(&key, self.ui.modifiers, primary)
-                && let Some(command) = shortcuts::resolve_in_focus(
-                    &self.preferences,
-                    Focus::Editor,
-                    settings::PLATFORM,
-                    chord,
-                )
-                && self.application_shortcut(command, event_loop)
+            if let Some(
+                command @ (Command::NEW_PROJECT
+                | Command::OPEN_PROJECT
+                | Command::PREFERENCES
+                | Command::SHORTCUTS
+                | Command::CLOSE
+                | Command::QUIT),
+            ) = command
             {
+                self.dispatch_command(command, repeat, event_loop);
                 return;
             }
-            if key == Key::Named(NamedKey::F5) {
+            if key == Key::Function(5) {
                 self.refresh_catalog();
                 return;
             }
-            if primary && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("f")) {
+            if find {
                 self.select_search(Action::Search);
                 return;
             }
-            if self.search_focused() && !matches!(key, Key::Named(NamedKey::Tab | NamedKey::Enter))
-            {
-                self.edit_text(&key, text);
+            if self.search_focused() && !matches!(key, Key::Tab | Key::Enter) {
+                self.edit_text(event, text);
                 return;
             }
         }
@@ -2184,16 +2066,13 @@ impl App {
                 panes[len] = Pane::Timeline;
                 len += 1;
             }
-            self.pane_focus = nori::navigation::cycle(
-                &panes[..len],
-                self.pane_focus,
-                self.ui.modifiers.shift_key(),
-            );
+            self.pane_focus =
+                nori::navigation::cycle(&panes[..len], self.pane_focus, modifiers.shift);
             self.ui.controls.focus(None);
             return;
         }
         if self.ui.dialog.is_none()
-            && key == Key::Named(NamedKey::Tab)
+            && key == Key::Tab
             && primary
             && self
                 .layout()
@@ -2201,20 +2080,15 @@ impl App {
         {
             if let Screen::Editor(editor) = &self.screen {
                 let count = editor.document.categories.len().max(1);
-                let next = (self.inspector_tab
-                    + if self.ui.modifiers.shift_key() {
-                        count - 1
-                    } else {
-                        1
-                    })
-                    % count;
+                let next =
+                    (self.inspector_tab + if modifiers.shift { count - 1 } else { 1 }) % count;
                 self.activate(Action::Category(next), event_loop);
             }
             self.pane_focus = Some(Pane::Inspector);
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog
-            && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp))
+            && matches!(key, Key::PageDown | Key::PageUp)
         {
             let sidebar = dialog.search_scroll.bounds().is_some()
                 && (dialog.navigation == nori_ui::NavigationPage::Sidebar
@@ -2225,11 +2099,7 @@ impl App {
                         .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a)));
             let scroll = dialog.scroll_target(sidebar);
             if let Some(bounds) = scroll.bounds() {
-                let direction = if key == Key::Named(NamedKey::PageDown) {
-                    1.
-                } else {
-                    -1.
-                };
+                let direction = if key == Key::PageDown { 1. } else { -1. };
                 scroll.scroll(
                     direction * bounds.height() * nori_ui::scrollbar::PAGE as f32,
                     false,
@@ -2237,7 +2107,7 @@ impl App {
                 return;
             }
         }
-        if key == Key::Named(NamedKey::Tab) {
+        if key == Key::Tab {
             if let Some(dialog) = &mut self.ui.dialog
                 && !dialog.focus_order.is_empty()
             {
@@ -2247,7 +2117,7 @@ impl App {
                         .iter()
                         .filter(|t| t.tab_stop)
                         .map(|t| t.action),
-                    self.ui.modifiers.shift_key(),
+                    modifiers.shift,
                 );
                 dialog.reveal_focus(next);
                 if let Some(action) = next {
@@ -2255,7 +2125,7 @@ impl App {
                 }
                 return;
             }
-            if let Some(action) = self.focus_next() {
+            if let Some(action) = self.focus_next(modifiers.shift) {
                 if action == Action::MediaSearch
                     && let Screen::Editor(editor) = &mut self.screen
                 {
@@ -2267,7 +2137,7 @@ impl App {
             return;
         }
         if self.ui.dialog.is_none()
-            && let Some(reverse) = arrow_reverse(&key)
+            && let Some(reverse) = arrow_reverse(key)
         {
             match self
                 .ui
@@ -2284,27 +2154,18 @@ impl App {
         }
         if let Some(Action::Picker(PickerAction::Adjust(axis))) = self.ui.controls.focused()
             && let Some(dialog) = &mut self.ui.dialog
+            && arrow_reverse(key).is_some()
         {
-            let direction = match key {
-                Key::Named(NamedKey::ArrowLeft) => Some("left"),
-                Key::Named(NamedKey::ArrowRight) => Some("right"),
-                Key::Named(NamedKey::ArrowUp) => Some("up"),
-                Key::Named(NamedKey::ArrowDown) => Some("down"),
-                _ => None,
-            };
-            if let Some(direction) = direction {
-                dialog.update_color(|p| p.arrow(axis, direction));
-                return;
-            }
+            dialog.update_color(|p| p.arrow(axis, key));
+            return;
         }
         if let Some(Action::Seek(player)) = self.ui.controls.focused()
-            && self.seek_key(player, &key)
+            && self.seek_key(player, event)
         {
             return;
         }
         if !repeat
-            && (key == Key::Named(NamedKey::Enter)
-                || key == Key::Named(NamedKey::Space) && !self.accepts_text())
+            && (key == Key::Enter || key == Key::Space && !self.accepts_text())
             && let Some(action) = self
                 .ui
                 .controls
@@ -2316,7 +2177,7 @@ impl App {
                             || dialog.input.is_some() && !dialog.choices.is_empty()
                         {
                             Some(Action::Choice(0))
-                        } else if self.is_loading() && key == Key::Named(NamedKey::Enter) {
+                        } else if self.is_loading() && key == Key::Enter {
                             Some(
                                 dialog
                                     .choices
@@ -2335,107 +2196,60 @@ impl App {
         }
         if self.ui.dialog.is_some() {
             if self.accepts_text() {
-                self.edit_text(&key, text);
+                self.edit_text(event, text);
             }
             return;
         }
-        let pos = self.ui.pointer.position;
-        let layout = self.layout();
-        let focus = match self.pane_focus {
-            Some(Pane::Inspector) => Focus::Editor,
-            Some(Pane::Preview) => Focus::Preview,
-            Some(Pane::Timeline) => Focus::Timeline,
-            None if pos
-                .zip(layout.as_ref().and_then(|layout| layout.tracks))
+        if matches!(self.screen, Screen::Editor(_))
+            && let Some(command) = command
+        {
+            self.dispatch_command(command, repeat, event_loop);
+        }
+    }
+
+    pub(super) fn shortcut_focus(&self) -> Scope {
+        if self.accepts_text() {
+            return if self.code_focused() {
+                Scope::Code
+            } else {
+                Scope::Text
+            };
+        }
+        if self.is_revision() {
+            return Scope::Playback;
+        }
+        if !self.ui.no_overlay() || !matches!(self.screen, Screen::Editor(_)) {
+            return Scope::Editor;
+        }
+        if matches!(self.ui.controls.focused(), Some(Action::Graph(_))) {
+            return Scope::Graph;
+        }
+        match self.pane_focus {
+            Some(Pane::Inspector) => Scope::Editor,
+            Some(Pane::Preview)
+                if self.preview_focused()
+                    && matches!(&self.screen, Screen::Editor(editor) if editor.surface.paint_active(&editor.session.project.borrow())) =>
+            {
+                Scope::Paint
+            }
+            Some(Pane::Preview) => Scope::Preview,
+            Some(Pane::Timeline) => Scope::Timeline,
+            None if self
+                .ui
+                .pointer
+                .position
+                .zip(self.layout().and_then(|l| l.tracks))
                 .is_some_and(|(point, rect)| rect.contains(point)) =>
             {
-                Focus::Timeline
+                Scope::Timeline
             }
-            None => Focus::Preview,
-        };
-        let Screen::Editor(editor) = &mut self.screen else {
-            return;
-        };
-        let Some(chord) = shortcut(&key, self.ui.modifiers, primary) else {
-            return;
-        };
-        let Some(command) = shortcuts::resolve_in_focus(
-            &editor.session.preferences,
-            focus,
-            settings::PLATFORM,
-            chord,
-        ) else {
-            return;
-        };
-        let action = match command {
-            Command::NewProject
-            | Command::OpenProject
-            | Command::Preferences
-            | Command::Shortcuts => {
-                self.application_shortcut(command, event_loop);
-                return;
-            }
-            Command::Save | Command::SaveAs | Command::Undo | Command::Redo => {
-                self.project_action(
-                    match command {
-                        Command::Save => project_menu::Action::Save,
-                        Command::SaveAs => project_menu::Action::SaveAs,
-                        Command::Undo => project_menu::Action::Undo,
-                        _ => project_menu::Action::Redo,
-                    },
-                    event_loop,
-                );
-                return;
-            }
-            Command::Export => Action::Export,
-            Command::Inspector => Action::Inspector,
-            Command::Timeline => Action::Timeline,
-            Command::Fullscreen => Action::Fullscreen,
-            Command::Close | Command::Quit => Action::Window(window::Command::Close),
-            Command::PlayPause if repeat => return,
-            Command::PlayPause
-            | Command::PreviousFrame
-            | Command::NextFrame
-            | Command::StepPlayback => {
-                shrimply_editor_state::shortcuts::playback(&editor.session.player_state, command);
-                return;
-            }
-            Command::Copy
-            | Command::Cut
-            | Command::Paste
-            | Command::ReplaceProperties
-            | Command::Group
-            | Command::Ungroup
-            | Command::Split
-            | Command::SplitLeft
-            | Command::RippleTrim
-            | Command::Delete
-            | Command::RippleCut
-            | Command::Zoom => {
-                let result = editor
-                    .timeline
-                    .key_action(KeyAction::from_shortcut(command));
-                self.timeline_result(result);
-                return;
-            }
-            Command::Import => {
-                self.open_path(PathAction::ImportBin);
-                return;
-            }
-            Command::CopyPreviewText => {
-                if let Some(text) = editor.preview_selection() {
-                    self.submit_clipboard(clipboard::Request::Write(
-                        clipboard::CopyText::Selection(text),
-                    ));
-                }
-                return;
-            }
-        };
-        self.activate(action, event_loop);
+            None => Scope::Preview,
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn drop_path(&mut self, path: PathBuf) {
+        self.cancel_drag();
         if let Some(field) = self
             .ui
             .dialog
@@ -2443,6 +2257,9 @@ impl App {
             .and_then(|dialog| dialog.input.as_mut())
         {
             *field = TextField::new(path.display().to_string());
+            return;
+        }
+        if !self.ui.no_overlay() {
             return;
         }
         let layout = self.layout();
@@ -2570,10 +2387,10 @@ impl App {
         let span = size.maximum - minimum;
         let page = size.page / span;
         if span > 0.
-            && let Some(t) =
-                self.ui
-                    .controls
-                    .drag_slider(position, self.ui.modifiers.shift_key(), page)
+            && let Some(t) = self
+                .ui
+                .controls
+                .drag_slider(position, self.ui.modifiers.shift, page)
         {
             self.set_paint_size(minimum + span * t);
         }
@@ -2581,21 +2398,17 @@ impl App {
 
     pub(super) fn paint_size(
         &self,
-    ) -> Option<&shrimply_preview_interaction_nori::surface::paint_toolbar::Size> {
+    ) -> Option<shrimply_preview_interaction_nori::surface::paint_toolbar::Size> {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        Some(&editor.paint.as_ref()?.size)
+        Some(editor.surface.paint_tools().read().toolbar_size())
     }
 
     pub(super) fn step_paint_size(&mut self, steps: i32) {
-        use shrimply_project_document::project::{PAINT_PREVIEW_STATE, PaintPreviewState};
-        if let Screen::Editor(editor) = &self.screen
-            && let Some(state) = editor
-                .surface
-                .extension::<PaintPreviewState>(PAINT_PREVIEW_STATE)
-        {
-            self.set_paint_size(state.stepped_size(steps));
+        if let Screen::Editor(editor) = &self.screen {
+            let size = editor.surface.paint_tools().read().stepped_size(steps);
+            self.set_paint_size(size);
         }
     }
 
@@ -2609,20 +2422,26 @@ impl App {
         }
     }
 
-    fn dropdown_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+    fn dropdown_key(
+        &mut self,
+        event: KeyboardEvent,
+        text: Option<&str>,
+        event_loop: &ActiveEventLoop,
+    ) {
+        let key = event.key;
         if self.ui.controls.focused() == Some(Action::ClearSearch)
-            && matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+            && matches!(key, Key::Enter | Key::Space)
         {
             self.clear_search();
             return;
         }
-        if matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::Escape))
+        if matches!(key, Key::ArrowLeft | Key::Escape)
             && self.ui.dropdown.as_mut().is_some_and(dropdown::Popup::back)
         {
             return;
         }
-        if matches!(key, Key::Named(NamedKey::Escape))
-            || matches!(key, Key::Named(NamedKey::Tab))
+        if matches!(key, Key::Escape)
+            || matches!(key, Key::Tab)
                 && !self
                     .ui
                     .dropdown
@@ -2635,11 +2454,11 @@ impl App {
         if self.ui.controls.focused() == Some(Action::PaintSize)
             && let Some(size) = self.paint_size()
         {
-            if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
+            if matches!(key, Key::Enter | Key::Space) {
                 self.close_dropdown();
                 return;
             }
-            let value = match SliderMove::from_key(key, self.ui.modifiers.control_key(), true) {
+            let value = match SliderMove::from_key(event, true) {
                 Some(SliderMove::Start) => size.minimum,
                 Some(SliderMove::End) => size.maximum,
                 Some(SliderMove::Step(steps)) => return self.step_paint_size(steps),
@@ -2650,17 +2469,22 @@ impl App {
             return;
         }
         use nori_ui::dropdown::DropdownKey as Move;
+        let mut buffer = [0; 4];
         let movement = match key {
-            Key::Named(NamedKey::Tab) if self.ui.modifiers.shift_key() => Move::Previous,
-            Key::Named(NamedKey::ArrowDown | NamedKey::Tab) => Move::Next,
-            Key::Named(NamedKey::ArrowUp) => Move::Previous,
-            Key::Named(NamedKey::PageUp) => Move::PageUp,
-            Key::Named(NamedKey::PageDown) => Move::PageDown,
-            Key::Named(NamedKey::Home) => Move::First,
-            Key::Named(NamedKey::End) => Move::Last,
-            Key::Named(NamedKey::Enter | NamedKey::Space) => Move::Activate,
-            Key::Named(NamedKey::ArrowRight) => Move::OpenSubmenu,
-            Key::Character(prefix) => Move::Prefix(prefix),
+            Key::Tab if event.modifiers.shift => Move::Previous,
+            Key::ArrowDown | Key::Tab => Move::Next,
+            Key::ArrowUp => Move::Previous,
+            Key::PageUp => Move::PageUp,
+            Key::PageDown => Move::PageDown,
+            Key::Home => Move::First,
+            Key::End => Move::Last,
+            Key::Enter | Key::Space => Move::Activate,
+            Key::ArrowRight => Move::OpenSubmenu,
+            Key::Character(prefix) => Move::Prefix(prefix.encode_utf8(&mut buffer)),
+            Key::Unknown => match text {
+                Some(prefix) => Move::Prefix(prefix),
+                None => return,
+            },
             _ => return,
         };
         let popup = self.ui.dropdown.as_mut().expect("open dropdown");
@@ -2676,10 +2500,10 @@ impl App {
         }
     }
 
-    fn focus_next(&mut self) -> Option<Action> {
-        self.ui.controls.dispatch(ControlEvent::FocusNext {
-            reverse: self.ui.modifiers.shift_key(),
-        });
+    fn focus_next(&mut self, reverse: bool) -> Option<Action> {
+        self.ui
+            .controls
+            .dispatch(ControlEvent::FocusNext { reverse });
         let action = self.ui.controls.focused()?;
         self.reveal_control(action);
         Some(action)
@@ -2741,19 +2565,19 @@ impl App {
         let Some(fraction) =
             self.ui
                 .controls
-                .drag_slider(position, self.ui.modifiers.shift_key(), seek.page)
+                .drag_slider(position, self.ui.modifiers.shift, seek.page)
         else {
             return;
         };
         seek.pending = Some((fraction * seek.end as f32).round() as u64);
     }
 
-    fn seek_key(&self, player: Player, key: &Key) -> bool {
+    fn seek_key(&self, player: Player, event: KeyboardEvent) -> bool {
         let Some(transport) = self.transport(player) else {
             return false;
         };
         let (frame, end) = transport.frames();
-        let next = match SliderMove::from_key(key, self.ui.modifiers.control_key(), false) {
+        let next = match SliderMove::from_key(event, false) {
             Some(SliderMove::Start) => 0,
             Some(SliderMove::End) => end,
             Some(SliderMove::Step(steps)) => frame.saturating_add_signed(steps.into()),
@@ -2775,21 +2599,30 @@ impl App {
         }
     }
 
-    fn revision_key(&mut self, event_loop: &ActiveEventLoop, key: Key, repeat: bool) {
-        if self.seek_key(Player::Main, &key) {
+    fn revision_key(&mut self, event_loop: &ActiveEventLoop, event: KeyboardEvent) {
+        let command = Chord::from_event(event).and_then(|chord| {
+            self.shortcuts
+                .with(|map| map.resolve(Scope::Playback.chain(), chord))
+        });
+        if let Some(command) = command
+            && (command.entry().scope == Scope::Playback
+                || matches!(command, Command::CLOSE | Command::QUIT))
+        {
+            self.dispatch_command(command, event.repeat, event_loop);
             return;
         }
-        let action = match key {
-            Key::Named(NamedKey::Tab) => {
-                self.focus_next();
+        if self.ui.controls.focused() == Some(Action::Seek(Player::Main))
+            && self.seek_key(Player::Main, event)
+        {
+            return;
+        }
+        let action = match event.key {
+            Key::Tab => {
+                self.focus_next(event.modifiers.shift);
                 return;
             }
-            _ if repeat => return,
-            Key::Character(ref c) if self.primary() && c.eq_ignore_ascii_case("w") => {
-                self.activate(Action::Window(window::Command::Close), event_loop);
-                return;
-            }
-            Key::Named(NamedKey::Space | NamedKey::Enter) => self
+            _ if event.repeat => return,
+            Key::Enter => self
                 .ui
                 .controls
                 .focused()
@@ -2801,44 +2634,54 @@ impl App {
     }
 }
 
-fn arrow_reverse(key: &Key) -> Option<bool> {
+fn arrow_reverse(key: Key) -> Option<bool> {
     match key {
-        Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => Some(true),
-        Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) => Some(false),
+        Key::ArrowLeft | Key::ArrowUp => Some(true),
+        Key::ArrowRight | Key::ArrowDown => Some(false),
         _ => None,
     }
 }
 
-fn shortcut(key: &Key, modifiers: ModifiersState, primary: bool) -> Option<Chord> {
-    let key = match key {
-        Key::Character(text) => text.chars().next()?,
-        Key::Named(NamedKey::Space) => ' ',
-        Key::Named(NamedKey::ArrowLeft) => shortcuts::LEFT,
-        Key::Named(NamedKey::ArrowRight) => shortcuts::RIGHT,
-        Key::Named(NamedKey::Backspace) => '\u{8}',
-        Key::Named(NamedKey::Delete) => '\u{7f}',
-        Key::Named(NamedKey::ArrowUp) => shortcuts::UP,
-        Key::Named(NamedKey::ArrowDown) => shortcuts::DOWN,
-        Key::Named(NamedKey::PageDown) => shortcuts::PAGE_DOWN,
-        Key::Named(NamedKey::PageUp) => shortcuts::PAGE_UP,
-        Key::Named(NamedKey::Home) => shortcuts::HOME,
-        Key::Named(NamedKey::End) => shortcuts::END,
-        Key::Named(k) if (NamedKey::F1..=NamedKey::F24).contains(k) => {
-            char::from_u32(u32::from(shortcuts::F1) + (*k as u32 - NamedKey::F1 as u32))?
+register! { Preview {
+    COPY_PREVIEW_TEXT ("preview-copy-text", "Copy preview text"): ["Primary+C"] => Sync(|app, _| app.copy_preview_text());
+}}
+
+impl App {
+    fn copy_preview_text(&mut self) {
+        if let Screen::Editor(editor) = &self.screen
+            && let Some(text) = editor.preview_selection()
+        {
+            self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
+                text,
+            )));
         }
-        _ => return None,
-    };
-    Chord::new(
-        key,
-        shortcuts::Modifiers {
-            primary,
-            secondary: if cfg!(target_os = "macos") {
-                modifiers.control_key()
-            } else {
-                modifiers.super_key()
-            },
-            alt: modifiers.alt_key(),
-            shift: modifiers.shift_key(),
-        },
-    )
+    }
+}
+
+use shrimply_preview_interaction_nori::surface::PaintPreviewMode;
+
+register! { Paint {
+    PAINT_PEN ("paint-pen", "Pen"): ["B"] => Sync(|app, el| app.activate(Action::Paint(PaintAction::Pen), el));
+    PAINT_ERASER ("paint-eraser", "Toggle eraser"): ["E"] => Sync(|app, el| app.activate(Action::Paint(PaintAction::Eraser), el));
+    PAINT_FILL ("paint-fill", "Toggle fill"): ["F"] => Sync(|app, _| app.toggle_paint_mode(PaintPreviewMode::Fill));
+    PAINT_TRANSFORM ("paint-transform", "Toggle stroke transform"): ["T"] => Sync(|app, _| app.toggle_paint_mode(PaintPreviewMode::StrokeTransform));
+    PAINT_LARGER ("paint-larger", "Increase tool size"): ["+", "]", "Primary+=", "Primary++", "Primary+]"] => Sync(|app, _| app.step_paint_size(1));
+    PAINT_SMALLER ("paint-smaller", "Decrease tool size"): ["-", "[", "Primary+-", "Primary+["] => Sync(|app, _| app.step_paint_size(-1));
+    PAINT_DELETE ("paint-delete", "Delete selected points"): ["Delete"] => Sync(|app, _| {
+        if let Screen::Editor(editor) = &mut app.screen
+            && let Err(error) = editor.delete_preview_selection() {
+            app.report(error);
+        }
+    });
+}}
+
+impl App {
+    fn toggle_paint_mode(&self, mode: PaintPreviewMode) {
+        if let Screen::Editor(editor) = &self.screen {
+            editor
+                .surface
+                .paint_tools()
+                .edit(|state| state.toggle_mode(mode));
+        }
+    }
 }

@@ -390,7 +390,7 @@ impl Scene {
                 return self.external.imports.enqueue_image(
                     url,
                     destination,
-                    self.default_visual_duration,
+                    self.default_visual_duration(),
                 );
             }
             crate::external_content::ExternalText::Text(text) => text,
@@ -405,7 +405,7 @@ impl Scene {
         let step = project.frame_step();
         let start = start.snapped(step);
         let end = start
-            .saturating_add(self.default_visual_duration)
+            .saturating_add(self.default_visual_duration())
             .snapped(step);
         if text.is_empty() || end <= start {
             return false;
@@ -423,7 +423,11 @@ impl Scene {
             unreachable!("text item constructor returned another item type");
         };
         content.text = shrimply_property_model::timeline_value::TimelineValue::new_const(text);
-        content.font_families = vec![self.default_text_font_family.clone()];
+        content.font_families = vec![
+            self.preferences
+                .snapshot
+                .with(|p| p.default_text_font_family.clone()),
+        ];
         let item_index = items::insert_sorted(&mut project.video_tracks[track_index].items, item);
         let selected = ItemKey {
             kind: TrackKind::Video,

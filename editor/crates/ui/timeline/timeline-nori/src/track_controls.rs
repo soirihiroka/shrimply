@@ -31,7 +31,6 @@ pub(crate) fn draw_track_label_pane(
     painter: &Painter,
     project: &Project,
     layout: &TrackLayout,
-    virtual_tracks: &[(TrackKind, usize)],
     selected_tracks: &[crate::project::TrackAddress],
     controls: &mut TrackControlDraw<'_>,
     view: TimelineViewState,
@@ -49,11 +48,9 @@ pub(crate) fn draw_track_label_pane(
     let row_painter = painter.with_clip_rect(rect(0.0, row_top, label_width, height - row_top));
     let mut text_buf = [0u8; 24];
 
-    for (row, entry) in layout.entries.iter().enumerate() {
+    let (start, end) = visible_row_range(view, vertical_bounds);
+    for (row, entry) in layout.entries.iter().enumerate().take(end).skip(start) {
         let y = row_screen_y(row, view);
-        if y + TRACK_HEIGHT <= row_top || y >= height {
-            continue;
-        }
         let track_row = match entry {
             LayoutRow::Virtual(key) => {
                 let label = crate::math::fmt_stack(
@@ -79,14 +76,14 @@ pub(crate) fn draw_track_label_pane(
                 &row_painter,
                 y,
                 track_row.address.kind(),
-                track_row.depth,
+                track_row.address.sequence_path().len(),
                 label_width,
                 theme,
             );
             continue;
         };
 
-        let index = projected_track_index(key, virtual_tracks);
+        let index = projected_track_index(key, &layout.virtual_tracks);
         let label = crate::math::fmt_stack(
             &mut text_buf,
             format_args!("{}{}", track_index_prefix(key.kind), index),

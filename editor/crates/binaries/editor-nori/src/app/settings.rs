@@ -9,24 +9,16 @@ use super::*;
 use preferences::{
     PreferenceId, PreferencePage,
     remote::{FormTarget, ServerCommand, SettingsCommand, SettingsDocument, ShortcutCommand},
-    shortcuts::{Platform, ShortcutSettings},
 };
 use std::borrow::Cow;
 
 pub(crate) use model::{Panel, Row as SettingRow, RowControl};
 
-pub(super) const PLATFORM: Platform = if cfg!(target_os = "macos") {
-    Platform::AppKit
-} else {
-    Platform::Nori
-};
-const SHORTCUTS: ShortcutSettings = ShortcutSettings::new(PLATFORM);
-
 pub(super) fn shortcuts_dialog(
     store: &preferences::SharedPreferences,
     key: &'static str,
 ) -> Dialog {
-    model::panel_dialog(Page::Shortcuts(key), &SHORTCUTS.snapshot(store))
+    model::panel_dialog(Page::Shortcuts(key), &shortcuts::snapshot(store))
 }
 
 pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
@@ -705,7 +697,7 @@ impl App {
             .as_ref()
             .is_some_and(|p| matches!(p.category, Page::Shortcuts(_)))
         {
-            preferences::settings::category_search(SHORTCUTS.snapshot(&self.preferences), &query)
+            preferences::settings::category_search(shortcuts::snapshot(&self.preferences), &query)
         } else {
             let store = self.preferences.clone();
             let Ok(document) = self
@@ -797,8 +789,8 @@ impl App {
             .and_then(|d| d.panel.as_ref())
             .map(|p| p.category)
         {
-            SHORTCUTS.apply(&store, &command)?;
-            self.mount_settings_panel(page, &SHORTCUTS.snapshot(&store));
+            shortcuts::apply(&store, &command)?;
+            self.mount_settings_panel(page, &shortcuts::snapshot(&store));
             return Ok(());
         }
         #[cfg(target_arch = "wasm32")]

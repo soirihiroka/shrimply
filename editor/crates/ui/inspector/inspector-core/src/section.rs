@@ -456,7 +456,8 @@ pub struct InspectorControl {
     pub action: Option<InspectorControlAction>,
     pub action_sensitive: bool,
     pub action_style: ActionButtonStyle,
-    pub drag_payload: String,
+    pub draggable: bool,
+    pub mask_source: Option<uuid::Uuid>,
     pub busy: bool,
     pub preview_focus: Option<crate::item::ControlPreviewFocus>,
 }
@@ -531,7 +532,7 @@ impl InspectorControl {
         value(value: impl Into<String> => Into::into),
         subtitle(subtitle: impl Into<String> => Into::into),
         tooltip(tooltip: impl Into<String> => Into::into),
-        drag_payload(drag_payload: impl Into<String> => Into::into),
+        mask_source(mask_source: uuid::Uuid => Some),
         action(action: InspectorControlAction => Some),
         action_sensitive(action_sensitive: bool => std::convert::identity),
         action_style(action_style: ActionButtonStyle => std::convert::identity),
@@ -546,6 +547,7 @@ impl InspectorControl {
     }
 
     control_flags! {
+        draggable(draggable = true),
         read_only(editable = false),
         lock(lock = true),
         without_alpha(with_alpha = false),

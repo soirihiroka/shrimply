@@ -10,7 +10,7 @@ pub const HOVER_HIT_SIZE: f32 =
     ScrollbarLayout::OVERLAY.edge_inset[1] + ScrollbarLayout::OVERLAY.thickness[1];
 const SCROLLBAR_THUMB_HOVER_ALPHA: f32 = 0.40;
 const SCROLLBAR_THUMB_ACTIVE_ALPHA: f32 = 0.60;
-const SCROLL_TIMING: Timing = Timing {
+pub(crate) const SCROLL_TIMING: Timing = Timing {
     duration: Duration::from_millis(200),
     easing: ease_out_cubic,
 };
@@ -41,37 +41,13 @@ pub struct Scrollbar {
     pub layout: ScrollbarLayout,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Axis {
-    Horizontal,
-    Vertical,
-}
-
-impl Axis {
-    pub(crate) fn index(self) -> usize {
-        usize::from(self == Self::Vertical)
-    }
-
-    pub(crate) fn rect(self, origin: [f32; 2], along: f32, across: f32) -> Rect {
-        let mut size = [0.0; 2];
-        size[self.index()] = along;
-        size[1 - self.index()] = across;
-        Rect::from_min_size(origin.into(), size.into())
-    }
-}
+pub use panko_geometry::Axis;
 
 #[derive(Clone, Copy)]
 pub struct ScrollbarMetrics {
     pub track: Rect,
     pub thumb: Rect,
     pub max_value: f64,
-}
-
-#[derive(Clone, Copy)]
-pub struct ScrollAnimation {
-    pub source: f64,
-    pub target: f64,
-    pub elapsed: Duration,
 }
 
 pub struct Indicator {
@@ -217,10 +193,9 @@ pub fn metrics(scrollbar: Scrollbar) -> Option<ScrollbarMetrics> {
         )),
         scrollbar.layout.max_thumb_fraction,
     );
-    let thickness = track.size()[1 - axis];
-    let mut origin = track.min.to_array();
-    origin[axis] += thumb_offset as f32;
-    let thumb = scrollbar.axis.rect(origin, thumb_length as f32, thickness);
+    let mut thumb = track;
+    thumb.min[axis] += thumb_offset as f32;
+    thumb.max[axis] = thumb.min[axis] + thumb_length as f32;
 
     Some(ScrollbarMetrics {
         track,
@@ -234,16 +209,12 @@ impl Scrollbar {
         let Some(metrics) = metrics(self) else {
             return;
         };
-        let corners = Corners::Round(metrics.track.size()[1 - self.axis.index()] * 0.5);
+        let corners = Corners::Round(self.axis.perp().coordinate(metrics.track.size()) * 0.5);
         let thumb = ika_rect(metrics.thumb);
         canvas.rect(ika_rect(metrics.track), corners, style.track);
         canvas.rect(thumb, corners, style.thumb);
         canvas.outline(thumb, corners, 1., style.outline);
     }
-}
-
-pub fn animate_scroll(animation: ScrollAnimation) -> (f64, bool) {
-    SCROLL_TIMING.sample(animation.source, animation.target, animation.elapsed)
 }
 
 fn scrollbar_track(scrollbar: Scrollbar) -> Rect {
@@ -252,13 +223,16 @@ fn scrollbar_track(scrollbar: Scrollbar) -> Rect {
     let thickness = interpolate(scrollbar.layout.thickness);
     let edge_margin = interpolate(scrollbar.layout.edge_inset);
     let axis = scrollbar.axis.index();
-    let cross = 1 - axis;
+    let cross = scrollbar.axis.perp().index();
     let extent = scrollbar.bounds.size()[axis];
     let end = scrollbar.layout.end_inset.min(extent / 4.);
-    let mut origin = [0.0; 2];
-    origin[axis] = scrollbar.bounds.min[axis] + end;
+    let mut origin = scrollbar.bounds.min;
+    origin[axis] += end;
     origin[cross] = scrollbar.bounds.max[cross] - edge_margin - thickness;
-    scrollbar
-        .axis
-        .rect(origin, (extent - end * 2.0).max(0.0), thickness)
+    Rect::from_min_size(
+        origin,
+        scrollbar
+            .axis
+            .vector((extent - end * 2.0).max(0.0), thickness),
+    )
 }

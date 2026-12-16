@@ -567,6 +567,9 @@ impl App {
                 .clone(),
         };
         let control = &property.control;
+        if control.mask_source.is_some() && control.action.is_none() {
+            return Ok(());
+        }
         let action = Action::Property(index, axis);
         use shrimply_inspector_core::tts::{self, Binding, Part};
         if control.kind == ControlKind::Action
@@ -627,11 +630,13 @@ impl App {
                     );
                     return Ok(());
                 }
-                editor.inspector.activate_control(
-                    &property.target,
-                    control,
-                    &preferences::snapshot(&editor.session.preferences).compute_server_urls,
-                )?;
+                editor.render_prefs.with(|prefs| {
+                    editor.inspector.activate_control(
+                        &property.target,
+                        control,
+                        &prefs.compute_server_urls,
+                    )
+                })?;
             }
             kind if kind.is_modifier_menu() => {
                 if axis == 1 {

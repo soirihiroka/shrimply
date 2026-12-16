@@ -1,6 +1,7 @@
 //! Inspector document, category, and control presentation for Nori.
 
 use serde_json::{Value, json};
+use shrimply_editing_api::bin_drag::BinFiles;
 use shrimply_editor_state::preferences;
 use shrimply_preview_provider_nori::PreviewFacetKey;
 use shrimply_project_document::project::{
@@ -293,38 +294,16 @@ impl MediaBinSelection {
         self.paths.contains(path)
     }
 
-    pub fn group_payload<'a>(
-        &self,
-        rows: impl IntoIterator<Item = (&'a str, &'a str)>,
-    ) -> Option<String> {
-        media_bin_drag_payload(
-            rows.into_iter()
-                .filter_map(|(path, p)| self.contains(path).then_some(p)),
-        )
-    }
-
-    pub fn drag_payload<'a>(
-        &self,
-        path: &str,
-        rows: impl IntoIterator<Item = (&'a str, &'a str)>,
-    ) -> Option<String> {
-        if self.contains(path) {
-            self.group_payload(rows)
-        } else {
-            media_bin_drag_payload(
-                rows.into_iter()
-                    .filter_map(|(row, p)| (row == path).then_some(p)),
-            )
+    pub fn drag_payload(&self, path: &str, files: &[InspectorControl]) -> Option<BinFiles> {
+        files
+            .iter()
+            .find(|file| file.draggable && file.path == path)?;
+        if !self.contains(path) {
+            return BinFiles::new([path]);
         }
-    }
-}
-
-fn media_bin_drag_payload<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let payloads: Vec<_> = rows.into_iter().filter(|row| !row.is_empty()).collect();
-    match payloads.as_slice() {
-        [] => None,
-        [row] => Some((*row).to_owned()),
-        _ => serde_json::to_string(&payloads).ok(),
+        BinFiles::new(files.iter().filter_map(|file| {
+            (file.draggable && self.contains(&file.path)).then_some(file.path.as_str())
+        }))
     }
 }
 
@@ -962,7 +941,7 @@ pub fn property_navigation(
                 id: category.key.into(),
                 label: shrimply_i18n::text(category.label).into_owned(),
                 icon: icon.into(),
-                color: "#336AC6".into(),
+                color: panko::Color::ACCENT_BLUE,
                 searchable: true,
                 groups: vec![SettingsGroup::new("", rows)],
             }

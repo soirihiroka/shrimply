@@ -34,17 +34,6 @@ pub enum DragMode {
     VerticalSliderMove,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
-pub enum TimelineCursor {
-    #[default]
-    Default,
-    ResizeStart,
-    ResizeEnd,
-    ResizeHorizontal,
-    Crosshair,
-}
-
 #[derive(Clone)]
 pub struct TransitionDrag {
     pub key: crate::project::ItemAddress,
@@ -65,15 +54,6 @@ pub struct ClipTransitionDrag {
     pub handle: Option<ItemEdge>,
     pub center_resize: bool,
 }
-
-pub struct TimelineScrollEvent {
-    pub delta: Vec2,
-    pub ctrl: bool,
-    pub pointer: Option<Vec2>,
-    pub input: TimelineScrollInput,
-}
-
-pub use nori::slider::ScrollInput as TimelineScrollInput;
 
 pub use shrimply_components_nori::EdgeOverscroll as TimelineOverscroll;
 
@@ -213,25 +193,10 @@ impl TimelineViewState {
         }
     }
 
-    pub fn center_time(
-        &mut self,
-        time: Time,
-        duration_seconds: f64,
-        timeline_width: f64,
-        min_seconds_per_pixel: f64,
-        track_content_height: f64,
-        height: f64,
-    ) {
+    pub(super) fn center_time(&mut self, time: Time, timeline_width: f64) {
         let visible = timeline_width * self.seconds_per_pixel;
         if visible.is_finite() && visible > 0.0 {
             self.scroll_seconds = time.as_secs_f64() - visible / 2.0;
         }
-        self.clamp(
-            duration_seconds,
-            timeline_width,
-            min_seconds_per_pixel,
-            track_content_height,
-            height,
-        );
     }
 }

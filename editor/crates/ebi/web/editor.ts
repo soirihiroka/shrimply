@@ -63,7 +63,6 @@ export type EditorModel = {
   gutter_lines(): string;
   toggle_fold_at_line(line: number): boolean;
   selection_drag_delta(point: Float32Array, viewport: Float32Array, milliseconds: number): Float32Array;
-  inlay_color(dark: boolean): string;
   scrollbars(json: string): string;
   caret_highlights(): string;
   find_action(json: string): string;
@@ -450,12 +449,8 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
 
   function syntaxColor(kind: string) {
     if (!colors.has(kind)) {
-      if (kind === "inlay") {
-        colors.set(kind, model.inlay_color(theme.matches));
-      } else {
-        colorProbe.className = kind ? "syntax-" + kind : "";
-        colors.set(kind, getComputedStyle(colorProbe).color);
-      }
+      colorProbe.className = kind ? "syntax-" + kind : "";
+      colors.set(kind, getComputedStyle(colorProbe).color);
     }
     return colors.get(kind)!;
   }

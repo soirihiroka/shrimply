@@ -59,21 +59,21 @@ fn update_bounds(
     (): (),
     handle: Handle,
     mut values: [f32; 4],
-    local: panko::Vec2,
+    bounds: Rect,
     size: panko::Vec2,
 ) -> [f32; 4] {
     let (x, y) = handle.axes();
     if y < 0 {
-        values[0] = -local.y;
+        values[0] = -bounds.min.y;
     }
     if x > 0 {
-        values[1] = local.x - size.x;
+        values[1] = bounds.max.x - size.x;
     }
     if y > 0 {
-        values[2] = local.y - size.y;
+        values[2] = bounds.max.y - size.y;
     }
     if x < 0 {
-        values[3] = -local.x;
+        values[3] = -bounds.min.x;
     }
     values
 }

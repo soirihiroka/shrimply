@@ -96,12 +96,20 @@ impl<V: Vector2Value + Default, S: ScalarValue> Transform2D<V, S> {
     }
 
     pub fn fallback(&self) -> ResolvedTransform2D {
+        self.resolve(V::fallback, S::fallback)
+    }
+
+    pub fn resolve(
+        &self,
+        mut vector: impl FnMut(&V) -> Vec2,
+        scalar: impl FnOnce(&S) -> f32,
+    ) -> ResolvedTransform2D {
         ResolvedTransform2D {
-            position: self.position.fallback(),
-            anchor: self.anchor.fallback(),
-            scale: self.scale.fallback(),
-            shear: self.shear.fallback(),
-            rotation_degrees: self.rotation_degrees.fallback(),
+            position: vector(&self.position),
+            anchor: vector(&self.anchor),
+            scale: vector(&self.scale),
+            shear: vector(&self.shear),
+            rotation_degrees: scalar(&self.rotation_degrees),
         }
     }
 }

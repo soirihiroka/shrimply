@@ -4,10 +4,14 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+[features]
+dispatch = ["dep:accesskit", "dep:nori-sys"]
+
 [dependencies]
+serde = { workspace = true, features = ["derive"], optional = true }
 web-time = "1"
-accesskit = "0.25"
+accesskit = { version = "0.25", optional = true }
 panko-geometry.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-nori-sys.workspace = true
+nori-sys = { workspace = true, optional = true }

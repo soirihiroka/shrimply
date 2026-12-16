@@ -2,7 +2,7 @@
 mod accessibility;
 pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action as PaintAction;
 mod code;
-mod drag;
+pub(crate) mod drag;
 mod dropdown;
 pub(crate) use dropdown::Anchor as MenuAnchor;
 mod export;
@@ -37,6 +37,7 @@ use shrimply_components_nori::color_picker::{ColorPicker, PickerAction};
 
 pub(crate) use launcher_screen::{LauncherScreen, ProjectRow, SourceRow};
 pub(crate) mod settings;
+mod shortcuts;
 mod text_input;
 
 use crate::cross_ui::{
@@ -74,7 +75,6 @@ use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    keyboard::ModifiersState,
     window::{Theme, Window, WindowId},
 };
 
@@ -724,7 +724,7 @@ impl Divider {
         match self.panel {
             Panel::Inspector => &mut editor.view.inspector_width,
             Panel::Timeline => &mut editor.view.timeline_fraction,
-            Panel::Scopes => &mut editor.scope_extent[usize::from(self.axis == Axis::Vertical)],
+            Panel::Scopes => &mut editor.scope_extent[self.axis.index()],
         }
     }
 }
@@ -758,10 +758,10 @@ pub(crate) enum Gesture {
     },
     Divider(Divider),
     Timeline {
-        button: shrimply_timeline_nori::scene::PointerButton,
+        button: nori::input::PointerButton,
         lock: Option<nori_winit::PointerLock>,
     },
-    Preview(shrimply_preview_interaction_nori::surface::PointerButton),
+    Preview(nori::input::PointerButton),
     AutoScroll(nori_ui::AutoScroll),
 }
 
@@ -805,14 +805,14 @@ impl Gesture {
         }
     }
 
-    fn preview_button(&self) -> Option<shrimply_preview_interaction_nori::surface::PointerButton> {
+    fn preview_button(&self) -> Option<nori::input::PointerButton> {
         match *self {
             Self::Preview(button) => Some(button),
             _ => None,
         }
     }
 
-    fn timeline_button(&self) -> Option<shrimply_timeline_nori::scene::PointerButton> {
+    fn timeline_button(&self) -> Option<nori::input::PointerButton> {
         match *self {
             Self::Timeline { button, .. } => Some(button),
             _ => None,
@@ -853,7 +853,7 @@ pub(crate) struct WindowState {
     pub(crate) exiting_dialog: Option<Dialog>,
     pub(crate) dropdown: Option<dropdown::Popup>,
     pub(crate) restore_dropdown_focus: Option<Action>,
-    drag: nori_ui::drag::DragDrop<String, String, Pane>,
+    pub(crate) drag: drag::InspectorDrag,
     touch_scroll: nori::input::scroll::TouchScroll,
     trackpad: Option<nori_ui::scale::ScrollGesture<Action>>,
     cursor_hidden: bool,
@@ -874,7 +874,7 @@ pub(crate) struct WindowState {
     wayland_trackpad: Option<nori_winit::Trackpad>,
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<(Canvas, Color)>,
-    modifiers: ModifiersState,
+    modifiers: nori::input::Modifiers,
     #[cfg(target_arch = "wasm32")]
     submitted_frames: Arc<std::sync::atomic::AtomicUsize>,
     last_frame: Option<Instant>,
@@ -1026,6 +1026,9 @@ pub struct App {
     set_appearance: WriteSignal<Appearance>,
     frame_arena: FrameArena,
     preferences: preferences::SharedPreferences,
+    prefs: ReadSignal<preferences::PreferencesSnapshot>,
+    command_tasks: Vec<nori_signals::LocalTask>,
+    shortcuts: nori_signals::Memo<Rc<shortcuts::Keymap>>,
     settings: settings::Settings,
     proxy: EventLoopProxy<Event>,
     _process_observer: shrimply_resource_pipeline::process::ProcessObserver,
@@ -1133,8 +1136,6 @@ pub fn run(
         #[cfg(target_arch = "wasm32")]
         ika::video::set_decoder_limit(snap.temporal_decoder_pool_size as usize);
     };
-    apply_gpu_budget(&preferences::snapshot(&preferences));
-    preferences::connect(&preferences, move |snap| apply_gpu_budget(&snap));
     let color_scheme = preferences::nori_appearance(&preferences, NoriAppearance::ColorScheme);
     let reactive = {
         let proxy = proxy.clone();
@@ -1142,6 +1143,20 @@ pub fn run(
             let _ = proxy.send_event(Event::FlushSignals);
         })
     };
+    let (prefs, set_prefs) = reactive.create_signal(preferences::snapshot(&preferences));
+    prefs.with(apply_gpu_budget);
+    preferences::connect(&preferences, move |snapshot| {
+        apply_gpu_budget(&snapshot);
+        set_prefs.set(snapshot);
+    });
+    let bindings = reactive.derive(&prefs, |snapshot| snapshot.shortcuts.clone());
+    let shortcuts = reactive.create_memo(move || {
+        bindings.with(|custom| {
+            Rc::new(
+                shortcuts::REGISTRY.keymap(shortcuts::ShortcutStyle::CURRENT, &custom.overrides),
+            )
+        })
+    });
     let (appearance, set_appearance) = reactive.create_signal(Appearance {
         style,
         accent_override,
@@ -1197,6 +1212,9 @@ pub fn run(
         clipboard: Default::default(),
         completions: Default::default(),
         reactive,
+        prefs,
+        shortcuts,
+        command_tasks: Vec::new(),
         appearance,
         set_appearance,
         frame_arena: FrameArena::default(),
@@ -1423,6 +1441,7 @@ impl App {
             session,
             wake,
             &self.reactive,
+            self.prefs.clone(),
             self.window_host().surface_handle(),
         )));
     }
@@ -1456,15 +1475,16 @@ impl App {
             seek.flush();
         }
         self.flush_scrub();
+        if let Screen::Editor(editor) = &mut self.screen {
+            editor.surface.synchronize_history();
+        }
         self.reactive.flush();
         if self.window_closed() || self.ui.occluded {
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "linux")]
         if let Some(dialog) = &mut self.ui.dialog {
-            #[cfg(target_os = "linux")]
             dialog.sync_picker();
-            dialog.poll_location();
         }
         // Canvas acquisition does not throttle WebGPU like a native swapchain.
         // Keep one frame rendering and one queued. Coalesce further redraws
@@ -1741,18 +1761,21 @@ impl App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn request_project_save(&mut self) -> Result<(), String> {
-        if self.pending_file_op {
+    fn run_pending(
+        &mut self,
+        start: impl FnOnce(&mut Self) -> Result<Option<nori::input::shortcut::Pending>, String>,
+    ) -> Result<(), String> {
+        let Some(work) = start(self)? else {
             return Ok(());
-        }
-        let save = shrimply_project_document::project::request_save()?;
+        };
+        self.command_tasks.retain(|task| !task.is_finished());
         let proxy = self.proxy.clone();
-        shrimply_rpc::spawn_blocking(move || {
-            if let Err(error) = save.wait() {
-                let _ = proxy.send_event(Event::ReportError(error));
-            }
-        });
+        self.command_tasks
+            .push(self.reactive.spawn_local(async move {
+                if let Err(error) = work.await {
+                    let _ = proxy.send_event(Event::ReportError(error));
+                }
+            }));
         Ok(())
     }
 
@@ -1767,7 +1790,7 @@ impl App {
             flush,
         }) = self.active_editor()?.session.prepare_save_as(path)?
         else {
-            return self.request_project_save();
+            return self.run_pending(Self::save_project);
         };
         self.begin_file_op("Saving project copy…", async move {
             let result = async {
@@ -1799,24 +1822,10 @@ impl App {
 
     fn idle_poll_interval(&self) -> Option<Duration> {
         let dialog_active = self.ui.dialog.as_ref().is_some_and(|dialog| {
-            let location_pending = {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    dialog
-                        .location
-                        .as_ref()
-                        .is_some_and(|l| l.pending.is_some())
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    false
-                }
-            };
             dialog.busy
                 || dialog.speech_job.is_some()
                 || dialog.caption.is_some()
                 || dialog.fonts.is_some()
-                || location_pending
                 || dialog.form.as_ref().is_some_and(|f| f.pending)
                 || (dialog.panel.is_some() && self.settings.has_pending_changes())
         });
@@ -2779,26 +2788,26 @@ impl App {
                     return;
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(
-                    event_loop,
-                    event.logical_key,
-                    event.text.as_deref(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let keyboard = nori_winit::keyboard_event(
+                    &event.logical_key,
+                    event.state == ElementState::Pressed,
                     event.repeat,
+                    self.ui.modifiers,
                 );
-            }
-            WindowEvent::KeyboardInput { event, .. } if self.ui.presenter.is_none() => {
-                if !self.preview_key(&event.logical_key, false, event.repeat) {
+                if keyboard.state == nori::input::KeyState::Pressed {
+                    self.key(event_loop, keyboard, event.text.as_deref());
+                } else if self.ui.presenter.is_some() || !self.preview_key(keyboard) {
                     return;
                 }
             }
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::ModifiersChanged(modifiers) => {
-                self.ui.modifiers = modifiers.state();
+                self.ui.modifiers = nori_winit::modifiers(modifiers.state());
                 if let Some(position) = self.ui.pointer.position {
                     self.ui
                         .controls
-                        .slider_modifiers(position, self.ui.modifiers.shift_key());
+                        .slider_modifiers(position, self.ui.modifiers.shift);
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

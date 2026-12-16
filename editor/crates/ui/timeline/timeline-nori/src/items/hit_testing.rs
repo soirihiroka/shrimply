@@ -1,21 +1,12 @@
 use super::*;
+use crate::ITEM_RESIZE_HANDLE_WIDTH;
 use crate::math::{time_to_x, track_row_at_y};
 use crate::project::{TrackRef, TransitionSide};
 use crate::timeline_operation::SequenceTimeline;
-use crate::{DragMode, ITEM_RESIZE_HANDLE_WIDTH, TimelineCursor};
+use nori::input::Cursor;
 
 pub const TRANSITION_TOP_STRIP_HEIGHT: f64 = 12.0;
 pub const TRANSITION_HANDLE_RADIUS: f64 = 7.0;
-
-#[derive(Clone, Copy)]
-pub struct CursorState {
-    pub view: TimelineViewState,
-    pub drag_mode: DragMode,
-    pub resize_edge: Option<ItemEdge>,
-    pub folded_drag: Option<crate::folded_sequence::FoldedDragKind>,
-    pub item_transition_drag: bool,
-    pub clip_transition_center_drag: Option<bool>,
-}
 
 struct HitTarget {
     address: ItemAddress,
@@ -79,60 +70,37 @@ fn hit_target_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -> 
     })
 }
 
-pub fn timeline_cursor(project: &Project, state: CursorState, x: f64, y: f64) -> TimelineCursor {
-    let resize_cursor = |edge| match edge {
-        ItemEdge::Start => TimelineCursor::ResizeStart,
-        ItemEdge::End => TimelineCursor::ResizeEnd,
-    };
-    match state.drag_mode {
-        DragMode::ResizeItem => state
-            .resize_edge
-            .or_else(|| match state.folded_drag? {
-                crate::folded_sequence::FoldedDragKind::ResizeStart => Some(ItemEdge::Start),
-                crate::folded_sequence::FoldedDragKind::ResizeEnd => Some(ItemEdge::End),
-                crate::folded_sequence::FoldedDragKind::Move => None,
-            })
-            .map_or(TimelineCursor::Default, resize_cursor),
-        DragMode::Transition => {
-            if state.clip_transition_center_drag == Some(true) {
-                TimelineCursor::ResizeHorizontal
-            } else if state.item_transition_drag || state.clip_transition_center_drag.is_some() {
-                TimelineCursor::Crosshair
-            } else {
-                TimelineCursor::Default
+pub(crate) fn timeline_cursor(
+    project: &Project,
+    view: TimelineViewState,
+    x: f64,
+    y: f64,
+) -> Cursor {
+    if let Some(target) = hit_target_at(project, view, x, y) {
+        if let Some(hit) = hit_clip_transition_for_target(project, view, x, y, &target) {
+            match hit.action {
+                ClipTransitionHitAction::Body => {}
+                ClipTransitionHitAction::CenterHandle => {
+                    return Cursor::ResizeHorizontal;
+                }
+                ClipTransitionHitAction::Create
+                | ClipTransitionHitAction::StartHandle
+                | ClipTransitionHitAction::EndHandle => return Cursor::Crosshair,
             }
         }
-        DragMode::None => {
-            if let Some(target) = hit_target_at(project, state.view, x, y) {
-                if let Some(hit) =
-                    hit_clip_transition_for_target(project, state.view, x, y, &target)
-                {
-                    match hit.action {
-                        ClipTransitionHitAction::Body => {}
-                        ClipTransitionHitAction::CenterHandle => {
-                            return TimelineCursor::ResizeHorizontal;
-                        }
-                        ClipTransitionHitAction::Create
-                        | ClipTransitionHitAction::StartHandle
-                        | ClipTransitionHitAction::EndHandle => return TimelineCursor::Crosshair,
-                    }
-                }
-                if hit_transition_for_target(project, state.view, x, y, &target)
-                    .is_some_and(|hit| hit.action != TransitionHitAction::Body)
-                {
-                    return TimelineCursor::Crosshair;
-                }
-                if target.projected
-                    && let Some(edge) =
-                        projected_resize_edge(state.view, target.start, target.end, x)
-                {
-                    return resize_cursor(edge);
-                }
-            }
-            hit_resize_handle_at(project, state.view, x, y, ITEM_RESIZE_HANDLE_WIDTH)
-                .map_or(TimelineCursor::Default, |(_, edge)| resize_cursor(edge))
+        if hit_transition_for_target(project, view, x, y, &target)
+            .is_some_and(|hit| hit.action != TransitionHitAction::Body)
+        {
+            return Cursor::Crosshair;
         }
-        _ => TimelineCursor::Default,
+        if target.projected && projected_resize_edge(view, target.start, target.end, x).is_some() {
+            return Cursor::ResizeHorizontal;
+        }
+    }
+    if hit_resize_handle_at(project, view, x, y, ITEM_RESIZE_HANDLE_WIDTH).is_some() {
+        Cursor::ResizeHorizontal
+    } else {
+        Cursor::Default
     }
 }
 

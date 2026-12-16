@@ -120,6 +120,7 @@ impl ScrollView {
                 ),
             );
             let view = ScrollView::new(inner)
+                .wheel_axis(self.wheel_axis)
                 .padding(self.padding)
                 .scrollbar_insets(self.bar_insets[0], self.bar_insets[1]);
             if top_h > 0. {

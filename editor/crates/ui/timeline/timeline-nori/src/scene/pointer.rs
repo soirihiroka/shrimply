@@ -1,5 +1,4 @@
 use super::*;
-use crate::snapping::SnapRepo;
 mod actions;
 mod dragging;
 mod scrolling;
@@ -8,6 +7,7 @@ use crate::cutting::timeline_cut;
 pub(crate) use crate::selection::select_item_in_context;
 use crate::track_controls::select_track;
 use actions::*;
+use nori::input::PointerDrag;
 use scrolling::handle_scroll;
 
 pub fn content_y(view: TimelineViewState, y: f64) -> f64 {
@@ -59,7 +59,7 @@ fn activate_track_button(runtime: &mut Scene, (key, action): TrackButtonId, pos:
                 (key, action),
             );
             let point = button_bounds.map_or(pos, |b| Vec2::new(b.center().x, b.max.y));
-            runtime.pending.track_add_menu = Some(TrackAddMenuRequest {
+            runtime.pending.track_add = Some(TrackAddMenuRequest {
                 key,
                 touch: runtime.pointer.touch,
                 point,
@@ -109,38 +109,47 @@ fn sync_hover_at(runtime: &mut Scene, project: &Project, hover_pos: Option<Vec2>
     }
 }
 
-fn sync_hover(runtime: &mut Scene, project: &Project) {
-    sync_hover_at(runtime, project, runtime.pointer.hover_position());
+fn prepare_pointer(
+    runtime: &mut Scene,
+    project: &Project,
+    released_at: Option<Vec2>,
+) -> Option<(TrackViewport, f64, Time)> {
+    let (viewport, step) = active_viewport(runtime)?;
+    let playhead = player_state::current_time(&runtime.player);
+    runtime.update_snapping(project, playhead);
+    sync_hover_at(
+        runtime,
+        project,
+        runtime.pointer.hover_position().or(released_at),
+    );
+    Some((viewport, step, playhead))
 }
 
-pub(super) fn on_scroll(runtime: &mut Scene, scroll: TimelineScrollEvent) {
+pub(super) fn on_scroll(runtime: &mut Scene, input: PointerInput, delta: Vec2, unit: ScrollUnit) {
     let Some((viewport, frame_step_seconds)) = active_viewport(runtime) else {
         return;
     };
-    if !scroll.ctrl && scroll.input == TimelineScrollInput::Wheel {
+    if unit == ScrollUnit::Line && !input.modifiers.primary() {
+        let point = input.sample.position;
         let (horizontal, vertical) = runtime.scrollbars_for(viewport);
         if vertical.is_some_and(|bar| {
             runtime
                 .scroll
                 .vertical
-                .scroll_units_at(
-                    bar,
-                    scroll.pointer,
-                    primary_delta(scroll.delta.y, scroll.delta.x),
-                    |v| runtime.view.scroll_y = v,
-                )
+                .scroll_units_at(bar, Some(point), primary_delta(delta.y, delta.x), |v| {
+                    runtime.view.scroll_y = v
+                })
                 .handled
         }) {
             runtime.scroll.horizontal.cancel_scroll();
             runtime.scroll.overscroll = None;
             return;
         }
-        let pages =
-            crate::math::scrollbar_wheel_pages(primary_delta(scroll.delta.x, scroll.delta.y));
+        let pages = crate::math::scrollbar_wheel_pages(primary_delta(delta.x, delta.y));
         if runtime
             .scroll
             .horizontal
-            .scroll_pages_at(horizontal, scroll.pointer, pages, |v| {
+            .scroll_pages_at(horizontal, Some(point), pages, |v| {
                 runtime.view.scroll_seconds = v
             })
             .handled
@@ -154,7 +163,14 @@ pub(super) fn on_scroll(runtime: &mut Scene, scroll: TimelineScrollEvent) {
     let previous_zoom = runtime.view.seconds_per_pixel;
     TimelineOverscroll::update(
         &mut runtime.scroll.overscroll,
-        handle_scroll(&mut runtime.view, scroll, viewport, frame_step_seconds),
+        handle_scroll(
+            &mut runtime.view,
+            input,
+            delta,
+            unit,
+            viewport,
+            frame_step_seconds,
+        ),
     );
     if runtime.view.seconds_per_pixel != previous_zoom {
         runtime.save_zoom();
@@ -162,66 +178,55 @@ pub(super) fn on_scroll(runtime: &mut Scene, scroll: TimelineScrollEvent) {
 }
 
 pub(super) fn on_motion(runtime: &mut Scene, pos: Vec2) {
-    let Some((viewport, frame_step_seconds)) = active_viewport(runtime) else {
+    let project_rc = runtime.project.clone();
+    let project = project_rc.borrow();
+    let Some((viewport, step, _)) = prepare_pointer(runtime, &project, None) else {
         return;
     };
-    let project_rc = runtime.project.clone();
-    let playhead = player_state::current_time(&runtime.player);
-    runtime.update_snapping(&project_rc.borrow(), playhead);
-    sync_hover(runtime, &project_rc.borrow());
-    if runtime.pointer.is_down(PointerButton::Middle)
-        && runtime.view.drag_mode == DragMode::MiddlePan
-    {
+    let Some(drag) = runtime.pointer.drag().copied() else {
+        return;
+    };
+    if drag.button == PointerButton::Middle && runtime.view.drag_mode == DragMode::MiddlePan {
         runtime.view.pan_to(pos.as_dvec2());
-        viewport.clamp(&mut runtime.view, min_seconds_per_pixel(frame_step_seconds));
-    } else if runtime.pointer.is_down(PointerButton::Primary) {
-        update_pointer_action(pos, &project_rc.borrow(), runtime, viewport);
+        viewport.clamp(&mut runtime.view, min_seconds_per_pixel(step));
+    } else if drag.button == PointerButton::Primary {
+        update_pointer_action(drag, &project, runtime, viewport);
     }
 }
 
-pub(super) fn on_press(runtime: &mut Scene, button: PointerButton, pos: Vec2) {
-    let Some((viewport, _)) = active_viewport(runtime) else {
+pub(super) fn on_press(runtime: &mut Scene) {
+    let project_rc = runtime.project.clone();
+    let project = project_rc.borrow();
+    let Some((viewport, _, playhead)) = prepare_pointer(runtime, &project, None) else {
         return;
     };
-    let project_rc = runtime.project.clone();
-    let playhead = player_state::current_time(&runtime.player);
-    runtime.update_snapping(&project_rc.borrow(), playhead);
-    sync_hover(runtime, &project_rc.borrow());
-    match button {
-        PointerButton::Middle => runtime.view.begin_pan(pos.as_dvec2()),
+    let drag = *runtime
+        .pointer
+        .drag()
+        .expect("press must capture a pointer");
+    match drag.button {
+        PointerButton::Middle => runtime.view.begin_pan(drag.position.as_dvec2()),
         PointerButton::Primary => {
-            let project = project_rc.borrow();
-            begin_pointer_action(pos, &project, runtime, viewport);
+            begin_pointer_action(drag, &project, runtime, viewport);
             if matches!(
                 runtime.view.drag_mode,
                 DragMode::Item | DragMode::ResizeItem
             ) {
                 runtime.update_snapping(&project, playhead);
             }
-            update_pointer_action(pos, &project, runtime, viewport);
+            update_pointer_action(drag, &project, runtime, viewport);
         }
         PointerButton::Secondary => {}
     }
 }
 
-pub(super) fn on_release(
-    runtime: &mut Scene,
-    button: PointerButton,
-    pos: Vec2,
-    drag_moved: Option<bool>,
-) {
-    let Some((viewport, _)) = active_viewport(runtime) else {
+pub(super) fn on_release(runtime: &mut Scene, drag: PointerDrag<bool>) {
+    let pos = drag.position;
+    let project_rc = runtime.project.clone();
+    let Some((viewport, _, _)) = prepare_pointer(runtime, &project_rc.borrow(), Some(pos)) else {
         return;
     };
-    let project_rc = runtime.project.clone();
-    let playhead = player_state::current_time(&runtime.player);
-    runtime.update_snapping(&project_rc.borrow(), playhead);
-    sync_hover_at(
-        runtime,
-        &project_rc.borrow(),
-        runtime.pointer.hover_position().or(Some(pos)),
-    );
-    match button {
+    match drag.button {
         PointerButton::Middle => {
             if runtime.view.drag_mode == DragMode::MiddlePan {
                 runtime.view.drag_mode = DragMode::None;
@@ -229,20 +234,11 @@ pub(super) fn on_release(
             }
         }
         PointerButton::Primary => {
-            if let Some(moved) = drag_moved {
-                runtime.view.drag_moved |= moved;
-                update_pointer_action(pos, &project_rc.borrow(), runtime, viewport);
-            }
-            if std::mem::take(&mut runtime.touch.suppress_double_click_selection)
+            update_pointer_action(drag, &project_rc.borrow(), runtime, viewport);
+            let double_click = drag.state;
+            if double_click
                 && runtime.scrollbar_at(pos).is_none()
-                && let Some((key, duration)) = insert_caption_on_double_click(
-                    &project_rc,
-                    pos.x.into(),
-                    pos.y.into(),
-                    runtime.view,
-                    &runtime.snap_repository,
-                    runtime.default_visual_duration,
-                )
+                && let Some((key, duration)) = insert_caption_on_double_click(runtime, pos)
             {
                 set_timeline_selection(
                     &project_rc.borrow(),
@@ -261,7 +257,11 @@ pub(super) fn on_release(
         }
         PointerButton::Secondary => {}
     }
-    sync_hover(runtime, &project_rc.borrow());
+    sync_hover_at(
+        runtime,
+        &project_rc.borrow(),
+        runtime.pointer.hover_position(),
+    );
 }
 
 fn update_track_button_hover(runtime: &mut Scene, hovered: Option<TrackButtonId>) {
@@ -282,7 +282,9 @@ fn update_track_button_hover(runtime: &mut Scene, hovered: Option<TrackButtonId>
 }
 
 fn update_cut_preview(runtime: &mut Scene, project: &Project, x: f64, y: f64) {
-    if !runtime.cut_enabled || !matches!(runtime.view.drag_mode, DragMode::None | DragMode::Cut) {
+    if runtime.preferences.tools.get().cursor != CursorTool::Cut
+        || !matches!(runtime.view.drag_mode, DragMode::None | DragMode::Cut)
+    {
         runtime.drags.cut_preview = None;
         return;
     }
@@ -299,21 +301,14 @@ fn update_cut_preview(runtime: &mut Scene, project: &Project, x: f64, y: f64) {
     );
 }
 
-pub fn insert_caption_on_double_click(
-    project: &Rc<RefCell<Project>>,
-    x: f64,
-    y: f64,
-    view: TimelineViewState,
-    snap_repository: &SnapRepo,
-    default_duration: Time,
-) -> Option<(ItemKey, Time)> {
-    let mut project_state = project.borrow_mut();
+fn insert_caption_on_double_click(runtime: &Scene, pos: Vec2) -> Option<(ItemKey, Time)> {
+    let mut project_state = runtime.project.borrow_mut();
     let item_key = crate::caption_creation::insert(
         &mut project_state,
-        panko::DVec2::new(x, y),
-        view,
-        snap_repository,
-        default_duration,
+        pos.as_dvec2(),
+        runtime.view,
+        &runtime.snap_repository,
+        runtime.default_visual_duration(),
     )?;
     let duration = project_state.duration();
     crate::project::commit_edit(&project_state, "create-text-item-on-double-click");

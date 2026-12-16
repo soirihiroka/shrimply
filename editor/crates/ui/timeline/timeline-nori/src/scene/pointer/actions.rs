@@ -27,16 +27,15 @@ fn begin_cut(
 }
 
 pub(super) fn begin_pointer_action(
-    pos: Vec2,
+    drag: PointerDrag<bool>,
     project: &Project,
     runtime: &mut Scene,
     viewport: TrackViewport,
 ) {
+    let pos = drag.position;
+    let double_click = drag.state;
+    let tools = runtime.preferences.tools.get();
     let (x, y) = (f64::from(pos.x), f64::from(pos.y));
-    viewport.clamp(
-        &mut runtime.view,
-        min_seconds_per_pixel(frame_step_seconds(project)),
-    );
     runtime.view.begin_drag(x, y);
     runtime.clear_active_drags();
     runtime.cancel_scrollbars();
@@ -60,12 +59,12 @@ pub(super) fn begin_pointer_action(
         == Begin::Drag
     {
         DragMode::SliderMove
-    } else if runtime.touch.suppress_double_click_selection
+    } else if double_click
         && let Some(path) = crate::folded_sequence::hit_folded_item(project, runtime.view, x, y)
     {
         runtime.pending.sequence_toggle = Some(path);
         DragMode::None
-    } else if let Some(id) = track_button_at(project, runtime.view, x, y) {
+    } else if let Some(id) = runtime.controls.hovered {
         let response = runtime
             .controls
             .button_event(id, nori::button::Event::Pressed);
@@ -108,10 +107,10 @@ pub(super) fn begin_pointer_action(
             project,
             &runtime.selection,
             hit.key.clone(),
-            runtime.pointer.modifiers.ctrl,
+            runtime.pointer.modifiers.primary(),
             runtime.pointer.modifiers.shift,
         ) {
-            if runtime.cut_enabled {
+            if tools.cursor == CursorTool::Cut {
                 begin_cut(runtime, project, hit.key, x)
             } else {
                 runtime.drags.folded_drag = crate::folded_sequence::begin_drag(
@@ -138,27 +137,22 @@ pub(super) fn begin_pointer_action(
         if !selected_items.contains(&hit) {
             set_selection(project, &runtime.selection, vec![hit], Some(hit), true);
         }
-        runtime.drags.resize_drag = resize_drag_for_hit(
-            project,
-            &selected_items,
-            hit,
-            edge,
-            runtime.drag_collision_mode,
-        );
+        runtime.drags.resize_drag =
+            resize_drag_for_hit(project, &selected_items, hit, edge, tools.drag_collision);
         if runtime.drags.resize_drag.is_some() {
             runtime.pending.pause_playback = true;
             DragMode::ResizeItem
         } else {
             DragMode::None
         }
-    } else if runtime.cut_enabled {
+    } else if tools.cursor == CursorTool::Cut {
         if let Some(hit) = hit_item_at(project, runtime.view, x, y) {
             let address = selection_state::item_address(project, hit)
                 .expect("hit-tested root item must have an address");
             begin_cut(runtime, project, address, x)
         } else {
             runtime.drags.cut_preview = None;
-            if !runtime.pointer.modifiers.ctrl
+            if !runtime.pointer.modifiers.primary()
                 && !runtime.pointer.modifiers.shift
                 && let Some(gap) = hit_gap_at(project, runtime.view, x, y)
             {
@@ -174,7 +168,7 @@ pub(super) fn begin_pointer_action(
             project,
             &runtime.selection,
             address,
-            runtime.pointer.modifiers.ctrl,
+            runtime.pointer.modifiers.primary(),
             runtime.pointer.modifiers.shift,
         ) && let Some(group) = dragged_group_for_hit(
             project,
@@ -182,7 +176,7 @@ pub(super) fn begin_pointer_action(
             hit,
             runtime.view,
             x,
-            runtime.drag_collision_mode,
+            tools.drag_collision,
         ) {
             runtime.pending.pause_playback = true;
             runtime.drags.dragged_group = Some(group);
@@ -190,7 +184,7 @@ pub(super) fn begin_pointer_action(
         } else {
             DragMode::None
         }
-    } else if runtime.touch.suppress_double_click_selection {
+    } else if double_click {
         DragMode::None
     } else {
         let (time, cy) = snapped_selection_point(runtime, x, y);
@@ -199,7 +193,7 @@ pub(super) fn begin_pointer_action(
             end: time,
             start_y: cy,
             end_y: cy,
-            add_to_selection: runtime.pointer.modifiers.ctrl,
+            add_to_selection: runtime.pointer.modifiers.primary(),
             ignore_grouping: runtime.pointer.modifiers.shift,
         });
         DragMode::Select
@@ -207,19 +201,15 @@ pub(super) fn begin_pointer_action(
 }
 
 pub(super) fn update_pointer_action(
-    pos: Vec2,
+    drag: PointerDrag<bool>,
     project: &Project,
     runtime: &mut Scene,
     viewport: TrackViewport,
 ) {
-    let (x, y) = (f64::from(pos.x), f64::from(pos.y));
-    let (offset_x, offset_y) = (x - runtime.view.drag_start_x, y - runtime.view.drag_start_y);
-    if offset_x.abs().max(offset_y.abs()) > CLICK_DRAG_TOLERANCE {
-        runtime.view.drag_moved = true;
-    }
-    let min_spp = min_seconds_per_pixel(frame_step_seconds(project));
+    let [x, y] = drag.position.to_array().map(f64::from);
+    runtime.view.drag_moved = drag.moved;
     match runtime.view.drag_mode {
-        DragMode::None | DragMode::MiddlePan => {}
+        DragMode::None | DragMode::MiddlePan | DragMode::Cut => {}
         DragMode::Seek => {
             let pos_time = crate::math::time_at_x(runtime.view, x);
             runtime.pending.seek = Some(
@@ -236,15 +226,10 @@ pub(super) fn update_pointer_action(
                 selection.end = end;
                 selection.end_y = end_y;
             }
-            viewport.clamp(&mut runtime.view, min_spp);
         }
-        DragMode::Item if runtime.view.drag_moved => {
-            dragging::update(runtime, project, panko::DVec2::new(x, y));
-            viewport.clamp(&mut runtime.view, min_spp);
-        }
-        DragMode::Item => {}
-        DragMode::ResizeItem => {
-            dragging::update(runtime, project, panko::DVec2::new(x, y));
+        DragMode::Item if !drag.moved => {}
+        DragMode::Item | DragMode::ResizeItem => {
+            dragging::update(runtime, project, drag.position.as_dvec2());
         }
         DragMode::Transition => runtime.drags.transition.update(
             project,
@@ -253,20 +238,24 @@ pub(super) fn update_pointer_action(
             x,
             &runtime.snap_repository,
         ),
-        DragMode::Cut => update_cut_preview(runtime, project, x, y),
         DragMode::SliderMove => {
             runtime
                 .scroll
                 .horizontal
-                .drag_by(offset_x, |v| runtime.view.scroll_seconds = v);
-            viewport.clamp(&mut runtime.view, min_spp);
+                .drag_by(f64::from(drag.delta().x), |v| {
+                    runtime.view.scroll_seconds = v
+                });
+            viewport.clamp(
+                &mut runtime.view,
+                min_seconds_per_pixel(frame_step_seconds(project)),
+            );
         }
         DragMode::VerticalSliderMove => {
             if viewport.can_scroll_y() {
                 runtime
                     .scroll
                     .vertical
-                    .drag_by(offset_y, |v| runtime.view.scroll_y = v);
+                    .drag_by(f64::from(drag.delta().y), |v| runtime.view.scroll_y = v);
                 runtime
                     .view
                     .clamp_y(viewport.track_content_height, viewport.height);
@@ -294,7 +283,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
         select_track(
             &runtime.selection,
             pressed_key,
-            runtime.pointer.modifiers.ctrl,
+            runtime.pointer.modifiers.primary(),
             runtime.pointer.modifiers.shift,
         );
     }
@@ -307,10 +296,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
     }
     match runtime.view.drag_mode {
         DragMode::Select => {
-            let (end, end_y) = snapped_selection_point(runtime, x, y);
-            if let Some(mut selection) = runtime.view.selection {
-                selection.end = end;
-                selection.end_y = end_y;
+            if let Some(selection) = runtime.view.selection {
                 let project = runtime.project.borrow();
                 if runtime.view.drag_moved {
                     let context = crate::math::track_row_at_y(selection.start_y)
@@ -331,16 +317,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
             }
         }
         DragMode::Transition => {
-            let mut gesture = std::mem::take(&mut runtime.drags.transition);
-            if runtime.view.drag_moved {
-                gesture.update(
-                    &runtime.project.borrow(),
-                    &runtime.selection,
-                    runtime.view,
-                    x,
-                    &runtime.snap_repository,
-                );
-            }
+            let gesture = std::mem::take(&mut runtime.drags.transition);
             let mut project_state = runtime.project.borrow_mut();
             if let Some(applied) = gesture.finish(&mut project_state, runtime.view.drag_moved) {
                 project_state.normalize_clip_transitions();

@@ -13,7 +13,6 @@ use shrimply_property_model::timeline_value::{
 use uuid::Uuid;
 
 pub const KEYFRAME_CLIPBOARD_MARKER: &str = "shrimply keyframes";
-pub use shrimply_editor_state::preferences::timeline_snapping as graph_snapping;
 pub use shrimply_property_model::timeline_value::set_keyframes_enabled;
 
 #[derive(Clone)]

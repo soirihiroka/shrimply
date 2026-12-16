@@ -18,6 +18,41 @@ pub use shapes::*;
 pub use stabilization::*;
 pub use transform::*;
 
+/// One coordinate of a two-dimensional layout, and its perpendicular.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn perp(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+
+    pub fn coordinate(self, point: Vec2) -> f32 {
+        point[self.index()]
+    }
+
+    pub fn vector(self, along: f32, across: f32) -> Vec2 {
+        match self {
+            Self::Horizontal => Vec2::new(along, across),
+            Self::Vertical => Vec2::new(across, along),
+        }
+    }
+
+    pub fn available(self, bounds: Rect) -> f32 {
+        self.coordinate(bounds.size()).max(0.0)
+    }
+}
+
 /// Fit a nonempty raster into a square pixel bound, preserving its aspect ratio.
 pub fn fit_pixel_dimensions(size: [u32; 2], max_edge: u32) -> [u32; 2] {
     assert!(

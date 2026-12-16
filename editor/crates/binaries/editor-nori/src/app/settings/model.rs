@@ -13,7 +13,7 @@ pub struct Category {
     pub id: String,
     pub label: String,
     pub icon: String,
-    pub color: String,
+    pub color: Color,
 }
 
 pub struct PageLayout {
@@ -291,11 +291,11 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
                 id: format!("preferences:{}", page.id()),
                 label: page.title().into(),
                 icon: page.icon().into(),
-                color: page.color().into(),
+                color: page.color(),
             })
             .collect(),
         Page::Shortcuts(_) => {
-            use shrimply_editor_state::preferences::shortcuts::Scope;
+            use crate::app::shortcuts::Scope;
             document
                 .pages
                 .iter()
@@ -317,7 +317,7 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
                             name => name,
                         }
                         .into(),
-                        color: page.color.clone(),
+                        color: page.color,
                     }
                 })
                 .collect()

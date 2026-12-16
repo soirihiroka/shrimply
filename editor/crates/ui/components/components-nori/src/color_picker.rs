@@ -89,7 +89,7 @@ impl ColorPicker {
             PickerAction::Adjust(_) => {}
         }
     }
-    pub fn arrow(&mut self, axis: ColorSelection, key: &str) {
+    pub fn arrow(&mut self, axis: ColorSelection, key: nori::input::Key) {
         if let Some(value) = color_selection_key(self.draft, axis, key) {
             self.draft = value;
         }
@@ -222,7 +222,7 @@ impl ColorPicker {
                 };
                 let shadow = Color::<f32>::BLACK.alpha_multiply(0.35);
                 painter.circle_filled(center + Vec2::Y, THUMB, shadow);
-                painter.circle_filled(center, THUMB, Color::from_rgb8(235, 235, 235));
+                painter.circle_filled(center, THUMB, Color::LIGHT2);
                 painter.circle_stroke(
                     center,
                     THUMB,
@@ -357,7 +357,7 @@ fn draw_swatch<A: Copy + Eq + Hash, T: Theme>(
             let light =
                 30 * u32::from(color.r) + 59 * u32::from(color.g) + 11 * u32::from(color.b) > 12750;
             let ink = if light {
-                Color::<f32>::from(Color::from_rgb_u32(0x000006)).alpha_multiply(0.75)
+                Color::VIEW_FG_LIGHT
             } else {
                 Color::WHITE
             };
@@ -413,18 +413,16 @@ fn checker(p: &Painter<'_>, r: Rect, radius: f32) {
         static CACHE: std::cell::RefCell<Vec<((usize, usize), Path)>> = Default::default();
     }
     let side = CHECKER_SIZE as f32;
-    let light = CHECKER_LIGHT as f32;
-    let dark = CHECKER_DARK as f32;
     let cols = (r.width() / side).ceil() as usize;
     let rows = (r.height() / side).ceil() as usize;
     let canvas = p.canvas();
     canvas.save();
     canvas.clip_rect(ika_rect(r), p.corners(r, radius));
-    p.rect_filled(r, 0., Color::from_rgb(light, light, light));
+    p.rect_filled(r, 0., Color::LIGHT3);
     canvas.translate(r.min);
     CACHE.with_borrow_mut(|cache| {
         if let Some(pos) = cache.iter().position(|(key, _)| *key == (cols, rows)) {
-            p.path_filled(&cache[pos].1, Color::from_rgb(dark, dark, dark));
+            p.path_filled(&cache[pos].1, Color::LIGHT4);
             return;
         }
         let mut path = Path::builder();
@@ -440,7 +438,7 @@ fn checker(p: &Painter<'_>, r: Rect, radius: f32) {
             }
         }
         let built = path.build();
-        p.path_filled(&built, Color::from_rgb(dark, dark, dark));
+        p.path_filled(&built, Color::LIGHT4);
         if cache.len() >= 8 {
             cache.remove(0);
         }

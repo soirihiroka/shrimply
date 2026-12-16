@@ -694,12 +694,10 @@ fn draw_sidebar_page(
     grouped: bool,
 ) {
     let page = &panel.pages[index];
-    let mut item = nori_ui::SidebarItem::new(&page.label, Action::Choice(index), &page.icon)
+    let item = nori_ui::SidebarItem::new(&page.label, Action::Choice(index), &page.icon)
         .selected(!compact && page.page == panel.category)
-        .grouped(grouped);
-    if let Some(base) = panko::parse_css_color(&page.color) {
-        item = item.accent(base);
-    }
+        .grouped(grouped)
+        .accent(panko::Color::from_srgba(page.color.to_array()));
     ui.draw(item, slot);
 }
 

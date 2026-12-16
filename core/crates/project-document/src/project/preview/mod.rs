@@ -1,20 +1,18 @@
 use std::any::Any;
 
 use panko::{Mat3, Vec2, Vec3};
-pub use shrimply_paint_edit_nori::{
-    DEFAULT_PAINT_ERASER_SCALE, PAINT_PREVIEW_FACET, PAINT_PREVIEW_STATE, PaintPreviewState,
-};
+pub use shrimply_paint_edit_nori::{PAINT_PREVIEW_FACET, PaintPreviewState};
 use shrimply_paint_edit_nori::{
     PaintOnionFrame, PaintPreviewRender, ResolvedPathOffset, ResolvedShakyPath,
     preview_provider as paint_preview_provider, resolve_onion_frame,
 };
 use shrimply_preview_provider_nori::drawing::CanvasOperation;
+use shrimply_preview_provider_nori::math::{angle_delta_degrees, inverse_point};
 use shrimply_preview_provider_nori::{
-    Color, Cursor, CursorUpdate, Modifiers, PointerButton, PointerEvent, PreviewBuilder,
-    PreviewCanvas, PreviewContext, PreviewEditOutcome, PreviewEditSink, PreviewExtensionKey,
-    PreviewItemGeometry, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
-    PreviewViewport, Rect, SnapProvider2d, SnapScene, SnapTarget2d, draw_control_line,
-    draw_control_rect, draw_keypoint,
+    Color, DragPreview, DragProvider, PreviewBuilder, PreviewCanvas, PreviewContext,
+    PreviewItemGeometry, PreviewProvider, PreviewTarget, PreviewViewport, Rect, SnapProvider2d,
+    SnapScene, SnapTarget2d, draw_control_line, draw_control_rect, draw_keypoint, editable,
+    target_mut,
 };
 use shrimply_property_model::timeline_value::{
     CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe,
@@ -24,7 +22,6 @@ use uuid::Uuid;
 
 use super::{PaintDrawingKeyframe, PaintItem, Project, Time, VisualItem, VisualSource};
 
-pub(super) const SHADOW_CONTROL_COLOR: Color = Color::new(0.86, 0.31, 1.0, 1.0);
 pub(super) const UNIT_SQUARE_CORNERS: [Vec2; 4] = [
     Vec2::new(-0.5, -0.5),
     Vec2::new(0.5, -0.5),
@@ -47,23 +44,8 @@ pub(super) fn decorated_bounds(
         .union(bounds.outset(padding.max(Vec2::ZERO)))
 }
 
-pub(super) fn target_mut<T: 'static>(
-    edits: &mut dyn PreviewEditSink,
-    target: PreviewTarget,
-) -> &mut T {
-    edits
-        .target_mut(target)
-        .downcast_mut::<T>()
-        .expect("preview target has the wrong type")
-}
-
 pub(super) fn screen_map(geometry: PreviewItemGeometry, context: &dyn PreviewContext) -> Mat3 {
     context.viewport().canvas_to_screen * geometry.local_to_canvas
-}
-
-pub(super) fn invert_mat3(map: Mat3) -> Option<Mat3> {
-    let det = map.determinant();
-    (det.is_finite() && det.abs() > f32::EPSILON).then(|| map.inverse())
 }
 
 pub(super) fn screen_to_local(
@@ -71,14 +53,7 @@ pub(super) fn screen_to_local(
     context: &dyn PreviewContext,
     point: Vec2,
 ) -> Option<Vec2> {
-    let local = invert_mat3(screen_map(geometry, context))?.transform_point2(point);
-    local.is_finite().then_some(local)
-}
-
-pub(super) fn angle_delta_degrees(center: Vec2, start: Vec2, current: Vec2) -> f32 {
-    let a = start - center;
-    let b = current - center;
-    (b.y.atan2(b.x) - a.y.atan2(a.x)).to_degrees()
+    inverse_point(screen_map(geometry, context), point)
 }
 
 pub(super) fn shadow_offset(
@@ -139,7 +114,7 @@ impl AppearanceControls {
         map: Mat3,
         content_bounds: Rect,
         rotation_degrees: f32,
-        footprint_color: Color,
+        footprint_alpha: f32,
         require_positive_footprint: bool,
     ) {
         let pad = Vec2::splat(self.outline_width);
@@ -154,6 +129,7 @@ impl AppearanceControls {
         );
         let offset = self.shadow_offset(rotation_degrees);
         let footprint = self.shadow_width + self.shadow_blur;
+        let shadow_color = Color::PURPLE2;
         let center = map.transform_point2(content_bounds.center());
         let shadow = map.transform_point2(content_bounds.center() + offset);
         if !require_positive_footprint || footprint > 0.0 {
@@ -165,11 +141,11 @@ impl AppearanceControls {
                     min: content_bounds.min + offset - pad,
                     max: content_bounds.max + offset + pad,
                 },
-                footprint_color,
+                shadow_color.with_alpha(footprint_alpha),
             );
         }
-        draw_control_line(painter, center, shadow, SHADOW_CONTROL_COLOR);
-        draw_keypoint(painter, shadow, SHADOW_CONTROL_COLOR);
+        draw_control_line(painter, center, shadow, shadow_color);
+        draw_keypoint(painter, shadow, shadow_color);
     }
 
     pub(super) fn drag_shadow(
@@ -202,140 +178,6 @@ impl AppearanceControls {
             }
         }
         changed
-    }
-}
-
-pub(super) fn edit_outcome(changed: bool, committed: bool) -> PreviewEditOutcome {
-    let refresh = PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR;
-    if !changed {
-        PreviewEditOutcome::UNCHANGED
-    } else if committed {
-        PreviewEditOutcome::committed(refresh)
-    } else {
-        PreviewEditOutcome::live(refresh)
-    }
-}
-
-pub(super) trait DragPreview {
-    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext);
-    fn hover(
-        &mut self,
-        point: Vec2,
-        modifiers: Modifiers,
-        context: &dyn PreviewContext,
-    ) -> (Option<Cursor>, bool);
-    fn leave(&mut self) -> Option<PreviewResponse> {
-        Some(PreviewResponse {
-            cursor: CursorUpdate::Clear,
-            ..PreviewResponse::IGNORED
-        })
-    }
-    fn begin(
-        &mut self,
-        point: Vec2,
-        button: PointerButton,
-        modifiers: Modifiers,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> Option<(Cursor, bool)>;
-    fn drag(
-        &mut self,
-        point: Vec2,
-        modifiers: Modifiers,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> bool;
-    fn end(&mut self, point: Vec2, context: &dyn PreviewContext) -> PreviewResponse;
-    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse;
-}
-
-pub(super) struct DragProvider<P>(pub(super) P);
-
-pub(super) fn cancel_snapshot<T: 'static>(
-    edits: &mut dyn PreviewEditSink,
-    target: PreviewTarget,
-    snapshot: Option<T>,
-    changed: bool,
-    redraw: bool,
-) -> PreviewResponse {
-    if changed {
-        *target_mut::<T>(edits, target) = snapshot.expect("changed drag has a snapshot");
-    }
-    finish_drag_response(changed, false, redraw)
-}
-
-impl<P: DragPreview> PreviewProvider for DragProvider<P> {
-    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
-        self.0.draw(painter, context);
-    }
-
-    fn on_pointer(
-        &mut self,
-        event: PointerEvent<'_>,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        match event {
-            PointerEvent::Hover(input) => {
-                let (cursor, redraw) =
-                    self.0
-                        .hover(input.sample.position, input.modifiers, context);
-                PreviewResponse {
-                    handled: cursor.is_some(),
-                    redraw,
-                    cursor: cursor.map_or(CursorUpdate::Clear, CursorUpdate::Set),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
-            }
-            PointerEvent::Leave => self.0.leave().unwrap_or(PreviewResponse::IGNORED),
-            PointerEvent::Begin(input) => {
-                let Some((cursor, redraw)) = self.0.begin(
-                    input.sample.position,
-                    input.button,
-                    input.modifiers,
-                    context,
-                    edits,
-                ) else {
-                    return PreviewResponse::IGNORED;
-                };
-                PreviewResponse {
-                    handled: true,
-                    redraw,
-                    cursor: CursorUpdate::Set(cursor),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
-            }
-            PointerEvent::Samples { input, samples } => {
-                let point = samples
-                    .last()
-                    .map_or(input.sample.position, |sample| sample.position);
-                let changed = self.0.drag(point, input.modifiers, context, edits);
-                PreviewResponse::edited(edit_outcome(changed, false))
-            }
-            PointerEvent::End(input) => self.0.end(input.sample.position, context),
-            PointerEvent::Cancel => self.0.cancel(edits),
-            _ => PreviewResponse::IGNORED,
-        }
-    }
-}
-
-pub(super) fn editable<T: TimelineValueType>(value: &TimelineValue<T>) -> bool {
-    !value
-        .expression
-        .as_ref()
-        .is_some_and(|expression| expression.enabled)
-}
-
-pub(super) fn finish_drag_response(
-    changed: bool,
-    committed: bool,
-    redraw: bool,
-) -> PreviewResponse {
-    PreviewResponse {
-        handled: true,
-        redraw,
-        cursor: CursorUpdate::Clear,
-        edit: edit_outcome(changed, committed),
     }
 }
 
@@ -394,7 +236,12 @@ pub use alpha_mask::{
     COMPOSITING_FACET as COMPOSITING_ALPHA_MASK_PREVIEW_FACET,
     MODIFIER_FACET as MODIFIER_ALPHA_MASK_PREVIEW_FACET,
 };
-pub use scene_3d::{TRACKED_CAMERA_PREVIEW, TrackedCameraPreview};
+pub use scene_3d::TrackedCameraPreview;
+
+pub struct PreviewInputs<'a> {
+    pub paint: Option<&'a shrimply_paint_edit_nori::PaintTools>,
+    pub tracked_camera: Option<TrackedCameraPreview>,
+}
 pub use shape::{
     APPEARANCE_FACET as SHAPE_APPEARANCE_PREVIEW_FACET,
     CONTENT_FACET as SHAPE_CONTENT_PREVIEW_FACET,
@@ -435,10 +282,6 @@ impl<B: PreviewBuilder> PreviewContext for LocalTimeBuilder<'_, B> {
     fn snapping(&self) -> Option<&SnapScene> {
         self.base.snapping()
     }
-
-    fn extension(&self, target: PreviewTarget, key: PreviewExtensionKey) -> Option<&dyn Any> {
-        self.base.extension(target, key)
-    }
 }
 
 impl<B: PreviewBuilder> PreviewBuilder for LocalTimeBuilder<'_, B> {
@@ -459,9 +302,7 @@ fn resolved_paint_modifiers(
     Vec<ResolvedShakyPath>,
     Vec<CanvasOperation>,
 ) {
-    use shrimply_visual_modifiers::{
-        ModifierEffect, VectorModifierEffect as V, repeat::RepeatOffsetAxis,
-    };
+    use shrimply_visual_modifiers::{ModifierEffect, VectorModifierEffect as V};
     let (mut path_offsets, mut shaky_paths, mut canvas_operations) =
         (Vec::new(), Vec::new(), Vec::new());
     for modifier in item.modifiers.iter().filter(|m| m.enabled) {
@@ -471,22 +312,12 @@ fn resolved_paint_modifiers(
         match &**effect {
             V::Transform(e) => {
                 canvas_operations.push(CanvasOperation::Transform(
-                    panko_geometry::ResolvedTransform2D {
-                        position: builder.resolve(e.position()),
-                        anchor: builder.resolve(e.anchor()),
-                        scale: builder.resolve(e.scale()),
-                        shear: builder.resolve(e.shear()),
-                        rotation_degrees: builder.resolve(e.rotation_degrees()),
-                    }
-                    .matrix(),
+                    builder.resolve_transform(&e.transform).matrix(),
                 ));
             }
             V::Repeat(e) => {
-                let offset = builder.resolve(&e.row_offset);
-                let row_offset = match builder.resolve(&e.row_offset_axis) {
-                    RepeatOffsetAxis::X => Vec2::new(offset, 0.0),
-                    RepeatOffsetAxis::Y => Vec2::new(0.0, offset),
-                };
+                let axis = panko_geometry::Axis::from(builder.resolve(&e.row_offset_axis));
+                let row_offset = axis.vector(builder.resolve(&e.row_offset), 0.);
                 canvas_operations.push(CanvasOperation::Repeat {
                     copies_x: builder.resolve(&e.copies_x).round().max(1.0) as u32,
                     copies_y: builder.resolve(&e.copies_y).round().max(1.0) as u32,
@@ -609,6 +440,7 @@ impl VisualItem {
         &self,
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
+        inputs: PreviewInputs<'_>,
     ) -> Option<Box<dyn PreviewProvider>> {
         if !self.owns_preview_target(target) {
             return None;
@@ -625,7 +457,7 @@ impl VisualItem {
                     )
             }))
         {
-            return scene_3d::provider(self, target, builder);
+            return scene_3d::provider(self, target, builder, inputs.tracked_camera);
         }
         let geometry = self.preview_geometry(builder)?;
         if target.owner_id() == self.id {
@@ -668,6 +500,7 @@ impl VisualItem {
                         onion_frames,
                         target,
                         builder,
+                        inputs.paint?,
                     ))
                 }
                 (_, COMPOSITING_ALPHA_MASK_PREVIEW_FACET) => alpha_mask::provider(

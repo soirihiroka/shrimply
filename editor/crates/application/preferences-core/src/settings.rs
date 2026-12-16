@@ -43,7 +43,7 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Setting
             "project",
             "Settings",
             "sliders-symbolic",
-            "#455DA5",
+            panko::Color::ACCENT_BLUE,
             &[
                 ("Frame Rate", &["FPS"]),
                 ("Resolution", &["width", "height", "canvas"]),
@@ -54,7 +54,7 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Setting
             "info",
             "Info",
             "dialog-information-symbolic",
-            "#336AC6",
+            panko::Color::ACCENT_BLUE,
             &[
                 ("Tracks", &[]),
                 ("Duration", &[]),
@@ -67,7 +67,7 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Setting
             "history",
             "History",
             "document-open-recent-symbolic",
-            "#7651A6",
+            panko::Color::ACCENT_PURPLE,
             Vec::new(),
         ));
     }

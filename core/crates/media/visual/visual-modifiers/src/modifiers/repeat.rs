@@ -13,6 +13,15 @@ step_enum! {
     }
 }
 
+impl From<RepeatOffsetAxis> for panko_geometry::Axis {
+    fn from(axis: RepeatOffsetAxis) -> Self {
+        match axis {
+            RepeatOffsetAxis::X => Self::Horizontal,
+            RepeatOffsetAxis::Y => Self::Vertical,
+        }
+    }
+}
+
 shrimply_property_model::define_modifier! {
     #[serde(default)]
     pub struct RepeatModifier("Repeat", ["copies", "duplicate", "clone", "tile", "array"]) {
@@ -32,24 +41,19 @@ impl RepeatModifier {
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
     ) -> Option<Box<dyn PreviewProvider>> {
-        preview::spokes_preview(
-            self,
+        preview::spokes_preview::<Self, _, _>(
             target,
             builder,
             (
                 builder.resolve(&self.step),
                 builder.resolve(&self.row_offset),
-                builder.resolve(&self.row_offset_axis),
+                panko_geometry::Axis::from(builder.resolve(&self.row_offset_axis)),
                 [
                     preview::editable(&self.step),
                     preview::editable(&self.row_offset),
                 ],
             ),
             |&(step, row_offset, axis, editable), _| {
-                let row = match axis {
-                    RepeatOffsetAxis::X => panko::Vec2::X * row_offset,
-                    RepeatOffsetAxis::Y => panko::Vec2::Y * row_offset,
-                };
                 [
                     Spoke {
                         offset: step,
@@ -58,7 +62,7 @@ impl RepeatModifier {
                         editable: editable[0],
                     },
                     Spoke {
-                        offset: row,
+                        offset: axis.vector(row_offset, 0.),
                         color: preview::SECONDARY_COLOR,
                         cursor: Cursor::Move,
                         editable: editable[1],
@@ -73,11 +77,7 @@ impl RepeatModifier {
                     }
                     changed
                 } else {
-                    let v = if *axis == RepeatOffsetAxis::X {
-                        delta.x
-                    } else {
-                        delta.y
-                    };
+                    let v = axis.coordinate(delta);
                     let changed = preview::set_scalar(&mut modifier.row_offset, time, v);
                     if changed {
                         *row_offset = v;

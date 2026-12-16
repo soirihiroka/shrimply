@@ -1,37 +1,31 @@
 use panko::{Mat3, Vec2};
-use shrimply_preview_provider_nori::{
-    BOUNDS_HANDLES, Color, Cursor, CursorUpdate, PointerEvent, PointerInput, PreviewBuilder,
-    PreviewCanvas, PreviewContext, PreviewEditOutcome, PreviewEditSink, PreviewFacetKey,
-    PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget, Rect,
-};
 pub use shrimply_preview_provider_nori::{
     BoundsHandle as Handle, bounds_handle_cursor as resize_cursor,
     bounds_handle_position as handle_point, draw_anchor, draw_bounds_handles,
     draw_control_line as draw_line, draw_control_polyline as draw_polyline,
-    draw_control_rect as draw_rect, draw_keypoint as draw_handle, draw_rotation_handle,
+    draw_control_rect as draw_rect, draw_keypoint as draw_handle, draw_rotation_handle, editable,
     hit_bounds_handle, hit_keypoint as hit, rotation_handle_segment, selection_color,
 };
+use shrimply_preview_provider_nori::{
+    Color, Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
+    PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewProvider,
+    PreviewTarget, Rect, math::inverse_point, target_mut,
+};
+use shrimply_preview_provider_nori::{Gesture, Overlay, Resizable};
 use shrimply_property_model::timeline_value::{
     CurveEditPolicy, CurveKeyframeInsert, Time, TimelineCurveKeyframe, TimelineValue,
     TimelineValueType, edit_curve_value,
 };
-use uuid::Uuid;
+use std::{cell::Cell, rc::Rc};
 
-pub const PRIMARY_COLOR: Color = Color::new(0.35, 0.82, 1.0, 1.0);
-pub const SECONDARY_COLOR: Color = Color::new(1.0, 0.82, 0.24, 1.0);
-pub const TERTIARY_COLOR: Color = Color::new(0.75, 0.45, 1.0, 1.0);
+pub const PRIMARY_COLOR: Color = Color::BLUE2;
+pub const SECONDARY_COLOR: Color = Color::YELLOW3;
+pub const TERTIARY_COLOR: Color = Color::PURPLE2;
 pub const MODIFIER_PREVIEW_FACET: PreviewFacetKey = PreviewFacetKey::new("modifier-controls");
 const ANGLE_HANDLE_DISTANCE: f32 = 48.0;
 
 pub fn is_target(target: PreviewTarget) -> bool {
     target.facet() == MODIFIER_PREVIEW_FACET
-}
-
-pub fn editable<T: TimelineValueType>(value: &TimelineValue<T>) -> bool {
-    !value
-        .expression
-        .as_ref()
-        .is_some_and(|expression| expression.enabled)
 }
 
 pub fn screen_map(target: PreviewTarget, context: &dyn PreviewContext) -> Option<(Mat3, Vec2)> {
@@ -45,15 +39,6 @@ pub fn screen_map(target: PreviewTarget, context: &dyn PreviewContext) -> Option
     ))
 }
 
-pub fn inverse_point(map: Mat3, point: Vec2) -> Option<Vec2> {
-    let det = map.determinant();
-    if !det.is_finite() || det.abs() <= f32::EPSILON {
-        return None;
-    }
-    let point = map.inverse().transform_point2(point);
-    point.is_finite().then_some(point)
-}
-
 pub fn normalized_point(map: Mat3, size: Vec2, screen: Vec2) -> Option<Vec2> {
     inverse_point(map, screen).map(|p| (p / size.max(Vec2::ONE)).clamp(Vec2::ZERO, Vec2::ONE))
 }
@@ -61,139 +46,6 @@ pub fn normalized_point(map: Mat3, size: Vec2, screen: Vec2) -> Option<Vec2> {
 pub fn item_contains(map: Mat3, size: Vec2, screen: Vec2) -> bool {
     inverse_point(map, screen)
         .is_some_and(|local| local.cmpge(Vec2::ZERO).all() && local.cmple(size).all())
-}
-
-pub fn edit_response(changed: bool, commit: bool) -> PreviewResponse {
-    if !changed {
-        return PreviewResponse::handled();
-    }
-    let refresh = PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR;
-    PreviewResponse::edited(if commit {
-        PreviewEditOutcome::committed(refresh)
-    } else {
-        PreviewEditOutcome::live(refresh)
-    })
-}
-
-pub fn hover_cursor(cursor: Cursor) -> PreviewResponse {
-    PreviewResponse {
-        handled: true,
-        redraw: false,
-        cursor: CursorUpdate::Set(cursor),
-        edit: PreviewEditOutcome::UNCHANGED,
-    }
-}
-
-pub fn target_mut<'a, M: 'static>(
-    edits: &'a mut dyn PreviewEditSink,
-    target: PreviewTarget,
-) -> &'a mut M {
-    edits
-        .target_mut(target)
-        .downcast_mut::<M>()
-        .expect("modifier preview target has wrong type")
-}
-
-pub fn cancel<M: Clone + 'static>(
-    edits: &mut dyn PreviewEditSink,
-    target: PreviewTarget,
-    original: &M,
-    changed: &mut bool,
-) -> PreviewResponse {
-    if *changed {
-        *target_mut(edits, target) = original.clone();
-    }
-    edit_response(std::mem::take(changed), false)
-}
-
-pub trait DragController<M>: 'static {
-    type Drag: Copy;
-
-    fn draw(&self, painter: &PreviewCanvas, context: &dyn PreviewContext);
-    fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<(Self::Drag, Cursor)>;
-    fn drag(
-        &mut self,
-        drag: Self::Drag,
-        input: &PointerInput,
-        modifier: &mut M,
-        time: Time,
-    ) -> Option<bool>;
-
-    fn begin_response(&self, _cursor: Cursor) -> PreviewResponse {
-        PreviewResponse::handled()
-    }
-}
-
-struct DragPreview<M, C: DragController<M>> {
-    target: PreviewTarget,
-    snapshot: M,
-    controller: C,
-    active: Option<C::Drag>,
-    changed: bool,
-}
-
-pub fn drag_preview<M: Clone + 'static, C: DragController<M>>(
-    modifier: &M,
-    target: PreviewTarget,
-    controller: C,
-) -> Option<Box<dyn PreviewProvider>> {
-    Some(Box::new(DragPreview {
-        target,
-        snapshot: modifier.clone(),
-        controller,
-        active: None,
-        changed: false,
-    }))
-}
-
-impl<M: Clone + 'static, C: DragController<M>> PreviewProvider for DragPreview<M, C> {
-    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
-        self.controller.draw(painter, context);
-    }
-
-    fn on_pointer(
-        &mut self,
-        event: PointerEvent<'_>,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        let time = edits.keyframe_time();
-        match event {
-            PointerEvent::Hover(input) => self
-                .controller
-                .hit(input.sample.position, context)
-                .map_or(PreviewResponse::IGNORED, |(_, cursor)| hover_cursor(cursor)),
-            PointerEvent::Begin(input) => {
-                let Some((drag, cursor)) = self.controller.hit(input.sample.position, context)
-                else {
-                    return PreviewResponse::IGNORED;
-                };
-                self.active = Some(drag);
-                self.controller.begin_response(cursor)
-            }
-            PointerEvent::Samples { input, .. } => {
-                let Some(drag) = self.active else {
-                    return PreviewResponse::IGNORED;
-                };
-                let Some(changed) =
-                    self.controller
-                        .drag(drag, &input, target_mut::<M>(edits, self.target), time)
-                else {
-                    return PreviewResponse::IGNORED;
-                };
-                self.changed |= changed;
-                edit_response(changed, false)
-            }
-            PointerEvent::End(_) if self.active.take().is_some() => {
-                edit_response(std::mem::take(&mut self.changed), true)
-            }
-            PointerEvent::Cancel => {
-                self.active = None;
-                cancel(edits, self.target, &self.snapshot, &mut self.changed)
-            }
-            _ => PreviewResponse::IGNORED,
-        }
-    }
 }
 
 pub fn static_rect(map: Mat3, size: Vec2) -> Box<dyn PreviewProvider> {
@@ -207,120 +59,8 @@ pub fn static_rect(map: Mat3, size: Vec2) -> Box<dyn PreviewProvider> {
                 selection_color(),
             );
         }
-        fn on_pointer(
-            &mut self,
-            _event: PointerEvent<'_>,
-            _context: &dyn PreviewContext,
-            _edits: &mut dyn PreviewEditSink,
-        ) -> PreviewResponse {
-            PreviewResponse::IGNORED
-        }
     }
     Box::new(StaticRectPreview(map, size))
-}
-
-pub struct PromptPoint<L> {
-    pub id: Uuid,
-    pub pos: Vec2,
-    pub meta: L,
-    pub editable: bool,
-}
-
-impl<L> PromptPoint<L> {
-    pub fn from_items<T>(
-        items: &[T],
-        mut extract: impl FnMut(&T) -> (Uuid, &TimelineValue<Vec2>, L),
-        mut resolve: impl FnMut(&TimelineValue<Vec2>) -> Vec2,
-    ) -> Vec<Self> {
-        items
-            .iter()
-            .map(|item| {
-                let (id, pos, meta) = extract(item);
-                Self {
-                    id,
-                    pos: resolve(pos),
-                    meta,
-                    editable: editable(pos),
-                }
-            })
-            .collect()
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct CanvasPromptSurface {
-    pub item_map: Mat3,
-    pub item_size: Vec2,
-    pub canvas_map: Mat3,
-    pub canvas_size: Vec2,
-}
-
-impl CanvasPromptSurface {
-    pub fn from_builder(target: PreviewTarget, builder: &impl PreviewBuilder) -> Option<Self> {
-        let (item_map, item_size) = screen_map(target, builder)?;
-        let viewport = builder.viewport();
-        Some(Self {
-            item_map,
-            item_size,
-            canvas_map: viewport.canvas_to_screen,
-            canvas_size: viewport.canvas_size,
-        })
-    }
-
-    pub fn draw_bounds(&self, painter: &PreviewCanvas) {
-        draw_rect(
-            painter,
-            self.item_map,
-            Rect::from_min_size(Vec2::ZERO, self.item_size),
-            selection_color(),
-        );
-    }
-
-    pub fn draw_points<L>(
-        &self,
-        painter: &PreviewCanvas,
-        points: &[PromptPoint<L>],
-        color: impl Fn(&L) -> Color,
-    ) {
-        for p in points {
-            draw_handle(painter, self.to_screen(p.pos), color(&p.meta));
-        }
-    }
-
-    pub fn hit_points<L>(&self, screen: Vec2, points: &[PromptPoint<L>]) -> Option<Uuid> {
-        points
-            .iter()
-            .find_map(|p| (p.editable && self.hit_point(screen, p.pos)).then_some(p.id))
-    }
-
-    pub fn to_screen(&self, normalized: Vec2) -> Vec2 {
-        self.canvas_map
-            .transform_point2(normalized * self.canvas_size)
-    }
-
-    pub fn clamped_point(&self, screen: Vec2) -> Option<Vec2> {
-        normalized_point(self.canvas_map, self.canvas_size, screen)
-    }
-
-    pub fn prompt_point(&self, screen: Vec2) -> Option<Vec2> {
-        item_contains(self.item_map, self.item_size, screen)
-            .then(|| self.clamped_point(screen))
-            .flatten()
-    }
-
-    pub fn hit_point(&self, screen: Vec2, normalized: Vec2) -> bool {
-        hit(screen, self.to_screen(normalized))
-    }
-
-    pub fn hover(&self, screen: Vec2, hit_existing: bool) -> PreviewResponse {
-        if hit_existing {
-            hover_cursor(Cursor::Move)
-        } else if self.prompt_point(screen).is_some() {
-            hover_cursor(Cursor::Crosshair)
-        } else {
-            PreviewResponse::IGNORED
-        }
-    }
 }
 
 pub struct BoundsEdges<M, S> {
@@ -328,7 +68,7 @@ pub struct BoundsEdges<M, S> {
     pub get: fn(&M) -> [&TimelineValue<f32>; 4],
     pub get_mut: fn(&mut M) -> [&mut TimelineValue<f32>; 4],
     pub rect: fn(S, [f32; 4], Vec2) -> Rect,
-    pub update: fn(S, Handle, [f32; 4], Vec2, Vec2) -> [f32; 4],
+    pub update: fn(S, Handle, [f32; 4], Rect, Vec2) -> [f32; 4],
 }
 
 pub fn bounds_edges<M: Clone + 'static, S: Copy + 'static>(
@@ -339,64 +79,73 @@ pub fn bounds_edges<M: Clone + 'static, S: Copy + 'static>(
 ) -> Option<Box<dyn PreviewProvider>> {
     let (map, size) = screen_map(target, builder)?;
     let fields = (spec.get)(modifier);
-    struct BoundsCtrl<M, S> {
-        map: Mat3,
-        size: Vec2,
-        values: [f32; 4],
-        editable: [bool; 4],
-        spec: BoundsEdges<M, S>,
-    }
-    impl<M: 'static, S: Copy + 'static> DragController<M> for BoundsCtrl<M, S> {
-        type Drag = (Handle, [f32; 4]);
-        fn draw(&self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
-            let color = selection_color();
-            let rect = (self.spec.rect)(self.spec.state, self.values, self.size);
-            draw_rect(painter, self.map, rect, color);
-            draw_bounds_handles(painter, self.map, rect, color);
-        }
-        fn hit(&self, point: Vec2, _context: &dyn PreviewContext) -> Option<(Self::Drag, Cursor)> {
-            let rect = (self.spec.rect)(self.spec.state, self.values, self.size);
-            BOUNDS_HANDLES.into_iter().find_map(|handle| {
-                let (x, y) = handle.axes();
-                let editable = (x == 0 || self.editable[if x < 0 { 3 } else { 1 }])
-                    && (y == 0 || self.editable[if y < 0 { 0 } else { 2 }]);
-                (editable && hit(point, self.map.transform_point2(handle_point(handle, rect))))
-                    .then_some(((handle, self.values), resize_cursor(handle)))
-            })
-        }
-        fn begin_response(&self, cursor: Cursor) -> PreviewResponse {
-            hover_cursor(cursor)
-        }
-        fn drag(
-            &mut self,
-            (handle, start): Self::Drag,
-            input: &PointerInput,
-            modifier: &mut M,
-            time: Time,
-        ) -> Option<bool> {
-            let local = inverse_point(self.map, input.sample.position)?;
-            let values = (self.spec.update)(self.spec.state, handle, start, local, self.size);
-            let mut changed = false;
-            for (edge, value) in (self.spec.get_mut)(modifier).into_iter().zip(values) {
-                changed |= set_scalar(edge, time, value);
-            }
-            if changed {
-                self.values = values;
-            }
-            Some(changed)
-        }
-    }
-    drag_preview(
-        modifier,
-        target,
-        BoundsCtrl {
-            map,
-            size,
-            values: fields.map(|field| builder.resolve(field)),
-            editable: fields.map(editable),
-            spec,
+    let values = Rc::new(Cell::new(fields.map(|field| builder.resolve(field))));
+    let edges = fields.map(editable);
+    let current = values.clone();
+    let get_mut = spec.get_mut;
+    let mut overlay = Overlay::default();
+    overlay.resizable(
+        move || {
+            let mut view = Resizable::new(map, (spec.rect)(spec.state, current.get(), size));
+            view.edges = edges;
+            Some(view)
         },
-    )
+        selection_color,
+        move |view, handle| {
+            let start = values.get();
+            let values = values.clone();
+            Gesture::drag(move |modifier, time, _, screen| {
+                let Some(local) = inverse_point(map, screen) else {
+                    return false;
+                };
+                let bounds = view.resized(handle, local);
+                let next = (spec.update)(spec.state, handle, start, bounds, size);
+                let mut changed = false;
+                for ((edge, value), previous) in
+                    get_mut(modifier).into_iter().zip(next).zip(values.get())
+                {
+                    if value != previous {
+                        changed |= set_scalar(edge, time, value);
+                    }
+                }
+                if changed {
+                    values.set(next);
+                }
+                changed
+            })
+        },
+    );
+    Some(Box::new(DragProvider::new(target, overlay)))
+}
+
+pub fn canvas_overlay<M: 'static>(
+    target: PreviewTarget,
+    builder: &impl PreviewBuilder,
+    bind: impl Fn(Vec2, PointerInput) -> Gesture<M> + 'static,
+) -> Option<(Overlay<Gesture<M>>, Mat3)> {
+    let (item, size) = screen_map(target, builder)?;
+    let viewport = builder.viewport();
+    let map = viewport.canvas_to_screen * Mat3::from_scale(viewport.canvas_size);
+    let mut overlay = Overlay::default();
+    overlay.layer(
+        move |canvas| {
+            draw_rect(
+                canvas,
+                item,
+                Rect::from_min_size(Vec2::ZERO, size),
+                selection_color(),
+            )
+        },
+        move |input| {
+            let screen = input.sample.position;
+            if !item_contains(item, size, screen) {
+                return None;
+            }
+            Some((normalized_point(map, Vec2::ONE, screen)?, Cursor::Crosshair))
+        },
+        bind,
+    );
+    Some((overlay, map))
 }
 
 pub fn center_point<M: Clone + 'static>(
@@ -411,50 +160,49 @@ pub fn center_point<M: Clone + 'static>(
         return None;
     }
     let (map, size) = screen_map(target, builder)?;
-    struct CenterCtrl<M> {
-        map: Mat3,
-        size: Vec2,
-        point: Vec2,
-        get_mut: fn(&mut M) -> &mut TimelineValue<Vec2>,
-    }
-    impl<M: 'static> DragController<M> for CenterCtrl<M> {
-        type Drag = ();
-        fn draw(&self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
-            draw_handle(
-                painter,
-                self.map.transform_point2(self.point * self.size),
-                selection_color(),
-            );
-        }
-        fn hit(&self, point: Vec2, _context: &dyn PreviewContext) -> Option<((), Cursor)> {
-            hit(point, self.map.transform_point2(self.point * self.size))
-                .then_some(((), Cursor::Move))
-        }
-        fn drag(
-            &mut self,
-            (): (),
-            input: &PointerInput,
-            modifier: &mut M,
-            time: Time,
-        ) -> Option<bool> {
-            let point = normalized_point(self.map, self.size, input.sample.position)?;
-            let changed = set_vec2((self.get_mut)(modifier), time, point);
-            if changed {
-                self.point = point;
-            }
-            Some(changed)
-        }
-    }
-    drag_preview(
-        modifier,
-        target,
-        CenterCtrl {
-            map,
-            size,
-            point: builder.resolve(field),
-            get_mut,
+    let mut overlay = Overlay::default();
+    point_handle(
+        &mut overlay,
+        map * Mat3::from_scale(size),
+        builder,
+        field,
+        selection_color,
+        move |m| Some(get_mut(m)),
+    );
+    Some(Box::new(DragProvider::new(target, overlay)))
+}
+
+/// Bind a timeline position to a draggable handle. The model lookup is
+/// captured by the control, so the UI has no knowledge of IDs or collections.
+pub fn point_handle<M: 'static>(
+    overlay: &mut Overlay<Gesture<M>>,
+    map: Mat3,
+    builder: &impl PreviewBuilder,
+    value: &TimelineValue<Vec2>,
+    color: impl Fn() -> Color + 'static,
+    field: impl Fn(&mut M) -> Option<&mut TimelineValue<Vec2>> + Copy + 'static,
+) {
+    overlay.handle(
+        map,
+        builder.resolve(value),
+        color,
+        editable(value),
+        move |position| {
+            Gesture::drag(move |model, time, context, screen| {
+                let Some(next) = normalized_point(map, Vec2::ONE, screen) else {
+                    return false;
+                };
+                let Some(field) = field(model) else {
+                    return false;
+                };
+                if !set_vec2(field, time, next) {
+                    return false;
+                }
+                position.set(field.value_at(context.local_time()));
+                true
+            })
         },
-    )
+    );
 }
 
 pub struct Spoke {
@@ -465,7 +213,6 @@ pub struct Spoke {
 }
 
 pub fn spokes_preview<M: Clone + 'static, S: 'static, const N: usize>(
-    modifier: &M,
     target: PreviewTarget,
     builder: &impl PreviewBuilder,
     state: S,
@@ -480,9 +227,15 @@ pub fn spokes_preview<M: Clone + 'static, S: 'static, const N: usize>(
         spokes: fn(&S, Vec2) -> [Spoke; N],
         drag: fn(&mut S, usize, Vec2, Vec2, &mut M, Time) -> bool,
     }
-    impl<M: 'static, S: 'static, const N: usize> DragController<M> for SpokesCtrl<M, S, N> {
+    impl<M: Clone + 'static, S: 'static, const N: usize> DragPreview for SpokesCtrl<M, S, N> {
+        type Target = M;
         type Drag = usize;
-        fn draw(&self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
+        fn draw(
+            &mut self,
+            painter: &PreviewCanvas,
+            _context: &dyn PreviewContext,
+            _drag: Option<&Self::Drag>,
+        ) {
             let center = self.size * 0.5;
             let origin = self.map.transform_point2(center);
             for spoke in (self.spokes)(&self.state, self.size) {
@@ -491,7 +244,12 @@ pub fn spokes_preview<M: Clone + 'static, S: 'static, const N: usize>(
                 draw_handle(painter, tip, spoke.color);
             }
         }
-        fn hit(&self, point: Vec2, _context: &dyn PreviewContext) -> Option<(usize, Cursor)> {
+        fn hit(
+            &self,
+            input: PointerInput,
+            _context: &dyn PreviewContext,
+        ) -> Option<(usize, Cursor)> {
+            let point = input.sample.position;
             let center = self.size * 0.5;
             (self.spokes)(&self.state, self.size)
                 .into_iter()
@@ -503,24 +261,29 @@ pub fn spokes_preview<M: Clone + 'static, S: 'static, const N: usize>(
         }
         fn drag(
             &mut self,
-            i: usize,
-            input: &PointerInput,
-            modifier: &mut M,
-            time: Time,
-        ) -> Option<bool> {
-            let delta = inverse_point(self.map, input.sample.position)? - self.size * 0.5;
-            Some((self.drag)(
+            drag: &PointerDrag<Self::Drag>,
+            _modifiers: Modifiers,
+            _context: &dyn PreviewContext,
+            target: PreviewTarget,
+            edits: &mut dyn PreviewEditSink,
+        ) -> bool {
+            let i = drag.state;
+            let Some(local) = inverse_point(self.map, drag.position) else {
+                return false;
+            };
+            let time = edits.keyframe_time();
+            let modifier = target_mut::<M>(edits, target);
+            (self.drag)(
                 &mut self.state,
                 i,
-                delta,
+                local - self.size * 0.5,
                 self.size,
                 modifier,
                 time,
-            ))
+            )
         }
     }
-    drag_preview(
-        modifier,
+    Some(Box::new(DragProvider::new(
         target,
         SpokesCtrl {
             map,
@@ -529,7 +292,7 @@ pub fn spokes_preview<M: Clone + 'static, S: 'static, const N: usize>(
             spokes,
             drag,
         },
-    )
+    )))
 }
 
 pub fn ray_angle<M: Clone + 'static>(
@@ -545,8 +308,7 @@ pub fn ray_angle<M: Clone + 'static>(
     if !editable.iter().any(|v| *v) {
         return None;
     }
-    spokes_preview(
-        modifier,
+    spokes_preview::<M, _, _>(
         target,
         builder,
         (
@@ -615,8 +377,7 @@ pub fn scalar_handles<M: Clone + 'static, const N: usize>(
         return None;
     }
     let values: [f32; N] = std::array::from_fn(|i| builder.resolve((handles[i].get)(modifier)));
-    spokes_preview(
-        modifier,
+    spokes_preview::<M, _, _>(
         target,
         builder,
         (values, editable, handles),

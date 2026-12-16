@@ -15,16 +15,15 @@ pub(super) struct Destination {
     property: Property,
     replace: Option<usize>,
 }
+use nori::input::Key;
 use shrimply_components_nori::font_grid::{self, FontLoader, FontSpecimen};
 use shrimply_inspector_core::{
     font_cache::{self, FontSource},
     font_selector::Browser,
 };
-use winit::keyboard::{Key, NamedKey};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     shrimply_inspector_core::{font_cache::GoogleFamily, font_selector::GOOGLE_LOOKUP_DELAY},
-    std::sync::{Arc, Mutex},
     web_time::Instant,
 };
 
@@ -41,7 +40,7 @@ pub(crate) struct Fonts {
     #[cfg(not(target_arch = "wasm32"))]
     lookup: Option<(Instant, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
-    remote: Arc<Mutex<Option<GoogleFamily>>>,
+    remote: nori_signals::ArcSignal<Option<GoogleFamily>>,
 }
 
 impl Fonts {
@@ -122,15 +121,18 @@ impl App {
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let remote = Arc::new(Mutex::new(None::<GoogleFamily>));
+        let remote = self.reactive.create_arc_signal(None::<GoogleFamily>);
         #[cfg(not(target_arch = "wasm32"))]
-        let lookup = remote.clone();
+        let lookup = remote.read.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let loader = FontLoader::new(2, 128, move |key: &KeyFace| {
-            let family = (key.2 < 0)
-                .then(|| lookup.lock().expect("font lookup").clone())
-                .flatten();
-            let face = font_cache::preview_face(&key.0, key.1, key.2, family.as_ref())?;
+            let family = (key.2 < 0).then(|| lookup.get());
+            let face = font_cache::preview_face(
+                &key.0,
+                key.1,
+                key.2,
+                family.as_deref().and_then(Option::as_ref),
+            )?;
             FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, specimen_color(key.3))
         });
         #[cfg(target_arch = "wasm32")]
@@ -174,7 +176,11 @@ impl App {
         if poll.visible_changed {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                *fonts.remote.lock().expect("font lookup") = fonts.browser.lookup().cloned();
+                fonts
+                    .remote
+                    .write
+                    .set(fonts.browser.lookup().cloned())
+                    .expect("mounted font browser");
             }
             if matches!(self.ui.controls.captured(), Some(Action::Font(_))) {
                 self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
@@ -225,7 +231,7 @@ impl App {
         lookup || poll.changed
     }
 
-    pub(super) fn font_key(&mut self, key: &Key) -> bool {
+    pub(super) fn font_key(&mut self, key: Key) -> bool {
         let Some(dialog) = &mut self.ui.dialog else {
             return false;
         };
@@ -242,17 +248,15 @@ impl App {
         };
         let columns = fonts.columns;
         let next = match (key, current) {
-            (Key::Named(NamedKey::ArrowDown), current) => current.map_or(0, |i| i + columns),
-            (Key::Named(NamedKey::ArrowUp), Some(i)) if i < columns => {
+            (Key::ArrowDown, current) => current.map_or(0, |i| i + columns),
+            (Key::ArrowUp, Some(i)) if i < columns => {
                 self.ui.controls.focus(Some(Action::Entry));
                 return true;
             }
-            (Key::Named(NamedKey::ArrowUp), Some(i)) => i - columns,
-            (Key::Named(NamedKey::ArrowLeft), Some(i)) => i.saturating_sub(1),
-            (Key::Named(NamedKey::ArrowRight), Some(i)) => i + 1,
-            (Key::Named(NamedKey::Enter), _)
-                if self.ui.controls.focused() == Some(Action::Entry) =>
-            {
+            (Key::ArrowUp, Some(i)) => i - columns,
+            (Key::ArrowLeft, Some(i)) => i.saturating_sub(1),
+            (Key::ArrowRight, Some(i)) => i + 1,
+            (Key::Enter, _) if self.ui.controls.focused() == Some(Action::Entry) => {
                 let res = fonts.choose(0);
                 self.report_err(res);
                 return true;

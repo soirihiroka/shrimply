@@ -4,15 +4,11 @@ use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_preview_interaction_nori::surface::Surface;
 use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
 
-/// Apply a preview interaction response to player state and interaction
-/// history without holding the caller's surface borrow across player callbacks.
 pub fn apply_interaction_edit(
     player_state: &SharedPlayerState,
     response: &PreviewResponse,
-    mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
-) -> bool {
-    let mut committed = false;
-    with_surface(&mut |surface| committed = surface.take_committed());
+    surface: &mut Surface,
+) {
     if response.edit.refresh != PreviewRefresh::NONE {
         player_state::refresh_project(
             player_state,
@@ -26,9 +22,8 @@ pub fn apply_interaction_edit(
     }
     if response.edit.commits() {
         let revision = player_state::snapshot(player_state).revision;
-        with_surface(&mut |surface| surface.project_committed(revision));
+        surface.project_committed(revision);
     }
-    committed
 }
 
 pub fn visible_times(snapshot: player_state::Snapshot, range: Option<[Time; 2]>) -> (Time, Time) {
@@ -355,42 +350,26 @@ mod desktop {
             self.inner.scope_target.borrow().clone()
         }
 
-        pub fn apply_interaction(
-            &self,
-            response: &PreviewResponse,
-            mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
-        ) -> bool {
-            let mut exclusion = None;
-            with_surface(&mut |surface| exclusion = surface.exclusion_update());
+        pub fn apply_interaction(&self, response: &PreviewResponse, surface: &mut Surface) {
+            let exclusion = surface.exclusion_update();
             if let Some(exclusion) = exclusion {
                 send(
                     &self.inner.video_tx,
                     VideoCommand::SetPreviewExclusion(exclusion),
                 );
             }
-            let committed = apply_interaction_edit(&self.inner.player_state, response, |apply| {
-                with_surface(apply)
-            });
-            let live_render = self.flush_live_base(with_surface);
+            apply_interaction_edit(&self.inner.player_state, response, surface);
+            let live_render = self.flush_live_base(surface);
             if exclusion.is_some()
                 && !live_render
                 && !response.edit.refresh.contains(PreviewRefresh::PREVIEW)
             {
                 self.request_current_frame();
             }
-            committed
         }
 
-        fn flush_live_base(
-            &self,
-            mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
-        ) -> bool {
-            if !self.inner.visible.get() {
-                return false;
-            }
-            let mut requested = false;
-            with_surface(&mut |surface| requested = surface.take_live_base_request());
-            if !requested {
+        fn flush_live_base(&self, surface: &mut Surface) -> bool {
+            if !self.inner.visible.get() || !surface.take_live_base_request() {
                 return false;
             }
             player_state::refresh_project(
@@ -402,14 +381,11 @@ mod desktop {
                 },
             );
             let revision = player_state::snapshot(&self.inner.player_state).revision;
-            with_surface(&mut |surface| surface.live_base_requested(revision));
+            surface.live_base_requested(revision);
             true
         }
 
-        pub fn poll_with_surface(
-            &self,
-            mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
-        ) -> PreviewMediaUpdate<F> {
+        pub fn poll(&self, surface: &mut Surface) -> PreviewMediaUpdate<F> {
             let status = &self.inner.media_status;
             let mut update = PreviewMediaUpdate {
                 visual: None,
@@ -474,37 +450,34 @@ mod desktop {
             }
             let mut render_elapsed = None;
             if let Some(event) = &update.visual {
-                let mut accepted = false;
-                with_surface(&mut |surface| {
-                    accepted = match event {
-                        VideoEvent::Frame {
+                let accepted = match event {
+                    VideoEvent::Frame {
+                        audio_analysis,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        ..
+                    }
+                    | VideoEvent::Clear {
+                        audio_analysis,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        ..
+                    } => {
+                        let ok = surface.presented(
+                            *revision,
+                            *position,
+                            *excluded_item_id,
                             audio_analysis,
-                            position,
-                            revision,
-                            excluded_item_id,
-                            ..
+                        );
+                        if ok {
+                            self.inner.displayed_position.set(Some(*position));
                         }
-                        | VideoEvent::Clear {
-                            audio_analysis,
-                            position,
-                            revision,
-                            excluded_item_id,
-                            ..
-                        } => {
-                            let ok = surface.presented(
-                                *revision,
-                                *position,
-                                *excluded_item_id,
-                                audio_analysis,
-                            );
-                            if ok {
-                                self.inner.displayed_position.set(Some(*position));
-                            }
-                            ok
-                        }
-                        _ => false,
-                    };
-                });
+                        ok
+                    }
+                    _ => false,
+                };
                 if accepted {
                     let mut pipeline = self.inner.pipeline.borrow_mut();
                     match event {
@@ -558,7 +531,7 @@ mod desktop {
                 render_loading = Some(false);
                 self.inner.pipeline.borrow_mut().on_error();
             }
-            self.flush_live_base(&mut with_surface);
+            self.flush_live_base(surface);
             let player = player_state::snapshot(&self.inner.player_state);
             // Nearby seeks and playback frames can share a generation. An older
             // picture is useful, but the newest position is still outstanding.
@@ -572,14 +545,10 @@ mod desktop {
                 enabled: self.inner.text_selection_enabled.get(),
                 ..Default::default()
             };
-            let mut editing = false;
-            with_surface(&mut |surface| {
-                surface.sync_text_selection();
-                editing = surface.editing();
-            });
+            surface.sync_text_selection();
             let still = !player.playing
                 && !player.scrubbing
-                && !editing
+                && !surface.editing()
                 && !shrimply_project_document::project::provisional_gesture_active();
             let step = {
                 let mut server = self.inner.compute_server.borrow_mut();
@@ -601,11 +570,8 @@ mod desktop {
             if let Some((position, accuracy)) = step.render {
                 self.render(position, accuracy);
             }
-            if let Some(mut ocr_update) = step.ocr {
-                with_surface(&mut |surface| match std::mem::replace(
-                    &mut ocr_update,
-                    pipeline::OcrUpdate::Reset,
-                ) {
+            if let Some(ocr_update) = step.ocr {
+                match ocr_update {
                     pipeline::OcrUpdate::Reset => surface.reset_text(),
                     pipeline::OcrUpdate::Started => surface.begin_text_recognition(),
                     pipeline::OcrUpdate::Finished {
@@ -622,7 +588,7 @@ mod desktop {
                             result,
                         );
                     }
-                });
+                }
             }
             let text_changed = self.inner.text_toolbar.replace(text) != text;
             let lagging = player.playing
@@ -651,9 +617,8 @@ mod desktop {
             &self.inner.media_status
         }
 
-        pub fn toolbar(&self) -> toolbar::Presentation {
-            let speed = player_state::snapshot(&self.inner.player_state).playback_speed;
-            self.inner.toolbar.borrow().presentation(speed)
+        pub fn toolbar(&self) -> std::cell::Ref<'_, toolbar::Toolbar> {
+            self.inner.toolbar.borrow()
         }
 
         pub fn poll_stopped(&self) -> bool {

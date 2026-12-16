@@ -11,7 +11,7 @@ ika-fonts = { workspace = true, features = ["system"] }
 lyon_path = "1"
 nori = { workspace = true, features = ["surface"] }
 nori-frame.workspace = true
-nori-input.workspace = true
+nori-input = { workspace = true, features = ["dispatch"] }
 nori-signals.workspace = true
 nori-theme.workspace = true
 panko.workspace = true

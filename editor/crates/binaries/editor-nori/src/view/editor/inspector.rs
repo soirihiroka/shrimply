@@ -1,7 +1,7 @@
 mod preview;
 use super::*;
 use crate::app::property;
-use crate::framegraph::view::{FrameGraph, plot_bounds};
+use crate::framegraph::{FrameGraph, widget_height};
 use nori_ui::{Expander, Switch};
 use shrimply_inspector_core::{
     CategoryIcon, HeaderCommand, InspectorControl, InspectorDocument, InspectorItem,
@@ -211,7 +211,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             inspection,
             session: &editor.session,
             #[cfg(not(target_arch = "wasm32"))]
-            prefs: &editor.render_prefs.borrow(),
+            prefs: &editor.render_prefs,
             #[cfg(not(target_arch = "wasm32"))]
             main: editor.frame.as_ref(),
             #[cfg(target_arch = "wasm32")]
@@ -688,7 +688,7 @@ fn measure_control<'a>(
         + state
             .graphs
             .rows
-            .height(i, |row| row.core.widget_height() + PANEL_GAP)
+            .height(i, |row| widget_height(&row.state) + PANEL_GAP)
         + state
             .graphs
             .expressions
@@ -720,17 +720,15 @@ fn draw_control(
         i,
         ui,
         rest,
-        |row| row.core.widget_height() + PANEL_GAP,
+        |row| widget_height(&row.state) + PANEL_GAP,
         |ui, mut area, graph| {
             area.min.y += PANEL_GAP;
-            graph.plot = plot_bounds(area);
             let name = format!("{} {}", label, shrimply_i18n::text("Keyframes"));
             ui.draw(
                 FrameGraph {
-                    core: &graph.core,
+                    state: &mut graph.state,
                     label: &name,
-                    canvas: Action::Graph(i),
-                    command: |cmd| Action::GraphCommand(i, cmd),
+                    index: i,
                 },
                 area,
             );
@@ -1059,7 +1057,9 @@ fn draw_value(
             ActionButtonStyle::Flat => ButtonStyle::TEXT,
             ActionButtonStyle::Default => ButtonStyle::SURFACE,
         };
+        let tooltip = shrimply_i18n::text(model.tooltip);
         let button = Button::new(&label, action)
+            .tooltip(&tooltip)
             .style(style)
             .disabled(!model.enabled);
         if let Some(icon) = model.icon {

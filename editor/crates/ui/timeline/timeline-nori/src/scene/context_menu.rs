@@ -97,6 +97,17 @@ impl MenuSections {
     }
 }
 
+impl ContextMenuAction {
+    fn panel_visibility(self, layout: &mut preferences::EditorLayout) -> &mut bool {
+        match self {
+            Self::ShowTools => &mut layout.timeline_tools_visible,
+            Self::ShowTrackControls => &mut layout.timeline_track_controls_visible,
+            Self::ShowAudioMonitor => &mut layout.timeline_audio_monitor_visible,
+            _ => unreachable!("timeline panel visibility"),
+        }
+    }
+}
+
 impl Scene {
     fn refresh_inspector(&self) {
         player_state::refresh_project(
@@ -167,16 +178,6 @@ impl Scene {
             .track
             .as_ref()
             .or(self.context.folded_track.as_ref())
-    }
-
-    pub fn context_menu_checked(&self, action: ContextMenuAction) -> Option<bool> {
-        match action {
-            ContextMenuAction::ShowTools => Some(self.show_tools),
-            ContextMenuAction::ShowTrackControls => Some(self.show_track_controls),
-            ContextMenuAction::ShowAudioMonitor => Some(self.show_audio_monitor),
-            ContextMenuAction::ShowBeats => Some(self.beat_grid_enabled),
-            _ => None,
-        }
     }
 
     pub fn prepare_context_menu_for_input(&mut self, point: Vec2, touch: bool) -> ContextMenu {
@@ -267,6 +268,7 @@ impl Scene {
         let mut sections = MenuSections::default();
         match target {
             TimelineContextTarget::Header => {
+                let mut layout = self.preferences.snapshot.with(|p| p.editor_layout);
                 self.context.at_top = true;
                 sections.add_tracks();
                 sections.0.push(
@@ -276,7 +278,11 @@ impl Scene {
                             ContextMenuEntry::Action(ContextMenuItem {
                                 action,
                                 enabled: true,
-                                checked: self.context_menu_checked(action),
+                                checked: Some(if action == A::ShowBeats {
+                                    self.preferences.tools.get().beat_grid
+                                } else {
+                                    *action.panel_visibility(&mut layout)
+                                }),
                             })
                         })
                         .collect(),
@@ -554,25 +560,16 @@ impl Scene {
     ) -> Result<Option<ContextMenuRequest>, String> {
         if ContextMenuAction::VISIBILITY.contains(&action) {
             if action == ContextMenuAction::ShowBeats {
-                preferences::set_timeline_beat_grid(&self.preferences, !self.beat_grid_enabled);
+                preferences::set_timeline_beat_grid(
+                    &self.preferences.store,
+                    !self.preferences.tools.get().beat_grid,
+                );
             } else {
-                preferences::update_editor_layout(&self.preferences, |layout| match action {
-                    ContextMenuAction::ShowTools => {
-                        layout.timeline_tools_visible = !layout.timeline_tools_visible
-                    }
-                    ContextMenuAction::ShowTrackControls => {
-                        layout.timeline_track_controls_visible =
-                            !layout.timeline_track_controls_visible
-                    }
-                    ContextMenuAction::ShowAudioMonitor => {
-                        layout.timeline_audio_monitor_visible =
-                            !layout.timeline_audio_monitor_visible
-                    }
-                    _ => unreachable!("timeline layout visibility"),
+                preferences::update_editor_layout(&self.preferences.store, |layout| {
+                    let visible = action.panel_visibility(layout);
+                    *visible = !*visible;
                 })?;
             }
-            self.apply_preferences(&preferences::snapshot(&self.preferences));
-            self.media_refresh.redraw.set(true);
             return Ok(None);
         }
         if !self.context.tracks.is_empty() {
@@ -607,7 +604,7 @@ impl Scene {
                     .ok_or("playhead target track is unavailable")?;
                 match action {
                     A::AddToTrack => {
-                        self.pending.track_add_menu = Some(TrackAddMenuRequest {
+                        self.pending.track_add = Some(TrackAddMenuRequest {
                             key,
                             touch: self.context.touch,
                             point: self.context.point,
@@ -635,7 +632,7 @@ impl Scene {
                 self.refresh_inspector();
                 None
             }
-            A::DeleteTrack => self.key_action(KeyAction::Delete { ripple: false })?,
+            A::DeleteTrack => self.key_action(TimelineCommand::Delete)?,
             A::Copy | A::Cut => {
                 let project = self.project.borrow();
                 self.clipboard = items::copy_items(&project, &self.context.selected).map(Rc::new);

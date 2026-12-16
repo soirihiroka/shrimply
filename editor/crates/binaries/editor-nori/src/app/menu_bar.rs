@@ -2,44 +2,51 @@
 //! desktops (KDE Plasma Wayland `org_kde_kwin_appmenu` & X11 `com.canonical.dbusmenu`).
 
 use super::*;
-use nori_winit::menu_bar::{MenuShortcut, NativeMenuItem};
-use shrimply_editor_state::preferences::shortcuts::{self, Command as Shortcut};
-use shrimply_preferences_core::SharedPreferences;
-use shrimply_timeline_nori::scene::KeyAction;
-use winit::keyboard::Key;
+use crate::app::shortcuts::{self, Command as Shortcut, Scope};
+use nori::input::{Key, shortcut::Chord};
+use nori_winit::menu_bar::NativeMenuItem;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq)]
 struct MenuBarKey {
     editing: bool,
-    accepts_text: bool,
     can_undo: bool,
     can_redo: bool,
     export_open: bool,
     inspector_open: bool,
     timeline_open: bool,
-    prefs_version: u64,
+    focus: Scope,
+    modal: bool,
+    shortcuts: Rc<shortcuts::Keymap>,
     locale_ptr: usize,
 }
 
+impl MenuBarKey {
+    fn binding(&self, command: Shortcut) -> Option<Chord> {
+        if self.modal {
+            return None;
+        }
+        if !self.focus.chain().contains(&command.entry().scope) {
+            return None;
+        }
+        self.shortcuts.bindings(command).next().filter(|chord| {
+            let m = chord.modifiers;
+            m.ctrl
+                || m.meta
+                || m.alt
+                || (cfg!(target_os = "linux") && matches!(chord.key, Key::Function(_)))
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
-enum MenuCommand {
+enum Target {
+    Command(Shortcut),
     Project(project_menu::Action),
-    Export,
-    Inspector,
-    Timeline,
-    Fullscreen,
-    Cut,
-    Copy,
-    Paste,
-    Split,
-    Group,
-    Ungroup,
 }
 
 pub(super) struct SystemMenuBar {
     key: Option<MenuBarKey>,
-    commands: Vec<MenuCommand>,
-    prefs_version: Rc<Cell<u64>>,
+    commands: Vec<Option<Target>>,
     #[cfg(target_os = "macos")]
     native: nori_winit::menu_bar::MenuBar,
     #[cfg(target_os = "linux")]
@@ -47,64 +54,25 @@ pub(super) struct SystemMenuBar {
 }
 
 impl SystemMenuBar {
-    pub(super) fn new(
-        window: &WindowHost,
-        preferences: &SharedPreferences,
-        proxy: EventLoopProxy<Event>,
-    ) -> Option<Self> {
-        let track_prefs = || {
-            let version = Rc::new(Cell::new(0u64));
-            preferences::connect_weak(preferences, &version, |v, _| {
-                v.set(v.get().wrapping_add(1));
-            });
-            version
-        };
+    fn new(window: &WindowHost, proxy: EventLoopProxy<Event>) -> Option<Self> {
         #[cfg(target_os = "macos")]
-        {
+        let native = {
             let _ = window;
-            let native = nori_winit::menu_bar::MenuBar::new(move |id| {
+            nori_winit::menu_bar::MenuBar::new(move |id| {
                 let _ = proxy.send_event(Event::MenuBar(id));
-            })?;
-            Some(Self {
-                key: None,
-                commands: Vec::new(),
-                prefs_version: track_prefs(),
-                native,
-            })
-        }
+            })?
+        };
         #[cfg(target_os = "linux")]
-        {
-            let target = window.linux_appmenu_target()?;
-            let linux = linux_dbus::Host::start(window, target, proxy)?;
-            Some(Self {
-                key: None,
-                commands: Vec::new(),
-                prefs_version: track_prefs(),
-                linux,
-            })
-        }
+        let linux = linux_dbus::Host::start(window, window.linux_appmenu_target()?, proxy)?;
+        Some(Self {
+            key: None,
+            commands: Vec::new(),
+            #[cfg(target_os = "macos")]
+            native,
+            #[cfg(target_os = "linux")]
+            linux,
+        })
     }
-}
-
-fn shortcut_for(keymap: &shortcuts::Keymap, command: Shortcut) -> Option<MenuShortcut> {
-    let chord = keymap.bindings(command, settings::PLATFORM).next()?;
-    let m = chord.modifiers;
-    let is_fn_key = (shortcuts::F1..=shortcuts::F24).contains(&chord.key);
-    if !(m.primary || m.secondary || m.alt || (cfg!(target_os = "linux") && is_fn_key)) {
-        return None;
-    }
-    let key = if cfg!(target_os = "linux") {
-        shortcuts::named_key(chord.key).unwrap_or_else(|| chord.key.to_uppercase().to_string())
-    } else {
-        chord.key.to_lowercase().to_string()
-    };
-    Some(MenuShortcut {
-        key,
-        primary: m.primary,
-        secondary: m.secondary,
-        shift: m.shift,
-        alt: m.alt,
-    })
 }
 
 impl App {
@@ -112,7 +80,7 @@ impl App {
         if self.ui.menu_bar.is_none()
             && let Some(window) = &self.ui.window
         {
-            self.ui.menu_bar = SystemMenuBar::new(window, &self.preferences, self.proxy.clone());
+            self.ui.menu_bar = SystemMenuBar::new(window, self.proxy.clone());
         }
         self.sync_menu_bar();
     }
@@ -121,7 +89,6 @@ impl App {
         let Some(bar) = self.ui.menu_bar.as_ref() else {
             return;
         };
-        let prefs_version = bar.prefs_version.get();
         let (editing, can_undo, can_redo, inspector_open, timeline_open) = match &self.screen {
             Screen::Editor(editor) => (
                 true,
@@ -132,275 +99,139 @@ impl App {
             ),
             _ => (false, false, false, false, false),
         };
-        let accepts_text = self.accepts_text();
+        let focus = self.shortcut_focus();
+        let accepts_text = matches!(focus, Scope::Text | Scope::Code);
         let key = MenuBarKey {
             editing,
-            accepts_text,
             can_undo,
             can_redo,
             export_open: self.export.is_some(),
             inspector_open,
             timeline_open,
-            prefs_version,
+            focus,
+            modal: self.ui.dialog.is_some(),
+            shortcuts: self.shortcuts.get(),
             locale_ptr: shrimply_i18n::text("File").as_ptr() as usize,
         };
-        if self
-            .ui
-            .menu_bar
-            .as_ref()
-            .is_some_and(|m| m.key == Some(key))
-        {
+        if bar.key.as_ref() == Some(&key) {
             return;
         }
-        let keymap = shortcuts::keymap(&self.preferences);
-        let mut commands = Vec::new();
-        let mut action = |label: &str,
-                          cmd: MenuCommand,
-                          enabled: bool,
-                          checked: Option<bool>,
-                          shortcut: Option<Shortcut>| {
-            let id = commands.len() + 1;
-            commands.push(cmd);
+
+        use Target::{Command, Project};
+        use project_menu::Action as ProjectAction;
+        let bar = self.ui.menu_bar.as_mut().unwrap();
+        bar.commands.clear();
+        let mut action = |label: &str, target: Target, enabled: bool| {
+            bar.commands.push(enabled.then_some(target));
             NativeMenuItem::Action {
                 label: shrimply_i18n::text(label).into_owned(),
                 enabled,
-                checked,
-                id,
-                shortcut: shortcut.and_then(|s| shortcut_for(&keymap, s)),
+                checked: match target {
+                    Command(Shortcut::INSPECTOR) => Some(inspector_open),
+                    Command(Shortcut::TIMELINE) => Some(timeline_open),
+                    _ => None,
+                },
+                id: bar.commands.len(),
+                shortcut: match target {
+                    Command(command) => key.binding(command),
+                    Project(_) => None,
+                },
             }
         };
 
-        use project_menu::Action as Project;
         #[cfg(target_os = "macos")]
         let app_items = vec![
-            action(
-                "About Shrimply",
-                MenuCommand::Project(Project::About),
-                true,
-                None,
-                None,
-            ),
+            action("About Shrimply", Project(ProjectAction::About), true),
             NativeMenuItem::Separator,
-            action(
-                "Settings…",
-                MenuCommand::Project(Project::Preferences),
-                true,
-                None,
-                Some(Shortcut::Preferences),
-            ),
-            action(
-                "Keyboard Shortcuts",
-                MenuCommand::Project(Project::Shortcuts),
-                true,
-                None,
-                Some(Shortcut::Shortcuts),
-            ),
+            action("Settings…", Command(Shortcut::PREFERENCES), true),
+            action("Keyboard Shortcuts", Command(Shortcut::SHORTCUTS), true),
+            NativeMenuItem::Separator,
+            action(Shortcut::QUIT.entry().label, Command(Shortcut::QUIT), true),
         ];
 
         let new_track = NativeMenuItem::Submenu {
             label: shrimply_i18n::text("New Track").into_owned(),
             enabled: editing,
-            items: vec![
-                action(
-                    "Comment Track",
-                    MenuCommand::Project(Project::NewCommentTrack),
-                    editing,
-                    None,
-                    None,
-                ),
-                action(
-                    "Caption Track",
-                    MenuCommand::Project(Project::NewCaptionTrack),
-                    editing,
-                    None,
-                    None,
-                ),
-                action(
-                    "Video Track",
-                    MenuCommand::Project(Project::NewVideoTrack),
-                    editing,
-                    None,
-                    None,
-                ),
-                action(
-                    "Audio Track",
-                    MenuCommand::Project(Project::NewAudioTrack),
-                    editing,
-                    None,
-                    None,
-                ),
-            ],
+            items: [
+                ProjectAction::NewCommentTrack,
+                ProjectAction::NewCaptionTrack,
+                ProjectAction::NewVideoTrack,
+                ProjectAction::NewAudioTrack,
+            ]
+            .into_iter()
+            .map(|project| action(project.label(), Project(project), editing))
+            .collect(),
         };
 
         let file_items = vec![
-            action(
-                "New Project",
-                MenuCommand::Project(Project::NewProject),
-                true,
-                None,
-                Some(Shortcut::NewProject),
-            ),
-            action(
-                "Open Project…",
-                MenuCommand::Project(Project::OpenProject),
-                true,
-                None,
-                Some(Shortcut::OpenProject),
-            ),
+            action("New Project", Command(Shortcut::NEW_PROJECT), true),
+            action("Open Project…", Command(Shortcut::OPEN_PROJECT), true),
             NativeMenuItem::Separator,
             new_track,
             NativeMenuItem::Separator,
-            action(
-                "Save",
-                MenuCommand::Project(Project::Save),
-                editing,
-                None,
-                Some(Shortcut::Save),
-            ),
-            action(
-                "Save As…",
-                MenuCommand::Project(Project::SaveAs),
-                editing,
-                None,
-                Some(Shortcut::SaveAs),
-            ),
+            action("Save", Command(Shortcut::SAVE), editing),
+            action("Save As…", Command(Shortcut::SAVE_AS), editing),
             action(
                 "Export…",
-                MenuCommand::Export,
+                Command(Shortcut::EXPORT),
                 editing && !key.export_open,
-                None,
-                Some(Shortcut::Export),
             ),
             NativeMenuItem::Separator,
-            action(
-                "Close Window",
-                MenuCommand::Project(Project::Close),
-                !key.export_open,
-                None,
-                Some(Shortcut::Close),
-            ),
+            action("Close Window", Command(Shortcut::CLOSE), !key.export_open),
             #[cfg(target_os = "linux")]
             NativeMenuItem::Separator,
             #[cfg(target_os = "linux")]
-            action(
-                "Settings…",
-                MenuCommand::Project(Project::Preferences),
-                true,
-                None,
-                Some(Shortcut::Preferences),
-            ),
+            action("Settings…", Command(Shortcut::PREFERENCES), true),
         ];
 
+        let (cut, copy, paste) = match focus {
+            Scope::Text | Scope::Code => (
+                Some(Shortcut::TEXT_CUT),
+                Shortcut::TEXT_COPY,
+                Some(Shortcut::TEXT_PASTE),
+            ),
+            Scope::Graph => (None, Shortcut::GRAPH_COPY, Some(Shortcut::GRAPH_PASTE)),
+            Scope::Preview | Scope::Paint => (None, Shortcut::COPY_PREVIEW_TEXT, None),
+            _ => (Some(Shortcut::CUT), Shortcut::COPY, Some(Shortcut::PASTE)),
+        };
         let edit_items = vec![
-            action(
-                "Undo",
-                MenuCommand::Project(Project::Undo),
-                can_undo || accepts_text,
-                None,
-                Some(Shortcut::Undo),
-            ),
-            action(
-                "Redo",
-                MenuCommand::Project(Project::Redo),
-                can_redo || accepts_text,
-                None,
-                Some(Shortcut::Redo),
-            ),
+            action("Undo", Command(Shortcut::UNDO), can_undo || accepts_text),
+            action("Redo", Command(Shortcut::REDO), can_redo || accepts_text),
             NativeMenuItem::Separator,
             action(
                 "Cut",
-                MenuCommand::Cut,
-                editing || accepts_text,
-                None,
-                Some(Shortcut::Cut),
+                Command(cut.unwrap_or(Shortcut::CUT)),
+                cut.is_some() && (editing || accepts_text),
             ),
-            action(
-                "Copy",
-                MenuCommand::Copy,
-                editing || accepts_text,
-                None,
-                Some(Shortcut::Copy),
-            ),
+            action("Copy", Command(copy), editing || accepts_text),
             action(
                 "Paste",
-                MenuCommand::Paste,
-                editing || accepts_text,
-                None,
-                Some(Shortcut::Paste),
+                Command(paste.unwrap_or(Shortcut::PASTE)),
+                paste.is_some() && (editing || accepts_text),
             ),
             NativeMenuItem::Separator,
-            action(
-                "Split",
-                MenuCommand::Split,
-                editing,
-                None,
-                Some(Shortcut::Split),
-            ),
-            action(
-                "Group",
-                MenuCommand::Group,
-                editing,
-                None,
-                Some(Shortcut::Group),
-            ),
-            action(
-                "Ungroup",
-                MenuCommand::Ungroup,
-                editing,
-                None,
-                Some(Shortcut::Ungroup),
-            ),
+            action("Split", Command(Shortcut::SPLIT), editing),
+            action("Group", Command(Shortcut::GROUP), editing),
+            action("Ungroup", Command(Shortcut::UNGROUP), editing),
         ];
 
         let view_items = vec![
-            action(
-                "Inspector",
-                MenuCommand::Inspector,
-                editing,
-                Some(inspector_open),
-                Some(Shortcut::Inspector),
-            ),
-            action(
-                "Timeline",
-                MenuCommand::Timeline,
-                editing,
-                Some(timeline_open),
-                Some(Shortcut::Timeline),
-            ),
+            action("Inspector", Command(Shortcut::INSPECTOR), editing),
+            action("Timeline", Command(Shortcut::TIMELINE), editing),
             NativeMenuItem::Separator,
-            action(
-                "Fullscreen",
-                MenuCommand::Fullscreen,
-                editing,
-                None,
-                Some(Shortcut::Fullscreen),
-            ),
+            action("Fullscreen", Command(Shortcut::FULLSCREEN), editing),
             NativeMenuItem::Separator,
             action(
                 "Restart Local Service",
-                MenuCommand::Project(Project::RestartService),
+                Project(ProjectAction::RestartService),
                 editing,
-                None,
-                None,
             ),
             #[cfg(target_os = "linux")]
             NativeMenuItem::Separator,
             #[cfg(target_os = "linux")]
-            action(
-                "Keyboard Shortcuts",
-                MenuCommand::Project(Project::Shortcuts),
-                true,
-                None,
-                Some(Shortcut::Shortcuts),
-            ),
+            action("Keyboard Shortcuts", Command(Shortcut::SHORTCUTS), true),
             #[cfg(target_os = "linux")]
-            action(
-                "About Shrimply",
-                MenuCommand::Project(Project::About),
-                true,
-                None,
-                None,
-            ),
+            action("About Shrimply", Project(ProjectAction::About), true),
         ];
 
         let menus = vec![
@@ -421,9 +252,7 @@ impl App {
             },
         ];
 
-        let bar = self.ui.menu_bar.as_mut().unwrap();
         bar.key = Some(key);
-        bar.commands = commands;
         #[cfg(target_os = "macos")]
         bar.native.update("Shrimply", &app_items, &menus);
         #[cfg(target_os = "linux")]
@@ -431,95 +260,18 @@ impl App {
     }
 
     pub(super) fn dispatch_menu_bar(&mut self, id: usize, event_loop: &ActiveEventLoop) {
-        if self.pending_file_op {
+        if self.pending_file_op || !self.ui.drag.is_idle() {
             return;
         }
-        let Some(cmd) = self
-            .ui
-            .menu_bar
-            .as_ref()
-            .and_then(|bar| id.checked_sub(1).and_then(|i| bar.commands.get(i).copied()))
-        else {
+        let Some(cmd) = self.ui.menu_bar.as_ref().and_then(|bar| {
+            id.checked_sub(1)
+                .and_then(|i| bar.commands.get(i).copied().flatten())
+        }) else {
             return;
         };
         match cmd {
-            MenuCommand::Project(project_menu::Action::NewProject)
-                if !matches!(self.screen, Screen::Editor(_)) =>
-            {
-                self.activate(Action::NewProject, event_loop);
-            }
-            MenuCommand::Project(project_menu::Action::OpenProject)
-                if !matches!(self.screen, Screen::Editor(_)) =>
-            {
-                self.activate(Action::OpenProject, event_loop);
-            }
-            MenuCommand::Project(project_menu::Action::Preferences) => {
-                self.activate(Action::Settings, event_loop);
-            }
-            MenuCommand::Project(project_menu::Action::Close) => {
-                self.activate(Action::Window(window::Command::Close), event_loop);
-            }
-            MenuCommand::Project(
-                action @ (project_menu::Action::Undo | project_menu::Action::Redo),
-            ) if self.accepts_text() => {
-                let prev = self.ui.modifiers;
-                let mut mods = if cfg!(target_os = "macos") {
-                    ModifiersState::SUPER
-                } else {
-                    ModifiersState::CONTROL
-                };
-                if matches!(action, project_menu::Action::Redo) {
-                    mods |= ModifiersState::SHIFT;
-                }
-                self.ui.modifiers = mods;
-                self.edit_text(&Key::Character("z".into()), None);
-                self.ui.modifiers = prev;
-            }
-            MenuCommand::Project(action) => self.project_action(action, event_loop),
-            MenuCommand::Export => self.activate(Action::Export, event_loop),
-            MenuCommand::Inspector => self.activate(Action::Inspector, event_loop),
-            MenuCommand::Timeline => self.activate(Action::Timeline, event_loop),
-            MenuCommand::Fullscreen => self.activate(Action::Fullscreen, event_loop),
-            MenuCommand::Cut | MenuCommand::Copy | MenuCommand::Paste => {
-                if self.accepts_text() {
-                    let key_ch = match cmd {
-                        MenuCommand::Cut => "x",
-                        MenuCommand::Copy => "c",
-                        _ => "v",
-                    };
-                    let prev = self.ui.modifiers;
-                    self.ui.modifiers = if cfg!(target_os = "macos") {
-                        ModifiersState::SUPER
-                    } else {
-                        ModifiersState::CONTROL
-                    };
-                    self.edit_text(&Key::Character(key_ch.into()), None);
-                    self.ui.modifiers = prev;
-                } else if let Screen::Editor(editor) = &mut self.screen {
-                    let shortcut = match cmd {
-                        MenuCommand::Cut => Shortcut::Cut,
-                        MenuCommand::Copy => Shortcut::Copy,
-                        _ => Shortcut::Paste,
-                    };
-                    let result = editor
-                        .timeline
-                        .key_action(KeyAction::from_shortcut(shortcut));
-                    self.timeline_result(result);
-                }
-            }
-            MenuCommand::Split | MenuCommand::Group | MenuCommand::Ungroup => {
-                if let Screen::Editor(editor) = &mut self.screen {
-                    let shortcut = match cmd {
-                        MenuCommand::Split => Shortcut::Split,
-                        MenuCommand::Group => Shortcut::Group,
-                        _ => Shortcut::Ungroup,
-                    };
-                    let result = editor
-                        .timeline
-                        .key_action(KeyAction::from_shortcut(shortcut));
-                    self.timeline_result(result);
-                }
-            }
+            Target::Project(project) => self.project_action(project, event_loop),
+            Target::Command(command) => self.dispatch_command(command, false, event_loop),
         }
         self.sync_menu_bar();
     }
@@ -629,23 +381,20 @@ mod linux_dbus {
                                     OwnedValue::from(i32::from(state)),
                                 );
                             }
-                            if let Some(sc) = shortcut {
+                            if let Some(chord) = shortcut {
+                                let m = chord.modifiers;
                                 let mut parts = Vec::new();
-                                if sc.primary {
-                                    parts.push("Control".to_string());
+                                for (active, name) in [
+                                    (m.ctrl, "Control"),
+                                    (m.meta, "Super"),
+                                    (m.shift, "Shift"),
+                                    (m.alt, "Alt"),
+                                ] {
+                                    if active {
+                                        parts.push(name.to_string());
+                                    }
                                 }
-                                if sc.secondary {
-                                    parts.push("Super".to_string());
-                                }
-                                if sc.shift {
-                                    parts.push("Shift".to_string());
-                                }
-                                if sc.alt {
-                                    parts.push("Alt".to_string());
-                                }
-                                if !sc.key.is_empty() {
-                                    parts.push(sc.key.clone());
-                                }
+                                parts.push(chord.key_label());
                                 if let Ok(val) = OwnedValue::try_from(Value::from(vec![parts])) {
                                     props.insert("shortcut".to_string(), val);
                                 }

@@ -1,3 +1,4 @@
+use nori_signals::{Memo, ReadSignal, Runtime};
 use shrimply_preferences_core::{self as preferences, PreferencesSnapshot, SharedPreferences};
 
 mod menu;
@@ -14,7 +15,6 @@ pub use shrimply_timeline_edit::{
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
 pub enum CursorTool {
     #[default]
     Pointer,
@@ -22,7 +22,6 @@ pub enum CursorTool {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
 pub enum DragCollisionMode {
     #[default]
     Overwrite,
@@ -32,7 +31,7 @@ pub enum DragCollisionMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ToolState {
-    pub magnet: bool,
+    pub snap_radius_px: Option<u32>,
     pub beat_grid: bool,
     pub cursor: CursorTool,
     pub drag_collision: DragCollisionMode,
@@ -41,7 +40,7 @@ pub struct ToolState {
 impl ToolState {
     pub fn from_preferences(preferences: &PreferencesSnapshot) -> Self {
         Self {
-            magnet: preferences.timeline_magnet == "true",
+            snap_radius_px: preferences.snap_radius_px(),
             beat_grid: preferences.timeline_beat_grid == "true",
             cursor: if preferences.timeline_cursor == "cut" {
                 CursorTool::Cut
@@ -57,47 +56,14 @@ impl ToolState {
     }
 }
 
-#[derive(Clone)]
-pub struct TimelineTools {
-    preferences: SharedPreferences,
+pub struct TimelinePreferences {
+    pub store: SharedPreferences,
+    pub snapshot: ReadSignal<PreferencesSnapshot>,
+    pub tools: Memo<ToolState>,
+    pub runtime: Runtime,
 }
 
-impl TimelineTools {
-    pub fn new(preferences: SharedPreferences) -> Self {
-        Self { preferences }
-    }
-
-    pub fn state(&self) -> ToolState {
-        ToolState::from_preferences(&preferences::snapshot(&self.preferences))
-    }
-
-    pub fn set_magnet(&self, enabled: bool) {
-        preferences::set_timeline_magnet(&self.preferences, enabled);
-    }
-
-    pub fn set_cursor(&self, cursor: CursorTool) {
-        preferences::set_timeline_cursor(
-            &self.preferences,
-            match cursor {
-                CursorTool::Pointer => "pointer",
-                CursorTool::Cut => "cut",
-            },
-        );
-    }
-
-    pub fn set_drag_collision(&self, mode: DragCollisionMode) {
-        preferences::set_timeline_drag_collision_mode(
-            &self.preferences,
-            match mode {
-                DragCollisionMode::Overwrite => "overwrite",
-                DragCollisionMode::Block => "block",
-                DragCollisionMode::NewTrack => "new_track",
-            },
-        );
-    }
-}
-
-/// Ordered GTK sidebar tools, shared by native shells.
+/// Tools in timeline rail order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimelineTool {
     Magnet,
@@ -144,7 +110,7 @@ impl TimelineTool {
 
     pub fn active(self, state: ToolState) -> bool {
         match self {
-            Self::Magnet => state.magnet,
+            Self::Magnet => state.snap_radius_px.is_some(),
             Self::Pointer => state.cursor == CursorTool::Pointer,
             Self::Cut => state.cursor == CursorTool::Cut,
             Self::Overwrite => state.drag_collision == DragCollisionMode::Overwrite,
@@ -153,14 +119,14 @@ impl TimelineTool {
         }
     }
 
-    pub fn activate(self, tools: &TimelineTools) {
+    fn activate(self, store: &SharedPreferences, selected: bool) {
         match self {
-            Self::Magnet => tools.set_magnet(!tools.state().magnet),
-            Self::Pointer => tools.set_cursor(CursorTool::Pointer),
-            Self::Cut => tools.set_cursor(CursorTool::Cut),
-            Self::Overwrite => tools.set_drag_collision(DragCollisionMode::Overwrite),
-            Self::Block => tools.set_drag_collision(DragCollisionMode::Block),
-            Self::NewTrack => tools.set_drag_collision(DragCollisionMode::NewTrack),
+            Self::Magnet => preferences::set_timeline_magnet(store, !selected),
+            Self::Pointer => preferences::set_timeline_cursor(store, "pointer"),
+            Self::Cut => preferences::set_timeline_cursor(store, "cut"),
+            Self::Overwrite => preferences::set_timeline_drag_collision_mode(store, "overwrite"),
+            Self::Block => preferences::set_timeline_drag_collision_mode(store, "block"),
+            Self::NewTrack => preferences::set_timeline_drag_collision_mode(store, "new_track"),
         }
     }
 }

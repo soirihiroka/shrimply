@@ -2,68 +2,47 @@ use super::*;
 use crate::project::ItemAddress;
 use crate::timeline_operation::SequenceTimeline;
 
-pub enum KeyAction {
-    Cancel,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TimelineCommand {
     Copy,
     Cut,
     Paste,
     ReplaceProperties,
     Group,
     Ungroup,
-    Split { select_left: bool },
+    Split,
+    SplitLeft,
     RippleTrim,
-    Delete { ripple: bool },
-    ToggleZoom,
+    Delete,
+    RippleCut,
+    Zoom,
 }
 
 pub struct TrackDeletion {
     tracks: Vec<project::TrackAddress>,
 }
 
-impl KeyAction {
-    pub fn from_shortcut(command: shrimply_preferences_core::shortcuts::Command) -> Self {
-        use shrimply_preferences_core::shortcuts::Command;
-        match command {
-            Command::Copy => Self::Copy,
-            Command::Cut => Self::Cut,
-            Command::Paste => Self::Paste,
-            Command::ReplaceProperties => Self::ReplaceProperties,
-            Command::Group => Self::Group,
-            Command::Ungroup => Self::Ungroup,
-            Command::Split | Command::SplitLeft => Self::Split {
-                select_left: command == Command::SplitLeft,
-            },
-            Command::RippleTrim => Self::RippleTrim,
-            Command::Delete | Command::RippleCut => Self::Delete {
-                ripple: command == Command::RippleCut,
-            },
-            Command::Zoom => Self::ToggleZoom,
-            _ => unreachable!("timeline shortcut"),
-        }
-    }
-}
-
 impl Scene {
-    pub fn key_action(&mut self, action: KeyAction) -> Result<Option<ContextMenuRequest>, String> {
+    pub fn key_action(
+        &mut self,
+        action: TimelineCommand,
+    ) -> Result<Option<ContextMenuRequest>, String> {
         self.pointer_cancelled();
-        if matches!(action, KeyAction::Cancel) {
-            return Ok(None);
-        }
         self.context.folded_track = None;
         self.capture_context_selection();
         let context = match action {
-            KeyAction::Copy => Some(ContextMenuAction::Copy),
-            KeyAction::Cut => Some(ContextMenuAction::Cut),
-            KeyAction::Paste => Some(ContextMenuAction::Paste),
-            KeyAction::ReplaceProperties => Some(ContextMenuAction::ReplaceProperties),
-            KeyAction::Group => Some(ContextMenuAction::Group),
-            KeyAction::Ungroup => Some(ContextMenuAction::Ungroup),
+            TimelineCommand::Copy => Some(ContextMenuAction::Copy),
+            TimelineCommand::Cut => Some(ContextMenuAction::Cut),
+            TimelineCommand::Paste => Some(ContextMenuAction::Paste),
+            TimelineCommand::ReplaceProperties => Some(ContextMenuAction::ReplaceProperties),
+            TimelineCommand::Group => Some(ContextMenuAction::Group),
+            TimelineCommand::Ungroup => Some(ContextMenuAction::Ungroup),
             _ => None,
         };
         if let Some(action) = context {
             return self.dispatch_context_action(action);
         }
-        if matches!(action, KeyAction::ToggleZoom) {
+        if matches!(action, TimelineCommand::Zoom) {
             self.toggle_zoom();
             return Ok(None);
         }
@@ -72,7 +51,8 @@ impl Scene {
         let position = player_state::current_time(&self.player);
         let mut seek = None;
         let (message, selected) = match action {
-            KeyAction::Split { select_left } => {
+            TimelineCommand::Split | TimelineCommand::SplitLeft => {
+                let select_left = action == TimelineCommand::SplitLeft;
                 let candidates = scope.items(&edited);
                 let selected =
                     Self::split_spanning_in(&scope, &mut edited, candidates, position, select_left);
@@ -81,7 +61,7 @@ impl Scene {
                 }
                 ("split-timeline-item", selected)
             }
-            KeyAction::RippleTrim => {
+            TimelineCommand::RippleTrim => {
                 let Some(result) = items::ripple_trim_item_addresses(
                     &scope,
                     &mut edited,
@@ -93,7 +73,8 @@ impl Scene {
                 seek = Some(result.shifted_position);
                 ("ripple-trim-timeline-items", result.selection)
             }
-            KeyAction::Delete { ripple } => {
+            TimelineCommand::Delete | TimelineCommand::RippleCut => {
+                let ripple = action == TimelineCommand::RippleCut;
                 if let Some(gap) = selection_state::selected_gap(&self.selection) {
                     if items::delete_track_gap(&mut edited, gap).is_none() {
                         return Ok(None);

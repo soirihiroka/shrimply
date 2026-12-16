@@ -39,8 +39,7 @@ impl ChromaticAberrationModifier {
             preview::editable(&self.red_offset_x) || preview::editable(&self.red_offset_y),
             preview::editable(&self.blue_offset_x) || preview::editable(&self.blue_offset_y),
         ];
-        preview::spokes_preview(
-            self,
+        preview::spokes_preview::<Self, _, _>(
             target,
             builder,
             (offsets, editable),
@@ -48,13 +47,13 @@ impl ChromaticAberrationModifier {
                 [
                     Spoke {
                         offset: offsets[0],
-                        color: Color::new(1.0, 0.27, 0.27, 1.0),
+                        color: Color::RED1,
                         cursor: Cursor::Move,
                         editable: editable[0],
                     },
                     Spoke {
                         offset: offsets[1],
-                        color: Color::new(0.31, 0.51, 1.0, 1.0),
+                        color: Color::BLUE3,
                         cursor: Cursor::Move,
                         editable: editable[1],
                     },

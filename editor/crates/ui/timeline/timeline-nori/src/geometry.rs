@@ -1,13 +1,6 @@
 use super::*;
 use nori::scrollbar::{Axis, Scrollbar};
 
-pub fn timeline_track_content_height(
-    project: &Project,
-    virtual_tracks: &[(TrackKind, usize)],
-) -> f64 {
-    (crate::rows::row_count(project) + virtual_tracks.len() + 1).max(1) as f64 * TRACK_HEIGHT
-}
-
 pub fn visible_track_height(height: f64) -> f64 {
     (height - RULER_HEIGHT).max(0.0)
 }

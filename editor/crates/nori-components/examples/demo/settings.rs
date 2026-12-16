@@ -250,7 +250,8 @@ impl Settings {
                         area.width(),
                         height - row * 2.,
                     );
-                    let split = Axis::Horizontal.split(
+                    let split = Split::new(
+                        Axis::Horizontal,
                         region,
                         region.width() * self.fraction.unwrap_or(0.5),
                         [row; 2],

@@ -1,4 +1,5 @@
 use super::*;
+use nori_signals::AsyncState;
 use nori_ui::{Label, Role, Sheet, SheetResponse};
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
@@ -23,7 +24,8 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         let top = viewport.top() + 6.;
         let left = viewport.left() + 12.;
         let right = viewport.right() - 12.;
-        let parent = browser.directory.parent().is_some();
+        let (directory, _) = browser.directory.get();
+        let parent = directory.parent().is_some();
         ui.draw(
             Button::new("Parent folder", Action::Choice(2))
                 .disabled(!parent)
@@ -31,7 +33,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             Rect::from_xywh(left, top, 34., 34.),
         );
         TextField::new(input)
-            .placeholder(&browser.directory.to_string_lossy())
+            .placeholder(&directory.to_string_lossy())
             .show(
                 ui,
                 Rect::from_xywh(left + 40., top, (right - left - 80.).max(0.), 34.),
@@ -45,14 +47,19 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         );
         viewport.min.y = (top + 44.).min(viewport.bottom());
         let height = ui.theme.sheet_style().row_height.min(40.);
+        let listing = browser.listing.get();
+        let entries = match &listing {
+            AsyncState::Ready(entries) => entries.as_ref(),
+            _ => &[],
+        };
         dialog
             .scroll
-            .set_extent(browser.entries.len() as f32 * height, viewport.height());
+            .set_extent(entries.len() as f32 * height, viewport.height());
         let scroll_offset = super::super::scroll_offset(ui, &mut dialog.scroll);
         let visible = dialog
             .scroll
-            .visible(browser.entries.len(), height, viewport.height());
-        let key = (browser.entries.len(), height, parent, enabled);
+            .visible(entries.len(), height, viewport.height());
+        let key = (entries.len(), height, parent, enabled);
         if browser.focus_key != Some(key) {
             browser.focus_key = Some(key);
             dialog.focus_order.clear();
@@ -61,7 +68,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             if parent {
                 crate::app::push_focus(&mut dialog.focus_order, Action::Choice(2), None);
             }
-            for i in 0..browser.entries.len() {
+            for i in 0..entries.len() {
                 let y = i as f32 * height;
                 crate::app::push_focus(
                     &mut dialog.focus_order,
@@ -76,21 +83,26 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         }
         let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
         view.clip(ui, |ui, _| {
-            if browser.pending.is_some() {
-                ui.draw(
-                    nori_ui::Spinner::default(),
-                    Rect::from_center_size(viewport.center(), Vec2::splat(24.)),
-                );
-            } else if browser.entries.is_empty() {
-                let msg = if dialog.message.is_empty() {
-                    "Empty folder"
-                } else {
-                    &dialog.message
-                };
-                ui.draw(Label::new(msg), viewport.outset(Vec2::splat(-12.)));
+            match &listing {
+                AsyncState::Pending(_) => {
+                    ui.draw(
+                        nori_ui::Spinner::default(),
+                        Rect::from_center_size(viewport.center(), Vec2::splat(24.)),
+                    );
+                }
+                AsyncState::Error { error, .. } => {
+                    ui.draw(Label::new(error), viewport.outset(Vec2::splat(-12.)));
+                }
+                AsyncState::Ready(_) if entries.is_empty() => {
+                    ui.draw(
+                        Label::new("Empty folder"),
+                        viewport.outset(Vec2::splat(-12.)),
+                    );
+                }
+                AsyncState::Ready(_) => {}
             }
             for i in visible {
-                let entry = &browser.entries[i];
+                let entry = &entries[i];
                 let name = entry.path.file_name().expect("file name").to_string_lossy();
                 let row = Rect::from_xywh(
                     left,

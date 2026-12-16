@@ -1107,6 +1107,7 @@ dependencies = [
  "ika",
  "ika-fonts",
  "nori",
+ "nori-input",
  "nori-theme",
  "panko",
  "panko-geometry",
@@ -3568,6 +3569,7 @@ dependencies = [
  "accesskit",
  "nori-sys",
  "panko-geometry",
+ "serde",
  "web-time",
 ]
 

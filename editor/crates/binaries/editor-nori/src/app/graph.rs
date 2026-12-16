@@ -1,13 +1,13 @@
 //! Keep graph navigation and selection bound to a specific inspector timeline.
 use super::clipboard::{CopyText, Request};
+use super::shortcuts::register;
 use super::*;
 use crate::editor::expression::Expression;
-use crate::framegraph::{
-    FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction as Event, FrameGraphCore as Core,
-    FrameGraphInputResult as Input, FrameGraphKey as Key, FrameGraphModifiers,
-    FrameGraphPointerButton as Button, FrameGraphScrollInput, view::position,
+use nori::input::shortcut::Handler::Sync;
+use nori::input::{
+    PointerButton, PointerEvent, PointerInput, ScrollUnit, TouchChange, TouchPhase,
+    TransformGesture,
 };
-use nori::input::TouchChange;
 use nori_ui::layout::RevealedList;
 use panko_core::Time;
 use panko_interpolation::Interpolation;
@@ -15,25 +15,26 @@ use shrimply_inspector_core::InspectorDocument;
 use shrimply_inspector_core::{
     ControlKind, InspectorGraphEdit, document::graph, keyframe_model, same_graph_control,
 };
+use shrimply_keyframe_graph_nori::{
+    FrameGraphAction as Event, FrameGraphInputResult as Input, FrameGraphKey as Key,
+    FrameGraphState,
+};
 use std::rc::Weak;
 use uuid::Uuid;
-use winit::event::MouseButton;
 
 #[derive(Default)]
 pub(crate) struct Graphs {
     pub rows: RevealedList<usize, Graph>,
     pub expressions: RevealedList<usize, Expression>,
     mounted: Option<(Option<usize>, Weak<InspectorDocument>)>,
-    capture: Option<(usize, MouseButton)>,
+    capture: Option<(usize, PointerButton)>,
     touch: Option<usize>,
     hover: Option<usize>,
-    snapping: Option<(bool, f64)>,
     playhead: Option<Time>,
 }
 
 pub(crate) struct Graph {
-    pub core: Core,
-    pub plot: Rect,
+    pub state: FrameGraphState,
     property: Rc<Property>,
     edit: InspectorGraphEdit,
 }
@@ -45,13 +46,6 @@ pub(super) enum Menu {
     Text(Uuid, usize),
 }
 
-impl Graphs {
-    pub fn settle(&mut self) {
-        self.rows.settle();
-        self.expressions.settle();
-    }
-}
-
 impl Property {
     pub(super) fn same_control(&self, other: &Self) -> bool {
         self.target == other.target
@@ -60,21 +54,25 @@ impl Property {
     }
 }
 
-impl Editor {
-    fn graph_control(&self, index: usize, property: &Property) -> Result<&Graph, String> {
-        self.inspector_state
-            .graphs
-            .rows
+impl Graphs {
+    pub fn settle(&mut self) {
+        self.rows.settle();
+        self.expressions.settle();
+    }
+
+    fn control(&mut self, index: usize, property: &Property) -> Result<&mut Graph, String> {
+        self.rows
             .active
-            .get(&index)
+            .get_mut(&index)
             .filter(|row| row.property.same_control(property))
             .ok_or_else(|| "The keyframe graph is no longer available".into())
     }
+}
 
+impl Editor {
     pub(super) fn sync_controls(&mut self, tab: Option<usize>) -> Result<(), String> {
         let graphs = &mut self.inspector_state.graphs;
         let mut status = Ok(());
-        let snapping = keyframe_model::graph_snapping(&self.session.preferences);
         if graphs
             .mounted
             .as_ref()
@@ -172,32 +170,31 @@ impl Editor {
                         continue;
                     }
                 };
-                let row = if old.get(&index).is_some_and(|r| matches(&r.property)) {
+                let mut row = if old.get(&index).is_some_and(|r| matches(&r.property)) {
                     let mut row = old.remove(&index).unwrap();
-                    row.core.replace_active_graph(model);
+                    row.state.replace_graph(
+                        model,
+                        source.range,
+                        source.frame_step,
+                        source.playhead,
+                    );
                     row.property = property;
                     row
                 } else {
                     Graph {
-                        core: Core::single(crate::framegraph::FrameGraphState::new(
+                        state: FrameGraphState::new(
                             model,
                             source.range,
                             source.frame_step,
                             source.playhead,
-                        )),
-                        plot: Rect::from_xywh(0., 0., 0., 0.),
+                            self.graph_snap_radius.clone(),
+                        ),
                         property,
                         edit: Default::default(),
                     }
                 };
-                row.core.set_view(
-                    source.range,
-                    source.frame_step,
-                    source.playhead,
-                    snapping,
-                    true,
-                    control.kind == ControlKind::LayeredText,
-                );
+                row.state
+                    .set_text_interpolation(control.kind == ControlKind::LayeredText);
                 graphs.rows.active.insert(index, row);
             }
             for (i, mut expr) in expressions {
@@ -219,19 +216,14 @@ impl Editor {
             }
             graphs.mounted = Some((tab, Rc::downgrade(&self.document)));
             graphs.playhead = None;
-        } else if graphs.snapping != Some(snapping) {
-            for row in graphs.rows.active.values() {
-                row.core.set_snapping(snapping);
-            }
         }
-        graphs.snapping = Some(snapping);
         if !graphs.rows.active.is_empty() || !graphs.expressions.active.is_empty() {
             let time = self
                 .inspector
                 .current_keyframe_time(&self.document.target)?;
             if graphs.playhead.replace(time) != Some(time) {
-                for row in graphs.rows.active.values() {
-                    row.core.set_playhead(time);
+                for row in graphs.rows.active.values_mut() {
+                    row.state.set_playhead(time);
                 }
                 for expr in graphs.expressions.active.values_mut() {
                     expr.refresh(&self.inspector);
@@ -258,14 +250,18 @@ impl App {
         }
     }
 
-    pub(super) fn graph_input(&mut self, i: usize, run: impl FnOnce(&Core, Rect) -> Input) -> bool {
+    pub(super) fn graph_input(
+        &mut self,
+        i: usize,
+        run: impl FnOnce(&mut FrameGraphState) -> Input,
+    ) -> bool {
         let Some(row) = self
             .graph_rows()
-            .and_then(|graphs| graphs.rows.active.get(&i))
+            .and_then(|graphs| graphs.rows.active.get_mut(&i))
         else {
             return false;
         };
-        let input = run(&row.core, row.plot);
+        let input = run(&mut row.state);
         let handled = input.handled;
         let res = self.graph_result(i, input);
         self.report_err(res);
@@ -279,12 +275,12 @@ impl App {
         menu: Menu,
     ) -> Result<(), String> {
         let editor = self.active_editor()?;
-        let row = editor.graph_control(index, property)?;
+        let row = editor.inspector_state.graphs.control(index, property)?;
         let control = &row.property.control;
         let target = &property.target;
         match menu {
             Menu::Key(key) => {
-                self.graph_input(index, |core, _| core.key(key));
+                self.graph_input(index, |core| core.key(key));
             }
             Menu::Interpolation(owner, value) => {
                 let id = Interpolation::KEYFRAME
@@ -294,7 +290,7 @@ impl App {
                 editor
                     .inspector
                     .set_control_interpolation(target, control, owner, id)?;
-                row.core.set_interpolation(owner, value);
+                row.state.set_interpolation(owner, value);
                 editor.layers.inspector.invalidate();
             }
             Menu::Text(owner, value) => editor
@@ -313,6 +309,9 @@ impl App {
         if input.redraw {
             editor.layers.inspector.invalidate();
         }
+        if input.actions.is_empty() {
+            return Ok(());
+        }
         let Some(row) = editor.inspector_state.graphs.rows.active.get_mut(&i) else {
             return Ok(());
         };
@@ -323,114 +322,115 @@ impl App {
         let mut popup = None;
         let mut confirmation = None;
         let mut clipboard = Vec::new();
-        for action in input.into_actions(row.core.active_component()) {
-            row.edit
-                .apply(controller, target, action.action, |action| {
-                    let menu_item = |label: &str, menu, selected| {
-                        Choice::new(
-                            shrimply_i18n::text(label),
-                            Command::Graph(i, property.clone(), menu),
-                        )
-                        .selected(selected)
-                    };
-                    match action {
-                        Event::ContextMenuRequested { x, y, touch } => {
-                            let items = FRAME_GRAPH_CONTEXT_ACTIONS
-                                .iter()
-                                .map(|a| menu_item(a.label, Menu::Key(a.key), false))
-                                .collect();
-                            popup = Some((x, y, items, touch));
-                        }
-                        Event::InterpolationRequested {
-                            owner_id,
-                            interpolation,
-                            x,
-                            y,
-                            touch,
-                        } => {
-                            let items = Interpolation::KEYFRAME
-                                .iter()
-                                .map(|&v| {
-                                    menu_item(
-                                        v.label(),
-                                        Menu::Interpolation(owner_id, v),
-                                        v == interpolation,
-                                    )
-                                })
-                                .collect();
-                            popup = Some((x, y, items, touch));
-                        }
-                        Event::TextInterpolationRequested {
-                            owner_id,
-                            x,
-                            y,
-                            touch,
-                        } => {
-                            let menu = controller
-                                .control_text_interpolation_menu(target, control, owner_id)?;
-                            let items = menu
-                                .values
-                                .iter()
-                                .zip(&menu.labels)
-                                .map(|(value, label)| {
-                                    menu_item(
-                                        label,
-                                        Menu::Text(
-                                            owner_id,
-                                            value.parse().expect("numeric text interpolation"),
-                                        ),
-                                        value == &menu.value,
-                                    )
-                                })
-                                .collect();
-                            popup = Some((x, y, items, touch));
-                        }
-                        Event::PasteRequested(time) => {
-                            let property = property.clone();
-                            let snapshot = controller.with_keyframe_clipboard_snapshot();
-                            let project = Rc::downgrade(&editor.session.project);
-                            clipboard.push(Request::ReadText(Box::new(move |app, text| {
-                                if text.trim_end() != keyframe_model::KEYFRAME_CLIPBOARD_MARKER {
-                                    return Ok(());
-                                }
-                                let editor = app.active_editor()?;
-                                if !project.ptr_eq(&Rc::downgrade(&editor.session.project)) {
-                                    return Ok(());
-                                }
-                                let row = editor.graph_control(i, &property)?;
-                                let count = snapshot.paste_control_keyframes(
-                                    &property.target,
-                                    &row.property.control,
-                                    time,
-                                )?;
-                                if let Some(text) = graph::confirmation(count, true) {
-                                    app.status = text;
-                                }
-                                Ok(())
-                            })));
-                        }
-                        Event::CopyRequested(times) => {
-                            let count =
-                                controller.copy_control_keyframes(target, control, &times)?;
-                            if count > 0 {
-                                clipboard.push(Request::Write(CopyText::Selection(
-                                    keyframe_model::KEYFRAME_CLIPBOARD_MARKER.into(),
-                                )));
-                            }
-                            confirmation = graph::confirmation(count, false);
-                        }
-                        event => controller.apply_control_graph_input(
-                            target,
-                            control,
-                            event,
-                            |moves, times| row.core.settle_key_moves(moves, times),
-                        )?,
+        for action in input.actions {
+            row.edit.apply(controller, target, action, |action| {
+                let menu_item = |label: &str, menu, selected| {
+                    Choice::new(
+                        shrimply_i18n::text(label),
+                        Command::Graph(i, property.clone(), menu),
+                    )
+                    .selected(selected)
+                };
+                match action {
+                    Event::ContextMenuRequested { point, touch } => {
+                        let items = [
+                            ("Copy keyframes", Key::Copy),
+                            ("Paste keyframes", Key::Paste),
+                            ("Delete keyframes", Key::Delete),
+                            ("Zoom In", Key::ZoomIn),
+                            ("Zoom Out", Key::ZoomOut),
+                        ]
+                        .into_iter()
+                        .map(|(label, key)| menu_item(label, Menu::Key(key), false))
+                        .collect();
+                        popup = Some((point, items, touch));
                     }
-                    Ok(())
-                })?;
+                    Event::InterpolationRequested {
+                        owner_id,
+                        interpolation,
+                        point,
+                        touch,
+                    } => {
+                        let items = Interpolation::KEYFRAME
+                            .iter()
+                            .map(|&v| {
+                                menu_item(
+                                    v.label(),
+                                    Menu::Interpolation(owner_id, v),
+                                    v == interpolation,
+                                )
+                            })
+                            .collect();
+                        popup = Some((point, items, touch));
+                    }
+                    Event::TextInterpolationRequested {
+                        owner_id,
+                        point,
+                        touch,
+                    } => {
+                        let menu = controller
+                            .control_text_interpolation_menu(target, control, owner_id)?;
+                        let items = menu
+                            .values
+                            .iter()
+                            .zip(&menu.labels)
+                            .map(|(value, label)| {
+                                menu_item(
+                                    label,
+                                    Menu::Text(
+                                        owner_id,
+                                        value.parse().expect("numeric text interpolation"),
+                                    ),
+                                    value == &menu.value,
+                                )
+                            })
+                            .collect();
+                        popup = Some((point, items, touch));
+                    }
+                    Event::PasteRequested(time) => {
+                        let property = property.clone();
+                        let snapshot = controller.with_keyframe_clipboard_snapshot();
+                        let project = Rc::downgrade(&editor.session.project);
+                        clipboard.push(Request::ReadText(Box::new(move |app, text| {
+                            if text.trim_end() != keyframe_model::KEYFRAME_CLIPBOARD_MARKER {
+                                return Ok(());
+                            }
+                            let editor = app.active_editor()?;
+                            if !project.ptr_eq(&Rc::downgrade(&editor.session.project)) {
+                                return Ok(());
+                            }
+                            let row = editor.inspector_state.graphs.control(i, &property)?;
+                            let count = snapshot.paste_control_keyframes(
+                                &property.target,
+                                &row.property.control,
+                                time,
+                            )?;
+                            if let Some(text) = graph::confirmation(count, true) {
+                                app.status = text;
+                            }
+                            Ok(())
+                        })));
+                    }
+                    Event::CopyRequested(times) => {
+                        let count = controller.copy_control_keyframes(target, control, &times)?;
+                        if count > 0 {
+                            clipboard.push(Request::Write(CopyText::Selection(
+                                keyframe_model::KEYFRAME_CLIPBOARD_MARKER.into(),
+                            )));
+                        }
+                        confirmation = graph::confirmation(count, false);
+                    }
+                    event => controller.apply_control_graph_input(
+                        target,
+                        control,
+                        event,
+                        |moves, times| row.state.settle_key_moves(moves, times),
+                    )?,
+                }
+                Ok(())
+            })?;
         }
-        if let Some((x, y, items, touch)) = popup {
-            let at = row.plot.min + Vec2::new(x as f32, y as f32);
+        if let Some((at, items, touch)) = popup {
             self.context_menu(Action::Graph(i), at, items, touch);
         }
         for request in clipboard {
@@ -442,14 +442,18 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn graph_mouse(&mut self, point: Vec2, button: MouseButton, press: bool) -> bool {
+    pub(super) fn graph_mouse(&mut self, point: Vec2, button: PointerButton, press: bool) -> bool {
+        let input = PointerInput {
+            button,
+            ..PointerInput::new(point, self.ui.modifiers)
+        };
         let Some(graphs) = self.graph_rows() else {
             return false;
         };
         if let Some((i, captured)) = graphs.capture {
             if !press && button == captured {
                 graphs.capture = None;
-                self.graph_input(i, |core, _| core.end_pointer());
+                self.graph_input(i, |core| core.pointer_event(PointerEvent::End(input)));
             }
             return true;
         }
@@ -459,33 +463,25 @@ impl App {
         let Some(i) = self.graph_at(point) else {
             return false;
         };
-        let key = match button {
-            MouseButton::Left => Button::Primary,
-            MouseButton::Right => Button::Secondary,
-            MouseButton::Middle => Button::Middle,
-            _ => return false,
-        };
         self.finish_edit(true);
-        if key != Button::Secondary {
+        if button != PointerButton::Secondary {
             self.graph_rows().unwrap().capture = Some((i, button));
         }
-        let modifiers = FrameGraphModifiers {
-            ctrl: self.primary(),
-            shift: self.ui.modifiers.shift_key(),
-            ..Default::default()
-        };
-        self.graph_input(i, |core, plot| {
-            core.begin_pointer(key, position(plot, point), modifiers)
-        })
+        self.graph_input(i, |core| core.pointer_event(PointerEvent::Begin(input)))
     }
 
     pub(super) fn graph_motion(&mut self, point: Vec2) -> bool {
         let hit = self.graph_at(point);
+        let modifiers = self.ui.modifiers;
         let Some(graphs) = self.graph_rows() else {
             return false;
         };
-        if let Some((i, _)) = graphs.capture {
-            self.graph_input(i, |core, plot| core.update_pointer(position(plot, point)));
+        if let Some((i, button)) = graphs.capture {
+            let input = PointerInput {
+                button,
+                ..PointerInput::new(point, modifiers)
+            };
+            self.graph_input(i, |core| core.pointer_event(input.event(TouchPhase::Move)));
             return true;
         }
         if hit != graphs.hover {
@@ -493,17 +489,15 @@ impl App {
             self.graph_rows().unwrap().hover = hit;
         }
         if let Some(i) = hit {
-            self.graph_input(i, |core, plot| {
-                let p = position(plot, point);
-                core.pointer_moved(p.x, p.y)
-            });
+            let input = PointerInput::new(point, modifiers);
+            self.graph_input(i, |core| core.pointer_event(PointerEvent::Hover(input)));
         }
         false
     }
 
     pub(super) fn leave_graph(&mut self) {
         if let Some(i) = self.graph_rows().and_then(|g| g.hover.take()) {
-            self.graph_input(i, |core, _| core.pointer_left());
+            self.graph_input(i, |core| core.pointer_event(PointerEvent::Leave));
         }
     }
 
@@ -512,52 +506,33 @@ impl App {
             .graph_rows()
             .and_then(|g| g.touch.take().or_else(|| g.capture.take().map(|(i, _)| i)))
         {
-            self.graph_input(i, |core, _| {
-                if core.touch_active() {
-                    core.cancel_touch()
-                } else {
-                    core.cancel_pointer()
-                }
-            });
+            self.graph_input(i, FrameGraphState::cancel);
             return true;
         }
         false
     }
 
-    pub(super) fn graph_scroll(
-        &mut self,
-        point: Vec2,
-        delta: Vec2,
-        input: FrameGraphScrollInput,
-    ) -> bool {
+    pub(super) fn graph_scroll(&mut self, point: Vec2, delta: Vec2, unit: ScrollUnit) -> bool {
         let Some(i) = self.graph_at(point) else {
             return false;
         };
-        let wheel = matches!(input, FrameGraphScrollInput::Wheel);
-        if !wheel && delta.y.abs() >= delta.x.abs() {
-            return false;
-        }
-        let zoom = wheel && self.primary();
-        self.graph_input(i, |core, plot| {
-            core.scroll(
-                -f64::from(delta.x),
-                if wheel { -f64::from(delta.y) } else { 0. },
-                position(plot, point),
-                zoom,
+        let input = PointerInput::new(point, self.ui.modifiers);
+        self.graph_input(i, |core| {
+            core.pointer_event(PointerEvent::Scroll {
                 input,
-            )
+                delta: -delta,
+                unit,
+            })
         })
     }
 
-    pub(super) fn graph_transform(&mut self, i: usize, gesture: nori::input::TransformGesture) {
-        self.graph_input(i, |core, plot| {
-            core.transform(gesture, position(plot, gesture.anchor))
-        });
+    pub(super) fn graph_transform(&mut self, i: usize, gesture: TransformGesture) {
+        self.graph_input(i, |core| core.transform(gesture));
     }
 
-    pub(super) fn graph_touch(&mut self, mut change: TouchChange) -> bool {
+    pub(super) fn graph_touch(&mut self, change: TouchChange) -> bool {
         let Some(i) = self.graph_rows().and_then(|g| g.touch).or_else(|| {
-            (change.phase == nori::input::TouchPhase::Begin)
+            (change.phase == TouchPhase::Begin)
                 .then(|| self.graph_at(change.point))
                 .flatten()
         }) else {
@@ -567,62 +542,40 @@ impl App {
             self.finish_edit(true);
             self.ui.touch_scroll = Default::default();
         }
-        self.graph_input(i, |core, plot| {
-            let p = position(plot, change.point);
-            change.point -= plot.min;
-            core.touch(&[change], p)
-        });
+        self.graph_input(i, |core| core.touch(change));
         if let Some(graphs) = self.graph_rows() {
             graphs.touch = graphs
                 .rows
                 .active
                 .get(&i)
-                .filter(|r| r.core.touch_active())
+                .filter(|r| r.state.touch_active())
                 .map(|_| i);
         }
         true
     }
 
     pub(super) fn poll_graph(&mut self) -> bool {
-        let Some(i) = self.graph_rows().and_then(|g| {
-            g.touch.filter(|i| {
-                g.rows
-                    .active
-                    .get(i)
-                    .is_some_and(|row| row.core.waiting_long_press())
-            })
-        }) else {
+        let Some(i) = self.graph_rows().and_then(|g| g.touch) else {
             return false;
         };
-        self.graph_input(i, |core, plot| {
-            core.poll_long_press(position(plot, plot.center()))
-        })
+        self.graph_input(i, FrameGraphState::poll_long_press)
     }
+}
 
-    pub(super) fn graph_key(&mut self, key: &winit::keyboard::Key) -> bool {
-        use winit::keyboard::{Key as K, NamedKey::*};
-        if *key == K::Named(Escape) && self.cancel_graph() {
-            return true;
+register! { Graph {
+    GRAPH_COPY ("graph-copy", "Copy keyframes"): ["Primary+C"] => Sync(|app, _| app.graph_command(Key::Copy));
+    GRAPH_PASTE ("graph-paste", "Paste keyframes"): ["Primary+V"] => Sync(|app, _| app.graph_command(Key::Paste));
+    GRAPH_DELETE ("graph-delete", "Delete keyframes"): ["Delete", "Backspace"] => Sync(|app, _| app.graph_command(Key::Delete));
+    GRAPH_START ("graph-start", "Go to clip start"): ["Home"] => Sync(|app, _| app.graph_command(Key::Start));
+    GRAPH_END ("graph-end", "Go to clip end"): ["End"] => Sync(|app, _| app.graph_command(Key::End));
+    GRAPH_ZOOM_IN ("graph-zoom-in", "Zoom in"): ["+", "="] => Sync(|app, _| app.graph_command(Key::ZoomIn));
+    GRAPH_ZOOM_OUT ("graph-zoom-out", "Zoom out"): ["-"] => Sync(|app, _| app.graph_command(Key::ZoomOut));
+}}
+
+impl App {
+    pub(super) fn graph_command(&mut self, key: Key) {
+        if let Some(Action::Graph(i)) = self.ui.controls.focused() {
+            self.graph_input(i, |state| state.key(key));
         }
-        let Some(Action::Graph(i)) = self.ui.controls.focused() else {
-            return false;
-        };
-        if !self.ui.no_overlay() {
-            return false;
-        }
-        let command = match key {
-            K::Named(Space) => Key::TogglePlayback,
-            K::Named(ArrowLeft) => Key::PreviousFrame,
-            K::Named(ArrowRight) => Key::NextFrame,
-            K::Named(Home) => Key::Start,
-            K::Named(End) => Key::End,
-            K::Named(Delete | Backspace) => Key::Delete,
-            K::Character(c) if self.primary() && c.eq_ignore_ascii_case("c") => Key::Copy,
-            K::Character(c) if self.primary() && c.eq_ignore_ascii_case("v") => Key::Paste,
-            K::Character(c) if matches!(c.as_str(), "+" | "=") => Key::ZoomIn,
-            K::Character(c) if c == "-" => Key::ZoomOut,
-            _ => return false,
-        };
-        self.graph_input(i, |core, _| core.key(command))
     }
 }

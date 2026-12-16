@@ -1,7 +1,7 @@
 use super::*;
 use crate::drop_area;
 
-pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DVec2) -> bool {
+pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DVec2) {
     if let Some(drag) = runtime.drags.folded_drag.as_mut() {
         crate::dragging::update_nested(
             drag,
@@ -9,13 +9,11 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
             crate::dragging::DragRequest {
                 view: runtime.view,
                 position,
-                collision_mode: runtime.drag_collision_mode,
+                collision_mode: runtime.preferences.tools.get().drag_collision,
                 snap_repository: &runtime.snap_repository,
             },
         );
-        return true;
-    }
-    if let Some(group) = runtime.drags.dragged_group.as_mut() {
+    } else if let Some(group) = runtime.drags.dragged_group.as_mut() {
         update_dragged_group(
             group,
             project,
@@ -29,13 +27,11 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
                 project,
                 view: runtime.view,
                 position,
-                collision_mode: runtime.drag_collision_mode,
+                collision_mode: runtime.preferences.tools.get().drag_collision,
             },
             group,
         );
-        return true;
-    }
-    if let Some(resize) = runtime.drags.resize_drag.as_mut() {
+    } else if let Some(resize) = runtime.drags.resize_drag.as_mut() {
         update_resize_drag(
             resize,
             project,
@@ -43,15 +39,11 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
             position.x,
             &runtime.snap_repository,
         );
-        return true;
     }
-    false
 }
 
 pub(super) fn finish(runtime: &mut Scene, position: panko::DVec2) -> bool {
-    finish_nested(runtime, position)
-        || finish_root(runtime, position)
-        || finish_resize(runtime, position)
+    finish_nested(runtime, position) || finish_root(runtime, position) || finish_resize(runtime)
 }
 
 fn commit_drag(
@@ -83,7 +75,7 @@ fn finish_nested(runtime: &mut Scene, position: panko::DVec2) -> bool {
         crate::dragging::DragRequest {
             view: runtime.view,
             position,
-            collision_mode: runtime.drag_collision_mode,
+            collision_mode: runtime.preferences.tools.get().drag_collision,
             snap_repository: &runtime.snap_repository,
         },
     ) else {
@@ -131,11 +123,11 @@ fn commit_root_drag(
 }
 
 fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
-    let Some(mut group) = runtime.drags.dragged_group.take() else {
+    let Some(group) = runtime.drags.dragged_group.take() else {
         return false;
     };
     if !runtime.view.drag_moved {
-        if !runtime.pointer.modifiers.ctrl && !runtime.pointer.modifiers.shift {
+        if !runtime.pointer.modifiers.primary() && !runtime.pointer.modifiers.shift {
             set_selection(
                 &runtime.project.borrow(),
                 &runtime.selection,
@@ -147,20 +139,12 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
         return true;
     }
     let mut project = runtime.project.borrow_mut();
-    update_dragged_group(
-        &mut group,
-        &project,
-        runtime.view,
-        position.x,
-        position.y,
-        &runtime.snap_repository,
-    );
     if let Some(item_drop) = drop_area::root_item_drop(
         drop_area::DragDropContext {
             project: &project,
             view: runtime.view,
             position,
-            collision_mode: runtime.drag_collision_mode,
+            collision_mode: runtime.preferences.tools.get().drag_collision,
         },
         &group,
     ) {
@@ -201,22 +185,15 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
     true
 }
 
-fn finish_resize(runtime: &mut Scene, position: panko::DVec2) -> bool {
-    let Some(mut resize) = runtime.drags.resize_drag.take() else {
+fn finish_resize(runtime: &mut Scene) -> bool {
+    let Some(resize) = runtime.drags.resize_drag.take() else {
         return false;
     };
     if !runtime.view.drag_moved {
         return true;
     }
-    let project = runtime.project.borrow_mut();
-    update_resize_drag(
-        &mut resize,
-        &project,
-        runtime.view,
-        position.x,
-        &runtime.snap_repository,
-    );
     if resize.valid {
+        let project = runtime.project.borrow_mut();
         commit_root_drag(
             runtime,
             project,

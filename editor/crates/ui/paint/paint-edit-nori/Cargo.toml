@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+nori-signals.workspace = true
 shrimply-i18n.workspace = true
 panko.workspace = true
 shrimply-paint-geometry = { workspace = true }

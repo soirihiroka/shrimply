@@ -55,7 +55,7 @@ impl Navigation {
             return None;
         }
         match event {
-            PointerEvent::Scroll { input, delta } if delta.y != 0.0 => {
+            PointerEvent::Scroll { input, delta, .. } if delta.y != 0.0 => {
                 if busy || self.active() {
                     return Some(PreviewResponse::handled());
                 }

@@ -1,4 +1,6 @@
 mod object;
+mod spatial;
+pub use spatial::Spatial;
 
 use shrimply_property_model::{
     Color, NumberRange as R, Param, define_modifier, define_modifier_enum,

@@ -28,6 +28,7 @@ pub fn touch_slop() -> f32 {
     TOUCH_SETTINGS.get().0
 }
 
+#[cfg(feature = "dispatch")]
 pub(crate) fn tap_timeout() -> Duration {
     TOUCH_SETTINGS.get().1
 }

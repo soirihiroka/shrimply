@@ -171,12 +171,8 @@ fn code_layout(
                         "type" => palette.accent_pink_standalone,
                         "number" => palette.accent_orange_standalone,
                         "string" => palette.accent_green_standalone,
-                        "comment" => palette.accent_slate_standalone,
+                        "comment" | "inlay" => palette.accent_slate_standalone,
                         "unused" => palette.view_fg.alpha_multiply(0.45),
-                        "inlay" => {
-                            let [r, g, b] = DisplayText::inlay_color(palette.dark);
-                            Color::from_rgb8(r, g, b)
-                        }
                         _ => continue,
                     };
                     style.push(StyleProperty::Brush(color), span.start..span.end);
@@ -219,9 +215,6 @@ fn draw_label(
 }
 
 impl Editor {
-    pub fn set_caret_alpha(&mut self, alpha: f32) {
-        self.caret_alpha = alpha.clamp(0., 1.);
-    }
     fn code_inset(&self) -> f32 {
         if self.is_script() { 0.0 } else { INSET }
     }
@@ -272,17 +265,28 @@ impl Editor {
             && caret.bottom() <= height
     }
 
-    pub fn draw_with_inline(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
+    pub fn draw(
+        &mut self,
+        canvas: &Canvas,
+        ghost: Option<&str>,
+        caret_alpha: f32,
+    ) -> Result<bool, String> {
+        let animating = self.tick();
         let guard = save(canvas, None, Some(Vec2::new(0., self.find_panel_height())));
-        self.draw_code(canvas, ghost)?;
+        self.draw_code(canvas, ghost, caret_alpha)?;
         drop(guard);
         if self.buffer.find_visible() {
-            self.draw_find(canvas)?;
+            self.draw_find(canvas, caret_alpha)?;
         }
-        Ok(())
+        Ok(animating)
     }
 
-    fn draw_code(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
+    fn draw_code(
+        &mut self,
+        canvas: &Canvas,
+        ghost: Option<&str>,
+        caret_alpha: f32,
+    ) -> Result<(), String> {
         let theme = self.palette;
         if self.code_inset() > 0.0 {
             fill(
@@ -303,8 +307,8 @@ impl Editor {
         let caret = (self.focused() && !self.find_focus).then(|| self.code_caret_rect());
         let definition = self
             .hover_pointer
-            .filter(|p| p.modifiers.control)
-            .and_then(|p| self.display_glyph_byte_at(p.x, p.y))
+            .filter(|p| p.modifiers.primary())
+            .and_then(|p| self.display_glyph_byte_at(p.sample.position.x, p.sample.position.y))
             .and_then(|byte| self.buffer.definition_source_range(byte));
         let vp_guard = save(
             canvas,
@@ -326,40 +330,29 @@ impl Editor {
         ]);
         let code_guard = save(canvas, Some((code_clip, Corners::SQUARE)), None);
         let origin_guard = save(canvas, None, Some(origin));
-        let marks: Vec<_> = self
-            .buffer
-            .presentation()
-            .2
-            .filter_map(|m| match m.severity {
-                LintSeverity::Error => Some((m.bytes.clone(), theme.error)),
-                LintSeverity::Warning => Some((m.bytes.clone(), theme.warning)),
-                LintSeverity::Unused => None,
-            })
-            .collect();
+        self.buffer.context();
+        self.buffer.display();
+        let buffer = &self.buffer;
+        let display = buffer.display.as_ref().expect("editor display");
         let layout = self.layout.as_ref().expect("editor layout");
-        let matches = if self.buffer.find_visible() {
-            let range = {
-                let display = self.buffer.display();
-                let mut lines = layout.lines().filter(|l| {
-                    let m = l.metrics();
-                    m.block_max_coord + origin.y >= 0.
-                        && m.block_min_coord + origin.y <= viewport[1]
-                });
-                lines.next().map(|first| {
-                    let (last, len) = (lines.next_back().unwrap_or(first), display.text.len());
-                    display.source_byte(first.text_range().start.min(len))
-                        ..display.source_byte(last.text_range().end.min(len))
-                })
-            };
-            range.map_or_else(Vec::new, |range| {
-                self.buffer.find_marks_bytes(range).collect()
+        draw_context(canvas, layout, display, buffer.resolve_highlights(), theme);
+        let visible = if buffer.find_visible() {
+            let mut lines = layout.lines().filter(|l| {
+                let m = l.metrics();
+                m.block_max_coord + origin.y >= 0. && m.block_min_coord + origin.y <= viewport[1]
+            });
+            lines.next().map(|first| {
+                let (last, len) = (lines.next_back().unwrap_or(first), display.text.len());
+                display.source_byte(first.text_range().start.min(len))
+                    ..display.source_byte(last.text_range().end.min(len))
             })
         } else {
-            Vec::new()
+            None
         };
-        let (display, highlights) = self.buffer.display_context();
-        draw_context(canvas, layout, display, highlights, theme);
-        if !selection.is_empty() && !matches.iter().any(|(r, active)| *active && *r == selection) {
+        let matches = visible
+            .into_iter()
+            .flat_map(|range| buffer.find_marks_bytes(range));
+        if !selection.is_empty() && !matches.clone().any(|(r, active)| active && r == selection) {
             fill_boxes(
                 canvas,
                 range_boxes(layout, display, selection),
@@ -382,7 +375,14 @@ impl Editor {
             }
         }
         draw_layout(canvas, layout, Some([-origin.y, viewport[1] - origin.y]))?;
-        for (range, color) in marks.into_iter().chain(
+        let marks = buffer
+            .cached_diagnostics()
+            .filter_map(|m| match m.severity {
+                LintSeverity::Error => Some((m.bytes.clone(), theme.error)),
+                LintSeverity::Warning => Some((m.bytes.clone(), theme.warning)),
+                LintSeverity::Unused => None,
+            });
+        for (range, color) in marks.chain(
             definition
                 .into_iter()
                 .chain(composition)
@@ -415,11 +415,7 @@ impl Editor {
                     }
                 }
             }
-            fill(
-                canvas,
-                caret,
-                theme.view_fg.alpha_multiply(self.caret_alpha),
-            );
+            fill(canvas, caret, theme.view_fg.alpha_multiply(caret_alpha));
         }
         drop(code_guard);
         self.draw_gutter(
@@ -592,7 +588,7 @@ impl Editor {
             .min(self.buffer.find_field().source.len())
     }
 
-    fn draw_find(&mut self, canvas: &Canvas) -> Result<(), String> {
+    fn draw_find(&self, canvas: &Canvas, caret_alpha: f32) -> Result<(), String> {
         let (theme, state, rounded) = (
             self.palette,
             self.buffer.find_state(),
@@ -627,7 +623,7 @@ impl Editor {
                     fill(
                         canvas,
                         caret_box(&layout, field.caret, CARET_WIDTH),
-                        theme.view_fg.alpha_multiply(self.caret_alpha),
+                        theme.view_fg.alpha_multiply(caret_alpha),
                     );
                 }
                 if state.query.is_empty() {

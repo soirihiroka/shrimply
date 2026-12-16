@@ -2,8 +2,7 @@ use panko::Vec2;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Color, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
-    PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget,
+    Color, DragProvider, Gesture, PreviewBuilder, PreviewProvider, PreviewTarget,
 };
 use shrimply_property_model::timeline_value::{
     TimelineValue, TimelineVisitor, TimelineVisitorMut, VisitTimelines,
@@ -12,7 +11,7 @@ use uuid::Uuid;
 
 use super::ModifierModel;
 #[cfg(feature = "preview")]
-use super::preview::{self, CanvasPromptSurface, PromptPoint};
+use super::preview;
 
 pub const DEFAULT_MAXIMUM_GAP: u32 = 100;
 pub const MAXIMUM_GAP: u32 = 1_000;
@@ -79,123 +78,32 @@ impl ModifierModel for TransparentFillModifier {
 }
 
 #[cfg(feature = "preview")]
-struct TransparentFillPreview {
-    target: PreviewTarget,
-    snapshot: TransparentFillModifier,
-    surface: CanvasPromptSurface,
-    points: Vec<PromptPoint<()>>,
-    active: Option<Uuid>,
-    changed: bool,
-}
-
-#[cfg(feature = "preview")]
 impl TransparentFillModifier {
     pub(crate) fn preview_provider(
         &self,
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
     ) -> Option<Box<dyn PreviewProvider>> {
-        let surface = CanvasPromptSurface::from_builder(target, builder)?;
-        Some(Box::new(TransparentFillPreview {
-            target,
-            snapshot: self.clone(),
-            surface,
-            points: PromptPoint::from_items(
-                &self.points,
-                |p| (p.id, &p.position, ()),
-                |pos| builder.resolve(pos),
-            ),
-            active: None,
-            changed: false,
-        }))
-    }
-}
-
-#[cfg(feature = "preview")]
-impl PreviewProvider for TransparentFillPreview {
-    fn on_draw(&mut self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
-        self.surface.draw_bounds(painter);
-        self.surface.draw_points(painter, &self.points, |()| {
-            Color::new(0.94, 0.27, 0.27, 1.0)
-        });
-    }
-
-    fn on_pointer(
-        &mut self,
-        event: PointerEvent<'_>,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        let time = edits.keyframe_time();
-        match event {
-            PointerEvent::Hover(input) => self.surface.hover(
-                input.sample.position,
-                self.surface
-                    .hit_points(input.sample.position, &self.points)
-                    .is_some(),
-            ),
-            PointerEvent::Begin(input) if input.button == PointerButton::Primary => {
-                if let Some(id) = self.surface.hit_points(input.sample.position, &self.points) {
-                    self.active = Some(id);
-                    return PreviewResponse::handled();
-                }
-                let Some(position) = self.surface.prompt_point(input.sample.position) else {
-                    return PreviewResponse::IGNORED;
-                };
-                let id = Uuid::new_v4();
-                preview::target_mut::<TransparentFillModifier>(edits, self.target)
-                    .points
-                    .push(TransparentFillPoint {
-                        id,
-                        position: TimelineValue::new_const(position.clamp(Vec2::ZERO, Vec2::ONE)),
-                    });
-                self.points.push(PromptPoint {
-                    id,
-                    pos: position,
-                    meta: (),
-                    editable: true,
+        let (mut overlay, map) = preview::canvas_overlay(target, builder, |position, _| {
+            Gesture::press(move |m: &mut Self, _| {
+                m.points.push(TransparentFillPoint {
+                    id: Uuid::new_v4(),
+                    position: TimelineValue::new_const(position),
                 });
-                self.changed = true;
-                preview::edit_response(true, true)
-            }
-            PointerEvent::Samples { input, .. } => {
-                let Some(id) = self.active else {
-                    return PreviewResponse::IGNORED;
-                };
-                let Some(position) = self.surface.clamped_point(input.sample.position) else {
-                    return PreviewResponse::IGNORED;
-                };
-                let modifier = preview::target_mut::<TransparentFillModifier>(edits, self.target);
-                let Some(point) = modifier.points.iter_mut().find(|point| point.id == id) else {
-                    return PreviewResponse::IGNORED;
-                };
-                let changed = preview::set_vec2(&mut point.position, time, position);
-                if changed {
-                    self.points
-                        .iter_mut()
-                        .find(|p| p.id == id)
-                        .expect("transparent fill preview point is missing")
-                        .pos = position;
-                    self.changed = true;
-                }
-                preview::edit_response(changed, false)
-            }
-            PointerEvent::End(_) if self.active.take().is_some() => {
-                preview::edit_response(std::mem::take(&mut self.changed), true)
-            }
-            PointerEvent::Cancel => {
-                if self.changed {
-                    let local_time = context.local_time();
-                    self.points = PromptPoint::from_items(
-                        &self.snapshot.points,
-                        |p| (p.id, &p.position, ()),
-                        |pos| pos.value_at(local_time),
-                    );
-                }
-                self.active = None;
-                preview::cancel(edits, self.target, &self.snapshot, &mut self.changed)
-            }
-            _ => PreviewResponse::IGNORED,
+                true
+            })
+        })?;
+        for point in &self.points {
+            let id = point.id;
+            preview::point_handle(
+                &mut overlay,
+                map,
+                builder,
+                &point.position,
+                || Color::RED1,
+                move |m| Some(&mut m.points.iter_mut().find(|p| p.id == id)?.position),
+            );
         }
+        Some(Box::new(DragProvider::new(target, overlay)))
     }
 }

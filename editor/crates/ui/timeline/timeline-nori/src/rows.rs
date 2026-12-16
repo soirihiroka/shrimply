@@ -7,7 +7,6 @@ use uuid::Uuid;
 pub struct TrackRow {
     pub address: TrackAddress,
     pub root_key: Option<TrackKey>,
-    pub depth: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -21,33 +20,21 @@ pub(crate) enum LayoutRow {
     Virtual(TrackKey),
 }
 
-/// Unified single-pass visual row table for a frame (root + expanded + virtual tracks).
+/// Shared row positions for root, expanded and provisional tracks.
 pub(crate) struct TrackLayout {
     pub entries: Vec<LayoutRow>,
+    pub virtual_tracks: Box<[(TrackKind, usize)]>,
     root_rows: [Vec<usize>; 4],
 }
 
 impl TrackLayout {
     pub fn build(project: &Project, virtual_tracks: &[(TrackKind, usize)]) -> Self {
-        let total_root: usize = ALL_TRACK_KINDS
-            .into_iter()
-            .map(|k| track_count(project, k))
-            .sum();
-        let mut entries = Vec::with_capacity(total_root + virtual_tracks.len());
+        let mut entries = Vec::with_capacity(root_count(project) + virtual_tracks.len());
         let mut root_rows = ALL_TRACK_KINDS.map(|k| vec![0; track_count(project, k)]);
         let mut stack = Vec::new();
         let mut path = Vec::new();
-        let has_virtual = !virtual_tracks.is_empty();
         for kind in ALL_TRACK_KINDS {
             let count = track_count(project, kind);
-            if !has_virtual {
-                for step in 0..count {
-                    let real_idx = visual_index(kind, count, step);
-                    root_rows[kind_order(kind)][real_idx] = entries.len();
-                    push_root_track(project, kind, real_idx, &mut entries, &mut path, &mut stack);
-                }
-                continue;
-            }
             let virtuals = filtered_track_indices(virtual_tracks, kind);
             let total = count + virtuals.len();
             for step in 0..total {
@@ -64,20 +51,20 @@ impl TrackLayout {
                 push_root_track(project, kind, real_idx, &mut entries, &mut path, &mut stack);
             }
         }
-        Self { entries, root_rows }
+        Self {
+            entries,
+            root_rows,
+            virtual_tracks: virtual_tracks.into(),
+        }
     }
 
     pub fn row_for_track(&self, kind: TrackKind, track_index: usize) -> Option<usize> {
         self.root_rows[kind_order(kind)].get(track_index).copied()
     }
 
-    pub fn preview_row_for_track(
-        &self,
-        virtual_tracks: &[(TrackKind, usize)],
-        kind: TrackKind,
-        track_index: usize,
-    ) -> Option<usize> {
-        let inserted = virtual_tracks
+    pub fn preview_row_for_track(&self, kind: TrackKind, track_index: usize) -> Option<usize> {
+        let inserted = self
+            .virtual_tracks
             .iter()
             .filter_map(|&(k, i)| (k == kind).then_some(i));
         match crate::items::original_track_index(track_index, inserted) {
@@ -122,9 +109,8 @@ fn visit_nested<T: MediaTrack>(
     project: &Project,
     items: &[T::Item],
     path: &mut Vec<Uuid>,
-    depth: usize,
     stack: &mut Vec<Uuid>,
-    on_track: &mut impl FnMut(&[Uuid], &T, usize),
+    entries: &mut Vec<LayoutRow>,
 ) {
     for host in items {
         let Some(reference) = T::folded_reference(host) else {
@@ -139,8 +125,11 @@ fn visit_nested<T: MediaTrack>(
             let tracks = T::folded_tracks(sequence);
             for step in 0..tracks.len() {
                 let track = &tracks[visual_index(T::KIND, tracks.len(), step)];
-                on_track(path, track, depth);
-                visit_nested::<T>(project, track.items(), path, depth + 1, stack, on_track);
+                entries.push(LayoutRow::Real(TrackRow {
+                    address: T::make_track_address(path.clone(), track.id()),
+                    root_key: None,
+                }));
+                visit_nested::<T>(project, track.items(), path, stack, entries);
             }
             stack.pop();
         }
@@ -148,30 +137,11 @@ fn visit_nested<T: MediaTrack>(
     }
 }
 
-pub(crate) fn row_count(project: &Project) -> usize {
-    let mut count: usize = ALL_TRACK_KINDS
+pub(crate) fn root_count(project: &Project) -> usize {
+    ALL_TRACK_KINDS
         .into_iter()
         .map(|k| track_count(project, k))
-        .sum();
-    if project.expanded_sequence_paths.is_empty() {
-        return count;
-    }
-    let (mut path, mut stack) = (Vec::new(), Vec::new());
-    fn count_kind<T: MediaTrack>(
-        project: &Project,
-        path: &mut Vec<Uuid>,
-        stack: &mut Vec<Uuid>,
-        count: &mut usize,
-    ) {
-        for track in T::tracks(project) {
-            visit_nested::<T>(project, track.items(), path, 1, stack, &mut |_, _, _| {
-                *count += 1
-            });
-        }
-    }
-    count_kind::<VisualTrack>(project, &mut path, &mut stack, &mut count);
-    count_kind::<AudioTrack>(project, &mut path, &mut stack, &mut count);
-    count
+        .sum()
 }
 
 fn push_root_track(
@@ -188,36 +158,24 @@ fn push_root_track(
     entries.push(LayoutRow::Real(TrackRow {
         address,
         root_key: Some(TrackKey { kind, track_index }),
-        depth: 0,
     }));
     if project.expanded_sequence_paths.is_empty() {
         return;
     }
-    path.clear();
-    let mut push =
-        |p: &[Uuid], id: Uuid, depth: usize, make: fn(Vec<Uuid>, Uuid) -> TrackAddress| {
-            entries.push(LayoutRow::Real(TrackRow {
-                address: make(p.to_vec(), id),
-                root_key: None,
-                depth,
-            }));
-        };
     match kind {
         TrackKind::Video => visit_nested::<VisualTrack>(
             project,
             &project.video_tracks[track_index].items,
             path,
-            1,
             stack,
-            &mut |p, track, depth| push(p, track.id, depth, VisualTrack::make_track_address),
+            entries,
         ),
         TrackKind::Audio => visit_nested::<AudioTrack>(
             project,
             &project.audio_tracks[track_index].items,
             path,
-            1,
             stack,
-            &mut |p, track, depth| push(p, track.id, depth, AudioTrack::make_track_address),
+            entries,
         ),
         TrackKind::Comment | TrackKind::Caption => {}
     }
@@ -399,7 +357,7 @@ pub(crate) fn filtered_track_indices(
     indices
 }
 
-/// Assumes `virtual_tracks` is sorted and deduplicated (as produced by `active_virtual_tracks`).
+/// Import and drag placement both emit increasing indices within each kind.
 pub fn projected_track_index(key: TrackKey, virtual_tracks: &[(TrackKind, usize)]) -> usize {
     if virtual_tracks.is_empty() {
         return key.track_index;

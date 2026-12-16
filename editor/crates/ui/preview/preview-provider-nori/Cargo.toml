@@ -9,6 +9,7 @@ panko.workspace = true
 panko-geometry = { workspace = true }
 panko-core.workspace = true
 ika = { workspace = true, features = ["overlay"] }
+nori = { workspace = true, features = ["canvas"] }
 nori-theme = { workspace = true }
 shrimply-timeline-value = { workspace = true, features = ["expressions"] }
 uuid.workspace = true

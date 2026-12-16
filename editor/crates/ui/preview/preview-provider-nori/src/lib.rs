@@ -2,25 +2,27 @@ use std::any::Any;
 pub mod accuracy;
 pub mod canvas;
 pub mod controls;
+mod drag;
 pub mod math;
 pub mod performance;
 pub mod playback;
 
 pub use controls::{
     BOUNDS_HANDLES, BoundsHandle, CONTROL_LINE_WIDTH, KEYPOINT_HIT_RADIUS, KEYPOINT_RADIUS,
-    ROTATION_HANDLE_OFFSET, bounds_handle_cursor, bounds_handle_position, draw_anchor,
-    draw_bounds_handles, draw_control_line, draw_control_polyline, draw_control_rect,
+    ROTATION_HANDLE_OFFSET, TransformHandle, bounds_handle_cursor, bounds_handle_position,
+    draw_anchor, draw_bounds_handles, draw_control_line, draw_control_polyline, draw_control_rect,
     draw_keypoint, draw_keypoints, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
     rotation_handle_segment, selection_color, with_control_outline,
 };
+pub use drag::{Click, DragPreview, DragProvider, Gesture, edit_response, target_mut};
 pub use ika::gpu::canvas::Canvas as PreviewCanvas;
 pub use ika::overlay::drawing::{self, Paint, Stroke};
 pub use panko::{Color, LayerBlendMode};
 use panko::{Mat3, Vec2};
 use panko_geometry::snap::{AxisFeature, AxisTarget};
-pub use panko_geometry::snap::{AxisFeatures, AxisGap, AxisSnap, AxisSnapKind, SnapAxis};
-pub use panko_geometry::{Rect, ResolvedTransform2D};
-use shrimply_timeline_value::{Time, TimelineExpressionValue, TimelineValue};
+pub use panko_geometry::snap::{AxisFeatures, AxisGap, AxisSnap, AxisSnapKind};
+pub use panko_geometry::{Axis as SnapAxis, Rect, ResolvedTransform2D};
+use shrimply_timeline_value::{Time, TimelineExpressionValue, TimelineValue, TimelineValueType};
 use uuid::Uuid;
 
 const GUIDE_SNAP_PRIORITY: u8 = 0;
@@ -61,68 +63,13 @@ macro_rules! str_key {
     };
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PointerTool {
-    #[default]
-    Mouse,
-    Pen,
-    Eraser,
-    Touch,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PointerButton {
-    #[default]
-    Primary,
-    Middle,
-    Secondary,
-    Other(u32),
-}
-
-bitflags_u8!(Modifiers {
-    NONE = 0,
-    SHIFT = 1 << 0,
-    CONTROL = 1 << 1,
-    ALT = 1 << 2,
-    META = 1 << 3,
-});
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PointerSample {
-    pub position: Vec2,
-    pub pressure: Option<f32>,
-    pub tilt: Option<Vec2>,
-    pub time_millis: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PointerInput {
-    pub sample: PointerSample,
-    pub tool: PointerTool,
-    pub button: PointerButton,
-    pub modifiers: Modifiers,
-    pub click_count: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Cursor {
-    #[default]
-    Default,
-    Pointer,
-    Crosshair,
-    Move,
-    Grab,
-    Grabbing,
-    Text,
-    ResizeHorizontal,
-    ResizeVertical,
-    ResizeDiagonalDown,
-    ResizeDiagonalUp,
-    Hidden,
-}
+pub use nori::canvas::{Overlay, Resizable};
+pub use nori::input::{
+    Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerDrag,
+    PointerEvent, PointerInput, PointerSample, PointerState, PointerTool,
+};
 
 str_key!(PreviewFacetKey, "preview facet key");
-str_key!(PreviewExtensionKey, "preview extension key");
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct PreviewTarget {
@@ -328,7 +275,7 @@ impl SnapScene {
             point.x,
             &self.x_targets,
             &self.rects,
-            SnapAxis::X,
+            SnapAxis::Horizontal,
             ex,
             self.radius_canvas,
         );
@@ -336,7 +283,7 @@ impl SnapScene {
             point.y,
             &self.y_targets,
             &self.rects,
-            SnapAxis::Y,
+            SnapAxis::Vertical,
             ey,
             self.radius_canvas,
         );
@@ -400,8 +347,8 @@ impl SnapScene {
             )
         };
         SnapResult::from_axes(
-            axis(&self.x_targets, SnapAxis::X, x_f),
-            axis(&self.y_targets, SnapAxis::Y, y_f),
+            axis(&self.x_targets, SnapAxis::Horizontal, x_f),
+            axis(&self.y_targets, SnapAxis::Vertical, y_f),
         )
     }
 
@@ -440,11 +387,7 @@ fn nearest_axis(
         check(t);
     }
     for r in rects {
-        let (min, max) = match axis {
-            SnapAxis::X => (r.min.x, r.max.x),
-            SnapAxis::Y => (r.min.y, r.max.y),
-        };
-        for value in [min, (min + max) * 0.5, max] {
+        for value in axis.values(*r) {
             check(AxisTarget {
                 value,
                 priority: RECT_SNAP_PRIORITY,
@@ -494,12 +437,23 @@ pub trait PreviewContext {
     fn snapping(&self) -> Option<&SnapScene> {
         None
     }
-    fn extension(&self, _target: PreviewTarget, _key: PreviewExtensionKey) -> Option<&dyn Any> {
-        None
-    }
+}
+
+pub fn editable<T: TimelineValueType>(value: &TimelineValue<T>) -> bool {
+    !value
+        .expression
+        .as_ref()
+        .is_some_and(|expression| expression.enabled)
 }
 
 pub trait PreviewBuilder: PreviewContext {
+    fn resolve_transform(
+        &self,
+        transform: &panko_geometry::Transform2D<TimelineValue<Vec2>, TimelineValue<f32>>,
+    ) -> ResolvedTransform2D {
+        transform.resolve(|v| self.resolve(v), |s| self.resolve(s))
+    }
+
     fn resolve<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>) -> T;
     fn resolve_at<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>, time: Time) -> T;
 }
@@ -510,61 +464,6 @@ pub trait PreviewEditSink {
     fn updated_geometry(&self, _target: PreviewTarget) -> Option<PreviewItemGeometry> {
         None
     }
-    fn extension_mut(
-        &mut self,
-        _target: PreviewTarget,
-        _key: PreviewExtensionKey,
-    ) -> Option<&mut dyn Any> {
-        None
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Key {
-    Character(char),
-    Backspace,
-    Delete,
-    Escape,
-    Enter,
-    Space,
-    Tab,
-    Control,
-    Shift,
-    Alt,
-    #[default]
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum KeyState {
-    #[default]
-    Pressed,
-    Released,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct KeyboardEvent {
-    pub key: Key,
-    pub state: KeyState,
-    pub repeat: bool,
-    pub modifiers: Modifiers,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PointerEvent<'a> {
-    Hover(PointerInput),
-    Leave,
-    Scroll {
-        input: PointerInput,
-        delta: Vec2,
-    },
-    Begin(PointerInput),
-    Samples {
-        input: PointerInput,
-        samples: &'a [PointerSample],
-    },
-    End(PointerInput),
-    Cancel,
 }
 
 bitflags_u8!(PreviewRefresh {
@@ -634,14 +533,6 @@ impl PreviewEditOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum CursorUpdate {
-    #[default]
-    Keep,
-    Set(Cursor),
-    Clear,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PreviewResponse {
     pub handled: bool,
     pub redraw: bool,
@@ -691,26 +582,23 @@ impl PreviewResponse {
 pub trait PreviewProvider {
     fn on_pointer(
         &mut self,
-        event: PointerEvent<'_>,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse;
-
-    fn on_keyboard(
-        &mut self,
-        _event: KeyboardEvent,
+        _event: PointerEvent<'_>,
         _context: &dyn PreviewContext,
         _edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
         PreviewResponse::IGNORED
     }
 
-    fn on_cancel(
+    fn adjust(&mut self, _active: bool) -> PreviewResponse {
+        PreviewResponse::IGNORED
+    }
+
+    fn delete_selection(
         &mut self,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
+        _context: &dyn PreviewContext,
+        _edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
-        self.on_pointer(PointerEvent::Cancel, context, edits)
+        PreviewResponse::IGNORED
     }
 
     fn on_draw(&mut self, canvas: &PreviewCanvas, context: &dyn PreviewContext);

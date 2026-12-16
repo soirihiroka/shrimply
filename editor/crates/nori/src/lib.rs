@@ -6,7 +6,9 @@ pub mod adaptive;
 pub mod animation;
 #[cfg(feature = "surface")]
 pub mod button;
-#[cfg(feature = "surface")]
+#[cfg(feature = "canvas")]
+pub mod canvas;
+#[cfg(any(feature = "surface", feature = "canvas"))]
 pub use nori_input as input;
 #[cfg(feature = "surface")]
 mod math;

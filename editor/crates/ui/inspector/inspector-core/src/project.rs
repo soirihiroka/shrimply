@@ -86,9 +86,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         {
             control.value = binding.status.label().into();
         }
-        if insertable && available {
-            control = control.drag_payload(shrimply_editing_api::bin_drag::bin_drag_payload(path));
-        }
+        control.draggable = insertable && available;
         control.prefix_icon = icon.into();
         if project.text_files.get(path).is_some() {
             control.media_access = Some(("changes-allow-symbolic", "Read/write"));

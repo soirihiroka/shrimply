@@ -263,7 +263,7 @@ impl crate::Theme for ResolvedTheme {
     fn tooltip_colors(&self) -> (Color, Color, Color) {
         if self.style == Style::Adwaita {
             (
-                crate::rgb(0x000006).alpha_multiply(0.8),
+                self.colors.shade.with_alpha(0.8),
                 Color::WHITE,
                 Color::<f32>::WHITE.alpha_multiply(0.1),
             )
@@ -913,7 +913,7 @@ impl crate::Theme for ResolvedTheme {
             return style;
         }
         // libadwaita's _switch.scss and the trough and slider colors in _colors.scss.
-        let shade = crate::rgb(0x000006).alpha_multiply(0.2);
+        let shade = self.colors.shade.with_alpha(0.2);
         if state.selected {
             style.state_layer = if state.pressed {
                 shade

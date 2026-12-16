@@ -1,17 +1,40 @@
+use super::shortcuts::{Scope, register};
 use super::{
     clipboard::{CopyText, Request},
     *,
 };
+use ebi_editor::Command as Code;
+use nori::input::shortcut::{Handler::Sync, Pending};
+use project_menu::Action as Project;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::InspectorTarget;
+use shrimply_keyframe_graph_nori::FrameGraphKey as Graph;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
+use shrimply_timeline_nori::scene::TimelineCommand as Timeline;
 use shrimply_timeline_nori::{
     self as timeline, ContextMenuRequest, TrackAddMenuEntry, TrackAddOutcome,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+
+register! { Editor {
+    NEW_PROJECT NewProject: ["Primary+N"] => Sync(|app, el| app.activate(Action::NewProject, el));
+    OPEN_PROJECT OpenProject: ["Primary+O"] => Sync(|app, el| app.activate(Action::OpenProject, el));
+    SAVE_AS SaveAs: ["Primary+Shift+S"] => Sync(|app, el| app.project_action(Project::SaveAs, el));
+    IMPORT Import: { Apple: ["Primary+I"], Standard: hidden } => Sync(|app, _| app.open_path(PathAction::ImportBin));
+    EXPORT ("export", "Export media"): ["Primary+E"] => Sync(|app, el| app.activate(Action::Export, el));
+    UNDO Undo: ["Primary+Z"] => Sync(|app, el| app.history_shortcut(false, el));
+    REDO Redo: { Apple: ["Primary+Shift+Z"], Standard: ["Primary+Shift+Z", "Primary+Y"] } => Sync(|app, el| app.history_shortcut(true, el));
+    PREFERENCES Preferences: ["Primary+,"] => Sync(|app, el| app.activate(Action::Settings, el));
+    SHORTCUTS Shortcuts: { Apple: ["Primary+Alt+/"], Standard: ["Primary+?"] } => Sync(|app, el| app.project_action(Project::Shortcuts, el));
+    INSPECTOR ("toggle-inspector", "Toggle Inspector"): ["Primary+1"] => Sync(|app, el| app.activate(Action::Inspector, el));
+    TIMELINE ("toggle-timeline", "Toggle Timeline"): ["Primary+2"] => Sync(|app, el| app.activate(Action::Timeline, el));
+    FULLSCREEN ("fullscreen-preview", "Fullscreen Preview"): { Apple: ["Primary+Secondary+F"], Standard: ["F11"] } => Sync(|app, el| app.activate(Action::Fullscreen, el));
+    CLOSE ("close", "Close Window"): ["Primary+W"] => Sync(|app, el| app.activate(Action::Window(window::Command::Close), el));
+    QUIT ("quit", "Quit Shrimply"): ["Primary+Q"] => Sync(|app, el| app.activate(Action::Window(window::Command::Close), el));
+}}
 
 pub(super) const EXPORT_PROGRESS_TITLE: &str = "Exporting";
 
@@ -173,8 +196,8 @@ impl App {
             }
             Action::ClearSearch => self.clear_search(),
             Action::MediaFile(index) => {
-                let shift = self.ui.modifiers.shift_key();
-                let additive = self.ui.modifiers.control_key() || self.ui.modifiers.super_key();
+                let shift = self.ui.modifiers.shift;
+                let additive = self.ui.modifiers.ctrl || self.ui.modifiers.meta;
                 let editor = self.active_editor()?;
                 editor.select_file(index, shift, additive);
                 editor.layers.inspector.invalidate();
@@ -348,10 +371,10 @@ impl App {
             Action::TextToolbar(action) => self.activate_floating_text_toolbar(action),
             Action::PreviewText => {}
             Action::TextSelection => {
-                let prefs = &self.active_editor()?.session.preferences;
+                let editor = self.active_editor()?;
                 preferences::set_preview_ocr_enabled(
-                    prefs,
-                    !preferences::snapshot(prefs).preview_ocr_enabled,
+                    &editor.session.preferences,
+                    editor.render_prefs.with(|prefs| !prefs.preview_ocr_enabled),
                 );
             }
             Action::Paint(PaintAction::Size) => self.open_dropdown(
@@ -512,7 +535,7 @@ impl App {
                 }
             }
             Action::GraphCommand(i, command) => {
-                self.graph_input(i, |core, _| core.command(command));
+                self.graph_input(i, |core| core.command(command));
             }
             Action::ProjectSettings => {
                 self.ui.dialog = Some(Dialog::inspector_properties(
@@ -1015,10 +1038,7 @@ impl App {
             Project::NewProject => self.activate_checked(Action::NewProject, event_loop)?,
             #[cfg(target_arch = "wasm32")]
             Project::OpenProject => self.open_path(PathAction::Open),
-            #[cfg(target_arch = "wasm32")]
-            Project::Save => self.attach_generated_audio(true)?,
-            #[cfg(not(target_arch = "wasm32"))]
-            Project::Save => self.request_project_save()?,
+            Project::Save => self.run_pending(Self::save_project)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -1092,11 +1112,13 @@ impl App {
                     .media_bin()
                     .and_then(|(actions, _)| actions.iter().find(|c| c.action == Some(action)))
                     .ok_or("Media Bin is no longer selected")?;
-                editor.inspector.activate_control(
-                    &editor.document.target,
-                    control,
-                    &preferences::snapshot(&editor.session.preferences).compute_server_urls,
-                )?;
+                editor.render_prefs.with(|prefs| {
+                    editor.inspector.activate_control(
+                        &editor.document.target,
+                        control,
+                        &prefs.compute_server_urls,
+                    )
+                })?;
                 #[cfg(target_arch = "wasm32")]
                 if action == shrimply_inspector_core::InspectorControlAction::CreateEbiBinFile {
                     self.prepare_ebi_resources()?;
@@ -1506,9 +1528,6 @@ impl App {
             return false;
         };
         let requests = editor.timeline.take_requests();
-        if requests.pause_playback {
-            player_state::set_playing(&editor.session.player_state, false);
-        }
         #[cfg(target_arch = "wasm32")]
         if let Some(request) = requests.audio_record.or(requests.video_record) {
             self.record(request);
@@ -1741,4 +1760,98 @@ pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), S
         .open_with_url_and_target_and_features(url.as_str(), "_blank", "noopener")
         .map_err(|e| format!("{e:?}"))?;
     Ok(())
+}
+
+// The native menu, keyboard, project commands and Save As fallback all start
+// the same history operation. Only explicit code-editor saves target a draft.
+register! { Editor {
+    SAVE Save: ["Primary+S"] once => nori::input::shortcut::Handler::Async(|app, _| {
+        if app.code_focused() {
+            app.code_command(Code::Format);
+            if let Screen::Editor(editor) = &mut app.screen
+                && let Some(draft) = editor.code.current_mut()
+            {
+                draft.save(&editor.inspector);
+            }
+            return Ok(None);
+        }
+        app.save_project()
+    });
+}}
+
+impl App {
+    pub(super) fn save_project(&mut self) -> Result<Option<Pending>, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.attach_generated_audio(true)?;
+            Ok(None)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.pending_file_op {
+                return Ok(None);
+            }
+            let save = shrimply_project_document::project::request_save()?;
+            Ok(Some(Box::pin(nori_signals::run_blocking(move || {
+                save.wait()
+            }))))
+        }
+    }
+
+    fn history_shortcut(&mut self, redo: bool, event_loop: &ActiveEventLoop) {
+        if self.code_focused() {
+            self.code_command(if redo { Code::Redo } else { Code::Undo });
+        } else if self.accepts_text() {
+            if let Some(field) = self.input_field()
+                && !field.is_read_only()
+                && !field.composing()
+            {
+                field.undo(redo);
+                self.text_changed();
+            }
+        } else {
+            self.project_action(if redo { Project::Redo } else { Project::Undo }, event_loop);
+        }
+    }
+}
+
+register! { Playback {
+    PLAY_PAUSE ("play-pause", "Play / Pause"): ["Space"] once => Sync(|app, el| app.playback_shortcut(Graph::TogglePlayback, Action::Play(Player::Main), el));
+    STEP_PLAYBACK ("step-playback", "Step playback"): ["L"] => Sync(|app, _| { if let Some(transport) = app.transport(Player::Main) { player_state::step_playback_speed_forward(transport.state); } });
+    PREVIOUS_FRAME ("previous-frame", "Previous Frame"): ["Left"] => Sync(|app, el| app.playback_shortcut(Graph::PreviousFrame, Action::Previous(Player::Main), el));
+    NEXT_FRAME ("next-frame", "Next Frame"): ["Right"] => Sync(|app, el| app.playback_shortcut(Graph::NextFrame, Action::Next(Player::Main), el));
+}}
+
+impl App {
+    fn playback_shortcut(&mut self, graph: Graph, action: Action, event_loop: &ActiveEventLoop) {
+        if self.shortcut_focus() == Scope::Graph {
+            self.graph_command(graph);
+        } else {
+            self.activate(action, event_loop);
+        }
+    }
+}
+
+register! { Timeline {
+    COPY ("timeline-copy", "Copy selection"): ["Primary+C"] => Sync(|app, _| app.timeline_command(Timeline::Copy));
+    CUT ("timeline-cut", "Cut selection"): ["Primary+X"] => Sync(|app, _| app.timeline_command(Timeline::Cut));
+    PASTE ("timeline-paste", "Paste"): ["Primary+V"] => Sync(|app, _| app.timeline_command(Timeline::Paste));
+    REPLACE_PROPERTIES ("timeline-replace-properties", "Replace selected item properties"): ["Primary+Shift+V"] => Sync(|app, _| app.timeline_command(Timeline::ReplaceProperties));
+    GROUP ("timeline-group", "Group selection"): ["Primary+G"] => Sync(|app, _| app.timeline_command(Timeline::Group));
+    UNGROUP ("timeline-ungroup", "Ungroup selection"): ["Primary+Shift+G"] => Sync(|app, _| app.timeline_command(Timeline::Ungroup));
+    SPLIT ("timeline-split", "Split all clips at playhead"): ["S"] => Sync(|app, _| app.timeline_command(Timeline::Split));
+    SPLIT_LEFT ("timeline-split-left", "Split all clips and select left"): ["Shift+S"] => Sync(|app, _| app.timeline_command(Timeline::SplitLeft));
+    RIPPLE_TRIM ("timeline-ripple-trim", "Ripple trim selected clip to playhead"): ["Q"] => Sync(|app, _| app.timeline_command(Timeline::RippleTrim));
+    DELETE ("timeline-delete", "Delete selection"): ["D", "Delete", "Backspace"] => Sync(|app, _| app.timeline_command(Timeline::Delete));
+    RIPPLE_CUT ("timeline-ripple-cut", "Ripple cut"): ["Shift+D", "Shift+Delete", "Shift+Backspace"] => Sync(|app, _| app.timeline_command(Timeline::RippleCut));
+    ZOOM ("timeline-zoom", "Toggle timeline zoom"): ["Z"] => Sync(|app, _| app.timeline_command(Timeline::Zoom));
+}}
+
+impl App {
+    fn timeline_command(&mut self, command: Timeline) {
+        if let Screen::Editor(editor) = &mut self.screen {
+            let result = editor.timeline.key_action(command);
+            self.timeline_result(result);
+        }
+    }
 }

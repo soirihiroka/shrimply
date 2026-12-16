@@ -1,4 +1,5 @@
 /// Firefox's autoscroll acceleration expressed in logical pixels per second.
+#[cfg(feature = "dispatch")]
 pub(super) fn scroll_velocity(distance: f32) -> f32 {
     let d = distance.abs() / 12.;
     distance.signum() * (d * d.sqrt() - 1.).max(0.) * 50.
@@ -112,7 +113,7 @@ impl SliderDrag {
 
 /// Separate an intentional drag from finger jitter while allowing a second
 /// contact to claim the gesture before any single-pointer edit begins.
-pub(crate) fn touch_dragged(origin: Vec2, point: Vec2) -> bool {
+pub fn touch_dragged(origin: Vec2, point: Vec2) -> bool {
     let slop = crate::touch_slop();
     origin.distance_squared(point) >= slop * slop
 }
@@ -132,7 +133,7 @@ pub(crate) fn touch_geometry(contacts: &[(u64, Vec2)]) -> (Vec2, f32) {
 }
 
 /// Integrate exponential deceleration with GtkScrolledWindow's friction.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "dispatch", not(target_os = "android")))]
 pub(crate) fn fling(velocity: &mut Vec2, elapsed: std::time::Duration) -> Vec2 {
     const FRICTION: f32 = 4.;
     let previous = *velocity;

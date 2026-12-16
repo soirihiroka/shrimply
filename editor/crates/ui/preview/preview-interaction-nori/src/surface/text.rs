@@ -141,9 +141,11 @@ impl Surface {
             }
             PointerEvent::Begin(input)
                 if is_mouse(input)
-                    && matches!(input.modifiers, Modifiers::NONE | Modifiers::SHIFT) =>
+                    && !input.modifiers.ctrl
+                    && !input.modifiers.alt
+                    && !input.modifiers.meta =>
             {
-                let (extend, pos) = (input.modifiers == Modifiers::SHIFT, input.sample.position);
+                let (extend, pos) = (input.modifiers.shift, input.sample.position);
                 let cleared = !extend && selection.clear();
                 let began = inside_text_preview(layout, pos)
                     && selection.begin(layout.viewport, pos, input.click_count, extend);

@@ -1,20 +1,25 @@
 use super::*;
 use crate::editor::{Layout, Player, layout::GAP};
 use nori_ui::ToolRail;
+use paint_toolbar::Action as PaintAction;
 use shrimply_preview_interaction_nori::surface::{paint_toolbar, selected_paint};
 use toolbar::{RAIL_SLOTS, RailSlot};
 
 pub(crate) struct PlaybackControls {
     pub(super) inspect: Playbar,
     rail: View<Action, Theme, Rail>,
+    paint: View<Action, Theme, paint_toolbar::Tools>,
+    palette: paint_toolbar::Palette,
     pub(crate) scroll: nori_ui::VirtualList,
     transport: Playbar,
 }
 
 impl PlaybackControls {
-    pub(crate) fn new(mount: &Mount, prefs: SharedPreferences, guides: ReadSignal<bool>) -> Self {
+    pub(crate) fn new(mount: &Mount, prefs: SharedPreferences, guides: Memo<bool>) -> Self {
         Self {
             rail: rail(mount, prefs, guides),
+            paint: mount.component(|_| paint_tools),
+            palette: Default::default(),
             scroll: Default::default(),
             transport: Playbar::new(mount),
             inspect: Playbar::new(mount),
@@ -25,33 +30,53 @@ impl PlaybackControls {
         &mut self,
         ui: &mut Ui<'_>,
         bounds: Rect,
-        bar: toolbar::Presentation,
+        bar: &toolbar::Toolbar,
+        speed: panko_core::Fraction,
         tools: Option<Tools>,
     ) {
         let props = Rail {
-            loading: bar.loading,
-            speed: bar.speed,
-            guides: bar.guides,
-            tools,
+            loading: bar.loading(),
+            speed,
+            ocr: tools.as_ref().map(|t| t.ocr),
         };
-        let (height, fps_y) = props.metrics();
+        let (main_height, fps_y) = props.metrics();
+        let paint = tools.as_ref().and_then(|t| t.paint.as_ref());
+        let paint_height = paint.map_or(0., |p| {
+            ToolRail::section_height(PAINT_MODES.len() + 1, true)
+                + if p.palette.is_empty() {
+                    0.
+                } else {
+                    ToolRail::section_height(p.palette.len(), true)
+                }
+                + ToolRail::section_height(2, true)
+        });
+        let height = main_height + paint_height;
         nori_ui::ScrollView::new(bounds).show(
             ui,
             &mut self.scroll,
             height,
             |ui, bounds, offset| {
-                let area =
-                    Rect::from_xywh(bounds.left(), bounds.top() - offset, bounds.width(), height);
+                let area = Rect::from_xywh(
+                    bounds.left(),
+                    bounds.top() - offset,
+                    bounds.width(),
+                    main_height,
+                );
                 // The live FPS changes on almost every rendered frame.
-                if let (Some(tools), Some(y)) = (&props.tools, fps_y) {
+                if let (Some(tools), Some(y)) = (&tools, fps_y) {
                     frame_rate(
                         ui,
                         ToolRail::slot_at(area, y),
-                        &bar.frame_rate,
+                        &bar.frame_rate(),
                         tools.performance,
                     );
                 }
                 self.rail.draw(ui, area, &props);
+                if let Some(paint) = paint {
+                    let section =
+                        Rect::from_xywh(area.left(), area.bottom(), area.width(), paint_height);
+                    self.paint.draw(ui, section, paint);
+                }
             },
         );
     }
@@ -71,7 +96,13 @@ impl PlaybackControls {
         preview.max.y = transport.top();
         if visible {
             let rail = crate::editor::layout::rail_bounds(preview);
-            self.draw_rail(ui, rail, playback.video.media.toolbar(), None);
+            self.draw_rail(
+                ui,
+                rail,
+                &playback.video.media.toolbar(),
+                player.playback_speed,
+                None,
+            );
             preview.min.x = rail.right();
         } else {
             self.scroll.detach();
@@ -84,39 +115,38 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
     let player = player_state::snapshot(&editor.session.player_state);
     if let Some(bounds) = layout.rail {
         #[cfg(not(target_arch = "wasm32"))]
-        let bar = editor.media.toolbar();
+        let bar = &editor.media.toolbar();
         #[cfg(not(target_arch = "wasm32"))]
         let ocr = editor.media.text_selection_toolbar();
         #[cfg(target_arch = "wasm32")]
-        let bar = editor
-            .media
-            .video
-            .toolbar
-            .presentation(player.playback_speed);
+        let bar = &editor.media.video.toolbar;
         #[cfg(target_arch = "wasm32")]
         let ocr = toolbar::TextSelection::default();
         let performance = editor.session.performance_inspector_active();
-        let next_paint = selected_paint(
+        let paint = selected_paint(
             &editor.session.project.borrow(),
             editor.timeline.focused_video_address(),
             player.position,
         )
-        .map(|(_, paint, time)| editor.surface.paint_toolbar(paint, time));
-        if !matches!((&editor.paint, &next_paint), (Some(a), Some(b)) if Rc::ptr_eq(a, b)) {
-            editor.paint = next_paint;
-        }
+        .map(|(paint, time)| {
+            paint_toolbar::Tools::new(
+                &editor.surface.paint_tools().read(),
+                paint,
+                time,
+                &mut editor.layers.playback.palette,
+            )
+        });
         let tools = Tools {
-            paint: editor.paint.clone().map(PtrRc),
+            paint,
             ocr,
             performance,
         };
         editor
             .layers
             .playback
-            .draw_rail(ui, bounds, bar, Some(tools));
+            .draw_rail(ui, bounds, bar, player.playback_speed, Some(tools));
     } else {
         editor.layers.playback.scroll.detach();
-        editor.paint = None;
     }
     if editor.fullscreen && editor.fullscreen_until.is_none() {
         return;
@@ -134,48 +164,23 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
 #[derive(Clone, PartialEq)]
 struct Rail {
     loading: bool,
-    speed: String,
-    guides: String,
-    tools: Option<Tools>,
+    speed: panko_core::Fraction,
+    ocr: Option<toolbar::TextSelection>,
 }
 
-#[derive(Clone, PartialEq)]
 struct Tools {
     ocr: toolbar::TextSelection,
     performance: bool,
-    paint: Option<PtrRc<paint_toolbar::Presentation>>,
-}
-
-enum Slot<'a> {
-    Main(RailSlot),
-    Paint(&'a paint_toolbar::Button),
-    Divider,
+    paint: Option<paint_toolbar::Tools>,
 }
 
 impl Rail {
-    fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
-        let main = RAIL_SLOTS.into_iter().filter_map(|slot| match slot {
-            RailSlot::TextSelection if !self.tools.as_ref().is_some_and(|t| t.ocr.available) => {
-                None
-            }
-            RailSlot::FrameRate if self.tools.is_none() => None,
-            RailSlot::Divider => Some(Slot::Divider),
-            _ => Some(Slot::Main(slot)),
-        });
-        let paint = self
-            .tools
-            .as_ref()
-            .and_then(|t| t.paint.as_ref())
-            .into_iter()
-            .flat_map(|model| &model.0.buttons)
-            .flat_map(|button| {
-                button
-                    .separator
-                    .then_some(Slot::Divider)
-                    .into_iter()
-                    .chain([Slot::Paint(button)])
-            });
-        main.chain(paint)
+    fn slots(&self) -> impl Iterator<Item = RailSlot> {
+        RAIL_SLOTS.into_iter().filter(|slot| match slot {
+            RailSlot::TextSelection => self.ocr.is_some_and(|ocr| ocr.available),
+            RailSlot::FrameRate => self.ocr.is_some(),
+            _ => true,
+        })
     }
 
     fn metrics(&self) -> (f32, Option<f32>) {
@@ -183,10 +188,10 @@ impl Rail {
         let mut fps_y = None;
         for slot in self.slots() {
             match slot {
-                Slot::Divider => {
+                RailSlot::Divider => {
                     rail.divider_rect();
                 }
-                Slot::Main(RailSlot::FrameRate) => fps_y = Some(rail.slot().top()),
+                RailSlot::FrameRate => fps_y = Some(rail.slot().top()),
                 _ => {
                     rail.slot();
                 }
@@ -210,54 +215,94 @@ fn frame_rate(ui: &mut Ui<'_>, rect: Rect, rate: &str, selected: bool) {
         });
 }
 
-fn rail(
-    mount: &Mount,
-    prefs: SharedPreferences,
-    guides: ReadSignal<bool>,
-) -> View<Action, Theme, Rail> {
+const PAINT_MODES: [(PaintAction, &str, &str); 5] = [
+    (PaintAction::Pen, "Pen (B)", "document-edit-symbolic"),
+    (PaintAction::Fill, "Fill (F)", "bucket-fill-symbolic"),
+    (PaintAction::Eraser, "Eraser (E)", "eraser-symbolic"),
+    (
+        PaintAction::Adjust,
+        "Adjust points (hold Ctrl for temporary adjustment)",
+        "function-exponential-symbolic",
+    ),
+    (
+        PaintAction::StrokeTransform,
+        "Stroke Transform (T)",
+        "move-tool-symbolic",
+    ),
+];
+
+fn paint_tools(ui: &mut Ui<'_>, bounds: Rect, tools: &paint_toolbar::Tools) {
+    use shrimply_i18n::{text, text_args};
+    let mut rail = ToolRail::section(bounds, true);
+    rail.divider(ui);
+    for (action, label, icon) in PAINT_MODES {
+        let label = text(label);
+        let button =
+            ToolRail::button(&label, Action::Paint(action)).selected(tools.active == action);
+        ui.draw(button.child(Icon::new(icon)), rail.slot());
+    }
+    let value = tools.size.value;
+    let size = if tools.active == PaintAction::Fill {
+        format!("{value:.0}")
+    } else if value < 1.0 {
+        format!(".{}x", (value * 10.0).round() as u8)
+    } else {
+        format!("{value:.0}x")
+    };
+    ToolRail::button(&tools.size.label(), Action::Paint(PaintAction::Size)).draw_with(
+        ui,
+        rail.slot(),
+        |p, r, fg| {
+            p.text(r.center(), TextAnchor::Center, &size, FontId::label(), fg);
+        },
+    );
+    if !tools.palette.is_empty() {
+        rail.divider(ui);
+    }
+    for (index, &(id, color)) in tools.palette.iter().enumerate() {
+        let label = text_args(
+            "Paint texture %{number}",
+            &[("number", (index + 1).to_string())],
+        );
+        ToolRail::button(&label, Action::Paint(PaintAction::Palette(id)))
+            .selected(index == tools.selected)
+            .draw_with(ui, rail.slot(), |p, r, _| {
+                p.circle_filled(r.center(), (ToolRail::BUTTON - 8.) * 0.5, color.into());
+            });
+    }
+    rail.divider(ui);
+    for (action, label, caption, selected) in [
+        (
+            PaintAction::Previous,
+            "Previous drawing onion skin",
+            "−1",
+            tools.previous,
+        ),
+        (
+            PaintAction::Next,
+            "Next drawing onion skin",
+            "+1",
+            tools.next,
+        ),
+    ] {
+        ToolRail::button(&text(label), Action::Paint(action))
+            .selected(selected)
+            .draw_with(ui, rail.slot(), |p, r, fg| {
+                p.text(r.center(), TextAnchor::Center, caption, FontId::label(), fg);
+            });
+    }
+}
+
+fn rail(mount: &Mount, prefs: SharedPreferences, guides: Memo<bool>) -> View<Action, Theme, Rail> {
     mount.component(move |_| {
         move |ui: &mut Ui<'_>, bounds: Rect, props: &Rail| {
-            let ocr = props.tools.as_ref().map(|t| t.ocr).unwrap_or_default();
+            let ocr = props.ocr.unwrap_or_default();
             let mut rail = ToolRail::new(bounds);
             for slot in props.slots() {
-                let slot = match slot {
-                    Slot::Divider => {
-                        rail.divider(ui);
-                        continue;
-                    }
-                    Slot::Paint(tool) => {
-                        let rect = rail.slot();
-                        let button = ToolRail::button(&tool.label, Action::Paint(tool.action));
-                        let button = if tool.action == paint_toolbar::Action::Size {
-                            button
-                        } else {
-                            button.selected(tool.active)
-                        };
-                        if let Some(name) = tool.icon {
-                            ui.draw(button.child(Icon::new(name)), rect);
-                        } else {
-                            button.draw_with(ui, rect, |p, r, fg| {
-                                if let Some(color) = tool.color {
-                                    p.circle_filled(
-                                        r.center(),
-                                        (ToolRail::BUTTON - 8.) * 0.5,
-                                        color.into(),
-                                    );
-                                } else if let Some(text) = &tool.text {
-                                    p.text(
-                                        r.center(),
-                                        TextAnchor::Center,
-                                        text,
-                                        FontId::label(),
-                                        fg,
-                                    );
-                                }
-                            });
-                        }
-                        continue;
-                    }
-                    Slot::Main(slot) => slot,
-                };
+                if matches!(slot, RailSlot::Divider) {
+                    rail.divider(ui);
+                    continue;
+                }
                 let rect = rail.slot();
                 let foreground = ui.theme.colors.window_fg;
                 let busy = |ui: &mut Ui<'_>| {
@@ -278,7 +323,7 @@ fn rail(
                     RailSlot::Speed => ui.painter.text(
                         rect.center(),
                         TextAnchor::Center,
-                        &props.speed,
+                        toolbar::playback_speed_label(props.speed),
                         FontId::label().semibold(),
                         foreground.alpha_multiply(0.55),
                     ),
@@ -286,7 +331,8 @@ fn rail(
                     RailSlot::Guides => {
                         let prefs = prefs.clone();
                         let enabled = guides.get();
-                        let toggle = ToolRail::button(&props.guides, Action::Guides)
+                        let label = shrimply_i18n::text("Guide");
+                        let toggle = ToolRail::button(&label, Action::Guides)
                             .selected(enabled)
                             .on_click(move || {
                                 shrimply_editor_state::preferences::set_preview_guides_visible(

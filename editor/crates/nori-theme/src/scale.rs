@@ -100,7 +100,6 @@ impl GlassHandleStyle {
 
 impl ScaleStyle {
     pub fn from_palette(colors: Palette, hover: f32) -> Self {
-        let ink = crate::rgb(0x000006);
         Self {
             track: colors.foreground.alpha_multiply(0.15 + 0.05 * hover),
             highlight: colors.primary.lerp(colors.on_primary, 0.10 * hover),
@@ -110,8 +109,8 @@ impl ScaleStyle {
             size: Vec2::new(24., 18.),
             inset: 12.,
             track_inset: 0.,
-            outline: ink.alpha_multiply(0.10),
-            shadow: ink.alpha_multiply(0.20),
+            outline: colors.shade.with_alpha(0.10),
+            shadow: colors.shade.with_alpha(0.20),
             focus: colors.primary.alpha_multiply(0.5),
             detail: ThumbDetail::Plain,
         }

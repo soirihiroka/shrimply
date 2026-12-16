@@ -4,17 +4,17 @@ use shrimply_3d_control_core::{
 };
 use shrimply_preview_provider_nori::drawing;
 use shrimply_preview_provider_nori::{
-    Color, Cursor, CursorUpdate, Modifiers, Paint, PointerButton, PreviewBuilder, PreviewCanvas,
-    PreviewContext, PreviewEditSink, PreviewExtensionKey, PreviewProvider, PreviewResponse,
-    PreviewTarget, PreviewViewport, Stroke, selection_color,
+    Color, Cursor, CursorUpdate, Modifiers, Paint, PointerButton, PointerDrag, PointerInput,
+    PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink, PreviewProvider, PreviewTarget,
+    PreviewViewport, Stroke, selection_color,
 };
 use shrimply_visual_modifiers::{
     MODIFIER_PREVIEW_FACET, ModifierEffect,
-    scene_3d::{GroundKind, Scene3dModifierEffect},
+    scene_3d::{Scene3dModifierEffect, Spatial},
 };
 
 use super::super::{VisualItem, VisualSource};
-use super::{DragPreview, DragProvider, cancel_snapshot, edit_outcome, set_value, target_mut};
+use super::{DragPreview, DragProvider, set_value, target_mut};
 
 const POSITION_RADIUS: f32 = 7.0;
 const ARROW_LENGTH: f32 = 48.0;
@@ -27,9 +27,6 @@ const WORLD_MARGIN: f32 = 48.0;
 const WORLD_AXIS_LENGTH: f32 = 28.0;
 const WORLD_RADIUS: f32 = 40.0;
 
-pub const TRACKED_CAMERA_PREVIEW: PreviewExtensionKey =
-    PreviewExtensionKey::new("scene-3d.tracked-camera");
-
 #[derive(Clone, Copy, Debug)]
 pub struct TrackedCameraPreview {
     pub position: Vec3,
@@ -39,21 +36,20 @@ pub struct TrackedCameraPreview {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum TargetKind {
-    Gaussian,
-    Model,
-    Ground,
-    PointLight,
-    SunLight,
+enum Handles {
+    Transform,
+    Pose,
+    Position,
+    Rotation,
 }
 
 #[derive(Clone, Copy)]
 struct Entry {
     target: PreviewTarget,
-    kind: TargetKind,
+    handles: Handles,
     control: Control,
     model: ResolvedTransform3D,
-    ground_size: Option<f32>,
+    square_size: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,13 +62,9 @@ enum DragKind {
 struct Drag {
     kind: DragKind,
     control: Control,
-    start_canvas: Vec2,
-    changed: bool,
 }
 
 struct SceneHandler {
-    item_target: PreviewTarget,
-    snapshot: VisualItem,
     navigation: Control,
     navigation_model: ResolvedTransform3D,
     camera: Camera,
@@ -80,19 +72,24 @@ struct SceneHandler {
     canvas: Vec2,
     entries: Vec<Entry>,
     hovered: Option<(usize, Handle)>,
-    drag: Option<Drag>,
 }
 
-macro_rules! resolve_3d_transform {
-    ($transform:expr, $builder:expr) => {
-        ResolvedTransform3D {
-            position: $builder.resolve(&($transform).position),
-            anchor: $builder.resolve(&($transform).anchor),
-            rotation_degrees: $builder.resolve(&($transform).rotation_degrees),
-            rotation_order: $builder.resolve(&($transform).rotation_order),
-            scale: $builder.resolve(&($transform).scale),
-        }
-    };
+fn resolve_model(
+    channels: &Spatial<'_, &shrimply_scene_3d::AnimatedVec3>,
+    origin: Vec3,
+    builder: &impl PreviewBuilder,
+) -> ResolvedTransform3D {
+    let vector = |value| builder.resolve(value);
+    ResolvedTransform3D {
+        position: channels.position.map_or(origin, vector),
+        rotation_degrees: channels.rotation_degrees.map(vector).unwrap_or_default(),
+        scale: channels.scale.map(vector).unwrap_or_default(),
+        anchor: channels.anchor.map(vector).unwrap_or_default(),
+        rotation_order: channels
+            .rotation_order
+            .map(|v| builder.resolve(v))
+            .unwrap_or_default(),
+    }
 }
 
 macro_rules! resolve_camera_and_model {
@@ -105,21 +102,9 @@ macro_rules! resolve_camera_and_model {
                 vertical_fov: $builder.resolve(&$scene.camera.vertical_fov_degrees),
                 orthographic_height: $builder.resolve(&$scene.camera.orthographic_height),
             },
-            resolve_3d_transform!(&$scene.model, $builder),
+            resolve_model(&Spatial::from(&$scene.model), Vec3::ZERO, $builder),
         )
     };
-}
-
-fn apply_transform_3d_edit(
-    transform: &mut shrimply_scene_3d::Transform3d,
-    time: super::super::Time,
-    edit: Edit,
-) -> bool {
-    match edit {
-        Edit::Position(value) => set_value(&mut transform.position, time, value),
-        Edit::Rotation(value) => set_value(&mut transform.rotation_degrees, time, value),
-        Edit::Scale(value) => set_value(&mut transform.scale, time, value),
-    }
 }
 
 fn viewport_scale(viewport: PreviewViewport) -> f32 {
@@ -130,6 +115,7 @@ pub(super) fn provider(
     item: &VisualItem,
     target: PreviewTarget,
     builder: &impl PreviewBuilder,
+    tracked_camera: Option<TrackedCameraPreview>,
 ) -> Option<Box<dyn PreviewProvider>> {
     let canvas = builder.viewport().canvas_size;
     let ((mut camera, navigation_model), gaussian) = match &item.content {
@@ -137,108 +123,71 @@ pub(super) fn provider(
         VisualSource::Gaussian(scene) => (resolve_camera_and_model!(scene, builder), true),
         _ => return None,
     };
-    let tracked_camera = builder
-        .extension(target, TRACKED_CAMERA_PREVIEW)
-        .and_then(|value| value.downcast_ref::<TrackedCameraPreview>())
-        .copied();
     if let Some(tracked) = tracked_camera {
         camera = camera.with_tracking(tracked);
     }
     let mut navigation = control(navigation_model, camera, canvas)?;
-    if gaussian {
-        navigation = navigation.keep_camera_outside(navigation_model.scale.abs().max_element());
-    }
     let item_target = PreviewTarget::new(item.id, super::ITEM_PREVIEW_FACET);
-    let focused_modifier = (target.owner_id() != item.id).then_some(target.owner_id());
     let mut entries = Vec::new();
     if gaussian {
+        navigation = navigation.keep_camera_outside(navigation_model.scale.abs().max_element());
         entries.push(Entry {
             target: item_target,
-            kind: TargetKind::Gaussian,
+            handles: Handles::Transform,
             control: navigation,
             model: navigation_model,
-            ground_size: None,
+            square_size: None,
         });
     } else {
-        for modifier in item.modifiers.iter().filter(|m| m.enabled) {
-            if focused_modifier.is_some_and(|focused| focused != modifier.id) {
+        for modifier in &item.modifiers {
+            if !modifier.enabled
+                || (target.owner_id() != item.id && target.owner_id() != modifier.id)
+            {
                 continue;
             }
             let ModifierEffect::Scene3d(effect) = &modifier.effect else {
                 continue;
             };
-            let (kind, model) = match &**effect {
-                Scene3dModifierEffect::Object(v) if v.file.is_some() => (
-                    TargetKind::Model,
-                    resolve_3d_transform!(&v.transform, builder),
-                ),
-                Scene3dModifierEffect::Text(v) => (
-                    TargetKind::Model,
-                    resolve_3d_transform!(&v.transform, builder),
-                ),
-                Scene3dModifierEffect::Shape(v) => (
-                    TargetKind::Model,
-                    resolve_3d_transform!(&v.transform, builder),
-                ),
-                Scene3dModifierEffect::Ground(v) => (
-                    TargetKind::Ground,
-                    ResolvedTransform3D {
-                        position: builder.resolve(&v.position),
-                        rotation_degrees: builder.resolve(&v.rotation_degrees),
-                        ..Default::default()
-                    },
-                ),
-                Scene3dModifierEffect::PointLight(v) => (
-                    TargetKind::PointLight,
-                    ResolvedTransform3D {
-                        position: builder.resolve(&v.position),
-                        ..Default::default()
-                    },
-                ),
-                Scene3dModifierEffect::SunLight(v) => (
-                    TargetKind::SunLight,
-                    ResolvedTransform3D {
-                        position: navigation_model.position,
-                        rotation_degrees: builder.resolve(&v.rotation_degrees),
-                        ..Default::default()
-                    },
-                ),
-                _ => continue,
+            let Some(channels) = effect.spatial() else {
+                continue;
             };
-            let mut entry_control = control(model, camera, canvas)?;
-            if kind == TargetKind::SunLight {
+            let model = resolve_model(&channels, navigation_model.position, builder);
+            let mut gizmo = control(model, camera, canvas)?;
+            let handles = if channels.scale.is_some() {
+                Handles::Transform
+            } else if channels.position.is_none() {
                 let margin =
                     (SCALE_RADIUS + 20.0) / viewport_scale(builder.viewport()).max(f32::EPSILON);
-                entry_control =
-                    entry_control.with_canvas_anchor(Vec2::new(canvas.x - margin, margin));
-            }
-            let ground_size = match &**effect {
-                Scene3dModifierEffect::Ground(v) if v.kind == GroundKind::Square => {
-                    Some(builder.resolve(&v.size).max(f32::EPSILON))
-                }
-                _ => None,
+                gizmo = gizmo.with_canvas_anchor(Vec2::new(canvas.x - margin, margin));
+                Handles::Rotation
+            } else if channels.rotation_degrees.is_none() {
+                Handles::Position
+            } else {
+                Handles::Pose
             };
             entries.push(Entry {
                 target: PreviewTarget::new(modifier.id, MODIFIER_PREVIEW_FACET),
-                kind,
-                control: entry_control,
+                handles,
+                control: gizmo,
                 model,
-                ground_size,
+                square_size: channels
+                    .square_size
+                    .map(|v| builder.resolve(v).max(f32::EPSILON)),
             });
         }
     }
-    Some(Box::new(DragProvider(SceneHandler {
+    Some(Box::new(DragProvider::new(
         item_target,
-        snapshot: item.clone(),
-        navigation,
-        navigation_model,
-        camera,
-        tracked_camera,
-        canvas,
-        entries,
-        hovered: None,
-        drag: None,
-    })))
+        SceneHandler {
+            navigation,
+            navigation_model,
+            camera,
+            tracked_camera,
+            canvas,
+            entries,
+            hovered: None,
+        },
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -312,7 +261,7 @@ fn square_border(
 }
 
 impl SceneHandler {
-    fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<(usize, Handle)> {
+    fn hit_gizmo(&self, point: Vec2, context: &dyn PreviewContext) -> Option<(usize, Handle)> {
         let scale = viewport_scale(context.viewport());
         self.entries
             .iter()
@@ -326,17 +275,13 @@ impl SceneHandler {
                     .control
                     .gizmo(scale, ARROW_LENGTH, ROTATION_RADIUS, SCALE_RADIUS);
                 let offset = point - anchor;
-                let handle = match entry.kind {
-                    TargetKind::Gaussian | TargetKind::Model => {
-                        gizmo.hit(offset, POSITION_RADIUS, HIT_WIDTH)
-                    }
-                    TargetKind::Ground => gizmo
+                let handle = match entry.handles {
+                    Handles::Transform => gizmo.hit(offset, POSITION_RADIUS, HIT_WIDTH),
+                    Handles::Pose => gizmo
                         .hit_position(offset, POSITION_RADIUS, HIT_WIDTH)
                         .or_else(|| gizmo.hit_rotation(offset, HIT_WIDTH)),
-                    TargetKind::PointLight => {
-                        gizmo.hit_position(offset, POSITION_RADIUS, HIT_WIDTH)
-                    }
-                    TargetKind::SunLight => gizmo.hit_rotation(offset, HIT_WIDTH),
+                    Handles::Position => gizmo.hit_position(offset, POSITION_RADIUS, HIT_WIDTH),
+                    Handles::Rotation => gizmo.hit_rotation(offset, HIT_WIDTH),
                 }?;
                 Some((index, handle))
             })
@@ -345,7 +290,7 @@ impl SceneHandler {
     fn rebuild_entry_control(entry: &mut Entry, camera: Camera, canvas: Vec2) {
         let anchor = entry.control.anchor();
         if let Some(next) = control(entry.model, camera, canvas) {
-            entry.control = if entry.kind == TargetKind::SunLight {
+            entry.control = if entry.handles == Handles::Rotation {
                 next.with_canvas_anchor(anchor)
             } else {
                 next
@@ -356,68 +301,51 @@ impl SceneHandler {
     fn apply_gizmo(
         &mut self,
         entry_index: usize,
-        handle: Handle,
-        point: Vec2,
-        modifiers: Modifiers,
-        context: &dyn PreviewContext,
+        edit: Edit,
+        item_target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
-        let entry = self.entries[entry_index];
-        let Some(drag) = self.drag else { return false };
-        let current = context.viewport().screen_point_to_canvas(point);
-        let Some(edit) = drag.control.drag(
-            handle,
-            current - drag.start_canvas,
-            drag.start_canvas - drag.control.anchor(),
-            DragOptions {
-                constrain_axis: modifiers.contains(Modifiers::SHIFT),
-            },
-        ) else {
-            return false;
-        };
+        let entry = &mut self.entries[entry_index];
         let time = edits.keyframe_time();
-        let changed = match entry.kind {
-            TargetKind::Gaussian => {
-                let item = target_mut::<VisualItem>(edits, entry.target);
-                let VisualSource::Gaussian(scene) = &mut item.content else {
-                    panic!("Gaussian preview target is not Gaussian");
-                };
-                apply_transform_3d_edit(&mut scene.model, time, edit)
-            }
-            _ => {
-                let effect = target_mut::<Scene3dModifierEffect>(edits, entry.target);
-                set_modifier_edit(effect, entry.kind, time, edit)
-            }
+        let channels = if entry.target == item_target {
+            let item = target_mut::<VisualItem>(edits, entry.target);
+            let VisualSource::Gaussian(scene) = &mut item.content else {
+                panic!("Gaussian preview target is not Gaussian");
+            };
+            Spatial::from(&mut scene.model)
+        } else {
+            let effect = target_mut::<Scene3dModifierEffect>(edits, entry.target);
+            let Some(channels) = effect.spatial_mut() else {
+                return false;
+            };
+            channels
         };
+        let model = &mut entry.model;
+        let (channel, current, next) = match edit {
+            Edit::Position(value) => (channels.position, &mut model.position, value),
+            Edit::Rotation(value) => (
+                channels.rotation_degrees,
+                &mut model.rotation_degrees,
+                value,
+            ),
+            Edit::Scale(value) => (channels.scale, &mut model.scale, value),
+        };
+        let changed = channel.is_some_and(|channel| set_value(channel, time, next));
         if changed {
-            if let Some(drag) = &mut self.drag {
-                drag.changed = true;
-            }
-            let target_entry = &mut self.entries[entry_index];
-            match edit {
-                Edit::Position(value) => target_entry.model.position = value,
-                Edit::Rotation(value) => target_entry.model.rotation_degrees = value,
-                Edit::Scale(value) => target_entry.model.scale = value,
-            }
-            Self::rebuild_entry_control(target_entry, self.camera, self.canvas);
+            *current = next;
+            Self::rebuild_entry_control(entry, self.camera, self.canvas);
         }
         changed
     }
 
     fn apply_camera(
         &mut self,
-        kind: CameraDrag,
-        point: Vec2,
-        context: &dyn PreviewContext,
+        edit: shrimply_3d_control_core::CameraEdit,
+        item_target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
-        let Some(drag) = self.drag else { return false };
-        let current = context.viewport().screen_point_to_canvas(point);
-        let Some(edit) = drag.control.drag_camera(kind, current - drag.start_canvas) else {
-            return false;
-        };
         let time = edits.keyframe_time();
-        let item = target_mut::<VisualItem>(edits, self.item_target);
+        let item = target_mut::<VisualItem>(edits, item_target);
         let (position, rotation) = if let Some(tracked) = self.tracked_camera {
             let desired_rotation = shrimply_transform_3d::rotation(
                 edit.rotation_degrees,
@@ -447,9 +375,6 @@ impl SceneHandler {
         };
         let changed = set_value(cam_pos, time, position) | set_value(cam_rot, time, rotation);
         if changed {
-            if let Some(drag) = &mut self.drag {
-                drag.changed = true;
-            }
             self.camera.position = edit.position;
             self.camera.rotation = edit.rotation_degrees;
             if let Some(navigation) = control(self.navigation_model, self.camera, self.canvas) {
@@ -464,15 +389,17 @@ impl SceneHandler {
 }
 
 impl DragPreview for SceneHandler {
-    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+    type Target = VisualItem;
+    type Drag = Drag;
+    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext, drag: Option<&Drag>) {
         draw_world(painter, self.navigation, context);
-        let active = self.drag.and_then(|drag| match drag.kind {
+        let active = drag.and_then(|drag| match drag.kind {
             DragKind::Gizmo { entry, handle } => Some((entry, handle)),
             DragKind::Camera(_) => None,
         });
         for (index, entry) in self.entries.iter().enumerate() {
             if let Some(border) = entry
-                .ground_size
+                .square_size
                 .and_then(|size| square_border(entry.model, size, self.camera, self.canvas))
             {
                 let points = border.map(|point| context.viewport().canvas_point_to_screen(point));
@@ -497,39 +424,30 @@ impl DragPreview for SceneHandler {
 
     fn hover(
         &mut self,
-        point: Vec2,
-        _modifiers: Modifiers,
+        input: PointerInput,
         context: &dyn PreviewContext,
     ) -> (Option<Cursor>, bool) {
-        let hit = self.hit(point, context);
+        let hit = self.hit_gizmo(input.sample.position, context);
         let redraw = self.hovered != hit;
         self.hovered = hit;
         (hit.map(|(_, handle)| handle_cursor(handle)), redraw)
     }
 
-    fn leave(&mut self) -> Option<PreviewResponse> {
-        let redraw = self.hovered.take().is_some();
-        Some(PreviewResponse {
-            redraw,
-            cursor: CursorUpdate::Clear,
-            ..PreviewResponse::IGNORED
-        })
+    fn leave(&mut self) -> bool {
+        self.hovered.take().is_some()
     }
 
     fn begin(
         &mut self,
-        point: Vec2,
-        button: PointerButton,
-        modifiers: Modifiers,
+        input: PointerInput,
         context: &dyn PreviewContext,
-        _edits: &mut dyn PreviewEditSink,
-    ) -> Option<(Cursor, bool)> {
-        let start_canvas = context.viewport().screen_point_to_canvas(point);
-        let (kind, control) = if button == PointerButton::Middle {
+    ) -> Option<(Drag, Cursor, bool)> {
+        let modifiers = input.modifiers;
+        let (kind, control) = if input.button == PointerButton::Middle {
             (
-                DragKind::Camera(if modifiers.contains(Modifiers::CONTROL) {
+                DragKind::Camera(if modifiers.ctrl {
                     CameraDrag::Dolly
-                } else if modifiers.contains(Modifiers::SHIFT) {
+                } else if modifiers.shift {
                     CameraDrag::Pan
                 } else {
                     CameraDrag::Orbit
@@ -537,94 +455,55 @@ impl DragPreview for SceneHandler {
                 self.navigation,
             )
         } else {
-            let (entry, handle) = self.hit(point, context)?;
+            let (entry, handle) = self.hit_gizmo(input.sample.position, context)?;
             (
                 DragKind::Gizmo { entry, handle },
                 self.entries[entry].control,
             )
         };
-        self.drag = Some(Drag {
-            kind,
-            control,
-            start_canvas,
-            changed: false,
-        });
         self.hovered = None;
-        Some((Cursor::Grabbing, true))
+        Some((Drag { kind, control }, Cursor::Grabbing, true))
     }
 
     fn drag(
         &mut self,
-        point: Vec2,
+        drag: &PointerDrag<Drag>,
         modifiers: Modifiers,
         context: &dyn PreviewContext,
+        target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
-        match self.drag.map(|drag| drag.kind) {
-            Some(DragKind::Gizmo { entry, handle }) => {
-                self.apply_gizmo(entry, handle, point, modifiers, context, edits)
-            }
-            Some(DragKind::Camera(kind)) => self.apply_camera(kind, point, context, edits),
-            None => false,
+        let viewport = context.viewport();
+        let start = viewport.screen_point_to_canvas(drag.origin);
+        let delta = viewport.screen_point_to_canvas(drag.position) - start;
+        let control = drag.state.control;
+        match drag.state.kind {
+            DragKind::Gizmo { entry, handle } => control
+                .drag(
+                    handle,
+                    delta,
+                    start - control.anchor(),
+                    DragOptions {
+                        constrain_axis: modifiers.shift,
+                    },
+                )
+                .is_some_and(|edit| self.apply_gizmo(entry, edit, target, edits)),
+            DragKind::Camera(kind) => control
+                .drag_camera(kind, delta)
+                .is_some_and(|edit| self.apply_camera(edit, target, edits)),
         }
     }
 
-    fn end(&mut self, point: Vec2, context: &dyn PreviewContext) -> PreviewResponse {
-        let changed = self.drag.take().is_some_and(|drag| drag.changed);
-        let hit = self.hit(point, context);
-        self.hovered = hit;
-        PreviewResponse {
-            handled: true,
-            redraw: true,
-            cursor: hit.map_or(CursorUpdate::Clear, |(_, handle)| {
-                CursorUpdate::Set(handle_cursor(handle))
-            }),
-            edit: edit_outcome(changed, true),
-        }
-    }
-
-    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
-        let changed = self.drag.take().is_some_and(|drag| drag.changed);
-        self.hovered = None;
-        cancel_snapshot(
-            edits,
-            self.item_target,
-            changed.then(|| self.snapshot.clone()),
-            changed,
-            true,
-        )
-    }
-}
-
-fn set_modifier_edit(
-    effect: &mut Scene3dModifierEffect,
-    kind: TargetKind,
-    time: super::super::Time,
-    edit: Edit,
-) -> bool {
-    match (effect, kind, edit) {
-        (Scene3dModifierEffect::Object(v), TargetKind::Model, edit) => {
-            apply_transform_3d_edit(&mut v.transform, time, edit)
-        }
-        (Scene3dModifierEffect::Text(v), TargetKind::Model, edit) => {
-            apply_transform_3d_edit(&mut v.transform, time, edit)
-        }
-        (Scene3dModifierEffect::Shape(v), TargetKind::Model, edit) => {
-            apply_transform_3d_edit(&mut v.transform, time, edit)
-        }
-        (Scene3dModifierEffect::Ground(v), TargetKind::Ground, Edit::Position(next)) => {
-            set_value(&mut v.position, time, next)
-        }
-        (Scene3dModifierEffect::Ground(v), TargetKind::Ground, Edit::Rotation(next)) => {
-            set_value(&mut v.rotation_degrees, time, next)
-        }
-        (Scene3dModifierEffect::PointLight(v), TargetKind::PointLight, Edit::Position(next)) => {
-            set_value(&mut v.position, time, next)
-        }
-        (Scene3dModifierEffect::SunLight(v), TargetKind::SunLight, Edit::Rotation(next)) => {
-            set_value(&mut v.rotation_degrees, time, next)
-        }
-        _ => false,
+    fn finish(
+        &mut self,
+        _drag: Drag,
+        end: Option<Vec2>,
+        context: &dyn PreviewContext,
+    ) -> CursorUpdate {
+        self.hovered = end.and_then(|point| self.hit_gizmo(point, context));
+        self.hovered.map_or(CursorUpdate::Clear, |(_, handle)| {
+            CursorUpdate::Set(handle_cursor(handle))
+        })
     }
 }
 
@@ -650,18 +529,18 @@ fn draw_entry(
             c
         }
     };
-    if matches!(entry.kind, TargetKind::Gaussian | TargetKind::Model) && show(Handle::Scale) {
+    if matches!(entry.handles, Handles::Transform) && show(Handle::Scale) {
         drawing::circle(
             painter,
             anchor,
             gizmo.scale_radius,
             Paint::stroke(Stroke::new(
-                tint(Color::new(0.92, 0.92, 0.92, 0.55), Handle::Scale),
+                tint(Color::LIGHT2.with_alpha(0.55), Handle::Scale),
                 LINE_WIDTH,
             )),
         );
     }
-    if !matches!(entry.kind, TargetKind::PointLight) {
+    if !matches!(entry.handles, Handles::Position) {
         for axis in &gizmo.axes {
             let handle = Handle::Rotation(axis.axis);
             if !show(handle) {
@@ -679,7 +558,7 @@ fn draw_entry(
             );
         }
     }
-    if !matches!(entry.kind, TargetKind::SunLight) {
+    if !matches!(entry.handles, Handles::Rotation) {
         for plane in &gizmo.planes {
             let handle = Handle::PositionPlane(plane.plane);
             if !show(handle) {
@@ -704,7 +583,7 @@ fn draw_entry(
                 painter,
                 anchor,
                 end,
-                Stroke::new(Color::new(0.0, 0.0, 0.0, 0.55), SHADOW_WIDTH),
+                Stroke::new(Color::BLACK.with_alpha(0.55), SHADOW_WIDTH),
             );
             drawing::line(painter, anchor, end, Stroke::new(color, LINE_WIDTH));
             let direction = axis.arrow.normalize();
@@ -723,10 +602,10 @@ fn draw_entry(
             painter,
             anchor,
             POSITION_RADIUS + 2.0,
-            Paint::fill(Color::new(0.0, 0.0, 0.0, 0.55)),
+            Paint::fill(Color::BLACK.with_alpha(0.55)),
         );
-        let color = if matches!(entry.kind, TargetKind::PointLight | TargetKind::SunLight) {
-            Color::new(1.0, 0.8, 0.29, 0.9)
+        let color = if matches!(entry.handles, Handles::Position | Handles::Rotation) {
+            Color::YELLOW3.with_alpha(0.9)
         } else {
             selection_color()
         };
@@ -749,7 +628,7 @@ fn draw_world(painter: &PreviewCanvas, control: Control, context: &dyn PreviewCo
         painter,
         anchor,
         WORLD_RADIUS,
-        Paint::fill(Color::new(0.06, 0.06, 0.07, 0.55)),
+        Paint::fill(Color::BLACK.with_alpha(0.55)),
     );
     for axis in &control.world_coordinate_gizmo(WORLD_AXIS_LENGTH).axes {
         for (endpoint, alpha, positive) in
@@ -778,7 +657,7 @@ fn draw_world(painter: &PreviewCanvas, control: Control, context: &dyn PreviewCo
                         Axis::Z => "Z",
                     },
                     10.0,
-                    Color::new(0.08, 0.08, 0.09, 1.0),
+                    Color::BLACK,
                 );
             }
         }
@@ -787,10 +666,11 @@ fn draw_world(painter: &PreviewCanvas, control: Control, context: &dyn PreviewCo
 
 fn axis_color(axis: Axis, alpha: f32) -> Color {
     match axis {
-        Axis::X => Color::new(0.94, 0.27, 0.33, alpha),
-        Axis::Y => Color::new(0.39, 0.75, 0.31, alpha),
-        Axis::Z => Color::new(0.24, 0.50, 1.0, alpha),
+        Axis::X => Color::RED1,
+        Axis::Y => Color::GREEN3,
+        Axis::Z => Color::BLUE3,
     }
+    .with_alpha(alpha)
 }
 
 fn plane_color(plane: Plane, alpha: f32) -> Color {

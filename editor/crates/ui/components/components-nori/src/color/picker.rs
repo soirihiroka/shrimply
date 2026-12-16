@@ -6,8 +6,6 @@ pub const BAR_SIZE: i32 = 24;
 pub const TRACK_SIZE: f64 = 16.0;
 pub const THUMB_RADIUS: f64 = 10.0;
 pub const CHECKER_SIZE: f64 = 8.0;
-pub const CHECKER_DARK: f64 = 0.72;
-pub const CHECKER_LIGHT: f64 = 0.9;
 
 pub fn hue_stops() -> [(f64, Color<u8>); 7] {
     std::array::from_fn(|index| {

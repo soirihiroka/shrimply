@@ -134,9 +134,7 @@ impl Video {
     }
 
     pub fn poll(&mut self) -> bool {
-        let update = self
-            .media
-            .poll_with_surface(|apply| apply(&mut self.surface));
+        let update = self.media.poll(&mut self.surface);
         match update.visual {
             Some(VideoEvent::Frame { frame, .. }) => self.frame = Some(frame),
             Some(VideoEvent::Clear { .. }) => self.frame = None,
@@ -349,9 +347,9 @@ mod revision {
     use super::*;
     pub struct RevisionWindow {
         pub controls: crate::view::editor::PlaybackControls,
-        pub rail_visible: ReadSignal<bool>,
+        pub rail_visible: Memo<bool>,
         preferences: preferences::SharedPreferences,
-        pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
+        pub render_prefs: ReadSignal<preferences::PreferencesSnapshot>,
         pub title: String,
         loading: Option<nori_signals::Task<Result<Project, String>>>,
         pub playback: Option<Playback>,

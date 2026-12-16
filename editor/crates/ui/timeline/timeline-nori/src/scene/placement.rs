@@ -1,5 +1,8 @@
 use super::*;
-use crate::import_queue::timeline_drop_row;
+use crate::import_queue::{Placement, timeline_drop_row};
+use crate::rows::TrackLayout;
+#[cfg(target_arch = "wasm32")]
+use shrimply_editing_api::bin_drag::BinFiles;
 
 pub(super) struct PreviewSpec {
     pub source: project::Asset,
@@ -21,44 +24,62 @@ impl PreviewSpec {
     }
 }
 
-fn project_drop_row(project: &Project, y: f64) -> Result<Option<usize>, &'static str> {
-    if project.expanded_sequence_paths.is_empty() {
-        let count = crate::rows::row_count(project);
-        return Ok(crate::math::track_row_at_y(y).filter(|&i| i < count));
-    }
-    timeline_drop_row(&crate::rows::rows(project), y)
-}
-
 impl Scene {
-    pub fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
+    pub(crate) fn external_placement(&self, point: Option<Vec2>) -> Placement {
+        let tools = self.preferences.tools.get();
         match point {
             Some(point) => {
                 let start = crate::math::time_at_x(self.view, point.x.into());
-                crate::import_queue::Placement {
-                    start: self.snap_repository.snap(start).unwrap_or(start),
-                    target: crate::items::NewItemTarget::AtY(self.external_drop_y(point)),
-                    collision: self.drag_collision_mode,
+                Placement {
+                    start: if tools.snap_radius_px.is_some() {
+                        self.snap_repository.snap(start).unwrap_or(start)
+                    } else {
+                        start
+                    },
+                    target: NewItemTarget::AtY(pointer::content_y(self.view, point.y.into())),
+                    collision: tools.drag_collision,
                 }
             }
-            None => crate::import_queue::Placement {
+            None => Placement {
                 start: player_state::current_time(&self.player),
-                target: crate::items::NewItemTarget::Automatic,
-                collision: self.drag_collision_mode,
+                target: NewItemTarget::Automatic,
+                collision: tools.drag_collision,
             },
         }
-    }
-
-    pub(crate) fn external_drop_y(&self, point: Vec2) -> f64 {
-        pointer::content_y(self.view, f64::from(point.y))
     }
 
     pub fn take_error(&mut self) -> Option<String> {
         self.pending_errors.pop_front()
     }
 
-    pub fn external_drop_target(&self, point: Vec2) -> bool {
-        self.drop_surface_target(point)
-            && project_drop_row(&self.project.borrow(), self.external_drop_y(point)).is_ok()
+    pub fn external_drop_placement(&self, point: Vec2) -> Option<Placement> {
+        if !self.drop_surface_target(point) {
+            return None;
+        }
+        let mut placement = self.external_placement(Some(point));
+        let NewItemTarget::AtY(y) = placement.target else {
+            return None;
+        };
+        let project = self.project.borrow();
+        let row = if project.expanded_sequence_paths.is_empty() {
+            crate::math::track_row_at_y(y).filter(|&i| i < crate::rows::root_count(&project))
+        } else {
+            let fresh;
+            let layout = if let Some(layout) = &self.track_layout
+                && self.revision == player_state::snapshot(&self.player).revision
+                && self.expanded_paths == project.expanded_sequence_paths
+            {
+                layout
+            } else {
+                fresh = TrackLayout::build(&project, &[]);
+                &fresh
+            };
+            timeline_drop_row(layout, y).ok()?.map(|(index, _)| index)
+        };
+        placement.target = row.map_or(NewItemTarget::Automatic, |row| {
+            NewItemTarget::AtY(crate::math::row_y(row))
+        });
+        Some(placement)
     }
 
     pub(crate) fn drop_surface_target(&self, point: Vec2) -> bool {
@@ -68,37 +89,36 @@ impl Scene {
     }
 
     pub fn clear_drop_preview(&mut self) {
-        self.media_refresh.redraw.set(true);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.external.drop_preview = None;
         }
-        self.import_preview = None;
+        self.hide_drop_preview();
     }
 
-    pub(super) fn set_import_preview(&mut self, point: Vec2, spec: PreviewSpec) -> bool {
-        let project = self.project.borrow();
-        let placement = self.external_placement(Some(point));
-        let y = self.external_drop_y(point);
-        let target = match project_drop_row(&project, y) {
-            Ok(Some(row)) => items::NewItemTarget::AtY(crate::math::row_y(row)),
-            Ok(None) => items::NewItemTarget::Automatic,
-            Err(_) => {
-                self.import_preview = None;
-                return false;
-            }
-        };
+    pub fn hide_drop_preview(&mut self) {
+        if self.import_preview.take().is_some() {
+            self.media_refresh.redraw.set(true);
+        }
+    }
+
+    pub(super) fn set_import_preview(&mut self, placement: Placement, spec: PreviewSpec) -> bool {
+        if spec.video_streams == 0 && spec.audio_streams == 0 {
+            self.hide_drop_preview();
+            return false;
+        }
+        self.media_refresh.redraw.set(true);
         self.import_preview = Some(TimelineImportPreview {
             source: spec.source,
             duration: spec.duration,
             visual_kind: spec.visual_kind,
             preview: import::preview(
-                &project,
+                &self.project.borrow(),
                 spec.duration,
                 spec.video_streams,
                 spec.audio_streams,
                 placement.start,
-                target,
+                placement.target,
                 placement.collision,
             ),
         });
@@ -121,46 +141,49 @@ impl Scene {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn update_project_file_preview(&mut self, payload: &str, point: Vec2) -> bool {
+    pub fn update_project_file_preview(&mut self, files: &BinFiles, point: Vec2) -> bool {
         self.clear_drop_preview();
-        if !self.external_drop_target(point) {
+        if !files.is_current() {
             return false;
         }
-        let Some((_, paths)) = shrimply_editing_api::bin_drag::dragged_bin_files(payload) else {
+        let Some(placement) = self.external_drop_placement(point) else {
             return false;
         };
-        if self.project.borrow().text_files.get(&paths[0]).is_some() {
+        let first = files.first();
+        if self.project.borrow().text_files.get(first).is_some() {
             return self.set_import_preview(
-                point,
+                placement,
                 PreviewSpec {
                     source: project::Asset::default(),
-                    duration: self.default_visual_duration,
+                    duration: self.default_visual_duration(),
                     visual_kind: Some(import::VisualMediaKind::Ebi),
                     video_streams: 1,
                     audio_streams: 0,
                 },
             );
         }
-        let Some(info) = self.bin_info(&paths[0]) else {
+        let Some(info) = self.bin_info(first) else {
             return false;
         };
-        self.set_import_preview(point, PreviewSpec::from_info(&info))
+        !info.caption_cues.is_empty()
+            || self.set_import_preview(placement, PreviewSpec::from_info(&info))
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
+    pub fn drop_bin_files(&mut self, files: BinFiles, point: Vec2) -> Result<(), String> {
         self.clear_drop_preview();
-        let (_, paths) = shrimply_editing_api::bin_drag::dragged_bin_files(&payload)
-            .ok_or("Invalid project file")?;
+        if !files.is_current() {
+            return Err("Files belong to a different project".into());
+        }
         let project = self.project.borrow().clone();
-        let files = paths
-            .iter()
+        let files = files
+            .paths()
             .map(|path| {
                 if project.text_files.get(path).is_some() {
                     return import::inspect_project_ebi(
                         &project,
                         path,
-                        self.default_visual_duration,
+                        self.default_visual_duration(),
                     )
                     .map(Arc::new);
                 }

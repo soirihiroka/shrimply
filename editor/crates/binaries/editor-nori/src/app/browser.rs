@@ -317,7 +317,7 @@ impl App {
                 return Ok(());
             }
         };
-        let duration = preferences::snapshot(&self.preferences).default_visual_duration;
+        let duration = self.prefs.with(|prefs| prefs.default_visual_duration);
         self.file_task(
             async move {
                 let doc = prepared.document_mut();
@@ -605,10 +605,11 @@ impl App {
                             let placement = if let Some(rect) = tracks {
                                 let timeline = &app.active_editor()?.timeline;
                                 let point = point - rect.min;
-                                if !timeline.external_drop_target(point) {
-                                    return Err("Drop media on a timeline track".into());
-                                }
-                                Some(timeline.external_placement(Some(point)))
+                                Some(
+                                    timeline
+                                        .external_drop_placement(point)
+                                        .ok_or("Drop media on a timeline track")?,
+                                )
                             } else {
                                 None
                             };
@@ -1104,7 +1105,7 @@ impl App {
         }
         let recorded = recording.is_some();
         let track = matches!(action, PathAction::ImportTrack);
-        let duration = self.active_editor()?.timeline.default_visual_duration;
+        let duration = self.active_editor()?.timeline.default_visual_duration();
         let revision = project::history_revision();
         let mut candidate = self.active_editor()?.session.project.borrow().clone();
         let relink = if let PathAction::Relink(path) = &action {

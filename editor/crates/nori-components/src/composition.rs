@@ -16,8 +16,9 @@ use crate::{
 use nori::{
     animation::{Instant, Transition},
     button::Button as Animation,
+    scrollbar::Axis,
 };
-use nori_input::{Dispatcher, Target, Targets};
+use nori_input::{Dispatcher, PointerEvent, PointerInput, ScrollUnit, Target, Targets};
 use nori_theme::{ButtonInput, ButtonState, ButtonSurface, Radius, Timing};
 pub use nori_theme::{Palette, Theme};
 use panko::{Affine2, Color};
@@ -87,6 +88,7 @@ pub struct ScrollView {
     pub(crate) bar_insets: [f32; 2],
     pub(crate) sidebar: bool,
     pub(crate) edge_styles: [crate::ScrollEdgeStyle; 2],
+    pub(crate) wheel_axis: Axis,
     stretch: f32,
 }
 
@@ -106,8 +108,36 @@ impl ScrollView {
             bar_insets: [0., 0.],
             sidebar: false,
             edge_styles: [crate::ScrollEdgeStyle::Hard; 2],
+            wheel_axis: Axis::Vertical,
             stretch: 0.,
         }
+    }
+
+    /// Choose the default wheel direction for a two-axis view. Shift selects the other axis.
+    pub fn wheel_axis(mut self, axis: Axis) -> Self {
+        self.wheel_axis = axis;
+        self
+    }
+
+    /// Convert a wheel event to viewport coordinates. Preserve native horizontal
+    /// and diagonal input. Trackpad gestures and momentum keep their own axes.
+    pub fn scroll_event(
+        self,
+        mut input: PointerInput,
+        delta: Vec2,
+        unit: ScrollUnit,
+        source: crate::ScrollInput,
+    ) -> PointerEvent<'static> {
+        input.sample.position -= self.viewport.min;
+        let delta = if source == crate::ScrollInput::Wheel
+            && delta.x == 0.
+            && (self.wheel_axis == Axis::Horizontal) != input.modifiers.shift
+        {
+            vec2(delta.y, 0.)
+        } else {
+            delta
+        };
+        PointerEvent::Scroll { input, delta, unit }
     }
 
     /// Sidebar rows scroll behind the window controls and pinned footer.
@@ -2088,21 +2118,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         const TOUCH_TARGET: f32 = 48.;
         let gutter = self.theme.entry_style(true).horizontal_padding;
         let grip = vec2(3., 36.).lerp(vec2(8., 44.), progress);
-        let along = |thickness, length| match split.axis {
-            nori::split::Axis::Horizontal => vec2(thickness, length),
-            nori::split::Axis::Vertical => vec2(length, thickness),
-        };
         let center = split.divider.center();
         let size = split.bounds().size();
         let strip = |width| {
-            Rect::from_center_size(center, (split.divider.size() + along(width, 0.)).min(size))
+            Rect::from_center_size(
+                center,
+                (split.divider.size() + split.axis.vector(width, 0.)).min(size),
+            )
         };
         let colors = self.colors();
         self.painter
             .rect_filled(strip(gutter), 0., colors.background);
         let ink = colors.foreground.alpha_multiply(colors.dim_opacity);
         self.painter.rect_filled(
-            Rect::from_center_size(center, along(grip.x, grip.y).min(size)),
+            Rect::from_center_size(center, split.axis.vector(grip.x, grip.y).min(size)),
             grip.x / 2.,
             ink.lerp(colors.primary, progress),
         );
@@ -2113,15 +2142,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn sidebar_divider(&self, sidebar: Rect) {
         if self.theme.header_style().glass_actions && sidebar.width() > 0. {
             let edge = Rect::from_min_max(vec2(sidebar.right(), sidebar.top()), sidebar.max);
-            self.split_line(edge, nori::split::Axis::Horizontal, false);
+            self.split_line(edge, Axis::Horizontal, false);
         }
     }
 
-    fn split_line(&self, mut edge: Rect, axis: nori::split::Axis, active: bool) {
-        let i = match axis {
-            nori::split::Axis::Horizontal => 0,
-            nori::split::Axis::Vertical => 1,
-        };
+    fn split_line(&self, mut edge: Rect, axis: Axis, active: bool) {
+        let i = axis.index();
         if self.theme.header_style().glass_actions {
             // NSSplitView draws one device pixel inside the leading pane.
             let scale = self.painter.canvas().pixel_scale()[i];

@@ -419,7 +419,7 @@ impl Modal {
                         frame.painter.offset_shadows(
                             shell,
                             radius,
-                            Color::<f32>::from(Color::from_rgb_u32(0x000006)),
+                            frame.colors().shade.with_alpha(1.),
                             &layers,
                         );
                     }

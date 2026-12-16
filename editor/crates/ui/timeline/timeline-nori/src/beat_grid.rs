@@ -32,9 +32,9 @@ pub(crate) fn draw(draw: &TimelineDraw<'_>, beats: &BeatMap, content_height: f64
     );
     let left = draw.timeline_x;
     let right = left + draw.timeline_width;
-    let bar_stroke = Stroke::new(1.5, Color::new(0.32, 0.90, 0.48, 0.72));
-    let beat_stroke = Stroke::new(1.0, Color::new(0.32, 0.90, 0.48, 0.46));
-    let dot_color = Color::new(0.42, 0.98, 0.56, 1.0);
+    let dot_color = draw.theme.accent_green_standalone;
+    let bar_stroke = Stroke::new(1.5, dot_color.alpha_multiply(0.72));
+    let beat_stroke = Stroke::new(1.0, dot_color.alpha_multiply(0.46));
     let mut bars = Vec::new();
     let mut beats_segs = Vec::new();
     for marker in markers(
@@ -153,17 +153,14 @@ fn draw_statuses(draw: &TimelineDraw<'_>, beats: &BeatMap, left: f64, right: f64
                 continue;
             }
             let Some((label, color)) = beats.get(&item.id).and_then(|state| match state {
-                BeatState::Loading => Some((
-                    Cow::Borrowed("Analyzing beats…"),
-                    Color::new(0.70, 0.88, 0.74, 1.0),
-                )),
+                BeatState::Loading => Some((Cow::Borrowed("Analyzing beats…"), Color::GREEN1)),
                 BeatState::LowConfidence => Some((
                     Cow::Borrowed("No reliable beat detected"),
-                    Color::new(1.0, 0.70, 0.24, 1.0),
+                    Color::WARNING_DARK,
                 )),
                 BeatState::Failed(error) => Some((
                     Cow::Owned(format!("Beat analysis failed: {error}")),
-                    Color::new(1.0, 0.42, 0.34, 1.0),
+                    Color::ERROR_DARK,
                 )),
                 BeatState::Ready(_) => None,
             }) else {

@@ -2,31 +2,11 @@ use std::ops::BitOr;
 
 use panko::{Mat3, Vec2};
 
-use crate::Rect;
+use crate::{Axis, Rect};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SnapAxis {
-    X,
-    Y,
-}
-
-impl SnapAxis {
-    fn perp(self) -> Self {
-        match self {
-            Self::X => Self::Y,
-            Self::Y => Self::X,
-        }
-    }
-
-    fn component(self, v: Vec2) -> f32 {
-        match self {
-            Self::X => v.x,
-            Self::Y => v.y,
-        }
-    }
-
+impl Axis {
     fn range(self, rect: Rect) -> (f32, f32) {
-        (self.component(rect.min), self.component(rect.max))
+        (self.coordinate(rect.min), self.coordinate(rect.max))
     }
 
     fn center(self, rect: Rect) -> f32 {
@@ -34,7 +14,7 @@ impl SnapAxis {
         midpoint(min, max)
     }
 
-    fn values(self, rect: Rect) -> [f32; 3] {
+    pub fn values(self, rect: Rect) -> [f32; 3] {
         let (min, max) = self.range(rect);
         [min, midpoint(min, max), max]
     }
@@ -187,7 +167,10 @@ impl SnapSearch {
 
 pub fn transformed_rect_lines(matrix: Mat3, bounds: Rect) -> ([f32; 3], [f32; 3]) {
     let bounds = transformed_rect(matrix, bounds);
-    (SnapAxis::X.values(bounds), SnapAxis::Y.values(bounds))
+    (
+        Axis::Horizontal.values(bounds),
+        Axis::Vertical.values(bounds),
+    )
 }
 
 pub fn transformed_rect(matrix: Mat3, bounds: Rect) -> Rect {
@@ -211,7 +194,7 @@ pub fn nearest_rect_axis_snap(
     peers: &[Rect],
     explicit: &[AxisTarget],
     canvas_size: Vec2,
-    axis: SnapAxis,
+    axis: Axis,
     allowed_features: AxisFeatures,
     radius: f32,
 ) -> Option<AxisSnap> {
@@ -236,7 +219,7 @@ pub fn nearest_rect_axis_snap(
         .copied()
         .filter(|&peer| rect_is_valid(peer) && intervals_near(source, peer, axis.perp(), radius))
         .collect();
-    let extent = axis.component(canvas_size);
+    let extent = axis.coordinate(canvas_size);
     for &peer in &eligible {
         for target in axis.values(peer) {
             search.align(target, RECT_PRIORITY);
@@ -348,7 +331,7 @@ fn midpoint(left: f32, right: f32) -> f32 {
     left * 0.5 + right * 0.5
 }
 
-fn intervals_near(left: Rect, right: Rect, axis: SnapAxis, tolerance: f32) -> bool {
+fn intervals_near(left: Rect, right: Rect, axis: Axis, tolerance: f32) -> bool {
     let ((lmin, lmax), (rmin, rmax)) = (axis.range(left), axis.range(right));
     lmin <= rmax + tolerance && rmin <= lmax + tolerance
 }
@@ -358,7 +341,7 @@ fn gap_is_empty(
     excluded: [usize; 2],
     gap: AxisGap,
     cross: f32,
-    axis: SnapAxis,
+    axis: Axis,
 ) -> bool {
     if !gap.start.is_finite() || !gap.end.is_finite() || !cross.is_finite() || gap.start >= gap.end
     {
@@ -376,7 +359,7 @@ fn gap_is_empty(
     })
 }
 
-fn relationship_cross(source: Rect, peers: &[Rect], axis: SnapAxis) -> f32 {
+fn relationship_cross(source: Rect, peers: &[Rect], axis: Axis) -> f32 {
     let cross = axis.perp();
     let (mut min, mut max) = cross.range(source);
     for &peer in peers {
@@ -402,11 +385,11 @@ pub fn nearest_angle_degrees(angle: f32, step: f32, radius: f32) -> Option<f32> 
     ((angle - snapped).abs() <= radius).then_some(snapped)
 }
 
-pub fn rect_axis_feature(rect: Rect, axis: SnapAxis, feature: AxisFeature) -> f32 {
+pub fn rect_axis_feature(rect: Rect, axis: Axis, feature: AxisFeature) -> f32 {
     axis.values(rect)[feature as usize]
 }
 
-pub fn resolve_axis_snap(mut snap: AxisSnap, rect: Rect, axis: SnapAxis) -> AxisSnap {
+pub fn resolve_axis_snap(mut snap: AxisSnap, rect: Rect, axis: Axis) -> AxisSnap {
     snap.source = rect_axis_feature(rect, axis, snap.feature);
     snap.delta = snap.target - snap.source;
     if let AxisSnapKind::EqualGap { first, second, .. } = &mut snap.kind {

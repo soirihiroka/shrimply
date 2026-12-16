@@ -197,7 +197,7 @@ impl Dialog {
                     id: key.into(),
                     label: page.label.clone(),
                     icon: page.icon.clone(),
-                    color: page.color.clone(),
+                    color: page.color,
                 })
                 .collect(),
             properties: Some(Box::new(Properties {
