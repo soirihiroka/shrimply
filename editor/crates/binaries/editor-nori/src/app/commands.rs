@@ -622,6 +622,12 @@ impl App {
                 self.export_set(&key, &value);
                 Ok(())
             }
+            Command::SettingsApply(preferences::remote::SettingsCommand::Shortcut(
+                preferences::remote::ShortcutCommand::Presets,
+            )) => {
+                self.shortcut_presets(action);
+                Ok(())
+            }
             Command::Settings(page) if has_panel => {
                 self.show_settings(page);
                 Ok(())
@@ -710,14 +716,13 @@ impl App {
                         }
                     })
                 {
-                    if dialog.input.is_some()
-                        || matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
-                    {
-                        dialog.message = error;
-                        self.ui.dialog = Some(dialog);
-                    } else {
+                    if dialog.shortcut_recording().is_some() {
+                        dialog.choices[0].enabled = false;
+                    } else if dialog.input.is_none() {
                         return Err(error);
                     }
+                    dialog.message = error;
+                    self.ui.dialog = Some(dialog);
                 } else if self.ui.file_picker.is_some()
                     && self.ui.dialog.is_none()
                     && dialog.panel.is_some()
@@ -857,6 +862,21 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_path(&mut self, action: PathAction) {
+        if let PathAction::ShortcutFile(file) = action {
+            self.choose_file(
+                action,
+                nori_sys::FileDialog::new()
+                    .set_title(file.label())
+                    .add_filter("TOML", &["toml"]),
+                match file {
+                    shortcuts::FileAction::Import => nori_sys::Selection::Open,
+                    shortcuts::FileAction::Export => nori_sys::Selection::Save,
+                },
+                matches!(file, shortcuts::FileAction::Export)
+                    .then(|| Path::new(shortcuts::FileAction::NAME)),
+            );
+            return;
+        }
         let suggested = match action {
             PathAction::New(ref request) => {
                 PathBuf::from(launcher::default_project_filename(&request.name))
@@ -958,6 +978,9 @@ impl App {
         let destination = match action {
             PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject => {
                 shrimply_project_document::project::with_project_extension(path.clone())
+            }
+            PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
+                shrimply_export_core::output::ensure_extension(path.clone(), "toml")
             }
             PathAction::SaveFrame(_) => {
                 shrimply_export_core::output::ensure_extension(path.clone(), "png")
@@ -1277,6 +1300,8 @@ impl App {
                 );
             }
             Command::SettingsApply(command) => self.apply_settings_command(command, None)?,
+            Command::UseShortcuts(map) => self.use_shortcuts(map)?,
+            Command::ShortcutFile(action) => self.open_path(PathAction::ShortcutFile(action)),
             Command::ExportSet(key, value) => self.export_set(&key, &value),
             Command::ApplyColor(request) => self.apply_color(request, input)?,
             Command::SettingsForm(model) => self.open_form(model)?,
@@ -1379,6 +1404,27 @@ impl App {
                     .timeline
                     .import_track_file_at(path, &targets, position)?;
                 self.pending_add = None;
+            }
+            PathAction::ShortcutFile(shortcuts::FileAction::Import) => {
+                use std::io::Read;
+                let limit = shrimply_project_document::project::MAX_TEXT_FILE_BYTES;
+                let mut source = String::new();
+                std::fs::File::open(&path)
+                    .and_then(|file| file.take(limit as u64 + 1).read_to_string(&mut source))
+                    .map_err(|e| e.to_string())?;
+                if source.len() > limit {
+                    return Err(format!(
+                        "{} exceeds the text file size limit",
+                        path.display()
+                    ));
+                }
+                self.import_shortcuts(&source)?;
+            }
+            PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
+                std::fs::write(path, self.export_shortcuts()?).map_err(|e| e.to_string())?;
+                if self.ui.dialog.is_none() {
+                    self.ui.dialog = self.ui.modal_parents.pop();
+                }
             }
             PathAction::SaveFrame(snapshot) => {
                 self.start_capture(Rc::unwrap_or_clone(snapshot), Some(path))?

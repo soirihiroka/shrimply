@@ -9,7 +9,7 @@ use ika::draw::{self, FillRule, Path, Rect};
 use ika::gpu::canvas::Canvas;
 use shrimply_project_document::project::{CanvasSize, Color, ShapeItem, VisualTransitionKind};
 use shrimply_project_evaluation::{
-    TransformEvaluation, TransformExpressionCache, VisualEvaluation, resolve_scalar,
+    TransformEvaluation, TransformExpressionCache, VisualEvaluation, resolve,
 };
 
 mod geometry;
@@ -25,8 +25,7 @@ pub fn prepare(
     let shrimply_project_document::project::VideoItemContent::Shape(shape) = &item.content else {
         panic!("shape preparation received non-shape item")
     };
-    let rotation_degrees =
-        resolve_scalar(&item.transform.rotation_degrees, &evaluation, expressions);
+    let rotation_degrees = resolve(&item.transform.rotation_degrees, &evaluation, expressions);
     let shape = resolve_shape_draw(shape, rotation_degrees, &evaluation, expressions);
     let mut decoration = panko_media::decoration_outset(
         shape.outline_width,
@@ -197,31 +196,30 @@ fn resolve_shape_draw(
     expressions: &mut TransformExpressionCache,
 ) -> ShapeDraw {
     let mut e = Eval::new(evaluation, expressions);
-    let time = e.t();
     let pct = |e: &mut Eval<'_, '_>, v, lo: f32| e.sc(v, lo, 95.0) / 100.0;
     ShapeDraw {
-        shape: item.shape.value_at(time),
-        size: e.v(&item.size).max(panko::Vec2::splat(1.0)),
-        star_points: e.r(&item.star_points).clamp(3, 32),
+        shape: e.resolve(&item.shape),
+        size: e.resolve(&item.size).max(panko::Vec2::splat(1.0)),
+        star_points: e.resolve(&item.star_points).clamp(3, 32),
         star_inner_radius: pct(&mut e, &item.star_inner_radius_percent, 5.0),
         arrow_shaft_width: pct(&mut e, &item.arrow_shaft_width_percent, 5.0),
         arrow_head_length: pct(&mut e, &item.arrow_head_length_percent, 5.0),
         cross_arm_thickness: pct(&mut e, &item.cross_arm_thickness_percent, 5.0),
         ellipse_inner_radius: pct(&mut e, &item.ellipse_inner_radius_percent, 0.0),
         ellipse_completion_degrees: e.sc(&item.ellipse_completion_degrees, 0.0, 360.0),
-        fill: e.c(&item.fill),
-        outline_color: e.c(&item.outline_color),
-        outline_width: e.s(&item.outline_width).max(0.0),
-        corner_radius: e.s(&item.corner_radius).max(0.0),
-        rounding_strategy: item.rounding_strategy.value_at(time),
-        shadow_color: e.c(&item.shadow_color),
+        fill: e.resolve(&item.fill),
+        outline_color: e.resolve(&item.outline_color),
+        outline_width: e.resolve(&item.outline_width).max(0.0),
+        corner_radius: e.resolve(&item.corner_radius).max(0.0),
+        rounding_strategy: e.resolve(&item.rounding_strategy),
+        shadow_color: e.resolve(&item.shadow_color),
         shadow_offset: generated::shadow_offset(
-            e.s(&item.shadow_distance),
-            e.s(&item.shadow_direction_degrees),
+            e.resolve(&item.shadow_distance),
+            e.resolve(&item.shadow_direction_degrees),
             rotation,
         ),
-        shadow_width: e.s(&item.shadow_width).max(0.0),
-        shadow_blur: e.s(&item.shadow_blur).max(0.0),
+        shadow_width: e.resolve(&item.shadow_width).max(0.0),
+        shadow_blur: e.resolve(&item.shadow_blur).max(0.0),
     }
 }
 

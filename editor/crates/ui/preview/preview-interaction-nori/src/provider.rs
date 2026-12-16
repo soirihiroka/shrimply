@@ -469,20 +469,9 @@ fn resolve_text_layout(
     std::rc::Rc<shrimply_visual_core::text_layout::TextLayout>,
 ) {
     let mut expr = cache.borrow_mut();
-    let resolved = shrimply_project_evaluation::resolve_text(&text.text, eval, &mut expr);
+    let resolved = shrimply_project_evaluation::resolve(&text.text, eval, &mut expr);
     let content = override_text.unwrap_or(&resolved);
-    let s = |v: &TimelineValue<f32>, e: &mut TransformExpressionCache| {
-        shrimply_project_evaluation::resolve_scalar(v, eval, e)
-    };
-    let layout = shrimply_visual_core::text_layout::layout(
-        text,
-        content,
-        s(&text.font_size, &mut expr).max(1.0),
-        s(&text.font_weight, &mut expr),
-        s(&text.tracking, &mut expr),
-        s(&text.line_height, &mut expr).max(f32::EPSILON),
-        eval.local_time(),
-    );
+    let layout = shrimply_visual_core::text_layout::layout(text, content, eval, &mut expr);
     (resolved, layout)
 }
 

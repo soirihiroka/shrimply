@@ -391,9 +391,17 @@ fn navigation(
         let label = ui.scratch.text(&choice.label);
         nori_ui::SheetResponse::Secondary {
             dismiss: Action::Dismiss,
-            action: Button::new(label, Action::Choice(index)).disabled(!choice.enabled),
+            action: Button::new(label, Action::Choice(index))
+                .role(nori_ui::Role::ComboBox)
+                .disabled(!choice.enabled),
         }
     });
+    if sidebar.is_none()
+        && ui.is_interactive()
+        && let Some(index) = header_action
+    {
+        crate::app::push_focus(&mut dialog.focus_order, Action::Choice(index), None);
+    }
     let show_detail = detail.is_some();
     let mut sheet = nori_ui::Sheet::with_content(
         ui,

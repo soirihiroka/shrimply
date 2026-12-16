@@ -1,9 +1,13 @@
 //! Feature modules submit their commands beside their implementations.
+use nori::input;
+mod overlay;
+mod presets;
 mod settings;
 use super::*;
 pub(super) use nori::input::shortcut::{Chord, ShortcutStyle};
 use nori::input::shortcut::{Handler, Registration, Registry};
-pub(super) use settings::{apply, snapshot};
+pub(super) use presets::FileAction;
+pub(super) use settings::{apply, apply_to_keymap, snapshot};
 use std::sync::LazyLock;
 
 pub(super) type Keymap = nori::input::shortcut::Keymap<Command, Scope>;

@@ -39,13 +39,16 @@ pub(crate) struct Expression {
 impl Expression {
     pub fn new(property: Rc<Property>) -> Self {
         let control = &property.control;
+        let context = expression_editor::property_expression(control.kind);
         let editor = Editor::new(
             control.layered.expression_source.clone(),
-            expression_editor::completion_words(control.kind),
+            context
+                .as_ref()
+                .map(|context| context.completion_words())
+                .unwrap_or_default(),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let inline = expression_editor::property_expression(control.kind)
-            .map(|context| Inline::new(Some(context)));
+        let inline = context.map(|context| Inline::new(Some(context)));
         Self {
             property,
             field: CodeField::new(

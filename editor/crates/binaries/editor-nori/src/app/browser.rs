@@ -402,6 +402,25 @@ impl App {
             return;
         }
         match action {
+            PathAction::ShortcutFile(shortcuts::FileAction::Import) => self.file_task(
+                async {
+                    let selected = pick("", false, false).await.map_err(picker_error)?;
+                    let file = resolve(Array::from(&selected).get(0)).await?;
+                    read_text_file(&file).await
+                },
+                |app, source| app.import_shortcuts(&source),
+            ),
+            PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
+                let result = self.export_shortcuts().and_then(|source| {
+                    let file = File::new_with_str_sequence(
+                        &Array::of1(&source.into()),
+                        shortcuts::FileAction::NAME,
+                    )
+                    .map_err(error)?;
+                    download_file(&file).map_err(error)
+                });
+                self.report_err(result);
+            }
             PathAction::New(request) => {
                 self.file_task(
                     async move {
@@ -631,6 +650,15 @@ impl App {
         listen(&crate::canvas(), &drop);
         drop.forget();
     }
+}
+
+async fn read_text_file(file: &File) -> Result<String, String> {
+    if file.size() > project::MAX_TEXT_FILE_BYTES as f64 {
+        return Err(format!("{} exceeds the text file size limit", file.name()));
+    }
+    let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
+    String::from_utf8(js_sys::Uint8Array::new(&data).to_vec())
+        .map_err(|_| format!("{} requires UTF-8 text", file.name()))
 }
 
 async fn resolve(value: JsValue) -> Result<File, String> {
@@ -1175,16 +1203,8 @@ impl App {
                             !file.type_().starts_with("audio/") || file_kind(&path).is_some()
                         });
                     if script {
-                        if file.size() > project::MAX_TEXT_FILE_BYTES as f64 {
-                            return Err(format!(
-                                "Ebi source {} exceeds the project text limit",
-                                file.name()
-                            ));
-                        }
                         let name = logical.expect("Ebi source directory");
-                        let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
-                        let text = String::from_utf8(js_sys::Uint8Array::new(&data).to_vec())
-                            .map_err(|_| format!("{} requires UTF-8 text", file.name()))?;
+                        let text = read_text_file(&file).await?;
                         candidate
                             .text_files
                             .write(name.clone(), text.into(), None)?;

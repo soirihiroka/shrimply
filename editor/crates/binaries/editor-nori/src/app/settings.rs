@@ -22,35 +22,26 @@ pub(super) fn shortcuts_dialog(
 }
 
 pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
-    let mut dialog = match model {
-        FormTarget::Shortcut(prompt) => {
-            let apply = Choice::new(
-                &prompt.confirm_label,
-                Command::SettingsApply(SettingsCommand::Shortcut(ShortcutCommand::Set {
-                    key: prompt.command_key.clone(),
-                    chord: None,
-                })),
-            )
-            .enabled(false)
-            .primary();
-            Dialog::new(
-                &prompt.title,
-                vec![
-                    apply,
-                    model::action_choice(&prompt.clear),
-                    model::action_choice(&prompt.reset),
-                ],
-            )
-            .message(&prompt.instruction)
-        }
-        FormTarget::Confirm(prompt) => Dialog::new(
-            &prompt.title,
-            prompt.choices.iter().map(model::action_choice).collect(),
-        )
-        .message(&prompt.body),
-        FormTarget::Editor(_) => unreachable!("shortcut prompt requires shortcut or confirm model"),
-    }
-    .cancel();
+    let FormTarget::Shortcut(prompt) = model else {
+        unreachable!("shortcut prompt requires a shortcut model");
+    };
+    let apply = Choice::new(
+        &prompt.confirm_label,
+        Command::SettingsApply(SettingsCommand::Shortcut(ShortcutCommand::Set {
+            key: prompt.command_key.clone(),
+            chord: None,
+        })),
+    )
+    .enabled(false)
+    .primary();
+    let mut choices = vec![apply];
+    choices.extend(
+        [&prompt.clear, &prompt.reset]
+            .into_iter()
+            .filter(|a| a.enabled)
+            .map(model::action_choice),
+    );
+    let mut dialog = Dialog::new(&prompt.title, choices).message(&prompt.instruction);
     dialog.settings_return = Some(page);
     dialog
 }
@@ -409,6 +400,16 @@ impl Settings {
 }
 
 impl Dialog {
+    pub(crate) fn shortcut_recording(&self) -> Option<&Option<String>> {
+        match &self.choices.first()?.action {
+            Command::SettingsApply(SettingsCommand::Shortcut(ShortcutCommand::Set {
+                chord,
+                ..
+            })) => Some(chord),
+            _ => None,
+        }
+    }
+
     fn has_pages(&self) -> bool {
         self.panel.as_ref().is_some_and(|p| !p.pages.is_empty())
     }

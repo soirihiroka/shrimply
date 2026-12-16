@@ -59,11 +59,11 @@ pub fn resolve(
     expressions: &mut TransformExpressionCache,
 ) -> ResolvedShapeAlphaMask {
     let mut e = Eval::new(evaluation, expressions);
-    let size = e.v(&mask.size).max(panko::Vec2::ZERO);
+    let size = e.resolve(&mask.size).max(panko::Vec2::ZERO);
     ResolvedShapeAlphaMask {
-        center: e.v(&mask.center),
+        center: e.resolve(&mask.center),
         size,
-        rotation_degrees: e.s(&mask.rotation_degrees),
+        rotation_degrees: e.resolve(&mask.rotation_degrees),
         feather: e.s01(&mask.feather),
         rounding: e.s01(&mask.rounding),
         shape: match mask.shape {

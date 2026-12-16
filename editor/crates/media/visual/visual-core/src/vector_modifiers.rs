@@ -2,15 +2,11 @@
 use crate::generated::{TextMaskOperation, VectorOperation};
 use ika::gpu::canvas::Operation;
 use panko::Vec2;
-use panko_geometry::ResolvedTransform2D;
 use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve, resolve_color, resolve_scalar,
-    resolve_vec2,
+    TransformExpressionCache, VisualEvaluation, resolve, resolve_transform,
 };
 use shrimply_property_model::timeline_value::{TimelineValue, TimelineValueType};
-use shrimply_visual_modifiers::{
-    VectorModifierEffect, opacity::OpacityModifier, transform::TransformModifier,
-};
+use shrimply_visual_modifiers::VectorModifierEffect;
 
 pub(crate) struct Eval<'a, 'b> {
     pub evaluation: &'a VisualEvaluation,
@@ -27,59 +23,24 @@ impl<'a, 'b> Eval<'a, 'b> {
             expressions,
         }
     }
-    pub(crate) fn r<T: TimelineValueType>(&mut self, value: &TimelineValue<T>) -> T {
+    pub(crate) fn resolve<T: TimelineValueType>(&mut self, value: &TimelineValue<T>) -> T {
         resolve(value, self.evaluation, self.expressions)
     }
-    pub(crate) fn s(&mut self, value: &TimelineValue<f32>) -> f32 {
-        resolve_scalar(value, self.evaluation, self.expressions)
-    }
     pub(crate) fn sc(&mut self, value: &TimelineValue<f32>, min: f32, max: f32) -> f32 {
-        self.s(value).clamp(min, max)
+        self.resolve(value).clamp(min, max)
     }
     pub(crate) fn s01(&mut self, value: &TimelineValue<f32>) -> f32 {
         self.sc(value, 0.0, 1.0)
     }
     pub(crate) fn rad(&mut self, value: &TimelineValue<f32>) -> f32 {
-        self.s(value).to_radians()
+        self.resolve(value).to_radians()
     }
     pub(crate) fn u(&mut self, value: &TimelineValue<f32>, min: f32, max: f32) -> u32 {
         self.sc(value, min, max) as u32
     }
-    pub(crate) fn v(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
-        resolve_vec2(value, self.evaluation, self.expressions)
-    }
     pub(crate) fn v01(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
-        self.v(value).clamp(Vec2::ZERO, Vec2::ONE)
+        self.resolve(value).clamp(Vec2::ZERO, Vec2::ONE)
     }
-    pub(crate) fn c(&mut self, value: &TimelineValue<panko::Color<u8>>) -> panko::Color<u8> {
-        resolve_color(value, self.evaluation, self.expressions)
-    }
-    pub(crate) fn t(&self) -> panko_core::Time {
-        self.evaluation.local_time()
-    }
-}
-
-pub fn transform(
-    effect: &TransformModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> ResolvedTransform2D {
-    let mut e = Eval::new(evaluation, expressions);
-    ResolvedTransform2D {
-        position: e.v(&effect.transform.position),
-        anchor: e.v(&effect.transform.anchor),
-        scale: e.v(&effect.transform.scale),
-        shear: e.v(&effect.transform.shear),
-        rotation_degrees: e.s(&effect.transform.rotation_degrees),
-    }
-}
-
-pub fn opacity(
-    effect: &OpacityModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> f32 {
-    Eval::new(evaluation, expressions).s01(&effect.opacity)
 }
 
 pub fn operation(
@@ -89,16 +50,17 @@ pub fn operation(
 ) -> Option<VectorOperation> {
     let mut e = Eval::new(evaluation, expressions);
     Some(match effect {
-        VectorModifierEffect::Transform(m) => {
-            Operation::Transform(transform(m, e.evaluation, e.expressions).matrix()).into()
-        }
+        VectorModifierEffect::Transform(m) => Operation::Transform(
+            resolve_transform(&m.transform, e.evaluation, e.expressions).matrix(),
+        )
+        .into(),
         VectorModifierEffect::Opacity(m) => Operation::Opacity(e.s01(&m.opacity)).into(),
         VectorModifierEffect::Repeat(m) => {
-            let step = e.v(&m.step);
-            let copies_x = e.s(&m.copies_x).round().max(1.0) as u32;
-            let copies_y = e.s(&m.copies_y).round().max(1.0) as u32;
-            let axis = panko_geometry::Axis::from(m.row_offset_axis.value_at(e.t()));
-            let row_offset = axis.vector(e.s(&m.row_offset), 0.);
+            let step = e.resolve(&m.step);
+            let copies_x = e.resolve(&m.copies_x).round().max(1.0) as u32;
+            let copies_y = e.resolve(&m.copies_y).round().max(1.0) as u32;
+            let axis = panko_geometry::Axis::from(e.resolve(&m.row_offset_axis));
+            let row_offset = axis.vector(e.resolve(&m.row_offset), 0.);
             Operation::Repeat {
                 copies_x,
                 copies_y,
@@ -108,13 +70,13 @@ pub fn operation(
             .into()
         }
         VectorModifierEffect::ShakyPath(m) => {
-            let amplitude = e.s(&m.amplitude).max(0.0);
+            let amplitude = e.resolve(&m.amplitude).max(0.0);
             if amplitude <= f32::EPSILON {
                 return None;
             }
-            let step_size = e.s(&m.step_size).max(0.1);
-            let evolution = e.s(&m.evolution);
-            let seed = e.s(&m.seed).round().clamp(0.0, u32::MAX as f32) as u32;
+            let step_size = e.resolve(&m.step_size).max(0.1);
+            let evolution = e.resolve(&m.evolution);
+            let seed = e.resolve(&m.seed).round().clamp(0.0, u32::MAX as f32) as u32;
             VectorOperation::ShakyPath {
                 amplitude,
                 step_size,
@@ -122,7 +84,7 @@ pub fn operation(
             }
         }
         VectorModifierEffect::Hsv(m) => Operation::Hsv {
-            hue_turns: e.s(&m.hue_degrees) / 360.0,
+            hue_turns: e.resolve(&m.hue_degrees) / 360.0,
             saturation: e.sc(&m.saturation, 0.0, 2.0),
             value: e.sc(&m.value, 0.0, 2.0),
         }

@@ -1760,22 +1760,28 @@ impl App {
         let pane_cycle =
             key == Key::Function(6) && !(modifiers.alt || modifiers.meta || modifiers.ctrl);
         let find = primary && matches!(key, Key::Character('f' | 'F'));
-        if let Some(dialog) = &mut self.ui.dialog
+        if !self.popup_active()
+            && let Some(dialog) = &mut self.ui.dialog
             && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
             && let Some(apply) = dialog.choices.first_mut()
-            && let super::Command::SettingsApply(preferences::remote::SettingsCommand::Shortcut(
+            && let super::Command::SettingsApply(command) = &mut apply.action
+            && let preferences::remote::SettingsCommand::Shortcut(
                 preferences::remote::ShortcutCommand::Set { chord: target, .. },
-            )) = &mut apply.action
+            ) = command
             && !matches!(key, Key::Tab | Key::Escape | Key::Enter)
         {
-            if pane_cycle {
-                dialog.message = "F6 moves focus between panes.".into();
-                apply.enabled = false;
-            } else if !repeat && let Some(chord) = Chord::from_event(event) {
-                dialog.message = chord.label(shortcuts::ShortcutStyle::CURRENT);
+            if !repeat && let Some(chord) = Chord::from_event(event) {
                 *target = Some(chord.to_string());
-                apply.enabled = true;
-                self.ui.controls.focus(Some(Action::Choice(0)));
+                let mut current = preferences::shortcuts::Shortcuts::current(&self.preferences);
+                let result = shortcuts::apply_to_keymap(&mut current, command);
+                apply.enabled = result.is_ok();
+                dialog.message = result.map_or_else(
+                    |error| error,
+                    |()| chord.label(shortcuts::ShortcutStyle::CURRENT),
+                );
+                self.ui
+                    .controls
+                    .focus(apply.enabled.then_some(Action::Choice(0)));
             }
             return;
         }

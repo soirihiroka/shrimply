@@ -188,6 +188,28 @@ pub struct ChainRequest<'a> {
     pub require_complete_assets: bool,
 }
 
+/// Rasterization can override the sampling method for the entire source.
+pub fn source_sampling(
+    item: &VideoItem,
+    evaluation: &VisualEvaluation,
+    expressions: &mut TransformExpressionCache,
+) -> VideoSampleMethod {
+    let method = item.modifiers.iter().find_map(|modifier| {
+        if modifier.enabled
+            && let ModifierEffect::Rasterize(effect) = &modifier.effect
+        {
+            Some(&effect.sample_method)
+        } else {
+            None
+        }
+    });
+    shrimply_project_evaluation::resolve(
+        method.unwrap_or(&item.sample_method),
+        evaluation,
+        expressions,
+    )
+}
+
 pub struct ModifierPlan {
     pub source: Vec<usize>,
     pub raster: Vec<usize>,
@@ -333,7 +355,7 @@ pub fn modifier(
                 request.scope_positions,
                 mask.item_id,
             ),
-            luminance: mask.mode.value_at(e.t())
+            luminance: e.resolve(&mask.mode)
                 == shrimply_visual_modifiers::mask::MaskMode::Luminance,
             invert: mask.invert,
         })),
@@ -344,17 +366,23 @@ pub fn modifier(
             e.expressions,
         )?)),
         RasterModifierEffect::Transform(m) => Some(Operation::Transform(
-            crate::vector_modifiers::transform(m, e.evaluation, e.expressions).composed(),
+            shrimply_project_evaluation::resolve_transform(
+                &m.transform,
+                e.evaluation,
+                e.expressions,
+            )
+            .composed(),
         )),
         RasterModifierEffect::Opacity(m) => Some(Operation::Opacity(e.s01(&m.opacity))),
         RasterModifierEffect::Sampling(m) => Some(Operation::Sampling(crate::generated::sampling(
-            e.r(&m.method),
+            e.resolve(&m.method),
             content_accurate,
         ))),
         RasterModifierEffect::TextureBounds(m) => Some(Operation::TextureBounds {
-            edges: [&m.edges.top, &m.edges.right, &m.edges.bottom, &m.edges.left].map(|v| e.s(v)),
+            edges: [&m.edges.top, &m.edges.right, &m.edges.bottom, &m.edges.left]
+                .map(|v| e.resolve(v)),
             address_mode: map_enum!(
-                m.address_mode.value_at(e.t()),
+                e.resolve(&m.address_mode),
                 shrimply_property_model::TextureAddressMode => shrimply_render_core::TextureAddressMode {
                     Transparent, ClampToEdge, Repeat, MirrorRepeat, BlurredMirror, Stochastic
                 }
@@ -366,7 +394,8 @@ pub fn modifier(
                 CropModifier::Percentage(edges) => (false, edges),
                 CropModifier::Pixels(edges) => (true, edges),
             };
-            let edges = [&edges.top, &edges.right, &edges.bottom, &edges.left].map(|v| e.s(v));
+            let edges =
+                [&edges.top, &edges.right, &edges.bottom, &edges.left].map(|v| e.resolve(v));
             Some(if pixels {
                 Operation::CropPixels(edges)
             } else {
@@ -375,20 +404,24 @@ pub fn modifier(
         }
         RasterModifierEffect::Dithering(m) => Some(Operation::Dithering(Dithering {
             pattern: map_enum!(
-                m.pattern.value_at(e.t()),
+                e.resolve(&m.pattern),
                 shrimply_visual_modifiers::dithering::DitheringPattern => shrimply_render_core::DitheringPattern {
                     Bayer2x2, Bayer4x4, Bayer8x8
                 }
             ),
             color_mode: map_enum!(
-                m.color_mode.value_at(e.t()),
+                e.resolve(&m.color_mode),
                 shrimply_visual_modifiers::dithering::DitheringColorMode => shrimply_render_core::DitheringColorMode {
                     Color, Grayscale, Palette
                 }
             ),
             levels: e.sc(&m.levels, 2.0, 256.0),
             amount: e.s01(&m.amount),
-            palette: m.palette.iter().map(|c| e.c(c).to_rgba_u32()).collect(),
+            palette: m
+                .palette
+                .iter()
+                .map(|c| e.resolve(c).to_rgba_u32())
+                .collect(),
         })),
         RasterModifierEffect::ColorGrading(m) => {
             let lookup = |result: Result<Option<Arc<CubeLut>>, String>| {
@@ -439,11 +472,11 @@ pub fn modifier(
                     gamma,
                     gain,
                     offset,
-                    hue_shift: e.s(&m.hue_shift) / 360.0,
+                    hue_shift: e.resolve(&m.hue_shift) / 360.0,
                     vibrance: e.sc(&m.vibrance, -1.0, 1.0),
                     mix: e.s01(&m.mix),
-                    hue_center: e.s(&m.hue_center) / 360.0,
-                    hue_range: (e.s(&m.hue_range) / 360.0).clamp(0.0, 1.0),
+                    hue_center: e.resolve(&m.hue_center) / 360.0,
+                    hue_range: (e.resolve(&m.hue_range) / 360.0).clamp(0.0, 1.0),
                     luma_min: e.s01(&m.luma_min),
                     luma_max: e.s01(&m.luma_max),
                     lut,

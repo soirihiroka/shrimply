@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="288" height="112" viewBox="0 0 288 112">
+  <title>Press a keyboard shortcut</title>
+  <defs>
+    <rect id="key" width="28" height="20" rx="5"/>
+    <rect id="wide" width="44" height="20" rx="5"/>
+    <g id="modifiers">
+      <rect width="36" height="20" rx="5"/>
+      <rect x="40" width="36" height="20" rx="5"/>
+    </g>
+    <g id="pair">
+      <use xlink:href="#key"/>
+      <use xlink:href="#key" x="32"/>
+    </g>
+    <g id="keyboard">
+      <use xlink:href="#key"/>
+      <use xlink:href="#pair" x="64"/>
+      <use xlink:href="#pair" x="160"/>
+      <use xlink:href="#key" x="256"/>
+      <use xlink:href="#wide" y="28"/>
+      <use xlink:href="#pair" x="48" y="28"/>
+      <use xlink:href="#pair" x="112" y="28"/>
+      <use xlink:href="#pair" x="176" y="28"/>
+      <use xlink:href="#wide" x="240" y="28"/>
+      <use xlink:href="#modifiers" y="56"/>
+      <rect x="80" y="56" width="124" height="20" rx="5"/>
+      <use xlink:href="#modifiers" x="208" y="56"/>
+    </g>
+    <g id="press">
+      <path d="M14 4v17m-8-8 8 8 8-8" fill="none" stroke="#62a0ea" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <use xlink:href="#key" y="34" fill="#1a5fb4"/>
+      <use xlink:href="#key" y="32" fill="#62a0ea"/>
+    </g>
+  </defs>
+  <use xlink:href="#keyboard" x="2" y="34" fill="#9a9996"/>
+  <use xlink:href="#keyboard" x="2" y="30" fill="#deddda"/>
+  <use xlink:href="#press" x="34"/>
+  <use xlink:href="#press" x="130"/>
+  <use xlink:href="#press" x="226"/>
+</svg>

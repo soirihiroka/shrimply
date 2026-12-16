@@ -1,5 +1,6 @@
 //! Independent language popups share positioning, clipping and scrolling.
 use super::*;
+use ebi_editor::surface::code_popup;
 use nori::animation::Instant;
 use std::ops::Range;
 

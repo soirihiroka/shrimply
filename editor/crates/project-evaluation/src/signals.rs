@@ -6,8 +6,8 @@ use ebi_lang::{
     expression::Bindings,
 };
 use project::{
-    AudioTrack, ProjectSources, VideoItemContent, VideoTrack, generated_source_time_with_extent,
-    generated_time_viewport,
+    AudioTrack, EbiItem, ItemRef, ProjectSources, TrackRef, VideoItemContent, VideoTrack,
+    generated_source_time_with_extent, generated_time_viewport,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,83 +22,135 @@ pub struct SceneSample {
 
 pub type Owner = (Uuid, Option<Uuid>);
 
+pub(super) trait PropertyInput {
+    fn sample(&self, time: Time) -> Result<Value, String>;
+}
+
+impl<T: TimelineValueType> PropertyInput for TimelineValue<T> {
+    fn sample(&self, time: Time) -> Result<Value, String> {
+        self.value_at(time).expression_input()
+    }
+}
+
+impl<T: TimelineValueType> PropertyInput for &T {
+    fn sample(&self, _: Time) -> Result<Value, String> {
+        self.expression_input()
+    }
+}
+
 pub struct Property<'a> {
     pub id: Uuid,
     pub expression: &'a TimelineExpression,
-    pub(super) ty: Type,
-    pub(super) base: Box<dyn Fn(Time) -> Result<Value, String> + 'a>,
+    pub(super) ty: fn() -> Type,
+    pub(super) base: &'a dyn PropertyInput,
 }
 
-pub fn properties(item: &impl VisitTimelines) -> Vec<Property<'_>> {
-    struct Collect<'a>(Vec<Property<'a>>);
-    impl<'a> TimelineVisitor<'a> for Collect<'a> {
+fn visit_properties<'a>(item: ItemRef<'a>, visit: impl FnMut(Property<'a>)) {
+    struct Visit<F>(F);
+    impl<'a, F: FnMut(Property<'a>)> TimelineVisitor<'a> for Visit<F> {
         fn visit<T: TimelineValueType>(&mut self, value: &'a TimelineValue<T>) {
             if let Some(expression) = value.active_expression() {
-                self.0.push(Property {
+                (self.0)(Property {
                     id: value.id,
                     expression,
-                    ty: T::expression_type(),
-                    base: Box::new(move |time| value.value_at(time).expression_input()),
+                    ty: T::expression_type,
+                    base: value,
                 });
             }
         }
     }
-    let mut collector = Collect(Vec::new());
-    item.visit_timelines(&mut collector);
-    collector.0
+    match item {
+        ItemRef::Video(v) => v.visit_timelines(&mut Visit(visit)),
+        ItemRef::Audio(a) => a.visit_timelines(&mut Visit(visit)),
+        _ => {}
+    }
+}
+
+pub fn scene(item: ItemRef<'_>) -> Option<(&VideoItem, &EbiItem)> {
+    if let ItemRef::Video(clip) = item
+        && let VideoItemContent::Ebi(settings) = &clip.content
+    {
+        Some((clip, settings))
+    } else {
+        None
+    }
+}
+
+pub fn properties(item: ItemRef<'_>) -> Vec<Property<'_>> {
+    let mut result = Vec::new();
+    visit_properties(item, |p| result.push(p));
+    result
+}
+
+pub fn property(item: ItemRef<'_>, id: Uuid) -> Option<Property<'_>> {
+    let mut found = None;
+    visit_properties(item, |p| {
+        if found.is_none() && p.expression.id == id {
+            found = Some(p);
+        }
+    });
+    found
 }
 
 #[derive(Clone)]
 pub(super) struct Context {
     pub position: Time,
-    project: Arc<Project>,
+    sequence: Arc<Sequence>,
+}
+
+struct Sequence {
+    settings: ProjectSettings,
+    files: ProjectSources,
+    video: Box<[VideoTrack]>,
+    audio: Box<[AudioTrack]>,
 }
 
 impl Context {
-    pub fn video(project: &Project, item: &VideoItem, position: Time) -> Option<Self> {
-        let connected =
-            matches!(&item.content, VideoItemContent::Ebi(scene) if !scene.connections.is_empty());
-        Self::new(project, item, position, connected)
-    }
-
-    pub fn new(
-        project: &Project,
-        item: &impl VisitTimelines,
-        position: Time,
-        scene_connected: bool,
-    ) -> Option<Self> {
-        struct Connected(bool);
-        impl<'a> TimelineVisitor<'a> for Connected {
-            fn visit<T: TimelineValueType>(&mut self, value: &'a TimelineValue<T>) {
-                self.0 |= value
-                    .active_expression()
-                    .is_some_and(|e| !e.connections.is_empty());
+    pub fn new(project: &Project, item: ItemRef<'_>, position: Time) -> Option<Self> {
+        if scene(item).is_none_or(|(_, settings)| settings.connections.is_empty()) {
+            let mut connected = false;
+            visit_properties(item, |p| connected |= !p.expression.connections.is_empty());
+            if !connected {
+                return None;
             }
         }
-        let mut connected = Connected(scene_connected);
-        item.visit_timelines(&mut connected);
-        connected.0.then(|| Self {
+        let (video, audio) = tracks(project, item.id());
+        Some(Self {
             position,
-            project: Arc::new(project.clone()),
+            // TrackItems shares clip storage across snapshots.
+            sequence: Arc::new(Sequence {
+                settings: project.into(),
+                files: project.project_sources(),
+                video: video.into(),
+                audio: audio.into(),
+            }),
         })
     }
 }
 
 pub fn tracks(project: &Project, item: Uuid) -> (&[VideoTrack], &[AudioTrack]) {
     for seq in &project.folded_sequences {
-        if seq
-            .video_tracks
-            .iter()
-            .any(|t| t.items.iter().any(|v| v.id == item))
-            || seq
-                .audio_tracks
-                .iter()
-                .any(|t| t.items.iter().any(|v| v.id == item))
-        {
+        if clips(&seq.video_tracks, &seq.audio_tracks).any(|(_, _, v)| v.id() == item) {
             return (&seq.video_tracks, &seq.audio_tracks);
         }
     }
     (&project.video_tracks, &project.audio_tracks)
+}
+
+pub fn clips<'a>(
+    video: &'a [VideoTrack],
+    audio: &'a [AudioTrack],
+) -> impl Iterator<Item = (usize, usize, ItemRef<'a>)> {
+    video
+        .iter()
+        .map(TrackRef::Video)
+        .enumerate()
+        .chain(audio.iter().map(TrackRef::Audio).enumerate())
+        .flat_map(|(track, t)| {
+            t.items()
+                .enumerate()
+                .map(move |(index, item)| (track, index, item))
+        })
 }
 
 pub(super) struct SceneEntry {
@@ -116,11 +168,10 @@ pub fn sample_time(item: &VideoItem, position: Time, prepared: &Prepared) -> Opt
 }
 
 fn with_source<T>(
-    project: &Project,
+    files: &ProjectSources,
     item: &VideoItem,
-    run: impl FnOnce(&str, &dyn ebi_lang::Sources, &ProjectSources) -> Result<T, String>,
+    run: impl FnOnce(&str, &dyn ebi_lang::Sources) -> Result<T, String>,
 ) -> Result<T, String> {
-    let files = project.project_sources();
     #[cfg(not(target_arch = "wasm32"))]
     let external;
     #[cfg(target_arch = "wasm32")]
@@ -129,7 +180,7 @@ fn with_source<T>(
         item.project_text_path()
     {
         #[cfg(not(target_arch = "wasm32"))]
-        let text = &files;
+        let text = files;
         (entry, text)
     } else {
         #[cfg(target_arch = "wasm32")]
@@ -147,14 +198,14 @@ fn with_source<T>(
             )
         }
     };
-    run(entry, sources, &files)
+    run(entry, sources)
 }
 
 pub fn scene_ports(
-    project: &Project,
+    files: &ProjectSources,
     item: &VideoItem,
 ) -> Result<Arc<ebi_lang::reflection::Ports>, String> {
-    with_source(project, item, |entry, sources, _| {
+    with_source(files, item, |entry, sources| {
         ebi_lang::Engine::default()
             .lint(entry, sources)
             .map(|report| report.ports)
@@ -163,14 +214,18 @@ pub fn scene_ports(
 }
 
 impl TransformExpressionCache {
-    fn scene(&mut self, project: &Project, item: &VideoItem) -> Result<Arc<Prepared>, String> {
-        let VideoItemContent::Ebi(settings) = &item.content else {
-            return Err("Source is no longer an Ebi clip".into());
-        };
+    fn scene(
+        &mut self,
+        sequence: &Sequence,
+        item: &VideoItem,
+        settings: &EbiItem,
+    ) -> Result<Arc<Prepared>, String> {
         if let Some(scene) = settings.prepared_export::<Prepared>()? {
             return Ok(scene);
         }
-        with_source(project, item, |entry, sources, files| {
+        let files = &sequence.files;
+        let project = sequence.settings;
+        with_source(files, item, |entry, sources| {
             let path = item.source_path();
             let extent = generated_time_viewport(item);
             let viewport = ebi_lang::core::Viewport {
@@ -261,16 +316,10 @@ impl TransformExpressionCache {
             .signals
             .as_ref()
             .ok_or("Missing signal evaluation context")?;
-        let (video, audio) = tracks(&context.project, eval.item_id);
         Sample {
             cache: self,
             context,
-            video,
-            audio,
-            analysis: FrameAudioAnalysis {
-                volume: eval.volume_mixer.clone(),
-                mouth: eval.mouth_mixer.clone(),
-            },
+            analysis: &eval.audio,
             active: BTreeSet::new(),
             values: BTreeMap::new(),
         }
@@ -281,9 +330,7 @@ impl TransformExpressionCache {
 struct Sample<'a> {
     cache: &'a mut TransformExpressionCache,
     context: &'a Context,
-    video: &'a [VideoTrack],
-    audio: &'a [AudioTrack],
-    analysis: FrameAudioAnalysis,
+    analysis: &'a FrameAudioAnalysis,
     active: BTreeSet<Owner>,
     values: BTreeMap<Owner, Bindings>,
 }
@@ -316,44 +363,32 @@ impl Sample<'_> {
     }
 
     fn outputs(&mut self, (id, expression): Owner) -> Result<Bindings, String> {
-        let project = &self.context.project;
+        let sequence = &self.context.sequence;
         let position = self.context.position;
-        let (eval, props) = if let Some(item) = self
-            .video
-            .iter()
-            .flat_map(|t| &t.items)
-            .find(|v| v.id == id)
-        {
-            if expression.is_none()
-                && let VideoItemContent::Ebi(settings) = &item.content
-            {
-                let prepared = self.cache.scene(project, item)?;
-                let time = sample_time(item, position, &prepared)
-                    .ok_or("Ebi source has no sample at this time")?;
-                return prepared.sample_outputs(time, &self.inputs(&settings.connections)?);
-            }
-            (
-                VisualEvaluation::video_sample(project, item, position, &self.analysis),
-                properties(item),
-            )
-        } else if let Some(item) = self
-            .audio
-            .iter()
-            .flat_map(|t| &t.items)
-            .find(|v| v.id == id)
-        {
-            (
-                VisualEvaluation::audio_sample(project, item, position.signed_sub(item.start)),
-                properties(item),
-            )
-        } else {
-            return Err("Signal source is missing from this sequence".into());
+        let (_, _, source) = clips(&sequence.video, &sequence.audio)
+            .find(|(_, _, item)| item.id() == id)
+            .ok_or("Signal source is missing from this sequence")?;
+        let Some(expression) = expression else {
+            let (item, settings) = scene(source).ok_or("Source is no longer an Ebi clip")?;
+            let prepared = self.cache.scene(sequence, item, settings)?;
+            let time = sample_time(item, position, &prepared)
+                .ok_or("Ebi source has no sample at this time")?;
+            return prepared.sample_outputs(time, &self.inputs(&settings.connections)?);
         };
-        let property = props
-            .iter()
-            .find(|p| Some(p.expression.id) == expression)
-            .ok_or("Signal expression missing or disabled")?;
+        let property =
+            property(source, expression).ok_or("Signal expression missing or disabled")?;
+        let eval = match source {
+            ItemRef::Video(item) => {
+                VisualEvaluation::video_sample(sequence.settings, item, position, self.analysis)
+            }
+            ItemRef::Audio(item) => VisualEvaluation::audio_sample(
+                sequence.settings,
+                item,
+                position.signed_sub(item.start),
+            ),
+            _ => unreachable!("only video and audio tracks carry signals"),
+        };
         let inputs = self.inputs(&property.expression.connections)?;
-        Ok(self.cache.evaluate(&eval, property, inputs)?.outputs)
+        Ok(self.cache.evaluate(&eval, &property, inputs)?.outputs)
     }
 }

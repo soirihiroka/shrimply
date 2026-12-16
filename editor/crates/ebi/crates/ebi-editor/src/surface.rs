@@ -18,7 +18,7 @@ mod column;
 mod editing;
 mod math;
 mod paint;
-pub use math::{code_popup, first_choice, popup_height};
+pub use math::{MenuLayout, code_popup};
 pub use paint::Signature;
 
 /// Identity and edit position of the active document or find field.
@@ -75,12 +75,15 @@ pub struct Editor {
     hover_pointer: Option<PointerInput>,
     layout: Option<parley::Layout<panko::Color>>,
     layout_revision: u64,
+    glyphs: ika::portable_text::StyledCache,
+    line_numbers: std::collections::BTreeMap<usize, paint::LineNumber>,
     signatures: Vec<Signature>,
     marker_width: f32,
     gutter_width: f32,
     width: f32,
     height: f32,
     theme: nori_theme::ResolvedTheme,
+    font_epoch: ika_fonts::FontEpoch,
     font_size: f32,
     find_focus: bool,
     find_bottom: bool,
@@ -148,12 +151,15 @@ impl Editor {
             hover_pointer: None,
             layout: None,
             layout_revision: 0,
+            glyphs: Default::default(),
+            line_numbers: Default::default(),
             signatures: Vec::new(),
             marker_width: 0.,
             gutter_width: 0.0,
             width: 0.0,
             height: 0.0,
             theme: nori_theme::ResolvedTheme::new(nori_theme::Style::Adwaita, false),
+            font_epoch: ika_fonts::portable::epoch(),
             font_size: 13.,
             find_focus: false,
             find_bottom: false,
@@ -645,8 +651,7 @@ impl Editor {
             && self.buffer.completion().is_some()
             && menu.bounds.contains(point)
         {
-            if menu.rows.contains(point) && point.y < menu.rows.bottom() {
-                let index = menu.first + ((point.y - menu.rows.top()) / menu.row_height) as usize;
+            if let Some(index) = menu.row_at(point) {
                 self.buffer.accept_completion(index);
                 self.reveal_caret();
             }

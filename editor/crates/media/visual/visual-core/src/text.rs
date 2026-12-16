@@ -12,7 +12,7 @@ use ika::portable_text::TextPaint;
 use shrimply_project_document::project::{
     CanvasSize, Color, TextItem, TransitionSide, VideoItem, VisualTransitionKind,
 };
-use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache, resolve_scalar};
+use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache, resolve};
 use shrimply_visual_modifiers::text_mask::{
     SNAP_THRESHOLD, TextMaskDirection, TextMaskPartialMode,
 };
@@ -27,15 +27,10 @@ pub fn prepare(
     let shrimply_project_document::project::VideoItemContent::Text(text) = &item.content else {
         panic!("text preparation received non-text item")
     };
-    let rotation_degrees =
-        resolve_scalar(&item.transform.rotation_degrees, &evaluation, expressions);
-    let content = shrimply_project_evaluation::resolve_text(&text.text, &evaluation, expressions);
+    let rotation_degrees = resolve(&item.transform.rotation_degrees, &evaluation, expressions);
+    let content = resolve(&text.text, &evaluation, expressions);
     let draw = resolve_text_draw(text, &content, rotation_degrees, &evaluation, expressions);
-    let layout_anchor = crate::text_layout::anchor(
-        draw.layout.size,
-        text.h_align.value_at(evaluation.local_time()),
-        text.v_align.value_at(evaluation.local_time()),
-    );
+    let layout_anchor = draw.layout.anchor;
     let outset = panko_media::decoration_outset(
         draw.outline_width,
         draw.shadow_offset,
@@ -291,41 +286,29 @@ fn resolve_text_draw(
     expressions: &mut TransformExpressionCache,
 ) -> TextDraw {
     let mut e = Eval::new(evaluation, expressions);
-    let font_size = e.s(&text.font_size).max(1.0);
-    let font_weight = e.s(&text.font_weight);
-    let tracking = e.s(&text.tracking);
-    let line_height = e.s(&text.line_height).max(f32::EPSILON);
-    let outline_width = e.s(&text.outline_width).max(0.0);
+    let outline_width = e.resolve(&text.outline_width).max(0.0);
     let shadow_offset = generated::shadow_offset(
-        e.s(&text.shadow_distance),
-        e.s(&text.shadow_direction_degrees),
+        e.resolve(&text.shadow_distance),
+        e.resolve(&text.shadow_direction_degrees),
         rotation,
     );
-    let shadow_width = e.s(&text.shadow_width).max(0.0);
-    let shadow_blur = e.s(&text.shadow_blur).max(0.0);
-    let layout = crate::text_layout::layout(
-        text,
-        content,
-        font_size,
-        font_weight,
-        tracking,
-        line_height,
-        e.t(),
-    );
+    let shadow_width = e.resolve(&text.shadow_width).max(0.0);
+    let shadow_blur = e.resolve(&text.shadow_blur).max(0.0);
+    let layout = crate::text_layout::layout(text, content, e.evaluation, e.expressions);
     let empty = content.is_empty();
     let background_roundness = if empty {
         0.0
     } else {
-        e.s(&text.background_roundness).max(0.0)
+        e.resolve(&text.background_roundness).max(0.0)
     };
-    let padding = e.v(&text.background_padding).max(panko::Vec2::ZERO);
+    let padding = e.resolve(&text.background_padding).max(panko::Vec2::ZERO);
     // Empty text has no glyph or background pixels, so unused appearance
     // expressions must not request analysis or fail an otherwise empty frame.
     let mut color = |value| {
         if empty {
             Color::TRANSPARENT
         } else {
-            e.c(value)
+            e.resolve(value)
         }
     };
     let fill_color = color(&text.color);

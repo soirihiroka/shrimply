@@ -1,12 +1,12 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use shrimply_project_document::project::{ItemAddress, Time, VideoItem};
+use shrimply_project_document::project::{ItemAddress, ItemRef, Project, Time, VideoItem};
+use shrimply_project_evaluation::VisualEvaluation;
 use shrimply_property_model::timeline_value::{
-    DiscreteEditPolicy, TimelineValue, TimelineValueType, edit_discrete_value,
+    DiscreteEditPolicy, TimelineValue, TimelineValueType, VisitTimelines, edit_discrete_value,
 };
 
-use crate::audio_modifiers::{audio_item_address, audio_modifier_evaluation_time};
 use crate::model::{AudioModifierKeyframeMove, EditKind};
 use crate::{
     InspectorCommit, InspectorController, InspectorExpressionOutput, InspectorRuntime,
@@ -273,73 +273,66 @@ impl InspectorController {
         Ok(moves.iter().map(|c| c.1).collect())
     }
 
-    pub(crate) fn scalar_expression_output(
+    pub(crate) fn expression_evaluation(
         &self,
-        target: &InspectorTarget,
-        path: &str,
-    ) -> Result<InspectorExpressionOutput, String> {
-        if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. })) {
-            return self.video_expression_output(target, path);
+        project: &Project,
+        address: &ItemAddress,
+        item: ItemRef<'_>,
+    ) -> Result<VisualEvaluation, String> {
+        let player = crate::model::player_snapshot(&self.player_state);
+        let position = project
+            .timeline_time_to_sequence(&address.track(), player.position)
+            .ok_or("expression time is no longer available")?;
+        match item {
+            ItemRef::Video(v) => Ok(VisualEvaluation::for_item_with_audio(
+                project,
+                v,
+                position,
+                &self.sample_audio(project, player.position, player.revision),
+            )),
+            ItemRef::Audio(a) => Ok(VisualEvaluation::for_audio_item_local_time(
+                project,
+                a,
+                position.signed_sub(a.start),
+            )),
+            _ => Err("item does not support expressions".into()),
         }
-        let (value, _) = self.snapshot_json_timeline::<f32>(target, path, "inspector timeline")?;
-        let project = self.project.borrow();
-        let local_time = audio_modifier_evaluation_time(&project, &self.player_state, target)?;
-        let item = project
-            .audio_item(audio_item_address(target)?)
-            .ok_or("audio item is no longer available")?;
-        let evaluation = shrimply_project_evaluation::VisualEvaluation::for_audio_item_local_time(
-            &project, item, local_time,
-        );
-        let outcome = shrimply_project_evaluation::resolve_with_error(
-            &value,
-            &evaluation,
-            &mut self.expression_cache.borrow_mut(),
-        );
-        Ok(InspectorExpressionOutput {
-            value: outcome.value,
-            error: outcome.error,
-        })
     }
 
-    pub(crate) fn video_expression_output<T: TimelineValueType + DeserializeOwned>(
+    pub(crate) fn expression_output<T: TimelineValueType + DeserializeOwned>(
         &self,
         target: &InspectorTarget,
         path: &str,
+        id: Option<uuid::Uuid>,
     ) -> Result<InspectorExpressionOutput<T>, String> {
         if &self.target() != target {
             return Err("inspector target changed".into());
         }
-        let player = crate::model::player_snapshot(&self.player_state);
+        let InspectorTarget::Item(address) = target else {
+            return Err("expressions require a clip".into());
+        };
         let project = self.project.borrow();
-        let address = video_item_address(target)?;
-        let position = project
-            .timeline_time_to_sequence(&address.track(), player.position)
-            .ok_or("expression time is no longer available")?;
         let item = project
-            .video_item(address)
+            .item(address)
             .ok_or("expression item is no longer available")?;
-        let serialized = transform_expression_value(item, path).unwrap_or_else(|| {
-            serde_json::to_value(item)
-                .expect("video item must serialize")
-                .pointer(path)
-                .cloned()
-                .unwrap_or(Value::Null)
-        });
-        let value: TimelineValue<T> = serde_json::from_value(serialized)
-            .map_err(|error| format!("invalid timeline expression value at {path}: {error}"))?;
-        let audio = self.sample_audio(&project, player.position, player.revision);
-        let evaluation = shrimply_project_evaluation::VisualEvaluation::for_item_with_audio(
-            &project, item, position, &audio,
-        );
-        let outcome = shrimply_project_evaluation::resolve_with_error(
-            &value,
-            &evaluation,
+        let fallback;
+        let value = if let Some(id) = id {
+            match item {
+                ItemRef::Video(v) => v.timeline::<T>(id),
+                ItemRef::Audio(a) => a.timeline::<T>(id),
+                _ => None,
+            }
+            .ok_or_else(|| format!("inspector timeline is no longer available: {path}"))?
+        } else {
+            (fallback, _) = self.snapshot_json_timeline::<T>(target, path, "inspector timeline")?;
+            &fallback
+        };
+        let eval = self.expression_evaluation(&project, address, item)?;
+        Ok(shrimply_project_evaluation::resolve_with_error(
+            value,
+            &eval,
             &mut self.expression_cache.borrow_mut(),
-        );
-        Ok(InspectorExpressionOutput {
-            value: outcome.value,
-            error: outcome.error,
-        })
+        ))
     }
 }
 
@@ -370,18 +363,6 @@ pub(crate) fn edit_text_value(
             sort_updated_keyframe: true,
         },
     )
-}
-
-fn transform_expression_value(item: &VideoItem, path: &str) -> Option<Value> {
-    let value = match path {
-        "/transform/position" => serde_json::to_value(&item.transform.position),
-        "/transform/anchor" => serde_json::to_value(&item.transform.anchor),
-        "/transform/scale" => serde_json::to_value(&item.transform.scale),
-        "/transform/shear" => serde_json::to_value(&item.transform.shear),
-        "/transform/rotation_degrees" => serde_json::to_value(&item.transform.rotation_degrees),
-        _ => return None,
-    };
-    Some(value.expect("transform timeline must serialize"))
 }
 
 pub(crate) fn video_item_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {

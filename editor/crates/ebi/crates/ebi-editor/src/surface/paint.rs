@@ -4,6 +4,7 @@ use ebi_core::code::Highlight;
 use ika::{
     draw::{self, Corners},
     gpu::canvas::Canvas,
+    portable_text::{PreparedParagraph, TextPaint},
 };
 use ika_fonts::{
     Font,
@@ -207,7 +208,13 @@ fn draw_layout(
     layout: &Layout<Color>,
     visible_y: Option<[f32; 2]>,
 ) -> Result<(), String> {
-    ika::portable_text::PreparedParagraph::draw_styled(canvas, layout, visible_y, OUTLINE_BUDGET)
+    PreparedParagraph::draw_styled(
+        canvas,
+        layout,
+        &mut Default::default(),
+        visible_y,
+        OUTLINE_BUDGET,
+    )
 }
 
 fn draw_label(
@@ -221,6 +228,12 @@ fn draw_label(
     let label = label_layout(text, color, theme, size);
     let _g = save(canvas, None, Some(pos(&label)));
     draw_layout(canvas, &label, None)
+}
+
+pub(super) struct LineNumber {
+    layout: Layout<Color>,
+    glyphs: RefCell<Option<PreparedParagraph>>,
+    visible: bool,
 }
 
 pub struct Signature {
@@ -326,16 +339,24 @@ impl Editor {
         }
         let height = height.max(0.);
         let resized = self.width != width || self.height != height;
-        if self.width != width
-            || self.theme.colors != theme.colors
+        let epoch = portable::epoch();
+        let restyle = self.theme.colors != theme.colors
             || self.font_size != font_size
-            || (resized && self.is_script())
-        {
+            || self.font_epoch != epoch;
+        let reflow = self.word_wrap()
+            && (self.width != width
+                || (self.is_script() && self.height != height)
+                || self.theme.style != theme.style);
+        (self.width, self.height, self.theme, self.font_size) = (width, height, theme, font_size);
+        if restyle {
+            self.font_epoch = epoch;
+            self.line_numbers.clear();
             self.signatures.clear();
-            (self.width, self.font_size, self.layout) = (width, font_size, None);
+            self.layout = None;
+        } else if reflow && self.layout.is_some() && self.layout_revision == self.buffer.revision()
+        {
+            self.reflow();
         }
-        self.theme = theme;
-        self.height = height;
         if resized && self.focused() && width > 0.0 && height > 0.0 {
             self.reveal_caret();
         } else {
@@ -520,10 +541,12 @@ impl Editor {
                 }
             }
         }
-        draw_layout(
+        PreparedParagraph::draw_styled(
             canvas,
             layout,
+            &mut self.glyphs,
             Some([-origin.y - underlap, viewport[1] - origin.y]),
+            OUTLINE_BUDGET,
         )?;
         let visible_code = code_clip.translated(-origin);
         for mark in buffer.cached_diagnostics() {
@@ -634,26 +657,31 @@ impl Editor {
         let mut room = self.popup_room(caret, WIDTH);
         room.min.x = self.gutter_width;
         let (items, selected) = self.buffer.completion().unwrap();
-        let style = self.theme.dropdown_style();
-        let row = style.row_height;
-        let count = ((super::popup_height(room, caret) / row) as usize)
-            .min(5)
-            .min(items.len());
-        if count == 0 || !self.text_bounds().contains(caret.center()) {
+        let row = self.theme.dropdown_style().row_height;
+        let layout = super::MenuLayout {
+            width: WIDTH,
+            row_height: row,
+            padding: 0.,
+            header: 0.,
+            max_rows: 5,
+        };
+        let Some(menu) = layout
+            .place(room, caret, previous, selected, items.len())
+            .filter(|_| self.text_bounds().contains(caret.center()))
+        else {
             self.buffer.dismiss_completion();
             return Ok(());
-        }
-        let first = super::first_choice(previous, selected, count, items.len());
-        let popup = super::code_popup(room, caret, Vec2::new(WIDTH, row * count as f32), false);
+        };
+        let popup = menu.bounds;
         let theme = self.theme.colors;
         let corners = Corners::Round(ROUNDING);
         let bounds = ika_rect(popup);
         canvas.rect(bounds, corners, theme.popover_bg);
         fill_outline(canvas, popup, ROUNDING, theme.sidebar_border);
         let _guard = save(canvas, Some((bounds, corners)), None);
-        for (i, item) in items[first..first + count].iter().enumerate() {
+        for (i, item) in items[menu.visible()].iter().enumerate() {
             let top = popup.top() + i as f32 * row;
-            let fg = if first + i == selected {
+            let fg = if menu.first + i == selected {
                 fill(
                     canvas,
                     Rect::from_xywh(popup.left(), top, popup.width(), row),
@@ -667,12 +695,7 @@ impl Editor {
                 Vec2::new(popup.left() + INSET, top + (row - l.height()) / 2.)
             })?;
         }
-        self.completion_popup = Some(super::CompletionPopup {
-            bounds: popup,
-            rows: popup,
-            first,
-            row_height: row,
-        });
+        self.completion_popup = Some(menu);
         Ok(())
     }
 
@@ -714,25 +737,36 @@ impl Editor {
                     .view_fg
                     .alpha_multiply(self.theme.palette().dim_opacity)
             };
-            draw_label(
-                canvas,
-                &row.number.to_string(),
-                color,
-                theme,
-                self.font_size,
-                |l| {
-                    let baseline = l
-                        .lines()
-                        .next()
-                        .expect("line number layout")
-                        .metrics()
-                        .baseline;
-                    Vec2::new(
-                        label_right - l.full_width(),
-                        m.baseline + origin_y - baseline,
-                    )
-                },
-            )?;
+            let label = self
+                .line_numbers
+                .entry(row.number)
+                .or_insert_with(|| LineNumber {
+                    layout: code_layout(&row.number.to_string(), &[], None, theme, self.font_size),
+                    glyphs: RefCell::default(),
+                    visible: false,
+                });
+            label.visible = true;
+            let baseline = label
+                .layout
+                .get(0)
+                .expect("line number layout")
+                .metrics()
+                .baseline;
+            let offset = Vec2::new(
+                label_right - label.layout.full_width(),
+                m.baseline + origin_y - baseline,
+            );
+            {
+                let _guard = save(canvas, None, Some(offset));
+                PreparedParagraph::draw(
+                    &label.layout,
+                    &label.glyphs,
+                    canvas,
+                    color,
+                    TextPaint::All,
+                    OUTLINE_BUDGET,
+                )?;
+            }
             if let Some(folded) = row.folded {
                 let center = Vec2::new(self.gutter_width - FOLD_WIDTH / 2., (top + bottom) / 2.);
                 let offsets = if folded {
@@ -747,6 +781,8 @@ impl Editor {
                 );
             }
         }
+        self.line_numbers
+            .retain(|_, label| std::mem::take(&mut label.visible));
         Ok(())
     }
 
@@ -1065,8 +1101,7 @@ impl Editor {
     pub(super) fn layout(&mut self) -> &Layout<Color> {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
-            let (palette, script, wrap) = (self.theme.colors, self.is_script(), self.word_wrap());
-            let inset = 2.0 * INSET;
+            let palette = self.theme.colors;
             let last = self
                 .buffer
                 .gutter_lines()
@@ -1078,29 +1113,43 @@ impl Editor {
                 + FOLD_WIDTH
                 + code_layout(&digits, &[], None, palette, self.font_size).full_width()
                 + INSET * 2.;
-            let width = self.width - self.gutter_width;
-            let initial_bar = self.vbar_width(false);
+            let width = self.word_wrap().then(|| self.wrap_width(false));
             let display = self.buffer.display();
-            let make = |bar: f32| {
-                code_layout(
-                    &display.text,
-                    &display.highlights,
-                    wrap.then(|| (width - bar - inset).max(1.0)),
-                    palette,
-                    self.font_size,
-                )
-            };
-            let full = make(initial_bar);
-            self.layout = Some(
-                if script && wrap && full.height().ceil() + inset > self.height {
-                    make(slider::hit_size(self.theme.scrollbar_layout()))
-                } else {
-                    full
-                },
-            );
+            self.layout = Some(code_layout(
+                &display.text,
+                &display.highlights,
+                width,
+                palette,
+                self.font_size,
+            ));
+            self.fit_scrollbar();
             self.layout_revision = revision;
         }
         self.layout.as_ref().expect("editor layout")
+    }
+
+    fn wrap_width(&self, overflow: bool) -> f32 {
+        (self.width - self.gutter_width - self.vbar_width(overflow) - 2. * INSET).max(1.)
+    }
+
+    fn reflow(&mut self) {
+        let width = self.wrap_width(false);
+        self.layout
+            .as_mut()
+            .expect("editor layout")
+            .break_all_lines(Some(width));
+        self.fit_scrollbar();
+    }
+
+    fn fit_scrollbar(&mut self) {
+        self.glyphs = Default::default();
+        if self.is_script() && self.word_wrap() {
+            let width = self.wrap_width(true);
+            let layout = self.layout.as_mut().expect("editor layout");
+            if layout.height().ceil() + 2. * INSET > self.height {
+                layout.break_all_lines(Some(width));
+            }
+        }
     }
 
     pub fn scroll_extents(&mut self) -> ([f32; 2], [f32; 2]) {

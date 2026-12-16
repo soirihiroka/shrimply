@@ -1,0 +1,4 @@
+[bindings]
+show-shortcuts = "Primary+Alt+,"
+timeline-split = "Primary+Shift+r"
+timeline-delete = "Delete"

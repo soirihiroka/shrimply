@@ -47,7 +47,7 @@ use shrimply_project_document::project::{ItemAddress, Project};
 use shrimply_project_document::project::{TrackAddress, VideoItemContent, video_source_time_at};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_bool, resolve_scalar,
+    TransformExpressionCache, VisualEvaluation, resolve, resolve_bool,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_render_core::{LayerBlendMode, Nv12LayerParams, VideoSampleMethod, math::Mat3};

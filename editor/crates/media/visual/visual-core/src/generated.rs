@@ -380,8 +380,7 @@ pub fn render_canvas(
             _ => None,
         })
         .map(|effect| {
-            let s =
-                shrimply_project_evaluation::resolve_vec2(effect.size(), evaluation, expressions);
+            let s = shrimply_project_evaluation::resolve(effect.size(), evaluation, expressions);
             CanvasSize {
                 width: dim(s.x, native.width),
                 height: dim(s.y, native.height),

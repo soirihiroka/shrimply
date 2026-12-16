@@ -9,6 +9,7 @@ use panko::{Affine2, Vec2};
 use shrimply_project_document::project::{
     FontFamily, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem, VerticalAlign,
 };
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{
     cell::RefCell,
@@ -19,11 +20,7 @@ use std::{
     },
 };
 
-pub fn anchor(
-    size: panko::Vec2,
-    h_align: TextHorizontalAlign,
-    v_align: VerticalAlign,
-) -> panko::Vec2 {
+fn anchor(size: panko::Vec2, h_align: TextHorizontalAlign, v_align: VerticalAlign) -> panko::Vec2 {
     panko::Vec2::new(
         match h_align {
             TextHorizontalAlign::Left => 0.0,
@@ -51,6 +48,7 @@ pub struct TextLayout {
     transform: Affine2,
     pub(crate) color_path: Option<Path>,
     pub size: panko::Vec2,
+    pub(crate) anchor: Vec2,
 }
 
 const MAX_LAYOUT_CACHE_ENTRIES: usize = 1024;
@@ -65,25 +63,23 @@ thread_local! {
 pub fn layout(
     text: &TextItem,
     content: &str,
-    font_size: f32,
-    font_weight: f32,
-    tracking: f32,
-    line_height: f32,
-    time: shrimply_project_document::project::Time,
+    evaluation: &VisualEvaluation,
+    expressions: &mut TransformExpressionCache,
 ) -> Rc<TextLayout> {
+    let mut e = crate::vector_modifiers::Eval::new(evaluation, expressions);
     let mut key = Key {
         font_epoch: epoch(),
         text: content.into(),
-        h_align: text.h_align.value_at(time),
-        v_align: text.v_align.value_at(time),
-        direction: text.direction.value_at(time),
+        h_align: e.resolve(&text.h_align),
+        v_align: e.resolve(&text.v_align),
+        direction: e.resolve(&text.direction),
         font_families: text.font_families.clone().into(),
-        font_style: text.font_style.value_at(time),
+        font_style: e.resolve(&text.font_style),
         font_variations: normalized_variations(text).into(),
-        font_size: font_size.to_bits(),
-        font_weight: font_weight.round().clamp(1.0, 1000.0) as i32,
-        tracking: tracking.to_bits(),
-        line_height: line_height.to_bits(),
+        font_size: e.resolve(&text.font_size).max(1.0).to_bits(),
+        font_weight: e.resolve(&text.font_weight).round().clamp(1.0, 1000.0) as i32,
+        tracking: e.resolve(&text.tracking).to_bits(),
+        line_height: e.resolve(&text.line_height).max(f32::EPSILON).to_bits(),
     };
     if let Some(layout) = LAYOUTS.with(|layouts| layouts.borrow_mut().get(&key)) {
         return layout;
@@ -306,6 +302,7 @@ fn build(key: &Key) -> Result<TextLayout, String> {
         mask_units,
         subpaths,
         word_subpaths,
+        anchor: anchor(size, key.h_align, key.v_align),
         size,
         transform,
         shaped: Rc::new(shaped),

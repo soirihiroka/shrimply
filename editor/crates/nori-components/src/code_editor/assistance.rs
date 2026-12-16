@@ -257,8 +257,8 @@ impl Assistance {
             if let Some(Panel::Prompt(_, entry)) = &mut self.panel {
                 entry.press(p.rows, point, 1, false);
                 entry.release();
-            } else if p.rows.contains(point) && point.y < p.rows.bottom() {
-                self.selected = p.first + ((point.y - p.rows.top()) / p.row_height) as usize;
+            } else if let Some(index) = p.row_at(point) {
+                self.selected = index;
                 self.activate = true;
             }
             return true;
@@ -877,34 +877,29 @@ impl CodeEditor {
         if matches!(panel, Panel::Fixes(_)) {
             caret.min.x = hints::MARKER_WIDTH * 0.5;
         }
-        let room = self.editor.popup_room(caret, width).translated(bounds.min);
-        let caret = caret.translated(bounds.min);
-        let len = a.indices.len().max(1);
-        let count = (((popup_height(room, caret) - pad * 2. - header) / row) as usize)
-            .min(9)
-            .min(len);
-        if count == 0 || bounds.width() <= 2. * pad {
+        let room = self.editor.popup_room(caret, width);
+        let layout = MenuLayout {
+            width,
+            row_height: row,
+            padding: pad,
+            header,
+            max_rows: 9,
+        };
+        let Some(mut menu) = layout.place(room, caret, a.popup, a.selected, a.indices.len().max(1))
+        else {
             a.popup = None;
             return true;
-        }
-        let first = first_choice(a.popup, a.selected, count, len);
-        let popup = code_popup(
-            room,
-            caret,
-            vec2(width, 2. * pad + row * count as f32 + header),
-            false,
-        );
-        ui.menu_surface(popup, None, None, &style);
-        let mut rows = crate::math::inset_xy(popup, pad, pad);
+        };
+        ui.menu_surface(menu.bounds.translated(bounds.min), None, None, &style);
+        let rows = menu.rows.translated(bounds.min);
         if header > 0. {
-            let label = crate::math::hbar(rows, rows.top(), header);
+            let label = crate::math::hbar(rows, rows.top() - header, header);
             ui.painter.draw_ellipsized(
                 crate::math::inset_x(label, style.row_padding),
                 &a.filter,
                 font.semibold(),
                 style.foreground,
             );
-            rows.min.y += header;
         }
         if a.indices.is_empty() {
             ui.painter.draw_ellipsized(
@@ -924,10 +919,10 @@ impl CodeEditor {
             field.focused = true;
             let content = field.text_bounds(rows, &ui.theme);
             ui.draw(field, rows);
-            rows = content;
+            menu.rows = content.translated(-bounds.min);
         } else {
-            for i in first..first + count {
-                let slot = crate::math::hbar(rows, rows.top() + row * (i - first) as f32, row);
+            for i in menu.visible() {
+                let slot = crate::math::hbar(rows, rows.top() + row * (i - menu.first) as f32, row);
                 let mut area = crate::math::inset_x(slot, style.row_padding);
                 let color = if matches!(panel, Panel::Message(_)) {
                     style.foreground
@@ -965,12 +960,7 @@ impl CodeEditor {
                 }
             }
         }
-        a.popup = Some(CompletionPopup {
-            bounds: popup.translated(-bounds.min),
-            rows: rows.translated(-bounds.min),
-            first,
-            row_height: row,
-        });
+        a.popup = Some(menu);
         true
     }
 }

@@ -8,10 +8,7 @@ pub use ebi_editor::{
     Command,
     surface::{Editor, Language},
 };
-use ebi_editor::{
-    surface::{code_popup, first_choice, popup_height},
-    utf16_at_byte,
-};
+use ebi_editor::{surface::MenuLayout, utf16_at_byte};
 use nori_input::{Key, KeyState, KeyboardEvent, PointerInput, TouchPhase};
 use std::hash::Hash;
 #[cfg(feature = "lsp")]
@@ -196,20 +193,6 @@ impl CodeEditor {
     /// Default shortcuts for hosts without their own command registry.
     pub fn key(&mut self, input: KeyboardEvent, text: Option<&str>) -> bool {
         if input.state == KeyState::Pressed && self.editor.composition_utf16().is_none() {
-            if let Some((items, selected)) = self.editor.completion()
-                && let Some(next) = page_choice(
-                    input.key,
-                    self.editor.completion_popup,
-                    selected,
-                    items.len(),
-                )
-            {
-                self.editor.select_completion(next);
-                return true;
-            }
-            if self.editor.editing_shortcut(input) || self.editor.shortcut(input) {
-                return true;
-            }
             let m = input.modifiers;
             let command = match input.key {
                 Key::Character('i' | 'I') if m.primary() && !m.alt && !m.shift => Command::Complete,
@@ -257,6 +240,20 @@ impl CodeEditor {
             return false;
         }
         if self.editor.composition_utf16().is_some() && key != Key::Escape {
+            return true;
+        }
+        if let Some((items, selected)) = self.editor.completion()
+            && let Some(next) = page_choice(
+                input.key,
+                self.editor.completion_popup,
+                selected,
+                items.len(),
+            )
+        {
+            self.editor.select_completion(next);
+            return true;
+        }
+        if self.editor.editing_shortcut(input) || self.editor.shortcut(input) {
             return true;
         }
         let primary = modifiers.primary() && !modifiers.alt;
@@ -449,18 +446,8 @@ impl CodeEditor {
                 let icon_space = style.indicator_size + style.indicator_gap;
                 let chrome = 2. * (pad + style.row_padding) + icon_space;
                 let max_width = 360.;
-                let room = editor
-                    .popup_room(caret.translated(-bounds.min), max_width)
-                    .translated(bounds.min);
-                let count = (((popup_height(room, caret) - 2. * pad) / row) as usize)
-                    .min(9)
-                    .min(items.len());
-                if count == 0 || room.width() <= chrome {
-                    editor.command(Command::Dismiss, false, false);
-                    return;
-                }
-                let first = first_choice(previous, selected, count, items.len());
-                let choices = &items[first..first + count];
+                let caret = caret.translated(-bounds.min);
+                let room = editor.popup_room(caret, max_width);
                 let width = items
                     .iter().take(64)
                     .map(|item| font.width(&item.name))
@@ -469,15 +456,24 @@ impl CodeEditor {
                     // Reserve a type column before the asynchronous answer
                     // arrives so that navigating suggestions never moves the menu.
                     + chrome + font.resolved_size() * 6.;
-                let size = vec2(
-                    width.max(style.minimum_width).min(max_width),
-                    2. * pad + row * count as f32,
-                );
-                let popup = code_popup(room, caret, size, false);
-                let rows = crate::math::inset_xy(popup, pad, pad);
-
-                let hits = rows.translated(-bounds.min);
-
+                let layout = MenuLayout {
+                    width: width.max(style.minimum_width).min(max_width),
+                    row_height: row,
+                    padding: pad,
+                    header: 0.,
+                    max_rows: 9,
+                };
+                let Some(menu) = layout
+                    .place(room, caret, previous, selected, items.len())
+                    .filter(|_| room.width() > chrome)
+                else {
+                    editor.command(Command::Dismiss, false, false);
+                    return;
+                };
+                let choices = &items[menu.visible()];
+                let first = menu.first;
+                let popup = menu.bounds.translated(bounds.min);
+                let rows = menu.rows.translated(bounds.min);
                 ui.menu_surface(popup, None, None, &style);
                 for (i, item) in choices.iter().enumerate() {
                     let slot = crate::math::hbar(rows, rows.top() + row * i as f32, row);
@@ -538,12 +534,7 @@ impl CodeEditor {
                         }
                     }
                 }
-                editor.completion_popup = Some(ebi_editor::surface::CompletionPopup {
-                    bounds: popup.translated(-bounds.min),
-                    rows: hits,
-                    first,
-                    row_height: row,
-                });
+                editor.completion_popup = Some(menu);
             } else if editor.completion().is_some() && !editor.find_focused() {
                 editor.command(Command::Dismiss, false, false);
             }
@@ -599,7 +590,7 @@ fn page_choice(
     len: usize,
 ) -> Option<usize> {
     let p = popup?;
-    let page = (p.rows.height() / p.row_height).round() as usize;
+    let page = p.visible().len();
     Some(match key {
         Key::PageUp => selected.saturating_sub(page),
         Key::PageDown => (selected + page).min(len - 1),
@@ -627,7 +618,7 @@ fn scroll_choice(
             }
             let rows = remainder.trunc();
             *remainder -= rows;
-            let visible = ((menu.rows.height() / menu.row_height).round() as usize).clamp(1, len);
+            let visible = menu.visible().len().clamp(1, len);
             menu.first = menu
                 .first
                 .saturating_add_signed(rows as isize)

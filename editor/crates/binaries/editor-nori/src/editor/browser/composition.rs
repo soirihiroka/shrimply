@@ -989,7 +989,6 @@ impl Composition<'_> {
             };
             let item = held.as_ref();
             let sample_time = item.playback_sample_time(now);
-            let local = sample_time.saturating_sub(item.start);
             let endpoint_audio = morph
                 .map(|_| audio::analysis(project, self.sources, sample_time, self.decoded_audio))
                 .transpose()?;
@@ -1007,9 +1006,7 @@ impl Composition<'_> {
                 continue;
             }
             use project::VideoItemContent;
-            use shrimply_project_evaluation::{
-                VisualEvaluation, resolve_scalar, resolve_transform,
-            };
+            use shrimply_project_evaluation::{VisualEvaluation, resolve, resolve_transform};
             use shrimply_visual_core::{generated, transition, vector_modifiers};
             // Native scopes sample the selected layer before placement. A
             // folded host only supplies the nested time and instance path.
@@ -1041,8 +1038,7 @@ impl Composition<'_> {
             let mut opacity = if isolated {
                 1.
             } else {
-                resolve_scalar(&item.compositing.opacity, &evaluation, self.expressions)
-                    .clamp(0., 1.)
+                resolve(&item.compositing.opacity, &evaluation, self.expressions).clamp(0., 1.)
             };
             let clip = active.clip_transition.filter(|_| !isolated);
             let visual = if isolated {
@@ -1074,7 +1070,7 @@ impl Composition<'_> {
                 }
             }
             use shrimply_project_types::VideoSampleMethod;
-            let mut method = item.sample_method.value_at(local);
+            let mut method = raster::source_sampling(item, &evaluation, self.expressions);
             let rect = ika_rect(Rect::from_xywh(
                 0.,
                 0.,
@@ -1083,7 +1079,7 @@ impl Composition<'_> {
             ));
             // Restore in stack order, including on early return from a missing source.
             let mut layers = Layers { canvas, count: 0 };
-            let blend = item.compositing.blend_mode.value_at(local);
+            let blend = resolve(&item.compositing.blend_mode, &evaluation, self.expressions);
             let blend_layer = |blend| match blend {
                 project::LayerBlendMode::Normal | project::LayerBlendMode::PassThrough => {
                     LayerEffect::Normal

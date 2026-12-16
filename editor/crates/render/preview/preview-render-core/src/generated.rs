@@ -29,7 +29,6 @@ impl GeneratedVisual for Feedback {
 pub(super) struct PreparedVector {
     pub frame: GeneratedFrame,
     pub is_vector: bool,
-    pub sample_method: shrimply_render_core::VideoSampleMethod,
     pub effects: Vec<shrimply_visual_core::raster_modifiers::Modifier>,
     morph_scene: Option<shrimply_visual_core::vector_morph::MorphScene>,
 }
@@ -120,7 +119,6 @@ impl Scene {
         let mut operations = Vec::new();
         let mut effects = Vec::new();
         let mut is_vector = true;
-        let mut sample_method = item.sample_method.value_at(evaluation.local_time());
         let modifier_plan = shrimply_visual_core::raster_modifiers::plan(item)?;
         for modifier_index in modifier_plan.source {
             let modifier = &item.modifiers[modifier_index];
@@ -144,9 +142,8 @@ impl Scene {
                         &mut self.expressions,
                     ));
                 }
-                ModifierEffect::Rasterize(effect) if is_vector => {
+                ModifierEffect::Rasterize(_) if is_vector => {
                     is_vector = false;
-                    sample_method = effect.sample_method.value_at(evaluation.local_time());
                 }
                 _ => {
                     return Err(
@@ -233,7 +230,6 @@ impl Scene {
                 viewport_raster: is_vector && item.render_canvas_size.is_none(),
             },
             is_vector,
-            sample_method,
             effects,
             morph_scene,
         })

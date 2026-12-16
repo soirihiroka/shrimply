@@ -21,9 +21,9 @@ pub fn pixel_effect(
     let mut e = Eval::new(evaluation, expressions);
     Some(match effect {
         E::DropShadow(m) => PixelEffect::DropShadow(DropShadowParams {
-            offset: e.v(&m.offset),
+            offset: e.resolve(&m.offset),
             radius: e.u(&m.blur_radius, 0.0, 32.0),
-            color: e.c(&m.color).to_rgba_u32(),
+            color: e.resolve(&m.color).to_rgba_u32(),
         }),
         E::GlowBloom(m) => PixelEffect::GlowBloom {
             threshold: e.s01(&m.threshold),
@@ -31,7 +31,7 @@ pub fn pixel_effect(
             intensity: e.sc(&m.intensity, 0.0, 5.0),
         },
         E::ChromaKey(m) => PixelEffect::ChromaKey(ChromaKeyParams {
-            key: e.c(&m.key_color).into(),
+            key: e.resolve(&m.key_color).into(),
             similarity: e.s01(&m.similarity),
             softness: e.s01(&m.softness),
             spill: e.s01(&m.spill_suppression),
@@ -50,12 +50,12 @@ pub fn pixel_effect(
             amplitude: e.sc(&m.amplitude, -512.0, 512.0),
             wavelength: e.sc(&m.wavelength, 1.0, 4096.0),
             angle: e.rad(&m.angle_degrees),
-            phase: e.s(&m.phase),
+            phase: e.resolve(&m.phase),
         }),
         E::DisplacementMap(m) => PixelEffect::DisplacementMap {
             amount: e.sc(&m.amount, -512.0, 512.0),
             scale: e.sc(&m.scale, 1.0, 4096.0),
-            phase: e.s(&m.phase),
+            phase: e.resolve(&m.phase),
         },
         E::Fisheye(m) => PixelEffect::Fisheye {
             center: e.v01(&m.center),
@@ -86,17 +86,17 @@ pub fn pixel_effect(
             })
         }
         E::EdgeDetection(m) => PixelEffect::EdgeDetection(EdgeDetectionParams {
-            edge: e.c(&m.edge_color).into(),
-            background: e.c(&m.background_color).into(),
+            edge: e.resolve(&m.edge_color).into(),
+            background: e.resolve(&m.background_color).into(),
             amount: e.s01(&m.amount),
         }),
         E::AlphaOutline(m) => PixelEffect::AlphaOutline {
             radius: e.u(&m.width, 0.0, 32.0),
-            color: e.c(&m.color).to_rgba_u32(),
+            color: e.resolve(&m.color).to_rgba_u32(),
         },
         E::ErodeDilate(m) => {
             let radius = e.u(&m.radius, 0.0, 100.0);
-            match m.operation.value_at(e.t()) {
+            match e.resolve(&m.operation) {
                 ErodeDilateOperation::Erode => PixelEffect::Erode(radius),
                 ErodeDilateOperation::Dilate => PixelEffect::Dilate(radius),
             }
@@ -105,19 +105,19 @@ pub fn pixel_effect(
             amount: e.sc(&m.amount, 0.0, 2.0),
             size: e.sc(&m.size, 1.0, 256.0),
             colored: e.s01(&m.colored),
-            seed: e.s(&m.seed),
+            seed: e.resolve(&m.seed),
         },
         E::Halftone(m) => PixelEffect::Halftone(HalftoneParams {
             size: e.sc(&m.size, 1.0, 1024.0),
-            angle: e.s(&m.angle_degrees),
+            angle: e.resolve(&m.angle_degrees),
             contrast: e.sc(&m.contrast, 0.0, 10.0),
-            mode: m.mode.value_at(e.t()) as u32,
+            mode: e.resolve(&m.mode) as u32,
             channel_offset: e.sc(&m.rgb_distance, 0.0, 1024.0),
-            channel_angle_offset: e.s(&m.channel_angle_offset),
+            channel_angle_offset: e.resolve(&m.channel_angle_offset),
         }),
         E::Kuwahara(m) => PixelEffect::Kuwahara {
             radius: e.u(&m.radius, 0.0, 32.0),
-            generalized: m.version.value_at(e.t()) == KuwaharaVersion::Generalized,
+            generalized: e.resolve(&m.version) == KuwaharaVersion::Generalized,
         },
         E::ScanlinesCrt(m) => PixelEffect::ScanlinesCrt(ScanlinesCrtParams {
             spacing: e.sc(&m.spacing, 1.0, 100.0),
@@ -171,7 +171,7 @@ pub fn pixel_effect(
             .map(|v| e.sc(v, -4096.0, 4096.0)),
         ),
         E::Emboss(m) => PixelEffect::Emboss {
-            direction: e.s(&m.direction_degrees),
+            direction: e.resolve(&m.direction_degrees),
             depth: e.sc(&m.depth, 0.0, 10.0),
             amount: e.s01(&m.amount),
         },

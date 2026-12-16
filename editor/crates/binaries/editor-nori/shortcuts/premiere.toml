@@ -1,0 +1,8 @@
+[bindings]
+export = "Primary+m"
+show-shortcuts = "Primary+Alt+k"
+timeline-split = "Primary+Shift+k"
+timeline-zoom = '\'
+timeline-delete = "Delete"
+timeline-ripple-cut = "Shift+Delete"
+timeline-replace-properties = "Primary+Alt+v"

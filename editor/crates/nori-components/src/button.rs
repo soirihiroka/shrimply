@@ -138,7 +138,13 @@ impl<'a, A> Button<'a, A> {
     }
 
     pub fn preferred_width(&self) -> f32 {
-        self.font.width(self.label).ceil() + 2.0 * HORIZONTAL_PADDING
+        self.font.width(self.label).ceil()
+            + 2.0 * HORIZONTAL_PADDING
+            + if self.role == Role::ComboBox {
+                SYMBOL_WIDTH
+            } else {
+                0.
+            }
     }
 
     /// Replace the visual label while keeping its accessible name and one
@@ -230,6 +236,11 @@ impl<'a, A> Button<'a, A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Button<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        if self.role == Role::ComboBox {
+            return self
+                .trailing(Icon::new("pan-down-symbolic"))
+                .draw(frame, bounds);
+        }
         let label = self.label;
         self.paint_into(frame, bounds, |frame, content, color, font| {
             frame

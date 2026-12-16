@@ -56,7 +56,7 @@ pub enum ShortcutCommand {
     Set { key: String, chord: Option<String> },
     Clear(String),
     Reset(String),
-    ResetAll,
+    Presets,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -319,17 +319,9 @@ pub struct ShortcutPrompt {
 }
 
 #[derive(Clone, Debug)]
-pub struct ConfirmPrompt {
-    pub title: String,
-    pub body: String,
-    pub choices: Vec<SettingsAction>,
-}
-
-#[derive(Clone, Debug)]
 pub enum FormTarget {
     Editor(FormSpec),
     Shortcut(Box<ShortcutPrompt>),
-    Confirm(ConfirmPrompt),
 }
 
 #[derive(Clone, Debug)]

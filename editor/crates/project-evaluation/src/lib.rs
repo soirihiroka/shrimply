@@ -4,12 +4,9 @@ pub mod signals;
 
 pub use shrimply_project_document::project;
 
-use panko::Vec2;
 use uuid::Uuid;
 
-pub use expressions::{
-    ExpressionDiagnostic, PropertyExpression, TransformExpressionCache, expression_symbols,
-};
+pub use expressions::{ExpressionDiagnostic, PropertyExpression, TransformExpressionCache};
 use panko_core::Fraction;
 pub use panko_media::FrameVolumeMixer;
 pub use shrimply_lip_sync::{FrameAudioAnalysis, FrameMouthMixer, MouthShape, MouthValue};
@@ -22,6 +19,23 @@ use shrimply_project_document::project::{
     generated_item_keyframe_span, generated_item_time,
 };
 use shrimply_property_model::timeline_value::*;
+
+#[derive(Clone, Copy)]
+struct ProjectSettings {
+    fps: Fraction,
+    canvas_size: CanvasSize,
+    audio_tracks: usize,
+}
+
+impl From<&Project> for ProjectSettings {
+    fn from(project: &Project) -> Self {
+        Self {
+            fps: project.fps,
+            canvas_size: project.canvas_size,
+            audio_tracks: project.audio_tracks.len(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct VisualEvaluation {
@@ -36,10 +50,7 @@ pub struct VisualEvaluation {
     pub(crate) canvas_size: CanvasSize,
     pub(crate) source_width: u32,
     pub(crate) source_height: u32,
-    pub(crate) volume_mixer: FrameVolumeMixer,
-    pub(crate) mouth_mixer: FrameMouthMixer,
-    pub(crate) seed: u64,
-    pub(crate) item_seed: u64,
+    audio: FrameAudioAnalysis,
 }
 
 impl VisualEvaluation {
@@ -54,13 +65,13 @@ impl VisualEvaluation {
         position: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
-        let mut sample = Self::video_sample(project, item, position, audio);
-        sample.signals = signals::Context::video(project, item, position);
+        let mut sample = Self::video_sample(project.into(), item, position, audio);
+        sample.signals = signals::Context::new(project, project::ItemRef::Video(item), position);
         sample
     }
 
     fn video_sample(
-        project: &Project,
+        project: ProjectSettings,
         item: &VideoItem,
         position: Time,
         audio: &FrameAudioAnalysis,
@@ -80,33 +91,29 @@ impl VisualEvaluation {
         item: &AudioItem,
         local_time: Time,
     ) -> Self {
-        let mut sample = Self::audio_sample(project, item, local_time);
-        sample.signals =
-            signals::Context::new(project, item, item.start.saturating_add(local_time), false);
+        let mut sample = Self::audio_sample(project.into(), item, local_time);
+        sample.signals = signals::Context::new(
+            project,
+            project::ItemRef::Audio(item),
+            item.start.saturating_add(local_time),
+        );
         sample
     }
 
-    fn audio_sample(project: &Project, item: &AudioItem, local_time: Time) -> Self {
-        let item_seed = item.id.as_u128() as u64;
+    fn audio_sample(project: ProjectSettings, item: &AudioItem, local_time: Time) -> Self {
         Self {
             signals: None,
             item_id: item.id,
             local_time,
             expression_time: local_time,
-            duration: item
-                .end
-                .saturating_sub(item.start)
-                .max(item.start.saturating_sub(item.end)),
+            duration: item.end.abs_diff(item.start),
             item_start: item.start,
             item_end: item.end,
             fps: project.fps,
             canvas_size: project.canvas_size,
             source_width: 0,
             source_height: 0,
-            volume_mixer: FrameVolumeMixer::silent(project.audio_tracks.len()),
-            mouth_mixer: FrameMouthMixer::silent(project.audio_tracks.len()),
-            seed: local_time.as_nanos_i128() as u64 ^ item_seed,
-            item_seed,
+            audio: FrameAudioAnalysis::silent(project.audio_tracks),
         }
     }
 
@@ -116,22 +123,21 @@ impl VisualEvaluation {
         local_time: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
-        let mut sample = Self::with_times(project, item, local_time, local_time, audio);
+        let mut sample = Self::with_times(project.into(), item, local_time, local_time, audio);
         let position = item
             .start
             .saturating_add(local_time.signed_sub(item.animation_time_offset));
-        sample.signals = signals::Context::video(project, item, position);
+        sample.signals = signals::Context::new(project, project::ItemRef::Video(item), position);
         sample
     }
 
     fn with_times(
-        project: &Project,
+        project: ProjectSettings,
         item: &VideoItem,
         local_time: Time,
         expression_time: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
-        let item_seed = item.id.as_u128() as u64;
         let duration = generated_item_keyframe_span(item)
             .map(|(start, end)| end.saturating_sub(start))
             .unwrap_or_else(|| item.end.saturating_sub(item.start));
@@ -147,11 +153,16 @@ impl VisualEvaluation {
             canvas_size: project.canvas_size,
             source_width: item.source_width,
             source_height: item.source_height,
-            volume_mixer: audio.volume.clone(),
-            mouth_mixer: audio.mouth.clone(),
-            seed: expression_time.as_nanos_i128() as u64 ^ item_seed,
-            item_seed,
+            audio: audio.clone(),
         }
+    }
+
+    fn item_seed(&self) -> u32 {
+        self.item_id.as_u128() as u32
+    }
+
+    fn seed(&self) -> u32 {
+        self.expression_time.as_nanos_i128() as u32 ^ self.item_seed()
     }
 
     pub fn local_time(&self) -> Time {
@@ -167,14 +178,14 @@ impl VisualEvaluation {
         }
         evaluation.local_time = local_time;
         evaluation.expression_time = local_time;
-        evaluation.seed = local_time.as_nanos_i128() as u64 ^ evaluation.item_seed;
         evaluation
     }
 }
 
 pub type TransformEvaluation = VisualEvaluation;
 
-pub struct ExpressionOutcome<T> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpressionOutcome<T = f32> {
     pub value: T,
     pub error: Option<String>,
 }
@@ -214,12 +225,15 @@ pub fn resolve_paint_drawing(
     cache: &mut TransformExpressionCache,
     palette_len: usize,
 ) -> PaintDrawing {
-    let base = value.value_at(eval.local_time);
     let drawing = resolve(value, eval, cache);
     let valid = palette_len > 0
         && drawing.strokes.iter().all(|s| s.color_index < palette_len)
         && drawing.fills.iter().all(|f| f.color_index < palette_len);
-    if valid { drawing } else { base }
+    if valid {
+        drawing
+    } else {
+        value.value_at(eval.local_time)
+    }
 }
 
 macro_rules! resolve_struct {
@@ -358,38 +372,6 @@ pub fn resolve_transform(
     resolve_struct!(ResolvedTransform, transform, eval, cache;
         val: [position, anchor, scale, shear, rotation_degrees],
     )
-}
-
-pub fn resolve_scalar(
-    value: &TimelineValue<f32>,
-    eval: &TransformEvaluation,
-    cache: &mut TransformExpressionCache,
-) -> f32 {
-    resolve(value, eval, cache)
-}
-
-pub fn resolve_vec2(
-    value: &TimelineValue<Vec2>,
-    eval: &TransformEvaluation,
-    cache: &mut TransformExpressionCache,
-) -> Vec2 {
-    resolve(value, eval, cache)
-}
-
-pub fn resolve_color(
-    value: &TimelineValue<shrimply_property_model::Color<u8>>,
-    eval: &TransformEvaluation,
-    cache: &mut TransformExpressionCache,
-) -> shrimply_project_document::project::Color<u8> {
-    resolve(value, eval, cache)
-}
-
-pub fn resolve_text(
-    value: &TimelineValue<String>,
-    eval: &TransformEvaluation,
-    cache: &mut TransformExpressionCache,
-) -> String {
-    resolve(value, eval, cache)
 }
 
 pub fn resolve_bool(

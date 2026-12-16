@@ -277,6 +277,8 @@ enum Command {
     ThemeColor,
     SelectSource(usize),
     SettingsApply(preferences::remote::SettingsCommand),
+    UseShortcuts(Rc<preferences::shortcuts::Shortcuts>),
+    ShortcutFile(shortcuts::FileAction),
     ExportSet(String, serde_json::Value),
     ApplyColor(preferences::PreferenceId),
     Spin(
@@ -335,6 +337,7 @@ enum Command {
 
 #[derive(Clone)]
 enum PathAction {
+    ShortcutFile(shortcuts::FileAction),
     New(Box<creation::Request>),
     Open,
     SaveAs,

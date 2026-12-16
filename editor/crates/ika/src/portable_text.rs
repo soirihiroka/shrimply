@@ -46,6 +46,14 @@ pub struct PreparedParagraph {
     system: Option<SystemRaster>,
 }
 
+/// Glyph geometry for one visible region. Reset when the styled layout changes.
+#[derive(Default)]
+pub struct StyledCache {
+    visible_y: Option<[f32; 2]>,
+    scale: f32,
+    runs: Vec<(Color, PreparedParagraph)>,
+}
+
 fn charge(remaining: &mut usize, bytes: usize) -> Result<(), String> {
     *remaining = remaining
         .checked_sub(bytes)
@@ -142,7 +150,7 @@ fn glyph_mask(
 
 impl PreparedParagraph {
     pub fn draw(
-        paragraph: &portable::Paragraph,
+        paragraph: &portable::Layout<impl portable::Brush>,
         cache: &RefCell<Option<Self>>,
         canvas: &Canvas,
         color: Color,
@@ -229,6 +237,7 @@ impl PreparedParagraph {
     pub fn draw_styled(
         canvas: &Canvas,
         layout: &portable::Layout<Color>,
+        cache: &mut StyledCache,
         visible_y: Option<[f32; 2]>,
         mut remaining: usize,
     ) -> Result<(), String> {
@@ -237,13 +246,23 @@ impl PreparedParagraph {
             return Ok(());
         }
         let scale = crate::snapped_cache_scale(raw_scale);
-        for run in portable::glyph_runs(layout, visible_y) {
-            let color = run.style().brush;
-            Self::new(std::iter::once(run), scale, &mut remaining, None)?.paint(
-                canvas,
-                color,
-                TextPaint::All,
-            );
+        if cache.scale != scale || cache.visible_y != visible_y {
+            let mut runs = Vec::new();
+            for run in portable::glyph_runs(layout, visible_y) {
+                let color = run.style().brush;
+                runs.push((
+                    color,
+                    Self::new(std::iter::once(run), scale, &mut remaining, None)?,
+                ));
+            }
+            *cache = StyledCache {
+                visible_y,
+                scale,
+                runs,
+            };
+        }
+        for (color, run) in &cache.runs {
+            run.paint(canvas, *color, TextPaint::All);
         }
         Ok(())
     }

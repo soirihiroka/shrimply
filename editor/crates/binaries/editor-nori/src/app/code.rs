@@ -282,9 +282,7 @@ impl App {
                     return;
                 }
             }
-            handled = draft.widget.editor.editing_shortcut(event)
-                || draft.widget.editor.shortcut(event)
-                || draft.widget.edit_key(event, text);
+            handled = draft.widget.edit_key(event, text);
         });
         handled
     }

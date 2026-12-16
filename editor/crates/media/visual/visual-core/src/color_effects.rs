@@ -21,7 +21,7 @@ pub fn color_correction(
         tint: e.sc(&m.tint, -1.0, 1.0),
         brightness: e.sc(&m.brightness, -1.0, 1.0),
         contrast: e.sc(&m.contrast, -1.0, 1.0),
-        hue_turns: e.s(&m.hue_degrees) / 360.0,
+        hue_turns: e.resolve(&m.hue_degrees) / 360.0,
         saturation: e.sc(&m.saturation, 0.0, 2.0),
         value: e.sc(&m.value, 0.0, 2.0),
     }
@@ -63,7 +63,10 @@ pub fn colorize_duotone(
     expr: &mut TransformExpressionCache,
 ) -> (Color, Color) {
     let mut e = Eval::new(eval, expr);
-    (e.c(&m.shadow_color).into(), e.c(&m.highlight_color).into())
+    (
+        e.resolve(&m.shadow_color).into(),
+        e.resolve(&m.highlight_color).into(),
+    )
 }
 
 pub fn threshold(
@@ -73,8 +76,8 @@ pub fn threshold(
 ) -> (Color, Color, f32) {
     let mut e = Eval::new(eval, expr);
     (
-        e.c(&m.low_color).into(),
-        e.c(&m.high_color).into(),
+        e.resolve(&m.low_color).into(),
+        e.resolve(&m.high_color).into(),
         e.s01(&m.threshold),
     )
 }

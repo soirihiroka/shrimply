@@ -38,11 +38,7 @@ pub fn prepare(
         .palette
         .iter()
         .map(|entry| render::ResolvedPaintPaletteEntry {
-            color: shrimply_project_evaluation::resolve_color(
-                &entry.color,
-                &evaluation,
-                expressions,
-            ),
+            color: shrimply_project_evaluation::resolve(&entry.color, &evaluation, expressions),
             texture: entry
                 .texture
                 .as_ref()

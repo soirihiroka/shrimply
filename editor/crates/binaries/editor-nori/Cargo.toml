@@ -16,6 +16,7 @@ path = "src/main.rs"
 ika = { workspace = true, features = ["icon-draw", "svg"] }
 nori = { workspace = true, features = ["surface"] }
 inventory = "0.3"
+toml = "1"
 nori-signals.workspace = true
 nori-ui = { workspace = true, features = ["code-editor"] }
 web-time = "1"
@@ -119,3 +120,8 @@ shrimply-components-nori = { workspace = true, features = ["copilot"] }
 shrimply-project-evaluation.workspace = true
 shrimply-preview-provider-nori.workspace = true
 shrimply-trust-core.workspace = true
+
+[build-dependencies]
+nori-input.workspace = true
+serde = { workspace = true, features = ["derive"] }
+toml = "1"

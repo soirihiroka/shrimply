@@ -35,7 +35,7 @@ pub(super) fn squiggle(line: Rect, viewport: Rect) -> Option<(Rect, Path)> {
 
 const POPUP_GAP: f32 = 4.;
 
-pub fn popup_height(view: Rect, anchor: Rect) -> f32 {
+fn popup_height(view: Rect, anchor: Rect) -> f32 {
     (anchor.top() - view.top())
         .max(view.bottom() - anchor.bottom())
         .min(view.height())
@@ -56,16 +56,57 @@ pub fn code_popup(view: Rect, anchor: Rect, size: Vec2, prefer_above: bool) -> R
     Rect::from_min_size(pos.min(view.max - size).max(view.min), size)
 }
 
-pub fn first_choice(
-    previous: Option<super::CompletionPopup>,
-    selected: usize,
-    count: usize,
-    len: usize,
-) -> usize {
-    previous.map_or(0, |menu| menu.first).clamp(
-        selected.saturating_sub(count - 1),
-        selected.min(len - count),
-    )
+/// Menu bounds and pointer targets are always in editor-local coordinates.
+pub struct MenuLayout {
+    pub width: f32,
+    pub row_height: f32,
+    pub padding: f32,
+    pub header: f32,
+    pub max_rows: usize,
+}
+
+impl MenuLayout {
+    pub fn place(
+        self,
+        room: Rect,
+        caret: Rect,
+        previous: Option<super::CompletionPopup>,
+        selected: usize,
+        len: usize,
+    ) -> Option<super::CompletionPopup> {
+        let chrome = self.padding * 2. + self.header;
+        let count = (((popup_height(room, caret) - chrome) / self.row_height) as usize)
+            .min(self.max_rows)
+            .min(len);
+        if count == 0 || room.width().min(self.width) <= self.padding * 2. {
+            return None;
+        }
+        let first = previous.map_or(0, |menu| menu.first).clamp(
+            selected.saturating_sub(count - 1),
+            selected.min(len - count),
+        );
+        let size = Vec2::new(self.width, chrome + self.row_height * count as f32);
+        let bounds = code_popup(room, caret, size, false);
+        let mut rows = bounds.outset(Vec2::splat(-self.padding));
+        rows.min.y += self.header;
+        Some(super::CompletionPopup {
+            bounds,
+            rows,
+            first,
+            row_height: self.row_height,
+        })
+    }
+}
+
+impl super::CompletionPopup {
+    pub fn row_at(&self, point: Vec2) -> Option<usize> {
+        (self.rows.contains(point) && point.y < self.rows.bottom())
+            .then(|| self.first + ((point.y - self.rows.top()) / self.row_height) as usize)
+    }
+
+    pub fn visible(&self) -> std::ops::Range<usize> {
+        self.first..self.first + (self.rows.height() / self.row_height).round() as usize
+    }
 }
 
 /// Geometry shared by Find drawing, hit testing and IME caret placement.

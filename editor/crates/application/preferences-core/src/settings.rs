@@ -19,10 +19,10 @@ use crate::{
     self as preferences, GPU_MEMORY_SCALE, PreferenceId as Id, PreferencePage,
     PreviewDownsampleMethod, PreviewUpsampleMethod, SharedPreferences, VISUAL_DURATION_SCALE,
     remote::{
-        ActionTarget, ControlKind, FormField, FormSpec, FormSubmit, FormTarget, SearchResult,
-        ServerCommand, ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand,
-        SettingsDocument, SettingsGroup, SettingsListRow, SettingsPage, SettingsRow,
-        preference_pages, server_connection, server_info_row, server_url_row,
+        ControlKind, FormField, FormSpec, FormSubmit, FormTarget, SearchResult, ServerCommand,
+        ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
+        SettingsGroup, SettingsListRow, SettingsPage, SettingsRow, preference_pages,
+        server_connection, server_info_row, server_url_row,
     },
 };
 
@@ -800,14 +800,6 @@ fn apply_integer_pref(store: &SharedPreferences, id: Id, v: i64) -> Result<(), S
     Ok(())
 }
 
-fn action_terms<'a>(action: &'a SettingsAction, words: &mut Vec<&'a str>) {
-    words.push(&action.label);
-    if let ActionTarget::Form(FormTarget::Confirm(prompt)) = &action.target {
-        words.push(&prompt.title);
-        prompt.choices.iter().for_each(|c| action_terms(c, words));
-    }
-}
-
 fn row_terms<'a>(row: &'a SettingsRow, words: &mut Vec<&'a str>) {
     words.extend([row.label.as_str(), row.subtitle.as_str()]);
     words.extend(row.search_keywords.iter().map(String::as_str));
@@ -819,9 +811,9 @@ fn row_terms<'a>(row: &'a SettingsRow, words: &mut Vec<&'a str>) {
             display, choices, ..
         } => {
             words.push(display);
-            choices.iter().for_each(|c| action_terms(c, words));
+            words.extend(choices.iter().map(|c| c.label.as_str()));
         }
-        ControlKind::Actions(actions) => actions.iter().for_each(|a| action_terms(a, words)),
+        ControlKind::Actions(actions) => words.extend(actions.iter().map(|a| a.label.as_str())),
         _ => {}
     }
 }
@@ -847,17 +839,14 @@ fn register_search(document: &mut SettingsDocument, query: &str) {
             row,
         });
     };
-    if let Some(header) = &document.header_action {
-        let mut words = Vec::new();
-        action_terms(&header.action, &mut words);
-        if matches_words(query, &words)
-            && let Some(page) = document
-                .pages
-                .iter()
-                .find(|p| header.category.as_deref().is_none_or(|id| id == p.id))
-        {
-            push(&page.id, &header.action.label, "", &page.icon, 0, None);
-        }
+    if let Some(header) = &document.header_action
+        && matches_words(query, &[&header.action.label])
+        && let Some(page) = document
+            .pages
+            .iter()
+            .find(|p| header.category.as_deref().is_none_or(|id| id == p.id))
+    {
+        push(&page.id, &header.action.label, "", &page.icon, 0, None);
     }
     for page in &document.pages {
         if matches_words(query, &[&page.label]) {
@@ -887,12 +876,9 @@ fn register_search(document: &mut SettingsDocument, query: &str) {
             };
             if let Some(action) = &group.header_action
                 && !action.label.is_empty()
+                && matches_words(query, &[&page.label, &group.label, &action.label])
             {
-                let mut words = vec![page.label.as_str(), group.label.as_str()];
-                action_terms(action, &mut words);
-                if matches_words(query, &words) {
-                    push(&page.id, &action.label, &context, &page.icon, section, None);
-                }
+                push(&page.id, &action.label, &context, &page.icon, section, None);
             }
             for (index, row) in group.rows.iter().enumerate() {
                 if row.label.is_empty() {

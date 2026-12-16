@@ -1,6 +1,5 @@
 use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect};
-use shrimply_editor_state::player_state::SharedPlayerState;
-use shrimply_project_document::project::{AudioSource, ItemAddress, Project, Time};
+use shrimply_project_document::project::{AudioSource, ItemAddress};
 use shrimply_property_model::modifier_model::ModifierModel;
 use std::sync::{Mutex, OnceLock};
 
@@ -122,20 +121,4 @@ pub(crate) fn audio_item_address(target: &InspectorTarget) -> Result<&ItemAddres
         InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => Ok(address),
         _ => Err("inspector target is not an audio item".to_string()),
     }
-}
-
-pub(crate) fn audio_modifier_evaluation_time(
-    project: &Project,
-    player_state: &SharedPlayerState,
-    target: &InspectorTarget,
-) -> Result<Time, String> {
-    let address = audio_item_address(target)?;
-    let position = crate::model::player_snapshot(player_state).position;
-    let sequence_time = project
-        .timeline_time_to_sequence(&address.track(), position)
-        .ok_or("the current audio sequence time is no longer available")?;
-    let item = project
-        .audio_item(address)
-        .ok_or("the current audio item is no longer available")?;
-    Ok(sequence_time.saturating_sub(item.start))
 }

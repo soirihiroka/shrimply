@@ -1,6 +1,7 @@
 mod about;
 #[cfg(not(target_arch = "wasm32"))]
 mod location;
+mod shortcut;
 use super::*;
 use crate::app::{Appearance, Dialog};
 use nori_ui::Pointer;
@@ -80,6 +81,13 @@ pub(super) fn draw(
     }
     if dialog.fonts.is_some() {
         super::fonts::draw(dialog, ui, body, pointer);
+        return;
+    }
+    if let Some(recording) = dialog.shortcut_recording() {
+        let chord = recording
+            .as_deref()
+            .map(|value| value.parse().expect("captured chord"));
+        shortcut::draw(dialog, chord, ui, body, pointer, nodes);
         return;
     }
     let pending = dialog.form.as_ref().is_some_and(|f| f.pending);

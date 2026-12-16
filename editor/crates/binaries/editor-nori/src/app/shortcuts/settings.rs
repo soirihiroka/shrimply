@@ -1,4 +1,4 @@
-use super::{Entry, REGISTRY, Scope, ShortcutStyle};
+use super::{Entry, REGISTRY, Scope, ShortcutStyle, presets};
 use nori::input::{Key, shortcut::Chord};
 use shrimply_editor_state::preferences::{self, shortcuts::Shortcuts};
 use shrimply_i18n::{text, text_args};
@@ -46,8 +46,8 @@ pub(in crate::app) fn snapshot(
                         display,
                         prompt: Box::new(ShortcutPrompt {
                             title: label,
-                            instruction: text("Press the keys you want to assign.").into_owned(),
-                            confirm_label: text("Apply").into_owned(),
+                            instruction: text("Press a shortcut").into_owned(),
+                            confirm_label: text("Set").into_owned(),
                             command_key: key.clone(),
                             clear: SettingsAction::command(
                                 text("Clear Shortcut"),
@@ -86,22 +86,10 @@ pub(in crate::app) fn snapshot(
     });
     let mut document = SettingsDocument::new(std::iter::once(all).chain(categories));
     document.header_action = Some(HeaderAction {
-        category: Some("shortcuts:all".into()),
-        action: SettingsAction::form(
-            text("Reset"),
-            FormTarget::Confirm(ConfirmPrompt {
-                title: text("Reset All Shortcuts").into_owned(),
-                body: text("Restore the default shortcuts for every command?").into_owned(),
-                choices: vec![SettingsAction::command(
-                    text("Reset All"),
-                    SettingsCommand::Shortcut(preferences::remote::ShortcutCommand::ResetAll),
-                )],
-            }),
-        )
-        .enabled(
-            REGISTRY
-                .entries()
-                .any(|c| shortcuts.overrides.contains_key(c.command.0)),
+        category: None,
+        action: SettingsAction::command(
+            presets::name(&shortcuts).map_or_else(|| text("Custom").into_owned(), String::from),
+            SettingsCommand::Shortcut(ShortcutCommand::Presets),
         ),
     });
     document
@@ -114,7 +102,7 @@ pub(in crate::app) fn apply(
     Shortcuts::update(store, |next| apply_to_keymap(next, command))
 }
 
-fn apply_to_keymap(
+pub(in crate::app) fn apply_to_keymap(
     next: &mut Shortcuts,
     command: &preferences::remote::SettingsCommand,
 ) -> Result<(), String> {
@@ -122,77 +110,107 @@ fn apply_to_keymap(
     let C::Shortcut(shortcut) = command else {
         return Err(text("Unknown shortcut command").into_owned());
     };
-    let lookup = |key: &str| {
-        REGISTRY
-            .find(key)
-            .filter(|cmd| (cmd.defaults)(ShortcutStyle::CURRENT).is_some())
-            .ok_or_else(|| text("Unknown shortcut command").into_owned())
+    let key = match shortcut {
+        S::Set {
+            key,
+            chord: Some(chord),
+        } => {
+            next.overrides.insert(key.clone(), Some(chord.clone()));
+            key
+        }
+        S::Set { chord: None, .. } => {
+            return Err(text("Press a supported key combination.").into_owned());
+        }
+        S::Clear(key) => {
+            next.overrides.insert(key.clone(), None);
+            key
+        }
+        S::Reset(key) => {
+            next.overrides.remove(key);
+            key
+        }
+        S::Presets => return Err(text("Unknown shortcut command").into_owned()),
     };
-    let conflict_err = |cmd: &Entry| {
-        text_args(
-            "This shortcut is already assigned to %{command}.",
-            &[("command", text(cmd.label).into_owned())],
-        )
-    };
-    let validate = |next: &Shortcuts, cmd: &Entry, custom: Option<Chord>| {
-        for style in ShortcutStyle::ALL {
-            if (cmd.defaults)(style).is_none() {
-                continue;
-            }
-            let map = REGISTRY.keymap(style, &next.overrides);
-            for chord in custom
-                .into_iter()
-                .chain(map.bindings(cmd.command).filter(|_| custom.is_none()))
-            {
+    let cmd = lookup(key)?;
+    validate(next, &[cmd])
+}
+
+fn lookup(key: &str) -> Result<&'static Entry, String> {
+    REGISTRY
+        .find(key)
+        .filter(|cmd| (cmd.defaults)(ShortcutStyle::CURRENT).is_some())
+        .ok_or_else(|| format!("{}: {key}", text("Unknown shortcut command")))
+}
+
+pub(super) fn validate_overlay(next: &mut Shortcuts) -> Result<(), String> {
+    let entries = next
+        .overrides
+        .keys()
+        .map(|id| lookup(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate(next, &entries)
+}
+
+// Check the complete prospective map, so swapping two shortcuts is order-independent.
+fn validate(next: &mut Shortcuts, entries: &[&Entry]) -> Result<(), String> {
+    for cmd in entries {
+        let Some(value) = next.overrides.get(cmd.command.0) else {
+            continue;
+        };
+        let chord = value
+            .as_deref()
+            .map(str::parse::<Chord>)
+            .transpose()
+            .map_err(|_| text("Press a supported key combination.").into_owned())?;
+        if ShortcutStyle::ALL
+            .into_iter()
+            .filter_map(cmd.defaults)
+            .all(|keys| match chord {
+                None => keys.is_empty(),
+                Some(c) => matches!(keys, [key] if key.parse() == Ok(c)),
+            })
+        {
+            next.overrides.remove(cmd.command.0);
+            continue;
+        }
+        if let Some(chord) = chord {
+            validate_chord(cmd, chord)?;
+        }
+    }
+    for style in ShortcutStyle::ALL {
+        let map = REGISTRY.keymap(style, &next.overrides);
+        for cmd in entries {
+            for chord in map.bindings(cmd.command) {
                 if let Some(other) =
                     map.conflict(cmd.command, chord, |scope| scope.overlaps(cmd.scope))
                 {
-                    return Err(conflict_err(other.entry()));
+                    return Err(text_args(
+                        "This shortcut is already assigned to %{command}.",
+                        &[("command", text(other.entry().label).into_owned())],
+                    ));
                 }
             }
         }
-        Ok(())
-    };
-    match shortcut {
-        S::Set { key, chord } => {
-            let cmd = lookup(key)?;
-            let chord: Chord = chord
-                .as_deref()
-                .and_then(|c| c.parse().ok())
-                .ok_or_else(|| text("Press a supported key combination.").into_owned())?;
-            if cmd.scope == Scope::Editor || cmd.scope.chain().contains(&Scope::Text) {
-                let m = chord.modifiers;
-                if !m.primary()
-                    && !m.secondary()
-                    && !m.alt
-                    && !matches!(chord.key, Key::Function(_))
-                {
-                    return Err(
-                        text("Use a modifier or function key for a general shortcut.").into_owned(),
-                    );
-                }
-                if m.primary() && !m.secondary() && !m.alt && chord.key == Key::Character('a') {
-                    return Err(text("This shortcut is reserved for text editing.").into_owned());
-                }
-            }
-            if chord.key == Key::Function(6)
-                && !(chord.modifiers.ctrl || chord.modifiers.meta || chord.modifiers.alt)
-            {
-                return Err(text("F6 moves focus between panes.").into_owned());
-            }
-            validate(next, cmd, Some(chord))?;
-            next.overrides
-                .insert(cmd.command.0.into(), Some(chord.to_string()));
+    }
+    Ok(())
+}
+
+fn validate_chord(cmd: &Entry, chord: Chord) -> Result<(), String> {
+    if cmd.scope == Scope::Editor || cmd.scope.chain().contains(&Scope::Text) {
+        let m = chord.modifiers;
+        if !m.primary() && !m.secondary() && !m.alt && !matches!(chord.key, Key::Function(_)) {
+            return Err(
+                text("Use a modifier or function key for a general shortcut.").into_owned(),
+            );
         }
-        S::Clear(key) => {
-            next.overrides.insert(lookup(key)?.command.0.into(), None);
+        if m.primary() && !m.secondary() && !m.alt && chord.key == Key::Character('a') {
+            return Err(text("This shortcut is reserved for text editing.").into_owned());
         }
-        S::Reset(key) => {
-            let cmd = lookup(key)?;
-            next.overrides.remove(cmd.command.0);
-            validate(next, cmd, None)?;
-        }
-        S::ResetAll => next.overrides.clear(),
+    }
+    if chord.key == Key::Function(6)
+        && !(chord.modifiers.ctrl || chord.modifiers.meta || chord.modifiers.alt)
+    {
+        return Err(text("F6 moves focus between panes.").into_owned());
     }
     Ok(())
 }

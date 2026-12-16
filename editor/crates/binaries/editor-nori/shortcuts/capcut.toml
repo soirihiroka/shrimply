@@ -1,0 +1,5 @@
+[bindings]
+timeline-split = "Primary+Shift+b"
+timeline-zoom = "Shift+z"
+timeline-delete = "Delete"
+timeline-ripple-cut = "Primary+Shift+d"

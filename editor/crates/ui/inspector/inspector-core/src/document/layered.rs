@@ -41,12 +41,9 @@ impl InspectorController {
     ) -> Result<InspectorExpressionOutput<String>, String> {
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         let digits = usize::try_from(control.number.digits).expect("nonnegative digits");
-        if let Some(id) = control.timeline_id {
-            self.ensure_timeline(target, path, id)?;
-        }
         macro_rules! eval_fmt {
             ($ty:ty, $fmt:expr) => {{
-                let out = self.video_expression_output::<$ty>(target, path)?;
+                let out = self.expression_output::<$ty>(target, path, control.timeline_id)?;
                 ($fmt(out.value), out.error)
             }};
         }
@@ -58,20 +55,16 @@ impl InspectorController {
                 eval_fmt!(TimelineBool, |v: TimelineBool| v.get().to_string())
             }
             ControlKind::LayeredSelector => {
-                let out = crate::timeline::dispatch_step!(self, target, path, T, {
-                    let outcome = self.video_expression_output::<T>(target, path)?;
+                crate::timeline::dispatch_step!(self, target, path, T, {
+                    let outcome = self.expression_output::<T>(target, path, control.timeline_id)?;
                     let value = T::variants()
                         .iter()
                         .find(|v| v.value == outcome.value)
                         .expect("evaluated timeline step must be one of its declared variants")
                         .key
                         .to_string();
-                    Ok(InspectorExpressionOutput {
-                        value,
-                        error: outcome.error,
-                    })
-                })?;
-                (out.value, out.error)
+                    Ok((value, outcome.error))
+                })?
             }
             ControlKind::LayeredText => eval_fmt!(String, |v| v),
             ControlKind::LayeredColor => {
@@ -94,11 +87,9 @@ impl InspectorController {
             ControlKind::LayeredNumber => {
                 let (val, error) =
                     if control.scalar_storage == crate::ScalarStorage::UnsignedInteger {
-                        let out = self.video_expression_output::<u32>(target, path)?;
-                        (f64::from(out.value), out.error)
+                        eval_fmt!(u32, f64::from)
                     } else {
-                        let out = self.scalar_expression_output(target, path)?;
-                        (f64::from(out.value), out.error)
+                        eval_fmt!(f32, f64::from)
                     };
                 (
                     format!(

@@ -42,16 +42,6 @@ const INPUTS: &[(&str, Type)] = &[
     ("source_height", NUMBER),
     ("seed", NUMBER),
 ];
-const HOST_FUNCTIONS: &[&str] = &["vol", "mouth", "random", "shake"];
-
-pub fn expression_symbols() -> impl Iterator<Item = &'static str> {
-    INPUTS
-        .iter()
-        .map(|(name, _)| *name)
-        .chain(HOST_FUNCTIONS.iter().copied())
-        .chain(["value", "sig", "reflect", "export"])
-}
-
 pub(super) fn limits() -> Limits {
     Limits {
         max_operations: 100_000,
@@ -77,6 +67,31 @@ impl PropertyExpression {
             interface: interface(T::expression_type()),
             example,
         }
+    }
+
+    pub fn completion_words(&self) -> Vec<String> {
+        fn fields(ty: &Type, words: &mut Vec<String>) {
+            match ty {
+                Type::List(item, _) | Type::Option(item) => fields(item, words),
+                Type::Record(record) => {
+                    for (name, ty) in record {
+                        words.push(name.clone());
+                        fields(ty, words);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut words = self
+            .interface
+            .inputs()
+            .map(|(name, _)| name)
+            .chain(self.interface.functions().map(|f| f.name))
+            .chain(["reflect"])
+            .map(str::to_owned)
+            .collect();
+        fields(self.interface.result(), &mut words);
+        words
     }
 
     pub fn accepts(&self, source: &str) -> bool {
@@ -172,9 +187,10 @@ impl TransformExpressionCache {
 
     fn program(&mut self, slot: &super::signals::Property<'_>) -> Rc<CachedExpression> {
         let value_id = slot.id;
+        let ty = (slot.ty)();
         let source = slot.expression.source.as_str();
         if let Some(entry) = self.entries.get(&value_id)
-            && entry.property == slot.ty
+            && entry.property == ty
             && entry.source == source
         {
             shrimply_profiling::increment("Expression cache / Hit");
@@ -183,7 +199,7 @@ impl TransformExpressionCache {
             shrimply_profiling::increment("Expression cache / Miss");
             let _measurement = shrimply_profiling::measure("Expression / Check");
             let started = Instant::now();
-            let checked = check(source, interface(slot.ty.clone()));
+            let checked = check(source, interface(ty.clone()));
             if started.elapsed() >= SLOW_EXPRESSION_LOG_THRESHOLD {
                 tracing::debug!(%value_id, source_len = source.len(), elapsed_us = started.elapsed().as_micros(), "slow property expression check");
             }
@@ -196,7 +212,7 @@ impl TransformExpressionCache {
                 ));
             let entry = Rc::new(CachedExpression {
                 source: source.into(),
-                property: slot.ty.clone(),
+                property: ty,
                 checked,
                 last_error: RefCell::new(None),
             });
@@ -231,7 +247,7 @@ impl TransformExpressionCache {
                     .ports
                     .resolve(&property.expression.parameters, overrides)?;
                 let frame = Frame::new(eval);
-                let input = frame.inputs(program, property)?;
+                let input = frame.inputs(program, property.base, &entry.property)?;
                 program
                     .evaluate_with(input, &overrides, &|name, args| frame.call(name, args))
                     .map_err(|error| error.to_string())
@@ -264,16 +280,17 @@ impl TransformExpressionCache {
     ) -> Result<T, String> {
         let property = super::signals::Property {
             id,
-            ty: T::expression_type(),
+            ty: T::expression_type,
             expression,
-            base: Box::new(|_| base.expression_input()),
+            base: &base,
         };
         let result = self.evaluate_property(eval, &property)?;
         base.expression_output(result.value)
             .ok_or_else(|| "expression returned an invalid property value".into())
     }
 
-    pub fn eval_timeline_value_result<T: TimelineValueType>(
+    #[cfg(test)]
+    fn eval_timeline_value_result<T: TimelineValueType>(
         &mut self,
         eval: &TransformEvaluation,
         id: Uuid,
@@ -356,7 +373,7 @@ impl<'a> Frame<'a> {
     fn new(evaluation: &'a TransformEvaluation) -> Self {
         Self {
             evaluation,
-            random: Cell::new(evaluation.seed as u32),
+            random: Cell::new(evaluation.seed()),
             shake_calls: Cell::new(0),
         }
     }
@@ -364,7 +381,8 @@ impl<'a> Frame<'a> {
     fn inputs(
         &self,
         program: &CheckedExpression,
-        property: &super::signals::Property<'_>,
+        base: &dyn super::signals::PropertyInput,
+        ty: &Type,
     ) -> Result<Bindings, String> {
         let eval = self.evaluation;
         let mut base_value = None;
@@ -389,34 +407,30 @@ impl<'a> Frame<'a> {
                     } else {
                         eval.source_height
                     }),
-                    "seed" => integer(eval.seed as u32),
+                    "seed" => integer(eval.seed()),
                     name => {
                         if base_value.is_none() {
-                            base_value = Some((property.base)(eval.local_time)?);
+                            base_value = Some(base.sample(eval.local_time)?);
                         }
                         let value = base_value.as_ref().expect("prepared expression base");
-                        match name {
-                            "value" => value.clone(),
-                            "x" if matches!(value, Value::Number(_)) => value.clone(),
-                            "x" | "y" | "z" => {
-                                let index = usize::from(name.as_bytes()[0] - b'x');
-                                value
+                        if name == "value" {
+                            value.clone()
+                        } else {
+                            let index = components(ty)
+                                .iter()
+                                .position(|&n| n == name)
+                                .ok_or_else(|| format!("unknown expression input '{name}'"))?;
+                            match value {
+                                Value::Number(_) => value.clone(),
+                                Value::Color(color) => {
+                                    number(color.0.to_array()[index], Unit::Number)
+                                }
+                                _ => value
                                     .list()?
                                     .get(index)
                                     .cloned()
-                                    .ok_or("missing vector component")?
+                                    .ok_or("missing vector component")?,
                             }
-                            "r" | "g" | "b" | "a" => {
-                                let Value::Color(color) = value else {
-                                    return Err("expected a color".into());
-                                };
-                                let index = ["r", "g", "b", "a"]
-                                    .iter()
-                                    .position(|channel| *channel == name)
-                                    .expect("color channel");
-                                number(color.0.to_array()[index], Unit::Number)
-                            }
-                            _ => return Err(format!("unknown expression input '{name}'")),
                         }
                     }
                 };
@@ -451,16 +465,17 @@ impl<'a> Frame<'a> {
                     stream
                 };
                 let value =
-                    motion_noise::shake_sample(eval.item_seed as u32, math::to_f64(phase)?, stream);
+                    motion_noise::shake_sample(eval.item_seed(), math::to_f64(phase)?, stream);
                 Ok(number(math::functions::approximate(value)?, Unit::Number))
             }
             "vol" | "mouth" => {
                 let indices = track_indices(args.get("tracks"))?;
                 if name == "vol" {
                     let value = if indices.is_empty() {
-                        eval.volume_mixer.all()
+                        eval.audio.volume.all()
                     } else {
-                        eval.volume_mixer
+                        eval.audio
+                            .volume
                             .selected(&indices)
                             .map_err(|error| error.to_string())?
                     };
@@ -474,10 +489,12 @@ impl<'a> Frame<'a> {
                 } else {
                     let item_id = eval.item_id.as_u128();
                     let value = if indices.is_empty() {
-                        eval.mouth_mixer
+                        eval.audio
+                            .mouth
                             .all(item_id, eval.item_start, eval.item_end)
                     } else {
-                        eval.mouth_mixer
+                        eval.audio
+                            .mouth
                             .selected(&indices, item_id, eval.item_start, eval.item_end)
                             .map_err(|error| error.to_string())?
                     };
@@ -545,10 +562,7 @@ mod tests {
             },
             source_width: 0,
             source_height: 720,
-            volume_mixer: FrameVolumeMixer::silent(3),
-            mouth_mixer: FrameMouthMixer::silent(3),
-            seed: 0x1234,
-            item_seed: 0x2345,
+            audio: crate::FrameAudioAnalysis::silent(3),
         }
     }
 
@@ -689,14 +703,14 @@ mod tests {
     #[test]
     fn audio_track_selection_pending_and_random_are_frame_local() {
         let mut eval = evaluation();
-        eval.volume_mixer = FrameVolumeMixer::resolving_values(3, |tracks| {
+        eval.audio.volume = FrameVolumeMixer::resolving_values(3, |tracks| {
             if tracks == [0, 2] {
                 VolumeValue::Ready(0.75)
             } else {
                 VolumeValue::Pending
             }
         });
-        eval.mouth_mixer = FrameMouthMixer::resolving(3, |tracks, item, start, end| {
+        eval.audio.mouth = FrameMouthMixer::resolving(3, |tracks, item, start, end| {
             assert_eq!(
                 (item, start, end),
                 (1, Time::from_seconds(4), Time::from_seconds(7))
@@ -732,7 +746,7 @@ mod tests {
                 .unwrap_err()
                 .contains("loading")
         );
-        eval.volume_mixer = eval.volume_mixer.for_preparation();
+        eval.audio.volume = eval.audio.volume.for_preparation();
         assert!(
             cache
                 .eval_timeline_value_result(&eval, id, "vol([1])", &0.0f32)

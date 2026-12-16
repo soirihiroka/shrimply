@@ -1,0 +1,3 @@
+# Registered commands supply the platform defaults. Only list changes here.
+# Primary means Command on macOS and Ctrl elsewhere. An empty string clears a command.
+[bindings]

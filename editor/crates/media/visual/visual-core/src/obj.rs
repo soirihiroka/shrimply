@@ -9,7 +9,7 @@ use hashbrown::HashMap;
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
 use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_obj_scene, resolve_text,
+    TransformExpressionCache, VisualEvaluation, resolve_obj_scene, resolve,
 };
 use shrimply_render_3d_core::{
     GroundParams, GroundShape, ObjRenderSession, PointLightParams, SceneIdentity, SceneObject,
@@ -107,20 +107,20 @@ impl State {
                     }
                 }
                 Scene3dModifierEffect::Text(text) => {
-                    let content = resolve_text(&text.text, e.evaluation, e.expressions);
+                    let content = resolve(&text.text, e.evaluation, e.expressions);
                     let geometry = shrimply_text_3d::Geometry {
                         text: &content,
                         font_families: &text.font_families,
                         font_style: text.font_style,
                         font_variations: &text.font_variations,
-                        font_weight: e.r(&text.font_weight),
+                        font_weight: e.resolve(&text.font_weight),
                         h_align: text.h_align,
                         v_align: text.v_align,
                         direction: text.direction,
-                        font_size: e.r(&text.font_size),
-                        depth: e.r(&text.depth),
-                        roundness: e.r(&text.roundness),
-                        smoothness: e.r(&text.smoothness),
+                        font_size: e.resolve(&text.font_size),
+                        depth: e.resolve(&text.depth),
+                        roundness: e.resolve(&text.roundness),
+                        smoothness: e.resolve(&text.smoothness),
                     };
                     let key = text_geometry_key(&geometry);
                     push_object(
@@ -137,19 +137,19 @@ impl State {
                 Scene3dModifierEffect::Shape(shape) => {
                     let geometry = shrimply_shape_3d::Geometry {
                         shape: shape.shape,
-                        size: e.r(&shape.size),
-                        corner_radius: e.r(&shape.corner_radius),
+                        size: e.resolve(&shape.size),
+                        corner_radius: e.resolve(&shape.corner_radius),
                         rounding_strategy: shape.rounding_strategy,
-                        edge_roundness: e.r(&shape.edge_roundness),
-                        smoothness: e.r(&shape.smoothness),
-                        star_points: e.r(&shape.star_points),
-                        star_inner_radius_percent: e.r(&shape.star_inner_radius_percent),
-                        arrow_shaft_width_percent: e.r(&shape.arrow_shaft_width_percent),
-                        arrow_head_length_percent: e.r(&shape.arrow_head_length_percent),
-                        cross_arm_thickness_percent: e.r(&shape.cross_arm_thickness_percent),
-                        disk_inner_radius_percent: e.r(&shape.disk_inner_radius_percent),
-                        disk_completion_degrees: e.r(&shape.disk_completion_degrees),
-                        torus_inner_radius_percent: e.r(&shape.torus_inner_radius_percent),
+                        edge_roundness: e.resolve(&shape.edge_roundness),
+                        smoothness: e.resolve(&shape.smoothness),
+                        star_points: e.resolve(&shape.star_points),
+                        star_inner_radius_percent: e.resolve(&shape.star_inner_radius_percent),
+                        arrow_shaft_width_percent: e.resolve(&shape.arrow_shaft_width_percent),
+                        arrow_head_length_percent: e.resolve(&shape.arrow_head_length_percent),
+                        cross_arm_thickness_percent: e.resolve(&shape.cross_arm_thickness_percent),
+                        disk_inner_radius_percent: e.resolve(&shape.disk_inner_radius_percent),
+                        disk_completion_degrees: e.resolve(&shape.disk_completion_degrees),
+                        torus_inner_radius_percent: e.resolve(&shape.torus_inner_radius_percent),
                     };
                     let key = shape_geometry_key(geometry);
                     push_object(
@@ -170,32 +170,32 @@ impl State {
                             GroundKind::Infinite => GroundShape::Infinite,
                             GroundKind::Square => GroundShape::Square,
                         },
-                        size: e.r(&ground.size),
+                        size: e.resolve(&ground.size),
                         composite_enabled: ground.composite_enabled,
-                        intensity: e.r(&ground.intensity),
-                        position: e.r(&ground.position),
-                        rotation_degrees: e.r(&ground.rotation_degrees),
-                        opacity: e.r(&ground.opacity),
-                        shadow_strength: e.r(&ground.shadow_strength),
-                        reflection: e.r(&ground.reflection),
-                        roughness: e.r(&ground.roughness),
+                        intensity: e.resolve(&ground.intensity),
+                        position: e.resolve(&ground.position),
+                        rotation_degrees: e.resolve(&ground.rotation_degrees),
+                        opacity: e.resolve(&ground.opacity),
+                        shadow_strength: e.resolve(&ground.shadow_strength),
+                        reflection: e.resolve(&ground.reflection),
+                        roughness: e.resolve(&ground.roughness),
                     });
                 }
                 Scene3dModifierEffect::PointLight(light) => {
                     params.point_lights.push(PointLightParams {
-                        position: e.r(&light.position),
-                        color_linear: e.r(&light.color).to_linear(),
-                        intensity: e.r(&light.intensity),
-                        range: e.r(&light.range),
-                        radius: e.r(&light.radius),
+                        position: e.resolve(&light.position),
+                        color_linear: e.resolve(&light.color).to_linear(),
+                        intensity: e.resolve(&light.intensity),
+                        range: e.resolve(&light.range),
+                        radius: e.resolve(&light.radius),
                     });
                 }
                 Scene3dModifierEffect::SunLight(light) => {
                     params.sun_lights.push(SunLightParams {
-                        rotation_degrees: e.r(&light.rotation_degrees),
-                        color_linear: e.r(&light.color).to_linear(),
-                        intensity: e.r(&light.intensity),
-                        angular_radius_degrees: e.r(&light.angular_radius_degrees),
+                        rotation_degrees: e.resolve(&light.rotation_degrees),
+                        color_linear: e.resolve(&light.color).to_linear(),
+                        intensity: e.resolve(&light.intensity),
+                        angular_radius_degrees: e.resolve(&light.angular_radius_degrees),
                     });
                 }
             }

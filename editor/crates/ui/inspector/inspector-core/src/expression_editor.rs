@@ -32,32 +32,6 @@ pub fn syntax_diagnostic(source: &str) -> Option<ExpressionDiagnostic> {
     shrimply_project_evaluation::TransformExpressionCache::syntax_diagnostic(source)
 }
 
-pub fn completion_words(kind: ControlKind) -> Vec<String> {
-    let fields: &[&str] = match kind {
-        ControlKind::LayeredVector2 => &["x", "y"],
-        ControlKind::LayeredVector3 => &["x", "y", "z"],
-        ControlKind::LayeredColor => &["r", "g", "b", "a"],
-        ControlKind::LayeredDrawing => &[
-            "strokes",
-            "fills",
-            "points",
-            "position",
-            "pressure",
-            "loops",
-            "width_scale",
-            "color_index",
-        ],
-        ControlKind::LayeredBoolean | ControlKind::LayeredSelector | ControlKind::LayeredText => {
-            &[]
-        }
-        _ => &["x"],
-    };
-    shrimply_project_evaluation::expression_symbols()
-        .chain(fields.iter().copied())
-        .map(str::to_owned)
-        .collect()
-}
-
 pub fn property_expression(kind: ControlKind) -> Option<PropertyExpression> {
     Some(match kind {
         ControlKind::LayeredNumber => PropertyExpression::new::<f32>("value + sin(t * 4)"),

@@ -558,9 +558,10 @@ impl Scene {
                 .as_ref()
                 .map_or(project.canvas_size, |v| v.frame.render_size);
             let sample_method = shrimply_visual_core::generated::sampling(
-                vector.as_ref().map_or_else(
-                    || item.sample_method.value_at(evaluation.local_time()),
-                    |v| v.sample_method,
+                shrimply_visual_core::raster_modifiers::source_sampling(
+                    item,
+                    &evaluation,
+                    &mut self.expressions,
                 ),
                 self.requested_accuracy.content_accurate(),
             );
@@ -577,7 +578,7 @@ impl Scene {
             } else {
                 transform.matrix()
             };
-            let mut opacity = resolve_scalar(
+            let mut opacity = resolve(
                 &item.compositing.opacity,
                 &evaluation,
                 &mut self.expressions,
@@ -749,9 +750,11 @@ impl Scene {
                 project.canvas_size.width,
                 inverse,
                 opacity,
-                item.compositing
-                    .blend_mode
-                    .value_at(evaluation.local_time()),
+                resolve(
+                    &item.compositing.blend_mode,
+                    &evaluation,
+                    &mut self.expressions,
+                ),
                 sample_method,
             );
             let layer = Layer {
@@ -770,10 +773,7 @@ impl Scene {
                         Ok::<_, String>(VideoMask {
                             image: image.image.clone(),
                             size: (size.width, size.height),
-                            sampling: shrimply_visual_core::generated::sampling(
-                                item.sample_method.value_at(evaluation.local_time()),
-                                self.requested_accuracy.content_accurate(),
-                            ),
+                            sampling: sample_method,
                         })
                     })
                     .transpose()?,

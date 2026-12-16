@@ -7,8 +7,8 @@ use shrimply_project_document::project::{
     ItemAddress, ItemMut, ItemRef, Project, VideoItemContent,
 };
 use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation,
-    signals::{self, Owner, Property},
+    TransformExpressionCache,
+    signals::{self, Owner},
 };
 use shrimply_property_model::timeline_value::{
     SignalLinks, SignalSource, TimelineExpression, VisitTimelines,
@@ -56,40 +56,21 @@ impl Sources {
     fn collect(project: &Project, target: Uuid, cache: &mut TransformExpressionCache) -> Self {
         let mut sources = Self::default();
         let (video, audio) = signals::tracks(project, target);
-        let clips = video
-            .iter()
-            .enumerate()
-            .flat_map(|(track, t)| {
-                t.items.iter().enumerate().map(move |(index, item)| {
-                    (
-                        item.id,
-                        format!(
-                            "V{}.{} {}",
-                            track,
-                            index + 1,
-                            crate::model::video_title(item)
-                        ),
-                        signals::properties(item),
-                        Some(item),
-                    )
-                })
-            })
-            .chain(audio.iter().enumerate().flat_map(|(track, t)| {
-                t.items.iter().enumerate().map(move |(index, item)| {
-                    (
-                        item.id,
-                        format!(
-                            "A{}.{} {}",
-                            track,
-                            index + 1,
-                            crate::audio_modifiers::audio_title(item)
-                        ),
-                        signals::properties(item),
-                        None,
-                    )
-                })
-            }));
-        for (id, label, properties, clip) in clips {
+        let mut files = None;
+        let mut scenes = BTreeMap::new();
+        for (track, index, clip) in signals::clips(video, audio) {
+            let properties = signals::properties(clip);
+            let scene = signals::scene(clip);
+            if properties.is_empty() && scene.is_none() {
+                continue;
+            }
+            let id = clip.id();
+            let (kind, title) = match clip {
+                ItemRef::Video(v) => ("V", crate::model::video_title(v)),
+                ItemRef::Audio(a) => ("A", crate::audio_modifiers::audio_title(a)),
+                _ => continue,
+            };
+            let label = format!("{kind}{track}.{} {title}", index + 1);
             for (index, property) in properties.iter().enumerate() {
                 if let Ok(ports) = cache.property_ports(property) {
                     let label = if properties.len() > 1 {
@@ -105,9 +86,15 @@ impl Sources {
                     );
                 }
             }
-            if let Some(item) = clip
-                && let VideoItemContent::Ebi(settings) = &item.content
-                && let Ok(ports) = signals::scene_ports(project, item)
+            if let Some((item, settings)) = scene
+                && let Ok(ports) = scenes
+                    .entry((item.project_text_path().is_some(), item.source_path()))
+                    .or_insert_with(|| {
+                        signals::scene_ports(
+                            files.get_or_insert_with(|| project.project_sources()),
+                            item,
+                        )
+                    })
             {
                 sources.add((id, None), &label, &settings.connections, &ports.outputs);
             }
@@ -176,14 +163,6 @@ fn expression_mut<'a>(item: ItemMut<'a>, id: Uuid) -> Result<&'a mut TimelineExp
     .ok_or_else(|| "Expression no longer available".into())
 }
 
-fn properties(item: ItemRef<'_>) -> Vec<Property<'_>> {
-    match item {
-        ItemRef::Video(item) => signals::properties(item),
-        ItemRef::Audio(item) => signals::properties(item),
-        _ => Vec::new(),
-    }
-}
-
 impl InspectorController {
     pub(crate) fn signal_card(
         &self,
@@ -192,17 +171,8 @@ impl InspectorController {
     ) -> Option<InspectorItem> {
         let project = self.project.borrow();
         let item = project.item(address)?;
-        let properties = properties(item);
-        let scene = match item {
-            ItemRef::Video(clip) => match &clip.content {
-                VideoItemContent::Ebi(settings) => Some((
-                    self.ebi_reflection.borrow().current(),
-                    &settings.connections,
-                )),
-                _ => None,
-            },
-            _ => None,
-        };
+        let properties = signals::properties(item);
+        let scene = signals::scene(item);
         if properties.is_empty() && scene.is_none() {
             return None;
         }
@@ -246,83 +216,73 @@ impl InspectorController {
                 );
             }
         };
-        if let Some((scene, links)) = scene {
+        if let Some((_, settings)) = scene {
+            let scene = self.ebi_reflection.borrow().current();
             add_ports(
                 &mut section,
                 &mut cache,
                 None,
                 scene.as_ref().map(|s| s.ports.as_ref()),
-                links,
+                &settings.connections,
                 "",
             );
         }
         let mut reset = Vec::new();
-        if !properties.is_empty() {
-            let player = crate::model::player_snapshot(&self.player_state);
-            let position = project.timeline_time_to_sequence(&address.track(), player.position)?;
-            let eval = match item {
-                ItemRef::Video(v) => VisualEvaluation::for_item_with_audio(
-                    &project,
-                    v,
-                    position,
-                    &self.sample_audio(&project, player.position, player.revision),
-                ),
-                ItemRef::Audio(a) => VisualEvaluation::for_audio_item_local_time(
-                    &project,
-                    a,
-                    position.signed_sub(a.start),
-                ),
-                _ => return None,
-            };
-            for (index, p) in properties.iter().enumerate() {
-                let ports = cache.property_ports(p).ok();
-                let label = category
-                    .controls()
-                    .find(|c| c.timeline_id == Some(p.id))
-                    .map_or_else(|| format!("Expression {}", index + 1), |c| c.label.clone());
-                add_ports(
-                    &mut section,
-                    &mut cache,
-                    Some(p.expression.id),
-                    ports.as_deref(),
-                    &p.expression.connections,
-                    &format!("{label} · "),
-                );
-                if !p.expression.parameters.is_empty() {
-                    reset.push(p.expression.id);
-                }
-                let Some(ports) = ports else {
-                    continue;
-                };
-                if ports.inputs.iter().next().is_none() {
-                    continue;
-                }
-                match cache.reflected(&eval, p) {
-                    Ok(inputs) => {
-                        for input in inputs {
-                            if p.expression.connections.contains_key(&input.key) {
-                                continue;
-                            }
-                            let control = match crate::ebi_parameters::control(&input) {
-                                Ok(mut control) => {
-                                    control.path =
-                                        format!("{INPUT}{}/{}", p.expression.id, input.key);
-                                    control.label = format!("{label} · {}", input.label);
-                                    control
-                                }
-                                Err(error) => {
-                                    InspectorControl::new(ControlKind::ReadOnly, "", &input.label)
-                                        .value(error)
-                                }
-                            };
-                            section.add(control);
+        let mut evaluation = None;
+        for (index, p) in properties.iter().enumerate() {
+            let ports = cache.property_ports(p).ok();
+            let label = category
+                .controls()
+                .find(|c| c.timeline_id == Some(p.id))
+                .map_or_else(|| format!("Expression {}", index + 1), |c| c.label.clone());
+            add_ports(
+                &mut section,
+                &mut cache,
+                Some(p.expression.id),
+                ports.as_deref(),
+                &p.expression.connections,
+                &format!("{label} · "),
+            );
+            if !p.expression.parameters.is_empty() {
+                reset.push(p.expression.id);
+            }
+            if !ports.is_some_and(|ports| {
+                ports
+                    .inputs
+                    .iter()
+                    .any(|decl| !p.expression.connections.contains_key(&decl.key))
+            }) {
+                continue;
+            }
+            let eval = evaluation
+                .get_or_insert_with(|| self.expression_evaluation(&project, address, item));
+            match eval
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|eval| cache.reflected(eval, p))
+            {
+                Ok(inputs) => {
+                    for input in inputs {
+                        if p.expression.connections.contains_key(&input.key) {
+                            continue;
                         }
+                        let control = match crate::ebi_parameters::control(&input) {
+                            Ok(mut control) => {
+                                control.path = format!("{INPUT}{}/{}", p.expression.id, input.key);
+                                control.label = format!("{label} · {}", input.label);
+                                control
+                            }
+                            Err(error) => {
+                                InspectorControl::new(ControlKind::ReadOnly, "", &input.label)
+                                    .value(error)
+                            }
+                        };
+                        section.add(control);
                     }
-                    Err(error) => {
-                        section.add(
-                            InspectorControl::new(ControlKind::ReadOnly, "", label).value(error),
-                        );
-                    }
+                }
+                Err(error) => {
+                    section
+                        .add(InspectorControl::new(ControlKind::ReadOnly, "", label).value(error));
                 }
             }
         }
@@ -423,18 +383,14 @@ impl InspectorController {
             None,
             InspectorCommit::Immediate(COMMIT),
             |project| {
-                let props = properties(project.item(address).ok_or("Missing expression target")?);
-                let property = props
-                    .iter()
-                    .find(|p| p.expression.id == id)
-                    .ok_or("Missing expression")?;
+                let item = project.item(address).ok_or("Missing expression target")?;
+                let property = signals::property(item, id).ok_or("Missing expression")?;
                 let ports = self
                     .expression_cache
                     .borrow_mut()
-                    .property_ports(property)?;
+                    .property_ports(&property)?;
                 let decl = ports.inputs.declaration(key).map_err(|e| e.to_string())?;
                 let value = convert(decl)?;
-                drop(props);
                 let expression = expression_mut(
                     project
                         .item_mut(address)

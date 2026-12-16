@@ -1,0 +1,7 @@
+[bindings]
+show-shortcuts = "Primary+Alt+k"
+toggle-inspector = "Primary+4"
+timeline-split = "Primary+Shift+b"
+timeline-zoom = "Shift+z"
+timeline-delete = "Shift+Backspace"
+timeline-ripple-cut = "Backspace"

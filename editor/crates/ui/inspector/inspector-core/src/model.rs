@@ -46,11 +46,7 @@ pub(crate) struct ModifierChoice {
     pub search_text: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct InspectorExpressionOutput<T = f32> {
-    pub value: T,
-    pub error: Option<String>,
-}
+pub use shrimply_project_evaluation::ExpressionOutcome as InspectorExpressionOutput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InspectorCommit<'a> {

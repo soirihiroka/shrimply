@@ -85,7 +85,10 @@ impl Chord {
         }
     }
 
-    pub fn label(self, style: ShortcutStyle) -> String {
+    pub fn modifier_labels<'a>(
+        self,
+        style: ShortcutStyle,
+    ) -> impl Iterator<Item = &'a str> + Clone {
         let m = self.modifiers;
         let names = match style {
             ShortcutStyle::Apple => [
@@ -95,16 +98,23 @@ impl Chord {
                 (m.primary(), "⌘"),
             ],
             ShortcutStyle::Standard => [
-                (m.primary(), "Ctrl+"),
-                (m.alt, "Alt+"),
-                (m.shift, "Shift+"),
-                (m.secondary(), "Meta+"),
+                (m.primary(), "Ctrl"),
+                (m.alt, "Alt"),
+                (m.shift, "Shift"),
+                (m.secondary(), "Meta"),
             ],
         };
+        names
+            .into_iter()
+            .filter_map(|(active, name)| active.then_some(name))
+    }
+
+    pub fn label(self, style: ShortcutStyle) -> String {
         let mut label = String::new();
-        for (active, name) in names {
-            if active {
-                label.push_str(name);
+        for name in self.modifier_labels(style) {
+            label.push_str(name);
+            if style == ShortcutStyle::Standard {
+                label.push('+');
             }
         }
         label.push_str(&self.key_label());
