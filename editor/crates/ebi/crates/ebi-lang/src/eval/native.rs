@@ -8,7 +8,7 @@ impl Runtime<'_, '_> {
         name: &str,
         arguments: Vec<(Option<String>, Value)>,
         span: Span,
-    ) -> Result<Value, Diagnostic> {
+    ) -> Result<(Value, Option<Values>), Diagnostic> {
         self.list_edit = None;
         if let Some(host) = &self.host
             && let Some(builtin) = host.interface.functions.get(name)
@@ -18,7 +18,7 @@ impl Runtime<'_, '_> {
             let expected = builtin.result.clone();
             self.retain_binding_value(&value, span)?;
             ebi_core::validate_value(&expected, &value).map_err(self.err("S140", span))?;
-            return self.typed_value(&value, &expected, span);
+            return Ok((self.typed_value(&value, &expected, span)?, None));
         }
         let builtin = prelude::builtin(name).expect("checked builtin");
         let arguments = if name == "DataFrame.assign" {
@@ -43,7 +43,7 @@ impl Runtime<'_, '_> {
         name: &str,
         args: Values,
         span: Span,
-    ) -> Result<Value, Diagnostic> {
+    ) -> Result<(Value, Option<Values>), Diagnostic> {
         self.list_edit = None;
         let builtin = prelude::builtin(name).expect("checked builtin");
         if self.host.is_some() && !crate::expression::allows_builtin(builtin) {
@@ -53,6 +53,19 @@ impl Runtime<'_, '_> {
                 span,
             );
         }
+        let mut args = args;
+        if name == "wait_until" {
+            let at = args.get_mut("at").expect("checked cue time");
+            *at = self.reflected_value(at.clone(), span, span)?;
+        }
+        if builtin.state_effect && !self.root_active {
+            return self.fail("S115", "imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead", span);
+        }
+        self.inject_native_resources(builtin, &mut args, span)?;
+        // Retain the same resolved resources (including the default font)
+        // before sampling adds temporary coordinates to the argument map.
+        let chart = (builtin.chart && builtin.result == Type::Element && self.host.is_none())
+            .then(|| args.clone());
         let mut value = self.native_inner(builtin, args, span)?;
         if let Value::Animation(plan) = &mut value {
             let binding = self
@@ -65,7 +78,7 @@ impl Runtime<'_, '_> {
         if builtin.result == Type::Element {
             self.record_element_source(&value, span)?;
         }
-        Ok(value)
+        Ok((value, chart))
     }
 
     fn inject_native_resources(
@@ -154,10 +167,6 @@ impl Runtime<'_, '_> {
         span: Span,
     ) -> Result<Value, Diagnostic> {
         let name = builtin.name;
-        if builtin.state_effect && !self.root_active {
-            return self.fail("S115", "imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead", span);
-        }
-        self.inject_native_resources(builtin, &mut args, span)?;
         if let Some(request) =
             crate::dataframe::materialization(name, &args).map_err(self.err("S309", span))?
         {

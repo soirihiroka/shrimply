@@ -3,10 +3,7 @@ use super::*;
 type Callback<'a> = dyn FnMut(&Value, &[f64]) -> Result<Value, String> + 'a;
 
 pub(super) fn check(builtin: &Builtin, actual: &[Type]) -> Result<Type, String> {
-    let (arity, result) = op(builtin.name)
-        .and_then(Op::callback)
-        .or_else(|| spatial::callback(builtin.name))
-        .expect("sampled graph");
+    let (arity, result) = callback(builtin.name).expect("sampled graph");
     let has_parameter = builtin
         .parameters
         .iter()
@@ -54,6 +51,17 @@ pub(crate) fn sample(
     args: &ArgMap,
     mut call: impl FnMut(&Value, &[f64]) -> Result<Value, String>,
 ) -> Result<Value, String> {
+    let parameter = Args::new(args).opt_f64("parameter")?;
+    let mut call = |function: &Value, input: &[f64]| {
+        if let Some(parameter) = parameter {
+            let mut values = [0.; 4]; // At most x,y,z plus the animated parameter.
+            values[..input.len()].copy_from_slice(input);
+            values[input.len()] = parameter;
+            call(function, &values[..=input.len()])
+        } else {
+            call(function, input)
+        }
+    };
     if spatial::owns(name) {
         return spatial::sample(name, args, call);
     }
@@ -61,11 +69,7 @@ pub(crate) fn sample(
     let op = op(name).expect("sampled graph");
     let axes = Axes::read_2d(args)?;
     let function = a.req("function")?;
-    let parameter = a.opt_f64("parameter")?;
-    let mut evaluate = |input: &[f64]| match parameter {
-        Some(parameter) => call(function, &[input[0], parameter]),
-        None => call(function, input),
-    };
+    let mut evaluate = |input: &[f64]| call(function, input);
     let numeric = |value: Value| math::to_f64(value.number()?.value);
     let fetch = |evaluate: &mut dyn FnMut(&[f64]) -> Result<Value, String>,
                  x|
@@ -101,6 +105,9 @@ pub(crate) fn sample(
             .into_iter()
             .map(|x| Ok(fetch(&mut evaluate, x)?.to_vec()))
             .collect::<Result<Vec<_>, String>>()?,
+        Op::DeformGrid | Op::DeformPath => {
+            math::projection::Warp::sample(axes.0, a, |point| Ok(evaluate(&point)?.vec2()?.values))?
+        }
         Op::Streamlines => {
             let x = sample_domain(args, "x_range", axes.x().domain.ends)?;
             let y = sample_domain(args, "y_range", axes.y().domain.ends)?;
@@ -204,7 +211,12 @@ pub(crate) fn sample(
                 None => vec![],
             };
             let mut points = Vec::new();
-            for t in domain.samples(a.usize_in("samples", 1, 4096, 128)?)? {
+            let ts = domain.trace(
+                a.usize_in("samples", 1, 4096, 128)?,
+                a.f64_in("progress", 0., 1., 1.)?,
+                a.f64_in("span", 0., 1., 1.)?,
+            )?;
+            for t in ts {
                 if !breaks.is_empty() && breaks.contains(&coordinates::sample_fraction(t)?) {
                     continue;
                 }
@@ -237,13 +249,7 @@ pub(crate) fn sample(
 fn pack(rows: impl IntoIterator<Item = Vec<f64>>) -> Result<Value, String> {
     Ok(Value::List(
         rows.into_iter()
-            .map(|row| {
-                let values = row
-                    .into_iter()
-                    .map(|value| Value::approx(value, Unit::Number))
-                    .collect::<Result<Vec<_>, String>>()?;
-                Ok(Value::List(values.into()))
-            })
+            .map(|row| math::projection::output_vector(row, Unit::Number))
             .collect::<Result<Vec<_>, String>>()?
             .into(),
     ))

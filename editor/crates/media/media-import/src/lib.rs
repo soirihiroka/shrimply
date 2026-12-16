@@ -31,8 +31,8 @@ use shrimply_project_document::CanvasSize;
 use shrimply_resource_pipeline::process::ProcessTask;
 
 use shrimply_project_document::project::{
-    Asset, AssetSnapshot, AudioItem, CaptionItem, LayerVisibility, LayeredImageItem, Project,
-    RepeatStrategy, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
+    Asset, AssetSnapshot, AudioItem, CaptionItem, KritaMode, LayerVisibility, LayeredImageItem,
+    Project, RepeatStrategy, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
     VisualModifier,
 };
 use shrimply_project_document::timeline_search;
@@ -652,8 +652,7 @@ pub fn inspect_asset(
             ))
         }
         FileKind::Visual(VisualMediaKind::LayeredImage) => {
-            let image = shrimply_layered_image_loader::load(source.clone())?;
-            snapshot.ensure_current()?;
+            let image = shrimply_layered_image_loader::load(&snapshot)?;
             let mut info = MediaInfo::single_visual(
                 source,
                 snapshot,
@@ -661,12 +660,16 @@ pub fn inspect_asset(
                 VisualMediaKind::LayeredImage,
                 UVec2::new(image.width, image.height),
             );
+            if let Some(animation) = image.animation {
+                info.duration = animation.duration();
+                info.video_fps = Some(animation.fps);
+            }
             info.layered_image_layers = image
                 .entries
-                .iter()
+                .into_iter()
                 .map(|entry| LayerVisibility {
                     id: uuid::Uuid::new_v4(),
-                    path: entry.path.clone(),
+                    path: entry.path,
                     visibility: None,
                 })
                 .collect();
@@ -952,9 +955,16 @@ pub fn video_content_for_import(info: &MediaInfo) -> VideoItemContent {
         settings.project_file = Some(path.clone());
         return VideoItemContent::Ebi(Box::new(settings));
     }
-    info.visual_kind
+    let mut content = info
+        .visual_kind
         .unwrap_or(VisualMediaKind::Video)
-        .content(&info.layered_image_layers)
+        .content(&info.layered_image_layers);
+    if let VideoItemContent::LayeredImage(image) = &mut content
+        && info.video_fps.is_some()
+    {
+        image.krita_mode = KritaMode::Video;
+    }
+    content
 }
 
 impl VisualMediaKind {
@@ -972,6 +982,7 @@ impl VisualMediaKind {
             VisualMediaKind::LayeredImage => {
                 VideoItemContent::LayeredImage(Box::new(LayeredImageItem {
                     layers: layers.to_vec(),
+                    ..Default::default()
                 }))
             }
             VisualMediaKind::Obj => VideoItemContent::Obj(Box::default()),

@@ -77,14 +77,8 @@ pub(super) fn ensure(
     let item = project
         .video_item(address)
         .ok_or("Layered-image item is no longer available")?;
-    if !matches!(item.content, VideoItemContent::LayeredImage(_)) {
-        return Err("Item is no longer a layered image".into());
-    }
-    let State::Ready(snapshot, data) = controller.visual_sources.borrow_mut().request(item) else {
-        return Err("Layered-image source metadata is not ready".into());
-    };
-    snapshot.verify_current()?;
-    let Data::Layered(layers) = &*data else {
+    let data = controller.visual_sources.borrow_mut().layered(item)?;
+    let Data::Layered(layers, _) = &*data else {
         return Err("Source is no longer a layered image".into());
     };
     let values = normalized(item, layers);

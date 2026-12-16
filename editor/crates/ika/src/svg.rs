@@ -146,6 +146,14 @@ impl PatternTile {
     }
 }
 
+/// Child indices relative to the main document. Referenced resources (masks,
+/// filters, patterns, embedded SVGs) are always rendered in full.
+#[derive(Clone, Copy, Default)]
+pub struct Selection<'a> {
+    pub path: &'a [usize],
+    pub exclude: bool,
+}
+
 pub struct Svg {
     tree: Arc<usvg::Tree>,
     viewport: Option<Viewport>,
@@ -231,6 +239,47 @@ impl Svg {
         self.draw_with_brush(canvas, bounds, opacity, None)
     }
 
+    /// Resolve once during scene preparation. Return the node count visited for
+    /// callers that enforce a cumulative work budget.
+    pub fn part_path(&self, id: &str) -> Result<(Box<[usize]>, usize), String> {
+        fn visit(
+            group: &usvg::Group,
+            id: &str,
+            stack: &mut Vec<usize>,
+            result: &mut Option<Box<[usize]>>,
+            work: &mut usize,
+        ) -> Result<(), String> {
+            *work += group.children().len();
+            for (index, node) in group.children().iter().enumerate() {
+                stack.push(index);
+                if node.id() == id && result.replace(stack.as_slice().into()).is_some() {
+                    return Err(format!("ambiguous SVG id '{id}'"));
+                }
+                if let usvg::Node::Group(child) = node {
+                    visit(child, id, stack, result, work)?;
+                }
+                stack.pop();
+            }
+            Ok(())
+        }
+        if id.is_empty() {
+            return Err("an SVG id cannot be empty".into());
+        }
+        let mut result = None;
+        let mut work = 0;
+        visit(
+            self.tree.root(),
+            id,
+            &mut Vec::new(),
+            &mut result,
+            &mut work,
+        )?;
+        Ok((
+            result.ok_or_else(|| format!("no drawable SVG node with id '{id}'"))?,
+            work,
+        ))
+    }
+
     /// Replace path paints with a shared brush defined in SVG coordinates.
     pub fn draw_with_brush(
         &self,
@@ -239,6 +288,25 @@ impl Svg {
         opacity: f32,
         brush: Option<&Brush>,
     ) -> Result<(), String> {
+        self.draw_selected(canvas, bounds, opacity, brush, Selection::default())
+    }
+
+    /// Render a selected branch with the original document viewport and ancestors.
+    pub fn draw_selected(
+        &self,
+        canvas: &Canvas,
+        bounds: Rect,
+        opacity: f32,
+        brush: Option<&Brush>,
+        selection: Selection<'_>,
+    ) -> Result<(), String> {
+        let mut children = self.tree.root().children();
+        for &i in selection.path {
+            children = match children.get(i).ok_or("invalid SVG selection path")? {
+                usvg::Node::Group(group) => group.children(),
+                _ => &[],
+            };
+        }
         let transform = self.destination(bounds)?;
         if !opacity.is_finite() {
             return Err("SVG opacity must be finite".into());
@@ -248,7 +316,7 @@ impl Svg {
             canvas.transform(transform);
             with_opacity(canvas, opacity, || {
                 let paint = brush.map(|b| (b, canvas.local_to_device().inverse()));
-                self.group(canvas, self.tree.root(), paint);
+                self.group(canvas, self.tree.root(), paint, selection);
             });
         });
         Ok(())
@@ -271,7 +339,13 @@ impl Svg {
         crate::image::Raster::from_rgba8(size, canvas.read_straight_rgba(Color::TRANSPARENT)?)
     }
 
-    fn group(&self, canvas: &Canvas, node: &usvg::Group, paint: Option<(&Brush, Affine2)>) {
+    fn group(
+        &self,
+        canvas: &Canvas,
+        node: &usvg::Group,
+        paint: Option<(&Brush, Affine2)>,
+        selection: Selection<'_>,
+    ) {
         with_save(canvas, || {
             canvas.transform(draw::svg::transform(node.transform()));
             let filters = self.filters.get(&(node as *const usvg::Group as usize));
@@ -284,10 +358,10 @@ impl Svg {
             let draw = || {
                 let content = || match filters {
                     Some(f) => f.draw(canvas, |img| match img {
-                        Some(root) => self.group(canvas, root, None),
-                        None => self.children(canvas, node, paint),
+                        Some(root) => self.group(canvas, root, None, Selection::default()),
+                        None => self.children(canvas, node, paint, selection),
                     }),
-                    None => self.children(canvas, node, paint),
+                    None => self.children(canvas, node, paint, selection),
                 };
                 let clipped = || match node.clip_path() {
                     Some(c) => canvas.mask(content, || self.mask_chain(canvas, MaskLayer::Clip(c))),
@@ -320,56 +394,72 @@ impl Svg {
         canvas: &Canvas,
         node: &usvg::Group,
         override_brush: Option<(&Brush, Affine2)>,
+        selection: Selection<'_>,
     ) {
-        for child in node.children() {
-            match child {
-                usvg::Node::Group(g) => self.group(canvas, g, override_brush),
-                usvg::Node::Path(path) if path.is_visible() => {
-                    for baked in self
-                        .paths
-                        .get(&(path.as_ref() as *const usvg::Path as usize))
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some((b, to_root)) = override_brush {
-                            let mut b = b.transformed(to_root * canvas.local_to_device());
-                            for s in &mut b.stops {
-                                s[3] *= baked.opacity;
+        let children = node.children();
+        let draw = |child: &usvg::Node, branch| match child {
+            usvg::Node::Group(g) => self.group(canvas, g, override_brush, branch),
+            usvg::Node::Path(path) if path.is_visible() => {
+                for baked in self
+                    .paths
+                    .get(&(path.as_ref() as *const usvg::Path as usize))
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some((b, to_root)) = override_brush {
+                        let mut b = b.transformed(to_root * canvas.local_to_device());
+                        for s in &mut b.stops {
+                            s[3] *= baked.opacity;
+                        }
+                        canvas.fill_brush(&baked.path, b, baked.rule, None);
+                    } else {
+                        match &baked.source {
+                            PaintSource::Solid(c) => canvas.fill(&baked.path, *c, baked.rule),
+                            PaintSource::Brush(b) => {
+                                canvas.fill_brush(&baked.path, b.clone(), baked.rule, None);
                             }
-                            canvas.fill_brush(&baked.path, b, baked.rule, None);
-                        } else {
-                            match &baked.source {
-                                PaintSource::Solid(c) => canvas.fill(&baked.path, *c, baked.rule),
-                                PaintSource::Brush(b) => {
-                                    canvas.fill_brush(&baked.path, b.clone(), baked.rule, None);
-                                }
-                                PaintSource::Pattern(k) => {
-                                    let pat = &self.patterns[k];
-                                    pat.draw(canvas, &baked.path, baked.rule, baked.opacity, |t| {
-                                        self.group(t, pat.pattern.root(), None);
-                                    });
-                                }
+                            PaintSource::Pattern(k) => {
+                                let pat = &self.patterns[k];
+                                pat.draw(canvas, &baked.path, baked.rule, baked.opacity, |t| {
+                                    self.group(t, pat.pattern.root(), None, Selection::default());
+                                });
                             }
                         }
                     }
                 }
-                usvg::Node::Image(img) if img.is_visible() => {
-                    let s = img.size();
-                    let bounds = draw::rect_size([s.width(), s.height()]);
-                    match img.kind() {
-                        usvg::ImageKind::SVG(tree) => with_save(canvas, || {
-                            canvas.clip_rect(bounds, Corners::SQUARE);
-                            self.group(canvas, tree.root(), None);
-                        }),
-                        kind => {
-                            let key =
-                                Arc::as_ptr(image_bytes(kind).expect("raster image")) as usize;
-                            canvas.image(bounds, &self.images[&key], 1.);
-                        }
-                    }
-                }
-                _ => {}
             }
+            usvg::Node::Image(img) if img.is_visible() => {
+                let s = img.size();
+                let bounds = draw::rect_size([s.width(), s.height()]);
+                match img.kind() {
+                    usvg::ImageKind::SVG(tree) => with_save(canvas, || {
+                        canvas.clip_rect(bounds, Corners::SQUARE);
+                        self.group(canvas, tree.root(), None, Selection::default());
+                    }),
+                    kind => {
+                        let key = Arc::as_ptr(image_bytes(kind).expect("raster image")) as usize;
+                        canvas.image(bounds, &self.images[&key], 1.);
+                    }
+                }
+            }
+            _ => {}
+        };
+        let draw_all = |nodes: &[usvg::Node]| {
+            for child in nodes {
+                draw(child, Selection::default());
+            }
+        };
+        let Some((&i, path)) = selection.path.split_first() else {
+            return draw_all(children);
+        };
+        if selection.exclude {
+            draw_all(&children[..i]);
+        }
+        if !selection.exclude || !path.is_empty() {
+            draw(&children[i], Selection { path, ..selection });
+        }
+        if selection.exclude {
+            draw_all(&children[i + 1..]);
         }
     }
 
@@ -390,7 +480,7 @@ impl Svg {
                         canvas.clip_rect(draw::svg::rect(m.rect().to_rect()), Corners::SQUARE)
                     }
                 }
-                self.group(canvas, root, None);
+                self.group(canvas, root, None, Selection::default());
             });
         };
         match next {

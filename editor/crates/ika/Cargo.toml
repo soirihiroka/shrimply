@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [features]
+webgl = ["ika-wgpu/webgl"]
 animation = ["dep:ika-animation"]
 compositing = ["dep:ika-compositing"]
 draw = ["dep:ika-2d"]

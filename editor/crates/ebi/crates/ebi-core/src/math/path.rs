@@ -1,5 +1,6 @@
-use crate::{Fraction, List, Type, Unit, Value, Vec2, verify::Bounds};
-use ika::draw::{self, Path, Point};
+use super::to_f64;
+use crate::{CornerStyle, Element, Fraction, List, Type, Unit, Value, Vec2, verify::Bounds};
+use ika::draw::{self, Corners, Path, Point};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SEGMENTS: usize = 4096;
@@ -127,4 +128,12 @@ pub fn bounds(path: &Path) -> Bounds {
         min: to_vec(b.min.to_array()),
         max: to_vec(b.max.to_array()),
     }
+}
+
+pub fn box_corners(element: &Element) -> Result<Corners, String> {
+    let radius = to_f64(element.resolved_corner_radius()?)? as f32;
+    Ok(match element.layout.corner_style {
+        CornerStyle::Round => Corners::Round(radius),
+        CornerStyle::Continuous => Corners::Continuous(radius),
+    })
 }

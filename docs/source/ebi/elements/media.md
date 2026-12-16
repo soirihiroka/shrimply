@@ -56,6 +56,29 @@ as well as SVG paths and URLs.
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
+**Animate part of an SVG**
+
+Use a drawable SVG element or group ID without the leading `#`. Set
+`part="needle"` to draw just that branch, or `exclude="needle"` to draw
+the rest. Both keep the original SVG frame, ancestor transforms, masks and
+clips. Rotation uses the center of the image frame. In this [dial](../../img/ebi-dial.svg),
+the needle pivots at that center.
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+For a local file, use `Image(src="dial.svg", part="needle")`. Choose one
+fixed ID per image. Missing or ambiguous IDs fail during preparation.
+Use named groups for artwork with multiple paths. IDs inside definitions
+or embedded SVG files are outside the main drawing tree.
+
 To process pixels directly before display, load or create a
 [Texture](../types/textures.md), or render procedural textures with a
 [GPU function](../functions.md#gpu-functions).

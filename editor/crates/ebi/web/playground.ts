@@ -1,4 +1,4 @@
-import { connectEditor, type EditorModel } from "./editor";
+import { connectEditor, type EditorGpu, type EditorModel } from "./editor";
 import { editorHeight, playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { bindCodeCopy } from "./code-copy";
 import { highlightSource, type EbiCodeTools } from "./code-highlight";
@@ -6,7 +6,6 @@ import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evalua
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
 import { inspectorTextLayer } from "./inspector-gpu";
-import type { EditorGpu } from "./editor-paint";
 
 type Evaluator = {
   evaluate(source: string, overrides: string): Promise<Evaluation>;
@@ -17,7 +16,7 @@ type EbiWeb = EbiCodeTools & {
   load_editor_font(): Promise<void>;
   configure_video_worker(url: string): void;
   CodeEditor: new (source: string) => EditorModel;
-  EditorGpu: { create(canvas: HTMLCanvasElement): Promise<EditorGpu> };
+  EditorGpu: { create(): Promise<EditorGpu> };
   Evaluator: new (width: number, height: number, frameRate: number, captureResult: boolean) => Evaluator;
   Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts: boolean): Promise<Player> };
 };
@@ -28,15 +27,15 @@ type Example = {
   model?: EditorModel;
 };
 
-async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
+async function loadRuntime(base: URL, name: string): Promise<[EbiWeb, Response]> {
   if (base.protocol !== "file:") {
     return Promise.all([
-      import(/* @vite-ignore */ new URL("./pkg/ebi_web.js", base).href) as Promise<EbiWeb>,
-      fetch(new URL("./pkg/ebi_web_bg.wasm.gz", base)),
+      import(/* @vite-ignore */ new URL(`./pkg/${name}.js`, base).href) as Promise<EbiWeb>,
+      fetch(new URL(`./pkg/${name}_bg.wasm.gz`, base)),
     ]);
   }
   const script = document.createElement("script");
-  script.src = new URL("./pkg/ebi_web_local.js", base).href;
+  script.src = new URL(`./pkg/${name}_local.js`, base).href;
   await new Promise<void>((resolve, reject) => {
     script.onload = () => resolve();
     script.onerror = () => reject(new Error("Could not load the local Ebi runtime"));
@@ -49,10 +48,13 @@ async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
   return [ebi, new Response(Uint8Array.from(atob(gzip), (character) => character.charCodeAt(0)))];
 }
 
-let loading: Promise<EbiWeb> | undefined;
+let loading: Promise<EbiWeb & { webgpu: boolean }> | undefined;
 export function loadEbiRuntime(base: URL) {
   loading ??= (async () => {
-    const [ebi, wasm] = await loadRuntime(base);
+    // Some browsers expose navigator.gpu but have no usable adapter.
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+    const webgpu = !!await gpu?.requestAdapter().catch(() => null);
+    const [ebi, wasm] = await loadRuntime(base, webgpu ? "ebi_web" : "ebi_gl");
     if (!wasm.ok || !wasm.body) throw new Error("Could not load the Ebi WebAssembly runtime");
     await ebi.default({
       module_or_path: new Response(wasm.body.pipeThrough(new DecompressionStream("gzip")), {
@@ -62,7 +64,7 @@ export function loadEbiRuntime(base: URL) {
     if (base.protocol !== "file:") {
       ebi.configure_video_worker(new URL("./pkg/ika-video-worker.js", base).href);
     }
-    return ebi;
+    return { ...ebi, webgpu };
   })().catch((error) => {
     loading = undefined;
     throw error;
@@ -77,13 +79,12 @@ function setupExample(
   ebi: EbiWeb,
   frameRate: Promise<number>,
   createInspector: ((canvas: HTMLCanvasElement) => Promise<Player>) | undefined,
-  createEditorGpu: (() => Promise<EditorGpu | undefined>) | undefined,
+  createEditorGpu: () => Promise<EditorGpu>,
   signal: AbortSignal,
   onInteract?: () => void,
 ) {
   const { root, source } = example;
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
-  const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const status = root.querySelector<HTMLOutputElement>(".ebi-evaluation-status")!;
   const result = root.querySelector<HTMLElement>(".ebi-result");
   const hasPreviewSlot = !!root.querySelector(".ebi-preview-slot");
@@ -92,13 +93,6 @@ function setupExample(
     : undefined;
   const model = new ebi.CodeEditor(source);
   example.model = model;
-  const fallback = root.querySelector<HTMLElement>(".ebi-editor-fallback");
-  const hadFocus = fallback === document.activeElement;
-  const scroll = root.querySelector<HTMLElement>(".ebi-editor-scroll")!;
-  const scrollTop = fallback?.scrollTop ?? 0;
-  const scrollLeft = fallback?.scrollLeft ?? 0;
-  if (fallback) fallback.hidden = true;
-  scroll.hidden = false;
   const reflection = reflectionFields(root.querySelector(".ebi-reflection")!, signal, schedule);
   let preview: PreviewHandle | undefined;
   let evaluator: Evaluator | undefined;
@@ -110,10 +104,7 @@ function setupExample(
   let evaluating: Promise<void> | undefined;
   let shown: Evaluation | undefined;
 
-  const showSourceError = connectEditor(editor, menu, model, signal, schedule, createEditorGpu);
-  scroll.scrollTo(scrollLeft, scrollTop);
-  editor.inert = false;
-  if (hadFocus) editor.focus({ preventScroll: true });
+  const showSourceError = connectEditor(editor, model, signal, schedule, createEditorGpu);
 
   async function evaluate(request: number, source: string, edits: Map<string, string>) {
     const stale = () => signal.aborted || revision !== request;
@@ -258,8 +249,7 @@ async function mountAll(
     }, { signal });
   }
 
-  const hasGpu = "gpu" in navigator && !!navigator.gpu;
-  const frameRate = hasGpu && previewEntries.length > 0
+  const frameRate = previewEntries.length > 0
     ? displayFrameRate(signal)
     : Promise.resolve(defaultFrameRate);
   const ebi = await loadEbiRuntime(base);
@@ -278,16 +268,21 @@ async function mountAll(
       console.warn("Could not format an Ebi playground example", error);
     }
   }
-  const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
-  let editorDevice: Promise<EditorGpu | undefined> | undefined;
-  const createEditorGpu = () => editorDevice ??= ebi.EditorGpu.create(document.createElement("canvas")).then(device => {
-    if (signal.aborted) {
-      device.free();
-      return undefined;
+  const createPlayer = async (canvas: HTMLCanvasElement) => {
+    const player = await ebi.Player.create(canvas, false);
+    if (!ebi.webgpu) {
+      const slot = canvas.closest(".ebi-preview-slot");
+      if (slot) slot.querySelector<HTMLElement>(".ebi-webgl-warning")!.hidden = false;
     }
-    signal.addEventListener("abort", () => device.free(), { once: true });
+    return player;
+  };
+  let editorDevice: Promise<EditorGpu> | undefined;
+  const createEditorGpu = () => editorDevice ??= ebi.load_editor_font().then(async () => {
+    const device = await ebi.EditorGpu.create();
+    if (signal.aborted) device.free();
+    else signal.addEventListener("abort", () => device.free(), { once: true });
     return device;
-  }).catch(() => undefined);
+  });
 
   type SetupHandle = ReturnType<typeof setupExample>;
   const mounted = new Map<HTMLElement, SetupHandle>();
@@ -297,8 +292,8 @@ async function mountAll(
   function ensureMounted(example: Example, onInteract?: () => void) {
     let handle = mounted.get(example.root);
     if (!handle) {
-      handle = setupExample(example, ebi, frameRate, hasGpu ? createPlayer : undefined,
-        hasGpu ? createEditorGpu : undefined, signal, onInteract);
+      handle = setupExample(example, ebi, frameRate, ebi.webgpu ? createPlayer : undefined,
+        createEditorGpu, signal, onInteract);
       mounted.set(example.root, handle);
     }
     return handle;
@@ -321,10 +316,7 @@ async function mountAll(
     }
     if (signal.aborted || token !== activeSwitch) return;
     const handle = ensureMounted(entry.example, () => { void activateSlot(entry); });
-    const preview = mountPreview(entry.slot, async (canvas) => {
-      if (!hasGpu) throw new Error("This preview needs a browser with WebGPU enabled.");
-      return createPlayer(canvas);
-    }, frameRate, signal);
+    const preview = mountPreview(entry.slot, createPlayer, frameRate, signal);
     handle.attachPreview(preview);
   }
 
@@ -381,7 +373,7 @@ async function standalonePlayer(root: HTMLElement, base: URL) {
     const example = await fetch("./hello.ebi");
     if (!example.ok) throw new Error("Could not load the Ebi example");
     const source = await example.text();
-    root.innerHTML = playgroundMarkup(source, "animation", { lineNumbers: true, foldControls: true });
+    root.innerHTML = playgroundMarkup(source, "animation");
     await mountAll([{ root, source }], base, new AbortController().signal);
   } catch (error) {
     root.textContent = describe(error);

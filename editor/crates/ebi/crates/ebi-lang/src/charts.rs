@@ -1,6 +1,10 @@
 //! Typed chart constructors lower to the same elements used by every other Ebi shape.
+mod field;
 mod graph;
 mod plots;
+mod retained;
+mod scales;
+use scales::{MAX_TICKS, scale_type};
 
 use crate::{
     native::{self, Context},
@@ -10,23 +14,19 @@ use ebi_core::{
     args::Args,
     math::{
         self,
-        chart::{LinearScale, coordinates::Axis as GraphAxis, plot},
+        chart::{LinearScale, coordinates::Axis as GraphAxis, plot, series},
     },
     *,
 };
-pub(crate) use graph::{evaluate as evaluate_graph, methods, retained_property, sample};
+pub(crate) use graph::{callback, evaluate as evaluate_graph, methods, retained_property, sample};
 use ika::layout::graph::Axis as PlotAxis;
 use imbl::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};
 
 const SUMMARY_FIELDS: [&str; 5] = ["low", "q1", "middle", "q3", "high"];
 
-fn scale_type() -> Type {
-    Type::record([
-        ("domain", Type::vec(Type::number(), 2)),
-        ("range", Type::vec(Type::length(), 2)),
-        ("clamp", Type::Bool),
-    ])
+fn point_rows() -> Type {
+    Type::list(Type::record([("x", Type::number()), ("y", Type::number())]))
 }
 
 fn summary_type() -> Type {
@@ -51,33 +51,30 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     let axis_shared = || params!["scale": scale_type(), ?"ticks": nums.clone(), ?"tick_count": num.clone(), ?"vertical": Type::Bool, ?"width": len.clone()];
     let mut out = Vec::new();
     register_builtins! { out;
-        pure "LinearScale"("domain": Type::vec(num.clone(), 2), "range": Type::vec(len.clone(), 2), ?"clamp": Type::Bool)
-            -> scale_type(), evaluate, "Map a numeric input domain onto an output range, with optional clamping.";
-        pure "scale_value"("scale": scale_type(), "value": num.clone())
-            -> len.clone(), evaluate, "Apply a numeric scale to one value.";
         pure "BoxSummary"("values": nums.clone())
             -> summary_type(), evaluate, "Calculate quartiles, whiskers, and outliers for a box plot.";
         pure "Axis"(..chart_params(&common, axis_shared()), ?"font": Type::Font, ?"show_labels": Type::Bool, ?"font_size": len.clone(), ?"labels": Type::list(Type::String), ?"format": Type::String, ?"tick_length": len.clone(), ?"label_gap": len.clone(), ?"title": Type::String)
-            -> Type::Element, evaluate, "Draw a quantitative axis with ticks and labels from a scale.";
+            -> Type::Element, evaluate, "Draw ticks and labels for a numeric, category or UTC date scale.";
         pure "Grid"(..chart_params(&common, axis_shared()), "spans": Type::list(Type::vec(len.clone(), 2)), ?"highlight": nums.clone(), ?"grid_opacity": num.clone(), ?"highlight_opacity": num.clone())
             -> Type::Element, evaluate, "Draw plot grid lines from a numeric scale.";
-        pure "Scatter"(..chart_params(&common, []), "data": Type::list(Type::record([("x", num.clone()), ("y", num.clone())])), "x_scale": scale_type(), "y_scale": scale_type(), ?"radius": len.clone(), ?"point_opacity": num.clone(), ?"keys": Type::list(Type::String))
+        pure "Scatter"(..chart_params(&common, []), "data": point_rows(), "x_scale": scale_type(), "y_scale": scale_type(), ?"radius": len.clone(), ?"point_opacity": num.clone(), ?"keys": Type::list(Type::String), ?"colors": Type::list(Type::Color), ?"radii": Type::list(len.clone()))
             -> Type::Element, evaluate, "Plot observations as individual markers.";
         pure "BoxPlot"(..chart_params(&common, []), "scale": scale_type(), "summary": summary_type(), ?"height": len.clone(), ?"width": len, ?"median_color": Type::Color)
             -> Type::Element, evaluate, "Draw a box-and-whisker representation of a distribution.";
     }
+    scales::register(&mut out);
+    field::register(&mut out, &common);
     out.extend(plots::builtins(&common));
     out.extend(graph::builtins());
+    retained::register(&mut out);
     out
 }
 
 pub(crate) fn expensive(name: &str) -> Option<&'static str> {
-    plots::expensive(name).or_else(|| graph::expensive(name))
-}
-
-pub(crate) fn fixed_axes(name: &str) -> bool {
-    (name.starts_with("Axes.") || name.starts_with("ThreeDAxes."))
-        && math::projection::native::Op::from_method(name).is_none()
+    match name {
+        "Heatmap" | "Histogram2D" | "Hexbin" | "ContourPlot" => Some("scalar field processing"),
+        _ => plots::expensive(name).or_else(|| graph::expensive(name)),
+    }
 }
 
 fn parse_scale(value: &Value) -> Result<LinearScale, String> {
@@ -95,6 +92,47 @@ fn f64_list(value: &Value) -> Result<Vec<f64>, String> {
         .list()?
         .iter()
         .map(|v| math::to_f64(v.number()?.value))
+        .collect()
+}
+
+/// A flat list is a single series, a matrix contains one row per series.
+fn intervals(
+    values: &Values,
+    baseline: f64,
+    stacked: bool,
+    context: &mut Context<'_>,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    let rows = if matches!(values.front(), Some(Value::List(_))) {
+        context.charge_work(values.len())?;
+        values
+            .iter()
+            .map(Value::list)
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![values]
+    };
+    let count = rows.len().saturating_mul(rows[0].len());
+    if count > context.limits.data.max_values || rows.len() > context.limits.max_elements {
+        return Err("series exceed the configured value limit".into());
+    }
+    context.charge_work(count)?;
+    series::intervals(&rows, baseline, stacked)
+}
+
+fn series_colors(a: Args<'_>, count: usize) -> Result<Vec<Value>, String> {
+    const PALETTE: [&str; 6] = ["blue3", "orange3", "green3", "purple3", "red3", "yellow3"];
+    let colors = a.opt_list("colors")?;
+    if let Some(colors) = colors {
+        if colors.len() != count {
+            return Err("colors must have exactly one Color per series, label or slice".into());
+        }
+        return Ok(colors.iter().cloned().collect());
+    }
+    PALETTE
+        .iter()
+        .cycle()
+        .take(count)
+        .map(|name| Color::parse(name).map(Value::Color))
         .collect()
 }
 
@@ -125,9 +163,16 @@ fn vec2(x: f64, y: f64) -> Result<Value, String> {
 }
 
 fn number_label(value: f64, percent: bool) -> String {
-    let raw = format!("{:.6}", if percent { value * 100. } else { value });
-    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    let value = if percent { value * 100. } else { value };
+    let raw = if value != 0. && value.abs() < 1e-4 {
+        format!("{value:.6e}")
+    } else {
+        format!("{value:.6}")
+    };
+    let (mantissa, exponent) = raw.split_at(raw.find('e').unwrap_or(raw.len()));
+    let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
     let mut text = if trimmed == "-0" { "0" } else { trimmed }.to_owned();
+    text.push_str(exponent);
     if percent {
         text.push('%');
     }
@@ -209,6 +254,26 @@ impl<'a> Chart<'a> {
         }
         self.children.push(shape);
         Ok(())
+    }
+
+    fn dot(
+        &mut self,
+        key: &str,
+        [x, y]: [f64; 2],
+        ink: &Value,
+        radius: Fraction,
+        opacity: &Value,
+    ) -> Result<(), String> {
+        self.shape(
+            "Path",
+            key,
+            [
+                ("position", vec2(x, y)?),
+                ("opacity", opacity.clone()),
+                ("fill", ink.clone()),
+            ],
+            Some(Geometry::Circle { radius }),
+        )
     }
 
     fn line(
@@ -396,19 +461,11 @@ impl<'a> Chart<'a> {
     }
 
     fn finish(self) -> Result<Value, String> {
-        let common = crate::prelude::element_parameters();
         let builtin = crate::prelude::builtin(&self.name).expect("registered chart constructor");
         let mut args: OrdMap<String, Value> = self
             .args
             .iter()
-            .filter(|(name, _)| {
-                common.iter().any(|parameter| {
-                    parameter.name == name.as_str()
-                        && builtin.parameters.iter().any(|actual| {
-                            actual.name == parameter.name && actual.ty == parameter.ty
-                        })
-                })
-            })
+            .filter(|(name, _)| builtin.takes_element_parameter(name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         args.insert("id".into(), Value::String(self.id.into()));
@@ -564,9 +621,6 @@ fn ticks(a: Args<'_>, scale: LinearScale) -> Result<Vec<f64>, String> {
         Some(values) => f64_list(values)?,
         None => scale.ticks(a.usize_in("tick_count", 2, 100, 6)?)?,
     };
-    if ticks.len() > 1000 {
-        return Err("chart allows at most 1000 explicit ticks".into());
-    }
     if ticks.windows(2).any(|v| v[0] >= v[1]) {
         return Err("chart ticks must be strictly increasing and unique".into());
     }
@@ -579,43 +633,18 @@ fn ticks(a: Args<'_>, scale: LinearScale) -> Result<Vec<f64>, String> {
 pub(crate) fn evaluate(
     name: &str,
     args: &OrdMap<String, Value>,
-    context: Context<'_>,
+    mut context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
-    match name {
-        "LinearScale" => {
-            let scale = LinearScale {
-                domain: a.vec2("domain")?.values,
-                range: a.vec2("range")?.values,
-                clamp: a.bool_or("clamp", false)?,
-            }
-            .validate()?;
-            return Ok(Value::record([
-                (
-                    "domain",
-                    Value::from_vector(scale.domain.to_vec(), Unit::Number)?,
-                ),
-                ("range", vec2(scale.range[0], scale.range[1])?),
-                ("clamp", Value::Bool(scale.clamp)),
-            ]));
-        }
-        "scale_value" => {
-            return Value::approx(
-                parse_scale(a.req("scale")?)?.map(a.f64("value")?)?,
-                Unit::Length,
-            );
-        }
-        "BoxSummary" => {
-            let summary = math::chart::summary(&f64_list(a.req("values")?)?)?;
-            return Ok(Value::Record(
-                SUMMARY_FIELDS
-                    .into_iter()
-                    .zip(summary)
-                    .map(|(k, v)| Ok((k.to_owned(), Value::approx(v, Unit::Number)?)))
-                    .collect::<Result<_, String>>()?,
-            ));
-        }
-        _ => {}
+    if name == "BoxSummary" {
+        let summary = math::chart::summary(&f64_list(a.req("values")?)?)?;
+        return Ok(Value::Record(
+            SUMMARY_FIELDS
+                .into_iter()
+                .zip(summary)
+                .map(|(k, v)| Ok((k.to_owned(), Value::approx(v, Unit::Number)?)))
+                .collect::<Result<_, String>>()?,
+        ));
     }
     let mut chart = Chart::new(name, args, &context)?;
     let ink = paint_or(
@@ -633,41 +662,49 @@ pub(crate) fn evaluate(
                 parse_scale(a.req("x_scale")?)?,
                 parse_scale(a.req("y_scale")?)?,
             );
-            let points =
-                plots::map_points(&plots::rows(a)?, xs, ys).map_err(|e| format!("Scatter {e}"))?;
-            if points.len() + 1 > chart.max_elements {
+            let data = a.list("data")?;
+            if data.len() >= chart.max_elements {
                 return Err(format!(
                     "Scatter has {} samples; element limit is {}",
-                    points.len(),
+                    data.len(),
                     chart.max_elements
                 ));
             }
+            context.charge_work(data.len())?;
             let radius = math::from_f64(a.positive_f64("radius", 2.)?)?;
-            let point_opacity = Value::approx(a.f64_or("point_opacity", 1.)?, Unit::Number)?;
-            let keys = a.opt("keys").map(Value::list).transpose()?;
-            if keys.is_some_and(|v| v.len() != points.len()) {
+            let point_opacity =
+                Value::approx(a.f64_in("point_opacity", 0., 1., 1.)?, Unit::Number)?;
+            let keys = a.opt_list("keys")?;
+            let styles = math::projection::MarkerStyles::read(a, data.len())?;
+            if keys.is_some_and(|v| v.len() != data.len()) {
                 return Err("Scatter keys must have one unique String per data row".into());
             }
             let mut seen = BTreeSet::new();
-            for (index, point) in points.into_iter().enumerate() {
-                let key = keys
-                    .map(|v| v[index].string().map(str::to_owned))
-                    .transpose()?
-                    .unwrap_or_else(|| index.to_string());
-                if key.is_empty() || !seen.insert(key.clone()) {
-                    return Err(format!(
-                        "Scatter sample {index} has an empty or duplicate key '{key}'"
-                    ));
-                }
-                chart.shape(
-                    "Path",
-                    &format!("point/{key}"),
-                    [
-                        ("position", vec2(point[0], point[1])?),
-                        ("opacity", point_opacity.clone()),
-                        ("fill", ink.clone()),
-                    ],
-                    Some(Geometry::Circle { radius }),
+            for (index, item) in data.iter().enumerate() {
+                let key = if let Some(keys) = keys {
+                    let key = keys[index].string()?;
+                    if key.is_empty() || !seen.insert(key) {
+                        return Err(format!(
+                            "Scatter sample {index} has an empty or duplicate key '{key}'"
+                        ));
+                    }
+                    format!("point/{key}")
+                } else {
+                    format!("point/{index}")
+                };
+                let radius = styles.radii.as_ref().map_or(radius, |r| r[index]);
+                let color = styles
+                    .colors
+                    .as_ref()
+                    .map(|c| Value::Color(c[index].clone()));
+                let point = plots::map_point(index, plots::row((index, item))?, xs, ys)
+                    .map_err(|e| format!("Scatter {e}"))?;
+                chart.dot(
+                    &key,
+                    point,
+                    color.as_ref().unwrap_or(&ink),
+                    radius,
+                    &point_opacity,
                 )?;
             }
         }
@@ -732,6 +769,13 @@ pub(crate) fn evaluate(
         }
         "Grid" | "Axis" => {
             let scale = parse_scale(a.req("scale")?)?;
+            if a.opt_list("ticks")?
+                .is_some_and(|ticks| ticks.len() > MAX_TICKS)
+            {
+                return Err(format!("chart allows at most {MAX_TICKS} explicit ticks"));
+            }
+            let custom = scales::axis_args(a, name == "Axis")?;
+            let a = custom.as_ref().map_or(a, Args::new);
             let values = ticks(a, scale)?;
             let vertical = a.bool_or("vertical", false)?;
             let dir = if vertical {

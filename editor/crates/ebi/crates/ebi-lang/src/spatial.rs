@@ -13,11 +13,12 @@ use ebi_core::{
     },
 };
 use imbl::OrdMap;
+mod view;
 
 pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
-    ["Scene3D", "Plot3D"]
+    view::builtins()
         .into_iter()
-        .map(|name| {
+        .chain(["Scene3D", "Plot3D"].into_iter().map(|name| {
             let mut parameters = vec![
                 opt("series", Type::list(Series::input_type())),
                 opt("children", Type::list(Series::input_type())),
@@ -32,7 +33,7 @@ pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
                 Type::Element,
                 scene,
             )
-        })
+        }))
         .chain(
             projection::native::Op::ALL
                 .into_iter()
@@ -77,13 +78,12 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
 }
 
 pub(crate) fn retained_property(name: &str, field: &str) -> Option<Property> {
-    if !matches!(name, "Scene3D" | "Plot3D") {
-        return None;
-    }
-    match field {
-        "camera" => Some(Property::PlotCamera),
-        "depth" => Some(Property::PlotDepth),
-        "series" | "children" => Some(Property::PlotSeries),
+    match (name, field) {
+        ("Scene2D", "camera") => Some(Property::Camera2D),
+        ("Attach", "offset") => Some(Property::AttachmentOffset),
+        ("Scene3D" | "Plot3D", "camera") => Some(Property::PlotCamera),
+        ("Scene3D" | "Plot3D", "depth") => Some(Property::PlotDepth),
+        ("Scene3D" | "Plot3D", "series" | "children") => Some(Property::PlotSeries),
         _ => None,
     }
 }

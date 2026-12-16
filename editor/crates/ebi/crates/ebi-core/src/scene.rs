@@ -21,6 +21,8 @@ pub(crate) fn flow_position_error(id: &str, reactive: &crate::reactive::Reactive
 pub enum Geometry {
     Media {
         asset: Arc<crate::media::Asset>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<Arc<crate::media::SvgPart>>,
         width: Fraction,
         height: Fraction,
         #[serde(default)]
@@ -192,12 +194,15 @@ impl Default for HorizontalTransform {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reveal {
     pub progress: Fraction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Fraction>,
     pub kind: RevealKind,
 }
 impl Default for Reveal {
     fn default() -> Self {
         Self {
             progress: 1.into(),
+            span: None,
             kind: RevealKind::Create,
         }
     }
@@ -217,6 +222,10 @@ pub struct Layout {
     pub latex: Option<Arc<math::latex::Formula>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<Arc<math::projection::Plot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Arc<math::view::Placement>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Arc<math::trace::Trace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_depth: Option<[f32; 3]>,
     /// Generated geometry positions are already expressed relative to the chart center.
@@ -368,7 +377,11 @@ define_string_enum! {
 }
 
 define_properties! {
+    Camera2D            => (other,      false, _,                  ty(math::view::Camera::ty())),
+    AttachmentOffset    => (other,      false, _,                  ty(math::path::point_type())),
     Texture             => (other,      false, _,                  ty(crate::Type::union_of([crate::Type::Texture, crate::Type::Shader]))),
+    ChartGeometry       => (other,      false, _,                  exact(crate::Type::Element)),
+    PlotProgress        => (plot,       false, _,                  plot()),
     PlotCamera          => (plot,       false, _,                  plot()),
     PlotDepth           => (plot,       false, _,                  plot()),
     PlotSeries          => (plot,       false, _,                  plot()),
@@ -387,7 +400,8 @@ define_properties! {
     StretchX            => (other,      true,  _,                  scalar(crate::Unit::Number)),
     Opacity             => (other,      true,  "opacity",          scalar(crate::Unit::Number)),
     Fill                => (other,      true,  "fill",             ty(crate::Paint::ty())),
-    Reveal              => (other,      true,  _,                  scalar(crate::Unit::Number)),
+    Reveal              => (other,      true,  "progress",         scalar(crate::Unit::Number)),
+    PathSpan            => (other,      true,  "span",             scalar(crate::Unit::Number)),
     Latex               => (other,      true,  _,                  exact(crate::Type::Element)),
     Radius              => (other,      true,  "radius",           scalar(crate::Unit::Length)),
     Width               => (other,      true,  "width",            scalar(crate::Unit::Length | crate::Unit::Percent)),
@@ -410,6 +424,7 @@ define_properties! {
     FontWeight          => (other,      true,  "font_weight",      scalar(crate::Unit::Number)),
     TextCursors         => (other,      false, "cursors",          ty(crate::text::Cursor::list_type())),
     Material            => (other,      false, "material",         ty(crate::Material::ty())),
+    Morph               => (other,      true,  _,                  reject()),
     Ripple              => (other,      false, _,                  reject()),
     CornerStyle         => (other,      false, "corner_style",     ty(crate::CornerStyle::ty())),
     Effects             => (other,      false, "effects",          ty(crate::effect::list_type())),
@@ -462,6 +477,8 @@ pub fn easing_type() -> crate::Type {
 pub struct Track {
     #[serde(default)]
     pub curve: Option<Arc<crate::curve::Curve>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph: Option<Arc<math::morph::Morph>>,
     /// Original interpolation extent when a temporal viewport clips the writer.
     #[serde(default)]
     pub interpolation: Option<(Fraction, Fraction)>,
@@ -746,6 +763,13 @@ impl Element {
             return Ok(Value::Number(n));
         }
         Ok(match property {
+            Property::Camera2D | Property::AttachmentOffset => self
+                .layout
+                .placement
+                .as_deref()
+                .ok_or("missing 2D placement")?
+                .property(property)?,
+            Property::Morph | Property::ChartGeometry => Value::Element(Arc::new(self.clone())),
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
             Property::Material => self
                 .layout
@@ -821,6 +845,7 @@ impl Element {
             Property::StretchX => Value::scalar(self.horizontal.scale),
             Property::Opacity => Value::scalar(self.opacity),
             Property::Reveal => Value::scalar(self.reveal.progress),
+            Property::PathSpan => Value::scalar(self.reveal.span.unwrap_or(1.into())),
             Property::Fill => self.fill.value(),
             Property::XAlign => crate::NativeEnum::variant_value(self.layout.x_align),
             Property::YAlign => crate::NativeEnum::variant_value(self.layout.y_align),
@@ -913,6 +938,30 @@ impl Element {
             return Err(format!("{} is not a Code", self.id));
         }
         match property {
+            Property::Morph | Property::ChartGeometry => {
+                let next = value.element()?;
+                if property == Property::ChartGeometry {
+                    if self.id != next.id {
+                        return Err("live chart identity cannot change".into());
+                    }
+                    self.layout.plot = next.layout.plot.clone();
+                    self.layout.position_offset = next.layout.position_offset;
+                } else {
+                    self.layout.corner_style = next.layout.corner_style;
+                }
+                self.geometry = next.geometry.clone();
+                self.layout.width = next.layout.width;
+                self.layout.height = next.layout.height;
+            }
+            Property::Camera2D | Property::AttachmentOffset => {
+                Arc::make_mut(
+                    self.layout
+                        .placement
+                        .as_mut()
+                        .ok_or("missing 2D placement")?,
+                )
+                .set(property, &value)?;
+            }
             Property::Effects => self.layout.effects = crate::effect::list(&value)?,
             Property::Ripple | Property::Material | Property::CornerStyle => {
                 if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
@@ -1080,6 +1129,21 @@ impl Element {
                 let offset = value.vec2()?;
                 crate::scrolling::validate(self, offset)?;
                 self.layout.scroll = Some(offset);
+            }
+            Property::PathSpan => {
+                if !matches!(
+                    self.geometry.as_ref(),
+                    Geometry::Path { width: Some(_), .. }
+                ) {
+                    return Err("Path span requires a stroke. Set width on closed paths".into());
+                }
+                self.reveal.span = Some(checked_number(
+                    &value,
+                    crate::Unit::Number,
+                    Some(0.into()),
+                    Some(1.into()),
+                    "Path span requires a finite Number in [0,1]",
+                )?);
             }
             Property::Position => self.position = value.vec2()?,
             Property::PathSegments => {
@@ -1425,7 +1489,7 @@ impl Animation {
                 Plot::update(out, plot)?;
             }
         }
-        if let Some(plot) = out.layout.plot.as_ref().filter(|p| p.needs_depth(out)) {
+        if let Some(plot) = out.layout.plot.as_ref().filter(|p| p.needs_projection(out)) {
             Plot::update(out, plot.as_ref().clone())?;
         }
         if let Some(properties) = self.tracks.get(&out.id) {
@@ -1440,6 +1504,9 @@ impl Animation {
                     }
                 }
             }
+        }
+        if let Some(trace) = out.layout.trace.clone() {
+            trace.sample(self, out, time, sampler)?;
         }
         if let Some(children) = self.list_views.visual_children(&out.id, time)? {
             let Geometry::Box {
@@ -1466,11 +1533,16 @@ impl Animation {
     }
 
     fn subtree_needs_sample(&self, el: &Element) -> bool {
-        self.code_views.contains_key(&el.id)
+        el.layout.trace.is_some()
+            || self.code_views.contains_key(&el.id)
             || self.reactive.properties(&el.id).is_some()
             || self.tracks.contains_key(&el.id)
             || self.list_views.view_cell(&el.id).is_some()
-            || el.layout.plot.as_ref().is_some_and(|p| p.needs_depth(el))
+            || el
+                .layout
+                .plot
+                .as_ref()
+                .is_some_and(|p| p.needs_projection(el))
             || el
                 .geometry
                 .children()
@@ -1779,6 +1851,9 @@ impl Animation {
             }
             let mut track = Track {
                 curve,
+                morph: (motion.property == Property::Morph)
+                    .then(|| math::morph::Morph::new(from.element()?, to.element()?).map(Arc::new))
+                    .transpose()?,
                 interpolation: interval.interpolation,
                 cycle,
                 start,
@@ -1886,7 +1961,13 @@ pub(crate) fn collect_flow_positions(
     ids: &mut OrdSet<String>,
 ) {
     if let Some(children) = element.geometry.children() {
-        if element.layout.direction.is_some() {
+        if matches!(
+            element.layout.placement.as_deref(),
+            Some(math::view::Placement::Attach { .. })
+        ) && let Some(child) = children.get(1)
+        {
+            ids.insert(child.id.clone());
+        } else if element.layout.direction.is_some() {
             ids.extend(
                 children
                     .iter()
@@ -2009,6 +2090,15 @@ impl Track {
         }
         let p = self.easing.apply(p)?;
         let bounded_p = p.max(0.into()).min(1.into());
+        if let Some(morph) = &self.morph {
+            if bounded_p == 0.into() {
+                return Ok(self.from.clone());
+            }
+            if bounded_p == 1.into() {
+                return Ok(self.to.clone());
+            }
+            return morph.sample(self.from.element()?, bounded_p);
+        }
         let scalar_p = if self.bounded || self.easing == Easing::Overshoot {
             bounded_p
         } else {

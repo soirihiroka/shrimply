@@ -131,6 +131,7 @@ pub trait PlanNode: Clone + std::fmt::Debug {
 
 pub enum Kind<'a, N: PlanNode> {
     Hold(Option<Fraction>),
+    WaitUntil(Fraction),
     Element(&'a Arc<N::Element>),
     Container(&'a imbl::Vector<Arc<N>>),
     Effect {
@@ -379,6 +380,7 @@ fn measure<N: PlanNode>(
     let zero = Fraction::from(0);
     let mut children = Vec::new();
     let raw = match animation.kind() {
+        Kind::WaitUntil(at) => Size::finite(temporal::nonnegative("wait_until", at)?),
         Kind::Hold(value) => {
             if let Some(value) = value {
                 temporal::nonnegative("wait", value)?;
@@ -396,7 +398,22 @@ fn measure<N: PlanNode>(
         } => {
             let (mut cursor, mut horizon, mut has_item) = (Some(zero), Some(zero), false);
             for child in items {
-                let child = measure(child.clone(), depth + 1, budget, need_targets)?;
+                let mut child = measure(child.clone(), depth + 1, budget, need_targets)?;
+                if let Kind::WaitUntil(at) = child.animation.kind() {
+                    if depth != 0 || style.flow != Flow::Sequence {
+                        return Err("wait_until must be in the outer sequence".into());
+                    }
+                    let start = cursor.ok_or("wait_until cannot follow an indefinite animation")?;
+                    let delay = math::sub(at, start)?;
+                    if delay < zero {
+                        return Err(
+                            "wait_until time precedes the end of the preceding animation".into(),
+                        );
+                    }
+                    child.intrinsic = Size::finite(delay);
+                    child.size = child.intrinsic;
+                    child.extent = Some(delay);
+                }
                 let occupancy = opt_add(child.size.main, Some(child.style.margins_bounded()?))?;
                 let absolute = child.style.absolute;
                 let seq = style.flow == Flow::Sequence;
@@ -617,6 +634,16 @@ fn place<N: PlanNode>(
     let start = math::add(origin, style.offset)?;
     if start < zero {
         return Err("Animation offset places work before the beginning of the timeline".into());
+    }
+    if let Kind::WaitUntil(at) = node.animation.kind()
+        && temporal::end(
+            start,
+            duration.ok_or("wait_until requires a finite duration")?,
+        )? != at
+    {
+        return Err(
+            "wait_until cannot follow a parent-sized action that shifts its start time".into(),
+        );
     }
     // External presentation crops do not truncate an extendable source's native state.
     // Explicit descendant boxes keep their own clipping windows.

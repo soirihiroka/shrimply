@@ -679,6 +679,7 @@ pub trait DrawCommand: Sized {
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
             Command::Canvas(list) => list.reads_backdrop(),
             Command::Draw { .. }
+            | Command::Discs { .. }
             | Command::Mesh { .. }
             | Command::Stroke { .. }
             | Command::Tile { .. } => false,
@@ -692,6 +693,11 @@ pub enum Command<'a, C> {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,
         image: Option<Image<'a>>,
+    },
+    /// Flat, individually colored circles in painter order, sharing one transform and clip stack.
+    Discs {
+        geometry: &'a Geometry,
+        discs: &'a [ika_2d::Disc],
     },
     Mesh {
         geometry: &'a Geometry,

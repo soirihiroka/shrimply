@@ -35,3 +35,16 @@ fragment in source order. Select a complete fragment, such as `x^2`, `\alpha`,
 or `\frac{1}{2}`. Edits keep unchanged fragments together as the equation
 reflows. Delimiters resize with the formula, and replacement ink fades in after
 the old ink fades out. An edit clears the selection.
+
+Use `matches` to direct terms across an edit. Each pair maps a `from` fragment
+in the current formula to a `to` fragment in the resulting formula. A string
+selects the first occurrence. Use `{part="x", occurrence=2}` for the second.
+Fragments on each side must be visible, complete and disjoint.
+
+```ebi-scene
+../scenes/tex_matching.ebi
+```
+
+Watch the highlighted second `x` move to the first `a`. Matching glyphs move
+together while renamed glyphs crossfade along the path between the fragment
+centers. Ebi matches the rest of the formula automatically.

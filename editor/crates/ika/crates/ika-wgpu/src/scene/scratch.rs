@@ -12,6 +12,8 @@ use std::cell::Cell;
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Kind {
     Readback,
+    #[cfg(ika_webgl)]
+    PixelShader,
     ResolvedLayer,
     FilteredLayer,
     Multisample,
@@ -134,6 +136,13 @@ impl Scratch {
         let transient = attachment;
         let sampled = attachment | TextureUsages::TEXTURE_BINDING;
         let (label, format, samples, usage) = match kind {
+            #[cfg(ika_webgl)]
+            Kind::PixelShader => (
+                "Ika shader texture",
+                RGBA,
+                1,
+                sampled | TextureUsages::COPY_SRC,
+            ),
             Kind::Readback => (
                 "Ika readback color",
                 RGBA,

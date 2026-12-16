@@ -67,7 +67,6 @@ pub(super) struct Renderer {
     layout: Option<Layout>,
     linear_sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
-    empty_words: wgpu::Buffer,
     pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
     generators: Cache<[u8; 32], wgpu::ComputePipeline>,
     generated: Cache<u32, Generated>,
@@ -78,27 +77,18 @@ pub(super) struct Renderer {
 }
 
 struct Layout {
+    empty_words: wgpu::Buffer,
     inputs: wgpu::BindGroupLayout,
     pipeline: wgpu::PipelineLayout,
     repeat_sampler: wgpu::Sampler,
 }
 
 impl Renderer {
-    pub(super) fn new(
-        device: &wgpu::Device,
-        linear_sampler: wgpu::Sampler,
-        fallback: wgpu::TextureView,
-    ) -> Self {
+    pub(super) fn new(linear_sampler: wgpu::Sampler, fallback: wgpu::TextureView) -> Self {
         Self {
             layout: None,
             linear_sampler,
             fallback,
-            empty_words: gpu::buffer_init(
-                device,
-                "Ika empty mesh arguments",
-                &[0u32],
-                BufferUsages::STORAGE,
-            ),
             pipelines: Cache::new(4 * 1024 * 1024, 32),
             generators: Cache::new(4 * 1024 * 1024, 32),
             generated: Cache::new(16 * 1024 * 1024, 16),
@@ -178,6 +168,12 @@ impl Renderer {
                 [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge],
             );
             Layout {
+                empty_words: gpu::buffer_init(
+                    device,
+                    "Ika empty mesh arguments",
+                    &[0u32],
+                    BufferUsages::STORAGE,
+                ),
                 inputs,
                 pipeline,
                 repeat_sampler,
@@ -217,7 +213,7 @@ impl Renderer {
             self.slots.resize_with(slot_index + 1, DrawSlot::default);
         }
         let slot = &mut self.slots[slot_index];
-        let mut buffers = [self.empty_words.clone(), self.empty_words.clone()];
+        let mut buffers = [layout.empty_words.clone(), layout.empty_words.clone()];
         for (i, shader) in stages.iter().enumerate() {
             if let Some(stage) = shader {
                 buffers[i] = slot.uploads[i].write(

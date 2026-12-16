@@ -6,7 +6,59 @@ use crate::{
     verify::Bounds,
 };
 use imbl::Vector;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
+
+/// Each explicit pair has a private matching group. Index zero is the automatic group.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Matches {
+    old: Box<[usize]>,
+    new: Box<[usize]>,
+    shifts: Box<[[f64; 2]]>,
+}
+
+impl Matches {
+    pub fn new(
+        from: &Element,
+        to: &Element,
+        ranges: Vec<[Range<usize>; 2]>,
+    ) -> Result<Self, String> {
+        let count = ranges.len();
+        let (left, right) = ranges.into_iter().map(|[a, b]| (a, b)).unzip();
+        let old = super::fragment_groups(from, left)?;
+        let new = super::fragment_groups(to, right)?;
+        let centers = |frame: &Element, groups: &[usize]| {
+            let mut parts = vec![Vec::new(); count];
+            for (shape, &group) in frame
+                .geometry
+                .children()
+                .ok_or("expected Tex outlines")?
+                .iter()
+                .zip(groups)
+            {
+                if group != 0 {
+                    parts[group - 1].push(shape);
+                }
+            }
+            parts
+                .into_iter()
+                .map(|part| center(part.into_iter()).ok_or("Tex match has no visible outline"))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let shifts = centers(from, &old)?
+            .into_iter()
+            .zip(centers(to, &new)?)
+            .map(|(a, b)| [b[0] - a[0], b[1] - a[1]])
+            .collect();
+        Ok(Self { old, new, shifts })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(self.old.as_ref())
+            + size_of_val(self.new.as_ref())
+            + size_of_val(self.shifts.as_ref())
+    }
+}
 
 fn identity(shape: &Element) -> &str {
     let key = shape.id.rsplit('/').nth(2).unwrap_or(&shape.id);
@@ -34,7 +86,7 @@ fn identity(shape: &Element) -> &str {
     key
 }
 
-fn pairs(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+fn pairs(old: &[(usize, &str)], new: &[(usize, &str)]) -> Vec<Option<usize>> {
     if old == new {
         return (0..new.len()).map(Some).collect();
     }
@@ -86,14 +138,21 @@ fn correspondence(
     to: &Arc<Geometry>,
     old: &Vector<Element>,
     new: &Vector<Element>,
+    matches: Option<&Matches>,
 ) -> Arc<WeakPairEntry<Geometry, Geometry, Vec<Option<usize>>>> {
     static CACHE: WeakPairCache<Geometry, Geometry, Vec<Option<usize>>> =
         WeakPairCache::new(2 * 1024 * 1024, 128);
     CACHE
         .get_or_try_insert(from, to, || {
             let (old, new): (Vec<_>, Vec<_>) = (
-                old.iter().map(identity).collect(),
-                new.iter().map(identity).collect(),
+                old.iter()
+                    .enumerate()
+                    .map(|(i, s)| (matches.map_or(0, |m| m.old[i]), identity(s)))
+                    .collect(),
+                new.iter()
+                    .enumerate()
+                    .map(|(i, s)| (matches.map_or(0, |m| m.new[i]), identity(s)))
+                    .collect(),
             );
             let matched = pairs(&old, &new);
             let bytes = std::mem::size_of::<Vec<Option<usize>>>()
@@ -231,7 +290,13 @@ pub(crate) fn sample(
         .geometry
         .children()
         .ok_or("invalid Tex transition destination")?;
-    let plan = correspondence(&from.geometry, &to.geometry, old, new);
+    let matches = to.layout.latex.as_ref().and_then(|f| f.matches.as_deref());
+    if let Some(m) = matches
+        && (m.old.len() != old.len() || m.new.len() != new.len())
+    {
+        return Err("Tex matches require the original formula outlines".into());
+    }
+    let plan = correspondence(&from.geometry, &to.geometry, old, new, matches);
     let mut used = vec![false; old.len()];
     for &i in plan.2.iter().flatten() {
         used[i] = true;
@@ -239,14 +304,37 @@ pub(crate) fn sample(
     let mut children = Vector::new();
     let t = math::to_f64(progress)?;
     let change = progress * Fraction::from(2) - one;
-    let outgoing = || old.iter().zip(&used).filter_map(|(s, u)| (!u).then_some(s));
-    let incoming = new
-        .iter()
-        .zip(&plan.2)
-        .filter_map(|(s, p)| p.is_none().then_some(s));
-    let (from_center, to_center) = (center(outgoing()), center(incoming));
+    let outgoing = || {
+        old.iter()
+            .zip(&used)
+            .enumerate()
+            .filter_map(|(i, (s, u))| (!u).then_some((s, matches.map_or(0, |m| m.old[i]))))
+    };
+    let incoming = || {
+        new.iter()
+            .zip(&plan.2)
+            .enumerate()
+            .map(|(i, (s, p))| (s, p, matches.map_or(0, |m| m.new[i])))
+    };
+    let from_center = center(outgoing().filter_map(|(s, g)| (g == 0).then_some(s)));
+    let to_center = center(incoming().filter_map(|(s, p, g)| (p.is_none() && g == 0).then_some(s)));
     let visibility = math::to_f64(change)?.abs();
-    for (next, prev) in new.iter().zip(&plan.2) {
+    // Renamed glyphs crossfade along the same trajectory as their partner.
+    let shift = |shape: &mut Element,
+                 group: usize,
+                 amount: Fraction,
+                 distance: f64|
+     -> Result<(), String> {
+        let delta = matches
+            .and_then(|m| m.shifts.get(group - 1))
+            .ok_or("invalid Tex match group")?;
+        for (pos, d) in shape.position.values.iter_mut().zip(delta) {
+            *pos += d * distance;
+        }
+        shape.opacity = amount;
+        Ok(())
+    };
+    for (next, prev, group) in incoming() {
         let mut shape = next.clone();
         if let Some(prev) = prev {
             let before = &old[*prev];
@@ -257,6 +345,8 @@ pub(crate) fn sample(
             {
                 shape.fill = math::paint::color_lerp(old, new, progress)?.into();
             }
+        } else if group != 0 {
+            shift(&mut shape, group, progress, t - 1.)?;
         } else if change > 0.into() {
             fade(&mut shape, from_center.or(to_center), change, visibility);
         } else {
@@ -264,13 +354,18 @@ pub(crate) fn sample(
         }
         children.push_back(shape);
     }
-    if change < 0.into() {
-        for before in outgoing() {
-            let mut out = before.clone();
-            fade(&mut out, to_center.or(from_center), -change, visibility);
-            out.id.push_str("/@outgoing");
-            children.push_back(out);
+    for (before, group) in outgoing() {
+        if group == 0 && change >= 0.into() {
+            continue;
         }
+        let mut out = before.clone();
+        if group != 0 {
+            shift(&mut out, group, one - progress, t)?;
+        } else {
+            fade(&mut out, to_center.or(from_center), -change, visibility);
+        }
+        out.id.push_str("/@outgoing");
+        children.push_back(out);
     }
     let mut frame = to.clone();
     for (dim, old_dim) in [

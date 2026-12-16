@@ -1,17 +1,17 @@
-use crate::{js_err, js_pair};
-use ebi_editor::{EditorBuffer, PointerHit, PointerMove, web};
+use crate::js_err;
+use ebi_editor::{surface::Editor, web};
 use js_sys::Array;
-use serde::{Deserialize, Serialize};
+use nori_input::{PointerEvent, ScrollUnit};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-pub struct CodeEditor(EditorBuffer);
+pub struct CodeEditor(pub(super) Editor);
 
 #[wasm_bindgen]
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(source: String) -> Self {
-        Self(EditorBuffer::script(source))
+        Self(Editor::script(source))
     }
 
     #[wasm_bindgen(getter)]
@@ -19,106 +19,24 @@ impl CodeEditor {
         self.0.source().to_owned()
     }
 
-    pub fn highlights(&mut self) -> Array {
-        let display = self.0.display();
-        super::highlight_runs(&display.text, &display.highlights)
+    pub fn input_text(&self) -> String {
+        self.0.input_text().to_owned()
     }
 
-    pub fn display_offset(&mut self, offset: usize, after: bool) -> usize {
-        self.0.display().offset(offset, after)
-    }
-
-    pub fn source_offset(&mut self, offset: usize) -> usize {
-        self.0.display().source_offset(offset)
-    }
-
-    pub fn gutter_lines(&mut self) -> Result<String, JsError> {
-        to_json(self.0.gutter_lines())
-    }
-
-    pub fn toggle_fold_at_line(&mut self, number: usize) -> bool {
-        self.0.toggle_fold_at_line(number)
-    }
-
-    pub fn selection_drag_delta(
-        &self,
-        point: &[f32],
-        viewport: &[f32],
-        milliseconds: f64,
-    ) -> Vec<f32> {
-        let (Ok(point), Ok(viewport), Ok(elapsed)) = (
-            point.try_into(),
-            viewport.try_into(),
-            std::time::Duration::try_from_secs_f64(milliseconds / 1000.),
-        ) else {
-            return vec![0.; 2];
-        };
-        ebi_core::math::scroll::selection_drag_delta(point, viewport, elapsed).to_vec()
-    }
-
-    pub fn diagnostics(&mut self) -> Array {
-        self.0
-            .diagnostics()
-            .map(|mark| {
-                Array::of3(
-                    &JsValue::from_f64(mark.range.start as f64),
-                    &JsValue::from_f64(mark.range.end as f64),
-                    &JsValue::from_str(mark.severity.as_str()),
-                )
-            })
-            .collect()
-    }
-
-    pub fn caret_highlights(&mut self) -> Result<String, JsError> {
-        to_json(&self.0.caret_highlights())
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn word_wrap(&self) -> bool {
-        self.0.word_wrap()
-    }
-
-    pub fn visual_line_ends(
-        &mut self,
-        width: f64,
-        measure: &js_sys::Function,
-    ) -> Result<Vec<u32>, JsValue> {
-        self.0
-            .display_line_ends(width, |grapheme| {
-                measure
-                    .call1(&JsValue::UNDEFINED, &JsValue::from_str(grapheme))?
-                    .as_f64()
-                    .filter(|w| w.is_finite() && *w >= 0.0)
-                    .ok_or_else(|| JsValue::from_str("Invalid editor glyph width"))
-            })
-            .map(|ends| ends.into_iter().map(|end| end as u32).collect())
-    }
-
-    pub fn scrollbars(&self, json: &str) -> Result<String, JsError> {
-        use ebi_core::{Overflow, math::scroll};
-
-        let ([width, height], range, offset): ([f64; 2], [f64; 2], [f64; 2]) = from_json(json)?;
-        let pt = scroll::CSS_PIXEL_PT;
-        let tracks: Vec<_> = scroll::bars(
-            [0., 0., width * pt, height * pt],
-            range.map(|px| px * pt),
-            offset.map(|px| px * pt),
-            [Overflow::Auto; 2],
-        )
-        .into_iter()
-        .map(|bar| {
-            let a = bar.axis;
-            let track = bar.track[a];
-            (
-                a,
-                track / pt,
-                (bar.track[a + 2] - track) / pt,
-                (bar.thumb[a] - track) / pt,
-                (bar.thumb[a + 2] - bar.thumb[a]) / pt,
-            )
-        })
-        .collect();
-        to_json(&tracks)
+    pub fn input_bounds(&mut self, start: usize, end: usize) -> Vec<f32> {
+        let mut cells = Vec::new();
+        let mut rect = self.0.input_rect(start);
+        for offset in start..end {
+            let next = self.0.input_rect(offset + 1);
+            cells.extend([
+                rect.left(),
+                rect.top(),
+                (next.left() - rect.left()).max(1.),
+                rect.height(),
+            ]);
+            rect = next;
+        }
+        cells
     }
 
     pub fn focus(&mut self, focused: bool) {
@@ -129,36 +47,24 @@ impl CodeEditor {
         vec![self.0.anchor_utf16() as u32, self.0.caret_utf16() as u32]
     }
 
-    pub fn move_caret(&mut self, offset: usize, extend: bool) {
-        self.0.move_utf16(offset, extend);
+    pub fn pointer(&mut self, kind: &str, json: &str) -> Result<bool, JsError> {
+        let input = web::pointer(json).map_err(js_err)?.input;
+        Ok(self.0.pointer_event(match kind {
+            "pointerdown" => PointerEvent::Begin(input),
+            "pointermove" => PointerEvent::Hover(input),
+            "pointerup" => PointerEvent::End(input),
+            "pointerleave" => PointerEvent::Leave,
+            "pointercancel" => PointerEvent::Cancel,
+            _ => return Err(JsError::new("Unknown editor pointer event")),
+        }))
     }
 
-    pub fn pointer_down(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_down(ptr(json)?))
-    }
-
-    pub fn pointer_move(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(matches!(
-            self.0.pointer_move(ptr(json)?),
-            PointerMove::Selection
-        ))
-    }
-
-    pub fn pointer_up(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_up(ptr(json)?))
-    }
-
-    pub fn pointer_is_tap(&self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_is_tap(ptr(json)?))
-    }
-
-    pub fn pointer_cancel(&mut self, json: &str) -> Result<(), JsError> {
-        self.0.pointer_cancel(ptr(json)?);
-        Ok(())
-    }
-
-    pub fn pointer_long_press(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_long_press(ptr(json)?))
+    pub fn scroll(&mut self, x: f32, y: f32) -> bool {
+        self.0.pointer_event(PointerEvent::Scroll {
+            input: Default::default(),
+            delta: [x, y].into(),
+            unit: ScrollUnit::Pixel,
+        })
     }
 
     pub fn clipboard(&mut self, event: web_sys::ClipboardEvent) {
@@ -168,27 +74,23 @@ impl CodeEditor {
         event.prevent_default();
         let kind = event.type_();
         if kind == "paste" {
-            if let Ok(text) = data.get_data("text/plain") {
-                self.0.paste_clipboard(&text);
+            if let Ok(text) = data.get_data("text/plain")
+                && !text.is_empty()
+            {
+                self.0.insert(&text);
             }
         } else {
-            let _ = self
-                .0
-                .write_clipboard(kind == "cut", |text| data.set_data("text/plain", text));
+            let text = self.0.selected_text();
+            if !text.is_empty() && data.set_data("text/plain", text).is_ok() && kind == "cut" {
+                self.0.insert("");
+            }
         }
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn revision(&self) -> u64 {
-        self.0.revision()
-    }
-
-    pub fn definition_link(&mut self, offset: usize) -> Option<Vec<u32>> {
-        let range = self.0.definition_link(offset)?;
-        Some(vec![range.start as u32, range.end as u32])
-    }
-
-    pub fn hover(&mut self, offset: usize) -> JsValue {
+    pub fn hover(&mut self, x: f32, y: f32) -> JsValue {
+        let Some(offset) = self.0.glyph_at(x, y) else {
+            return JsValue::NULL;
+        };
         let Some(hover) = self.0.hover_display_utf16(offset) else {
             return JsValue::NULL;
         };
@@ -196,7 +98,7 @@ impl CodeEditor {
             super::highlight_runs(text, &ebi_lang::parser::signature_highlights(text))
         });
         let diagnostic = hover.diagnostic.map_or(JsValue::NULL, |mark| {
-            js_pair(&mark.message, mark.severity.as_str()).into()
+            crate::js_pair(&mark.message, mark.severity.as_str()).into()
         });
         Array::of4(
             &signature,
@@ -208,7 +110,8 @@ impl CodeEditor {
     }
 
     pub fn set_preview_error(&mut self, json: &str) -> Result<(), JsError> {
-        self.0.set_preview_error(from_json(json)?);
+        self.0
+            .set_preview_error(serde_json::from_str(json).map_err(js_err)?);
         Ok(())
     }
 
@@ -234,77 +137,12 @@ impl CodeEditor {
         self.0.commit_composition();
     }
 
-    pub fn command(
-        &mut self,
-        action: &str,
-        extend: bool,
-        by_word: bool,
-        vertical: Option<usize>,
-    ) -> bool {
-        web::command(action).is_some_and(|cmd| self.0.command(cmd, extend, by_word, vertical))
+    pub fn command(&mut self, action: &str, extend: bool, by_word: bool) -> bool {
+        web::command(action).is_some_and(|cmd| self.0.command(cmd, extend, by_word))
     }
 
     pub fn shortcut(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.shortcut(web::key(json).map_err(js_err)?))
+        let input = web::key(json).map_err(js_err)?;
+        Ok(self.0.editing_shortcut(input) || self.0.shortcut(input))
     }
-
-    pub fn find_action(&mut self, json: &str) -> Result<String, JsError> {
-        to_json(&self.0.find_action(from_json(json)?))
-    }
-
-    pub fn find_panel(&self, width: f64) -> Result<String, JsError> {
-        if !self.0.find_visible() {
-            return Ok("null".into());
-        }
-        let state = self.0.find_state();
-        let controls: Vec<_> = self
-            .0
-            .find_panel_layout(width)
-            .into_iter()
-            .flatten()
-            .map(|(kind, bounds)| {
-                serde_json::json!({
-                    "kind": kind, "bounds": bounds, "label": kind.label(), "symbol": kind.symbol(),
-                    "pressed": kind.pressed(&state), "enabled": kind.enabled(&state),
-                })
-            })
-            .collect();
-        to_json(&serde_json::json!({
-            "height": EditorBuffer::FIND_PANEL_HEIGHT, "controls": controls, "state": state,
-        }))
-    }
-
-    pub fn find_marks(&self, start: usize, end: usize) -> Vec<u32> {
-        self.0
-            .find_marks(start..end)
-            .flat_map(|(r, active)| [r.start as u32, r.end as u32, u32::from(active)])
-            .collect()
-    }
-
-    pub fn completions(&self) -> Array {
-        let result = Array::new();
-        if let Some((items, selected)) = self.0.completion() {
-            result.push(&JsValue::from_f64(selected as f64));
-            for item in items {
-                result.push(&js_pair(&item.name, item.kind.label()));
-            }
-        }
-        result
-    }
-
-    pub fn accept_completion(&mut self, index: usize) {
-        self.0.accept_completion(index);
-    }
-}
-
-fn ptr(json: &str) -> Result<PointerHit, JsError> {
-    web::pointer(json).map_err(js_err)
-}
-
-fn to_json(value: &(impl Serialize + ?Sized)) -> Result<String, JsError> {
-    serde_json::to_string(value).map_err(js_err)
-}
-
-fn from_json<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T, JsError> {
-    serde_json::from_str(json).map_err(js_err)
 }

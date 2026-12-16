@@ -16,6 +16,7 @@ export async function ebiRuntimeKey() {
     "editor/crates/gpu/slang/slang-build",
     "editor/crates/nori",
     "editor/crates/nori-theme",
+    "editor/crates/nori-input",
     "core/crates/panko",
     "core/crates/panko/crates/panko-core",
     "core/crates/panko/crates/panko-geometry",

@@ -97,12 +97,20 @@ impl Animation {
 }
 
 pub fn resolve(element: &mut Element, parent_width: f64, parent_height: f64) -> Result<(), String> {
+    resolve_with(element, [parent_width, parent_height], |_, _| Ok(()))
+}
+
+pub fn resolve_with(
+    element: &mut Element,
+    size: [f64; 2],
+    mut native: impl FnMut(&mut Element, Fraction) -> Result<(), String>,
+) -> Result<(), String> {
     tree::resolve(
         element,
-        [parent_width, parent_height],
+        size,
         &mut EbiLayout {
             lists: None,
-            native: &mut |_, _| Ok(()),
+            native: &mut native,
             time: 0.into(),
         },
     )
@@ -340,6 +348,12 @@ impl Node for Element {
     ) -> Result<([f64; 2], [f64; 2]), String> {
         let b = crate::verify::bounds_at(self, Vec2::zero(Unit::Length), rotation, scale)?;
         Ok((b.min.values, b.max.values))
+    }
+    fn finish_children(&mut self) -> Result<(), String> {
+        if let Some(placement) = self.layout.placement.as_deref() {
+            placement.apply(self)?;
+        }
+        Ok(())
     }
     fn positioned_bounds(&self) -> Result<([f64; 2], [f64; 2]), String> {
         let b = crate::verify::bounds(self)?;

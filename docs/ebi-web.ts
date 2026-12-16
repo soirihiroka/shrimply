@@ -19,15 +19,19 @@ async function buildRuntime() {
   );
 
   // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
+  for (const name of ["ebi_web", "ebi_gl"]) await bundleLocal(name);
+}
+
+async function bundleLocal(name: string) {
   const local = join(pkg, "local-runtime.entry.js");
-  const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
-  await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font } from "./ebi_web.js";
+  const gzip = Buffer.from(await Bun.file(join(pkg, name + "_bg.wasm.gz")).bytes()).toString("base64");
+  await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font } from "./${name}.js";
 window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font, gzip: ${JSON.stringify(gzip)} };`);
   try {
     const localBuild = await Bun.build({
       entrypoints: [local],
       outdir: pkg,
-      naming: "ebi_web_local.js",
+      naming: name + "_local.js",
       target: "browser",
       format: "iife",
       minify: true,
@@ -43,6 +47,7 @@ const stampPath = join(pkg, "runtime-key");
 const stamp = Bun.file(stampPath);
 const key = await ebiRuntimeKey();
 export const bindings = ["ebi_web.js", "ebi_web_bg.wasm", "ebi_web_bg.wasm.gz", "ebi_web_local.js",
+  "ebi_gl.js", "ebi_gl_bg.wasm.gz", "ebi_gl_local.js",
   "ika-video-worker.js", "ika-ffmpeg.js", "ika-ffmpeg.wasm"];
 const ready = await stamp.exists() && (await stamp.text()) === key &&
   (await Promise.all(bindings.map((file) => Bun.file(join(pkg, file)).exists()))).every(Boolean);

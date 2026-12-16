@@ -8,13 +8,13 @@ float3 pixel_area_subpixel(float2 position, float2 range, float2 shift, bool ver
     let origin = floor(position);
     let base = uint(round(range.x));
     let end = base + uint(round(range.y));
-    let init = edges[base];
+    let init = load_edge(base);
     float3 winding = vertical ? init.xyz : float3(init[uint(origin.y) % 4u]);
     let o_r = origin - shift;
     let o_g = origin;
     let o_b = origin + shift;
     for (uint i = base + 1u; i <= end; ++i) {
-        let edge = edges[i];
+        let edge = load_edge(i);
         winding.r += edge_area(edge.xy - o_r, edge.zw - o_r);
         winding.g += edge_area(edge.xy - o_g, edge.zw - o_g);
         winding.b += edge_area(edge.xy - o_b, edge.zw - o_b);
@@ -76,13 +76,22 @@ float4 shade(Vertex input) {
     // WebGPU requires derivatives before per-fragment branches and clip discards.
     let uv_dx = ddx(input.uv);
     let uv_dy = ddy(input.uv);
-    let draw = draws[input.draw];
+    let draw = load_paint(input.draw);
     let opacity = geometry_opacity_paint(input.position.xy, draw);
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
+    // DISC_MODE, indexed quads with one shared paint for a run of circles.
+    if (mode == 17u) {
+        let radius = input.local.x;
+        let pixels = 1.0 / max(length(float2(uv_dx.x, uv_dy.x)), length(float2(uv_dx.y, uv_dy.y)));
+        let bounds = float4(-radius, -radius, radius, radius);
+        let distance = box_distance_pixels(input.uv, bounds, radius, false, uv_dx, uv_dy, pixels);
+        let alpha = input.local.y * saturate(0.5 - distance) * opacity;
+        return float4(input.normal, 1.0) * alpha;
+    }
     if (mode >= 13u && mode <= 16u) {
-        let ink = stops[draw.stops.x].color;
+        let ink = load_stop(draw.stops.x).color;
         let alpha = glyph_alpha(input.uv, ink.a);
         // Captured glass label matrices act on the backdrop before clamping.
         // In light neutral glass the bias is -1 with identity gain.
@@ -118,7 +127,7 @@ float4 shade(Vertex input) {
             + image.SampleLevel(image_sampler, uv + texel * float2(-1.0, 1.0), 0.0)
             + image.SampleLevel(image_sampler, uv + texel * float2(1.0, 1.0), 0.0)
         ) * 0.25;
-        return premultiply_rgba(stops[draw.stops.x].color) * color.a * opacity;
+        return premultiply_rgba(load_stop(draw.stops.x).color) * color.a * opacity;
     }
     if (mode == 5u) {
         return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
@@ -138,7 +147,7 @@ float4 shade(Vertex input) {
 
     float4 color;
     if (draw.stops.y <= draw.stops.x + 1u) {
-        color = stops[draw.stops.x].color;
+        color = load_stop(draw.stops.x).color;
     } else {
         let local = float3(input.local, 1.0);
         float t = dot(draw.axis_opacity.xyz, local);
@@ -158,14 +167,14 @@ float4 shade(Vertex input) {
         uint hi = draw.stops.y;
         while (lo < hi) {
             let mid = (lo + hi) / 2u;
-            if (stops[mid].offset <= t) {
+            if (load_stop(mid).offset <= t) {
                 lo = mid + 1u;
             } else {
                 hi = mid;
             }
         }
-        let a = stops[max(lo, draw.stops.x + 1u) - 1u];
-        let b = stops[min(lo, draw.stops.y - 1u)];
+        let a = load_stop(max(lo, draw.stops.x + 1u) - 1u);
+        let b = load_stop(min(lo, draw.stops.y - 1u));
         color = a.color;
         if (a.offset < b.offset) {
             color = lerp(a.color, b.color, clamp((t - a.offset) / (b.offset - a.offset), 0.0, 1.0));
@@ -216,9 +225,17 @@ float4 spatial_opaque(Vertex input) : SV_Target {
 }
 
 [shader("fragment")]
+#ifdef IKA_WEBGL
+float4 translucent(Vertex input) : SV_Target {
+    let color = shade(input);
+    if (color.a >= 1.0) discard;
+    return color;
+}
+#else
 Transparency translucent(Vertex input) {
     return spatial_translucent_color(shade(input), input.position.z);
 }
+#endif
 
 // The paint is constant across each UI quad. Fetch it per vertex so the
 // fragment shader only reads storage for pixels that actually need clipping.
@@ -233,10 +250,10 @@ struct FlatVertex {
 
 [shader("vertex")]
 FlatVertex flat_vertex(GeometryVertexInput input) {
-    let draw = draws[input.draw];
+    let draw = load_paint(input.draw);
     let mode = draw.image.x;
     float4 color = float4(1.0);
-    if ((mode & 0x100u) == 0u) color = stops[draw.stops.x].color;
+    if ((mode & 0x100u) == 0u) color = load_stop(draw.stops.x).color;
     FlatVertex result = {project_vertex(input, draw).position, input.uv, color, draw.clips, draw.axis_opacity.w, mode};
     return result;
 }

@@ -14,8 +14,8 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
         p
     };
     register_builtins! { output;
-        source "Image"("src": Type::union_of([Type::String, Type::Texture, Type::Shader]), ..base(), ?"fit": fit())
-            -> Type::Element, image, r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#;
+        source "Image"("src": Type::union_of([Type::String, Type::Texture, Type::Shader]), ..base(), ?"fit": fit(), ?"part": Type::String, ?"exclude": Type::String)
+            -> Type::Element, image, r#"Render an image or texture. Use fit="cover" for a centered crop. For SVG images, use part or exclude with a single node id, preserving the original frame."#;
         source "Video"("src": Type::String, ..base(), ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)
             -> Type::Element, image, "Play a seekable video on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.";
         pure "Icon"("name": Type::String, ..base(), ?"set": Type::string_choices(media::IconSet::NAMES), ?"variant": Type::String)
@@ -48,6 +48,7 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
             width,
             height,
             fit: Default::default(),
+            part: None,
         },
         path,
         &[],
@@ -95,11 +96,26 @@ fn icon(
 fn sized_element(
     name: &str,
     args: &crate::prelude::ArgMap,
-    context: native::Context<'_>,
+    mut context: native::Context<'_>,
     asset: Arc<media::Asset>,
     fit: media::Fit,
 ) -> Result<Value, String> {
     let a = Args::new(args);
+    let part = match (a.opt_str("part")?, a.opt_str("exclude")?) {
+        (None, None) => None,
+        (Some(_), Some(_)) => return Err("Image accepts either part or exclude".into()),
+        (Some(id), None) | (None, Some(id)) => {
+            if asset.kind != media::Kind::Svg {
+                return Err("Image part and exclude require an SVG file".into());
+            }
+            let (path, work) = ebi_data::media::svg_part(&asset, id, context.limits.data)?;
+            context.charge_work(work)?;
+            Some(Arc::new(media::SvgPart {
+                path,
+                exclude: a.opt("exclude").is_some(),
+            }))
+        }
+    };
     let [width, height] = math::media::element_size(
         [asset.width, asset.height],
         a.opt_number("width")?,
@@ -113,6 +129,7 @@ fn sized_element(
             width,
             height,
             fit,
+            part,
         },
         context.module,
         context.identity,

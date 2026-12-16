@@ -51,13 +51,12 @@ impl std::fmt::Debug for TimeMap {
 }
 impl TimeMap {
     fn charge_metadata(
-        &mut self,
+        used: &mut usize,
         bytes: usize,
         max_bytes: usize,
         hint: &str,
     ) -> Result<(), String> {
-        let next = self
-            .metadata_bytes
+        let next = used
             .checked_add(bytes)
             .ok_or("time map metadata size overflow")?;
         if next > max_bytes {
@@ -65,7 +64,7 @@ impl TimeMap {
                 "time map execution metadata exceeds {max_bytes} bytes{hint}"
             ));
         }
-        self.metadata_bytes = next;
+        *used = next;
         Ok(())
     }
     pub fn push(&mut self, entry: TimeMapEntry, max_bytes: usize) -> Result<(), String> {
@@ -76,7 +75,8 @@ impl TimeMap {
                 return Err("source execution ends before it begins".into());
             }
         }
-        self.charge_metadata(
+        Self::charge_metadata(
+            &mut self.metadata_bytes,
             entry.estimated_bytes(),
             max_bytes,
             "; reduce repeated scheduling or increase the host's time-map limit",
@@ -107,6 +107,16 @@ impl TimeMap {
         duration: Option<Fraction>,
         max_bytes: usize,
     ) -> Result<(), String> {
+        self.index_with_cues(rate, duration, max_bytes, [])
+    }
+
+    pub fn index_with_cues(
+        &mut self,
+        rate: Option<Fraction>,
+        duration: Option<Fraction>,
+        max_bytes: usize,
+        cues: impl IntoIterator<Item = crate::Cue>,
+    ) -> Result<(), String> {
         if let Some(rate) = rate {
             math::frame_count(Fraction::from(0), rate)?;
         }
@@ -125,9 +135,12 @@ impl TimeMap {
         };
         let mut source_spans = BTreeMap::<String, BTreeMap<(usize, usize), Fraction>>::new();
         let mut event_index = panko_core::events::Builder::new(max_bytes);
-        self.metadata_bytes = 0;
-        let mut entry_bytes = 0usize;
+        for cue in cues {
+            event_index.cue(cue)?;
+        }
+        let mut entry_bytes = 0;
         for entry in &self.entries {
+            Self::charge_metadata(&mut entry_bytes, entry.estimated_bytes(), max_bytes, "")?;
             event_index.boundaries([Some(entry.start), entry.end].into_iter().flatten().filter(
                 |time| *time >= Fraction::from(0) && duration.is_none_or(|end| *time <= end),
             ))?;
@@ -149,14 +162,12 @@ impl TimeMap {
                     event_index.boundaries([until])?;
                 }
             }
-            entry_bytes = entry_bytes.saturating_add(entry.estimated_bytes());
             let spans = source_spans.entry(entry.source.clone()).or_default();
             spans
                 .entry((entry.span.start, entry.span.end))
                 .and_modify(|time| *time = (*time).min(entry.start))
                 .or_insert(entry.start);
         }
-        self.charge_metadata(entry_bytes, max_bytes, "")?;
         let source_bytes = source_spans
             .iter()
             .map(|(source, spans)| {
@@ -167,8 +178,7 @@ impl TimeMap {
             })
             .sum::<usize>();
         let event_index = event_index.finish()?;
-        let total_bytes = self
-            .metadata_bytes
+        let total_bytes = entry_bytes
             .saturating_add(source_bytes)
             .saturating_add(event_index.estimated_bytes());
         if total_bytes > max_bytes {
@@ -187,6 +197,7 @@ impl TimeMap {
         } else {
             frames::Index::default()
         };
+        self.metadata_bytes = entry_bytes;
         self.frames = Arc::new(frames);
         self.event_index = Arc::new(event_index);
         self.sources = source_spans

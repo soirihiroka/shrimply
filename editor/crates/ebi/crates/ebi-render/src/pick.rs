@@ -5,7 +5,7 @@ use crate::{
 };
 use ebi_core::Fraction;
 use panko::Vec2;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -31,6 +31,27 @@ pub struct RenderedElement {
     pub quad: [[f32; 2]; 4],
 }
 
+fn marker(
+    root: &str,
+    transform: panko::Affine2,
+    disc: &ika::draw::Disc,
+    depth: usize,
+) -> RenderedElement {
+    let center = Vec2::from_array(disc.center);
+    let radius = Vec2::splat(disc.radius);
+    let bounds = ika::draw::Rect::new(
+        (center - radius).to_array().into(),
+        (center + radius).to_array().into(),
+    );
+    RenderedElement {
+        id: format!("{root}/point/{}", disc.index),
+        kind: Some("Circle"),
+        depth,
+        quad: crate::geometry::corners(bounds)
+            .map(|p| transform.transform_point2(Vec2::from_array(p)).to_array()),
+    }
+}
+
 impl Recording {
     /// Elements submitted for drawing, with each ancestor listed before its children.
     pub fn element_tree(&self) -> Arc<[RenderedElement]> {
@@ -41,6 +62,7 @@ impl Recording {
                     id: &'a str,
                     kind: Option<&'static str>,
                     children: Vec<usize>,
+                    markers: Option<(panko::Affine2, &'a [ika::draw::Disc])>,
                     bounds: Option<[Vec2; 2]>,
                     quad: Option<[[f32; 2]; 4]>,
                 }
@@ -65,6 +87,13 @@ impl Recording {
                             }),
                         });
                         flatten(nodes, index, depth + 1, out);
+                        if let Some((transform, discs)) = node.markers {
+                            out.extend(
+                                discs
+                                    .iter()
+                                    .map(|disc| marker(node.id, transform, disc, depth + 1)),
+                            );
+                        }
                     }
                 }
 
@@ -99,6 +128,12 @@ impl Recording {
                         let bounds = nodes[parent].bounds.get_or_insert([min, max]);
                         *bounds = [bounds[0].min(min), bounds[1].max(max)];
                     }
+                    if let Command::Draw(draw) = cmd
+                        && let Payload::Discs(discs) = &draw.payload
+                    {
+                        nodes[parent].markers = Some((draw.geometry.transform, discs));
+                        return;
+                    }
                     nodes[parent].kind = Some(hit.kind);
                     nodes[parent].quad.get_or_insert(hit.quad);
                 });
@@ -115,7 +150,7 @@ fn hit(
     point: Vec2,
     tolerance: f32,
     depth_test: bool,
-) -> Result<Option<&Hit>, String> {
+) -> Result<Option<Cow<'_, Hit>>, String> {
     let (mut nearest, mut best_z) = (None, f32::INFINITY);
     for command in commands.iter().rev() {
         let candidate = match command {
@@ -126,7 +161,9 @@ fn hit(
             Command::Layer {
                 commands, depth, ..
             } if !depth_test => hit(commands, point, tolerance, *depth)?.map(|h| (h, 0.)),
-            Command::Canvas { list, hit } => list.depth_at(point).map(|z| (hit.as_ref(), z)),
+            Command::Canvas { list, hit } => list
+                .depth_at(point)
+                .map(|z| (Cow::Borrowed(hit.as_ref()), z)),
             Command::Draw(draw) => {
                 let Some((candidate, z, local)) = pick_primitive(draw, point, tolerance) else {
                     continue;
@@ -167,9 +204,36 @@ fn hit(
     Ok(nearest)
 }
 
-fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit, f32, Vec2)> {
-    let hit = draw.hit.as_deref()?;
+fn pick_primitive(
+    draw: &Primitive,
+    point: Vec2,
+    tolerance: f32,
+) -> Option<(Cow<'_, Hit>, f32, Vec2)> {
+    let hit = Cow::Borrowed(draw.hit.as_deref()?);
     let local = draw.geometry.visible_local(point)?;
+    if let Payload::Discs(discs) = &draw.payload {
+        if !draw.geometry.bounds.contains(local.to_array().into()) {
+            return None;
+        }
+        // Projection omits fully transparent markers. Later discs cover earlier ones.
+        let disc = discs
+            .iter()
+            .rev()
+            .find(|d| local.distance_squared(Vec2::from_array(d.center)) <= d.radius * d.radius)?;
+        let item = marker(&hit.id, draw.geometry.transform, disc, 0);
+        let mut ancestors = hit.ancestors.clone();
+        ancestors.push(hit.id.clone());
+        return Some((
+            Cow::Owned(Hit {
+                id: item.id,
+                kind: "Circle",
+                ancestors,
+                quad: item.quad,
+            }),
+            0.,
+            local,
+        ));
+    }
     if let Payload::Stroke(stroke, width) = &draw.payload {
         let inv = draw.geometry.transform.inverse().matrix2;
         let margin = tolerance * inv.x_axis.length().max(inv.y_axis.length());
@@ -216,12 +280,12 @@ impl Renderer {
             return Ok(None);
         }
         let recording = self.record(scene, time, options)?;
-        Ok(hit(
+        hit(
             &recording.commands,
             Vec2::from_array(point),
             tolerance,
             false,
-        )?
-        .cloned())
+        )
+        .map(|hit| hit.map(Cow::into_owned))
     }
 }

@@ -18,6 +18,7 @@ mod column;
 mod editing;
 mod math;
 mod paint;
+pub use math::{code_popup, first_choice};
 pub use paint::Signature;
 
 /// Identity and edit position of the active document or find field.
@@ -287,6 +288,10 @@ impl Editor {
     pub fn input_text(&self) -> &str {
         &self.active_core().source
     }
+    pub fn commit_composition(&mut self) {
+        self.active_composition(true);
+    }
+
     pub fn cancel_composition(&mut self) {
         self.active_composition(false);
     }

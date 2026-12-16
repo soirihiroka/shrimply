@@ -89,12 +89,21 @@ pub struct Builtin {
     pub result: Type,
     /// Scene/assertion effects remain impure even when they consume zero timeline time.
     pub state_effect: bool,
+    pub(crate) chart: bool,
     pub timing: Timing,
     pub content: MarkupContent,
     pub(crate) execute: Execution,
     pub(crate) check: TypeRule,
 }
 impl Builtin {
+    pub(crate) fn takes_element_parameter(&self, name: &str) -> bool {
+        element_parameter_type(name).is_some_and(|ty| {
+            self.parameters
+                .iter()
+                .any(|p| p.name == name && &p.ty == ty)
+        })
+    }
+
     pub(crate) fn new(
         name: &'static str,
         documentation: &'static str,
@@ -108,6 +117,7 @@ impl Builtin {
             parameters,
             result,
             state_effect: false,
+            chart: false,
             timing: Default::default(),
             content: Default::default(),
             execute,
@@ -252,6 +262,17 @@ macro_rules! register_builtins {
 }
 pub(crate) use register_builtins;
 
+pub(crate) fn element_parameter_type(name: &str) -> Option<&'static Type> {
+    static TYPES: std::sync::LazyLock<std::collections::BTreeMap<&str, Type>> =
+        std::sync::LazyLock::new(|| {
+            element_parameters()
+                .into_iter()
+                .map(|p| (p.name, p.ty))
+                .collect()
+        });
+    TYPES.get(name)
+}
+
 /// Shared element layout and visual inputs. Specialized arguments declared later
 /// override a shared name (for example Line.width remains stroke thickness).
 pub(crate) fn element_parameters() -> Vec<Parameter> {
@@ -362,6 +383,8 @@ fn build_builtins() -> Vec<Builtin> {
         ?"closed": Bool,
         ?"cap": LineCap::ty(),
         ?"join": LineJoin::ty(),
+        ?"progress": num.clone(),
+        ?"span": num.clone(),
     ]);
     let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(
         Dimension::Number,
@@ -371,6 +394,8 @@ fn build_builtins() -> Vec<Builtin> {
     register_builtins! { out;
         pure "Box"(..common(), ?"children": Type::list(Element), ..[corner_radius_parameter()], ?"corner_style": ebi_core::CornerStyle::ty(), ?"material": ebi_core::Material::ty())
             -> Element, native::element, "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.";
+        pure "TracedPath"("target": Element, ?"window": Type::duration(), ?"samples": num.clone(), ?"width": length.clone(), ?"fill": ebi_core::Paint::ty(), ?"opacity": num.clone(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty(), ?"id": String)
+            -> Element, native::element, "Draw the recent positions of a centered sibling over a sliding window of time.";
         pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight and circular segments.";
         pure "Text"("text": String, ?"font": Font, ..common(), ?"font_size": length.clone(), ?"font_weight": num.clone(), ?"cursors": ebi_core::text::Cursor::list_type())
             -> Element, native::element, concat!(

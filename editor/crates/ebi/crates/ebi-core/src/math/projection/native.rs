@@ -1,9 +1,12 @@
 use super::*;
-use crate::args::Args;
 use crate::code::values::NativeCost;
+use crate::{args::Args, math::view::Camera as Camera2D};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
+    Camera2D,
+    Project2D,
+    Unproject2D,
     Camera,
     Project,
     Path,
@@ -22,7 +25,10 @@ pub enum Op {
 }
 
 impl Op {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
+        Self::Camera2D,
+        Self::Project2D,
+        Self::Unproject2D,
         Self::Camera,
         Self::Project,
         Self::Path,
@@ -57,6 +63,18 @@ impl Op {
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
             Self::Spatial(op) => op.declaration(),
+            Self::Camera2D => (
+                "Camera2D",
+                "Set the center target, zoom and rotation of a 2D view.",
+            ),
+            Self::Project2D => (
+                "project2d",
+                "Project a world point to a position relative to the center of a 2D view.",
+            ),
+            Self::Unproject2D => (
+                "unproject2d",
+                "Undo 2D camera projection on a view-centered position.",
+            ),
             Self::Camera => (
                 "Camera3D",
                 "Set a plot camera's orbit angles, target, zoom and projection.",
@@ -125,6 +143,14 @@ impl Op {
         let (path_in, out) = (Series::input_type(), Series::ty());
         match self {
             Self::Spatial(op) => op.signature(),
+            Self::Camera2D => (Camera2D::parameters(), Camera2D::ty()),
+            Self::Project2D | Self::Unproject2D => (
+                vec![
+                    ("point", Type::vec(LEN, 2), true),
+                    ("camera", Camera2D::ty(), true),
+                ],
+                Type::vec(LEN, 2),
+            ),
             Self::Camera => (Camera::parameters(), Camera::ty()),
             Self::Project => (
                 vec![
@@ -194,6 +220,13 @@ impl Op {
         }
         match self {
             Self::Spatial(op) => op.evaluate(args, reserve),
+            Self::Camera2D => Camera2D::read(a)?.value(),
+            Self::Project2D | Self::Unproject2D => {
+                Camera2D::read(Args::new(a.req("camera")?.fields()?))?.project(
+                    read_vector(a.req("point")?, Unit::Length)?,
+                    self == Self::Unproject2D,
+                )
+            }
             Self::Camera => Camera::read(args)?.value(),
             Self::Project => {
                 let cam = camera(a.get("camera"))?;

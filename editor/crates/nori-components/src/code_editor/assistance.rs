@@ -840,7 +840,7 @@ impl CodeEditor {
             _ => 440.,
         };
         let caret = self.editor.caret_rect().translated(bounds.min);
-        let popup = crate::math::code_popup(
+        let popup = code_popup(
             bounds,
             caret,
             vec2(width, 2. * pad + row * count as f32 + header),

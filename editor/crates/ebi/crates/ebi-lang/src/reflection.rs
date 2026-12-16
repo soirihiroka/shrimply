@@ -28,6 +28,11 @@ pub(crate) fn identities(
                 "reflection inputs are declared once with let/mut; assignments cannot create reflect(...) inputs",
             )?,
             StatementKind::Expr(value) => {
+                if let ExprKind::Call { callee, .. } = &value.kind
+                    && matches!(&callee.kind, ExprKind::Name(name) if name == "wait_until")
+                {
+                    identities.insert(value.span.start, "wait_until".into());
+                }
                 let name = semantic_name(value).unwrap_or_else(|| "input".into());
                 collect(source, value, &name, &mut identities, true)?;
             }

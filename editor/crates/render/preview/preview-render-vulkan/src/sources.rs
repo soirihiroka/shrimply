@@ -119,13 +119,6 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         }
     }
 
-    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        let entry = self.entries.get_mut(key)?;
-        self.clock = self.clock.wrapping_add(1);
-        entry.2 = self.clock;
-        Some(&mut entry.0)
-    }
-
     pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old_bytes);

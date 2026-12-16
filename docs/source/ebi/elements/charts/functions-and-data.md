@@ -58,4 +58,44 @@ plane, pass `[real, imaginary]`.
 Set `edge_axes=true` on `Plot` to place the rulers and tick labels along the
 left and bottom edges. The grid draws behind the series.
 
-Pass a signal to `points` on `ax.plot_line_graph` or `ax.scatter` to move the data. For a function plot, pass a second `Number` into the callback with `parameter=` as in the [wave example](../charts.md). Sampled curves and contours keep the points computed at construction. You can animate the position, rotation, scale, or opacity of the resulting element.
+**Compare multiple traces**
+
+`ax.plot_line_collection(lines)` accepts one list of `[x, y]` pairs per trace.
+Set `colors` to one color per trace, or `fill` to use a single color. Set
+`y_offset` in data units to separate the traces vertically. Trace zero stays in
+place, trace one moves by the offset, trace two by twice the offset, and so on.
+
+`ax.scatter` accepts `colors` and `radii` with one entry per point, including
+points outside the axes. Use `radius` for a single marker size. Solid markers
+share a drawing batch and keep their original point indices when clipped.
+Here the first trace uses its height to control both marker color and size.
+
+```ebi-scene
+../../scenes/dense.ebi
+```
+
+**Animate the data**
+
+Pass signals directly to plotting arguments. In this example the curve splits
+into two loops as the level falls. The orange points and grid stay in place.
+
+```ebi-scene
+../../scenes/live_contour.ebi
+```
+
+You can animate `points` on a line or scatter plot, `dx` on Riemann rectangles,
+`x` on a secant, or the `bandwidth` of a density estimate. Keep counts such as
+`bins` and `samples` integral at every frame. To zoom a whole graph, use
+`sig ax = Axes(x_range=[-extent, extent])` with a positive, animated `extent`
+and pass the same axes to the plot and each series.
+
+For sampled functions, pass `parameter=` as in the [wave example](../charts.md).
+The parameter is an additional final `Number` argument to each callback,
+including a supplied `bounded_function`. This also works for parametric curves,
+polar and implicit graphs, vector fields, streamlines and surfaces. Use
+straight-line arithmetic and pure helpers in live callbacks. For a 3D series,
+keep the call inside `Scene3D` or bind its result with `sig` so the series
+updates. A `let` binding captures a snapshot of a 3D series.
+
+The plot keeps its position, rotation, scale and opacity while the data
+changes. Moving a static curve does not resample it.

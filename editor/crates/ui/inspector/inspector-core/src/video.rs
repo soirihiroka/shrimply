@@ -61,6 +61,16 @@ impl InspectorController {
             return self.reset_paint_palette(target);
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if let [(path, mode)] = reset.values.as_slice()
+            && path == source_images::KRITA_MODE
+        {
+            return self.set_krita_mode(
+                target,
+                serde_json::from_value(mode.clone()).map_err(|e| e.to_string())?,
+                reset.commit_name,
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let [(path, page)] = reset.values.as_slice()
             && path == pdf::PAGE_PATH
         {
@@ -148,6 +158,14 @@ impl InspectorController {
             .or_else(|| self.set_camera_source_field(target, path, text))
         {
             return r;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if path == source_images::KRITA_MODE {
+            return self.set_krita_mode(
+                target,
+                crate::present::parse_enum(text, "Krita mode")?,
+                commit_name,
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         if path == pdf::PAGE_PATH {

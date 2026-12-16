@@ -136,6 +136,12 @@ pub(super) fn begin_pointer_action(
         } else {
             DragMode::None
         }
+    } else if tools.cursor == CursorTool::Pointer
+        && let Some(cue) = cues::hit(project, view, x, y)
+    {
+        runtime.pending.pause_playback = true;
+        runtime.drags.cue = Some(cue);
+        DragMode::Cue
     } else if let Some((hit, edge)) =
         hit_resize_handle_at(project, view, x, y, ITEM_RESIZE_HANDLE_WIDTH)
     {
@@ -234,6 +240,13 @@ pub(super) fn update_pointer_action(
                 selection.end_y = end_y;
             }
         }
+        DragMode::Cue => {
+            if drag.moved
+                && let Some(cue) = runtime.drags.cue.as_mut()
+            {
+                cue.update(view, x, project.frame_step());
+            }
+        }
         DragMode::Item if !drag.moved => {}
         DragMode::Item | DragMode::ResizeItem => {
             dragging::update(runtime, project, drag.position.as_dvec2());
@@ -322,6 +335,22 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
                         set_selection(&project, &runtime.selection, Vec::new(), None, true);
                     }
                 }
+            }
+        }
+        DragMode::Cue => {
+            let edit = runtime
+                .drags
+                .cue
+                .take()
+                .and_then(|cue| cue.finish(&runtime.project.borrow()));
+            if let Some(edited) = edit
+                && let Err(error) = runtime.commit_project_edit(
+                    edited,
+                    "move-ebi-cue",
+                    project_change_for_kinds(None, [TrackKind::Video], true, false),
+                )
+            {
+                runtime.pending_errors.push_back(error);
             }
         }
         DragMode::Transition => {

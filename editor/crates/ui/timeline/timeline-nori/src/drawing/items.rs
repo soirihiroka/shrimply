@@ -149,6 +149,12 @@ pub fn draw_video_clip_full(
         y,
         true,
     );
+    // Only root clips participate in cue hit testing.
+    if address.is_root()
+        && let Some(events) = events
+    {
+        crate::cues::draw(draw, item.id, item.into(), &events.index.cues, y);
+    }
     if !matches!(
         item.content,
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)

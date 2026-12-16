@@ -4,15 +4,14 @@ use crate::sources::LruCache;
 use shrimply_project_document::project::CanvasSize;
 use shrimply_visual_core::{
     generated::GeneratedFrame,
-    layered_image::{self, LayerContent, Prepared},
+    layered_image::{self, Cel, LayerContent, Prepared},
 };
 use std::{
-    collections::HashMap,
     hash::{Hash, Hasher},
     sync::Arc,
 };
 
-const DOC_CACHE_ENTRIES: usize = 8;
+const LAYER_CACHE_ENTRIES: usize = 128;
 const FLAT_CACHE_ENTRIES: usize = 16;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -28,6 +27,7 @@ fn hash_plan(plan: &Prepared) -> u64 {
     plan.layers.len().hash(&mut h);
     for layer in &plan.layers {
         layer.source.hash(&mut h);
+        layer.cel.hash(&mut h);
         layer.opacity.to_bits().hash(&mut h);
         (layer.mode as u32).hash(&mut h);
         layer.noise_seed.hash(&mut h);
@@ -39,8 +39,15 @@ fn hash_plan(plan: &Prepared) -> u64 {
     h.finish()
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LayerKey {
+    source_key: Arc<str>,
+    layer: usize,
+    cel: Option<Cel>,
+}
+
 pub(crate) struct SourceCache {
-    docs: LruCache<Arc<str>, HashMap<usize, (Buffer, u64)>>,
+    layers: LruCache<LayerKey, (Buffer, u64)>,
     flattened: LruCache<FlatKey, Buffer>,
     budget_gen: u64,
 }
@@ -49,7 +56,7 @@ impl Default for SourceCache {
     fn default() -> Self {
         let b = ika_video_render::device::gpu_cache_budget();
         Self {
-            docs: LruCache::new(b.layered_doc_bytes, DOC_CACHE_ENTRIES),
+            layers: LruCache::new(b.layered_doc_bytes, LAYER_CACHE_ENTRIES),
             flattened: LruCache::new(b.layered_flat_bytes, FLAT_CACHE_ENTRIES),
             budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
         }
@@ -58,7 +65,7 @@ impl Default for SourceCache {
 
 impl SourceCache {
     pub(crate) fn clear(&mut self) {
-        self.docs.clear();
+        self.layers.clear();
         self.flattened.clear();
     }
 
@@ -66,63 +73,13 @@ impl SourceCache {
         let generation = ika_video_render::device::gpu_cache_budget_generation();
         if self.budget_gen != generation {
             let b = ika_video_render::device::gpu_cache_budget();
-            self.docs.configure(b.layered_doc_bytes, DOC_CACHE_ENTRIES);
+            self.layers
+                .configure(b.layered_doc_bytes, LAYER_CACHE_ENTRIES);
             self.flattened
                 .configure(b.layered_flat_bytes, FLAT_CACHE_ENTRIES);
             self.budget_gen = generation;
         }
     }
-}
-
-fn ensure_layers(
-    renderer: &mut Renderer,
-    plan: &Prepared,
-    cache: &mut HashMap<usize, (Buffer, u64)>,
-    submissions: &mut Vec<Submission>,
-    render_svg: &mut impl FnMut(
-        &mut Renderer,
-        &GeneratedFrame,
-        &mut Vec<Submission>,
-    ) -> Result<(Buffer, usize), String>,
-) -> Result<usize, String> {
-    let width = plan.document.width.max(1);
-    let height = plan.document.height.max(1);
-    let (_, _, byte_count) = rgba_counts((width, height), "Layered image")?;
-    let pitch = u64::from(width) * size_of::<u32>() as u64;
-    let mut added_bytes = 0usize;
-    for index in plan
-        .layers
-        .iter()
-        .flat_map(|layer| std::iter::once(layer.source).chain(layer.clipping_base.map(|(i, _)| i)))
-    {
-        if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(index) {
-            let layer = plan
-                .document
-                .layers
-                .get(index)
-                .ok_or("Layered image plan references a missing source")?;
-            let source = match &layer.content {
-                LayerContent::Rgba(rgba) => {
-                    if rgba.len() != byte_count {
-                        return Err(format!(
-                            "Layered image layer {} has {} RGBA bytes, expected {byte_count}",
-                            layer.name,
-                            rgba.len()
-                        ));
-                    }
-                    (renderer.upload(rgba)?, pitch)
-                }
-                LayerContent::Svg(svg) => {
-                    let frame = layered_image::svg_layer(svg.clone(), CanvasSize { width, height });
-                    let (buffer, pitch) = render_svg(renderer, &frame, submissions)?;
-                    (buffer, pitch as u64)
-                }
-            };
-            added_bytes = added_bytes.saturating_add(source.0.len());
-            entry.insert(source);
-        }
-    }
-    Ok(added_bytes)
 }
 
 pub(crate) fn composite(
@@ -149,45 +106,57 @@ pub(crate) fn composite(
         return Ok(cached.clone());
     }
 
-    let (pixel_count, output_count, _) = rgba_counts((width, height), "Layered image")?;
-
-    let mut fallback = HashMap::new();
-    let cache = if let Some(existing) = sources.docs.get_mut(&plan.source_key) {
-        ensure_layers(renderer, plan, existing, submissions, &mut render_svg)?;
-        existing
-    } else {
-        let bytes = ensure_layers(renderer, plan, &mut fallback, submissions, &mut render_svg)?;
-        if bytes <= ika_video_render::device::gpu_cache_budget().layered_doc_bytes {
-            sources
-                .docs
-                .insert(plan.source_key.clone(), fallback, bytes);
-            sources
-                .docs
-                .get_mut(&plan.source_key)
-                .expect("inserted layered image cache entry")
-        } else {
-            &mut fallback
-        }
-    };
-
+    let (pixel_count, output_count, byte_count) = rgba_counts((width, height), "Layered image")?;
+    let pitch = u64::from(width) * size_of::<u32>() as u64;
     let output = composite_into(renderer, &[], (width, height), 0, submissions)?;
+    let mut base = None;
     for layer in &plan.layers {
-        let (source, source_pitch) = cache
-            .get(&layer.source)
-            .ok_or("Shared LayeredImage plan references a missing source layer")?;
-        let clipping = layer
-            .clipping_base
-            .map(|(index, opacity)| {
-                cache
-                    .get(&index)
-                    .map(|(buffer, pitch)| (buffer, *pitch, opacity))
-                    .ok_or("Shared LayeredImage plan references a missing clipping base")
-            })
-            .transpose()?;
+        let key = LayerKey {
+            source_key: plan.source_key.clone(),
+            layer: layer.source,
+            cel: layer.cel,
+        };
+        let (source, source_pitch) = if let Some(cached) = sources.layers.get(&key) {
+            cached.clone()
+        } else {
+            let image = &plan.document.layers[layer.source];
+            let uploaded = match &image.content {
+                LayerContent::Rgba(rgba) => {
+                    if rgba.len() != byte_count {
+                        return Err(format!("Invalid RGBA size for layer {}", image.name));
+                    }
+                    (renderer.upload(rgba)?, pitch)
+                }
+                LayerContent::Krita(raster) => {
+                    let rgba = raster.decode(layer.cel.expect("visible Krita cel"))?;
+                    (renderer.upload(&rgba)?, pitch)
+                }
+                LayerContent::Svg(svg) => {
+                    let frame = layered_image::svg_layer(svg.clone(), CanvasSize { width, height });
+                    let (buffer, pitch) = render_svg(renderer, &frame, submissions)?;
+                    (buffer, pitch as u64)
+                }
+            };
+            sources
+                .layers
+                .insert(key, uploaded.clone(), uploaded.0.len());
+            uploaded
+        };
+        let clipping = if let Some((index, opacity)) = layer.clipping_base {
+            let (buffer, pitch) = base
+                .as_ref()
+                .filter(|(id, _, _)| *id == index)
+                .map(|(_, buffer, pitch)| (buffer, *pitch))
+                .ok_or("Layered image plan references a missing clipping base")?;
+            Some((buffer, pitch, opacity))
+        } else {
+            base = Some((layer.source, source.clone(), source_pitch));
+            None
+        };
         let mut args = renderer.arguments("composite_layered_image_layer")?;
-        args.set_buffer("source_buf", source)?
+        args.set_buffer("source_buf", &source)?
             .set_opt_buffer("clipping_base_buf", clipping.map(|(b, _, _)| b))?
-            .set_val("params.source_pitch", *source_pitch as u32)?
+            .set_val("params.source_pitch", source_pitch as u32)?
             .set_val(
                 "params.clipping_base_pitch",
                 clipping.map_or(0u32, |(_, p, _)| p as u32),

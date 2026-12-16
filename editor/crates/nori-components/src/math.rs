@@ -612,18 +612,3 @@ pub(crate) fn expand_segment(slots: &mut [Rect], index: usize, press: f32) {
         slots[index].max.x += growth;
     }
 }
-
-#[cfg(feature = "code-editor")]
-pub(crate) fn code_popup(view: Rect, anchor: Rect, size: Vec2, prefer_above: bool) -> Rect {
-    let gap = 4.;
-    let size = size.min(view.size());
-    let top = anchor.top() - gap - size.y;
-    let bottom = anchor.bottom() + gap;
-    let above = if prefer_above {
-        top >= view.top() || bottom + size.y > view.bottom()
-    } else {
-        bottom + size.y > view.bottom() && top >= view.top()
-    };
-    let pos = vec2(anchor.left(), if above { top } else { bottom });
-    Rect::from_min_size(pos.min(view.max - size).max(view.min), size)
-}

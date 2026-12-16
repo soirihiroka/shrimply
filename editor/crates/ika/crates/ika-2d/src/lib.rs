@@ -7,6 +7,15 @@ use lyon_tessellation::{
 };
 use std::cell::RefCell;
 
+/// Projected circle in local points, with straight sRGB color and source index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Disc {
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub color: [f32; 4],
+    pub index: usize,
+}
+
 thread_local! {
     static FILL_TESSELLATOR: RefCell<FillTessellator> = RefCell::new(FillTessellator::new());
     static STROKE_TESSELLATOR: RefCell<StrokeTessellator> = RefCell::new(StrokeTessellator::new());
@@ -174,6 +183,16 @@ pub fn ellipse(center: panko::Vec2, radius: panko::Vec2) -> Path {
 const FILL_TOLERANCE_PX: f32 = 0.025;
 
 pub fn fill_edges(path: &Path, scale: f32, limit: usize) -> Result<Vec<[f32; 4]>, String> {
+    path_edges(path, scale, limit, true)
+}
+
+/// Flatten a path at drawing tolerance, optionally closing open contours for filling.
+pub fn path_edges(
+    path: &Path,
+    scale: f32,
+    limit: usize,
+    close_open: bool,
+) -> Result<Vec<[f32; 4]>, String> {
     use lyon_path::PathEvent;
     let mut edges = Vec::new();
     for event in path
@@ -182,7 +201,7 @@ pub fn fill_edges(path: &Path, scale: f32, limit: usize) -> Result<Vec<[f32; 4]>
     {
         let (a, b) = match event {
             PathEvent::Line { from, to } => (from, to),
-            PathEvent::End { last, first, .. } => (last, first),
+            PathEvent::End { last, first, close } if close || close_open => (last, first),
             _ => continue,
         };
         if a != b {

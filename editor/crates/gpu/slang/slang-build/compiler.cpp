@@ -28,6 +28,7 @@ struct CompileRequest
     const char* const* entries;
     size_t entry_count;
     uint32_t precise_math;
+    const char* define;
 };
 
 static constexpr const char* SPIRV_PROFILE = "spirv_1_5";
@@ -262,11 +263,11 @@ static int compile(const CompileRequest& request)
     description.searchPaths = search_paths;
     description.targetCount = 1;
     description.targets = &target;
-    const slang::PreprocessorMacroDesc webgpu_macros[] = {{"SHRIMPLY_WEBGPU", "1"}};
+    const slang::PreprocessorMacroDesc webgpu_macros[] = {{"SHRIMPLY_WEBGPU", "1"}, {request.define, "1"}};
     if (request.target == Target::Wgsl)
     {
         description.preprocessorMacros = webgpu_macros;
-        description.preprocessorMacroCount = std::size(webgpu_macros);
+        description.preprocessorMacroCount = request.define ? 2 : 1;
     }
     Slang::ComPtr<slang::ISession> session;
     if (SLANG_FAILED(global_session->createSession(description, session.writeRef())))

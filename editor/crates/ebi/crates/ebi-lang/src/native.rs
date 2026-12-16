@@ -450,6 +450,10 @@ pub(crate) fn make_element(
         .map(text::parse_font_weight)
         .transpose()?;
     let geometry = match name {
+        "TracedPath" => Geometry::Polyline {
+            points: Arc::new(vec![a.element("target")?.position]),
+            width: positive(args, "width", 1.into())?,
+        },
         "Path" => {
             let start = a.vec2("start")?;
             let segments = math::path::parse(a.req("segments")?)?;
@@ -553,6 +557,7 @@ pub(crate) fn make_element_with_geometry(
         return Err("opacity must be in [0, 1]".into());
     }
     let default_align = if group { Align::Start } else { Align::Center };
+    let traced = name == "TracedPath";
     let mut layout = Layout {
         text: text::Layout {
             cursors: a
@@ -566,11 +571,15 @@ pub(crate) fn make_element_with_geometry(
         },
         x_align: a.enum_or("x_align", default_align)?,
         y_align: a.enum_or("y_align", default_align)?,
-        position_mode: a.parsed(
-            "position_mode",
-            PositionMode::default(),
-            PositionMode::parse,
-        )?,
+        position_mode: if traced {
+            PositionMode::Absolute
+        } else {
+            a.parsed(
+                "position_mode",
+                PositionMode::default(),
+                PositionMode::parse,
+            )?
+        },
         direction: a
             .opt_parsed("flex_direction", Direction::parse)?
             .or_else(|| (name == "Box").then_some(Direction::Column)),
@@ -591,7 +600,11 @@ pub(crate) fn make_element_with_geometry(
         align: a.enum_or("align", Align::Start)?,
         wrap: a.bool_or("wrap", false)?,
         stroke_style: paint::StrokeStyle::from_values(a.get("cap"), a.get("join"))?,
-        width: if name == "Path" {
+        trace: traced
+            .then(|| math::trace::Trace::read(a).map(Arc::new))
+            .transpose()?,
+        projected_anchor: traced,
+        width: if traced || name == "Path" {
             None
         } else {
             a.opt_number("width")?
@@ -659,6 +672,13 @@ pub(crate) fn make_element_with_geometry(
         horizontal: HorizontalTransform::default(),
         layout,
     };
+    if name == "Path" {
+        for (key, property) in [("progress", Property::Reveal), ("span", Property::PathSpan)] {
+            if let Some(value) = a.opt(key) {
+                element.set(property, value.clone())?;
+            }
+        }
+    }
     if matches!(
         element.geometry.as_ref(),
         Geometry::Box { .. } | Geometry::Media { .. }
@@ -696,10 +716,9 @@ pub(crate) fn projected_element(
     projection: math::projection::Plot,
     size: [f64; 2],
 ) -> Result<Value, String> {
-    let common = crate::prelude::element_parameters();
     let mut layout: imbl::OrdMap<String, Value> = args
         .iter()
-        .filter(|(key, _)| common.iter().any(|p| p.name == key.as_str()))
+        .filter(|(key, _)| crate::prelude::element_parameter_type(key).is_some())
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     for (key, size) in ["width", "height"].into_iter().zip(size) {
@@ -707,7 +726,7 @@ pub(crate) fn projected_element(
             .entry(key.into())
             .or_insert(Value::length(math::from_visual_f64(size)?));
     }
-    if matches!(projection, math::projection::Plot::Plane(_)) {
+    if !matches!(projection, math::projection::Plot::Scene(_)) {
         layout.remove("fill");
     }
     let mut root = overlay(&layout, context.module, context.identity, context.span)?;

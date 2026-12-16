@@ -577,6 +577,56 @@ impl Editor {
         animating
     }
 
+    /// Standalone canvas hosts lack the component tree that draws Nori's menu.
+    pub fn draw_completion(&mut self, canvas: &Canvas) -> Result<(), String> {
+        let previous = self.completion_popup.take();
+        if !self.focused() || self.find_focus || self.buffer.completion().is_none() {
+            return Ok(());
+        }
+        let caret = self.caret_rect();
+        let room = self.text_bounds();
+        let (items, selected) = self.buffer.completion().unwrap();
+        let style = self.theme.dropdown_style();
+        let row = style.row_height;
+        let available = (caret.top() - room.top()).max(room.bottom() - caret.bottom());
+        let count = (((available - 4.) / row) as usize).min(5).min(items.len());
+        if count == 0 || !room.contains(caret.center()) {
+            self.buffer.dismiss_completion();
+            return Ok(());
+        }
+        let first = super::first_choice(previous, selected, count, items.len());
+        let popup = super::code_popup(room, caret, Vec2::new(240., row * count as f32), false);
+        let theme = self.theme.colors;
+        let corners = Corners::Round(ROUNDING);
+        let bounds = ika_rect(popup);
+        canvas.rect(bounds, corners, theme.popover_bg);
+        fill_outline(canvas, popup, ROUNDING, theme.sidebar_border);
+        let _guard = save(canvas, Some((bounds, corners)), None);
+        for (i, item) in items[first..first + count].iter().enumerate() {
+            let top = popup.top() + i as f32 * row;
+            let fg = if first + i == selected {
+                fill(
+                    canvas,
+                    Rect::from_xywh(popup.left(), top, popup.width(), row),
+                    theme.accent_bg,
+                );
+                theme.accent_fg
+            } else {
+                theme.popover_fg
+            };
+            draw_label(canvas, &item.name, fg, theme, self.font_size, |l| {
+                Vec2::new(popup.left() + INSET, top + (row - l.height()) / 2.)
+            })?;
+        }
+        self.completion_popup = Some(super::CompletionPopup {
+            bounds: popup,
+            rows: popup,
+            first,
+            row_height: row,
+        });
+        Ok(())
+    }
+
     fn draw_gutter(
         &mut self,
         canvas: &Canvas,
@@ -809,19 +859,34 @@ impl Editor {
         Ok(())
     }
 
+    pub fn glyph_at(&mut self, x: f32, y: f32) -> Option<usize> {
+        self.display_glyph_offset_at_utf16(x, y - self.find_panel_height())
+    }
+
+    pub fn input_rect(&mut self, utf16: usize) -> Rect {
+        self.input_box(crate::byte_at_utf16(self.input_text(), utf16))
+    }
+
     pub fn caret_rect(&mut self) -> Rect {
+        self.input_box(self.active_core().caret)
+    }
+
+    fn input_box(&mut self, byte: usize) -> Rect {
         if self.find_focus {
             let (layout, origin) = self.active_query_layout();
-            caret_box(&layout, self.active_core().caret, CARET_WIDTH).translated(origin)
+            caret_box(&layout, byte, CARET_WIDTH).translated(origin)
         } else {
-            self.code_caret_rect()
+            self.code_box(byte)
                 .translated(Vec2::new(0., self.find_panel_height()))
         }
     }
 
     pub(super) fn code_caret_rect(&mut self) -> Rect {
+        self.code_box(self.buffer.core.caret)
+    }
+
+    fn code_box(&mut self, caret: usize) -> Rect {
         self.layout();
-        let caret = self.buffer.core.caret;
         let byte = self.buffer.display().offset_bytes(caret, false);
         caret_box(
             self.layout.as_ref().expect("editor layout"),

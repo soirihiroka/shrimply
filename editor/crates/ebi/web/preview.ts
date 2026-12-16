@@ -202,7 +202,7 @@ export function mountPreview(
     let renderer: Player | undefined;
     let seek: number | undefined;
     try {
-      if (!applied) setRenderStage("Starting WebGPU…");
+      if (!applied) setRenderStage("Starting graphics…");
       renderer = await preparePlayer();
       if (activeSignal.aborted || requested !== evaluation) return;
       const firstFrame = applied !== evaluation;
@@ -311,7 +311,7 @@ export function mountPreview(
           observer.observe(canvas);
           visibility.observe(canvas);
           dirtySize = true;
-          setStage("Restarting WebGPU…");
+          setStage("Restarting graphics…");
           return;
         }
       }
@@ -434,7 +434,7 @@ export function mountPreview(
     failed = false;
     recovering = false;
     status.textContent = "";
-    setStage(applied ? "Preparing graphics…" : "Starting WebGPU…");
+    setStage(applied ? "Preparing graphics…" : "Starting graphics…");
     schedule();
   }
 

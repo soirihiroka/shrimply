@@ -1,9 +1,9 @@
 use hashbrown::HashMap;
-use std::sync::Arc;
 
-use shrimply_asset::Asset;
+use shrimply_asset::AssetSnapshot;
 
-pub use kra_parser::LayerContent;
+use kra_parser::Opacity;
+pub use kra_parser::{Animation, Cel, LayerContent};
 pub use shrimply_render_core::LayerBlendMode as BlendMode;
 
 pub struct LayeredImage {
@@ -12,6 +12,7 @@ pub struct LayeredImage {
     pub layers: Vec<ImageLayer>,
     pub groups: Vec<LayerGroup>,
     pub entries: Vec<LayerEntry>,
+    pub animation: Option<Animation>,
 }
 
 pub struct ImageLayer {
@@ -20,7 +21,7 @@ pub struct ImageLayer {
     pub parent: Option<u32>,
     pub content: LayerContent,
     pub visible: bool,
-    pub opacity: u8,
+    pub opacity: Opacity,
     pub blend_mode: BlendMode,
     pub clipped: bool,
 }
@@ -31,7 +32,7 @@ pub struct LayerGroup {
     pub name: String,
     pub parent: Option<u32>,
     pub visible: bool,
-    pub opacity: u8,
+    pub opacity: Opacity,
 }
 
 #[derive(Clone, Debug)]
@@ -43,10 +44,8 @@ pub struct LayerEntry {
     pub group: bool,
 }
 
-pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
-    let asset = source.into();
-    let snapshot = asset.snapshot()?;
-    let bytes = snapshot.read()?;
+pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
+    let asset = snapshot.asset();
     let extension = asset
         .extension()
         .and_then(|e| e.to_str())
@@ -61,13 +60,13 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
                     name: g.name,
                     parent: g.parent,
                     visible: g.visible,
-                    opacity: g.opacity,
+                    opacity: Opacity::from(g.opacity),
                 })
                 .collect()
         };
     }
     let parsed = if extension.eq_ignore_ascii_case("psd") {
-        psd_parser::parse(&bytes).and_then(|doc| {
+        psd_parser::parse(&snapshot.read()?).and_then(|doc| {
             let groups = map_groups!(doc.groups);
             let layers = doc
                 .layers
@@ -79,47 +78,50 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
                         parent: l.parent,
                         content: LayerContent::Rgba(l.rgba),
                         visible: l.visible,
-                        opacity: l.opacity,
+                        opacity: l.opacity.into(),
                         blend_mode: parse_blend_mode(&l.blend_mode, true)?,
                         clipped: l.clipped,
                     })
                 })
                 .collect::<Result<_, String>>()?;
-            Ok(finalize(doc.width, doc.height, groups, layers, None))
+            Ok(finalize(doc.width, doc.height, groups, layers, None, None))
         })
     } else if extension.eq_ignore_ascii_case("kra") {
-        kra_parser::parse(&bytes).and_then(|doc| {
-            let groups = map_groups!(doc.groups);
-            let layers = doc
-                .layers
-                .into_iter()
-                .map(|l| {
-                    Ok(ImageLayer {
-                        path: String::new(),
-                        name: l.name,
-                        parent: l.parent,
-                        content: l.content,
-                        visible: l.visible,
-                        opacity: l.opacity,
-                        blend_mode: parse_blend_mode(&l.blend_mode, false)?,
-                        clipped: false,
+        kra_parser::parse_reader(snapshot.open_reader().map_err(|e| e.to_string())?).and_then(
+            |doc| {
+                let groups = map_groups!(doc.groups);
+                let layers = doc
+                    .layers
+                    .into_iter()
+                    .map(|l| {
+                        Ok(ImageLayer {
+                            path: String::new(),
+                            name: l.name,
+                            parent: l.parent,
+                            content: l.content,
+                            visible: l.visible,
+                            opacity: l.opacity,
+                            blend_mode: parse_blend_mode(&l.blend_mode, false)?,
+                            clipped: false,
+                        })
                     })
-                })
-                .collect::<Result<_, String>>()?;
-            Ok(finalize(
-                doc.width,
-                doc.height,
-                groups,
-                layers,
-                Some(&doc.nodes),
-            ))
-        })
+                    .collect::<Result<_, String>>()?;
+                Ok(finalize(
+                    doc.width,
+                    doc.height,
+                    groups,
+                    layers,
+                    Some(&doc.nodes),
+                    doc.animation,
+                ))
+            },
+        )
     } else {
         return Err(format!("unsupported layered image extension {extension:?}"));
     };
     let image = parsed.map_err(|error| format!("could not parse {}: {error}", asset.display()))?;
     snapshot.verify_current()?;
-    Ok(Arc::new(image))
+    Ok(image)
 }
 
 fn finalize(
@@ -128,6 +130,7 @@ fn finalize(
     mut groups: Vec<LayerGroup>,
     mut layers: Vec<ImageLayer>,
     nodes: Option<&[kra_parser::Node]>,
+    animation: Option<Animation>,
 ) -> LayeredImage {
     let group_by_id: HashMap<u32, usize> =
         groups.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
@@ -201,6 +204,7 @@ fn finalize(
         layers,
         groups,
         entries,
+        animation,
     }
 }
 

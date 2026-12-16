@@ -1,14 +1,18 @@
+mod animation;
+mod math;
+
+use animation::Channels;
+pub use animation::{Animation, Cel, Opacity, Raster};
 use std::borrow::Cow;
-use std::io::{BufRead, Cursor, Read};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Cursor, Read};
+use std::sync::{Arc, Mutex};
 
 use half::f16;
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use panko::{I64Vec2, IVec2, UVec2};
-use quick_xml::Reader;
-use quick_xml::XmlVersion;
-use quick_xml::events::{BytesStart, Event};
-use rayon::prelude::*;
+use roxmltree::Node as Element;
+use shrimply_asset::ReadSeek;
 use zip::ZipArchive;
 
 const TILE_WIDTH: usize = 64;
@@ -21,6 +25,7 @@ pub struct Document {
     pub layers: Vec<Layer>,
     pub groups: Vec<Group>,
     pub nodes: Vec<Node>,
+    pub animation: Option<Animation>,
 }
 
 pub struct Layer {
@@ -28,12 +33,13 @@ pub struct Layer {
     pub parent: Option<u32>,
     pub content: LayerContent,
     pub visible: bool,
-    pub opacity: u8,
+    pub opacity: Opacity,
     pub blend_mode: String,
 }
 
 pub enum LayerContent {
     Rgba(Vec<u8>),
+    Krita(Box<Raster>),
     Svg(Option<Arc<ika::svg::Svg>>),
 }
 
@@ -42,36 +48,13 @@ pub struct Group {
     pub name: String,
     pub parent: Option<u32>,
     pub visible: bool,
-    pub opacity: u8,
+    pub opacity: Opacity,
 }
 
 #[derive(Clone, Copy)]
 pub enum Node {
     Layer(usize),
     Group(u32),
-}
-
-struct LayerMetadata {
-    name: String,
-    filename: String,
-    vector: bool,
-    color_space: String,
-    profile_name: Option<String>,
-    position: IVec2,
-    parent: Option<u32>,
-    visible: bool,
-    opacity: u8,
-    blend_mode: String,
-}
-
-struct XmlDocument {
-    width: u32,
-    height: u32,
-    image_name: String,
-    profile_name: Option<String>,
-    layers: Vec<LayerMetadata>,
-    groups: Vec<Group>,
-    nodes: Vec<Node>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,24 +142,67 @@ impl PixelSpec {
     }
 }
 
+type Archive = ZipArchive<BufReader<Box<dyn ReadSeek>>>;
+
 pub fn parse(bytes: &[u8]) -> Result<Document, String> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    parse_reader(Box::new(Cursor::new(bytes.to_owned())))
+}
+
+pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
+    let shared = Arc::new(Mutex::new(
+        ZipArchive::new(BufReader::new(reader)).map_err(|e| e.to_string())?,
+    ));
+    let mut archive = shared.lock().expect("Krita archive lock poisoned");
     let maindoc = read_entry(&mut archive, "maindoc.xml")?;
-    let xml = parse_xml(&maindoc)?;
-    let pixels = (xml.width as usize)
-        .checked_mul(xml.height as usize)
-        .filter(|pixels| *pixels <= MAX_CANVAS_PIXELS)
-        .ok_or_else(|| format!("Krita canvas {}x{} is too large", xml.width, xml.height))?;
-    if xml.layers.iter().any(|layer| layer.vector) {
-        use ika::image::codecs::{MAX_PIXELS, validate_size};
-        validate_size([xml.width, xml.height], MAX_PIXELS)?;
-    }
-    let document_profile =
-        read_optional_entry(&mut archive, &format!("{}/annotations/icc", xml.image_name))?;
-    let mut layers = Vec::with_capacity(xml.layers.len());
-    for metadata in xml.layers {
-        let base = format!("{}/layers/{}", xml.image_name, metadata.filename);
-        let content = if metadata.vector {
+    let doc = xml(&maindoc)?;
+    let image = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("IMAGE"))
+        .ok_or("Krita document has no image")?;
+    let width = number(image, "width")?;
+    let height = number(image, "height")?;
+    let size = UVec2::new(width, height);
+    (width as usize)
+        .checked_mul(height as usize)
+        .filter(|pixels| (1..=MAX_CANVAS_PIXELS).contains(pixels))
+        .ok_or_else(|| format!("invalid Krita canvas {width}x{height}"))?;
+    let name = required(image, "name")?;
+    let directory = format!("{name}/layers");
+    let document_profile = read_optional_entry(&mut archive, &format!("{name}/annotations/icc"))?;
+    let mut layers = Vec::new();
+    let mut groups = Vec::new();
+    let mut nodes = Vec::new();
+    let mut parents = HashMap::new();
+    let mut last_key = None;
+    for node in image.descendants().filter(|n| n.has_tag_name("layer")) {
+        let kind = required(node, "nodetype")?;
+        if !matches!(kind, "grouplayer" | "paintlayer" | "shapelayer") {
+            continue;
+        }
+        let parent = node.ancestors().find_map(|n| parents.get(&n.id()).copied());
+        let name = required(node, "name")?.to_owned();
+        let visible = !matches!(node.attribute("visible"), Some("0" | "false"));
+        let channels = Channels::read(&mut archive, &directory, node)?;
+        last_key = last_key.max(channels.last_key());
+        let opacity = channels.opacity;
+        if kind == "grouplayer" {
+            let id = groups.len() as u32;
+            parents.insert(node.id(), id);
+            groups.push(Group {
+                id,
+                name,
+                parent,
+                visible,
+                opacity,
+            });
+            nodes.push(Node::Group(id));
+            continue;
+        }
+        let base = format!("{directory}/{}", required(node, "filename")?);
+        let content = if kind == "shapelayer" {
+            use ika::image::codecs::{MAX_PIXELS, validate_size};
+            validate_size([width, height], MAX_PIXELS)?;
             let svg = read_entry(&mut archive, &format!("{base}.shapelayer/content.svg"))?;
             if svg.iter().all(u8::is_ascii_whitespace) {
                 LayerContent::Svg(None)
@@ -184,69 +210,62 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
                 LayerContent::Svg(Some(Arc::new(ika::svg::Svg::parse(&svg)?)))
             }
         } else {
-            let spec = PixelSpec::parse(&metadata.color_space)?;
-            let stream = read_entry(&mut archive, &base)?;
-            let default_pixel = read_optional_entry(&mut archive, &format!("{base}.defaultpixel"))?
-                .unwrap_or_else(|| vec![0; spec.pixel_size()]);
-            if default_pixel.len() != spec.pixel_size() {
-                return Err(format!(
-                    "{} has a {} byte default pixel, expected {}",
-                    metadata.name,
-                    default_pixel.len(),
-                    spec.pixel_size(),
-                ));
-            }
-            let native = decode_tiles(
-                &stream,
-                UVec2::new(xml.width, xml.height),
-                metadata.position,
+            let attr = |key: &str| node.attribute(key).or_else(|| image.attribute(key));
+            let spec = PixelSpec::parse(attr("colorspacename").unwrap_or("RGBA"))?;
+            let profile = read_optional_entry(&mut archive, &format!("{base}.icc"))?;
+            let transform = color_transform(
                 spec,
-                &default_pixel,
-                pixels,
+                profile.as_deref().or(document_profile.as_deref()),
+                attr("profile"),
             )?;
-            let layer_profile = read_optional_entry(&mut archive, &format!("{base}.icc"))?;
-            let profile = layer_profile.as_deref().or(document_profile.as_deref());
-            LayerContent::Rgba(convert_to_rgba8(
-                &native,
+            let mut frames = channels.content;
+            if frames.is_empty() {
+                frames.insert(0, Cel::new(&archive, &base, position(node)?)?);
+            }
+            LayerContent::Krita(Box::new(Raster {
+                archive: shared.clone(),
+                size,
                 spec,
-                profile,
-                metadata
-                    .profile_name
-                    .as_deref()
-                    .or(xml.profile_name.as_deref()),
-            )?)
+                transform,
+                frames,
+            }))
         };
+        nodes.push(Node::Layer(layers.len()));
         layers.push(Layer {
-            name: metadata.name,
-            parent: metadata.parent,
+            name,
+            parent,
             content,
-            visible: metadata.visible,
-            opacity: metadata.opacity,
-            blend_mode: metadata.blend_mode,
+            visible,
+            opacity,
+            blend_mode: node.attribute("compositeop").unwrap_or("normal").to_owned(),
         });
     }
+    let animation = last_key
+        .map(|last| Animation::read(&mut archive, name, image, last))
+        .transpose()?;
     Ok(Document {
-        width: xml.width,
-        height: xml.height,
+        width,
+        height,
         layers,
-        groups: xml.groups,
-        nodes: xml.nodes,
+        groups,
+        nodes,
+        animation,
     })
 }
 
-fn read_entry(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
+fn read_entry(archive: &mut Archive, name: &str) -> Result<Vec<u8>, String> {
     read_optional_entry(archive, name)?.ok_or_else(|| format!("missing {name}"))
 }
 
-fn read_optional_entry(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-) -> Result<Option<Vec<u8>>, String> {
+fn read_optional_entry(archive: &mut Archive, name: &str) -> Result<Option<Vec<u8>>, String> {
     match archive.by_name(name) {
         Ok(mut file) => {
             let capacity =
                 usize::try_from(file.size()).map_err(|_| format!("{name} is too large"))?;
-            let mut bytes = Vec::with_capacity(capacity);
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(capacity)
+                .map_err(|e| e.to_string())?;
             file.read_to_end(&mut bytes)
                 .map_err(|error| format!("could not read {name}: {error}"))?;
             Ok(Some(bytes))
@@ -256,179 +275,47 @@ fn read_optional_entry(
     }
 }
 
-fn parse_xml(bytes: &[u8]) -> Result<XmlDocument, String> {
-    let xml = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-    let mut width = None;
-    let mut height = None;
-    let mut image_name = None;
-    let mut document_color_space = "RGBA".to_string();
-    let mut profile_name = None;
-    let mut layers = Vec::new();
-    let mut groups = Vec::new();
-    let mut nodes = Vec::new();
-    let mut scopes = Vec::<Option<u32>>::new();
-    loop {
-        let event = reader.read_event().map_err(|error| error.to_string())?;
-        let is_start = matches!(event, Event::Start(_));
-        match event {
-            Event::Start(element) if element.local_name().as_ref() == "IMAGE" => {
-                width = Some(parse_attribute(&element, "width", None)?);
-                height = Some(parse_attribute(&element, "height", None)?);
-                image_name = Some(required_attribute(&element, "name")?);
-                if let Some(value) = attribute(&element, "colorspacename")? {
-                    document_color_space = value;
-                }
-                profile_name = attribute(&element, "profile")?;
-            }
-            Event::Start(element) | Event::Empty(element)
-                if element.local_name().as_ref() == "layer" =>
-            {
-                let scope = parse_layer(
-                    &element,
-                    &document_color_space,
-                    &scopes,
-                    &mut layers,
-                    &mut groups,
-                    &mut nodes,
-                )?;
-                if is_start {
-                    scopes.push(scope);
-                }
-            }
-            Event::End(element) if element.local_name().as_ref() == "layer" => {
-                scopes.pop();
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(XmlDocument {
-        width: width.ok_or_else(|| "Krita document has no width".to_string())?,
-        height: height.ok_or_else(|| "Krita document has no height".to_string())?,
-        image_name: image_name.ok_or_else(|| "Krita document has no image name".to_string())?,
-        profile_name,
-        layers,
-        groups,
-        nodes,
-    })
-}
-
-fn parse_layer(
-    element: &BytesStart<'_>,
-    document_color_space: &str,
-    scopes: &[Option<u32>],
-    layers: &mut Vec<LayerMetadata>,
-    groups: &mut Vec<Group>,
-    nodes: &mut Vec<Node>,
-) -> Result<Option<u32>, String> {
-    let node_type = required_attribute(element, "nodetype")?;
-    if !matches!(
-        node_type.as_str(),
-        "grouplayer" | "paintlayer" | "shapelayer"
-    ) {
-        return Ok(None);
-    }
-    let parent = scopes.iter().rev().find_map(|scope| *scope);
-    let name = required_attribute(element, "name")?;
-    let visible = attribute(element, "visible")?.is_none_or(|v| v != "0" && v != "false");
-    let opacity = parse_attribute(element, "opacity", Some(u8::MAX))?;
-    if node_type == "grouplayer" {
-        let id = groups.len() as u32;
-        groups.push(Group {
-            id,
-            name,
-            parent,
-            visible,
-            opacity,
-        });
-        nodes.push(Node::Group(id));
-        return Ok(Some(id));
-    }
-    let index = layers.len();
-    layers.push(LayerMetadata {
-        name,
-        filename: required_attribute(element, "filename")?,
-        vector: node_type == "shapelayer",
-        color_space: attribute(element, "colorspacename")?
-            .unwrap_or_else(|| document_color_space.to_string()),
-        profile_name: attribute(element, "profile")?,
-        position: IVec2::new(
-            parse_attribute(element, "x", Some(0))?,
-            parse_attribute(element, "y", Some(0))?,
-        ),
-        parent,
-        visible,
-        opacity,
-        blend_mode: attribute(element, "compositeop")?.unwrap_or_else(|| "normal".to_string()),
-    });
-    nodes.push(Node::Layer(index));
-    Ok(None)
-}
-
-fn attribute(element: &BytesStart<'_>, key: &str) -> Result<Option<String>, String> {
-    for attribute in element.attributes().with_checks(false) {
-        let attribute = attribute.map_err(|error| error.to_string())?;
-        if attribute.key.local_name().as_ref() == key {
-            return attribute
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map(|value| Some(value.into_owned()))
-                .map_err(|error| error.to_string());
-        }
-    }
-    Ok(None)
-}
-
-fn required_attribute(element: &BytesStart<'_>, key: &str) -> Result<String, String> {
-    attribute(element, key)?.ok_or_else(|| {
-        format!(
-            "Krita XML element {} has no {} attribute",
-            element.local_name().as_ref(),
-            key,
-        )
-    })
-}
-
-fn parse_attribute<T: std::str::FromStr>(
-    element: &BytesStart<'_>,
-    key: &str,
-    default: Option<T>,
-) -> Result<T, String> {
-    let value = match default {
-        Some(default) => match attribute(element, key)? {
-            Some(value) => value,
-            None => return Ok(default),
+fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    // Krita writes a public DOCTYPE on the document and its XML sidecars.
+    roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
         },
-        None => required_attribute(element, key)?,
-    };
-    value
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn required<'a>(node: Element<'a, '_>, key: &str) -> Result<&'a str, String> {
+    node.attribute(key)
+        .ok_or_else(|| format!("Krita {} has no {key} attribute", node.tag_name().name()))
+}
+
+fn number<T: std::str::FromStr>(node: Element<'_, '_>, key: &str) -> Result<T, String> {
+    required(node, key)?
         .parse()
-        .map_err(|_| format!("invalid {key} attribute"))
+        .map_err(|_| format!("invalid Krita {key} attribute"))
+}
+
+fn position(node: Element<'_, '_>) -> Result<IVec2, String> {
+    let coordinate = |key| {
+        node.attribute(key)
+            .map(|_| number(node, key))
+            .unwrap_or(Ok(0))
+    };
+    Ok(IVec2::new(coordinate("x")?, coordinate("y")?))
 }
 
 fn decode_tiles(
-    bytes: &[u8],
-    size: UVec2,
+    mut cursor: impl BufRead,
+    raster: &Raster,
     offset: IVec2,
-    spec: PixelSpec,
     default_pixel: &[u8],
-    pixels: usize,
 ) -> Result<Vec<u8>, String> {
-    let pixel_size = spec.pixel_size();
-    let total_bytes = pixels
-        .checked_mul(pixel_size)
-        .ok_or_else(|| "Krita layer is too large".to_string())?;
-    let mut native = if default_pixel.iter().all(|&b| b == 0) {
-        vec![0; total_bytes]
-    } else {
-        let mut buf = Vec::with_capacity(total_bytes);
-        for _ in 0..pixels {
-            buf.extend_from_slice(default_pixel);
-        }
-        buf
-    };
-    let mut cursor = Cursor::new(bytes);
+    let size = raster.size;
+    let pixel_size = raster.spec.pixel_size();
     read_header(&mut cursor, "VERSION", Some("2"))?;
     read_header(&mut cursor, "TILEWIDTH", Some(&TILE_WIDTH.to_string()))?;
     read_header(&mut cursor, "TILEHEIGHT", Some(&TILE_HEIGHT.to_string()))?;
@@ -436,6 +323,17 @@ fn decode_tiles(
     let tile_count = read_header(&mut cursor, "DATA", None)?
         .parse::<usize>()
         .map_err(|_| "invalid Krita tile count".to_string())?;
+    // Convert only the stored tiles and the default pixel. Never allocate a
+    // second canvas in the source color space, even for 32-bit float layers.
+    let mut background = [0; 4];
+    raster.convert(default_pixel, &mut background)?;
+    let pixels = size.x as usize * size.y as usize;
+    let mut canvas = if background == [0; 4] {
+        vec![0; pixels * 4]
+    } else {
+        background.repeat(pixels)
+    };
+    let mut rgba = vec![0; TILE_WIDTH * TILE_HEIGHT * 4];
     let tile_bytes = TILE_WIDTH * TILE_HEIGHT * pixel_size;
     let mut header = String::new();
     let mut payload = Vec::new();
@@ -485,19 +383,22 @@ fn decode_tiles(
             }
             flag => return Err(format!("unknown Krita tile compression flag {flag}")),
         };
+        raster.convert(tile_slice, &mut rgba)?;
         copy_tile(
-            &mut native,
+            &mut canvas,
             size,
-            pixel_size,
             tile_position.as_i64vec2() + offset.as_i64vec2(),
-            tile_slice,
+            &rgba,
         );
     }
-    Ok(native)
+    if !cursor.fill_buf().map_err(|e| e.to_string())?.is_empty() {
+        return Err("trailing Krita tile data".into());
+    }
+    Ok(canvas)
 }
 
 fn read_header(
-    cursor: &mut Cursor<&[u8]>,
+    cursor: &mut impl BufRead,
     key: &str,
     expected: Option<&str>,
 ) -> Result<String, String> {
@@ -527,43 +428,48 @@ fn delinearize_into(linear: &[u8], pixel_size: usize, out: &mut [u8]) {
     }
 }
 
-fn copy_tile(
-    canvas: &mut [u8],
-    canvas_size: UVec2,
-    pixel_size: usize,
-    tile_position: I64Vec2,
-    tile: &[u8],
-) {
+fn copy_tile(canvas: &mut [u8], canvas_size: UVec2, tile_position: I64Vec2, tile: &[u8]) {
     let x_start = (-tile_position.x).clamp(0, TILE_WIDTH as i64) as usize;
     let x_end = (i64::from(canvas_size.x) - tile_position.x).clamp(0, TILE_WIDTH as i64) as usize;
     if x_start >= x_end {
         return;
     }
-    let copy_bytes = (x_end - x_start) * pixel_size;
+    let copy_bytes = (x_end - x_start) * 4;
     let dst_x = (tile_position.x + x_start as i64) as usize;
     for row in 0..TILE_HEIGHT {
         let y = tile_position.y + row as i64;
         if !(0..i64::from(canvas_size.y)).contains(&y) {
             continue;
         }
-        let src = (row * TILE_WIDTH + x_start) * pixel_size;
-        let dst = (y as usize * canvas_size.x as usize + dst_x) * pixel_size;
+        let src = (row * TILE_WIDTH + x_start) * 4;
+        let dst = (y as usize * canvas_size.x as usize + dst_x) * 4;
         canvas[dst..dst + copy_bytes].copy_from_slice(&tile[src..src + copy_bytes]);
     }
 }
 
-fn convert_to_rgba8(
-    native: &[u8],
+impl Raster {
+    fn convert(&self, native: &[u8], rgba: &mut [u8]) -> Result<(), String> {
+        let source = normalize_u8(native, self.spec)?;
+        if let Some(transform) = &self.transform {
+            transform
+                .transform(&source, rgba)
+                .map_err(|e| format!("ICC transform failed: {e:?}"))?;
+        } else {
+            for (&gray, pixel) in source.iter().zip(rgba.as_chunks_mut::<4>().0) {
+                *pixel = [gray, gray, gray, u8::MAX];
+            }
+        }
+        Ok(())
+    }
+}
+
+fn color_transform(
     spec: PixelSpec,
     profile: Option<&[u8]>,
     profile_name: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let source = normalize_u8(native, spec)?;
+) -> Result<Option<Arc<moxcms::Transform8BitExecutor>>, String> {
     if spec.model == Model::Alpha {
-        return Ok(source
-            .iter()
-            .flat_map(|&gray| [gray, gray, gray, u8::MAX])
-            .collect());
+        return Ok(None);
     }
     let source_profile = if let Some(profile) = profile {
         ColorProfile::new_from_slice(profile)
@@ -593,12 +499,7 @@ fn convert_to_rgba8(
             TransformOptions::default(),
         )
         .map_err(|error| format!("could not create ICC transform: {error:?}"))?;
-    let pixel_count = native.len() / spec.pixel_size();
-    let mut rgba = vec![0; pixel_count * 4];
-    transform
-        .transform(&source, &mut rgba)
-        .map_err(|error| format!("ICC transform failed: {error:?}"))?;
-    Ok(rgba)
+    Ok(Some(transform))
 }
 
 fn normalize_u8(native: &[u8], spec: PixelSpec) -> Result<Cow<'_, [u8]>, String> {
@@ -612,8 +513,8 @@ fn normalize_u8(native: &[u8], spec: PixelSpec) -> Result<Cow<'_, [u8]>, String>
     let channels = spec.channels();
     let blue_first = spec.blue_first();
     output
-        .par_chunks_mut(channels)
-        .zip(native.par_chunks_exact(spec.pixel_size()))
+        .chunks_mut(channels)
+        .zip(native.chunks_exact(spec.pixel_size()))
         .for_each(|(out, pixel)| {
             for (channel, dst) in out.iter_mut().enumerate() {
                 let offset = channel * spec.bytes_per_channel();

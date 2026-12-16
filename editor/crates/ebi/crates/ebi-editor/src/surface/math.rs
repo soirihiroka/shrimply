@@ -1,4 +1,5 @@
 use ika::draw::{Path, Point};
+use panko::Vec2;
 use panko_geometry::Rect;
 
 /// Monaco's diagnostic pattern is a 45° zigzag in a 6 × 3 logical pixel tile.
@@ -30,4 +31,30 @@ pub(super) fn squiggle(line: Rect, viewport: Rect) -> Option<(Rect, Path)> {
         Rect::from_xywh(left, top, right - left, HEIGHT),
         path.build(),
     ))
+}
+
+pub fn code_popup(view: Rect, anchor: Rect, size: Vec2, prefer_above: bool) -> Rect {
+    let gap = 4.;
+    let size = size.min(view.size());
+    let top = anchor.top() - gap - size.y;
+    let bottom = anchor.bottom() + gap;
+    let above = if prefer_above {
+        top >= view.top() || bottom + size.y > view.bottom()
+    } else {
+        bottom + size.y > view.bottom() && top >= view.top()
+    };
+    let pos = Vec2::new(anchor.left(), if above { top } else { bottom });
+    Rect::from_min_size(pos.min(view.max - size).max(view.min), size)
+}
+
+pub fn first_choice(
+    previous: Option<super::CompletionPopup>,
+    selected: usize,
+    count: usize,
+    len: usize,
+) -> usize {
+    previous.map_or(0, |menu| menu.first).clamp(
+        selected.saturating_sub(count - 1),
+        selected.min(len - count),
+    )
 }

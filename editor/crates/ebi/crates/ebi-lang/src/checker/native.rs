@@ -94,6 +94,38 @@ impl Checker<'_> {
             return Ok(Type::Data);
         }
         let ordered = self.builtin_arguments(args, builtin, expr.span)?;
+        if name == "wait_until" {
+            if self.checked.mode == ModuleMode::Import
+                || self
+                    .reflection_names
+                    .get(&expr.span.start)
+                    .map(String::as_str)
+                    != Some(name)
+            {
+                return self.fail(
+                    "S113",
+                    "wait_until must be a top-level statement in the entry module",
+                    expr.span,
+                );
+            }
+            let ExprKind::String(label) = &ordered[0].expect("required cue name").kind else {
+                return self.fail("S113", "wait_until requires a literal name", expr.span);
+            };
+            if label.trim() != label || label.chars().count() > 128 {
+                return self.fail(
+                    "S113",
+                    "cue names allow up to 128 characters without surrounding spaces",
+                    expr.span,
+                );
+            }
+            let declaration = ebi_core::reflection::Options {
+                key: Some(format!("cue.{label}")),
+                label: Some(label.clone()),
+            }
+            .resolve(self.source, name, Type::duration(), expr.span)
+            .map_err(self.err("S113", expr.span))?;
+            self.checked.reflected.insert(expr.span.start, declaration);
+        }
         let cast = ebi_core::math::cast::Cast::function(name).map(|(cast, _)| cast);
         let mut actuals = Vec::with_capacity(ordered.len());
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {

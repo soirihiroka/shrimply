@@ -5,6 +5,7 @@ mod menu;
 pub use menu::*;
 pub mod audio_selection;
 pub mod caption_speech;
+mod cues;
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recording;

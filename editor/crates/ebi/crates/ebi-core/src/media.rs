@@ -27,6 +27,13 @@ pub enum Fit {
     Contain,
 }
 
+/// A path through the normalized SVG tree, relative to its document root.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SvgPart {
+    pub path: Box<[usize]>,
+    pub exclude: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Encoded(Arc<Vec<u8>>),

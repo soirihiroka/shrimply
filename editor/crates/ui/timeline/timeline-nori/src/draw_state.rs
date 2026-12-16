@@ -132,6 +132,7 @@ pub(crate) struct WaveformBatch {
 
 #[derive(Clone, Copy)]
 pub struct TimelineDraw<'a> {
+    pub(crate) cue: Option<(uuid::Uuid, usize, Time)>,
     pub scratch: nori_ui::frame::FrameScratch<'a>,
     pub(crate) batch: &'a std::cell::RefCell<WaveformBatch>,
     pub painter: &'a Painter<'a>,

@@ -4,10 +4,13 @@ use crate::{
     canvas::{Affine2, FontId, Rect, Vec2, vec2},
     text_entry::CursorTimer,
 };
-use ebi_editor::utf16_at_byte;
 pub use ebi_editor::{
     Command,
     surface::{Editor, Language},
+};
+use ebi_editor::{
+    surface::{code_popup, first_choice},
+    utf16_at_byte,
 };
 use nori_input::{Key, KeyState, KeyboardEvent, PointerInput, TouchPhase};
 use std::hash::Hash;
@@ -415,7 +418,7 @@ impl CodeEditor {
                     width.max(style.minimum_width).min(360.),
                     2. * pad + row * count as f32,
                 );
-                let popup = crate::math::code_popup(room, caret, size, false);
+                let popup = code_popup(room, caret, size, false);
                 let rows = crate::math::inset_xy(popup, pad, pad);
 
                 let hits = rows.translated(-bounds.min);
@@ -702,7 +705,7 @@ impl CodeEditor {
             };
             Rect::from_min_size(vec2(x, menu.top().min(room.bottom() - size.y)), size)
         } else {
-            crate::math::code_popup(room, anchor, size, true)
+            code_popup(room, anchor, size, true)
         };
         ui.menu_surface(popup, None, None, &style);
         let mut content = crate::math::inset_xy(popup, pad.x, pad.y);
@@ -766,18 +769,6 @@ fn menu_row<A: Copy + Eq + Hash>(
         color = fg;
     }
     color
-}
-
-fn first_choice(
-    previous: Option<ebi_editor::surface::CompletionPopup>,
-    selected: usize,
-    count: usize,
-    len: usize,
-) -> usize {
-    previous.map_or(0, |menu| menu.first).clamp(
-        selected.saturating_sub(count - 1),
-        selected.min(len - count),
-    )
 }
 
 fn page_choice(

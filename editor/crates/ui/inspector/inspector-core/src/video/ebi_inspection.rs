@@ -238,6 +238,7 @@ impl Node {
         }
         let (label, detail, children) = match animation.node.as_ref() {
             plan::Node::Hold(duration) => ("Wait", duration.map(|t| format!("{t}s")), Vec::new()),
+            plan::Node::WaitUntil(at) => ("Wait until", Some(format!("{at}s")), Vec::new()),
             plan::Node::Element(el) => return Self::element(el, Vec::new()),
             plan::Node::Container(cs) => ("Sequence", None, actions(cs).collect()),
             plan::Node::Effect { effect, children } => (

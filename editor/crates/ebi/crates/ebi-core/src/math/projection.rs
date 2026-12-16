@@ -1,5 +1,6 @@
 //! Project plot primitives into the same native geometry used by other Ebi elements.
 pub mod native;
+mod warp;
 use super::chart::{
     coordinates::{self, Axis},
     plot::MAX_POINTS,
@@ -13,6 +14,7 @@ use imbl::{OrdMap, Vector};
 use panko::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
+pub use warp::Warp;
 
 const NUM: Type = Type::Numeric(Unit::Number);
 const LEN: Type = Type::Numeric(Unit::Length);
@@ -51,6 +53,57 @@ pub fn read_vector<const N: usize>(value: &Value, unit: Unit) -> Result<[f64; N]
     Ok(values)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MarkerStyles {
+    pub colors: Option<Arc<[crate::Color]>>,
+    pub radii: Option<Arc<[Fraction]>>,
+}
+
+impl MarkerStyles {
+    pub fn read(a: Args<'_>, count: usize) -> Result<Self, String> {
+        let colors = a.opt_list("colors")?;
+        let radii = a.opt_list("radii")?;
+        if radii.is_some() && a.opt("radius").is_some() {
+            return Err("Scatter accepts radius or radii, not both".into());
+        }
+        if [colors, radii]
+            .into_iter()
+            .flatten()
+            .any(|list| list.len() != count)
+        {
+            return Err("Scatter colors and radii require one entry per data row".into());
+        }
+        Ok(Self {
+            colors: colors
+                .map(|list| {
+                    list.iter()
+                        .map(|v| v.color().cloned())
+                        .collect::<Result<Arc<[_]>, String>>()
+                })
+                .transpose()?,
+            radii: radii
+                .map(|list| {
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let n = v.number()?;
+                            if n.unit != Unit::Length
+                                || n.value <= 0.into()
+                                || !super::finite(&n.value)
+                            {
+                                return Err(format!(
+                                    "Scatter radius {i} must be finite and positive"
+                                ));
+                            }
+                            Ok(n.value)
+                        })
+                        .collect::<Result<Arc<[_]>, String>>()
+                })
+                .transpose()?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plane {
     pub axes: [Axis; 2],
@@ -58,14 +111,59 @@ pub struct Plane {
     pub breaks: Arc<Vec<f64>>,
     pub lines: bool,
     pub dots: bool,
+    #[serde(default)]
+    pub styles: MarkerStyles,
+    #[serde(skip)]
+    pub discs: Option<DiscBatch>,
     pub radius: Fraction,
     pub width: Fraction,
     pub paint: Paint,
     pub limit: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiscBatch {
+    pub points: Arc<[ika::draw::Disc]>,
+    pub bounds: Option<[f32; 4]>,
+}
+
+impl DiscBatch {
+    fn new(discs: Vec<ika::draw::Disc>) -> Self {
+        let bounds = discs
+            .iter()
+            .map(|d| {
+                let [x, y] = d.center;
+                [x - d.radius, y - d.radius, x + d.radius, y + d.radius]
+            })
+            .reduce(|[l, t, r, b], [x, y, u, v]| [l.min(x), t.min(y), r.max(u), b.max(v)]);
+        Self {
+            points: discs.into(),
+            bounds,
+        }
+    }
+}
+
 impl Plane {
-    pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
+    fn batch(&self) -> bool {
+        self.dots && (self.styles.colors.is_some() || matches!(self.paint, Paint::Solid(_)))
+    }
+
+    pub fn marker(&self, root: &Element, index: usize, position: [f64; 2]) -> Element {
+        let radius = self.styles.radii.as_ref().map_or(self.radius, |r| r[index]);
+        let paint = self.styles.colors.as_ref().map_or_else(
+            || self.paint.clone(),
+            |colors| Paint::Solid(colors[index].clone()),
+        );
+        child(
+            root,
+            format!("point/{index}"),
+            Arc::new(Geometry::Circle { radius }),
+            position,
+            paint,
+        )
+    }
+
+    fn children(&mut self, root: &Element) -> Result<Vector<Element>, String> {
         let bounds = self.axes.map(|axis| {
             let [a, b] = axis.span();
             [a.min(b), a.max(b)]
@@ -84,38 +182,71 @@ impl Plane {
                     .flatten()
             });
             for (i, path) in coordinates::paths(segments).into_iter().enumerate() {
-                let geom = Arc::new(Geometry::Polyline {
-                    points: Arc::new(path.into_iter().map(point).collect()),
-                    width: self.width,
-                });
-                children.push_back(child(
+                children.push_back(polyline(
                     root,
-                    format!("curve/{i}"),
-                    geom,
-                    [0.; 2],
+                    i,
+                    path.into_iter().map(point).collect(),
+                    self.width,
                     self.paint.clone(),
                 ));
             }
         }
+        self.discs = None;
         if self.dots {
-            let marker = root.geometry.children().into_iter().flatten()
-                .find(|c| matches!(c.geometry.as_ref(), Geometry::Circle { radius } if *radius == self.radius))
-                .map_or_else(|| Arc::new(Geometry::Circle { radius: self.radius }), |c| c.geometry.clone());
+            if self
+                .styles
+                .radii
+                .as_ref()
+                .is_some_and(|s| s.len() != points.len())
+                || self
+                    .styles
+                    .colors
+                    .as_ref()
+                    .is_some_and(|s| s.len() != points.len())
+            {
+                return Err("Scatter colors and radii require one entry per data row".into());
+            }
+            let mut discs = self.batch().then(|| Vec::with_capacity(points.len()));
+            let base = match &self.paint {
+                Paint::Solid(color) => Some(color.srgba()?),
+                _ => None,
+            };
+            let common = super::to_f64(self.radius)? as f32;
             for (i, &pos) in points.iter().enumerate() {
-                if pos
+                if !pos
                     .iter()
                     .zip(bounds)
                     .all(|(v, [lo, hi])| (lo..=hi).contains(v))
                 {
-                    children.push_back(child(
-                        root,
-                        format!("point/{i}"),
-                        marker.clone(),
-                        pos,
-                        self.paint.clone(),
-                    ));
+                    continue;
+                }
+                if let Some(batch) = &mut discs {
+                    let color = match &self.styles.colors {
+                        Some(colors) => colors[i].srgba()?,
+                        None => base.expect("solid markers"),
+                    };
+                    let radius = match &self.styles.radii {
+                        Some(radii) => super::to_f64(radii[i])? as f32,
+                        None => common,
+                    };
+                    let center = pos.map(|v| v as f32);
+                    if !radius.is_finite() || radius <= 0. || !center.iter().all(|x| x.is_finite())
+                    {
+                        return Err("Scatter marker exceeds rendering range".into());
+                    }
+                    if color[3] > 0. {
+                        batch.push(ika::draw::Disc {
+                            center,
+                            radius,
+                            color,
+                            index: i,
+                        });
+                    }
+                } else {
+                    children.push_back(self.marker(root, i, pos));
                 }
             }
+            self.discs = discs.map(DiscBatch::new);
         }
         check_elements(children.len(), self.limit)?;
         Ok(children)
@@ -134,6 +265,26 @@ fn check_elements(count: usize, limit: usize) -> Result<(), String> {
 
 fn point(values: [f64; 2]) -> Vec2 {
     Vec2::length(values[0], values[1])
+}
+
+fn polyline(
+    root: &Element,
+    index: usize,
+    points: Vec<Vec2>,
+    width: Fraction,
+    paint: Paint,
+) -> Element {
+    let geometry = Geometry::Polyline {
+        points: Arc::new(points),
+        width,
+    };
+    child(
+        root,
+        format!("curve/{index}"),
+        Arc::new(geometry),
+        [0.; 2],
+        paint,
+    )
 }
 
 fn child(
@@ -1168,11 +1319,15 @@ fn depth_plane(points: &[[f64; 2]], depths: &[f64]) -> Option<[f32; 3]> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Plot {
     Plane(Box<Plane>),
+    Warp(Box<Warp>),
     Scene(Scene),
 }
 
 impl Plot {
-    pub(crate) fn needs_depth(&self, root: &Element) -> bool {
+    pub(crate) fn needs_projection(&self, root: &Element) -> bool {
+        if let Self::Plane(p) = self {
+            return p.batch() && p.discs.is_none();
+        }
         matches!(self, Self::Scene(_))
             && root
                 .geometry
@@ -1181,12 +1336,13 @@ impl Plot {
                 .is_some_and(|c| c.layout.spatial_depth.is_none())
     }
 
-    pub fn update(root: &mut Element, plot: Self) -> Result<(), String> {
-        if root.layout.plot.as_deref() == Some(&plot) && !plot.needs_depth(root) {
+    pub fn update(root: &mut Element, mut plot: Self) -> Result<(), String> {
+        if root.layout.plot.as_deref() == Some(&plot) && !plot.needs_projection(root) {
             return Ok(());
         }
-        let projected = match &plot {
+        let projected = match &mut plot {
             Self::Plane(plane) => plane.children(root)?,
+            Self::Warp(warp) => warp.children(root),
             Self::Scene(scene) => scene.children(root)?,
         };
         let Geometry::Box { children, .. } = Arc::make_mut(&mut root.geometry) else {
@@ -1201,7 +1357,7 @@ impl Plot {
         use crate::scene::Property::*;
         Some(match property {
             PlotCamera => Camera::ty(),
-            PlotDepth => NUM,
+            PlotDepth | PlotProgress => NUM,
             PlotSeries => Type::list(Series::input_type()),
             PlotPoints => points_type(2, Unit::Number),
             PlotPaint => Paint::ty(),
@@ -1222,6 +1378,9 @@ impl Plot {
                     .collect::<Result<Vec<_>, _>>()?
                     .into(),
             )),
+            (Some(Self::Warp(w)), PlotProgress) => Value::approx(w.progress, Unit::Number),
+            (Some(Self::Warp(w)), PlotPaint) => Ok(w.paint.value()),
+            (Some(Self::Warp(w)), PlotStrokeWidth) => Ok(Value::length(w.width)),
             (Some(Self::Plane(p)), PlotPoints) => vector_list(&p.points, Unit::Number),
             (Some(Self::Plane(p)), PlotPaint) => Ok(p.paint.value()),
             (Some(Self::Plane(p)), PlotRadius) => Ok(Value::length(p.radius)),
@@ -1259,16 +1418,25 @@ impl Plot {
             }
             (Self::Scene(s), PlotSeries) => s.series = Scene::read_series(&value, s.limit)?,
             (Self::Plane(p), PlotPoints) => p.points = Arc::new(read_points(&value, Unit::Number)?),
+            (Self::Warp(w), PlotProgress) => {
+                let t = crate::math::to_f64(value.number()?.value)?;
+                if !(0. ..=1.).contains(&t) {
+                    return Err("deformation progress must be in [0, 1]".into());
+                }
+                w.progress = t;
+            }
+            (Self::Warp(w), PlotPaint) => w.paint = Paint::from_value(&value)?,
             (Self::Plane(p), PlotPaint) => p.paint = Paint::from_value(&value)?,
-            (Self::Plane(p), PlotRadius | PlotStrokeWidth) => {
+            (plot, PlotRadius | PlotStrokeWidth) => {
                 let length = value.number()?.value;
                 if length <= Fraction::from(0) {
                     return Err("plot dot radius and stroke width must be positive".into());
                 }
-                if property == PlotRadius {
-                    p.radius = length;
-                } else {
-                    p.width = length;
+                match plot {
+                    Self::Plane(p) if property == PlotRadius => p.radius = length,
+                    Self::Plane(p) => p.width = length,
+                    Self::Warp(w) if property == PlotStrokeWidth => w.width = length,
+                    _ => return Err(format!("plot does not have property {property:?}")),
                 }
             }
             _ => return Err(format!("plot does not have property {property:?}")),
@@ -1278,7 +1446,16 @@ impl Plot {
 
     pub fn source_bytes(&self) -> usize {
         match self {
-            Self::Plane(p) => std::mem::size_of_val(p.points.as_slice()),
+            Self::Warp(w) => w.source_bytes(),
+            Self::Plane(p) => {
+                size_of_val(p.points.as_slice())
+                    + size_of_val(p.breaks.as_slice())
+                    + p.styles.colors.as_deref().map_or(0, size_of_val)
+                    + p.styles.radii.as_deref().map_or(0, size_of_val)
+                    + p.discs
+                        .as_ref()
+                        .map_or(0, |d| size_of_val(d.points.as_ref()))
+            }
             Self::Scene(s) => {
                 std::mem::size_of_val(s.series.as_slice())
                     + s.series
@@ -1310,13 +1487,10 @@ pub fn vector_list<const N: usize>(points: &[[f64; N]], unit: Unit) -> Result<Va
         .map(Value::List)
 }
 
-pub(super) fn output_vector(
-    values: impl IntoIterator<Item = f64>,
-    unit: Unit,
-) -> Result<Value, String> {
+pub fn output_vector(values: impl IntoIterator<Item = f64>, unit: Unit) -> Result<Value, String> {
     values
         .into_iter()
-        .map(|v| Value::approx(v, unit))
+        .map(|v| Ok(Value::num(super::from_visual_f64(v)?, unit)))
         .collect::<Result<crate::List, String>>()
         .map(Value::List)
 }

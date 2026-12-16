@@ -5,6 +5,8 @@ use imbl::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 
+pub mod chart;
+
 pub type CellId = u64;
 pub type NodeId = usize;
 pub const MAX_REACTIVE_NODES: usize = 65_536;
@@ -15,6 +17,8 @@ pub const MAX_REACTIVE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
+    SampleInput(usize),
+    Chart(Arc<chart::Chart>),
     Constant(Value),
     Cell(CellId),
     Unary {
@@ -67,7 +71,13 @@ pub enum Node {
 impl Node {
     fn visit_children(&self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Constant(_) | Self::Cell(_) => {}
+            Self::Constant(_) | Self::Cell(_) | Self::SampleInput(_) => {}
+            Self::Chart(chart) => chart
+                .arguments
+                .values()
+                .chain(chart.callbacks.values())
+                .copied()
+                .for_each(visit),
             Self::Unary { value, .. }
             | Self::Seconds(value)
             | Self::Coerce { value, .. }
@@ -105,6 +115,8 @@ impl Node {
     fn same_shape(&self, other: &Self) -> bool {
         use crate::TemplatePart::{Hole, Text};
         match (self, other) {
+            (Self::SampleInput(a), Self::SampleInput(b)) => a == b,
+            (Self::Chart(a), Self::Chart(b)) => a == b,
             (Self::Unary { op: a, .. }, Self::Unary { op: b, .. })
             | (Self::Binary { op: a, .. }, Self::Binary { op: b, .. })
             | (Self::Field { name: a, .. }, Self::Field { name: b, .. }) => a == b,
@@ -509,6 +521,7 @@ impl ReactiveGraph {
         let from = self.sample_cell(id, start)?;
         let track = Track {
             curve,
+            morph: None,
             interpolation: interval.interpolation,
             cycle,
             start,
@@ -727,6 +740,11 @@ impl ReactiveGraph {
             time,
             values: vec![None; self.nodes.len().div_ceil(SAMPLE_PAGE_SIZE)],
             evaluated: 0,
+            inputs: Vec::new(),
+            scratch: Vec::new(),
+            history: Vec::new(),
+            historical: false,
+            history_work: 0,
             native_work: 0,
             texture_bytes: self.native_byte_limit,
             texture_items: MAX_REACTIVE_NODES,
@@ -760,6 +778,8 @@ impl ReactiveGraph {
         }
         let depth = child_depth + 1;
         let ty = match operation {
+            Node::SampleInput(_) => Type::number(),
+            Node::Chart(chart) => chart.check(self)?,
             Node::Constant(value) => leaf_type(value)?,
             Node::Cell(id) => {
                 let cell = self
@@ -1059,6 +1079,16 @@ impl ReactiveGraph {
 fn node_bytes(node: &Node) -> Result<usize, String> {
     Ok(size_of::<Expression>()
         + match node {
+            Node::Chart(chart) => {
+                size_of::<chart::Chart>()
+                    + chart.name.len()
+                    + chart
+                        .arguments
+                        .keys()
+                        .chain(chart.callbacks.keys())
+                        .map(|s| size_of::<(String, NodeId)>() + s.len())
+                        .sum::<usize>()
+            }
             Node::Constant(v) => state_value_bytes(&v.ty(), v)?,
             Node::Unary { op, .. } | Node::Binary { op, .. } => op.len(),
             Node::Math { name, args } => name.len() + args.len() * size_of::<NodeId>(),
@@ -1092,6 +1122,11 @@ pub struct Sampler<'a> {
     time: Fraction,
     values: Vec<Option<Box<[Option<Value>]>>>,
     evaluated: usize,
+    inputs: Vec<Value>,
+    scratch: Vec<NodeId>,
+    history: Vec<Option<Box<[Option<Value>]>>>,
+    historical: bool,
+    history_work: usize,
     native_work: usize,
     texture_bytes: usize,
     texture_items: usize,
@@ -1161,6 +1196,35 @@ impl Sampler<'_> {
         Ok(Some(asset))
     }
 
+    // Historical positions share a second sparse memo for the entire frame. The current
+    // sample stays intact, and all times use the same native work and texture budgets.
+    pub(crate) fn historical_value(&mut self, id: NodeId, time: Fraction) -> Result<Value, String> {
+        if time == self.time {
+            return self.value(id);
+        }
+        if self.history.is_empty() {
+            self.history.resize_with(self.values.len(), || None);
+        }
+        let current = std::mem::replace(&mut self.time, time);
+        std::mem::swap(&mut self.values, &mut self.history);
+        self.historical = true;
+        let result = self.scratch_value(id);
+        self.historical = false;
+        std::mem::swap(&mut self.values, &mut self.history);
+        self.time = current;
+        result
+    }
+
+    fn scratch_value(&mut self, root: NodeId) -> Result<Value, String> {
+        let result = self.value(root);
+        for id in self.scratch.drain(..) {
+            if let Some(page) = &mut self.values[id / SAMPLE_PAGE_SIZE] {
+                page[id % SAMPLE_PAGE_SIZE] = None;
+            }
+        }
+        result
+    }
+
     pub fn value(&mut self, id: NodeId) -> Result<Value, String> {
         let (page, slot) = (id / SAMPLE_PAGE_SIZE, id % SAMPLE_PAGE_SIZE);
         if let Some(Some(value)) = self
@@ -1177,7 +1241,27 @@ impl Sampler<'_> {
             .get(id)
             .ok_or("retained sampler references a missing node")?
             .operation;
+        if self.historical {
+            self.history_work += 1;
+            if self.history_work > MAX_REACTIVE_NODES {
+                return Err(
+                    "TracedPath exceeds the frame expression budget; reduce samples".into(),
+                );
+            }
+            if matches!(node, Node::Chart(_)) {
+                return Err(
+                    "TracedPath cannot resample live plot kernels. Animate the position directly"
+                        .into(),
+                );
+            }
+        }
         let value = match node {
+            Node::SampleInput(i) => self
+                .inputs
+                .get(*i)
+                .cloned()
+                .ok_or("missing plot sample coordinate")?,
+            Node::Chart(chart) => self.chart(chart)?,
             Node::NativeConfig {
                 operation,
                 arguments,
@@ -1265,7 +1349,9 @@ impl Sampler<'_> {
             }
         };
         match node {
+            // Constants and chart results are validated before publication.
             Node::Constant(_)
+            | Node::Chart(_)
             | Node::Index { .. }
             | Node::Field { .. }
             | Node::Conditional { .. } => {}
@@ -1279,7 +1365,7 @@ impl Sampler<'_> {
                     MAX_REACTIVE_NODES,
                 )?;
             }
-            _ => validate_leaf(&value)?,
+            _ => validate_leaf(&value, false)?,
         }
         if matches!(value, Value::Texture(_)) {
             crate::value_budget::charge_with_budget(
@@ -1296,6 +1382,9 @@ impl Sampler<'_> {
                 .into_boxed_slice()
         });
         values[slot] = Some(value.clone());
+        if self.historical || !self.inputs.is_empty() {
+            self.scratch.push(id);
+        }
         self.evaluated += 1;
         Ok(value)
     }
@@ -1382,7 +1471,7 @@ fn interpolated_type(ty: &Type) -> bool {
     ) || matches!(ty, Type::List(inner, _) if math::operations::scalar_unit(inner).is_some())
 }
 
-fn validate_leaf(value: &Value) -> Result<(), String> {
+fn validate_leaf(value: &Value, already_charged: bool) -> Result<(), String> {
     match value {
         Value::Number(n) if math::finite(&n.value) => Ok(()),
         Value::Fraction(v) if math::finite(v) => Ok(()),
@@ -1401,8 +1490,10 @@ fn validate_leaf(value: &Value) -> Result<(), String> {
         | Value::Some(_)
         | Value::None
         | Value::Variant { .. } => {
-            let (mut bytes, mut items) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_NODES);
-            crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
+            if !already_charged {
+                let (mut bytes, mut items) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_NODES);
+                crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
+            }
             crate::validate_value(&value.ty(), value)
         }
         Value::Color(c) if c.has_valid_channels() => Ok(()),
@@ -1414,7 +1505,7 @@ fn validate_leaf(value: &Value) -> Result<(), String> {
 }
 
 fn leaf_type(value: &Value) -> Result<Type, String> {
-    validate_leaf(value)?;
+    validate_leaf(value, false)?;
     Ok(constant_schema(value))
 }
 

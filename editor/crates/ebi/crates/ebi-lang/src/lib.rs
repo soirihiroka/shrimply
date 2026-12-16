@@ -303,6 +303,7 @@ impl Prepared {
         let time_map = layout_time_map(
             &lowered.layout,
             &lowered.animation,
+            &self.reflected,
             self.plan_limits.max_time_map_bytes,
             true,
         )
@@ -390,15 +391,32 @@ fn natural_duration(layout: &[ebi_core::plan::Receipt]) -> Option<ebi_core::Frac
 fn layout_time_map(
     layout: &[ebi_core::plan::Receipt],
     animation: &Animation,
+    reflected: &imbl::Vector<ReflectedInput>,
     budget: usize,
     frames: bool,
 ) -> Result<ebi_core::TimeMap, String> {
     let mut map = ebi_core::TimeMap::default();
     let source_end = natural_duration(layout).map(|_| animation.duration);
+    // Both streams follow the entry sequence. Cues are never nested or repeated.
+    let mut inputs = reflected
+        .iter()
+        .filter(|input| input.name == "wait_until")
+        .peekable();
+    let mut cues = Vec::new();
     for (index, receipt) in layout.iter().enumerate() {
         let Some(origin) = &receipt.origin else {
             continue;
         };
+        if let Some(input) = inputs.next_if(|input| {
+            input.span == origin.location.span && input.source == origin.location.source.as_ref()
+        }) {
+            cues.push(ebi_core::Cue {
+                label: input.label.clone(),
+                key: input.key.clone(),
+                at: input.value.number()?.value,
+                earliest: receipt.start,
+            });
+        }
         let (start, end) = if receipt.clip.is_none()
             && (receipt.resolved == ebi_core::plan::Extent::Infinite
                 || index == 0 && source_end.is_none())
@@ -423,7 +441,7 @@ fn layout_time_map(
             budget,
         )?;
     }
-    map.index(frames.then_some(animation.rate), source_end, budget)?;
+    map.index_with_cues(frames.then_some(animation.rate), source_end, budget, cues)?;
     Ok(map)
 }
 

@@ -1,4 +1,6 @@
 //! Element-owned animation methods share one typed registry and timeline scheduler.
+mod transform;
+
 use crate::{
     native::{Context, number},
     prelude::{Builtin, Execution, opt, req},
@@ -10,17 +12,18 @@ macro_rules! animations {
     (@ease $ce:tt) => { Type::union_of([easing_type(), Type::curve(Type::number())]) };
     (@dur) => { Fraction::new(3u64, 10u64) };
     (@dur $dur:expr) => { $dur };
-    ($( $kind:ident => $name:literal, $doc:literal, $easing:ident $(, to: $to:expr)? $(, extra: [$($extra:expr),*])? $(, dur: $dur:expr)? $(, curve_ease: $ce:tt)?; )*) => {
+    ($( $kind:ident => $name:literal, $doc:literal, $easing:ident $(, to: $to:expr)? $(, from: $from:expr)? $(, extra: [$($extra:expr),*])? $(, dur: $dur:expr)? $(, curve_ease: $ce:tt)?; )*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Kind { $($kind),* }
 
         pub(crate) fn definitions() -> &'static [Definition] {
             static DEFINITIONS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
             DEFINITIONS.get_or_init(|| {
-                let target = Type::union_of([Type::Element, Type::list(Type::Element)]);
+                let target = target_type();
                 vec![$({
                     let mut parameters = vec![req("element", target.clone())];
                     $( parameters.push(req("to", $to)); )?
+                    $( parameters.push(req("from", $from)); )?
                     parameters.extend([
                         opt("duration", crate::animation_plan::duration_type()),
                         opt("ease", animations!(@ease $($ce)?)),
@@ -42,7 +45,15 @@ pub(crate) struct Definition {
     kind: Kind,
 }
 
+pub(crate) fn target_type() -> Type {
+    Type::union_of([Type::Element, Type::list(Type::Element)])
+}
+
 animations! {
+    TransformTo => "Element.transform_to", "Morph Paths or empty Boxes into target shapes, keeping the original identities. Lists pair in order unless match_shapes is true.", Smootherstep,
+        to: target_type(), extra: [opt("match_shapes", Type::Bool)];
+    TransformFromCopy => "Element.transform_from_copy", "Reveal each destination by morphing a copy of a source shape. The source stays visible.", Smootherstep,
+        from: target_type(), extra: [opt("match_shapes", Type::Bool)];
     MoveTo => "Element.move_to", "Animate this element to an absolute position or along a two-dimensional Curve.", Spring,
         to: Type::union_of([Type::coordinates(), Type::curve(Type::coordinates())]);
     Shift => "Element.shift", "Animate this element by a relative displacement.", Spring, to: Type::coordinates();
@@ -151,19 +162,28 @@ pub(crate) fn execute_effect(
     }
     let definition =
         definition(name).ok_or_else(|| format!("unknown animation operation {name}"))?;
-    let motions = elements
-        .iter()
-        .map(|element| {
-            motion(
-                definition,
-                args,
-                element,
-                context.animation,
-                *context.cursor,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    context.schedule(&motions)?;
+    if matches!(definition.kind, Kind::TransformTo | Kind::TransformFromCopy) {
+        transform::schedule(
+            &elements,
+            Args::new(args),
+            definition.kind == Kind::TransformFromCopy,
+            &mut context,
+        )?;
+    } else {
+        let motions = elements
+            .iter()
+            .map(|element| {
+                motion(
+                    definition,
+                    args,
+                    element,
+                    context.animation,
+                    *context.cursor,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        context.schedule(&motions)?;
+    }
     *context.cursor = math::temporal::writer_end(*context.cursor, context.duration)?;
     Ok(Value::Unit)
 }
@@ -186,6 +206,7 @@ fn motion(
     let a = Args::new(args);
     let (name, kind) = (definition.builtin.name, definition.kind);
     let (property, to, from) = match kind {
+        Kind::TransformTo | Kind::TransformFromCopy => unreachable!("multi-property transform"),
         Kind::MoveTo => (Property::Position, a.req("to")?.clone(), None),
         Kind::RotateTo => (Property::Rotation, a.req("to")?.clone(), None),
         Kind::Shift => {

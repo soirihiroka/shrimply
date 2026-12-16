@@ -1,0 +1,19 @@
+let equation = <Tex font_size={36pt} x_align={Align.Center} y_align={Align.Center}>
+    x + y + x
+</Tex>
+let caption = <Text position={[0pt, 52pt]} font_size={14pt} fill="blue2"
+    x_align={Align.Center} y_align={Align.Center}>Rename x to a and collect terms</Text>
+
+<Animation stagger={300ms}>
+    {equation.write(duration=800ms)}
+    {caption.fade_in(duration=600ms)}
+</Animation>
+equation.select(part="x", occurrence=2, color=Color("blue2"), duration=300ms)
+wait(300ms)
+equation.edit("a + a + y", matches=[
+    {from={part="x", occurrence=2}, to={part="a", occurrence=1}},
+    {from={part="x", occurrence=1}, to={part="a", occurrence=2}}
+], duration=1400ms)
+wait(400ms)
+equation.edit("2a + y", matches=[{from="a + a", to="2a"}], duration=900ms)
+wait(700ms)

@@ -287,7 +287,7 @@ impl Cursor<'_> {
                         }
                     }
                     Node::Repeat { animation, .. } => c.plan(animation, depth - 1)?,
-                    Node::Hold(_) | Node::Page => {}
+                    Node::Hold(_) | Node::WaitUntil(_) | Node::Page => {}
                 }
                 Ok(())
             },
@@ -331,6 +331,9 @@ impl Cursor<'_> {
                 self.shared_text(source)?;
             }
         }
+        if let Some(trace) = value.layout.trace.as_deref() {
+            self.take(size_of_val(trace) + trace.target.len())?;
+        }
         if let Some(r) = value.layout.ripple.as_deref() {
             self.take(size_of_val(r))?;
         }
@@ -346,6 +349,9 @@ impl Cursor<'_> {
         if let Some(f) = &value.layout.latex {
             self.take(size_of_val(f.as_ref()))?;
             self.shared_text(&f.source)?;
+            if let Some(matches) = &f.matches {
+                self.take(matches.bytes())?;
+            }
         }
         if !value.layout.text.cursors.is_empty() {
             self.take(size_of_val(value.layout.text.cursors.as_ref()))?;
@@ -364,27 +370,34 @@ impl Cursor<'_> {
             )?;
         }
         match value.geometry.as_ref() {
-            Geometry::Media { asset, .. } => self.charge_once(
-                |b| &mut b.media,
-                asset,
-                |c, entry| {
-                    c.take(entry + size_of_val(asset.as_ref()) + asset.fingerprint().len())?;
-                    match asset.source() {
-                        crate::media::Source::Encoded(data) => c.take(data.len()),
-                        crate::media::Source::Icon(icon) => c.charge_once(
-                            |b| &mut b.icons,
-                            icon,
-                            |c, e| c.take(e + icon.retained_bytes()),
-                        ),
-                        crate::media::Source::Texture(t) => c.charge_texture(t),
-                        crate::media::Source::Shader(s) => {
-                            c.take(size_of_val(s.as_ref()) + s.kernel.bytes())
+            Geometry::Media { asset, part, .. } => {
+                if let Some(part) = part {
+                    self.take(size_of_val(part.as_ref()) + size_of_val(&*part.path))?;
+                }
+                self.charge_once(
+                    |b| &mut b.media,
+                    asset,
+                    |c, entry| {
+                        c.take(entry + size_of_val(asset.as_ref()) + asset.fingerprint().len())?;
+                        match asset.source() {
+                            crate::media::Source::Encoded(data) => c.take(data.len()),
+                            crate::media::Source::Icon(icon) => c.charge_once(
+                                |b| &mut b.icons,
+                                icon,
+                                |c, e| c.take(e + icon.retained_bytes()),
+                            ),
+                            crate::media::Source::Texture(t) => c.charge_texture(t),
+                            crate::media::Source::Shader(s) => {
+                                c.take(size_of_val(s.as_ref()) + s.kernel.bytes())
+                            }
+                            crate::media::Source::Kernel(k) => c.take(k.bytes()),
+                            crate::media::Source::Video(v) => {
+                                c.take(size_of_val(v) + v.revision.len())
+                            }
                         }
-                        crate::media::Source::Kernel(k) => c.take(k.bytes()),
-                        crate::media::Source::Video(v) => c.take(size_of_val(v) + v.revision.len()),
-                    }
-                },
-            )?,
+                    },
+                )?
+            }
             Geometry::Box { children, .. } => children
                 .iter()
                 .try_for_each(|c| self.element(c, depth - 1))?,

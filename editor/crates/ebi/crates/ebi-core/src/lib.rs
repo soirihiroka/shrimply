@@ -13,7 +13,7 @@ pub use font::Font;
 pub mod layout;
 pub mod list_views;
 pub mod math;
-pub use panko_core::events::Index as EventIndex;
+pub use panko_core::events::{Cue, Index as EventIndex};
 pub mod effect;
 pub mod material;
 pub mod media;

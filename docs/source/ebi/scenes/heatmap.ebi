@@ -1,0 +1,25 @@
+let readings = [
+    [0, 1, 2, 1, 0, 1, 2],
+    [1, 3, 5, 4, 1, 2, 3],
+    [2, 4, 8, 5, 2, 3, 4],
+    [1, 3, 5, 3, 2, 4, 6],
+    [0, 1, 3, 2, 1, 2, 3]
+]
+let xs = LinearScale(domain = [0, 6], range = [-172pt, 108pt])
+let ys = LinearScale(domain = [0, 4], range = [90pt, -90pt])
+let ramp: ColorScale = ColorScale(domain = [0, 8], palette = "viridis")
+let cells = <Heatmap data={readings} x_scale={xs} y_scale={ys} color_scale={ramp} />
+let bands = <ContourPlot
+    data={readings}
+    x_scale={xs}
+    y_scale={ys}
+    color_scale={ramp}
+    levels={[1, 2, 3, 4, 5, 6, 7]}
+    filled
+/>
+<ColorBar color_scale={ramp} position={[140pt, 0pt]} tick_count={5} font_size={12pt} />
+cells
+wait(1s)
+bands.fade_in(duration = 1s)
+wait(1s)
+bands.fade_out(duration = 1s)

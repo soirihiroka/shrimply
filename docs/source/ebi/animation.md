@@ -64,11 +64,23 @@ The blue and purple squares have separate movement and rotation actions. The blu
 | `flow="parallel"` | Children run together by default. Each has its own duration. An auto-sized group takes the longest in-flow span plus its own padding. |
 | `flow="sequence"` | Children play in order. Top-level animation statements also play in order. |
 | `gap` | Inserts time between adjacent children in a sequence. |
+| `stagger={150ms}` | In parallel flow, adds 150ms to each successive child’s start delay. Absolute children keep their own timing and do not count toward the delay. |
 | `padding`, `padding_start`, `padding_end` | Reserve time at the start and end of a group. `padding` sets both sides, and the side-specific attributes can override it. |
 | `margin`, `margin_start`, `margin_end` | Reserve time around a child in its parent’s flow. `margin` sets both sides. |
 | `wait(500ms)` | Adds an explicit pause as a child or top-level statement. |
+| `wait_until("reveal", at=2s)` | Holds the current scene until two seconds from the start of the Ebi source. |
 
 Nest the two flows to build independent sequences inside one parallel group. In the demo, the blue square’s upward and downward moves form one sequence while its rotation runs alongside it.
+
+**Sync with narration**
+
+Use `wait_until` directly in the entry script, once per unique literal name. A cue must come at or after the preceding animation ends. The next action starts at the cue, so editing an earlier pause leaves later cues at their specified times.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+In Shrimply, drag a name along the bottom of the Ebi clip to change its time for that clip. The marker snaps to a project frame and stays within the available pauses. Release to save one edit, or undo to restore its old time. Clip trim handles take precedence at the edges. Labels appear on the original pass at the top level. You can also edit the time in the inspector, including when labels are too close together to show. The CLI accepts a duration override such as `--set cue.reveal='"3/2s"'`.
 
 ## Align work in a fixed duration
 
@@ -179,6 +191,8 @@ Call these methods on an element or a list of elements. An action shows its targ
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Set a position or add an offset. Use lengths or percentages. |
 | `rotate_to(angle)`, `scale_to(number)` | Rotate or scale. A `Box` rotates around the center of its resolved layout rectangle. |
+| `transform_to(to)` | Morph a shape into a target shape while keeping the receiver's identity. |
+| `transform_from_copy(from)` | Animate the receiver from a copy of the source, leaving the source in place. |
 | `fill_to(color)` | Change the fill. |
 | `fade_in()`, `fade_out()` | Animate opacity. |
 | `create()`, `uncreate()` | Draw or erase a vector outline. |
@@ -188,6 +202,29 @@ Call these methods on an element or a list of elements. An action shows its targ
 | `ripple()` | Play a [press ripple](elements/box.md#ripple-effects) on a Box. The default duration is `825ms`. |
 
 Use `animate(input, to=value, duration=1s)` to change a [mutable variable](variables.md). Pass `curve=` to animate through [keyframes](types/curves.md).
+
+**Transform shapes**
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+The blue tile becomes an orange disk. The disk is a template, so the visible
+element is still `tile`. Then `peak` starts at the tile's current shape and
+position and becomes a green triangle. Finally, the disk and triangle swap places
+while keeping their shapes.
+
+Pass equally sized lists to transform several shapes together. Pairing follows
+list order. With `match_shapes=true`, identical local geometry pairs first,
+ignoring position, rotation, scale and color. Remaining shapes pair in order.
+
+Use static `Path` elements or empty `Box` elements with fixed lengths and solid
+fills. Pair open strokes with open strokes, closed strokes with closed strokes,
+and filled shapes with filled shapes. Use the same parent coordinates, alignment,
+stroke style, border, effects, stretch and reveal for each pair. For a centered
+path, set both Box alignments to `Align.Center`. Leave padding, clipping and
+materials on a containing Box. The transform controls shape, position, rotation,
+scale, fill and opacity together.
 
 ## Visual checks
 

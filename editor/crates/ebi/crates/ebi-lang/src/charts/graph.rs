@@ -50,11 +50,14 @@ enum Op {
     Tangent,
     Angle,
     Line,
+    Lines,
     Scatter,
     Bars,
     Vector,
     Field,
     Streamlines,
+    DeformGrid,
+    DeformPath,
     TangentLine,
     VerticalToGraph,
     HorizontalToGraph,
@@ -81,6 +84,8 @@ graph_ops! {
     "Axes.get_v_line_to_graph"         => VerticalToGraph,   "Draw a vertical guide to the graph at x.";
     "Axes.get_h_line_to_graph"         => HorizontalToGraph, "Draw a horizontal guide to the graph at x.";
     "Axes.get_vertical_lines_to_graph" => VerticalLines,     "Draw evenly spaced vertical guides up to a graph.";
+    "Axes.deform_grid"                 => DeformGrid,        "Map a grid through a two-coordinate function, blending from the original by progress.";
+    "Axes.deform_path"                 => DeformPath,        "Subdivide each straight edge and map it through a two-coordinate function.";
     "Axes.streamlines"                 => Streamlines,       "Integrate trajectories through a two-dimensional vector field.";
     "StreamLines"                      => Streamlines,       "Integrate trajectories through a two-dimensional vector field.";
     "Axes.frame"                       => Frame,             "Draw the axes, ticks, labels, and optional grid.";
@@ -102,6 +107,7 @@ graph_ops! {
     "Axes.i2gc"                        => GraphCoords,       "Return [x, f(x)] in data coordinates.";
     "Axes.slope_of_tangent"            => Tangent,           "Estimate the tangent slope of f(x) at x.";
     "Axes.angle_of_tangent"            => Angle,             "Estimate the displayed tangent angle of f(x) at x.";
+    "Axes.plot_line_collection"        => Lines,             "Draw data traces with optional per-series colors and vertical offset in data units.";
     "Axes.plot_line_graph"             => Line,              "Connect data points, optionally with a marker at each vertex.";
     "Axes.scatter"                     => Scatter,           "Plot data points as markers.";
     "Axes.bar"                         => Bars,              "Draw vertical bars at their data x coordinates.";
@@ -118,7 +124,7 @@ graph_ops! {
     "ParametricFunction"               => Parametric,        "Plot a curve given by [x(t), y(t)].";
     "ImplicitFunction"                 => Implicit,          "Draw the level set of f(x, y).";
     "ArrowVectorField"                 => Field,             "Draw arrows for a sampled two-dimensional vector field.";
-    "BarChart"                         => Bars,              "Draw a categorical bar chart from values and optional names.";
+    "BarChart"                         => Bars,              "Draw categorical bars from values or a matrix of grouped or stacked series.";
 }
 
 fn range() -> Type {
@@ -133,7 +139,9 @@ impl Op {
     fn callback(self) -> Option<(usize, Type)> {
         match self {
             Self::Implicit => Some((2, Type::number())),
-            Self::Field | Self::Streamlines => Some((2, Type::vec(Type::number(), 2))),
+            Self::Field | Self::Streamlines | Self::DeformPath | Self::DeformGrid => {
+                Some((2, Type::vec(Type::number(), 2)))
+            }
             Self::Parametric => Some((1, Type::vec(Type::number(), 2))),
             Self::Plot
             | Self::Polar
@@ -209,7 +217,7 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
 pub(crate) fn methods() -> &'static [Builtin] {
     static REGISTRY: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
-        METHODS
+        let mut methods = METHODS
             .iter()
             .filter(|(n, _, _)| n.contains('.'))
             .map(operation)
@@ -221,8 +229,16 @@ pub(crate) fn methods() -> &'static [Builtin] {
                         op_builtin(name, op.declaration().1, op.signature(), evaluate)
                     }),
             )
-            .collect()
+            .collect::<Vec<_>>();
+        super::retained::register(&mut methods);
+        methods
     })
+}
+
+pub(crate) fn callback(name: &str) -> Option<(usize, Type)> {
+    op(name)
+        .and_then(Op::callback)
+        .or_else(|| spatial::callback(name))
 }
 
 pub(super) fn expensive(name: &str) -> Option<&'static str> {
@@ -251,12 +267,32 @@ fn visual(
     result: Type,
     sampled: bool,
 ) -> Builtin {
+    // Keep the original positional slot for function graphs. New callback
+    // parameters follow all existing arguments.
+    let function_graph = matches!(name, "Axes.plot" | "FunctionGraph");
+    if function_graph {
+        params.push(crate::prelude::opt("parameter", Type::number()));
+    }
     if result == Type::Element {
         let mut common = element_parameters();
         common.retain(|c| !params.iter().any(|p| p.name == c.name));
         params.extend(common);
     }
+    if name == "Axes.scatter" {
+        params.extend(
+            params![?"colors": Type::list(Type::Color), ?"radii": Type::list(Type::length())],
+        );
+    }
+    if name == "BarChart" {
+        params.extend(params![?"horizontal":Type::Bool, ?"stacked":Type::Bool, ?"x_range":range()]);
+    }
     if sampled {
+        if !function_graph {
+            params.push(crate::prelude::opt("parameter", Type::number()));
+        }
+        if matches!(op(name), Some(Op::Parametric | Op::Polar)) {
+            params.extend(params![?"progress": Type::number(), ?"span": Type::number()]);
+        }
         Builtin::new(
             name,
             doc,
@@ -311,6 +347,13 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
         Op::Guides | Op::Vertical | Op::Horizontal | Op::Vector => {
             ps.extend(params!["point": pair(num.clone()), ?"stroke_width": len.clone()]);
         }
+        Op::DeformGrid | Op::DeformPath => {
+            if op == Op::DeformPath {
+                ps.extend(params!["points": points(), ?"closed": Type::Bool]);
+            }
+            ps.extend(params![?"progress": num.clone(), ?"samples": num.clone(), ?"stroke_width": len.clone()]);
+        }
+        Op::Lines => ps.extend(params!["lines": Type::list(points()), ?"colors": Type::list(Type::Color), ?"y_offset": num.clone(), ?"stroke_width": len.clone()]),
         Op::Line | Op::Scatter => {
             ps.extend(params!["points": points(), ?"radius": len.clone()]);
             if op == Op::Line {
@@ -322,7 +365,7 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
                 ps.extend(params!["points": points()]);
             } else {
                 ps.extend(params![
-                    "values": Type::list(num.clone()), ?"bar_names": Type::list(Type::String),
+                    "values": Type::union_of([Type::list(num.clone()),Type::list(Type::list(num.clone()))]), ?"bar_names": Type::list(Type::String),
                     ?"y_range": range(), ?"font": Type::Font, ?"font_size": len.clone(),
                 ]);
             }
@@ -372,9 +415,6 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
                 Op::Streamlines => ps.extend(params![?"steps": num.clone(), ?"dt": num.clone()]),
                 Op::Plot | Op::Parametric | Op::Polar => {
                     ps.extend(params![?"discontinuities": Type::list(num.clone())]);
-                    if op == Op::Plot {
-                        ps.extend(params![?"parameter": num]);
-                    }
                 }
                 _ => {}
             }
@@ -450,6 +490,12 @@ impl Axes<2> {
     fn read_2d(args: &ArgMap) -> Result<Self, String> {
         Self::read(args, coordinates::SPECS_2D)
     }
+    fn size(self) -> [f64; 2] {
+        self.0.map(|axis| {
+            let [start, end] = axis.span();
+            (end - start).abs()
+        })
+    }
     fn x(self) -> Axis {
         self.0[0]
     }
@@ -507,7 +553,12 @@ pub(crate) fn evaluate(name: &str, args: &ArgMap, context: Context<'_>) -> Resul
 pub(crate) fn retained_property(name: &str, field: &str) -> Option<Property> {
     if matches!(
         name,
-        "Axes.plot" | "FunctionGraph" | "Axes.plot_line_graph" | "Axes.scatter"
+        "Axes.plot"
+            | "FunctionGraph"
+            | "Axes.plot_line_graph"
+            | "Axes.scatter"
+            | "Axes.deform_grid"
+            | "Axes.deform_path"
     ) {
         match field {
             "fill" => return Some(Property::PlotPaint),
@@ -517,6 +568,7 @@ pub(crate) fn retained_property(name: &str, field: &str) -> Option<Property> {
         }
     }
     match (name, field) {
+        ("Axes.deform_grid" | "Axes.deform_path", "progress") => Some(Property::PlotProgress),
         ("Axes.plot_line_graph" | "Axes.scatter", "points") => Some(Property::PlotPoints),
         _ => None,
     }

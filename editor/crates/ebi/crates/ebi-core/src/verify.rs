@@ -242,22 +242,25 @@ pub fn evaluate_with(
     for element in targets() {
         let mut unsupported = false;
         element.visit_ids(&mut |id| {
-            unsupported |= animation.tracks.get(id).is_some_and(|v| {
-                v.contains_key(&Property::Rotation)
-                    || v.contains_key(&Property::Scale)
-                    || v.contains_key(&Property::StretchX)
-                    || v.get(&Property::Position).is_some_and(|ts| {
-                        ts.iter().any(|t| {
-                            t.curve.is_some()
-                                || matches!(
-                                    t.easing,
-                                    crate::Easing::Overshoot
-                                        | crate::Easing::SpringBouncy
-                                        | crate::Easing::Interpolation(_)
-                                )
+            unsupported |= animation
+                .find(id)
+                .is_some_and(|el| el.layout.trace.is_some())
+                || animation.tracks.get(id).is_some_and(|v| {
+                    v.contains_key(&Property::Rotation)
+                        || v.contains_key(&Property::Scale)
+                        || v.contains_key(&Property::StretchX)
+                        || v.get(&Property::Position).is_some_and(|ts| {
+                            ts.iter().any(|t| {
+                                t.curve.is_some()
+                                    || matches!(
+                                        t.easing,
+                                        crate::Easing::Overshoot
+                                            | crate::Easing::SpringBouncy
+                                            | crate::Easing::Interpolation(_)
+                                    )
+                            })
                         })
-                    })
-            });
+                });
         });
         if unsupported {
             return result(
@@ -378,10 +381,16 @@ pub(crate) fn bounds_at(
                         .value,
                 )
             };
-            let init = Bounds::new(
-                [0., 0.],
-                [dim(element.layout.width)?, dim(element.layout.height)?],
-            );
+            let size = [dim(element.layout.width)?, dim(element.layout.height)?];
+            let mut init = Bounds::new([0., 0.], size);
+            if let Some(crate::math::projection::Plot::Plane(plane)) =
+                element.layout.plot.as_deref()
+                && let Some(bounds) = plane.discs.as_ref().and_then(|batch| batch.bounds)
+            {
+                init = init.union(Bounds::from_rect(std::array::from_fn(|i| {
+                    size[i % 2] * 0.5 + f64::from(bounds[i])
+                })));
+            }
             children
                 .iter()
                 .try_fold(init, |acc, c| Ok::<_, String>(acc.union(bounds(c)?)))?

@@ -66,8 +66,12 @@ pub struct Effect {
 impl Effect {
     pub fn elements(&self) -> impl Iterator<Item = &Arc<Element>> {
         self.arguments
-            .values()
-            .flat_map(|value| {
+            .iter()
+            // A transform destination describes the owner's new shape, not another layer.
+            .filter(|(key, _)| {
+                self.operation.as_ref() != "Element.transform_to" || key.as_str() != "to"
+            })
+            .flat_map(|(_, value)| {
                 let items = match value {
                     Value::List(items) => Some(items),
                     _ => None,
@@ -84,6 +88,7 @@ impl Effect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Hold(Option<Fraction>),
+    WaitUntil(Fraction),
     Element(Arc<Element>),
     Container(imbl::Vector<Arc<Animation>>),
     Effect {
@@ -163,6 +168,7 @@ impl schedule::PlanNode for Animation {
     fn kind(&self) -> schedule::Kind<'_, Self> {
         match self.node.as_ref() {
             Node::Hold(value) => schedule::Kind::Hold(*value),
+            Node::WaitUntil(at) => schedule::Kind::WaitUntil(*at),
             Node::Element(element) => schedule::Kind::Element(element),
             Node::Container(children) => schedule::Kind::Container(children),
             Node::Effect { effect, children } => schedule::Kind::Effect {

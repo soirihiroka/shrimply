@@ -122,7 +122,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
     METHODS.get_or_init(|| {
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
-            ("Element.edit", "Animate a change to Text, Code, or Tex. Use part= and occurrence= to replace a particular Tex fragment.", params![?"text": Type::String, ?"font": Type::Font, ?"animation": PatchAnimation::ty()], Type::Unit, true),
+            ("Element.edit", "Animate a change to Text, Code, or Tex. For Tex, use part= and occurrence= to replace a fragment or matches= to pair terms across formulas.", params![?"text": Type::String, ?"font": Type::Font, ?"animation": PatchAnimation::ty()], Type::Unit, true),
             ("Code.patch", "Apply an inline unified diff with patch=, or use src= for a diff or replacement file. Optionally restrict the edit to a range.", params![?"src": Type::String, ?"animation": PatchAnimation::ty(), ?"file": Type::String, ?"range": range_type()], Type::Unit, true),
             ("Code.select", "Highlight Code ranges or a Tex part. Omit the selection to clear it.", params![?"ranges": Type::list(range_type())], Type::Unit, true),
             ("Code.style", "Schedule changes to presentation settings such as style spans, theme, or line numbers.", params![?"spans": Type::list(span_type()), ?"theme": theme_type(), ?"line_numbers": Type::Bool, ?"scope_indicators": Type::Bool], Type::Unit, true),
@@ -161,6 +161,8 @@ pub(crate) fn methods() -> &'static [Builtin] {
             }
             if name == "Code.select" {
                 ps.extend(params![?"color": Type::Color]);
+            } else if name == "Element.edit" {
+                ps.push(crate::latex::matches_parameter());
             }
             let mut builtin = Builtin::new(
                 name,
@@ -312,11 +314,13 @@ pub(crate) fn execute_effect(
         {
             return crate::latex::execute_effect(name, view, args, context);
         }
-        if ["part", "occurrence", "color"]
+        if ["part", "occurrence", "matches", "color"]
             .iter()
             .any(|key| args.contains_key(*key))
         {
-            return Err("part=, occurrence=, and selection color= require a Tex Box".into());
+            return Err(
+                "part=, occurrence=, matches=, and selection color= require a Tex Box".into(),
+            );
         }
     }
     syntax::install();

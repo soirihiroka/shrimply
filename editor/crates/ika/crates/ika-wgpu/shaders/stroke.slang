@@ -2,7 +2,11 @@ import scene_geometry;
 
 struct StrokeVertex {
     float4 position : SV_Position;
-    [[vk::location(0)]] sample float2 radial : TEXCOORD0;
+    [[vk::location(0)]]
+#ifndef IKA_WEBGL
+    sample
+#endif
+    float2 radial : TEXCOORD0;
     [[vk::location(1)]] nointerpolation uint draw : TEXCOORD1;
 };
 
@@ -19,7 +23,7 @@ StrokeVertex stroke_vertex(
     [[vk::location(1)]] float3 end : POSITION1
 ) {
     let draw = index / 12u;
-    let paint = draws[draw];
+    let paint = load_paint(draw);
     static const float2 corners[6] = {float2(0., -1.), float2(1., -1.), float2(0., 1.),
                    float2(0., 1.), float2(1., -1.), float2(1., 1.)};
     let corner = corners[index % 6u];
@@ -55,6 +59,6 @@ float4 stroke_fragment(StrokeVertex input) : SV_Target {
     if (geometry_opacity(input.position.xy, input.draw) < 1.0) {
         discard;
     }
-    let paint = draws[input.draw];
-    return stops[paint.stops.x].color;
+    let paint = load_paint(input.draw);
+    return load_stop(paint.stops.x).color;
 }

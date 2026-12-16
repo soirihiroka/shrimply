@@ -93,6 +93,11 @@ pub(crate) enum Image {
     NativeVideo(crate::video::Frame),
 }
 
+enum SvgStyle<'a> {
+    Original(Option<&'a media::SvgPart>),
+    Tint(&'a Paint),
+}
+
 enum MediaImage {
     Raster(Image),
     Svg(Arc<ika::svg::Svg>),
@@ -315,6 +320,7 @@ impl Image {
 }
 
 pub(crate) enum Payload {
+    Discs(Arc<[draw::Disc]>),
     Plain,
     Face(Arc<math::spatial::Face>),
     Stroke(Arc<math::spatial::Stroke>, f32),
@@ -377,6 +383,10 @@ impl render::DrawCommand for Command {
                         camera: stroke.camera,
                         width: *width,
                     },
+                },
+                Payload::Discs(discs) => render::Command::Discs {
+                    geometry: &draw.geometry,
+                    discs,
                 },
                 Payload::Plain => render::Command::Draw {
                     geometry: &draw.geometry,
@@ -532,6 +542,9 @@ impl Command {
             Self::Draw(draw) if let Some(outline) = &draw.geometry.outline => {
                 transformed_rect(draw.geometry.transform, outline.bounds()).inflate(1., 1.)
             }
+            Self::Draw(draw) if matches!(draw.payload, Payload::Discs(_)) => {
+                transformed_rect(draw.geometry.transform, draw.geometry.bounds).inflate(1., 1.)
+            }
             Self::Draw(draw) if matches!(draw.payload, Payload::Stroke(..)) => {
                 transformed_rect(draw.geometry.transform, draw.geometry.bounds)
             }
@@ -564,6 +577,7 @@ impl Command {
                         + draw.geometry.retained_bytes()
                         + match &draw.payload {
                             Payload::Plain => 0,
+                            Payload::Discs(discs) => size_of_val(discs.as_ref()),
                             Payload::Face(f) => {
                                 size_of_val(f.positions.as_slice())
                                     + size_of_val(f.normals.as_slice())
@@ -1338,10 +1352,17 @@ impl<'a> Drawing<'a> {
         } else {
             None
         };
-        let contours = (progress < 1.)
+        let start = match element.reveal.span {
+            Some(span) => (progress - geometry::f32_frac(span)?).max(0.),
+            None => 0.,
+        };
+        if start >= progress {
+            return Ok(());
+        }
+        let contours = (progress < 1. || start > 0.)
             .then(|| geometry::Contours::new(&prepared.path, context.tolerance(), &mut self.work))
             .transpose()?;
-        let partial = contours.as_ref().and_then(|c| c.partial(progress));
+        let partial = contours.as_ref().and_then(|c| c.partial(start, progress));
         let source = partial
             .as_ref()
             .map_or(PathSource::Prepared(&prepared), PathSource::Transient);
@@ -1412,7 +1433,7 @@ impl<'a> Drawing<'a> {
                                 (
                                     PathSource::Prepared(&prepared),
                                     fill_alpha,
-                                    contours.as_ref().and_then(|c| c.partial(progress * 2.)),
+                                    contours.as_ref().and_then(|c| c.partial(0., progress * 2.)),
                                     1. - fill_alpha,
                                 )
                             }
@@ -1533,6 +1554,7 @@ impl<'a> Drawing<'a> {
             width,
             height,
             fit,
+            part,
         } = element.geometry.as_ref()
         else {
             unreachable!("image geometry")
@@ -1610,7 +1632,11 @@ impl<'a> Drawing<'a> {
                 fitted,
                 opacity,
                 hit,
-                matches!(asset.source(), media::Source::Icon(_)).then_some(&element.fill),
+                if matches!(asset.source(), media::Source::Icon(_)) {
+                    SvgStyle::Tint(&element.fill)
+                } else {
+                    SvgStyle::Original(part.as_deref())
+                },
             ),
         };
         let Some(stroke) = &element.stroke else {
@@ -1639,16 +1665,25 @@ impl<'a> Drawing<'a> {
         bounds: Rect,
         mut opacity: f32,
         hit: Arc<crate::Hit>,
-        fill: Option<&Paint>,
+        style: SvgStyle<'_>,
     ) -> Result<(), String> {
-        let brush = match fill {
-            Some(Paint::Solid(color)) => {
+        let mut selection = ika::svg::Selection::default();
+        let brush = match style {
+            SvgStyle::Tint(Paint::Solid(color)) => {
                 let [r, g, b, a] = color.srgba()?;
                 opacity *= a;
                 Some(Brush::solid(panko::Color::from_rgb(r, g, b)))
             }
-            Some(fill) => Some(brush_for_paint(fill, rect_size(svg.size()))?),
-            None => None,
+            SvgStyle::Tint(fill) => Some(brush_for_paint(fill, rect_size(svg.size()))?),
+            SvgStyle::Original(part) => {
+                if let Some(part) = part {
+                    selection = ika::svg::Selection {
+                        path: &part.path,
+                        exclude: part.exclude,
+                    };
+                }
+                None
+            }
         };
         if opacity <= 0. {
             return Ok(());
@@ -1659,7 +1694,7 @@ impl<'a> Drawing<'a> {
         ];
         let canvas = Canvas::for_scene(size, context.transform, context.clips.clone(), self.work);
         canvas.set_depth_plane(context.depth, context.normal);
-        svg.draw_with_brush(&canvas, bounds, opacity, brush.as_ref())?;
+        svg.draw_selected(&canvas, bounds, opacity, brush.as_ref(), selection)?;
         let (list, remaining) = canvas.into_display_list()?;
         self.work = remaining;
         if list.bounds().is_some() {
@@ -1750,6 +1785,48 @@ impl<'a> Drawing<'a> {
             self.finish_group(context, start, 1.0, false, Some(effect))?;
         }
         Ok(())
+    }
+
+    fn discs(
+        &mut self,
+        context: &Context,
+        root: &Element,
+        plane: &math::projection::Plane,
+        batch: &math::projection::DiscBatch,
+        reveal: Reveal,
+    ) -> Result<(), String> {
+        let Some(bounds) = batch.bounds.map(rect) else {
+            return Ok(());
+        };
+        // Projected children use the center of their resolved Box as origin.
+        let [_, _, w, h] = ebi_core::scrolling::viewport(root)?;
+        let mut local = context.clone();
+        local.transform *=
+            Affine2::from_translation(Point::new((w * 0.5) as f32, (h * 0.5) as f32));
+        if !local.visible(bounds) {
+            return Ok(());
+        }
+        if reveal.progress < 1.into() {
+            // Partial create/write needs the actual vector outline. Materialize
+            // only the circle being drawn, not an entire retained element tree.
+            for disc in batch.points.iter() {
+                let marker = plane.marker(root, disc.index, disc.center.map(f64::from));
+                self.element(&local, &marker, reveal)?;
+            }
+            return Ok(());
+        }
+        // Match the work charged by element() and the six indices of paint_box.
+        self.charge(batch.points.len() * 7)?;
+        local.ancestors.pop();
+        let mut primitive = self.primitive(
+            &local,
+            bounds,
+            Brush::solid(panko::Color::WHITE),
+            1.,
+            Some(local.hit(root, bounds)),
+        );
+        primitive.payload = Payload::Discs(batch.points.clone());
+        self.finish_draw(&local, primitive)
     }
 
     fn element_body(
@@ -1866,6 +1943,12 @@ impl<'a> Drawing<'a> {
                     drawing.group(&content, 1., spatial, |drawing| {
                         for child in children {
                             drawing.element(&content, child, reveal)?;
+                        }
+                        if let Some(math::projection::Plot::Plane(plane)) =
+                            element.layout.plot.as_deref()
+                            && let Some(discs) = &plane.discs
+                        {
+                            drawing.discs(&content, element, plane, discs, reveal)?;
                         }
                         if let Some(scene) = scene {
                             drawing.programmable_meshes(&content, element, scene)?;

@@ -160,8 +160,18 @@ impl ManimParameter {
     }
 }
 
+snake_enum! {
+    pub enum KritaMode {
+        #[default]
+        SingleFrame,
+        Video,
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LayeredImageItem {
+    #[serde(default)]
+    pub krita_mode: KritaMode,
     pub layers: Vec<LayerVisibility>,
 }
 
@@ -407,10 +417,9 @@ impl VisualItem {
             VisualSource::Image
                 | VisualSource::Svg
                 | VisualSource::Pdf(_)
-                | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)
                 | VisualSource::Gaussian(_)
-        )
+        ) || matches!(&self.content, VisualSource::LayeredImage(image) if image.krita_mode == KritaMode::SingleFrame)
     }
 
     pub fn is_generated(&self) -> bool {

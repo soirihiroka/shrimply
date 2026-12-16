@@ -1,4 +1,4 @@
-//! Bound outstanding browser frames and surface WebGPU failures to the player.
+//! Bound outstanding browser frames and surface GPU failures to the player.
 use ebi_render::wgpu;
 use std::{
     future::poll_fn,
@@ -19,19 +19,19 @@ struct State {
 
 impl Playback {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.0.lock().expect("WebGPU playback lock")
+        self.0.lock().expect("GPU playback lock")
     }
 
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let playback = Self::default();
         let lost = playback.clone();
         device.set_device_lost_callback(move |_, message| {
-            lost.fail(format!("Ebi WebGPU device lost: {message}"), true);
+            lost.fail(format!("Ebi GPU device lost: {message}"), true);
         });
         let errors = playback.clone();
         device.on_uncaptured_error(Arc::new(move |error| {
             let recoverable = !matches!(&error, wgpu::Error::Validation { .. });
-            errors.fail(format!("Ebi WebGPU: {error}"), recoverable);
+            errors.fail(format!("Ebi GPU: {error}"), recoverable);
         }));
         playback
     }
@@ -88,6 +88,10 @@ impl Playback {
     }
 
     pub(super) fn presented(&self, queue: &wgpu::Queue) {
+        // WebGL submits synchronously and cannot drive WebGPU queue promises.
+        if cfg!(feature = "webgl") {
+            return;
+        }
         self.lock().submitted += 1;
         let playback = self.clone();
         queue.on_submitted_work_done(move || playback.wake_with(|s| s.submitted -= 1));

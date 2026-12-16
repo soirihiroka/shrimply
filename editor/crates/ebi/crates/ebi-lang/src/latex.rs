@@ -37,6 +37,27 @@ pub(crate) fn part_parameters() -> [Parameter; 2] {
     [opt("part", Type::String), opt("occurrence", Type::number())]
 }
 
+pub(crate) fn matches_parameter() -> Parameter {
+    let selector = Type::union_of([
+        Type::String,
+        Type::record([("part", Type::String), ("occurrence", Type::number())]),
+    ]);
+    opt(
+        "matches",
+        Type::list(Type::record([("from", selector.clone()), ("to", selector)])),
+    )
+}
+
+fn fragment(source: &str, value: &Value) -> Result<std::ops::Range<usize>, String> {
+    match value {
+        Value::String(part) => latex::part(source, part, 1),
+        _ => {
+            let a = Args::new(value.fields()?);
+            latex::part(source, a.str("part")?, a.usize("occurrence")?)
+        }
+    }
+}
+
 fn construct(
     _name: &str,
     args: &OrdMap<String, Value>,
@@ -56,6 +77,7 @@ fn construct(
         bold: weight > ((text::NORMAL_FONT_WEIGHT + BOLD_FONT_WEIGHT) / 2).into(),
         display: a.bool_or("display", display)?,
         color: a.color_or("color", "light1")?,
+        matches: None,
     });
     let Value::Element(mut root) = native::make_element_with_geometry(
         "Box",
@@ -210,27 +232,54 @@ pub(crate) fn execute_effect(
     let range = part
         .map(|part| latex::part(&formula.source, part, occurrence.unwrap_or(1)))
         .transpose()?;
-    let target = if select {
-        let color = a.color_or("color", "blue2")?;
-        typeset(
-            view,
-            formula.clone(),
-            range.map(|r| (r, &color)),
-            &mut context,
-        )?
+    // Correspondence belongs only to the incoming edit, never to the next transition.
+    let mut next = formula.as_ref().clone();
+    next.matches = None;
+    let color;
+    let selection = if select {
+        color = a.color_or("color", "blue2")?;
+        range.map(|r| (r, &color))
     } else {
         let text = a.str("code")?;
-        let mut target = formula.as_ref().clone();
-        target.source = if let Some(range) = range {
+        next.source = if let Some(range) = range {
             let mut changed = formula.source.to_string();
             changed.replace_range(range, text);
             changed.into()
         } else {
             latex::expression(text).0.into()
         };
-        typeset(view, Arc::new(target), None, &mut context)?
+        None
     };
-    if target == *current {
+    let mut target = typeset(view, Arc::new(next), selection, &mut context)?;
+    if let Some(matches) = a.opt_list("matches")? {
+        if matches.is_empty() || matches.len() > latex::MAX_DRAW_ITEMS {
+            return Err(format!(
+                "Tex matches requires 1 to {} pairs",
+                latex::MAX_DRAW_ITEMS
+            ));
+        }
+        let dest = &target
+            .layout
+            .latex
+            .as_ref()
+            .expect("typeset formula")
+            .source;
+        context
+            .charge_work((matches.len() + 2).saturating_mul(formula.source.len() + dest.len()))?;
+        let ranges = matches
+            .iter()
+            .map(|pair| {
+                let pair = Args::new(pair.fields()?);
+                Ok([
+                    fragment(&formula.source, pair.req("from")?)?,
+                    fragment(dest, pair.req("to")?)?,
+                ])
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let plan = latex::Matches::new(&current, &target, ranges)?;
+        Arc::make_mut(target.layout.latex.as_mut().expect("typeset formula")).matches =
+            Some(Arc::new(plan));
+    } else if target == *current {
         return Ok(Value::Unit);
     }
     let to = Value::Element(Arc::new(target));

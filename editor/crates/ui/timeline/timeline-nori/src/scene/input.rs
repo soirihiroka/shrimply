@@ -447,7 +447,7 @@ impl Scene {
 
     pub fn cursor_at(&self, point: Vec2) -> Cursor {
         match self.view.drag_mode {
-            DragMode::ResizeItem => Cursor::ResizeHorizontal,
+            DragMode::ResizeItem | DragMode::Cue => Cursor::ResizeHorizontal,
             DragMode::Transition => {
                 let transition = &self.drags.transition;
                 if transition.clip.as_ref().is_some_and(|d| d.center_resize) {

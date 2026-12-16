@@ -43,7 +43,8 @@ impl Runtime<'_, '_> {
             };
             ordered.insert(name.to_owned(), value);
         }
-        self.native_ordered(builtin.name, ordered, span).map(Some)
+        self.native_ordered(builtin.name, ordered, span)
+            .map(|(value, _)| Some(value))
     }
     fn measure_children(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
         let zero = zero_hold();

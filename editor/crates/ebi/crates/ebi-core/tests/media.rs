@@ -10,6 +10,7 @@ fn value(asset: Arc<Asset>) -> Value {
         id: "image".into(),
         geometry: Arc::new(Geometry::Media {
             asset,
+            part: None,
             width: 120.into(),
             height: 72.into(),
             fit: Default::default(),

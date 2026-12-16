@@ -84,7 +84,13 @@ impl Serialize for TextKey<'_> {
 
 #[derive(Serialize)]
 enum GeometryKey<'a, C> {
-    Media(&'a str, &'a Fraction, &'a Fraction, crate::media::Fit),
+    Media(
+        &'a str,
+        &'a Fraction,
+        &'a Fraction,
+        crate::media::Fit,
+        Option<&'a crate::media::SvgPart>,
+    ),
     Box(&'a crate::CornerRadius, Vec<C>),
     Leaf(&'a Geometry),
     Text(TextKey<'a>),
@@ -138,7 +144,8 @@ impl<'a, const RECURSIVE: bool> Serialize for ElementKey<'a, RECURSIVE> {
                 width,
                 height,
                 fit,
-            } => GeometryKey::Media(asset.fingerprint(), width, height, *fit),
+                part,
+            } => GeometryKey::Media(asset.fingerprint(), width, height, *fit, part.as_deref()),
             Geometry::Box { children, radius } => GeometryKey::Box(radius, map_children(children)),
             Geometry::Code {
                 children,

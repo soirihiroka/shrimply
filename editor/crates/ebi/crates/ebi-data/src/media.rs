@@ -5,6 +5,26 @@ use std::sync::Arc;
 #[cfg(feature = "media")]
 pub use portable::{Prepared, decode, prepare, svg};
 
+pub fn svg_part(
+    asset: &Asset,
+    id: &str,
+    limits: super::Limits,
+) -> Result<(Box<[usize]>, usize), String> {
+    #[cfg(feature = "media")]
+    {
+        let prepared = prepare(asset, limits)?;
+        let Prepared::Svg(tree) = prepared.as_ref() else {
+            return Err("Image part and exclude require an SVG file".into());
+        };
+        tree.part_path(id)
+    }
+    #[cfg(not(feature = "media"))]
+    {
+        let _ = (asset, id, limits);
+        Err("SVG selection requires the media feature".into())
+    }
+}
+
 #[cfg(not(feature = "media"))]
 pub fn decode(_: Arc<Vec<u8>>, _: super::Limits) -> Result<Arc<Asset>, String> {
     Err("still-media decoding is unavailable in this build; enable Ebi's media feature".into())
