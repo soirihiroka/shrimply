@@ -24,16 +24,20 @@ struct Vertex {
     [[vk::location(2)]] nointerpolation uint draw : TEXCOORD2;
     [[vk::location(3)]] float3 normal : TEXCOORD3;
 #ifdef IKA_WEBGL
-    // Mobile interpolation can round edge indices above 2048. Carry the
-    // original UV bits flat for area tiles, while images still interpolate.
-    [[vk::location(4)]] nointerpolation uint2 edge_range : TEXCOORD4;
+    // Area tiles use the same range at every corner. Split the 21-bit
+    // indices into integers that survive half-precision interpolation.
+    [[vk::location(4)]] float4 edge_range : TEXCOORD4;
 #endif
 };
+
+#ifdef IKA_WEBGL
+static const float EDGE_RADIX = 2048.0;
+#endif
 
 [ForceInline]
 float2 area_range(Vertex input) {
 #ifdef IKA_WEBGL
-    return asfloat(input.edge_range);
+    return round(input.edge_range.xy) + round(input.edge_range.zw) * EDGE_RADIX;
 #else
     return input.uv;
 #endif
@@ -141,11 +145,11 @@ Vertex project_vertex(GeometryVertexInput input, Paint paint) {
         let z = clamp(dot(paint.projection[2], pos), 0.0, w);
         clip_position = float4(dot(paint.projection[0], pos), dot(paint.projection[1], pos), z, w);
     }
-    Vertex result = {clip_position, input.local, input.uv, input.draw, input.normal.xyz
+    Vertex result = {clip_position, input.local, input.uv, input.draw, input.normal.xyz};
 #ifdef IKA_WEBGL
-        , asuint(input.uv)
+    let high = floor(input.uv / EDGE_RADIX);
+    result.edge_range = float4(input.uv - high * EDGE_RADIX, high);
 #endif
-    };
     return result;
 }
 

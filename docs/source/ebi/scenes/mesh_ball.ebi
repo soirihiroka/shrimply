@@ -1,0 +1,25 @@
+fn<sig> stretch(ctx: VertexContext, sig width: Number, sig height: Number): List<Length, 3> {
+    let p = ctx.position
+    return [p[0] * width, p[1] * width, p[2] * height]
+}
+
+fn<sig> shade(ctx: FragmentContext, sig width: Number, sig height: Number): Color {
+    let n = ctx.normal
+    let normal = normalize([n[0] / width, n[1] / width, n[2] / height])
+    let light = 0.25 + 0.75 * max(0, dot(normal, [0.6, 0, 0.8]))
+    return Rgb(0.3 * light, 0.7 * light, light)
+}
+
+let ball = Sphere(radius=54pt, samples=48, smooth=true)
+mut phase = 0deg
+sig height = 1 + 0.16 * sin(2 * phase)
+sig width = 1 / sqrt(height)
+sig mesh = Mesh3D(
+    ball.points, ball.triangles, normals=ball.normals, opaque=true,
+    vertex=stretch(width=width, height=height),
+    fragment=shade(width=width, height=height),
+)
+<Scene3D>
+    {Transform3D(mesh, translation=[0pt, 0pt, 22pt * sin(phase)])}
+</Scene3D>
+animate(phase, to=360deg, duration=3s, ease="linear")

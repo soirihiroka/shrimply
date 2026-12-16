@@ -51,21 +51,8 @@ Untuk membuat label tegak mengikuti titik dalam adegan, gunakan `project3d(point
 Atur `opaque = true` pada `Mesh3D` yang shader fragmen atau isiannya selalu menghasilkan
 warna buram sepenuhnya sehingga WebGPU dapat melewati tahap transparansinya.
 
-```ebi-demo-open
-fn stretch(ctx: VertexContext): List<Length, 3> {
-    let p = ctx.position
-    return [p[0], p[1], p[2] * 1.4]
-}
-
-fn shade(ctx: FragmentContext): Color {
-    let light = 0.25 + 0.75 * max(0, ctx.normal[0] * 0.6 + ctx.normal[2] * 0.8)
-    return Rgb(0.3 * light, 0.7 * light, light)
-}
-
-let ball = Sphere(radius=54pt, smooth=true)
-<Scene3D>
-    {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
-</Scene3D>
+```ebi-scene
+../scenes/mesh_ball.ebi
 ```
 
 ### Lautan beranimasi

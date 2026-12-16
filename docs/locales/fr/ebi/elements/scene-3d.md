@@ -51,21 +51,8 @@ Pour qu’une étiquette droite suive un point de la scène, utilisez `project3d
 Définissez `opaque = true` sur un `Mesh3D` dont le fragment shader ou le remplissage produit toujours
 une couleur entièrement opaque afin que WebGPU puisse ignorer sa passe de transparence.
 
-```ebi-demo-open
-fn stretch(ctx: VertexContext): List<Length, 3> {
-    let p = ctx.position
-    return [p[0], p[1], p[2] * 1.4]
-}
-
-fn shade(ctx: FragmentContext): Color {
-    let light = 0.25 + 0.75 * max(0, ctx.normal[0] * 0.6 + ctx.normal[2] * 0.8)
-    return Rgb(0.3 * light, 0.7 * light, light)
-}
-
-let ball = Sphere(radius=54pt, smooth=true)
-<Scene3D>
-    {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
-</Scene3D>
+```ebi-scene
+../scenes/mesh_ball.ebi
 ```
 
 ### Océan animé

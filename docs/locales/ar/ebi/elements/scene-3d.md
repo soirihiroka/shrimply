@@ -50,21 +50,8 @@ sig camera = Camera3D(azimuth=heading, elevation=22deg, zoom=0.82, perspective=t
 
 عيّن `opaque = true` على كائن `Mesh3D` الذي يُخرج مظلّل الأجزاء أو لون التعبئة الخاص به لونًا معتمًا بالكامل دائمًا، حتى يتمكن WebGPU من تخطي مرحلة الشفافية الخاصة به.
 
-```ebi-demo-open
-fn stretch(ctx: VertexContext): List<Length, 3> {
-    let p = ctx.position
-    return [p[0], p[1], p[2] * 1.4]
-}
-
-fn shade(ctx: FragmentContext): Color {
-    let light = 0.25 + 0.75 * max(0, ctx.normal[0] * 0.6 + ctx.normal[2] * 0.8)
-    return Rgb(0.3 * light, 0.7 * light, light)
-}
-
-let ball = Sphere(radius=54pt, smooth=true)
-<Scene3D>
-    {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
-</Scene3D>
+```ebi-scene
+../scenes/mesh_ball.ebi
 ```
 
 ### محيط متحرك

@@ -51,21 +51,8 @@ Para fazer um rótulo vertical acompanhar um ponto na cena, use `project3d(point
 Defina `opaque = true` em uma `Mesh3D` cujo shader de fragmento ou preenchimento sempre produza uma
 cor totalmente opaca, para que o WebGPU possa pular a passagem de transparência.
 
-```ebi-demo-open
-fn stretch(ctx: VertexContext): List<Length, 3> {
-    let p = ctx.position
-    return [p[0], p[1], p[2] * 1.4]
-}
-
-fn shade(ctx: FragmentContext): Color {
-    let light = 0.25 + 0.75 * max(0, ctx.normal[0] * 0.6 + ctx.normal[2] * 0.8)
-    return Rgb(0.3 * light, 0.7 * light, light)
-}
-
-let ball = Sphere(radius=54pt, smooth=true)
-<Scene3D>
-    {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
-</Scene3D>
+```ebi-scene
+../scenes/mesh_ball.ebi
 ```
 
 ### Oceano animado
