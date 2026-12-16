@@ -53,6 +53,11 @@ impl Runtime<'_, '_> {
                 span,
             );
         }
+        let mut args = args;
+        if name == "wait_until" {
+            let at = args.get_mut("at").expect("checked cue time");
+            *at = self.reflected_value(at.clone(), span, span)?;
+        }
         let mut value = self.native_inner(builtin, args, span)?;
         if let Value::Animation(plan) = &mut value {
             let binding = self

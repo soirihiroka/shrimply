@@ -188,6 +188,23 @@ impl From<&VideoItem> for GeneratedEventTiming {
     }
 }
 
+impl GeneratedEventTiming {
+    /// Exact source clock before any repeat or end-of-clip mapping.
+    pub fn elapsed(self, position: Time) -> Time {
+        self.animation_time_offset.saturating_add(scaled_time_delta(
+            position.signed_sub(self.start),
+            self.playback_speed,
+        ))
+    }
+
+    pub fn timeline_position(self, elapsed: Time) -> Time {
+        self.start.saturating_add(unscaled_time_delta(
+            elapsed.signed_sub(self.animation_time_offset),
+            self.playback_speed,
+        ))
+    }
+}
+
 pub fn generated_event_neighbors(
     item: GeneratedEventTiming,
     index: &panko_core::events::Index,
@@ -198,13 +215,7 @@ pub fn generated_event_neighbors(
         return [None, None];
     }
     let position = position.clamp(item.start, item.end);
-    let elapsed = item
-        .animation_time_offset
-        .saturating_add(scaled_time_delta(
-            position.signed_sub(item.start),
-            item.playback_speed,
-        ))
-        .seconds;
+    let elapsed = item.elapsed(position).seconds;
     let mut neighbors = [None::<Time>; 2];
     let mut branch = |base: Fraction, reverse: bool, period: Option<Fraction>| {
         let wanted = if reverse {
@@ -231,10 +242,7 @@ pub fn generated_event_neighbors(
             } else {
                 base + boundary
             };
-            let at = item.start.saturating_add(unscaled_time_delta(
-                Time { seconds: source }.signed_sub(item.animation_time_offset),
-                item.playback_speed,
-            ));
+            let at = item.timeline_position(Time { seconds: source });
             if at < item.start || at > item.end {
                 continue;
             }
@@ -286,10 +294,7 @@ pub fn generated_source_time_with_extent(
     if playback_speed_is_zero(item.playback_speed) {
         return None;
     }
-    let elapsed = item.animation_time_offset.saturating_add(scaled_time_delta(
-        position.signed_sub(item.start),
-        item.playback_speed,
-    ));
+    let elapsed = GeneratedEventTiming::from(item).elapsed(position);
     match duration {
         Some(duration) => repeat_source_time(
             Time::ZERO,

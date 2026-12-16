@@ -86,6 +86,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             ?"overflow": Overflow::ty(),
         ) -> Type::Animation, construct, "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.";
         pure "wait"("duration": Type::union_of([duration.clone(), Type::Forever])) -> Type::Animation, construct, "Insert a pause of the requested duration into the animation timeline.";
+        pure "wait_until"("name": Type::String, "at": duration.clone()) -> Type::Animation, construct, "Wait for a named, editable time in the entry sequence. The name must be a unique string literal.";
         pure "page"() -> Type::Animation, construct, "Create a page boundary in the animation timeline.";
         exec "animate"("target": Type::Unknown, ?"to": Type::Unknown, ?"duration": duration, ?"ease": easing_type(), ?"curve": curve::native::curve_type())
             -> Type::Animation, Execution::CellAnimation, "Schedule an element or property transition to a target value with duration, easing, or a curve.";
@@ -150,6 +151,7 @@ fn construct(
         } else {
             Some(crate::timing::Timing::default().value(a.get("duration"))?)
         }),
+        "wait_until" => Node::WaitUntil(a.fraction("at", Unit::Duration)?),
         "page" => Node::Page,
         "Animation.repeat" => {
             let Some(Value::Animation(animation)) = a.get("animation") else {

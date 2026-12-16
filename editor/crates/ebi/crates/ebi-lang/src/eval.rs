@@ -305,6 +305,7 @@ pub(crate) fn evaluate(
     let time_map = crate::layout_time_map(
         &temporal_layout,
         &runtime.animation,
+        &runtime.cp.reflected,
         limits.max_time_map_bytes,
         !measure_only,
     )
@@ -1326,6 +1327,53 @@ impl<'a, 's> Runtime<'a, 's> {
         }
         Ok(value)
     }
+    fn reflected_value(
+        &mut self,
+        default: Value,
+        span: Span,
+        default_span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let declaration = self
+            .current_module()
+            .and_then(|module| module.checked.reflected.get(&span.start))
+            .cloned()
+            .ok_or_else(|| self.error("S301", "missing reflected expression declaration", span))?;
+        let default = default
+            .with_type(&declaration.ty)
+            .map_err(|e| self.error("S140", e, default_span))?;
+        let key = &declaration.key;
+        let supplied = self.overrides.get(key);
+        let current = supplied.unwrap_or(&default).clone();
+        if supplied.is_some() {
+            self.cp.used_overrides.insert(key.clone());
+        }
+        self.cp
+            .input_versions
+            .insert(key.clone(), (supplied.cloned(), self.root_statement));
+        // Inline defaults/current values live in reflection metadata even when the
+        // enclosing expression only retains a small projection of them.
+        for retained in std::iter::once(&default).chain(supplied) {
+            ebi_core::value_budget::charge(
+                retained,
+                &mut self.cp.retained_bytes,
+                &mut self.cp.retained_items,
+                self.limits.data.max_depth,
+            )
+            .map_err(|message| {
+                self.error(
+                    "S303",
+                    format!("reflected input '{key}' storage budget: {message}"),
+                    span,
+                )
+            })?;
+        }
+        self.cp.reflected.push_back(ReflectedInput {
+            declaration,
+            default,
+            value: current.clone(),
+        });
+        Ok(current)
+    }
     fn expression_inner(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
         match &expr.kind {
             ExprKind::Function(declaration) => self.closure(declaration, env, expr.span),
@@ -1343,52 +1391,7 @@ impl<'a, 's> Runtime<'a, 's> {
             ExprKind::None => Ok(Value::None),
             ExprKind::Reflect { value, .. } => {
                 let default = self.expression(value, env)?;
-                let declaration = self
-                    .current_module()
-                    .and_then(|module| module.checked.reflected.get(&expr.span.start))
-                    .cloned()
-                    .ok_or_else(|| {
-                        self.error(
-                            "S301",
-                            "missing reflected expression declaration",
-                            expr.span,
-                        )
-                    })?;
-                let default = default
-                    .with_type(&declaration.ty)
-                    .map_err(|e| self.error("S140", e, value.span))?;
-                let key = &declaration.key;
-                let supplied = self.overrides.get(key);
-                let current = supplied.unwrap_or(&default).clone();
-                if supplied.is_some() {
-                    self.cp.used_overrides.insert(key.clone());
-                }
-                self.cp
-                    .input_versions
-                    .insert(key.clone(), (supplied.cloned(), self.root_statement));
-                // Inline defaults/current values live in reflection metadata even when the
-                // enclosing expression only retains a small projection of them.
-                for retained in std::iter::once(&default).chain(supplied) {
-                    ebi_core::value_budget::charge(
-                        retained,
-                        &mut self.cp.retained_bytes,
-                        &mut self.cp.retained_items,
-                        self.limits.data.max_depth,
-                    )
-                    .map_err(|message| {
-                        self.error(
-                            "S303",
-                            format!("reflected input '{key}' storage budget: {message}"),
-                            expr.span,
-                        )
-                    })?;
-                }
-                self.cp.reflected.push_back(ReflectedInput {
-                    declaration,
-                    default,
-                    value: current.clone(),
-                });
-                Ok(current)
+                self.reflected_value(default, expr.span, value.span)
             }
             ExprKind::Name(name) => {
                 if let Some(builtin) = prelude::values().get(name.as_str()) {

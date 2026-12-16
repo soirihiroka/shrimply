@@ -42,6 +42,7 @@ pub(super) struct TouchButtonState {
 
 #[derive(Default)]
 pub(crate) struct ActiveDrags {
+    pub cue: Option<cues::Drag>,
     pub dragged_group: Option<DraggedGroup>,
     pub folded_drag: Option<folded_sequence::FoldedDrag>,
     pub move_preview: drawing::MovePreview,

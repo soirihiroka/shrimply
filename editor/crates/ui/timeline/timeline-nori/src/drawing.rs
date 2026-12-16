@@ -101,6 +101,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         ));
         let batch = std::cell::RefCell::new(WaveformBatch::default());
         let draw = TimelineDraw {
+            cue: input.drags.cue.as_ref().map(cues::Drag::preview),
             scratch: input.scratch,
             batch: &batch,
             painter: &track_painter,

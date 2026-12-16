@@ -67,8 +67,19 @@ The blue and purple squares have separate movement and rotation actions. The blu
 | `padding`, `padding_start`, `padding_end` | Reserve time at the start and end of a group. `padding` sets both sides, and the side-specific attributes can override it. |
 | `margin`, `margin_start`, `margin_end` | Reserve time around a child in its parent’s flow. `margin` sets both sides. |
 | `wait(500ms)` | Adds an explicit pause as a child or top-level statement. |
+| `wait_until("reveal", at=2s)` | Holds the current scene until two seconds from the start of the Ebi source. |
 
 Nest the two flows to build independent sequences inside one parallel group. In the demo, the blue square’s upward and downward moves form one sequence while its rotation runs alongside it.
+
+**Sync with narration**
+
+Use `wait_until` directly in the entry script, once per unique literal name. A cue must come at or after the preceding animation ends. The next action starts at the cue, so editing an earlier pause leaves later cues at their specified times.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+In Shrimply, drag a name along the bottom of the Ebi clip to change its time for that clip. The marker snaps to a project frame and stays within the available pauses. Release to save one edit, or undo to restore its old time. Clip trim handles take precedence at the edges. Labels appear on the original pass at the top level. You can also edit the time in the inspector, including when labels are too close together to show. The CLI accepts a duration override such as `--set cue.reveal='"3/2s"'`.
 
 ## Align work in a fixed duration
 

@@ -287,7 +287,7 @@ impl Cursor<'_> {
                         }
                     }
                     Node::Repeat { animation, .. } => c.plan(animation, depth - 1)?,
-                    Node::Hold(_) | Node::Page => {}
+                    Node::Hold(_) | Node::WaitUntil(_) | Node::Page => {}
                 }
                 Ok(())
             },

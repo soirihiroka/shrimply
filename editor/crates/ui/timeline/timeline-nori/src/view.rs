@@ -25,6 +25,7 @@ pub enum DragMode {
     None,
     Cut,
     Seek,
+    Cue,
     Select,
     Item,
     ResizeItem,

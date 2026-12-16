@@ -273,6 +273,7 @@ pub fn draw_source_events(
     let mut timing = crate::project::GeneratedEventTiming::from(item);
     timing.start = start;
     timing.end = end;
+    crate::cues::draw(draw, item.id, timing, &events.index.cues, y);
     let top = (y + 2.0) as f32;
     let bottom = (y + TRACK_HEIGHT - 2.0) as f32;
     let segments = std::iter::from_fn(|| {

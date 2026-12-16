@@ -97,7 +97,9 @@ pub(crate) fn timeline_cursor(
             return Cursor::ResizeHorizontal;
         }
     }
-    if hit_resize_handle_at(project, view, x, y, ITEM_RESIZE_HANDLE_WIDTH).is_some() {
+    if crate::cues::hit(project, view, x, y).is_some()
+        || hit_resize_handle_at(project, view, x, y, ITEM_RESIZE_HANDLE_WIDTH).is_some()
+    {
         Cursor::ResizeHorizontal
     } else {
         Cursor::Default

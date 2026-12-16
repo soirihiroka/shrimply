@@ -88,6 +88,7 @@ impl Effect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Hold(Option<Fraction>),
+    WaitUntil(Fraction),
     Element(Arc<Element>),
     Container(imbl::Vector<Arc<Animation>>),
     Effect {
@@ -167,6 +168,7 @@ impl schedule::PlanNode for Animation {
     fn kind(&self) -> schedule::Kind<'_, Self> {
         match self.node.as_ref() {
             Node::Hold(value) => schedule::Kind::Hold(*value),
+            Node::WaitUntil(at) => schedule::Kind::WaitUntil(*at),
             Node::Element(element) => schedule::Kind::Element(element),
             Node::Container(children) => schedule::Kind::Container(children),
             Node::Effect { effect, children } => schedule::Kind::Effect {

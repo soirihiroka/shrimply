@@ -107,6 +107,16 @@ impl TimeMap {
         duration: Option<Fraction>,
         max_bytes: usize,
     ) -> Result<(), String> {
+        self.index_with_cues(rate, duration, max_bytes, [])
+    }
+
+    pub fn index_with_cues(
+        &mut self,
+        rate: Option<Fraction>,
+        duration: Option<Fraction>,
+        max_bytes: usize,
+        cues: impl IntoIterator<Item = crate::Cue>,
+    ) -> Result<(), String> {
         if let Some(rate) = rate {
             math::frame_count(Fraction::from(0), rate)?;
         }
@@ -125,6 +135,9 @@ impl TimeMap {
         };
         let mut source_spans = BTreeMap::<String, BTreeMap<(usize, usize), Fraction>>::new();
         let mut event_index = panko_core::events::Builder::new(max_bytes);
+        for cue in cues {
+            event_index.cue(cue)?;
+        }
         self.metadata_bytes = 0;
         let mut entry_bytes = 0usize;
         for entry in &self.entries {

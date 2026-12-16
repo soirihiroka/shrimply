@@ -20,8 +20,29 @@ pub struct Group {
     pub boundaries: Arc<[Fraction]>,
 }
 
+/// A named, adjustable boundary. The preceding work finishes at `earliest`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Cue {
+    pub label: String,
+    pub key: String,
+    #[serde(serialize_with = "crate::serialize_fraction")]
+    pub at: Fraction,
+    #[serde(serialize_with = "crate::serialize_fraction")]
+    pub earliest: Fraction,
+}
+impl Cue {
+    fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.label.len() + self.key.len()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Index {
+    #[serde(
+        serialize_with = "serialize_slice",
+        skip_serializing_if = "<[Cue]>::is_empty"
+    )]
+    pub cues: Arc<[Cue]>,
     #[serde(serialize_with = "serialize_fractions")]
     finite: Arc<[Fraction]>,
     #[serde(serialize_with = "serialize_slice")]
@@ -30,6 +51,7 @@ pub struct Index {
 
 /// Incremental admission merges equal clocks and phases before allocating immutable arrays.
 pub struct Builder {
+    cues: Vec<Cue>,
     finite: BTreeSet<Fraction>,
     groups: BTreeMap<(Fraction, Fraction, Option<Fraction>), BTreeSet<Fraction>>,
     bytes: usize,
@@ -40,10 +62,24 @@ impl Builder {
     pub fn new(max_bytes: usize) -> Self {
         Self {
             finite: BTreeSet::new(),
+            cues: Vec::new(),
             groups: BTreeMap::new(),
             bytes: std::mem::size_of::<Index>(),
             max_bytes,
         }
+    }
+
+    pub fn cue(&mut self, cue: Cue) -> Result<(), String> {
+        if !valid(cue.earliest)
+            || !valid(cue.at)
+            || cue.earliest > cue.at
+            || self.cues.last().is_some_and(|last| last.at > cue.earliest)
+        {
+            return Err("cue intervals must be finite, nonnegative and in source order".into());
+        }
+        admit(&mut self.bytes, self.max_bytes, cue.estimated_bytes())?;
+        self.cues.push(cue);
+        Ok(())
     }
 
     pub fn boundaries(&mut self, values: impl IntoIterator<Item = Fraction>) -> Result<(), String> {
@@ -91,6 +127,7 @@ impl Builder {
     pub fn finish(mut self) -> Result<Index, String> {
         admit(&mut self.bytes, self.max_bytes, 0)?;
         Ok(Index {
+            cues: self.cues.into(),
             finite: self.finite.into_iter().collect(),
             groups: self
                 .groups
@@ -213,6 +250,7 @@ impl Index {
 
     pub fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            + self.cues.iter().map(Cue::estimated_bytes).sum::<usize>()
             + std::mem::size_of_val(self.finite.as_ref())
             + std::mem::size_of_val(self.groups.as_ref())
             + self
