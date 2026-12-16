@@ -288,10 +288,27 @@ impl Scene {
                     return Err("Layered image document was not prepared".into());
                 };
                 let (width, height) = (frame.document.width.max(1), frame.document.height.max(1));
+                let index = match frame.document.animation {
+                    Some(animation) if !item.is_static_visual_media() => {
+                        let Some(time) =
+                            shrimply_project_document::project::video_source_time_with_duration(
+                                item,
+                                content_time,
+                                animation.duration(),
+                            )
+                        else {
+                            return Ok(None);
+                        };
+                        animation.frame_at(time)
+                    }
+                    Some(animation) => animation.current,
+                    None => 0,
+                };
                 let plan = shrimply_visual_core::layered_image::prepare(
                     frame.document.clone(),
                     frame.source_key.clone(),
                     layered,
+                    index,
                     evaluation,
                     &mut self.expressions,
                 );

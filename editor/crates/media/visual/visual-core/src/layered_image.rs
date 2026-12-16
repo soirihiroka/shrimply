@@ -5,7 +5,7 @@ use shrimply_layered_image_loader::LayeredImage;
 use shrimply_project_document::project::{CanvasSize, LayeredImageItem};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_bool};
 
-pub use shrimply_layered_image_loader::{LayerContent, LayerEntry};
+pub use shrimply_layered_image_loader::{Cel, LayerContent, LayerEntry};
 
 use crate::generated::{GeneratedFrame, GeneratedVisual, Source, VectorOperation};
 
@@ -41,8 +41,11 @@ pub fn svg_layer(svg: Option<Arc<ika::svg::Svg>>, size: CanvasSize) -> Generated
 }
 
 /// Portable source hierarchy used by the inspector without a renderer dependency.
-pub fn entries(source: shrimply_asset::Asset) -> Result<Vec<LayerEntry>, String> {
-    shrimply_layered_image_loader::load(source).map(|document| document.entries.clone())
+pub fn entries(
+    snapshot: &shrimply_asset::AssetSnapshot,
+) -> Result<(Vec<LayerEntry>, Option<panko_core::Time>), String> {
+    let document = shrimply_layered_image_loader::load(snapshot)?;
+    Ok((document.entries, document.animation.map(|a| a.duration())))
 }
 
 pub struct Prepared {
@@ -53,6 +56,7 @@ pub struct Prepared {
 
 pub struct Layer {
     pub source: usize,
+    pub cel: Option<Cel>,
     pub clipping_base: Option<(usize, f32)>,
     pub mode: shrimply_render_core::LayerBlendMode,
     pub opacity: f32,
@@ -63,6 +67,7 @@ pub fn prepare(
     document: Arc<LayeredImage>,
     source_key: Arc<str>,
     item: &LayeredImageItem,
+    frame: u32,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> Prepared {
@@ -101,7 +106,7 @@ pub fn prepare(
                     && overrides
                         .get(g.path.as_str())
                         .map_or(g.visible, |v| resolve_bool(v, evaluation, expressions));
-                op *= f32::from(g.opacity) / f32::from(u8::MAX);
+                op *= f32::from(g.opacity.at(frame)) / f32::from(u8::MAX);
                 group_cache.insert(id, (vis, op));
             }
             (vis, op)
@@ -118,13 +123,13 @@ pub fn prepare(
         } else {
             (false, 1.0)
         };
-        if !self_vis || !parents_vis {
+        let opacity = f32::from(layer.opacity.at(frame)) / f32::from(u8::MAX) * parent_op;
+        if !self_vis || !parents_vis || opacity == 0.0 {
             if !layer.clipped {
                 clipping_base = None;
             }
             continue;
         }
-        let opacity = f32::from(layer.opacity) / f32::from(u8::MAX) * parent_op;
         if !layer.clipped {
             clipping_base = Some((layer.parent, index, opacity));
         }
@@ -137,8 +142,18 @@ pub fn prepare(
         if layer.clipped && clipped_to.is_none() {
             continue;
         }
+        let cel = match &layer.content {
+            LayerContent::Krita(raster) => {
+                let Some(cel) = raster.cel_at(frame) else {
+                    continue;
+                };
+                Some(cel)
+            }
+            _ => None,
+        };
         layers.push(Layer {
             source: index,
+            cel,
             clipping_base: clipped_to,
             mode: layer.blend_mode,
             opacity,

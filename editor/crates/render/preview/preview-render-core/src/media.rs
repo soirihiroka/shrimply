@@ -187,15 +187,18 @@ impl Frame {
                 let [w, h] = frame.image.size();
                 (w as usize).saturating_mul(h as usize).saturating_mul(4)
             }
-            Self::LayeredImage(frame) => frame
-                .document
-                .layers
-                .iter()
-                .map(|layer| match &layer.content {
-                    shrimply_layered_image_loader::LayerContent::Rgba(bytes) => bytes.len(),
-                    shrimply_layered_image_loader::LayerContent::Svg(_) => 64 * 1024,
-                })
-                .sum(),
+            Self::LayeredImage(frame) => frame.archive_bytes.saturating_add(
+                frame
+                    .document
+                    .layers
+                    .iter()
+                    .map(|layer| match &layer.content {
+                        shrimply_layered_image_loader::LayerContent::Rgba(bytes) => bytes.len(),
+                        shrimply_layered_image_loader::LayerContent::Svg(_)
+                        | shrimply_layered_image_loader::LayerContent::Krita(_) => 64 * 1024,
+                    })
+                    .sum(),
+            ),
             Self::Svg(_) => 64 * 1024,
             Self::Offline(error) => error.len(),
             Self::Loading(_) => 0,
@@ -205,6 +208,7 @@ impl Frame {
 
 #[derive(Clone)]
 pub struct LayeredImageFrame {
+    archive_bytes: usize,
     pub document: Arc<shrimply_layered_image_loader::LayeredImage>,
     pub source_key: Arc<str>,
 }
@@ -852,25 +856,43 @@ fn prepare_still(
     } else {
         usize::MAX
     };
-    if source.file.has_bound_reader() && !source.file.remote() {
-        return decode_still(source, &key, snapshot.read_bounded(limit)?);
-    }
-
     let snapshot = snapshot.clone();
-    let source = source.clone();
-    let mut graph = AsyncScheduler::default();
-    let bytes = graph.schedule("Read media", [], async move {
-        snapshot.read_bounded_async(limit).await
-    });
-    let frame = graph.then_cpu("Prepare image", bytes, move |bytes| {
-        decode_still(&source, &key, bytes)
-    });
-    let task = graph.submit(frame);
+    let task = if source.kind == Kind::LayeredImage && !source.file.remote() {
+        // Keep the seekable archive open. Only remote sources need a full download.
+        queue::enqueue_cpu("Prepare layered image", move |_| {
+            layered_frame(&snapshot, &key.source_key, 0)
+        })
+    } else {
+        if source.file.has_bound_reader() && !source.file.remote() {
+            return decode_still(source, &key, snapshot.read_bounded(limit)?);
+        }
+        let source = source.clone();
+        let mut graph = AsyncScheduler::default();
+        let bytes = graph.schedule("Read media", [], async move {
+            snapshot.read_bounded_async(limit).await
+        });
+        let frame = graph.then_cpu("Prepare image", bytes, move |bytes| {
+            decode_still(&source, &key, bytes)
+        });
+        graph.submit(frame)
+    };
     let wake = shared.lock().source_waker.clone();
     match task.poll_with_wake(wake.as_ref()) {
         std::task::Poll::Ready(frame) => frame,
         std::task::Poll::Pending => Ok(Frame::Loading(Arc::new(Input::Still(task)))),
     }
+}
+
+fn layered_frame(
+    snapshot: &AssetSnapshot,
+    key: &str,
+    archive_bytes: usize,
+) -> Result<Frame, String> {
+    Ok(Frame::LayeredImage(LayeredImageFrame {
+        document: Arc::new(shrimply_layered_image_loader::load(snapshot)?),
+        source_key: key.into(),
+        archive_bytes,
+    }))
 }
 
 fn decode_still(source: &Source, key: &StillKey, bytes: Vec<u8>) -> Result<Frame, String> {
@@ -917,13 +939,14 @@ fn decode_still(source: &Source, key: &StillKey, bytes: Vec<u8>) -> Result<Frame
                 },
             })
         }
-        Kind::LayeredImage => Frame::LayeredImage(LayeredImageFrame {
-            document: shrimply_layered_image_loader::load(Asset::from_bytes(
-                source.file.path(),
-                bytes,
-            ))?,
-            source_key: Arc::from(key.source_key.as_str()),
-        }),
+        Kind::LayeredImage => {
+            let len = bytes.len();
+            return layered_frame(
+                &Asset::from_bytes(source.file.path(), bytes).snapshot()?,
+                &key.source_key,
+                len,
+            );
+        }
         Kind::Video | Kind::Animation => unreachable!("temporal media decoded via stateful cache"),
     };
     Ok(frame)

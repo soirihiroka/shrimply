@@ -59,6 +59,18 @@ Video playback and decoding require a supported GPU. See the
 [platform requirements](install.md). To convert existing timelines from other
 editors, see [Import](import.md).
 
+### Krita animation
+
+Drag an animated `.kra` file onto a video track. Shrimply uses the frame rate
+and playback range saved in Krita, including the last frame. Select the clip
+and open **Krita → Mode** in the inspector to switch between **Video** and
+**Single Frame**. Single Frame shows the frame displayed when you saved the
+file in Krita. Switching modes keeps the clip length and layer visibility edits.
+
+Shrimply reads paint-layer drawings, including held and cloned frames, and
+opacity keyframes on layers and groups. Transform masks and embedded audio
+are outside the scope of this importer.
+
 ### Ebi clips
 
 Drag a `.ebi` file onto a video track (the older `.sanim` extension is also

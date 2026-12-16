@@ -123,10 +123,18 @@ fn media_source_time_at(
 }
 
 pub fn video_source_time_at(item: &VideoItem, position: Time) -> Option<Time> {
+    video_source_time_with_duration(item, position, item.source_duration)
+}
+
+pub fn video_source_time_with_duration(
+    item: &VideoItem,
+    position: Time,
+    duration: Time,
+) -> Option<Time> {
     media_source_time_at(
         item.start,
         item.time_offset,
-        item.source_duration,
+        duration,
         item.playback_speed,
         item.playback_repeat_strategy(),
         position,

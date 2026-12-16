@@ -8661,8 +8661,9 @@ dependencies = [
  "lzf",
  "moxcms 0.9.2",
  "panko",
- "quick-xml 0.42.0",
- "rayon",
+ "panko-core",
+ "roxmltree 0.21.2",
+ "shrimply-asset",
  "zip",
 ]
 
