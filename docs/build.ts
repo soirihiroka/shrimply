@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup, type PlaygroundMode } from "../editor/crates/ebi/web/playground-markup";
-import { bindings, ebiCodeTools, playground } from "./ebi-web";
+import { ebiCodeTools, offline, packages, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { defaultLocale, localePrefix, locales, messages, type LocaleCode } from "./locales";
 import { pageTree, sections } from "./navigation";
@@ -13,6 +13,17 @@ export const localesDir = import.meta.dir + "/locales";
 export const ebiWeb = resolve(import.meta.dir, "../editor/crates/ebi/web");
 const output = import.meta.dir + "/build";
 const site = "https://docs.invalid";
+
+const runtimePaths: Record<string, string> = {};
+if (import.meta.main) {
+  for (const files of packages) {
+    const hash = new Bun.CryptoHasher("sha256");
+    for (const file of files) hash.update(await Bun.file(playground + "/pkg/" + file).bytes());
+    const version = hash.digest("hex").slice(0, 16);
+    for (const file of files) runtimePaths[file] = version + "/" + file;
+  }
+}
+
 const headingOptions = { headings: { ids: true, autolink: false } };
 const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita/symbolic");
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
@@ -322,8 +333,9 @@ export async function renderSite() {
     ...[...assets].map((file) => ["/docs/" + file, source + "/" + file] as const),
     ...[...iconLicenses].map(([file, path]) => ["/docs/" + file, path] as const),
     ...["playground.css", "syntax.css"].map((file) => ["/docs/_ebi/" + file, ebiWeb + "/" + file] as const),
-    ...bindings.filter((file) => file !== "ebi_web_bg.wasm")
-      .map((file) => ["/docs/_ebi/pkg/" + file, playground + "/pkg/" + file] as const),
+    ...[...packages.flat(), ...offline].map((file) => [
+      "/docs/_ebi/pkg/" + (runtimePaths[file] ?? file), playground + "/pkg/" + file,
+    ] as const),
     ...[...icons].map(([name, path]) => ["/docs/_images/" + name, path] as const),
   ]);
   return { documents, staticFiles, pageCount: englishPages.size, localeCount: locales.length };
@@ -334,6 +346,7 @@ async function bundleScripts() {
     entrypoints: [import.meta.dir + "/browser.ts", import.meta.dir + "/install.ts"],
     target: "browser",
     format: "iife",
+    define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },
     minify: true,
   });
   if (!scripts.success) throw new AggregateError(scripts.logs, "Could not build the documentation scripts");
@@ -346,6 +359,7 @@ if (import.meta.main) {
   ]);
   await rm(output, { recursive: true, force: true });
   await Promise.all([
+    Bun.write(output + "/_headers", "/docs/_ebi/pkg/:version/*\n  Cache-Control: public, max-age=31536000, immutable\n"),
     ...[...documents, ...scripts].map(([path, contents]) => Bun.write(output + path, contents)),
     ...[...staticFiles].map(([path, file]) => Bun.write(output + path, Bun.file(file))),
   ]);

@@ -27,25 +27,36 @@ type Example = {
   model?: EditorModel;
 };
 
+// The docs build fingerprints hosted assets. Dev and standalone use the original names.
+declare const EBI_RUNTIME_PATHS: Record<string, string>;
+const runtimePaths: Record<string, string> = typeof EBI_RUNTIME_PATHS === "undefined" ? {} : EBI_RUNTIME_PATHS;
+function runtimeUrl(base: URL, file: string) {
+  return new URL("./pkg/" + (runtimePaths[file] ?? file), base);
+}
+
 async function loadRuntime(base: URL, name: string): Promise<[EbiWeb, Response]> {
   if (base.protocol !== "file:") {
     return Promise.all([
-      import(/* @vite-ignore */ new URL(`./pkg/${name}.js`, base).href) as Promise<EbiWeb>,
-      fetch(new URL(`./pkg/${name}_bg.wasm.gz`, base)),
+      import(/* @vite-ignore */ runtimeUrl(base, name + ".js").href) as Promise<EbiWeb>,
+      fetch(runtimeUrl(base, name + "_bg.wasm.gz")),
     ]);
   }
-  const script = document.createElement("script");
-  script.src = new URL(`./pkg/${name}_local.js`, base).href;
-  await new Promise<void>((resolve, reject) => {
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Could not load the local Ebi runtime"));
-    document.head.append(script);
-  });
-  script.remove();
   const globals = window as Window & { ebiLocal?: EbiWeb & { gzip: string } };
-  const { gzip, ...ebi } = globals.ebiLocal!;
-  delete globals.ebiLocal;
-  return [ebi, new Response(Uint8Array.from(atob(gzip), (character) => character.charCodeAt(0)))];
+  try {
+    for (const suffix of ["_local.js", "_local.1.js"]) {
+      const script = document.createElement("script");
+      script.src = new URL(`./pkg/${name}${suffix}`, base).href;
+      await new Promise<void>((resolve, reject) => {
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error(`Could not load ${name}${suffix}`));
+        document.head.append(script);
+      }).finally(() => script.remove());
+    }
+    const { gzip, ...ebi } = globals.ebiLocal!;
+    return [ebi, new Response(Uint8Array.from(atob(gzip), (character) => character.charCodeAt(0)))];
+  } finally {
+    delete globals.ebiLocal;
+  }
 }
 
 let loading: Promise<EbiWeb & { webgpu: boolean }> | undefined;
@@ -62,7 +73,7 @@ export function loadEbiRuntime(base: URL) {
       }),
     });
     if (base.protocol !== "file:") {
-      ebi.configure_video_worker(new URL("./pkg/ika-video-worker.js", base).href);
+      ebi.configure_video_worker(runtimeUrl(base, "ika-video-worker.js").href);
     }
     return { ...ebi, webgpu };
   })().catch((error) => {
