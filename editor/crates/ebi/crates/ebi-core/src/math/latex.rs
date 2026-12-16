@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use usvg::tiny_skia_path::{Path, PathSegment};
 
 mod transition;
+pub use transition::Matches;
 pub(crate) use transition::sample as transition;
 
 pub const MAX_SOURCE_BYTES: usize = 32 * 1024;
@@ -54,6 +55,8 @@ pub struct Formula {
     pub bold: bool,
     pub display: bool,
     pub color: Color,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches: Option<Arc<Matches>>,
 }
 
 pub fn content(element: &Element) -> Result<&Element, String> {
@@ -87,12 +90,20 @@ pub fn part(source: &str, text: &str, occurrence: usize) -> Result<Range<usize>,
     if text.is_empty() || occurrence == 0 {
         return Err("Tex part requires nonempty source and a one-based occurrence".into());
     }
+    let mut previous = 0;
+    let mut in_command = false;
     source
         .match_indices(text)
         .filter(|(start, matched)| {
-            let command = source[..*start].trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            if let Some(byte) = source.as_bytes()[previous..*start]
+                .iter()
+                .rfind(|byte| !byte.is_ascii_alphabetic())
+            {
+                in_command = *byte == b'\\';
+            }
+            previous = *start;
             let after = &source[*start + matched.len()..];
-            (matched.starts_with('\\') || !command.ends_with('\\'))
+            (matched.starts_with('\\') || !in_command)
                 && !(matched.starts_with('\\')
                     && matched[1..].chars().all(|c| c.is_ascii_alphabetic())
                     && after.starts_with(|c: char| c.is_ascii_alphabetic()))
@@ -279,38 +290,68 @@ fn shape_key(item: &DisplayItem) -> Result<String, String> {
     }
 }
 
-fn highlight(
+fn item_key(
+    item: &DisplayItem,
+    occurrences: &mut BTreeMap<String, usize>,
+) -> Result<String, String> {
+    let key = shape_key(item)?;
+    let occ = occurrences.entry(key.clone()).or_default();
+    *occ += 1;
+    Ok(format!("{key}/{occ}"))
+}
+
+// Resolve every selection in one marked layout, leaving the real layout untouched.
+fn mark(
     formula: &Formula,
     list: &mut DisplayList,
     options: &LayoutOptions,
-    range: Range<usize>,
-    color: &Color,
+    ranges: Vec<Range<usize>>,
     max_items: usize,
-) -> Result<(), String> {
-    let (marker, marker_ink) = (1..=MAX_DRAW_ITEMS + 1)
-        .find_map(|i| {
-            let candidate = tag_ink(i);
-            list.items
-                .iter_mut()
-                .all(|item| *ink(item) != candidate)
-                .then_some((i, candidate))
-        })
-        .ok_or("Tex selection color table exhausted")?;
-    let src = &formula.source;
-    let marked_src = format!(
-        "{}\\textcolor{{#{marker:06x}}}{{{}}}{}",
-        &src[..range.start],
-        &src[range.clone()],
-        &src[range.end..]
-    );
+) -> Result<Vec<usize>, String> {
+    let color_key = |c: Ink| [c.r, c.g, c.b, c.a].map(f32::to_bits);
+    let mut colors: BTreeMap<_, _> = list
+        .items
+        .iter_mut()
+        .map(|item| (color_key(*ink(item)), 0))
+        .collect();
+    let mut sorted = ranges.into_iter().enumerate().collect::<Vec<_>>();
+    sorted.sort_unstable_by_key(|(_, range)| range.start);
+    let mut seen = vec![false; sorted.len() + 1];
+    let mut marked_src = String::new();
+    let mut end = 0;
+    let mut marker = 0;
+    for (index, range) in sorted {
+        if range.start < end {
+            return Err("Tex matches cannot overlap or reuse a fragment".into());
+        }
+        let fragment = formula
+            .source
+            .get(range.clone())
+            .ok_or("invalid Tex selection")?;
+        loop {
+            marker += 1;
+            if marker > 2 * MAX_DRAW_ITEMS {
+                return Err("Tex selection color table exhausted".into());
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                colors.entry(color_key(tag_ink(marker)))
+            {
+                entry.insert(index + 1);
+                break;
+            }
+        }
+        marked_src.push_str(&formula.source[end..range.start]);
+        marked_src.push_str(&format!("\\textcolor{{#{marker:06x}}}{{{fragment}}}"));
+        end = range.end;
+    }
+    marked_src.push_str(&formula.source[end..]);
     let mut marked = display(&marked_src, formula, options, max_items)
         .map_err(|e| format!("Tex selection must form a complete math fragment: {e}"))?;
     let mismatch = "Tex selection changed the formula structure; select a complete math fragment";
     if list.items.len() != marked.items.len() {
         return Err(mismatch.into());
     }
-    let [r, g, b, a] = color.srgba()?;
-    let mut selected = false;
+    let mut groups = Vec::with_capacity(list.items.len());
     for (orig, mark) in list.items.iter_mut().zip(&mut marked.items) {
         let same = match (&*orig, &*mark) {
             (
@@ -322,15 +363,61 @@ fn highlight(
         if !same {
             return Err(mismatch.into());
         }
-        if *ink(mark) == marker_ink {
-            *ink(orig) = Ink::new(r, g, b, a);
-            selected = true;
-        }
+        let group = colors.get(&color_key(*ink(mark))).copied().unwrap_or(0);
+        seen[group] = true;
+        groups.push(group);
     }
-    if !selected {
+    if seen[1..].contains(&false) {
         return Err("Tex part does not contain visible math".into());
     }
-    Ok(())
+    Ok(groups)
+}
+
+fn layout_options(formula: &Formula) -> Result<LayoutOptions, String> {
+    let [r, g, b, a] = formula.color.srgba()?;
+    Ok(LayoutOptions {
+        style: if formula.display {
+            MathStyle::Display
+        } else {
+            MathStyle::Text
+        },
+        color: Ink::new(r, g, b, a),
+        ..Default::default()
+    })
+}
+
+fn fragment_groups(frame: &Element, ranges: Vec<Range<usize>>) -> Result<Box<[usize]>, String> {
+    let formula = frame.layout.latex.as_deref().ok_or("expected Tex frame")?;
+    let options = layout_options(formula)?;
+    let mut list = display(&formula.source, formula, &options, MAX_DRAW_ITEMS)?;
+    let marked = mark(formula, &mut list, &options, ranges, MAX_DRAW_ITEMS)?;
+    let mut occurrences = BTreeMap::new();
+    let mut indexed = BTreeMap::new();
+    for (item, group) in list.items.iter().zip(marked) {
+        if !whitespace(item) {
+            indexed.insert(item_key(item, &mut occurrences)?, group);
+        }
+    }
+    // SVG can split a single drawing item into multiple outlines.
+    frame
+        .geometry
+        .children()
+        .ok_or("expected Tex outlines")?
+        .iter()
+        .map(|shape| {
+            shape
+                .id
+                .strip_prefix(&frame.id)
+                .and_then(|id| id.strip_prefix('/'))
+                .and_then(|id| id.rsplit_once('/'))
+                .and_then(|(key, _)| indexed.get(key).copied())
+                .ok_or_else(|| "Tex outline lost its source item".into())
+        })
+        .collect()
+}
+
+fn whitespace(item: &DisplayItem) -> bool {
+    matches!(*item, DisplayItem::GlyphPath { char_code, .. } if char::from_u32(char_code).is_some_and(char::is_whitespace))
 }
 
 pub fn typeset(
@@ -344,35 +431,28 @@ pub fn typeset(
     if font_size <= 0. || !font_size.is_finite() {
         return Err("Tex font_size must be a finite positive Length".into());
     }
-    let [r, g, b, a] = formula.color.srgba()?;
-    let options = LayoutOptions {
-        style: if formula.display {
-            MathStyle::Display
-        } else {
-            MathStyle::Text
-        },
-        color: Ink::new(r, g, b, a),
-        ..Default::default()
-    };
+    let options = layout_options(formula)?;
     let mut list = display(&formula.source, formula, &options, max_items)?;
     if let Some((range, color)) = selection {
-        highlight(formula, &mut list, &options, range, color, max_items)?;
+        let groups = mark(formula, &mut list, &options, vec![range], max_items)?;
+        let [r, g, b, a] = color.srgba()?;
+        for (item, group) in list.items.iter_mut().zip(groups) {
+            if group != 0 {
+                *ink(item) = Ink::new(r, g, b, a);
+            }
+        }
     }
     let size = [list.width, list.total_height()].map(|s| (s * font_size).max(0.));
     list.width = list.width.max(0.);
     list.depth = list.total_height().max(0.) - list.height;
-    list.items.retain(|item| {
-        !matches!(*item, DisplayItem::GlyphPath { char_code, .. } if char::from_u32(char_code).is_some_and(char::is_whitespace))
-    });
+    list.items.retain(|item| !whitespace(item));
     let mut table = Vec::with_capacity(list.items.len());
     let mut occurrences = BTreeMap::<String, usize>::new();
     for (index, item) in list.items.iter_mut().enumerate() {
-        let key = shape_key(item)?;
-        let occ = occurrences.entry(key.clone()).or_default();
-        *occ += 1;
+        let key = item_key(item, &mut occurrences)?;
         let item_ink = ink(item);
         let color = super::color::from_rgba([item_ink.r, item_ink.g, item_ink.b, item_ink.a])?;
-        table.push((format!("{key}/{occ}"), color));
+        table.push((key, color));
         *item_ink = tag_ink(index);
     }
     let svg = render_to_svg_with_color_syntax(

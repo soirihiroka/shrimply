@@ -64,6 +64,7 @@ The blue and purple squares have separate movement and rotation actions. The blu
 | `flow="parallel"` | Children run together by default. Each has its own duration. An auto-sized group takes the longest in-flow span plus its own padding. |
 | `flow="sequence"` | Children play in order. Top-level animation statements also play in order. |
 | `gap` | Inserts time between adjacent children in a sequence. |
+| `stagger={150ms}` | In parallel flow, adds 150ms to each successive child’s start delay. Absolute children keep their own timing and do not count toward the delay. |
 | `padding`, `padding_start`, `padding_end` | Reserve time at the start and end of a group. `padding` sets both sides, and the side-specific attributes can override it. |
 | `margin`, `margin_start`, `margin_end` | Reserve time around a child in its parent’s flow. `margin` sets both sides. |
 | `wait(500ms)` | Adds an explicit pause as a child or top-level statement. |

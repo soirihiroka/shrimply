@@ -346,6 +346,9 @@ impl Cursor<'_> {
         if let Some(f) = &value.layout.latex {
             self.take(size_of_val(f.as_ref()))?;
             self.shared_text(&f.source)?;
+            if let Some(matches) = &f.matches {
+                self.take(matches.bytes())?;
+            }
         }
         if !value.layout.text.cursors.is_empty() {
             self.take(size_of_val(value.layout.text.cursors.as_ref()))?;

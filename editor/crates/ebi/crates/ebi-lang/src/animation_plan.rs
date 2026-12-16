@@ -84,6 +84,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             ..timing_params,
             ?"position_mode": PositionMode::ty(),
             ?"overflow": Overflow::ty(),
+            ?"stagger": duration.clone(),
         ) -> Type::Animation, construct, "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.";
         pure "wait"("duration": Type::union_of([duration.clone(), Type::Forever])) -> Type::Animation, construct, "Insert a pause of the requested duration into the animation timeline.";
         pure "wait_until"("name": Type::String, "at": duration.clone()) -> Type::Animation, construct, "Wait for a named, editable time in the entry sequence. The name must be a unique string literal.";
@@ -109,14 +110,11 @@ pub(crate) fn element_plan(element: Arc<ebi_core::Element>) -> Arc<plan::Animati
     Arc::new(plan::Animation::new(Node::Element(element)))
 }
 fn children(args: &crate::prelude::ArgMap) -> Result<imbl::Vector<Arc<plan::Animation>>, String> {
-    let Some(value) = args.get("children") else {
-        return Ok(Default::default());
-    };
-    let Value::List(values) = value else {
-        return Err("Animation children must be a List of Animation or Element values".into());
-    };
-    values
-        .iter()
+    let a = Args::new(args);
+    let mut children = a
+        .opt_list("children")?
+        .into_iter()
+        .flatten()
         .map(|value| match value {
             Value::Animation(plan) => Ok(plan.clone()),
             Value::Element(element) => Ok(element_plan(element.clone())),
@@ -125,7 +123,24 @@ fn children(args: &crate::prelude::ArgMap) -> Result<imbl::Vector<Arc<plan::Anim
                 value.ty()
             )),
         })
-        .collect()
+        .collect::<Result<imbl::Vector<_>, String>>()?;
+    if let Some(step) = a.opt_number("stagger")? {
+        let step = math::temporal::nonnegative("stagger", step.value)?;
+        if a.str_or("flow", "parallel")? != "parallel" {
+            return Err("stagger requires parallel flow; use gap in a sequence".into());
+        }
+        let mut delay = Fraction::from(0);
+        for child in children
+            .iter_mut()
+            .filter(|c| c.style.position_mode != PositionMode::Absolute)
+            .skip(1)
+        {
+            delay = math::temporal::end(delay, step)?;
+            let style = &mut Arc::make_mut(child).style;
+            style.margin_start = math::temporal::end(style.margin_start, delay)?;
+        }
+    }
+    Ok(children)
 }
 pub(crate) fn wrapper(
     name: &str,
