@@ -31,9 +31,16 @@ Użyj `condition ? yes : no`, aby wybrać wartość; wykonywana jest tylko wybra
 t < 1 ? 0 : 100
 ```
 
-Wyrażenia właściwości obsługują matematykę, listy, typowane funkcje oraz zmienne lokalne.
-Tworzenie scen, planowanie animacji, odczyt zasobów, importy oraz wiązania `sig`
-są dostępne podczas pisania [scen Ebi](elements.md).
+Wyrażenia właściwości obsługują matematykę, listy, typowane funkcje oraz zmienne lokalne. Tworzenie scen, planowanie animacji, odczyt zasobów oraz importy są dostępne podczas pisania [scen Ebi](elements.md).
+
+Użyj tego wyrażenia dla **Position**. W panelu **[Signals](variables.md#sharing-values-between-clips)** ustaw **Level source** na `wave` i dostosuj odległość za pomocą **Gain**. Inne klipy mogą korzystać z `offset`.
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
 
 ## Wartości właściwości
 

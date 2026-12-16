@@ -89,6 +89,18 @@ Atlanan sınırlar ve artışlar temel türün ayarlarını kullanır.
   (ayrıca `style.fill` gibi iç içe alan yolları). Değişken yeniden
   adlandırmalarında kayıtlı geçersiz kılmaları kararlı tutmak için açık bir
   `key="..."` ayarlayın; yinelenen anahtarlar başarısız olur.
-- `reflect` modül kapsamında bir kez yürütülmelidir—asla yardımcı
-  fonksiyonların, döngülerin, dallanmaların veya sinyal başlatıcılarının
-  içinde kullanılmamalıdır.
+- `reflect` modül düzeyinde bir kez çalışır. Bir `sig` bildiriminde sağ tarafın tamamını oluşturmalıdır. Hesaplamalar için ayrı bir sinyal kullanın.
+
+### Klipler arasında değer paylaşımı
+
+`let` ile `reflect` düzenlenebilir bir sabit oluşturur. `sig` ile bir kaynak da bağlayabilirsiniz. Değeri paylaşmak için üst düzey bildirimin başına `export` ekleyin.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+**Signals** bölümünde aynı sekanstan uyumlu bir kaynak seçin. Döngü oluşturacak bağlantılar listelenmez. **Local** yerel değeri geri yükler.

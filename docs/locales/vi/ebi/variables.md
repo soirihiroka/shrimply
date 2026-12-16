@@ -87,5 +87,18 @@ thiểu. Các giới hạn và bước tăng bị lược bỏ sẽ dùng cài �
 - Khóa mặc định có dạng `relative/file.ebi::variable_name` (cộng thêm đường dẫn
   trường lồng nhau như `style.fill`). Đặt tường minh `key="..."` để giữ các giá
   trị ghi đè đã lưu ổn định ngay cả khi đổi tên biến; khóa trùng lặp sẽ gây lỗi.
-- `reflect` phải được thực thi đúng một lần ở phạm vi mô-đun — không bao giờ đặt
-  bên trong hàm trợ giúp, vòng lặp, nhánh điều kiện hoặc bộ khởi tạo tín hiệu.
+- `reflect` chạy một lần ở cấp mô-đun. Trong khai báo `sig`, vế phải chỉ được chứa lời gọi này. Hãy dùng tín hiệu riêng cho các phép tính.
+
+### Chia sẻ giá trị giữa các clip
+
+Với `let`, `reflect` tạo một hằng số có thể chỉnh sửa. Với `sig`, bạn còn có thể kết nối nguồn. Thêm `export` trước khai báo cấp mô-đun để chia sẻ giá trị.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+Trong **Signals**, chọn nguồn tương thích từ cùng một chuỗi. Danh sách loại bỏ các kết nối gây vòng lặp. Chọn **Local** để khôi phục giá trị cục bộ.

@@ -65,4 +65,18 @@ Sebutkan nama argumen mana pun untuk mengaturnya secara independen. Misalnya, `L
 ### Aturan refleksi
 
 - Kunci bawaan berbentuk `relative/file.ebi::variable_name` (ditambah jalur bidang bersarang seperti `style.fill`). Tetapkan `key="..."` secara eksplisit agar penimpaan yang tersimpan tetap stabil saat nama variabel diubah; kunci duplikat akan gagal.
-- `reflect` harus dijalankan sekali di cakupan modul—jangan pernah di dalam fungsi pembantu, perulangan, percabangan, atau penginisialisasi sinyal.
+- `reflect` dijalankan sekali di tingkat modul. Dalam deklarasi `sig`, hanya panggilan ini yang boleh berada di sebelah kanan tanda sama dengan. Gunakan sinyal lain untuk perhitungan.
+
+### Berbagi nilai antarklip
+
+Dengan `let`, `reflect` membuat konstanta yang bisa diedit. Dengan `sig`, Anda juga bisa menghubungkan sumber. Tambahkan `export` di awal deklarasi tingkat modul untuk berbagi nilai.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+Di **Signals**, pilih sumber yang kompatibel dari sekuens yang sama. Daftar ini mengecualikan koneksi yang akan membentuk siklus. Pilih **Local** untuk memulihkan nilai lokal.

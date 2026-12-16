@@ -34,10 +34,16 @@ Zweig wird ausgeführt:
 t < 1 ? 0 : 100
 ```
 
-Eigenschafts-Ausdrücke unterstützen Mathematik, Listen, typisierte Funktionen und
-lokale Variablen. Szenenaufbau, Animationsplanung, Ressourcenzugriffe, Importe
-und `sig`-Bindungen stehen beim Schreiben von [Ebi-Szenen](elements.md) zur
-Verfügung.
+Eigenschafts-Ausdrücke unterstützen Mathematik, Listen, typisierte Funktionen und lokale Variablen. Szenenaufbau, Animationsplanung, Ressourcenzugriffe und Importe stehen beim Schreiben von [Ebi-Szenen](elements.md) zur Verfügung.
+
+Verwende diesen Ausdruck für **Position**. Wähle unter **[Signals](variables.md#sharing-values-between-clips)** für **Level source** den Wert `wave`. **Gain** bestimmt die Entfernung. Andere Clips können `offset` verwenden.
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
 
 ## Eigenschaftswerte
 

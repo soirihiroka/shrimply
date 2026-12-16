@@ -30,9 +30,16 @@ value * 3
 t < 1 ? 0 : 100
 ```
 
-속성 표현식은 수학 연산, 리스트, 타입이 지정된 함수, 지역 변수를 지원합니다.
-씬 구성, 애니메이션 스케줄링, 리소스 읽기, 가져오기, `sig` 바인딩은
-[Ebi 씬](elements.md)을 작성할 때 사용할 수 있습니다.
+속성 표현식은 수학 연산, 리스트, 타입이 지정된 함수, 지역 변수를 지원합니다. 씬 구성, 애니메이션 스케줄링, 리소스 읽기 및 가져오기는 [Ebi 씬](elements.md)을 작성할 때 사용할 수 있습니다.
+
+이 표현식을 **Position**에 적용합니다. **[Signals](variables.md#sharing-values-between-clips)**에서 **Level source**를 `wave`로 설정하고 **Gain**으로 이동 거리를 조절합니다. 다른 클립에서 `offset`을 사용할 수 있습니다.
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
 
 ## 속성 값
 

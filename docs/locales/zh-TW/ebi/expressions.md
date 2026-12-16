@@ -27,7 +27,16 @@ value * 3
 t < 1 ? 0 : 100
 ```
 
-屬性運算式支援數學運算、清單、具型別函式與區域變數。撰寫 [Ebi 場景](elements.md) 時，則可使用場景建構、動畫排程、資源讀取、匯入與 `sig` 繫結。
+屬性運算式支援數學運算、清單、具型別函式與區域變數。撰寫 [Ebi 場景](elements.md) 時，則可使用場景建構、動畫排程、資源讀取與匯入。
+
+將這個運算式套用至 **Position**。在 **[Signals](variables.md#sharing-values-between-clips)** 中將 **Level source** 設為 `wave`，用 **Gain** 調整移動距離。其他剪輯可以使用 `offset`。
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
 
 ## 屬性值
 

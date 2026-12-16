@@ -65,4 +65,18 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 ### リフレクションのルール
 
 - デフォルトのキーは `relative/file.ebi::variable_name`（および `style.fill` などのネストされたフィールドパス）です。変数名を変更しても保存された上書き値を維持するには、明示的に `key="..."` を設定してください。キーが重複するとエラーになります。
-- `reflect` はモジュールスコープで 1 回だけ実行される必要があります。ヘルパー関数、ループ、分岐、またはシグナルの初期化子の中で実行しないでください。
+- `reflect` はモジュールのトップレベルで一度だけ実行します。`sig` の宣言では右辺にこの呼び出しだけを置き、計算は別のシグナルで行います。
+
+### クリップ間で値を共有する
+
+`let` と `reflect` を組み合わせると、編集可能な定数を作れます。`sig` なら入力元も接続できます。トップレベルの宣言に `export` を付けると、ほかのクリップと値を共有できます。
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+**Signals** で同じシーケンス内の型が合う入力元を選びます。循環する接続は候補に表示されません。**Local** を選ぶと元のローカル値に戻ります。

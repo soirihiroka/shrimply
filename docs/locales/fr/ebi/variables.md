@@ -66,4 +66,18 @@ Nommez n’importe lequel des arguments pour les définir indépendamment. Par e
 ### Règles de réflexion
 
 - Les clés par défaut sont de la forme `relative/file.ebi::variable_name` (suivies des chemins de champs imbriqués tels que `style.fill`). Définissez explicitement `key="..."` pour conserver la stabilité des surcharges enregistrées en cas de renommage de variable ; les clés en double échouent.
-- `reflect` doit s’exécuter une seule fois dans la portée du module — jamais à l’intérieur de fonctions auxiliaires, de boucles, de branches ou d’initialiseurs de signaux.
+- `reflect` s’exécute une seule fois au niveau du module. Dans une déclaration `sig`, il doit constituer tout l’initialiseur. Réservez un autre signal aux calculs.
+
+### Partager des valeurs entre clips
+
+Avec `let`, `reflect` crée une constante modifiable. Avec `sig`, il permet aussi de connecter une source. Ajoutez `export` à une déclaration de premier niveau pour partager sa valeur.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+Dans **Signals**, choisissez une source compatible de la même séquence. La liste exclut les connexions qui créeraient un cycle. **Local** rétablit la valeur locale.

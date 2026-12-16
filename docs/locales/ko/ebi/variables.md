@@ -81,4 +81,18 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 
 - 기본 키는 `relative/file.ebi::variable_name`(및 `style.fill`과 같은 중첩 필드 경로)입니다.
   변수 이름이 바뀌어도 저장된 재정의 값이 유지되도록 하려면 명시적인 `key="..."`를 설정하세요. 중복 키는 실패합니다.
-- `reflect`는 모듈 스코프에서 한 번만 실행되어야 하며, 헬퍼, 루프, 분기문 또는 시그널 초기화 식 내부에서는 절대 실행할 수 없습니다.
+- `reflect`는 모듈 최상위에서 한 번만 실행합니다. `sig` 선언의 오른쪽에는 이 호출만 두고 계산은 별도의 신호에서 처리합니다.
+
+### 클립 간 값 공유
+
+`let`에 `reflect`를 사용하면 편집 가능한 상수가 생깁니다. `sig`를 사용하면 소스도 연결할 수 있습니다. 최상위 선언 앞에 `export`를 붙이면 다른 클립과 값을 공유할 수 있습니다.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+**Signals**에서 같은 시퀀스의 호환되는 소스를 선택합니다. 순환하는 연결은 목록에 표시되지 않습니다. **Local**을 선택하면 로컬 값으로 돌아갑니다.

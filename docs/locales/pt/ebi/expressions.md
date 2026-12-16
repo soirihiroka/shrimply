@@ -31,9 +31,16 @@ Use `condition ? yes : no` para escolher um valor; apenas o ramo selecionado é 
 t < 1 ? 0 : 100
 ```
 
-As expressões de propriedade oferecem suporte a matemática, listas, funções tipadas e variáveis locais.
-Construção de cenas, agendamento de animações, leitura de recursos, importações e vinculações `sig`
-estão disponíveis ao escrever [cenas do Ebi](elements.md).
+As expressões de propriedade oferecem suporte a matemática, listas, funções tipadas e variáveis locais. Construção de cenas, agendamento de animações, leitura de recursos e importações estão disponíveis ao escrever [cenas do Ebi](elements.md).
+
+Use esta expressão em **Position**. Em **[Signals](variables.md#sharing-values-between-clips)**, escolha `wave` em **Level source** e ajuste a distância com **Gain**. Outros clipes podem usar `offset`.
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
 
 ## Valores de propriedade
 

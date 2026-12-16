@@ -89,5 +89,18 @@ mínimo. Limites e incrementos omitidos usam as configurações do tipo base.
   campos aninhados como `style.fill`). Defina uma `key="..."` explícita para
   manter as substituições salvas estáveis entre renomeações de variáveis; chaves
   duplicadas falham.
-- `reflect` deve ser executado uma vez no escopo do módulo — nunca dentro de
-  funções auxiliares, laços, ramificações ou inicializadores de sinal.
+- `reflect` é executado uma vez no nível do módulo. Em uma declaração `sig`, deve ocupar todo o inicializador. Use outro sinal para os cálculos.
+
+### Compartilhar valores entre clipes
+
+Com `let`, `reflect` cria uma constante editável. Com `sig`, você também pode conectar uma fonte. Adicione `export` a uma declaração de nível superior para compartilhar o valor.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+Em **Signals**, escolha uma fonte compatível da mesma sequência. A lista exclui conexões que criariam ciclos. **Local** restaura o valor local.

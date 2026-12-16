@@ -91,6 +91,18 @@ Pominięte granice i przyrosty korzystają z ustawień typu bazowego.
   ścieżkami zagnieżdżonych pól, np. `style.fill`). Ustaw jawnie `key="..."`, aby
   zachować stabilność zapisanych nadpisań przy zmianie nazw zmiennych;
   zduplikowane klucze powodują błąd.
-- `reflect` musi zostać wywołane dokładnie raz w zakresie modułu — nigdy
-  wewnątrz funkcji pomocniczych, pętli, rozgałęzień ani inicjalizatorów
-  sygnałów.
+- `reflect` wykonuje się raz na poziomie modułu. W deklaracji `sig` musi stanowić cały inicjalizator. Obliczenia umieść w osobnym sygnale.
+
+### Udostępnianie wartości między klipami
+
+Z `let` funkcja `reflect` tworzy edytowalną stałą. Z `sig` pozwala też podłączyć źródło. Dodaj `export` do deklaracji na poziomie modułu, aby udostępnić wartość.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+W panelu **Signals** wybierz zgodne źródło z tej samej sekwencji. Lista pomija połączenia tworzące cykl. **Local** przywraca wartość lokalną.

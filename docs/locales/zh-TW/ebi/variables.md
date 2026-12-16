@@ -65,4 +65,18 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 ### 反射規則
 
 - 預設鍵值為 `relative/file.ebi::variable_name`（加上巢狀欄位路徑，例如 `style.fill`）。請設定明確的 `key="..."` 以便在變數重新命名時仍能維持已儲存覆寫值的穩定性；重複的鍵值將會失敗。
-- `reflect` 必須在模組作用域執行一次——絕不可放在輔助函式、迴圈、分支或訊號初始化運算式內。
+- `reflect` 只能在模組頂層執行一次。`sig` 宣告的等號右側只能放這個呼叫。請在另一個訊號中進行計算。
+
+### 在剪輯之間共用值
+
+將 `reflect` 與 `let` 搭配可建立可編輯的常數。使用 `sig` 時還能連接輸入來源。在頂層宣告前加上 `export` 即可與其他剪輯共用該值。
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+在 **Signals** 中選擇同一序列內型別相容的來源。清單會排除形成循環的連接。選擇 **Local** 可還原本機值。

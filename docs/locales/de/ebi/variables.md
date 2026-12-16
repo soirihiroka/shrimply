@@ -93,5 +93,18 @@ Einstellungen des Basistyps.
   Feldpfade wie `style.fill`). Setze einen expliziten `key="..."`, um
   gespeicherte Überschreibungen über Variablenumbenennungen hinweg stabil zu
   halten; doppelte Schlüssel schlagen fehl.
-- `reflect` muss einmalig auf Modulebene ausgeführt werden – niemals innerhalb
-  von Hilfsfunktionen, Schleifen, Verzweigungen oder Signal-Initialisierern.
+- `reflect` wird einmal auf Modulebene ausgeführt. Bei `sig` muss es den gesamten Anfangswert liefern. Berechnungen gehören in ein eigenes Signal.
+
+### Werte zwischen Clips teilen
+
+`let` mit `reflect` erzeugt eine einstellbare Konstante. Bei `sig` kannst du auch eine Quelle verbinden. Mit `export` gibst du einen Wert der obersten Ebene für andere Clips frei.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+Wähle unter **Signals** eine passende Quelle aus derselben Sequenz. **Local** stellt den lokalen Wert wieder her. Die Liste schließt zyklische Verbindungen aus.

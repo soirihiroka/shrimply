@@ -33,9 +33,16 @@ thi:
 t < 1 ? 0 : 100
 ```
 
-Biểu thức thuộc tính hỗ trợ toán học, danh sách, hàm có kiểu và biến cục bộ.
-Các tính năng như dựng cảnh, lập lịch hoạt ảnh, đọc tài nguyên, `import` và khai
-báo `sig` chỉ khả dụng khi viết [cảnh Ebi](elements.md).
+Biểu thức thuộc tính hỗ trợ toán học, danh sách, hàm có kiểu và biến cục bộ. Các tính năng như dựng cảnh, lập lịch hoạt ảnh, đọc tài nguyên và `import` chỉ khả dụng khi viết [cảnh Ebi](elements.md).
+
+Áp dụng biểu thức này cho **Position**. Trong **[Signals](variables.md#sharing-values-between-clips)**, chọn `wave` cho **Level source** và chỉnh khoảng cách bằng **Gain**. Các clip khác có thể dùng `offset`.
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
 
 ## Giá trị thuộc tính
 

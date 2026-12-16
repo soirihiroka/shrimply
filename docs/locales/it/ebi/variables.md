@@ -82,5 +82,18 @@ I limiti e gli incrementi omessi utilizzano le impostazioni del tipo di base.
 - Le chiavi predefinite sono `relative/file.ebi::variable_name` (più i percorsi dei campi annidati
   come `style.fill`). Imposta una `key="..."` esplicita per mantenere stabili le sovrascritture salvate
   anche in caso di rinomina delle variabili; le chiavi duplicate causano un errore.
-- `reflect` deve essere eseguita una sola volta a livello di modulo: mai all'interno di helper, cicli,
-  rami condizionali o inizializzatori di segnali.
+- `reflect` viene eseguito una sola volta a livello di modulo. In una dichiarazione `sig` deve costituire l’intero inizializzatore. Usa un altro segnale per i calcoli.
+
+### Condividere valori tra clip
+
+Con `let`, `reflect` crea una costante modificabile. Con `sig` puoi anche collegare una sorgente. Aggiungi `export` a una dichiarazione di primo livello per condividere il valore.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+In **Signals** scegli una sorgente compatibile nella stessa sequenza. L’elenco esclude le connessioni che creerebbero cicli. **Local** ripristina il valore locale.
