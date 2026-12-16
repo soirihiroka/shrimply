@@ -1,6 +1,8 @@
 //! Typed chart constructors lower to the same elements used by every other Ebi shape.
+mod field;
 mod graph;
 mod plots;
+mod retained;
 
 use crate::{
     native::{self, Context},
@@ -14,7 +16,7 @@ use ebi_core::{
     },
     *,
 };
-pub(crate) use graph::{evaluate as evaluate_graph, methods, retained_property, sample};
+pub(crate) use graph::{callback, evaluate as evaluate_graph, methods, retained_property, sample};
 use ika::layout::graph::Axis as PlotAxis;
 use imbl::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};
@@ -66,18 +68,18 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
         pure "BoxPlot"(..chart_params(&common, []), "scale": scale_type(), "summary": summary_type(), ?"height": len.clone(), ?"width": len, ?"median_color": Type::Color)
             -> Type::Element, evaluate, "Draw a box-and-whisker representation of a distribution.";
     }
+    field::register(&mut out, &common);
     out.extend(plots::builtins(&common));
     out.extend(graph::builtins());
+    retained::register(&mut out);
     out
 }
 
 pub(crate) fn expensive(name: &str) -> Option<&'static str> {
-    plots::expensive(name).or_else(|| graph::expensive(name))
-}
-
-pub(crate) fn fixed_axes(name: &str) -> bool {
-    (name.starts_with("Axes.") || name.starts_with("ThreeDAxes."))
-        && math::projection::native::Op::from_method(name).is_none()
+    match name {
+        "Heatmap" | "Histogram2D" | "Hexbin" | "ContourPlot" => Some("scalar field processing"),
+        _ => plots::expensive(name).or_else(|| graph::expensive(name)),
+    }
 }
 
 fn parse_scale(value: &Value) -> Result<LinearScale, String> {

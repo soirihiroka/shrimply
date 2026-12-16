@@ -1663,9 +1663,6 @@ impl<'a, 's> Runtime<'a, 's> {
                                 .expect("checked method")
                                 .name
                                 .clone();
-                            if crate::charts::fixed_axes(&name) && self.signal_in(base, env) {
-                                return self.fail("S140", "plot geometry uses fixed axes; bind the axes with let and animate the data, viewport, or camera", base.span);
-                            }
                             receiver = Some(self.expression(base, env)?);
                             Some(name)
                         }
@@ -1690,7 +1687,10 @@ impl<'a, 's> Runtime<'a, 's> {
                     }) {
                         return self.cell_animation(builtin, args, env, expr.span);
                     }
-                    let has_receiver = receiver.is_some();
+                    let receiver_expr = match &callee.kind {
+                        ExprKind::Member(base, _) if receiver.is_some() => Some(base.as_ref()),
+                        _ => None,
+                    };
                     let mut evaluated = vec![];
                     if let Some(receiver) = receiver {
                         evaluated.push((None, receiver));
@@ -1718,7 +1718,18 @@ impl<'a, 's> Runtime<'a, 's> {
                         evaluated.push((label.clone(), value));
                     }
                     self.infer_constructor_id(&name, args, &mut evaluated, expr.span);
-                    let value = self.native(&name, evaluated, expr.span)?;
+                    let (value, chart) = if let Some(builtin) = prelude::builtin(&name)
+                        .filter(|b| b.chart && retaining && self.host.is_none())
+                    {
+                        let inputs =
+                            order_values(&evaluated, builtin.parameters.iter().map(|p| p.name));
+                        (
+                            self.native_ordered(&name, inputs.clone(), expr.span)?,
+                            Some(inputs),
+                        )
+                    } else {
+                        (self.native(&name, evaluated, expr.span)?, None)
+                    };
                     if let Some(attributes) = markup {
                         self.record_element_utilities(&value, attributes, expr.span)?;
                     }
@@ -1731,7 +1742,11 @@ impl<'a, 's> Runtime<'a, 's> {
                             args,
                             &observed,
                             env,
-                            has_receiver,
+                            reactive_animation::Constructor {
+                                receiver: receiver_expr,
+                                chart,
+                                span: expr.span,
+                            },
                         )?;
                     }
                     return Ok(value);

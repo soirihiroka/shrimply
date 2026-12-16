@@ -179,6 +179,8 @@ Call these methods on an element or a list of elements. An action shows its targ
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Set a position or add an offset. Use lengths or percentages. |
 | `rotate_to(angle)`, `scale_to(number)` | Rotate or scale. A `Box` rotates around the center of its resolved layout rectangle. |
+| `transform_to(to)` | Morph a shape into a target shape while keeping the receiver's identity. |
+| `transform_from_copy(from)` | Animate the receiver from a copy of the source, leaving the source in place. |
 | `fill_to(color)` | Change the fill. |
 | `fade_in()`, `fade_out()` | Animate opacity. |
 | `create()`, `uncreate()` | Draw or erase a vector outline. |
@@ -188,6 +190,29 @@ Call these methods on an element or a list of elements. An action shows its targ
 | `ripple()` | Play a [press ripple](elements/box.md#ripple-effects) on a Box. The default duration is `825ms`. |
 
 Use `animate(input, to=value, duration=1s)` to change a [mutable variable](variables.md). Pass `curve=` to animate through [keyframes](types/curves.md).
+
+**Transform shapes**
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+The blue tile becomes an orange disk. The disk is a template, so the visible
+element is still `tile`. Then `peak` starts at the tile's current shape and
+position and becomes a green triangle. Finally, the disk and triangle swap places
+while keeping their shapes.
+
+Pass equally sized lists to transform several shapes together. Pairing follows
+list order. With `match_shapes=true`, identical local geometry pairs first,
+ignoring position, rotation, scale and color. Remaining shapes pair in order.
+
+Use static `Path` elements or empty `Box` elements with fixed lengths and solid
+fills. Pair open strokes with open strokes, closed strokes with closed strokes,
+and filled shapes with filled shapes. Use the same parent coordinates, alignment,
+stroke style, border, effects, stretch and reveal for each pair. For a centered
+path, set both Box alignments to `Align.Center`. Leave padding, clipping and
+materials on a containing Box. The transform controls shape, position, rotation,
+scale, fill and opacity together.
 
 ## Visual checks
 

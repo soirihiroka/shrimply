@@ -89,6 +89,7 @@ pub struct Builtin {
     pub result: Type,
     /// Scene/assertion effects remain impure even when they consume zero timeline time.
     pub state_effect: bool,
+    pub(crate) chart: bool,
     pub timing: Timing,
     pub content: MarkupContent,
     pub(crate) execute: Execution,
@@ -108,6 +109,7 @@ impl Builtin {
             parameters,
             result,
             state_effect: false,
+            chart: false,
             timing: Default::default(),
             content: Default::default(),
             execute,

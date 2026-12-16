@@ -26,6 +26,34 @@ x-axis range unless you give it a separate `x_range`. For axes, a third range
 value is the tick step. In a plot's sampling range it controls the sampling
 step. Ebi lengths such as `320pt` set `x_length` and `y_length`.
 
+**Heatmaps and contours**
+
+```ebi-scene
+../scenes/heatmap.ebi
+```
+
+The [scene](../scenes/heatmap.ebi) shows the same readings as cells and as
+bands separated by contour levels. Both share a `ColorScale` with the
+`ColorBar`. Use `color_value(scale, value)` for matching labels or markers.
+Values outside the domain take the nearest endpoint color.
+
+Choose `palette="viridis"` (default), `"plasma"`, `"inferno"`, `"magma"`,
+`"turbo"`, `"coolwarm"` or `"gray"`. Ebi interpolates compact approximations
+of these palettes in sRGB. For logarithmic color spacing use
+`normalization="log"` with a positive domain. The default is `"linear"`.
+Use `vertical=false` for a horizontal color bar.
+
+Pass `x_scale`, `y_scale` and `color_scale` to each chart. Columns and rows
+follow increasing x and y values. With a reversed y range, the first row
+appears at the bottom.
+
+| Chart | Data |
+| --- | --- |
+| `Heatmap` | A rectangular list of numeric rows. Each entry fills one cell. |
+| `ContourPlot` | A grid of at least two rows and two columns. Samples include the domain endpoints. Give `levels` in increasing order to draw lines with marching squares. Set `filled=true` to color intervals using bilinear interpolation. |
+| `Histogram2D` | Records such as `[{x=1, y=2}, {x=2, y=2}]`. Set `bins=[columns, rows]` and map counts to colors. |
+| `Hexbin` | The same records and bin counts, with a second grid of hexagons centered at the corners of the first. The outer cells are clipped at the plot edges. |
+
 ## Chart guides
 
 - <span id="plot-functions-data-and-annotations"></span>[Functions and data](charts/functions-and-data.md) covers axes, curves, points, and annotations.

@@ -61,19 +61,16 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
         .collect()
 }
 
+pub(super) fn row((i, row): (usize, &Value)) -> Result<[f64; 2], String> {
+    let r = Args::new(row.fields()?);
+    Ok([
+        r.f64("x").map_err(|e| format!("row {} x: {e}", i + 1))?,
+        r.f64("y").map_err(|e| format!("row {} y: {e}", i + 1))?,
+    ])
+}
+
 pub(super) fn rows(a: Args<'_>) -> Result<Vec<[f64; 2]>, String> {
-    a.req("data")?
-        .list()?
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let r = Args::new(row.fields()?);
-            Ok([
-                r.f64("x").map_err(|e| format!("row {} x: {e}", i + 1))?,
-                r.f64("y").map_err(|e| format!("row {} y: {e}", i + 1))?,
-            ])
-        })
-        .collect()
+    a.list("data")?.iter().enumerate().map(row).collect()
 }
 
 pub(super) fn map_points(

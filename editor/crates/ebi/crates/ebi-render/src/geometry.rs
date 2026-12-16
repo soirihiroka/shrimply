@@ -1,5 +1,5 @@
 use ebi_core::{math::to_f64, *};
-use ika::draw::{Corners, LineCap, LineJoin, Path, Point, StrokeOptions, box_path};
+use ika::draw::{LineCap, LineJoin, Path, Point, StrokeOptions, box_path};
 pub(crate) use ika::draw::{Mesh, Rect, rect, rect_size};
 
 pub(crate) fn f32_frac(v: Fraction) -> Result<f32, String> {
@@ -147,13 +147,7 @@ pub(crate) fn prepared_path(
     Ok(prepared)
 }
 
-pub(crate) fn box_corners(element: &Element) -> Result<Corners, String> {
-    let radius = to_f64(element.resolved_corner_radius()?)? as f32;
-    Ok(match element.layout.corner_style {
-        CornerStyle::Round => Corners::Round(radius),
-        CornerStyle::Continuous => Corners::Continuous(radius),
-    })
-}
+pub(crate) use ebi_core::math::path::box_corners;
 
 pub(crate) fn corners(bounds: Rect) -> [[f32; 2]; 4] {
     [

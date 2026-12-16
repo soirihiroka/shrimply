@@ -77,7 +77,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     register_builtins! { out;
         pure "Animation"(
             ?"children": children_type(),
-            ?"target": Type::union_of([Type::Element, Type::list(Type::Element)]),
+            ?"target": crate::animations::target_type(),
             ?"duration": duration_type(),
             ?"flow": Type::string_choices(["parallel", "sequence"]),
             ?"justify": Type::union_of([Justify::ty(), Type::string_choices(["start", "end", "center", "between", "around", "evenly"])]),

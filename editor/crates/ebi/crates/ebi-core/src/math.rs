@@ -14,6 +14,7 @@ pub mod latex;
 pub mod linear;
 pub mod media;
 pub mod mesh_shader;
+pub mod morph;
 mod noise;
 pub mod operations;
 pub mod paint;

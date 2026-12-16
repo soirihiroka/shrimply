@@ -369,6 +369,7 @@ define_string_enum! {
 
 define_properties! {
     Texture             => (other,      false, _,                  ty(crate::Type::union_of([crate::Type::Texture, crate::Type::Shader]))),
+    ChartGeometry       => (other,      false, _,                  exact(crate::Type::Element)),
     PlotCamera          => (plot,       false, _,                  plot()),
     PlotDepth           => (plot,       false, _,                  plot()),
     PlotSeries          => (plot,       false, _,                  plot()),
@@ -410,6 +411,7 @@ define_properties! {
     FontWeight          => (other,      true,  "font_weight",      scalar(crate::Unit::Number)),
     TextCursors         => (other,      false, "cursors",          ty(crate::text::Cursor::list_type())),
     Material            => (other,      false, "material",         ty(crate::Material::ty())),
+    Morph               => (other,      true,  _,                  reject()),
     Ripple              => (other,      false, _,                  reject()),
     CornerStyle         => (other,      false, "corner_style",     ty(crate::CornerStyle::ty())),
     Effects             => (other,      false, "effects",          ty(crate::effect::list_type())),
@@ -462,6 +464,8 @@ pub fn easing_type() -> crate::Type {
 pub struct Track {
     #[serde(default)]
     pub curve: Option<Arc<crate::curve::Curve>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph: Option<Arc<math::morph::Morph>>,
     /// Original interpolation extent when a temporal viewport clips the writer.
     #[serde(default)]
     pub interpolation: Option<(Fraction, Fraction)>,
@@ -746,6 +750,7 @@ impl Element {
             return Ok(Value::Number(n));
         }
         Ok(match property {
+            Property::Morph | Property::ChartGeometry => Value::Element(Arc::new(self.clone())),
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
             Property::Material => self
                 .layout
@@ -913,6 +918,21 @@ impl Element {
             return Err(format!("{} is not a Code", self.id));
         }
         match property {
+            Property::Morph | Property::ChartGeometry => {
+                let next = value.element()?;
+                if property == Property::ChartGeometry {
+                    if self.id != next.id {
+                        return Err("live chart identity cannot change".into());
+                    }
+                    self.layout.plot = next.layout.plot.clone();
+                    self.layout.position_offset = next.layout.position_offset;
+                } else {
+                    self.layout.corner_style = next.layout.corner_style;
+                }
+                self.geometry = next.geometry.clone();
+                self.layout.width = next.layout.width;
+                self.layout.height = next.layout.height;
+            }
             Property::Effects => self.layout.effects = crate::effect::list(&value)?,
             Property::Ripple | Property::Material | Property::CornerStyle => {
                 if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
@@ -1779,6 +1799,9 @@ impl Animation {
             }
             let mut track = Track {
                 curve,
+                morph: (motion.property == Property::Morph)
+                    .then(|| math::morph::Morph::new(from.element()?, to.element()?).map(Arc::new))
+                    .transpose()?,
                 interpolation: interval.interpolation,
                 cycle,
                 start,
@@ -2009,6 +2032,15 @@ impl Track {
         }
         let p = self.easing.apply(p)?;
         let bounded_p = p.max(0.into()).min(1.into());
+        if let Some(morph) = &self.morph {
+            if bounded_p == 0.into() {
+                return Ok(self.from.clone());
+            }
+            if bounded_p == 1.into() {
+                return Ok(self.to.clone());
+            }
+            return morph.sample(self.from.element()?, bounded_p);
+        }
         let scalar_p = if self.bounded || self.easing == Easing::Overshoot {
             bounded_p
         } else {

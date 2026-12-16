@@ -66,8 +66,12 @@ pub struct Effect {
 impl Effect {
     pub fn elements(&self) -> impl Iterator<Item = &Arc<Element>> {
         self.arguments
-            .values()
-            .flat_map(|value| {
+            .iter()
+            // A transform destination describes the owner's new shape, not another layer.
+            .filter(|(key, _)| {
+                self.operation.as_ref() != "Element.transform_to" || key.as_str() != "to"
+            })
+            .flat_map(|(_, value)| {
                 let items = match value {
                     Value::List(items) => Some(items),
                     _ => None,

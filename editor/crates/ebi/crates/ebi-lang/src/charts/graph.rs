@@ -209,7 +209,7 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
 pub(crate) fn methods() -> &'static [Builtin] {
     static REGISTRY: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
-        METHODS
+        let mut methods = METHODS
             .iter()
             .filter(|(n, _, _)| n.contains('.'))
             .map(operation)
@@ -221,8 +221,16 @@ pub(crate) fn methods() -> &'static [Builtin] {
                         op_builtin(name, op.declaration().1, op.signature(), evaluate)
                     }),
             )
-            .collect()
+            .collect::<Vec<_>>();
+        super::retained::register(&mut methods);
+        methods
     })
+}
+
+pub(crate) fn callback(name: &str) -> Option<(usize, Type)> {
+    op(name)
+        .and_then(Op::callback)
+        .or_else(|| spatial::callback(name))
 }
 
 pub(super) fn expensive(name: &str) -> Option<&'static str> {
@@ -251,12 +259,21 @@ fn visual(
     result: Type,
     sampled: bool,
 ) -> Builtin {
+    // Keep the original positional slot for function graphs. New callback
+    // parameters follow all existing arguments.
+    let function_graph = matches!(name, "Axes.plot" | "FunctionGraph");
+    if function_graph {
+        params.push(crate::prelude::opt("parameter", Type::number()));
+    }
     if result == Type::Element {
         let mut common = element_parameters();
         common.retain(|c| !params.iter().any(|p| p.name == c.name));
         params.extend(common);
     }
     if sampled {
+        if !function_graph {
+            params.push(crate::prelude::opt("parameter", Type::number()));
+        }
         Builtin::new(
             name,
             doc,
@@ -372,9 +389,6 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
                 Op::Streamlines => ps.extend(params![?"steps": num.clone(), ?"dt": num.clone()]),
                 Op::Plot | Op::Parametric | Op::Polar => {
                     ps.extend(params![?"discontinuities": Type::list(num.clone())]);
-                    if op == Op::Plot {
-                        ps.extend(params![?"parameter": num]);
-                    }
                 }
                 _ => {}
             }

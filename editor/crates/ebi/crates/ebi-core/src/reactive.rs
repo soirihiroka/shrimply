@@ -5,6 +5,8 @@ use imbl::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 
+pub mod chart;
+
 pub type CellId = u64;
 pub type NodeId = usize;
 pub const MAX_REACTIVE_NODES: usize = 65_536;
@@ -15,6 +17,8 @@ pub const MAX_REACTIVE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
+    SampleInput(usize),
+    Chart(Arc<chart::Chart>),
     Constant(Value),
     Cell(CellId),
     Unary {
@@ -67,7 +71,13 @@ pub enum Node {
 impl Node {
     fn visit_children(&self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Constant(_) | Self::Cell(_) => {}
+            Self::Constant(_) | Self::Cell(_) | Self::SampleInput(_) => {}
+            Self::Chart(chart) => chart
+                .arguments
+                .values()
+                .chain(chart.callbacks.values())
+                .copied()
+                .for_each(visit),
             Self::Unary { value, .. }
             | Self::Seconds(value)
             | Self::Coerce { value, .. }
@@ -105,6 +115,8 @@ impl Node {
     fn same_shape(&self, other: &Self) -> bool {
         use crate::TemplatePart::{Hole, Text};
         match (self, other) {
+            (Self::SampleInput(a), Self::SampleInput(b)) => a == b,
+            (Self::Chart(a), Self::Chart(b)) => a == b,
             (Self::Unary { op: a, .. }, Self::Unary { op: b, .. })
             | (Self::Binary { op: a, .. }, Self::Binary { op: b, .. })
             | (Self::Field { name: a, .. }, Self::Field { name: b, .. }) => a == b,
@@ -509,6 +521,7 @@ impl ReactiveGraph {
         let from = self.sample_cell(id, start)?;
         let track = Track {
             curve,
+            morph: None,
             interpolation: interval.interpolation,
             cycle,
             start,
@@ -727,6 +740,8 @@ impl ReactiveGraph {
             time,
             values: vec![None; self.nodes.len().div_ceil(SAMPLE_PAGE_SIZE)],
             evaluated: 0,
+            inputs: Vec::new(),
+            scratch: Vec::new(),
             native_work: 0,
             texture_bytes: self.native_byte_limit,
             texture_items: MAX_REACTIVE_NODES,
@@ -760,6 +775,8 @@ impl ReactiveGraph {
         }
         let depth = child_depth + 1;
         let ty = match operation {
+            Node::SampleInput(_) => Type::number(),
+            Node::Chart(chart) => chart.check(self)?,
             Node::Constant(value) => leaf_type(value)?,
             Node::Cell(id) => {
                 let cell = self
@@ -1059,6 +1076,16 @@ impl ReactiveGraph {
 fn node_bytes(node: &Node) -> Result<usize, String> {
     Ok(size_of::<Expression>()
         + match node {
+            Node::Chart(chart) => {
+                size_of::<chart::Chart>()
+                    + chart.name.len()
+                    + chart
+                        .arguments
+                        .keys()
+                        .chain(chart.callbacks.keys())
+                        .map(|s| size_of::<(String, NodeId)>() + s.len())
+                        .sum::<usize>()
+            }
             Node::Constant(v) => state_value_bytes(&v.ty(), v)?,
             Node::Unary { op, .. } | Node::Binary { op, .. } => op.len(),
             Node::Math { name, args } => name.len() + args.len() * size_of::<NodeId>(),
@@ -1092,6 +1119,8 @@ pub struct Sampler<'a> {
     time: Fraction,
     values: Vec<Option<Box<[Option<Value>]>>>,
     evaluated: usize,
+    inputs: Vec<Value>,
+    scratch: Vec<NodeId>,
     native_work: usize,
     texture_bytes: usize,
     texture_items: usize,
@@ -1178,6 +1207,12 @@ impl Sampler<'_> {
             .ok_or("retained sampler references a missing node")?
             .operation;
         let value = match node {
+            Node::SampleInput(i) => self
+                .inputs
+                .get(*i)
+                .cloned()
+                .ok_or("missing plot sample coordinate")?,
+            Node::Chart(chart) => self.chart(chart)?,
             Node::NativeConfig {
                 operation,
                 arguments,
@@ -1296,6 +1331,9 @@ impl Sampler<'_> {
                 .into_boxed_slice()
         });
         values[slot] = Some(value.clone());
+        if !self.inputs.is_empty() {
+            self.scratch.push(id);
+        }
         self.evaluated += 1;
         Ok(value)
     }

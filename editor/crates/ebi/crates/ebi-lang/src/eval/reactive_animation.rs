@@ -2,6 +2,12 @@
 use super::*;
 use ebi_core::reactive::{Node, NodeId};
 use reactive::{Binding, Id, Node as Stored};
+pub(super) struct Constructor<'a> {
+    pub receiver: Option<&'a Expr>,
+    pub chart: Option<Values>,
+    pub span: Span,
+}
+
 impl Runtime<'_, '_> {
     pub(super) fn infer_constructor_id(
         &self,
@@ -213,7 +219,7 @@ impl Runtime<'_, '_> {
         args: &[(Option<String>, Expr)],
         observed: &[ObservedSignals],
         env: &Env,
-        has_receiver: bool,
+        constructor: Constructor<'_>,
     ) -> Result<(), Diagnostic> {
         let Value::Element(element) = value else {
             return Ok(());
@@ -221,7 +227,15 @@ impl Runtime<'_, '_> {
         let Some(builtin) = prelude::builtin(name) else {
             return Ok(());
         };
-        let offset = usize::from(has_receiver);
+        let offset = usize::from(constructor.receiver.is_some());
+        let mut inputs = BTreeMap::new();
+        if constructor.chart.is_some()
+            && let Some(receiver) = constructor.receiver
+            && self.signal_in(receiver, env)
+        {
+            let node = self.lower_expression(receiver, env, &BTreeMap::new(), 0)?;
+            inputs.insert("axes".to_owned(), node);
+        }
         fn arg_name<'a>(
             builtin: &'static prelude::Builtin,
             index: usize,
@@ -229,8 +243,12 @@ impl Runtime<'_, '_> {
         ) -> Option<&'a str> {
             label.or_else(|| builtin.parameters.get(index).map(|p| p.name))
         }
-        for (index, ((label, expr), observed)) in args.iter().zip(observed).enumerate() {
-            let label = arg_name(builtin, index + offset, label.as_deref()).unwrap_or("");
+        let mut positional = offset;
+        for ((label, expr), observed) in args.iter().zip(observed) {
+            let label = label.as_deref().unwrap_or_else(|| {
+                positional += 1;
+                builtin.parameters[positional - 1].name
+            });
             let projection = crate::spatial::retained_property(name, label)
                 .or_else(|| crate::charts::retained_property(name, label));
             if label == "children" && projection.is_none() {
@@ -280,12 +298,25 @@ impl Runtime<'_, '_> {
                     expr.span,
                 );
             }
-            if matches!(name, "Axes.plot" | "FunctionGraph") && label == "parameter" {
-                let function =
-                    crate::timing::argument(args, 0, "function").expect("checked plot function");
-                let parameter = self.lower_retained_argument(expr, observed, env)?;
-                self.retain_plot_parameter(element, function, parameter, env)?;
-                continue;
+            if constructor.chart.is_some() && projection.is_none() && label != "id" {
+                let common = prelude::element_parameters();
+                if label == "fill"
+                    || !common.iter().any(|param| {
+                        param.name == label
+                            && builtin
+                                .parameters
+                                .iter()
+                                .any(|p| p.name == label && p.ty == param.ty)
+                    })
+                {
+                    if !matches!(label, "function" | "bounded_function") {
+                        inputs.insert(
+                            label.to_owned(),
+                            self.lower_retained_argument(expr, observed, env)?,
+                        );
+                    }
+                    continue;
+                }
             }
             // Constructor shorthand supplies only axes without an explicit
             // override. Both axis bindings share the same expression node.
@@ -319,6 +350,29 @@ impl Runtime<'_, '_> {
                     .bind(element.id.clone(), property, node)
                     .map_err(|error| self.error("S140", error, expr.span))?;
             }
+        }
+        if let Some(mut static_args) = constructor.chart
+            && !inputs.is_empty()
+        {
+            let span = constructor.span;
+            let mut callbacks = BTreeMap::new();
+            static_args.insert("id".into(), Value::String(element.id.as_str().into()));
+            let parameter = static_args.contains_key("parameter");
+            for (key, value) in static_args {
+                if inputs.contains_key(&key) {
+                    continue;
+                }
+                if let Value::Function { key: function, .. } = value {
+                    callbacks.insert(key, self.lower_sample(name, &function, parameter, span, 0)?);
+                } else {
+                    inputs.insert(key, self.graph_node(Node::Constant(value), span)?);
+                }
+            }
+            let node = self.chart_node(name, inputs, callbacks, span)?;
+            self.animation
+                .reactive
+                .bind(element.id.clone(), Property::ChartGeometry, node)
+                .map_err(self.err("S140", span))?;
         }
         Ok(())
     }
@@ -564,6 +618,22 @@ impl Runtime<'_, '_> {
                         }
                         return self.graph_node(Node::NativeConfig { operation, arguments }, span);
                     }
+                    if call.builtin.chart && call.builtin.result != Type::Element {
+                        let mut inputs = BTreeMap::new();
+                        let mut callbacks = BTreeMap::new();
+                        let parameter = supplied.clone().any(|(key,_)|key=="parameter");
+                        for (label, expr) in supplied {
+                            if matches!(label, "function"|"bounded_function") {
+                                let Value::Function { key, .. } = self.expression(expr, env)? else {
+                                    return self.fail("S140","expected a plotting function",expr.span);
+                                };
+                                callbacks.insert(label.to_owned(), self.lower_sample(name,&key,parameter,expr.span,depth)?);
+                            } else {
+                                inputs.insert(label.to_owned(),sub(self,expr)?);
+                            }
+                        }
+                        return self.chart_node(name,inputs,callbacks,span);
+                    }
                     if name == "str" && args.len() == 1 {
                         let value = sub(self, call.argument(0).expect("checked str value"))?;
                         return self.graph_node(Node::Template { parts: vec![ebi_core::TemplatePart::Hole { value, format: None, conversion: None }].into() }, span);
@@ -745,41 +815,43 @@ impl Runtime<'_, '_> {
         })
     }
 
-    fn retain_plot_parameter(
+    fn chart_node(
         &mut self,
-        element: &Element,
-        function: &Expr,
-        parameter: NodeId,
-        env: &Env,
-    ) -> Result<(), Diagnostic> {
-        use ebi_core::math::projection::Plot;
-        let Some(Plot::Plane(plane)) = element.layout.plot.as_deref() else {
-            return self.fail(
-                "S140",
-                "retained function plot requires Cartesian coordinates",
-                function.span,
-            );
-        };
-        let Value::Function { key, .. } = self.expression(function, env)? else {
-            return self.fail("S140", "expected a plotting function", function.span);
-        };
-        let mut values = Vec::with_capacity(plane.points.len());
-        for &[x, _] in plane.points.iter() {
-            let value = math::chart::coordinates::sample_fraction(x)
-                .map_err(self.err("S140", function.span))?;
-            let x = self.graph_node(Node::Constant(Value::scalar(value)), function.span)?;
-            let y =
-                self.lower_function(&key, vec![(None, x), (None, parameter)], function.span, 0)?;
-            values.push(self.graph_node(Node::List { values: vec![x, y] }, function.span)?);
-        }
-        if values.is_empty() {
-            return Ok(());
-        }
-        let node = self.graph_node(Node::List { values }, function.span)?;
-        self.animation
-            .reactive
-            .bind(element.id.clone(), Property::PlotPoints, node)
-            .map_err(self.err("S140", function.span))
+        name: &str,
+        arguments: BTreeMap<String, NodeId>,
+        callbacks: BTreeMap<String, NodeId>,
+        span: Span,
+    ) -> Result<NodeId, Diagnostic> {
+        let limits = self.limits;
+        self.graph_node(
+            Node::Chart(Arc::new(ebi_core::reactive::chart::Chart {
+                name: name.into(),
+                arguments,
+                callbacks,
+                max_elements: limits.max_elements,
+                max_iterations: limits.max_iterations,
+                max_values: limits.data.max_values,
+                max_work: limits.max_native_work,
+                max_bytes: limits.data.max_bytes,
+            })),
+            span,
+        )
+    }
+
+    fn lower_sample(
+        &mut self,
+        name: &str,
+        key: &str,
+        parameter: bool,
+        span: Span,
+        depth: usize,
+    ) -> Result<NodeId, Diagnostic> {
+        let (arity, _) = crate::charts::callback(name)
+            .ok_or_else(|| self.error("S140", "expected a sampled plot", span))?;
+        let inputs = (0..arity + usize::from(parameter))
+            .map(|i| Ok((None, self.graph_node(Node::SampleInput(i), span)?)))
+            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        self.lower_function(key, inputs, span, depth + 1)
     }
 }
 
