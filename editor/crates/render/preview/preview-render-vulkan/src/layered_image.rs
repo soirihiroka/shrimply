@@ -1,10 +1,11 @@
-use crate::effects::{composite_into, rgba_counts};
+use crate::effects::composite_into;
 use crate::gpu::{Buffer, Renderer, Submission};
 use crate::sources::LruCache;
 use shrimply_project_document::project::CanvasSize;
+use shrimply_render_core::{LayerKind, Region, place_canvas_region};
 use shrimply_visual_core::{
     generated::GeneratedFrame,
-    layered_image::{self, Cel, LayerContent, Prepared},
+    layered_image::{self, Cel, DecodedLayer, LayerLayout, Prepared},
 };
 use std::{
     hash::{Hash, Hasher},
@@ -27,14 +28,18 @@ fn hash_plan(plan: &Prepared) -> u64 {
     plan.layers.len().hash(&mut h);
     for layer in &plan.layers {
         layer.source.hash(&mut h);
-        layer.cel.hash(&mut h);
-        layer.opacity.to_bits().hash(&mut h);
-        (layer.mode as u32).hash(&mut h);
-        layer.noise_seed.hash(&mut h);
         layer
-            .clipping_base
-            .map(|(i, o)| (i, o.to_bits()))
+            .params
+            .inverse
+            .to_cols_array()
+            .map(f32::to_bits)
             .hash(&mut h);
+        layer.cel.hash(&mut h);
+        layer.params.opacity.to_bits().hash(&mut h);
+        (layer.params.blend_mode as u32).hash(&mut h);
+        (layer.params.address_mode as u32).hash(&mut h);
+        layer.params.noise_seed.hash(&mut h);
+        layer.params.clipping_base.hash(&mut h);
     }
     h.finish()
 }
@@ -43,11 +48,11 @@ fn hash_plan(plan: &Prepared) -> u64 {
 struct LayerKey {
     source_key: Arc<str>,
     layer: usize,
-    cel: Option<Cel>,
+    cel: Cel,
 }
 
 pub(crate) struct SourceCache {
-    layers: LruCache<LayerKey, (Buffer, u64)>,
+    layers: LruCache<LayerKey, (Buffer, LayerLayout)>,
     flattened: LruCache<FlatKey, Buffer>,
     budget_gen: u64,
 }
@@ -106,35 +111,29 @@ pub(crate) fn composite(
         return Ok(cached.clone());
     }
 
-    let (pixel_count, output_count, byte_count) = rgba_counts((width, height), "Layered image")?;
-    let pitch = u64::from(width) * size_of::<u32>() as u64;
-    let output = composite_into(renderer, &[], (width, height), 0, submissions)?;
-    let mut base = None;
+    let mut layers = Vec::with_capacity(plan.layers.len());
     for layer in &plan.layers {
         let key = LayerKey {
             source_key: plan.source_key.clone(),
             layer: layer.source,
             cel: layer.cel,
         };
-        let (source, source_pitch) = if let Some(cached) = sources.layers.get(&key) {
+        let (source, layout) = if let Some(cached) = sources.layers.get(&key) {
             cached.clone()
         } else {
             let image = &plan.document.layers[layer.source];
-            let uploaded = match &image.content {
-                LayerContent::Rgba(rgba) => {
-                    if rgba.len() != byte_count {
-                        return Err(format!("Invalid RGBA size for layer {}", image.name));
-                    }
-                    (renderer.upload(rgba)?, pitch)
-                }
-                LayerContent::Krita(raster) => {
-                    let rgba = raster.decode(layer.cel.expect("visible Krita cel"))?;
-                    (renderer.upload(&rgba)?, pitch)
-                }
-                LayerContent::Svg(svg) => {
-                    let frame = layered_image::svg_layer(svg.clone(), CanvasSize { width, height });
+            let uploaded = match image.decode(layer.cel)? {
+                DecodedLayer::Pixels(pixels) => (renderer.upload(&pixels.bytes)?, pixels.layout),
+                DecodedLayer::Svg(svg) => {
+                    let frame = layered_image::svg_layer(svg, CanvasSize { width, height });
                     let (buffer, pitch) = render_svg(renderer, &frame, submissions)?;
-                    (buffer, pitch as u64)
+                    (
+                        buffer,
+                        LayerLayout::Rgba {
+                            region: Region::full([width, height]),
+                            pitch: pitch as u32,
+                        },
+                    )
                 }
             };
             sources
@@ -142,38 +141,17 @@ pub(crate) fn composite(
                 .insert(key, uploaded.clone(), uploaded.0.len());
             uploaded
         };
-        let clipping = if let Some((index, opacity)) = layer.clipping_base {
-            let (buffer, pitch) = base
-                .as_ref()
-                .filter(|(id, _, _)| *id == index)
-                .map(|(_, buffer, pitch)| (buffer, *pitch))
-                .ok_or("Layered image plan references a missing clipping base")?;
-            Some((buffer, pitch, opacity))
-        } else {
-            base = Some((layer.source, source.clone(), source_pitch));
-            None
-        };
-        let mut args = renderer.arguments("composite_layered_image_layer")?;
-        args.set_buffer("source_buf", &source)?
-            .set_opt_buffer("clipping_base_buf", clipping.map(|(b, _, _)| b))?
-            .set_val("params.source_pitch", source_pitch as u32)?
-            .set_val(
-                "params.clipping_base_pitch",
-                clipping.map_or(0u32, |(_, p, _)| p as u32),
-            )?
-            .set_val("params.width", width)?
-            .set_val("params.opacity", layer.opacity)?
-            .set_val(
-                "params.clipping_base_opacity",
-                clipping.map_or(1.0f32, |(_, _, o)| o),
-            )?
-            .set_val("params.noise_seed", layer.noise_seed)?
-            .set_val("params.mode", layer.mode as u32)?
-            .set_val("params.has_clipping_base", u32::from(clipping.is_some()))?
-            .set_buffer("output", &output)?
-            .set_val("output_count", output_count)?;
-        submissions.push(renderer.dispatch(args, [pixel_count, 1, 1])?);
+        let mut p = layer.params;
+        match layout {
+            LayerLayout::Rgba { region, pitch } => {
+                place_canvas_region(&mut p, region);
+                p.rgba_pitch = pitch;
+            }
+            LayerLayout::Tiles => p.kind = LayerKind::RgbaTiles,
+        }
+        layers.push((p, source));
     }
+    let output = composite_into(renderer, &layers, (width, height), 0, submissions)?;
     let bytes = output.len();
     sources.flattened.insert(flat_key, output.clone(), bytes);
     Ok(output)

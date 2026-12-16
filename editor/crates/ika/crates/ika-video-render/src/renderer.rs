@@ -1249,6 +1249,8 @@ impl Renderer {
         let layer0_direct_copy = visible.first().is_some_and(|(p, buf)| {
             region.origin == [0, 0]
                 && p.motion_sample_count == 0
+                && p.clipping_base == 0
+                && p.blend_mode == panko::LayerBlendMode::Normal
                 && matches!(p.kind, LayerKind::Rgba | LayerKind::RgbaOpaque)
                 && (background == 0 || p.kind == LayerKind::RgbaOpaque)
                 && p.opacity >= 1.0
@@ -1287,7 +1289,9 @@ impl Renderer {
             let use_fast_rgba = params.kind != LayerKind::Nv12
                 && matches!(
                     params.address_mode,
-                    TextureAddressMode::Transparent | TextureAddressMode::ClampToEdge
+                    TextureAddressMode::Transparent
+                        | TextureAddressMode::ClampToEdge
+                        | TextureAddressMode::DefaultPixel
                 )
                 && matches!(
                     params.sample_method,
@@ -1299,16 +1303,41 @@ impl Renderer {
                         | shrimply_render_core::VideoSampleMethod::Anime4kSrgan
                 );
             let mut args = if use_fast_rgba && params.motion_sample_count == 0 {
-                let kernel_name =
-                    if params.blend_mode == shrimply_render_core::LayerBlendMode::Normal {
-                        "composite_layer_rgba_normal"
-                    } else {
-                        "composite_layer_rgba"
-                    };
-                let mut args = self.arguments(kernel_name)?;
+                let normal = params.blend_mode == panko::LayerBlendMode::Normal
+                    && params.clipping_base == 0
+                    && has_affine_bounds(params);
+                let mut args = self.arguments(if normal {
+                    "composite_layer_rgba_normal"
+                } else {
+                    "composite_layer_rgba"
+                })?;
                 args.set_buffer("rgba", buffer)?
                     .set_buffer("output", &output)?;
-                set_layer_params(&mut args, params)?;
+                let mut p = *params;
+                if !normal {
+                    let clip = p
+                        .clipping_base
+                        .checked_sub(1)
+                        .map(|idx| layers.get(idx as usize).ok_or("invalid clipping base"))
+                        .transpose()?;
+                    let mut rect = [0i32; 4];
+                    let mut pitch = 0;
+                    if let Some((base, _)) = clip {
+                        let origin = base.inverse.z_axis;
+                        rect = [
+                            (-origin.x) as i32,
+                            (-origin.y) as i32,
+                            base.source_width as i32,
+                            base.source_height as i32,
+                        ];
+                        pitch = base.rgba_pitch;
+                        p.opacity *= base.opacity;
+                    }
+                    args.set_opt_buffer("clip_rgba", clip.map(|(_, b)| b))?
+                        .set_val("clip_rect", rect)?
+                        .set_val("clip_pitch", pitch)?;
+                }
+                set_layer_params(&mut args, &p)?;
                 args
             } else if use_fast_rgba {
                 let mut args = self.arguments("composite_layer_rgba_motion")?;
@@ -1389,12 +1418,18 @@ fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), Str
         .set_val("p.motion_transform_offset", p.motion_transform_offset)?
         .set_val("p.motion_transform_count", p.motion_transform_count)?
         .set_val("p.motion_sample_count", p.motion_sample_count)?
+        .set_val("p.noise_seed", p.noise_seed)?
+        .set_val("p.clipping_base", p.clipping_base)?
         .set_val("p.opacity", p.opacity)?
         .set_val("p.blend_mode", p.blend_mode as u32)?
         .set_val("p.sample_method", p.sample_method as u32)?
         .set_val("p.address_mode", p.address_mode as u32)?
         .set_val("p.kind", p.kind as u32)?;
     Ok(())
+}
+
+fn has_affine_bounds(p: &Nv12LayerParams) -> bool {
+    p.kind != LayerKind::RgbaTiles && p.inverse.transpose().z_axis == panko::Vec3::Z
 }
 
 fn layer_output_bounds(
@@ -1404,6 +1439,9 @@ fn layer_output_bounds(
 ) -> [u32; 4] {
     let [width, height] = region.size;
     let full = [0, 0, width, height];
+    if !has_affine_bounds(p) {
+        return full;
+    }
     let left = p.source_width as f32 * p.crop[3];
     let right = p.source_width as f32 * (1.0 - p.crop[1]);
     let top = p.source_height as f32 * p.crop[0];

@@ -1,4 +1,92 @@
-use rayon::prelude::*;
+use ika_compositing::Region;
+use ika_compositing::layers::{LayerLayout, LayerPixels, validate_canvas};
+use std::sync::Arc;
+
+pub struct Raster {
+    document: Arc<psd::Psd>,
+    index: Option<usize>,
+}
+
+impl Raster {
+    pub fn decode(&self) -> Result<LayerPixels, String> {
+        let width = self.document.width() as i32;
+        let height = self.document.height() as i32;
+        let Some(index) = self.index else {
+            return Ok(LayerPixels {
+                layout: LayerLayout::Rgba {
+                    region: Region::full([width as u32, height as u32]),
+                    pitch: width as u32 * 4,
+                },
+                bytes: self.document.rgba(),
+            });
+        };
+        let layer = self.document.layer_by_idx(index);
+        let x = layer.layer_left().clamp(0, width);
+        let y = layer.layer_top().clamp(0, height);
+        let w = layer.layer_right().saturating_add(1).clamp(x, width) - x;
+        let h = layer.layer_bottom().saturating_add(1).clamp(y, height) - y;
+        if w == 0 || h == 0 {
+            return Ok(LayerPixels {
+                layout: LayerLayout::Rgba {
+                    region: Region::full([0; 2]),
+                    pitch: 4,
+                },
+                bytes: vec![0; 4],
+            });
+        }
+        // psd exposes only canvas-sized RGBA. Pack the visible rows in place
+        // for upload, including layers with no explicit alpha channel.
+        // psd 0.3.5 writes raw channels without checking the end of the canvas.
+        let last_pixel =
+            i64::from(layer.layer_bottom()) * i64::from(width) + i64::from(layer.layer_right());
+        let overhang = last_pixel >= i64::from(height) * i64::from(width);
+        let mut bytes = if overhang
+            && self.document.layers().len() == 1
+            && layer.parent_id().is_none()
+            && !layer.visible()
+            && layer.opacity() == u8::MAX
+        {
+            self.document.rgba()
+        } else {
+            if overhang {
+                use psd::PsdChannelKind::{Blue, Green, Red, TransparencyMask};
+                if [Red, Green, Blue, TransparencyMask]
+                    .into_iter()
+                    .any(|channel| {
+                        matches!(
+                            layer.compression(channel),
+                            Ok(psd::PsdChannelCompression::RawData)
+                        )
+                    })
+                {
+                    return Err(format!(
+                        "raw PSD layer {:?} extends past the canvas",
+                        layer.name()
+                    ));
+                }
+            }
+            layer.rgba()
+        };
+        let pitch = w as usize * 4;
+        if w != width || y != 0 {
+            for row in 0..h as usize {
+                let start = ((row + y as usize) * width as usize + x as usize) * 4;
+                bytes.copy_within(start..start + pitch, row * pitch);
+            }
+        }
+        bytes.truncate(h as usize * pitch);
+        Ok(LayerPixels {
+            layout: LayerLayout::Rgba {
+                region: Region {
+                    origin: [x as u32, y as u32],
+                    size: [w as u32, h as u32],
+                },
+                pitch: pitch as u32,
+            },
+            bytes,
+        })
+    }
+}
 
 pub struct Document {
     pub width: u32,
@@ -10,7 +98,7 @@ pub struct Document {
 pub struct Layer {
     pub name: String,
     pub parent: Option<u32>,
-    pub rgba: Vec<u8>,
+    pub raster: Raster,
     pub visible: bool,
     pub opacity: u8,
     pub blend_mode: String,
@@ -26,7 +114,8 @@ pub struct Group {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Document, String> {
-    let document = psd::Psd::from_bytes(bytes).map_err(|error| error.to_string())?;
+    let document = Arc::new(psd::Psd::from_bytes(bytes).map_err(|error| error.to_string())?);
+    validate_canvas(document.width(), document.height())?;
     let groups = document
         .group_ids_in_order()
         .iter()
@@ -42,38 +131,18 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
             })
         })
         .collect();
-    let layers = document
+    let mut layers: Vec<_> = document
         .layers()
-        .par_iter()
-        .map(|layer| {
-            let mut rgba = layer.rgba();
-            let width = document.width() as usize;
-            if width > 0 {
-                let row_bytes = width * 4;
-                let top = layer.layer_top();
-                let bottom = layer.layer_bottom();
-                let keep_start = i64::from(layer.layer_left()).clamp(0, width as i64) as usize;
-                let keep_end = (i64::from(layer.layer_right()) + 1).clamp(0, width as i64) as usize;
-                if keep_start >= keep_end {
-                    rgba.fill(0);
-                } else {
-                    let left_bytes = keep_start * 4;
-                    let right_bytes = keep_end * 4;
-                    for (y, row) in rgba.chunks_exact_mut(row_bytes).enumerate() {
-                        let y = y as i32;
-                        if y < top || y > bottom {
-                            row.fill(0);
-                        } else {
-                            row[..left_bytes].fill(0);
-                            row[right_bytes..].fill(0);
-                        }
-                    }
-                }
-            }
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| {
             Layer {
                 name: layer.name().to_string(),
                 parent: layer.parent_id(),
-                rgba,
+                raster: Raster {
+                    document: document.clone(),
+                    index: Some(index),
+                },
                 // psd 0.3.5 exposes the PSD hidden bit through `visible`.
                 visible: !layer.visible(),
                 opacity: layer.opacity(),
@@ -83,6 +152,20 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
             }
         })
         .collect();
+    if layers.is_empty() {
+        layers.push(Layer {
+            name: "Background".into(),
+            parent: None,
+            raster: Raster {
+                document: document.clone(),
+                index: None,
+            },
+            visible: true,
+            opacity: u8::MAX,
+            blend_mode: "Normal".into(),
+            clipped: false,
+        });
+    }
     Ok(Document {
         width: document.width(),
         height: document.height(),

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika = { workspace = true, features = ["svg", "compositing"] }
 hashbrown.workspace = true
 shrimply-asset = { workspace = true }
 kra-parser = { workspace = true }

@@ -3,7 +3,6 @@ import abi;
 [shader("compute")] void reflect_abi(
     uniform AffineStabilizationParams affine_stabilization,
     uniform CornerPinParams corner_pin,
-    uniform LayerCompositeParams layer_composite,
     uniform BulgePinchParams bulge_pinch,
     uniform ChannelMixerParams channel_mixer,
     uniform ChromaticAberrationParams chromatic_aberration,

@@ -8661,6 +8661,7 @@ version = "0.1.0"
 dependencies = [
  "half",
  "ika",
+ "ika-compositing",
  "lzf",
  "moxcms 0.9.2",
  "panko",
@@ -8675,6 +8676,7 @@ name = "shrimply-layered-image-loader"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
+ "ika",
  "shrimply-asset",
  "shrimply-kra-parser",
  "shrimply-psd-parser",
@@ -9349,8 +9351,8 @@ dependencies = [
 name = "shrimply-psd-parser"
 version = "0.1.0"
 dependencies = [
+ "ika-compositing",
  "psd",
- "rayon",
 ]
 
 [[package]]

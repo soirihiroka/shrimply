@@ -21,7 +21,8 @@ pub struct TransitionMask {
 
 /// A normal layer with no addressing, motion sampling, or crop effects.
 pub fn normal_texel_layer(p: &Nv12LayerParams) -> bool {
-    p.crop == [0.0; 4]
+    p.clipping_base == 0
+        && p.crop == [0.0; 4]
         && p.padding == [0.0; 4]
         && p.motion_sample_count == 0
         && p.motion_transform_count == 0
