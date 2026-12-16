@@ -1,5 +1,6 @@
 //! Width-aware layout shared by Ebi syntax and markup.
 use super::{FormatOptions, MAX_FORMATTED_BYTES};
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) struct Doc {
     width: Option<usize>,
@@ -22,7 +23,7 @@ impl Doc {
     pub fn text(text: impl Into<String>) -> Self {
         let text = text.into();
         Self {
-            width: (!text.contains(['\n', '\r'])).then(|| text.chars().count()),
+            width: (!text.contains(['\n', '\r'])).then(|| text.width()),
             node: Node::Text(text),
         }
     }
@@ -113,12 +114,7 @@ pub(super) fn print(docs: &[Doc], options: FormatOptions) -> Result<String, &'st
                 if let Some(width) = doc.width {
                     column += width;
                 } else {
-                    column = text
-                        .rsplit(['\n', '\r'])
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .count();
+                    column = text.rsplit(['\n', '\r']).next().unwrap_or_default().width();
                 }
                 output.push_str(text);
             }

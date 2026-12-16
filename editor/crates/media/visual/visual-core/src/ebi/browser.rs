@@ -8,9 +8,7 @@ use ebi_runtime::{
 use ika::gpu::scene::GpuRenderer;
 use shrimply_media_import::BrowserSources;
 use shrimply_project_document::{
-    project::{
-        CanvasSize, Project, ProjectSources, Time, VideoItem, generated_source_time_with_extent,
-    },
+    project::{CanvasSize, Project, ProjectSources, Time, VideoItem},
     source_events::ClipContext,
 };
 use std::{
@@ -20,6 +18,7 @@ use std::{
 };
 
 mod frame;
+use shrimply_project_evaluation::signals::SceneSample;
 pub mod inspection;
 pub mod reflection;
 
@@ -197,7 +196,7 @@ impl Source {
         gpu: &mut GpuRenderer,
         project: &Project,
         item: &VideoItem,
-        position: Time,
+        SceneSample { position, inputs }: SceneSample,
         mode: VideoMode,
     ) -> Result<(), String> {
         self.pending = false;
@@ -238,7 +237,7 @@ impl Source {
             .expect("prepared Ebi scene")
             .as_ref()
             .map_err(Clone::clone)?;
-        let recording = frame::record(&mut self.renderer, scene, time, mode)?;
+        let recording = frame::record(&mut self.renderer, scene, time, mode, &prepared, &inputs)?;
         self.pending = if mode != VideoMode::Playback {
             self.renderer.video_pending()
         } else {

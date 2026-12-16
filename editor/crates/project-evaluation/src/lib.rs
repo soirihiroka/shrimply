@@ -1,4 +1,6 @@
+#![recursion_limit = "256"]
 mod expressions;
+pub mod signals;
 
 pub use shrimply_project_document::project;
 
@@ -23,6 +25,7 @@ use shrimply_property_model::timeline_value::*;
 
 #[derive(Clone)]
 pub struct VisualEvaluation {
+    signals: Option<signals::Context>,
     pub(crate) item_id: Uuid,
     pub(crate) local_time: Time,
     pub(crate) expression_time: Time,
@@ -51,6 +54,17 @@ impl VisualEvaluation {
         position: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
+        let mut sample = Self::video_sample(project, item, position, audio);
+        sample.signals = signals::Context::video(project, item, position);
+        sample
+    }
+
+    fn video_sample(
+        project: &Project,
+        item: &VideoItem,
+        position: Time,
+        audio: &FrameAudioAnalysis,
+    ) -> Self {
         let local_time = generated_item_time(item, position).unwrap_or(Time::ZERO);
         Self::with_times(
             project,
@@ -66,8 +80,16 @@ impl VisualEvaluation {
         item: &AudioItem,
         local_time: Time,
     ) -> Self {
+        let mut sample = Self::audio_sample(project, item, local_time);
+        sample.signals =
+            signals::Context::new(project, item, item.start.saturating_add(local_time), false);
+        sample
+    }
+
+    fn audio_sample(project: &Project, item: &AudioItem, local_time: Time) -> Self {
         let item_seed = item.id.as_u128() as u64;
         Self {
+            signals: None,
             item_id: item.id,
             local_time,
             expression_time: local_time,
@@ -94,7 +116,12 @@ impl VisualEvaluation {
         local_time: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
-        Self::with_times(project, item, local_time, local_time, audio)
+        let mut sample = Self::with_times(project, item, local_time, local_time, audio);
+        let position = item
+            .start
+            .saturating_add(local_time.signed_sub(item.animation_time_offset));
+        sample.signals = signals::Context::video(project, item, position);
+        sample
     }
 
     fn with_times(
@@ -109,6 +136,7 @@ impl VisualEvaluation {
             .map(|(start, end)| end.saturating_sub(start))
             .unwrap_or_else(|| item.end.saturating_sub(item.start));
         Self {
+            signals: None,
             item_id: item.id,
             local_time,
             expression_time,
@@ -132,6 +160,11 @@ impl VisualEvaluation {
 
     pub fn at_local_time(&self, local_time: Time) -> Self {
         let mut evaluation = self.clone();
+        if let Some(context) = &mut evaluation.signals {
+            context.position = context
+                .position
+                .saturating_add(local_time.signed_sub(self.local_time));
+        }
         evaluation.local_time = local_time;
         evaluation.expression_time = local_time;
         evaluation.seed = local_time.as_nanos_i128() as u64 ^ evaluation.item_seed;
@@ -146,7 +179,7 @@ pub struct ExpressionOutcome<T> {
     pub error: Option<String>,
 }
 
-pub fn resolve<T: TimelineExpressionValue>(
+pub fn resolve<T: TimelineValueType>(
     value: &TimelineValue<T>,
     eval: &TransformEvaluation,
     cache: &mut TransformExpressionCache,
@@ -154,25 +187,19 @@ pub fn resolve<T: TimelineExpressionValue>(
     resolve_with_error(value, eval, cache).value
 }
 
-pub fn resolve_with_error<T: TimelineExpressionValue>(
+pub fn resolve_with_error<T: TimelineValueType>(
     value: &TimelineValue<T>,
     eval: &TransformEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> ExpressionOutcome<T> {
     let base = value.value_at(eval.local_time);
-    let Some(expression) = &value.expression else {
+    let Some(expression) = value.active_expression() else {
         return ExpressionOutcome {
             value: base,
             error: None,
         };
     };
-    if !expression.enabled || expression.source.trim().is_empty() {
-        return ExpressionOutcome {
-            value: base,
-            error: None,
-        };
-    }
-    match cache.eval_timeline_value_result(eval, value.id, &expression.source, &base) {
+    match cache.resolve_property(eval, value.id, expression, &base) {
         Ok(value) => ExpressionOutcome { value, error: None },
         Err(error) => ExpressionOutcome {
             value: base,

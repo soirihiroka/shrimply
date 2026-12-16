@@ -350,7 +350,7 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
                 "source": prepared.source, "animation": prepared.animation,
                 "temporal_layout": prepared.temporal_layout, "time_map": prepared.time_map,
                 "element_sources": prepared.element_sources, "reflected": prepared.reflected,
-                "types": prepared.types, "symbols": prepared.symbols, "checks": prepared.checks,
+                "exports": prepared.ports.outputs, "types": prepared.types, "symbols": prepared.symbols, "checks": prepared.checks,
                 "contracts": prepared.contracts, "dependencies": prepared.dependencies,
                 "fingerprint": prepared.fingerprint,
             })))

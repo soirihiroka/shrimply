@@ -1189,7 +1189,9 @@ impl<'a> Checker<'a> {
                     annotation,
                     value,
                 } => {
-                    if self.interface.is_some() && *kind == BindingKind::Sig {
+                    if self.interface.is_some_and(|i| !i.ports)
+                        && (*kind == BindingKind::Sig || statement.exported)
+                    {
                         return self.fail(
                             "S141",
                             "signals are unavailable in expressions",
@@ -1252,6 +1254,19 @@ impl<'a> Checker<'a> {
                             "function values require an immutable let binding",
                             statement.span,
                         );
+                    }
+                    if statement.exported && !ty.reflectable() {
+                        return self.fail(
+                            "S113",
+                            format!("cannot export {ty}; export a data value"),
+                            statement.span,
+                        );
+                    }
+                    if *kind == BindingKind::Sig
+                        && matches!(value.kind, ExprKind::Reflect { .. })
+                        && let Some(decl) = self.checked.reflected.get_mut(&value.span.start)
+                    {
+                        Arc::make_mut(decl).signal = true;
                     }
                     let copied = self.copy_type(&ty, statement.span)?;
                     self.checked
@@ -1529,7 +1544,7 @@ impl<'a> Checker<'a> {
                 Ok(Type::Function(signature))
             }
             ExprKind::Reflect { value, options } => {
-                if self.interface.is_some() {
+                if self.interface.is_some_and(|i| !i.ports) {
                     return self.fail(
                         "S141",
                         "reflection is unavailable in expressions",

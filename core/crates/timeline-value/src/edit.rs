@@ -2,7 +2,6 @@ use crate::{
     Time, TimelineBase, TimelineCurveKeyframe, TimelineExpression, TimelineKeyframe, TimelineValue,
     TimelineValueType,
 };
-use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CurveKeyframeInsert {
@@ -57,11 +56,7 @@ where
         Some(expression) => expression.update(None, Some(enabled)),
         None if !enabled => false,
         None => {
-            value.expression = Some(TimelineExpression {
-                id: Uuid::new_v4(),
-                enabled: true,
-                source: default_source.to_string(),
-            });
+            value.expression = Some(TimelineExpression::new(default_source.to_string(), true));
             true
         }
     }

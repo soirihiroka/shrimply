@@ -83,5 +83,31 @@ Omitted bounds and increments use the base type's settings.
 - Default keys are `relative/file.ebi::variable_name` (plus nested field paths
   such as `style.fill`). Set an explicit `key="..."` to keep saved overrides
   stable across variable renames; duplicate keys fail.
-- `reflect` must execute once at module scope—never inside helpers, loops,
-  branches, or signal initializers.
+- `reflect` must execute once at module scope, outside helpers, loops and
+  branches. In a `sig` declaration it must be the entire initializer. Put
+  calculations in a separate signal.
+
+### Sharing values between clips
+
+In Shrimply, `let gain = reflect(100)` gives the clip an editable constant.
+Use `sig level = reflect(0.25)` when the input should also accept a connection.
+The default supplies the local value until you override it or connect a source.
+
+Prefix a top-level `let` or `sig` with `export` to offer its value to other
+clips. For example, this scene exports a changing number and an editable color.
+
+```ebi
+export let accent = reflect(Color("red"))
+mut progress = 0
+export sig wave = progress * 0.5
+<Box w-100 h-100 fill={accent} opacity={wave}/>
+animate(progress, to=1, duration=2s)
+```
+
+In the receiving clip’s **Signals** inspector, select a compatible export
+from the input’s **source** menu. The menu lists scenes and
+[property expressions](expressions.md) in the same sequence and excludes
+connections that would create a cycle. Shrimply samples the source at the
+current sequence time using the source clip’s own clock. Choose **Local** to
+disconnect and recover your local value. A missing export appears as
+**Unavailable** until you disconnect or choose a replacement.

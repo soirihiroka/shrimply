@@ -117,7 +117,12 @@ impl Scene {
                     project.canvas_size.height,
                 )
             }
-            VideoItemContent::Ebi(_) => {
+            VideoItemContent::Ebi(settings) => {
+                let sample = self.expressions.scene_sample(
+                    evaluation,
+                    sample_time,
+                    &settings.connections,
+                )?;
                 self.ebi_active.insert(item.id);
                 let files = item.project_text_path().map(|_| project.project_sources());
                 use shrimply_visual_core::ebi::{Status, VideoMode};
@@ -134,7 +139,7 @@ impl Scene {
                         let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
                         source.poll_in_project(
                             item,
-                            sample_time,
+                            sample,
                             project.canvas_size,
                             project.fps,
                             strict,

@@ -31,7 +31,7 @@ mod native_types;
 pub mod parser;
 pub mod prelude;
 pub mod progress;
-mod reflection;
+pub mod reflection;
 mod scrolling;
 pub mod source;
 mod spatial;
@@ -202,6 +202,9 @@ pub struct Prepared {
     pub element_sources: imbl::OrdMap<String, Arc<ElementSource>>,
     /// Immutable source bytes from this preparation, including imported modules.
     pub source_texts: BTreeMap<String, Arc<Vec<u8>>>,
+    pub ports: Arc<reflection::Ports>,
+    signal_inputs: BTreeMap<String, ebi_core::reactive::CellId>,
+    output_nodes: BTreeMap<String, ebi_core::reactive::NodeId>,
     pub bindings: imbl::OrdMap<String, Value>,
     /// Value of the final expression or explicit return in entry result mode.
     pub result: Value,
@@ -236,6 +239,38 @@ pub enum Preparation {
 }
 
 impl Prepared {
+    pub fn sample_outputs(
+        &self,
+        time: ebi_core::Fraction,
+        inputs: &BTreeMap<String, Value>,
+    ) -> Result<expression::Bindings, String> {
+        let graph = self
+            .animation
+            .reactive
+            .with_inputs(&self.signal_cells(inputs)?)?;
+        let mut sampler = graph.sampler(time)?;
+        self.output_nodes
+            .iter()
+            .map(|(name, node)| Ok((name.clone(), sampler.value(*node)?)))
+            .collect()
+    }
+
+    pub fn signal_cells(
+        &self,
+        inputs: &BTreeMap<String, Value>,
+    ) -> Result<ebi_core::reactive::CellInputs, String> {
+        inputs
+            .iter()
+            .map(|(key, value)| {
+                let id = self
+                    .signal_inputs
+                    .get(key)
+                    .ok_or_else(|| format!("'{key}' is no longer a reflected signal"))?;
+                Ok((*id, value.clone()))
+            })
+            .collect()
+    }
+
     /// Verify that metadata still describes the current source/import/data bytes.
     /// This performs I/O; hosts should call it from their background API worker.
     pub fn validate_dependencies(&self, sources: &dyn Sources) -> Result<(), Diagnostic> {
@@ -710,12 +745,8 @@ impl Engine {
                 Some(loaded.len() as u64),
                 Some(&entry),
             );
-            let inputs = ebi_core::reflection::Schema::new(
-                &entry,
-                loaded
-                    .iter()
-                    .flat_map(|module| module.checked.reflected.values().cloned()),
-            )?;
+            let ports = reflection::Ports::compile(&loaded)?;
+            let inputs = &ports.inputs;
             let converted = match overrides {
                 Overrides::Json(json) => inputs.normalize(json, |ty, value| {
                     ebi_data::validate(value, ty, self.limits.data)
@@ -728,7 +759,7 @@ impl Engine {
             let mut prepared = eval::evaluate(
                 &loaded,
                 &mut snapshot,
-                &converted,
+                (ports, &converted),
                 if measure_only {
                     Preparation::Demand
                 } else {

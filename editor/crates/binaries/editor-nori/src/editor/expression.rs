@@ -107,10 +107,14 @@ impl Expression {
         }
     }
 
-    pub fn focus(&mut self, focus: bool) -> bool {
+    pub fn focus(&mut self, focus: bool, controller: &InspectorController) -> bool {
         let changed = self.field.widget.focus(focus);
-        if changed && !focus {
-            shrimply_project_document::project::finish_coalesced_edit();
+        if changed
+            && !focus
+            && let Err(error) = controller.finish_live_inspector_edit(&self.property.target)
+        {
+            controller.finish_live_edit();
+            self.results(String::new(), Some(error));
         }
         changed
     }

@@ -49,6 +49,13 @@
         "path": "./syntaxes/ebi.tmLanguage.json"
       }
     ],
+    "configurationDefaults": {
+      "[ebi]": {
+        "editor.detectIndentation": false,
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true
+      }
+    },
     "configuration": {
       "title": "Ebi",
       "properties": {

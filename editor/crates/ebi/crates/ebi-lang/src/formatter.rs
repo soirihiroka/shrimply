@@ -18,22 +18,14 @@ pub struct FormatOptions {
 }
 impl Default for FormatOptions {
     fn default() -> Self {
-        Self::DEFAULT
+        Self {
+            indent_width: 2,
+            line_width: 80,
+            use_tabs: false,
+        }
     }
 }
 impl FormatOptions {
-    pub const EDITOR: Self = Self {
-        indent_width: 2,
-        line_width: 80,
-        ..Self::DEFAULT
-    };
-
-    const DEFAULT: Self = Self {
-        indent_width: 4,
-        line_width: 100,
-        use_tabs: false,
-    };
-
     pub fn indentation(self, depth: usize) -> String {
         if self.use_tabs {
             "\t".repeat(depth)
@@ -73,17 +65,16 @@ pub fn format_editor_source(
     let mut formatted = format_source(
         "editor",
         source,
-        FormatOptions::EDITOR,
+        Default::default(),
         crate::Limits::default().max_parse_steps,
     )?;
     if expression && formatted.ends_with('\n') {
         formatted.pop();
     }
     let moves = if (anchor != 0 || caret != 0)
-        && !source
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .eq(formatted.chars().filter(|ch| !ch.is_whitespace()))
+        && !content(source)
+            .map(|(_, ch)| ch)
+            .eq(content(&formatted).map(|(_, ch)| ch))
     {
         text_moves(source, &formatted)
     } else {
@@ -94,6 +85,15 @@ pub fn format_editor_source(
         formatted_offset(source, &formatted, caret, caret > anchor, &moves),
     ];
     Ok((formatted, selection))
+}
+
+// Optional trailing commas, like whitespace, may disappear or move when a group wraps.
+fn content(text: &str) -> impl Iterator<Item = (usize, char)> {
+    text.char_indices().filter(|&(at, ch)| {
+        !(ch.is_whitespace()
+            || ch == ','
+                && crate::parser::skip_trivia(&text[at + 1..]).starts_with([')', ']', '}']))
+    })
 }
 
 struct TextMove {
@@ -147,12 +147,10 @@ fn formatted_offset(
         let prefix = &source[change.body.start..end];
         return change.quoted + ebi_core::template::quote_string(prefix).len() - 1;
     }
-    let original = source.char_indices().filter(|(at, ch)| {
-        !ch.is_whitespace() && !moves.iter().any(|change| change.source.contains(at))
-    });
-    let updated = formatted.char_indices().filter(|(at, ch)| {
-        !ch.is_whitespace() && !moves.iter().any(|change| change.formatted.contains(at))
-    });
+    let original =
+        content(source).filter(|(at, _)| !moves.iter().any(|change| change.source.contains(at)));
+    let updated = content(formatted)
+        .filter(|(at, _)| !moves.iter().any(|change| change.formatted.contains(at)));
     let (mut previous, mut next) = (0, 0);
     for ((before, ch), (after, new_ch)) in original.zip(updated) {
         if offset <= before {

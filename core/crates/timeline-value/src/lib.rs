@@ -75,9 +75,33 @@ pub struct TimelineExpression {
     pub id: Uuid,
     pub enabled: bool,
     pub source: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "SignalLinks::is_empty")]
+    pub connections: SignalLinks,
+}
+
+pub type SignalLinks = std::collections::BTreeMap<String, SignalSource>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignalSource {
+    pub item: Uuid,
+    /// A missing expression identifies the Ebi scene itself.
+    pub expression: Option<Uuid>,
+    pub output: Box<str>,
 }
 
 impl TimelineExpression {
+    pub fn new(source: String, enabled: bool) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            enabled,
+            source,
+            parameters: Default::default(),
+            connections: Default::default(),
+        }
+    }
+
     pub fn update(&mut self, source: Option<String>, enabled: Option<bool>) -> bool {
         let mut changed = false;
         if let Some(source) = source.filter(|source| *source != self.source) {
@@ -214,7 +238,14 @@ where
     fn value_mut(&mut self) -> &mut T;
 }
 
-pub trait TimelineValueType: Clone + Debug + PartialEq + Sized + 'static {
+#[cfg(not(feature = "expressions"))]
+pub trait TimelineExpressionValue {}
+#[cfg(not(feature = "expressions"))]
+impl<T> TimelineExpressionValue for T {}
+
+pub trait TimelineValueType:
+    TimelineExpressionValue + Clone + Debug + PartialEq + Sized + 'static
+{
     type Keyframe: TimelineKeyframe<Self>;
 
     fn default_value() -> Self;
@@ -242,6 +273,12 @@ pub trait TimelineStep:
 pub trait TimelineEnum: TimelineStep {}
 
 impl<T: TimelineValueType> TimelineValue<T> {
+    pub fn active_expression(&self) -> Option<&TimelineExpression> {
+        self.expression
+            .as_ref()
+            .filter(|e| e.enabled && !e.source.trim().is_empty())
+    }
+
     pub fn new(base: TimelineBase<T>) -> Self {
         Self {
             id: Uuid::new_v4(),

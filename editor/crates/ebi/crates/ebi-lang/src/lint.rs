@@ -60,6 +60,8 @@ impl LintDiagnostic {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LintReport {
+    #[serde(skip)]
+    pub ports: std::sync::Arc<crate::reflection::Ports>,
     pub source: String,
     pub diagnostics: Vec<LintDiagnostic>,
     pub dependencies: BTreeMap<String, String>,
@@ -135,6 +137,7 @@ impl Engine {
             });
             statistics.prepare_micros = crate::elapsed_micros(reporter.started);
             Ok(LintReport {
+                ports: crate::reflection::Ports::compile(&modules)?,
                 source: entry,
                 diagnostics,
                 dependencies: snapshot.fingerprints(),

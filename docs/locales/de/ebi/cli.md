@@ -50,8 +50,8 @@ Unterbefehle funktionieren auch unter `shrimply ebi`.
   native Geometrieprüfungen.
 * `fmt FILE`: gibt den kanonisch formatierten Quelltext aus, ohne ihn auszuwerten. Verwende
   `--check`, um mit Exit-Code 1 zu beenden, falls Änderungen erforderlich sind, `--write` für eine
-  atomare Aktualisierung direkt in der Datei oder `-` für stdin. Layout-Flags: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Kombiniere `lint`/`check --check-format`
+  atomare Aktualisierung direkt in der Datei oder `-` für stdin. Layout-Flags: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Kombiniere `lint`/`check --check-format`
   mit `--deny-warnings`, um die Formatierung zu erzwingen (Code `F101`).
 * `duration`: berechnet die exakte Dauer auf der Zeitleiste ohne Rendering. Meldet
   `forever` (samt endlichem Präfix) für explizit unbegrenzte Animationen.

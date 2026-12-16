@@ -13,7 +13,7 @@ use shrimply_project_document::project::{
     CanvasSize, ItemAddress, PreviewInputs, Project, Time, VideoItem, VideoItemContent,
 };
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
-use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
+use shrimply_property_model::timeline_value::{TimelineValue, TimelineValueType};
 use uuid::Uuid;
 
 pub(crate) struct PreparedData {
@@ -107,14 +107,14 @@ impl PreviewContext for EvalContext<'_> {
 }
 
 impl PreviewBuilder for EvalContext<'_> {
-    fn resolve<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>) -> T {
+    fn resolve<T: TimelineValueType>(&self, value: &TimelineValue<T>) -> T {
         shrimply_project_evaluation::resolve(
             value,
             self.evaluation,
             &mut self.expression_cache.borrow_mut(),
         )
     }
-    fn resolve_at<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>, time: Time) -> T {
+    fn resolve_at<T: TimelineValueType>(&self, value: &TimelineValue<T>, time: Time) -> T {
         shrimply_project_evaluation::resolve(
             value,
             &self.evaluation.at_local_time(time),

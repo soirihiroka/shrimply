@@ -50,8 +50,8 @@ bajo `shrimply ebi`.
   comprobaciones nativas de geometría.
 * `fmt FILE`: imprime el código fuente con formato canónico sin evaluarlo. Usa
   `--check` para salir con código 1 si se necesitan cambios, `--write` para actualizar el archivo
-  de forma atómica, o `-` para stdin. Opciones de formato: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Combina `lint`/`check --check-format`
+  de forma atómica, o `-` para stdin. Opciones de formato: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Combina `lint`/`check --check-format`
   con `--deny-warnings` para exigir el formato (código `F101`).
 * `duration`: calcula la duración exacta de la línea de tiempo sin renderizar. Informa
   `forever` (junto con el prefijo finito) para animaciones indefinidas explícitas.

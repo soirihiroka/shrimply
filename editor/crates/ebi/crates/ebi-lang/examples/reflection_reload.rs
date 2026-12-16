@@ -32,11 +32,7 @@ fn main() -> Result<(), String> {
                 .find(|input| input.ty.as_ref() == &Type::Color)
         })
         .ok_or("no reflected Color input")?;
-    let schema = ebi_core::reflection::Schema::new(
-        &cold.source,
-        cold.reflected.iter().map(|input| input.declaration.clone()),
-    )
-    .map_err(|e| e.to_string())?;
+    let schema = &cold.ports.inputs;
     let value = serde_json::json!("blue3");
     let started = Instant::now();
     let patched = engine

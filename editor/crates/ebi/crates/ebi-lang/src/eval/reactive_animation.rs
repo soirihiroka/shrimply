@@ -463,7 +463,7 @@ impl Runtime<'_, '_> {
         self.cp.reactive.lowered.insert(id, node);
         Ok(node)
     }
-    fn lower_binding(
+    pub(super) fn lower_binding(
         &mut self,
         binding: &Binding,
         span: Span,

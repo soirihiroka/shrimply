@@ -124,6 +124,9 @@ pub fn unused_bindings(
     for statement in &module.statements {
         statement.visit(&mut |binding| {
             if let StatementKind::Bind { kind, value, .. } = &binding.kind {
+                if binding.exported {
+                    reflected.insert(binding.span.start);
+                }
                 let checked = checked.filter(|_| inspect_root && binding.span == statement.span);
                 if checked.is_some() && *kind == BindingKind::Sig {
                     costly.insert(binding.span.start);

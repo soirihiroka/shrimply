@@ -832,7 +832,7 @@ impl EditorBuffer {
                 self.request_completion(true);
             }
             Newline => self.newline(),
-            Tab => self.insert(&FormatOptions::EDITOR.indentation(1)),
+            Tab => self.insert(&FormatOptions::default().indentation(1)),
             ToggleComment => return self.line_comment(None),
         }
         true
@@ -911,7 +911,7 @@ impl EditorBuffer {
             self.core.selection(),
             syntax.markup(),
             &syntax.highlights,
-            FormatOptions::EDITOR,
+            FormatOptions::default(),
         )
     }
 
@@ -1242,7 +1242,7 @@ impl EditorBuffer {
                 .map(|&(_, line, indent, _)| line[..indent].bytes().map(cols).sum::<usize>())
                 .min()
                 .unwrap_or(0);
-            min - min % FormatOptions::EDITOR.indent_width
+            min - min % FormatOptions::default().indent_width
         };
         let mut edits = Vec::new();
         for (start, line, indent, blank) in lines {

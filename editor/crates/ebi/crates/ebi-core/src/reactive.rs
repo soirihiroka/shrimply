@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 pub mod chart;
 
 pub type CellId = u64;
+pub type CellInputs = BTreeMap<CellId, Value>;
 pub type NodeId = usize;
 pub const MAX_REACTIVE_NODES: usize = 65_536;
 pub const MAX_REACTIVE_DEPTH: usize = 128;
@@ -398,6 +399,15 @@ impl ReactiveGraph {
                 }
             },
         )
+    }
+
+    /// Override the initial sample without changing the prepared graph.
+    pub fn with_inputs(&self, inputs: &CellInputs) -> Result<Self, String> {
+        let mut graph = self.clone();
+        for (&id, value) in inputs {
+            graph.write_cell(id, 0.into(), value.clone())?;
+        }
+        Ok(graph)
     }
 
     pub fn write_cell(&mut self, id: CellId, time: Fraction, value: Value) -> Result<(), String> {

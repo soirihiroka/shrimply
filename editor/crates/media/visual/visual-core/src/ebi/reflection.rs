@@ -8,26 +8,15 @@ pub use ebi_core::{Diagnostic, ReflectedInput, Type, Unit, Value, math, reflecti
 pub use ebi_data::to_json;
 pub use ebi_runtime::ebi_lang;
 use shrimply_project_document::project::{VideoItem, VideoItemContent};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-pub fn schema(prepared: &ebi_lang::Prepared) -> Result<Schema, String> {
-    Schema::new(
-        &prepared.source,
-        prepared
-            .reflected
-            .iter()
-            .map(|input| input.declaration.clone()),
-    )
-    .map_err(|e| e.to_string())
-}
+pub use ebi_lang::reflection::validate;
 
 pub fn effective_inputs(
     prepared: &ebi_lang::Prepared,
     parameters: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<ReflectedInput>, String> {
-    let supplied = schema(prepared)?
-        .normalize(parameters, validate)
-        .map_err(|e| e.to_string())?;
+    let supplied = prepared.ports.resolve(parameters, BTreeMap::new())?;
     Ok(prepared
         .reflected
         .iter()
@@ -37,10 +26,6 @@ pub fn effective_inputs(
             input
         })
         .collect())
-}
-
-fn validate(ty: &Type, value: &serde_json::Value) -> Result<Value, String> {
-    ebi_data::validate(value, ty, Default::default())
 }
 
 pub fn set(
@@ -67,46 +52,12 @@ pub fn patch(
     parameters: &BTreeMap<String, serde_json::Value>,
     reset_keys: &[String],
 ) -> Result<bool, String> {
-    let schema = schema(prepared)?;
-    let normalized = schema
-        .normalize(parameters, validate)
-        .map_err(|e| e.to_string())?;
-    let encoded = normalized
-        .iter()
-        .map(|(key, value)| Ok((key.clone(), to_json(value)?)))
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let VideoItemContent::Ebi(settings) = &mut item.content else {
         return Err("reflection edit requires a Ebi clip".into());
     };
-    let mut resets = BTreeSet::new();
-    for key in reset_keys {
-        let canonical = match schema.declaration(key) {
-            Ok(declaration) => declaration.key.clone(),
-            Err(_) if settings.parameters.contains_key(key) => key.clone(),
-            Err(error) => return Err(error.to_string()),
-        };
-        if encoded.contains_key(&canonical) {
-            return Err(format!(
-                "reflected input '{canonical}' cannot be set and reset in the same patch"
-            ));
-        }
-        if !resets.insert(canonical) {
-            return Err(format!("reflected input '{key}' was reset more than once"));
-        }
-    }
-    let mut changed = false;
-    settings.parameters.retain(|key, _| {
-        let keep = !resets.contains(key);
-        changed |= !keep;
-        keep
-    });
-    for (key, value) in encoded {
-        if settings.parameters.get(&key) != Some(&value) {
-            settings.parameters.insert(key, value);
-            changed = true;
-        }
-    }
-    Ok(changed)
+    prepared
+        .ports
+        .patch(&mut settings.parameters, parameters, reset_keys)
 }
 
 pub fn viewport(width: u32, height: u32, rate: ebi_core::Fraction) -> Viewport {
@@ -121,6 +72,7 @@ pub fn viewport(width: u32, height: u32, rate: ebi_core::Fraction) -> Viewport {
 pub fn parameter_json(input: &ReflectedInput) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "key": input.key,
+        "signal": input.signal,
         "name": input.name,
         "label": input.label,
         "source": input.source,

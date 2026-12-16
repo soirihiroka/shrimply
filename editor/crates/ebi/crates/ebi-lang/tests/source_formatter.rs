@@ -132,12 +132,11 @@ fn wrapping_is_only_inserted_where_the_parser_accepts_continuations() {
 fn nested_groups_fit_at_their_final_indentation() {
     let source = r#"let texture=Texture(size=[72,72],pixels=[Color("blue5"),Color("orange3")])"#;
     let options = FormatOptions {
-        indent_width: 2,
         line_width: 42,
         ..Default::default()
     };
-    let format = |source| format_source("main.ebi", source, options, 1_000_000).unwrap();
-    let formatted = format(source);
+    let narrow = |source| format_source("main.ebi", source, options, 1_000_000).unwrap();
+    let formatted = narrow(source);
     assert_eq!(
         formatted,
         concat!(
@@ -145,19 +144,19 @@ fn nested_groups_fit_at_their_final_indentation() {
             "  size = [72, 72],\n",
             "  pixels = [\n",
             "    Color(\"blue5\"),\n",
-            "    Color(\"orange3\")\n",
-            "  ]\n",
+            "    Color(\"orange3\"),\n",
+            "  ],\n",
             ")\n",
         )
     );
     assert_eq!(normalized(source), normalized(&formatted));
-    assert_eq!(format(&formatted), formatted);
+    assert_eq!(narrow(&formatted), formatted);
 
     let source = concat!(
         "let pixels=Texture(size=[72,72],fill=Color(\"blue5\")).crop(min=[1,1],size=[70,70])\n",
         "let texture=Texture(size=[72,72],pixels=[Color(\"blue5\"),Color(\"orange3\")])\n",
     );
-    let formatted = format_source("main.ebi", source, FormatOptions::EDITOR, 1_000_000).unwrap();
+    let formatted = format(source);
     assert!(
         formatted.contains("Texture(\n  size = [72, 72],"),
         "{formatted}"
@@ -182,8 +181,6 @@ fn method_chains_wrap_together_with_one_continuation_indent() {
         ".crop(min=[30,30],size=[120,40])\n",
         "let short=first().second(1).\nthird(2)\n",
     );
-    let format =
-        |source| format_source("main.ebi", source, FormatOptions::EDITOR, 1_000_000).unwrap();
     let formatted = format(source);
     assert_eq!(
         formatted,
@@ -201,7 +198,7 @@ fn method_chains_wrap_together_with_one_continuation_indent() {
     let source = "let result=first().property.second().third().value";
     let narrow = FormatOptions {
         line_width: 34,
-        ..FormatOptions::EDITOR
+        ..Default::default()
     };
     let formatted = format_source("main.ebi", source, narrow, 1_000_000).unwrap();
     assert!(
@@ -223,9 +220,9 @@ fn long_parameter_lists_calls_and_tag_openings_wrap_at_item_boundaries() {
         "let label = <Text font_size={36pt} fill=\"blue3\" position={[12pt,24pt]} opacity={0.75} text=\"Keep  this spacing\"/>\n",
         "let box = <Box w-240 h-180 rounded-lg><Text font_size={36pt} fill=\"purple3\" position={[12pt,24pt]} opacity={0.75}>Keep  this body</Text></Box>\n",
     ));
-    assert!(formatted.contains("fn combine(\n    first_value: Number,\n"));
-    assert!(formatted.contains("let combined = combine(\n    first_value = 123456789,\n"));
-    assert!(formatted.contains("<Text\n    font_size={36pt}\n    fill=\"blue3\"\n"));
+    assert!(formatted.contains("fn combine(\n  first_value: Number,\n"));
+    assert!(formatted.contains("let combined = combine(\n  first_value = 123456789,\n"));
+    assert!(formatted.contains("<Text\n  font_size={36pt}\n  fill=\"blue3\"\n"));
     assert!(formatted.contains(r#"text={"Keep  this body"}"#));
 }
 
@@ -241,8 +238,8 @@ fn markup_delimiters_align_with_each_opener_and_preserve_literal_text() {
         formatted,
         concat!(
             "let box = <Box w-120>\n",
-            "    <Box h-80 />\n",
-            "    <Text>keep this whitespace\n      </Text>\n",
+            "  <Box h-80 />\n",
+            "  <Text>keep this whitespace\n      </Text>\n",
             "</Box>\n",
         ),
     );
@@ -252,10 +249,10 @@ fn markup_delimiters_align_with_each_opener_and_preserve_literal_text() {
         "long text ".repeat(12),
     ));
     assert!(
-        nested.contains("\n    children={[\n        <Text\n            text="),
+        nested.contains("\n  children={[\n    <Text\n      text="),
         "{nested}"
     );
-    assert!(nested.contains("\n        />\n    ]}\n/>"), "{nested}");
+    assert!(nested.contains("\n    />,\n  ]}\n/>"), "{nested}");
 }
 
 #[test]
@@ -289,11 +286,10 @@ fn all_guide_scenes_preserve_the_canonical_ast() {
             let expected = normalized(&source);
             for options in [
                 FormatOptions::default(),
-                FormatOptions::EDITOR,
                 FormatOptions {
                     line_width: 38,
                     use_tabs: true,
-                    ..FormatOptions::EDITOR
+                    ..Default::default()
                 },
             ] {
                 let format =
@@ -411,10 +407,7 @@ fn editor_formats_long_text_and_xml_children_and_keeps_caret_positions() {
         ]
     );
     assert_eq!(normalized(source), normalized(&formatted));
-    assert_eq!(
-        format_source("editor", &formatted, FormatOptions::EDITOR, 1_000_000).unwrap(),
-        formatted
-    );
+    assert_eq!(format(&formatted), formatted);
 
     let end = source.find("\n<Box>").unwrap();
     let title = &source[..end + 1];

@@ -86,14 +86,12 @@ pub(crate) fn apply(
                             expr.update(req.source.clone(), req.enabled);
                             expr
                         }
-                        None => TimelineExpression {
-                            id: Uuid::new_v4(),
-                            source: req
-                                .source
+                        None => TimelineExpression::new(
+                            req.source
                                 .clone()
                                 .ok_or("a new expression requires source")?,
-                            enabled: req.enabled.unwrap_or(true),
-                        },
+                            req.enabled.unwrap_or(true),
+                        ),
                     };
                     *slot = to_json(expression)?;
                     Ok(())

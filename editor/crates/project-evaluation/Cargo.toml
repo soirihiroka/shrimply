@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde_json.workspace = true
 ebi-lang.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-profiling = { workspace = true }
@@ -19,3 +20,6 @@ shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mes
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 web-time = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+shrimply-media-import.workspace = true

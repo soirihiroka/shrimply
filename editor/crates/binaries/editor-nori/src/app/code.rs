@@ -190,6 +190,7 @@ impl App {
             dirty |= expr.focus(
                 (self.ui.dialog.is_none() || expanded == Some(i))
                     && focused == Some(Action::Code(CodeId::Expression(i))),
+                &editor.inspector,
             );
         }
         if dirty {

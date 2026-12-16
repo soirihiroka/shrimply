@@ -50,8 +50,8 @@ di bawah `shrimply ebi`.
   pemeriksaan geometri bawaan.
 * `fmt FILE`: mencetak sumber terformat kanonis tanpa mengevaluasinya. Gunakan
   `--check` untuk keluar dengan kode 1 jika perubahan diperlukan, `--write` untuk memperbarui di tempat
-  secara atomik, atau `-` untuk stdin. Flag tata letak: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Gabungkan `lint`/`check --check-format`
+  secara atomik, atau `-` untuk stdin. Flag tata letak: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Gabungkan `lint`/`check --check-format`
   dengan `--deny-warnings` untuk memberlakukan pemformatan (kode `F101`).
 * `duration`: menghitung durasi linimasa yang tepat tanpa merender. Melaporkan
   `forever` (beserta awalan terbatasnya) untuk animasi tak terbatas yang eksplisit.

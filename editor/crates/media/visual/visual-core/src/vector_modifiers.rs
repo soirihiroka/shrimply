@@ -7,7 +7,7 @@ use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve, resolve_color, resolve_scalar,
     resolve_vec2,
 };
-use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
+use shrimply_property_model::timeline_value::{TimelineValue, TimelineValueType};
 use shrimply_visual_modifiers::{
     VectorModifierEffect, opacity::OpacityModifier, transform::TransformModifier,
 };
@@ -27,7 +27,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             expressions,
         }
     }
-    pub(crate) fn r<T: TimelineExpressionValue>(&mut self, value: &TimelineValue<T>) -> T {
+    pub(crate) fn r<T: TimelineValueType>(&mut self, value: &TimelineValue<T>) -> T {
         resolve(value, self.evaluation, self.expressions)
     }
     pub(crate) fn s(&mut self, value: &TimelineValue<f32>) -> f32 {

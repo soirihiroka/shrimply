@@ -22,7 +22,7 @@ use panko::{Mat3, Vec2};
 use panko_geometry::snap::{AxisFeature, AxisTarget};
 pub use panko_geometry::snap::{AxisFeatures, AxisGap, AxisSnap, AxisSnapKind};
 pub use panko_geometry::{Axis as SnapAxis, Rect, ResolvedTransform2D};
-use shrimply_timeline_value::{Time, TimelineExpressionValue, TimelineValue, TimelineValueType};
+use shrimply_timeline_value::{Time, TimelineValue, TimelineValueType};
 use uuid::Uuid;
 
 const GUIDE_SNAP_PRIORITY: u8 = 0;
@@ -454,8 +454,8 @@ pub trait PreviewBuilder: PreviewContext {
         transform.resolve(|v| self.resolve(v), |s| self.resolve(s))
     }
 
-    fn resolve<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>) -> T;
-    fn resolve_at<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>, time: Time) -> T;
+    fn resolve<T: TimelineValueType>(&self, value: &TimelineValue<T>) -> T;
+    fn resolve_at<T: TimelineValueType>(&self, value: &TimelineValue<T>, time: Time) -> T;
 }
 
 pub trait PreviewEditSink {

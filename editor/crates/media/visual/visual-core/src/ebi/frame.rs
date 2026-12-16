@@ -76,11 +76,13 @@ impl Source {
 
     pub(super) fn record_frame(
         &mut self,
+        prepared: &Prepared,
         time: ebi_core::Fraction,
         mode: VideoMode,
+        inputs: &shrimply_project_evaluation::signals::Values,
     ) -> Result<Arc<Recording>, String> {
         let scene = &self.scene.as_ref().expect("prepared Ebi scene").2;
-        record(&mut self.renderer, scene, time, mode)
+        record(&mut self.renderer, scene, time, mode, prepared, inputs)
     }
 }
 
@@ -89,21 +91,22 @@ pub(super) fn record(
     scene: &Scene,
     time: ebi_core::Fraction,
     mode: VideoMode,
+    prepared: &Prepared,
+    inputs: &shrimply_project_evaluation::signals::Values,
 ) -> Result<Arc<Recording>, String> {
+    let connected;
+    let scene = if inputs.is_empty() {
+        scene
+    } else {
+        connected = scene.with_inputs(&prepared.signal_cells(inputs)?)?;
+        &connected
+    };
     let mut options = Options::for_animation(scene.animation());
     options.encode_png = false;
     renderer.record_gpu_video(scene, time, &options, mode)
 }
 
-/// Preview and inspection must use exactly the same source clock.
-pub(super) fn sample_time(
-    item: &VideoItem,
-    position: Time,
-    prepared: &ebi_runtime::ebi_lang::Prepared,
-) -> Option<ebi_core::Fraction> {
-    let extent = prepared.source_extent().map(|seconds| Time { seconds });
-    generated_source_time_with_extent(item, position, extent).map(|time| time.seconds)
-}
+pub(super) use shrimply_project_evaluation::signals::sample_time;
 
 pub(super) fn publish(
     clip: &shrimply_project_document::source_events::ClipContext,

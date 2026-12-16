@@ -252,7 +252,7 @@ fn signals_reject_transitive_writes_visual_assertions_and_cycles() {
     for source in [
         "mut count=1\nfn<mut, ref> advance():Number{count=count+1;return count}\nsig value=advance()",
         "let shape=Box(width=10pt,height=10pt)\nfn<mut> checked():Number{assert(inside_canvas(shape));return 1}\nsig value=checked()",
-        "sig value=reflect(1)",
+        "sig value=1 + reflect(1)",
         "sig value=current()\nfn<ref> current():Number{return value}",
     ] {
         let mut files = MemorySources::default();

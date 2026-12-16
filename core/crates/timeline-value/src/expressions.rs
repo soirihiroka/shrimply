@@ -1,9 +1,9 @@
-use crate::{Fraction, TimelineBool, TimelineEnum, TimelineValueType, fraction_from_integer};
+use crate::{Fraction, TimelineBool, TimelineEnum, fraction_from_integer};
 use ebi_core::{List, ListLength, Number, Type, Unit, Value};
 use panko::{Color, Vec2, Vec3};
 
 /// A timeline value owns the static schema and conversion for its Ebi expression.
-pub trait TimelineExpressionValue: TimelineValueType {
+pub trait TimelineExpressionValue: Sized {
     fn expression_type() -> Type;
     fn expression_input(&self) -> Result<Value, String>;
     fn expression_output(&self, output: Value) -> Option<Self>;

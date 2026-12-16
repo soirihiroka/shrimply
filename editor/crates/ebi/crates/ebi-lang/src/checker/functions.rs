@@ -202,7 +202,9 @@ impl Checker<'_> {
                         kind: BindingKind::Sig,
                         value,
                         ..
-                    } => c.check_signal_capture(value)?,
+                    } if !matches!(value.kind, ExprKind::Reflect { .. }) => {
+                        c.check_signal_capture(value)?
+                    }
                     StatementKind::Return(Some(value)) if live_return => {
                         c.check_signal_capture(value)?;
                     }

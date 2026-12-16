@@ -50,8 +50,8 @@ oturumun tanımlarını temizler ve Ctrl-D veya `.exit` oturumu kapatır.
   yerel geometri denetimlerini zorlar.
 * `fmt FILE`: kaynak kodu değerlendirmeden kurallı biçimlendirilmiş halini yazdırır. Değişiklik gerekiyorsa
   1 çıkış koduyla çıkmak için `--check`, yerinde atomik güncelleme için `--write`
-  veya stdin için `-` kullanın. Yerleşim bayrakları: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Biçimlendirmeyi zorunlu kılmak için `lint`/`check --check-format`
+  veya stdin için `-` kullanın. Yerleşim bayrakları: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Biçimlendirmeyi zorunlu kılmak için `lint`/`check --check-format`
   ile `--deny-warnings` bayrağını birleştirin (kod `F101`).
 * `duration`: işleme yapmadan kesin zaman çizelgesi süresini hesaplar. Açıkça belirsiz süreli
   animasyonlar için `forever` (sonlu ön ekle birlikte) raporlar.

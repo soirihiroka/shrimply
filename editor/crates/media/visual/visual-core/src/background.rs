@@ -5,13 +5,10 @@ mod uniforms;
 pub use gpu::Generator;
 pub use uniforms::{solid, uniforms};
 
-use std::any::Any;
-
 use shrimply_background::{Background, BackgroundGenerator};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_property_model::timeline_value::{
-    TimelineBase, TimelineBool, TimelineExpressionValue, TimelineValue, TimelineValueType,
-    TimelineVisitorMut, VisitTimelines,
+    TimelineBase, TimelineValue, TimelineValueType, TimelineVisitorMut, VisitTimelines,
 };
 
 pub fn resolve(
@@ -45,28 +42,14 @@ pub fn resolve(
     }
     impl<'a> TimelineVisitorMut<'a> for Resolver<'_> {
         fn visit_mut<T: TimelineValueType + 'static>(&mut self, value: &'a mut TimelineValue<T>) {
-            fn apply<U: TimelineExpressionValue + 'static>(
-                any: &mut dyn Any,
-                evaluation: &VisualEvaluation,
-                expressions: &mut TransformExpressionCache,
-            ) -> bool {
-                let Some(v) = any.downcast_mut::<TimelineValue<U>>() else {
-                    return false;
-                };
-                v.base = TimelineBase::Const(shrimply_project_evaluation::resolve(
-                    v,
-                    evaluation,
-                    expressions,
+            if value.expression.is_some() || matches!(value.base, TimelineBase::Keyframes(_)) {
+                value.base = TimelineBase::Const(shrimply_project_evaluation::resolve(
+                    value,
+                    self.evaluation,
+                    self.expressions,
                 ));
-                v.expression = None;
-                true
+                value.expression = None;
             }
-            let any: &mut dyn Any = value;
-            let _ = apply::<f32>(any, self.evaluation, self.expressions)
-                || apply::<panko::Vec2>(any, self.evaluation, self.expressions)
-                || apply::<panko::Color<u8>>(any, self.evaluation, self.expressions)
-                || apply::<u32>(any, self.evaluation, self.expressions)
-                || apply::<TimelineBool>(any, self.evaluation, self.expressions);
         }
     }
     output.visit_timelines_mut(&mut Resolver {

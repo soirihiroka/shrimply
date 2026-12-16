@@ -1,7 +1,7 @@
 import { connectEditor, type EditorGpu, type EditorModel } from "./editor";
-import { editorHeight, playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
+import { playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { bindCodeCopy } from "./code-copy";
-import { highlightSource, type EbiCodeTools } from "./code-highlight";
+import type { EbiCodeTools } from "./code-highlight";
 import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evaluation, type Player } from "./preview";
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
@@ -60,7 +60,7 @@ async function loadRuntime(base: URL, name: string): Promise<[EbiWeb, Response]>
 }
 
 let loading: Promise<EbiWeb & { webgpu: boolean }> | undefined;
-export function loadEbiRuntime(base: URL) {
+function loadEbiRuntime(base: URL) {
   loading ??= (async () => {
     // Some browsers expose navigator.gpu but have no usable adapter.
     const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
@@ -265,20 +265,6 @@ async function mountAll(
     : Promise.resolve(defaultFrameRate);
   const ebi = await loadEbiRuntime(base);
   if (signal.aborted) return;
-  for (const example of examples) {
-    try {
-      const formatted = ebi.format_source(example.source);
-      if (formatted === example.source) continue;
-      const fallback = example.root.querySelector(".ebi-editor-fallback code");
-      if (fallback) fallback.innerHTML = highlightSource(ebi, formatted);
-      example.root.querySelector<HTMLElement>(".ebi-editor")!.style
-        .setProperty("--ebi-editor-height", editorHeight(formatted.split("\n").length) + "px");
-      example.source = formatted;
-    } catch (error) {
-      // Keep invalid source editable so the evaluator can show its diagnostic.
-      console.warn("Could not format an Ebi playground example", error);
-    }
-  }
   const createPlayer = async (canvas: HTMLCanvasElement) => {
     const player = await ebi.Player.create(canvas, false);
     if (!ebi.webgpu) {
@@ -381,9 +367,16 @@ export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSign
 
 async function standalonePlayer(root: HTMLElement, base: URL) {
   try {
-    const example = await fetch("./hello.ebi");
+    root.textContent = "Loading Ebi…";
+    const [example, ebi] = await Promise.all([fetch("./hello.ebi"), loadEbiRuntime(base)]);
     if (!example.ok) throw new Error("Could not load the Ebi example");
-    const source = await example.text();
+    let source = await example.text();
+    try {
+      source = ebi.format_source(source);
+    } catch (error) {
+      // Keep invalid source editable so the evaluator can show its diagnostic.
+      console.warn("Could not format the Ebi example", error);
+    }
     root.innerHTML = playgroundMarkup(source, "animation");
     await mountAll([{ root, source }], base, new AbortController().signal);
   } catch (error) {

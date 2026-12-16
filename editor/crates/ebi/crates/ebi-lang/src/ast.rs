@@ -10,6 +10,8 @@ pub struct Module {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Statement {
+    #[serde(default)]
+    pub exported: bool,
     pub kind: StatementKind,
     pub span: Span,
     /// Exact identifier location for editor navigation and inferred-type hints.

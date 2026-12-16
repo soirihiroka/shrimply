@@ -72,20 +72,30 @@ impl Options {
     }
 }
 
+#[derive(Clone)]
 pub struct Scene {
     animation: Arc<Animation>,
     key: String,
-    times: SampleTimes,
-    layer_times: Vec<SampleTimes>,
+    times: Arc<SampleTimes>,
+    layer_times: Arc<[SampleTimes]>,
     shader_images: bool,
     has_video: bool,
     #[cfg(target_arch = "wasm32")]
-    video_entries: Vec<video::Entry>,
+    video_entries: Arc<[video::Entry]>,
 }
 impl Scene {
     pub fn animation(&self) -> &Animation {
         &self.animation
     }
+    /// Host inputs change values at time zero. Layout, layer clocks and media stay shared.
+    pub fn with_inputs(&self, inputs: &reactive::CellInputs) -> Result<Self, String> {
+        let mut sample = self.clone();
+        Arc::make_mut(&mut sample.animation).reactive =
+            self.animation.reactive.with_inputs(inputs)?;
+        sample.key = digest_json(&(&self.key, inputs))?;
+        Ok(sample)
+    }
+
     pub fn new(animation: Animation) -> Result<Self, String> {
         Renderer::default().prepare(animation)
     }
@@ -381,11 +391,11 @@ impl Renderer {
         Ok(Scene {
             shader_images: animation.reactive.has_shader_images(),
             #[cfg(target_arch = "wasm32")]
-            video_entries: video::Entry::collect(&animation),
+            video_entries: video::Entry::collect(&animation).into(),
             animation,
             key,
-            times,
-            layer_times,
+            times: Arc::new(times),
+            layer_times: layer_times.into(),
             has_video,
         })
     }

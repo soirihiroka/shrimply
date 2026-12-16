@@ -889,11 +889,7 @@ fn counter_visual(
         unreachable!("text item constructor must create text content");
     };
     text.text = TimelineValue::new_const(counter_text(counter, initial, fps)?);
-    text.text.expression = Some(TimelineExpression {
-        id: Uuid::new_v4(),
-        enabled: true,
-        source: counter_expression(counter),
-    });
+    text.text.expression = Some(TimelineExpression::new(counter_expression(counter), true));
     text.font_size = TimelineValue::new_const(
         (canvas_size
             .height

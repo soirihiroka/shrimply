@@ -1478,7 +1478,7 @@ impl Composition<'_> {
                         self.folded(item, *reference, sample_time)?;
                         return Ok(());
                     }
-                    VideoItemContent::Ebi(_) => {
+                    VideoItemContent::Ebi(settings) => {
                         format_key(&mut self.key, &self.path, item.id);
                         let source = match &mut self.samples {
                             Samples::Replay(decoded) => decoded
@@ -1495,7 +1495,9 @@ impl Composition<'_> {
                                     decoded.ebi_sources.get_mut(self.key.as_str()).unwrap();
                                 if !*visited {
                                     *visited = true;
-                                    if let Err(error) = source.render(self.gpu, project, item, sample_time, self.mode) {
+                                    let result = self.expressions.scene_sample(&evaluation, sample_time, &settings.connections)
+                                        .and_then(|sample| source.render(self.gpu, project, item, sample, self.mode));
+                                    if let Err(error) = result {
                                         if exporting {
                                             return Err(error);
                                         }

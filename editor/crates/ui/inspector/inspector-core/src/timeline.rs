@@ -3,8 +3,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use shrimply_project_document::project::{ItemAddress, Time, VideoItem};
 use shrimply_property_model::timeline_value::{
-    DiscreteEditPolicy, TimelineExpressionValue, TimelineValue, TimelineValueType,
-    edit_discrete_value,
+    DiscreteEditPolicy, TimelineValue, TimelineValueType, edit_discrete_value,
 };
 
 use crate::audio_modifiers::{audio_item_address, audio_modifier_evaluation_time};
@@ -302,7 +301,7 @@ impl InspectorController {
         })
     }
 
-    pub(crate) fn video_expression_output<T: TimelineExpressionValue + DeserializeOwned>(
+    pub(crate) fn video_expression_output<T: TimelineValueType + DeserializeOwned>(
         &self,
         target: &InspectorTarget,
         path: &str,

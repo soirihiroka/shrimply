@@ -15,8 +15,8 @@ use shrimply_preview_provider_nori::{
     target_mut,
 };
 use shrimply_property_model::timeline_value::{
-    CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe,
-    TimelineExpressionValue, TimelineKeyframe, TimelineValue, TimelineValueType, edit_curve_value,
+    CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe, TimelineKeyframe,
+    TimelineValue, TimelineValueType, edit_curve_value,
 };
 use uuid::Uuid;
 
@@ -285,11 +285,11 @@ impl<B: PreviewBuilder> PreviewContext for LocalTimeBuilder<'_, B> {
 }
 
 impl<B: PreviewBuilder> PreviewBuilder for LocalTimeBuilder<'_, B> {
-    fn resolve<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>) -> T {
+    fn resolve<T: TimelineValueType>(&self, value: &TimelineValue<T>) -> T {
         self.base.resolve_at(value, self.time)
     }
 
-    fn resolve_at<T: TimelineExpressionValue>(&self, value: &TimelineValue<T>, time: Time) -> T {
+    fn resolve_at<T: TimelineValueType>(&self, value: &TimelineValue<T>, time: Time) -> T {
         self.base.resolve_at(value, time)
     }
 }

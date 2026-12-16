@@ -393,7 +393,7 @@ impl Runtime<'_, '_> {
             };
             return Ok(Binding::Reactive(signal.id));
         }
-        let id = if kind == BindingKind::Mut {
+        let id = if kind == BindingKind::Mut || matches!(expr.kind, ExprKind::Reflect { .. }) {
             let value = self.expression(expr, env)?;
             let value =
                 self.validated_value(value, &ty, &format!("mutable binding '{name}'"), span)?;

@@ -1,6 +1,6 @@
 use std::{
-    any::TypeId,
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     fmt::Write,
     rc::Rc,
 };
@@ -10,11 +10,13 @@ use ebi_lang::{
     Limits,
     core::{Diagnostic, ListLength, Number, Type, Unit, Value, cache::Cache, math},
     editing::native_signature,
-    expression::{Bindings, CheckedExpression, Interface},
+    expression::{Bindings, CheckedExpression, Evaluation, Interface},
     prelude::{self, Parameter},
 };
 use panko_core::{Fraction, motion_noise};
-use shrimply_property_model::timeline_value::{TimelineExpressionValue, expression_number};
+use shrimply_property_model::timeline_value::{
+    TimelineExpression, TimelineValueType, expression_number,
+};
 use uuid::Uuid;
 
 use super::TransformEvaluation;
@@ -47,10 +49,10 @@ pub fn expression_symbols() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(|(name, _)| *name)
         .chain(HOST_FUNCTIONS.iter().copied())
-        .chain(["value"])
+        .chain(["value", "sig", "reflect", "export"])
 }
 
-fn limits() -> Limits {
+pub(super) fn limits() -> Limits {
     Limits {
         max_operations: 100_000,
         max_native_work: 100_000,
@@ -70,7 +72,7 @@ pub struct PropertyExpression {
 }
 
 impl PropertyExpression {
-    pub fn new<T: TimelineExpressionValue>(example: &'static str) -> Self {
+    pub fn new<T: TimelineValueType>(example: &'static str) -> Self {
         Self {
             interface: interface(T::expression_type()),
             example,
@@ -129,6 +131,7 @@ impl PropertyExpression {
 }
 
 pub struct TransformExpressionCache {
+    pub(super) scenes: Cache<Uuid, super::signals::SceneEntry>,
     entries: Cache<Uuid, CachedExpression, Rc<CachedExpression>>,
 }
 
@@ -141,7 +144,7 @@ pub struct ExpressionDiagnostic {
 
 struct CachedExpression {
     source: String,
-    property: TypeId,
+    property: Type,
     checked: Result<CheckedExpression, Diagnostic>,
     last_error: RefCell<Option<String>>,
 }
@@ -150,6 +153,7 @@ impl Default for TransformExpressionCache {
     fn default() -> Self {
         let limits = Limits::default();
         Self {
+            scenes: Cache::new(limits.max_cache_bytes, limits.max_cache_entries),
             entries: Cache::new(limits.max_cache_bytes, limits.max_cache_entries),
         }
     }
@@ -166,16 +170,11 @@ impl TransformExpressionCache {
             })
     }
 
-    pub fn eval_timeline_value_result<T: TimelineExpressionValue>(
-        &mut self,
-        eval: &TransformEvaluation,
-        value_id: Uuid,
-        source: &str,
-        base: &T,
-    ) -> Result<T, String> {
-        let property = TypeId::of::<T>();
-        let entry = if let Some(entry) = self.entries.get(&value_id)
-            && entry.property == property
+    fn program(&mut self, slot: &super::signals::Property<'_>) -> Rc<CachedExpression> {
+        let value_id = slot.id;
+        let source = slot.expression.source.as_str();
+        if let Some(entry) = self.entries.get(&value_id)
+            && entry.property == slot.ty
             && entry.source == source
         {
             shrimply_profiling::increment("Expression cache / Hit");
@@ -184,7 +183,7 @@ impl TransformExpressionCache {
             shrimply_profiling::increment("Expression cache / Miss");
             let _measurement = shrimply_profiling::measure("Expression / Check");
             let started = Instant::now();
-            let checked = check(source, interface(T::expression_type()));
+            let checked = check(source, interface(slot.ty.clone()));
             if started.elapsed() >= SLOW_EXPRESSION_LOG_THRESHOLD {
                 tracing::debug!(%value_id, source_len = source.len(), elapsed_us = started.elapsed().as_micros(), "slow property expression check");
             }
@@ -197,35 +196,96 @@ impl TransformExpressionCache {
                 ));
             let entry = Rc::new(CachedExpression {
                 source: source.into(),
-                property,
+                property: slot.ty.clone(),
                 checked,
                 last_error: RefCell::new(None),
             });
             self.entries.insert(value_id, entry.clone(), bytes);
             entry
-        };
+        }
+    }
+
+    pub(super) fn evaluate_property(
+        &mut self,
+        eval: &TransformEvaluation,
+        property: &super::signals::Property<'_>,
+    ) -> Result<Evaluation, String> {
+        let inputs = self.signal_values(eval, &property.expression.connections)?;
+        self.evaluate(eval, property, inputs)
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        eval: &TransformEvaluation,
+        property: &super::signals::Property<'_>,
+        overrides: BTreeMap<String, Value>,
+    ) -> Result<Evaluation, String> {
+        let entry = self.program(property);
         let _measurement = shrimply_profiling::measure("Expression / Evaluate");
         let result = entry
             .checked
             .as_ref()
             .map_err(ToString::to_string)
             .and_then(|program| {
+                let overrides = program
+                    .ports
+                    .resolve(&property.expression.parameters, overrides)?;
                 let frame = Frame::new(eval);
-                let input = frame.inputs(program, base)?;
-                let value = program
-                    .evaluate(input, &|name, args| frame.call(name, args))
-                    .map_err(|error| error.to_string())?;
-                base.expression_output(value)
-                    .ok_or_else(|| "expression returned an invalid property value".to_string())
+                let input = frame.inputs(program, property)?;
+                program
+                    .evaluate_with(input, &overrides, &|name, args| frame.call(name, args))
+                    .map_err(|error| error.to_string())
             });
         if let Err(error) = &result {
             let mut previous = entry.last_error.borrow_mut();
             if previous.as_ref() != Some(error) {
-                tracing::warn!(item = %eval.item_id, %value_id, "{error}");
+                tracing::warn!(item = %eval.item_id, value_id = %property.id, "{error}");
                 *previous = Some(error.clone());
             }
         }
         result
+    }
+
+    pub fn property_ports(
+        &mut self,
+        property: &super::signals::Property<'_>,
+    ) -> Result<std::sync::Arc<ebi_lang::reflection::Ports>, String> {
+        let entry = self.program(property);
+        let program = entry.checked.as_ref().map_err(ToString::to_string)?;
+        Ok(program.ports.clone())
+    }
+
+    pub(super) fn resolve_property<T: TimelineValueType>(
+        &mut self,
+        eval: &TransformEvaluation,
+        id: Uuid,
+        expression: &TimelineExpression,
+        base: &T,
+    ) -> Result<T, String> {
+        let property = super::signals::Property {
+            id,
+            ty: T::expression_type(),
+            expression,
+            base: Box::new(|_| base.expression_input()),
+        };
+        let result = self.evaluate_property(eval, &property)?;
+        base.expression_output(result.value)
+            .ok_or_else(|| "expression returned an invalid property value".into())
+    }
+
+    pub fn eval_timeline_value_result<T: TimelineValueType>(
+        &mut self,
+        eval: &TransformEvaluation,
+        id: Uuid,
+        source: &str,
+        base: &T,
+    ) -> Result<T, String> {
+        self.resolve_property(
+            eval,
+            id,
+            &TimelineExpression::new(source.into(), true),
+            base,
+        )
     }
 }
 
@@ -241,7 +301,7 @@ fn components(ty: &Type) -> &'static [&'static str] {
 
 fn interface(ty: Type) -> Interface {
     let names = components(&ty);
-    let mut interface = Interface::new(ty.clone()).input("value", ty);
+    let mut interface = Interface::new(ty.clone()).with_ports().input("value", ty);
     for (name, ty) in INPUTS {
         interface = interface.input(name, ty.clone());
     }
@@ -301,10 +361,10 @@ impl<'a> Frame<'a> {
         }
     }
 
-    fn inputs<T: TimelineExpressionValue>(
+    fn inputs(
         &self,
         program: &CheckedExpression,
-        base: &T,
+        property: &super::signals::Property<'_>,
     ) -> Result<Bindings, String> {
         let eval = self.evaluation;
         let mut base_value = None;
@@ -332,7 +392,7 @@ impl<'a> Frame<'a> {
                     "seed" => integer(eval.seed as u32),
                     name => {
                         if base_value.is_none() {
-                            base_value = Some(base.expression_input()?);
+                            base_value = Some((property.base)(eval.local_time)?);
                         }
                         let value = base_value.as_ref().expect("prepared expression base");
                         match name {
@@ -471,6 +531,7 @@ mod tests {
 
     fn evaluation() -> TransformEvaluation {
         TransformEvaluation {
+            signals: None,
             item_id: Uuid::from_u128(1),
             local_time: Time::from_seconds(1),
             expression_time: Time::from_fraction(3, 2),
@@ -554,11 +615,7 @@ mod tests {
         let eval = evaluation();
         let mut cache = TransformExpressionCache::default();
         let mut property = TimelineValue::new_const(Vec2::new(4.0, 8.0));
-        property.expression = Some(TimelineExpression {
-            id: Uuid::new_v4(),
-            enabled: true,
-            source: "[1, 2, 3]".into(),
-        });
+        property.expression = Some(TimelineExpression::new("[1, 2, 3]".into(), true));
         let invalid = resolve_with_error(&property, &eval, &mut cache);
         assert_eq!(invalid.value, Vec2::new(4.0, 8.0));
         assert!(invalid.error.unwrap().contains("List<Number,2>"));

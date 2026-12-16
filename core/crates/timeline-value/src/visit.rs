@@ -70,6 +70,22 @@ pub trait VisitTimelines {
         finder.found
     }
 
+    fn expression_mut(&mut self, id: Uuid) -> Option<&mut crate::TimelineExpression> {
+        struct Find<'a>(Uuid, Option<&'a mut crate::TimelineExpression>);
+        impl<'a> TimelineVisitorMut<'a> for Find<'a> {
+            fn visit_mut<T: TimelineValueType>(&mut self, value: &'a mut TimelineValue<T>) {
+                if self.1.is_none()
+                    && let Some(expression) = value.expression.as_mut().filter(|e| e.id == self.0)
+                {
+                    self.1 = Some(expression);
+                }
+            }
+        }
+        let mut find = Find(id, None);
+        self.visit_timelines_mut(&mut find);
+        find.1
+    }
+
     fn timeline_mut<T: TimelineValueType + 'static>(
         &mut self,
         id: Uuid,

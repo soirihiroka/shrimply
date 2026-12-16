@@ -52,7 +52,7 @@ từ thư mục hiện tại đối với stdin và REPL, và từ thư mục ch
 * `fmt FILE`: in mã nguồn đã được định dạng chuẩn mà không thực thi nó. Dùng
   `--check` để thoát với mã 1 nếu cần định dạng lại, `--write` để cập nhật trực
   tiếp tại chỗ một cách nguyên tử, hoặc `-` cho stdin. Các cờ bố cục:
-  `--indent-width 4`, `--line-width 100`, `--tabs`. Kết hợp
+  `--indent-width 2`, `--line-width 80`, `--tabs`. Kết hợp
   `lint`/`check --check-format` với `--deny-warnings` để bắt buộc chuẩn định
   dạng (mã `F101`).
 * `duration`: tính toán chính xác thời lượng dòng thời gian mà không cần kết

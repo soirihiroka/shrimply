@@ -29,17 +29,13 @@ function copyCode(source: () => string) {
   return control;
 }
 
-export function updateCodeBlockLayout(wrapper: Element, source: string) {
-  wrapper.toggleAttribute("data-single-line", !source.trimEnd().includes("\n"));
-}
-
 export function addCodeBlockCopy(root: ParentNode) {
   for (const code of root.querySelectorAll("pre > code")) {
     if (code.closest(".ebi-editor")) continue;
     const block = code.parentElement!;
     const wrapper = document.createElement("div");
     wrapper.className = "code-block";
-    updateCodeBlockLayout(wrapper, code.textContent);
+    wrapper.toggleAttribute("data-single-line", !code.textContent.trimEnd().includes("\n"));
     const copy = copyCode(() => {
       const source = code.textContent;
       return code.classList.contains("language-console") ? source.replace(/\n$/, "") : source;

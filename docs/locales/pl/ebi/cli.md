@@ -50,8 +50,8 @@ w ramach `shrimply ebi`.
   natywne sprawdzenia geometrii.
 * `fmt FILE`: wypisuje kanonicznie sformatowany kod źródłowy bez jego wykonywania. Użyj
   `--check`, aby zakończyć z kodem 1, jeśli wymagane są zmiany, `--write`, aby zaktualizować plik
-  atomowo w miejscu, lub `-` dla standardowego wejścia. Flagi układu: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Połącz `lint`/`check --check-format`
+  atomowo w miejscu, lub `-` dla standardowego wejścia. Flagi układu: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Połącz `lint`/`check --check-format`
   z `--deny-warnings`, aby wymusić formatowanie (kod `F101`).
 * `duration`: oblicza dokładny czas trwania osi czasu bez renderowania. Dla jawnie
   bezterminowych animacji zgłasza `forever` (wraz ze skończonym prefiksem).

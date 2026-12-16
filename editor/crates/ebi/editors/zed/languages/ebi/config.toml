@@ -1,7 +1,7 @@
 name = "Ebi"
 path_suffixes = ["ebi", "sanim"]
 line_comments = ["# "]
-tab_size = 4
+tab_size = 2
 increase_indent_pattern = '\{\s*$'
 decrease_indent_pattern = '^\s*\}'
 brackets = [

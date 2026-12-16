@@ -502,7 +502,7 @@ impl Editor {
                     text
                 }
                 Lines::Indent(indent) => {
-                    let unit = FormatOptions::EDITOR.indentation(1);
+                    let unit = FormatOptions::default().indentation(1);
                     let mut text = String::new();
                     for (i, line) in block.split('\n').enumerate() {
                         if i != 0 {

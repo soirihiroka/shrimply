@@ -1,7 +1,115 @@
 //! Static identities for expression inputs, independent of their runtime values.
 use crate::ast::*;
 use ebi_core::{Diagnostic, Span, Type};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// Static host interface shared by lint, scene preparation and property expressions.
+#[derive(Debug)]
+pub struct Ports {
+    pub inputs: ebi_core::reflection::Schema,
+    pub outputs: BTreeMap<String, Type>,
+}
+
+impl Ports {
+    pub(crate) fn compile(loaded: &[crate::Loaded]) -> Result<Arc<Self>, Diagnostic> {
+        let root = loaded.last().expect("loaded entry module");
+        let inputs = ebi_core::reflection::Schema::new(
+            &root.id,
+            loaded
+                .iter()
+                .flat_map(|module| module.checked.reflected.values().cloned()),
+        )?;
+        let outputs = root
+            .ast
+            .statements
+            .iter()
+            .filter(|stmt| stmt.exported)
+            .map(|stmt| {
+                let StatementKind::Bind { name, .. } = &stmt.kind else {
+                    unreachable!("export grammar")
+                };
+                (
+                    name.clone(),
+                    root.checked.binding_types[&stmt.span.start].clone(),
+                )
+            })
+            .collect();
+        Ok(Arc::new(Self { inputs, outputs }))
+    }
+
+    /// Validate and apply a host edit atomically. A JSON null is a value, not a reset.
+    pub fn patch(
+        &self,
+        current: &mut BTreeMap<String, serde_json::Value>,
+        parameters: &BTreeMap<String, serde_json::Value>,
+        reset_keys: &[String],
+    ) -> Result<bool, String> {
+        let schema = &self.inputs;
+        let normalized = schema
+            .normalize(parameters, validate)
+            .map_err(|e| e.to_string())?;
+        let encoded = normalized
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), ebi_data::to_json(value)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let mut resets = BTreeSet::new();
+        for key in reset_keys {
+            let canonical = match schema.declaration(key) {
+                Ok(declaration) => declaration.key.clone(),
+                Err(_) if current.contains_key(key) => key.clone(),
+                Err(error) => return Err(error.to_string()),
+            };
+            if encoded.contains_key(&canonical) {
+                return Err(format!(
+                    "reflected input '{canonical}' cannot be set and reset in the same patch"
+                ));
+            }
+            if !resets.insert(canonical) {
+                return Err(format!("reflected input '{key}' was reset more than once"));
+            }
+        }
+        let mut changed = false;
+        current.retain(|key, _| {
+            let keep = !resets.contains(key);
+            changed |= !keep;
+            keep
+        });
+        for (key, value) in encoded {
+            if current.get(&key) != Some(&value) {
+                current.insert(key, value);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub fn resolve(
+        &self,
+        parameters: &BTreeMap<String, serde_json::Value>,
+        connected: BTreeMap<String, ebi_core::Value>,
+    ) -> Result<BTreeMap<String, ebi_core::Value>, String> {
+        let mut resolved = self
+            .inputs
+            .normalize(parameters, validate)
+            .map_err(|e| e.to_string())?;
+        for (key, value) in connected {
+            let decl = self.inputs.declaration(&key).map_err(|e| e.to_string())?;
+            if !decl.signal {
+                return Err(format!("'{key}' is no longer a signal"));
+            }
+            ebi_core::validate_value(&decl.ty, &value).map_err(|e| format!("{key}: {e}"))?;
+            resolved.insert(decl.key.clone(), value);
+        }
+        Ok(resolved)
+    }
+}
+
+pub fn validate(ty: &Type, value: &serde_json::Value) -> Result<ebi_core::Value, String> {
+    ebi_data::validate(value, ty, Default::default())
+}
 
 pub(crate) fn identities(
     source: &str,
@@ -14,7 +122,7 @@ pub(crate) fn identities(
                 kind: BindingKind::Sig,
                 value,
                 ..
-            } => reject(
+            } if !matches!(value.kind, ExprKind::Reflect { .. }) => reject(
                 source,
                 value,
                 "reflect(...) cannot be declared inside a lazy sig; bind the editable input with let/mut first, then derive the sig from it",

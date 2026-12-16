@@ -50,8 +50,8 @@ sous `shrimply ebi`.
   les vérifications de géométrie natives.
 * `fmt FILE` : affiche le code source formaté canoniquement sans l’évaluer. Utilisez
   `--check` pour quitter avec le code 1 si des modifications sont nécessaires, `--write` pour mettre à jour sur place
-  de manière atomique, ou `-` pour l’entrée standard. Options de mise en forme : `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Combinez `lint`/`check --check-format`
+  de manière atomique, ou `-` pour l’entrée standard. Options de mise en forme : `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Combinez `lint`/`check --check-format`
   avec `--deny-warnings` pour imposer le formatage (code `F101`).
 * `duration` : calcule la durée exacte de la chronologie sans effectuer de rendu. Signale
   `forever` (avec le préfixe fini) pour les animations explicitement indéfinies.

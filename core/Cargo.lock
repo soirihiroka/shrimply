@@ -6024,6 +6024,7 @@ dependencies = [
  "panko-geometry",
  "panko-interpolation",
  "serde",
+ "serde_json",
  "shrimply-project-types",
  "shrimply-transform-3d",
  "unicode-segmentation",

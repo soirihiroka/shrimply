@@ -48,8 +48,8 @@ sotto `shrimply ebi`.
 * `check`: valuta completamente i valori, convalida i contratti visivi e forza i controlli di geometria nativa.
 * `fmt FILE`: stampa il codice sorgente formattato in modo canonico senza valutarlo. Usa
   `--check` per uscire con codice 1 se sono necessarie modifiche, `--write` per aggiornare sul posto
-  in modo atomico, oppure `-` per stdin. Flag di layout: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Combina `lint`/`check --check-format`
+  in modo atomico, oppure `-` per stdin. Flag di layout: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Combina `lint`/`check --check-format`
   con `--deny-warnings` per imporre la formattazione (codice `F101`).
 * `duration`: calcola la durata esatta della sequenza senza eseguire il rendering. Riporta
   `forever` (con il prefisso finito) per animazioni indefinite esplicite.

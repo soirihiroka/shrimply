@@ -51,7 +51,17 @@ impl Source {
         })));
         let deadline = Instant::now() + PREPARATION_TIMEOUT;
         loop {
-            match self.poll_in_project(item, position, canvas, rate, strict, files) {
+            match self.poll_in_project(
+                item,
+                SceneSample {
+                    position,
+                    inputs: Default::default(),
+                },
+                canvas,
+                rate,
+                strict,
+                files,
+            ) {
                 Ok(Status::Loading) => receive
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .expect("Ebi preparation timed out"),

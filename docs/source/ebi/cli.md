@@ -50,8 +50,8 @@ under `shrimply ebi`.
   native geometry checks.
 * `fmt FILE`: prints canonical formatted source without evaluating it. Use
   `--check` to exit 1 if changes are needed, `--write` to update in place
-  atomically, or `-` for stdin. Layout flags: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Combine `lint`/`check --check-format`
+  atomically, or `-` for stdin. Layout flags: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Combine `lint`/`check --check-format`
   with `--deny-warnings` to enforce formatting (code `F101`).
 * `duration`: computes exact timeline duration without rendering. Reports
   `forever` (with the finite prefix) for explicit indefinite animations.

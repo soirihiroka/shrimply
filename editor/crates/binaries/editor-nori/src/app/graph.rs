@@ -197,7 +197,7 @@ impl Editor {
                 graphs.rows.active.insert(index, row);
             }
             for (i, mut expr) in expressions {
-                expr.focus(false);
+                expr.focus(false, &self.inspector);
                 graphs.expressions.retire(i, expr);
             }
             for (i, mut row) in old {

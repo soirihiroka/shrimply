@@ -53,6 +53,10 @@ impl Tracker {
         self.source.snapshot(item, viewport, files).map(Some)
     }
 
+    pub(crate) fn current(&self) -> Option<Arc<source::ebi_lang::Prepared>> {
+        self.tree.as_ref()?.0.upgrade()
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -206,6 +210,9 @@ impl InspectorController {
                 }
                 tracker.tree.as_ref().expect("ready Ebi tree").1.clone()
             });
+        if tree.is_none() {
+            tracker.tree = None;
+        }
         Some((
             card(item, state),
             Inspection {
@@ -245,7 +252,9 @@ impl InspectorController {
                 .diagnostic
                 .map_or("Ebi reflection is not ready".into(), |e| e.to_string())
         })?;
-        let declaration = source::schema(&prepared)?
+        let declaration = prepared
+            .ports
+            .inputs
             .declaration(key)
             .map_err(|e| e.to_string())?
             .clone();
@@ -286,19 +295,19 @@ impl InspectorController {
         text: &str,
         commit: &str,
     ) -> Option<Result<(), String>> {
-        let key = parameter_key(path)?;
-        Some((|| {
-            let (prepared, decl) = self.ebi_definition(target, key)?;
-            let value = if decl.ty.as_ref() == &source::Type::String
-                || (decl.ty.numeric_unit().is_some() && source::math::Number::parse(text).is_ok())
-            {
-                serde_json::Value::String(text.into())
-            } else {
-                serde_json::from_str(text)
-                    .unwrap_or_else(|_| serde_json::Value::String(text.into()))
-            };
-            self.store_ebi_parameter(target, &prepared, key, Some(value), commit)
-        })())
+        self.edit_input(target, path, commit, |decl| {
+            Ok(
+                if decl.ty.as_ref() == &source::Type::String
+                    || (decl.ty.numeric_unit().is_some()
+                        && source::math::Number::parse(text).is_ok())
+                {
+                    serde_json::Value::String(text.into())
+                } else {
+                    serde_json::from_str(text)
+                        .unwrap_or_else(|_| serde_json::Value::String(text.into()))
+                },
+            )
+        })
     }
 
     pub fn set_ebi_fraction(
@@ -308,9 +317,7 @@ impl InspectorController {
         value: panko_core::Fraction,
         commit: &str,
     ) -> Option<Result<(), String>> {
-        let key = parameter_key(path)?;
-        Some((|| {
-            let (prepared, decl) = self.ebi_definition(target, key)?;
+        self.edit_input(target, path, commit, |decl| {
             let value = if let Some(unit) = decl.ty.numeric_unit() {
                 let (_, suffix) = source::math::Number {
                     value: 0.into(),
@@ -326,14 +333,8 @@ impl InspectorController {
                     decl.label, decl.ty
                 ));
             };
-            self.store_ebi_parameter(
-                target,
-                &prepared,
-                key,
-                Some(source::to_json(&value)?),
-                commit,
-            )
-        })())
+            source::to_json(&value)
+        })
     }
 
     pub fn set_ebi_color(
@@ -343,16 +344,29 @@ impl InspectorController {
         value: Color<u8>,
         commit: &str,
     ) -> Option<Result<(), String>> {
-        let key = parameter_key(path)?;
-        Some(self.set_ebi_parameter(
-            target,
-            key,
-            Some(serde_json::Value::String(format!(
+        self.edit_input(target, path, commit, |_| {
+            Ok(serde_json::Value::String(format!(
                 "#{:02x}{:02x}{:02x}{:02x}",
                 value.r, value.g, value.b, value.a
-            ))),
-            commit,
-        ))
+            )))
+        })
+    }
+
+    fn edit_input(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        commit: &str,
+        convert: impl FnOnce(&source::Declaration) -> Result<serde_json::Value, String>,
+    ) -> Option<Result<(), String>> {
+        if let Some(path) = path.strip_prefix(crate::signals::INPUT) {
+            return Some(self.set_expression_input(target, path, convert));
+        }
+        let key = parameter_key(path)?;
+        Some((|| {
+            let (prepared, decl) = self.ebi_definition(target, key)?;
+            self.store_ebi_parameter(target, &prepared, key, Some(convert(&decl)?), commit)
+        })())
     }
 }
 
@@ -372,7 +386,10 @@ fn card(item: &VideoItem, state: Result<Option<source::Snapshot>, String>) -> In
                         prepared.reflected.iter().cloned().collect()
                     }
                 };
-                for input in inputs {
+                for input in inputs
+                    .into_iter()
+                    .filter(|i| !settings.connections.contains_key(&i.key))
+                {
                     section.add(control(&input).unwrap_or_else(|e| msg(&e)));
                 }
                 if prepared.reflected.is_empty() {
@@ -395,7 +412,7 @@ fn card(item: &VideoItem, state: Result<Option<source::Snapshot>, String>) -> In
     )
 }
 
-fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
+pub(crate) fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
     let path = format!("{PARAMETER_PATH_PREFIX}{}", input.key);
     let tooltip = format!(
         "{}\n{}\n{}:{}",

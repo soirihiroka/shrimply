@@ -16,7 +16,7 @@ macro_rules! keywords {
         }
     };
 }
-keywords! { Let=>"let",Mut=>"mut",Sig=>"sig",Reflect=>"reflect",Ref=>"ref",Fn=>"fn",Type=>"type",Enum=>"enum",Import=>"import",As=>"as",If=>"if",Else=>"else",For=>"for",In=>"in",Return=>"return",Match=>"match",Case=>"case",And=>"and",Or=>"or",Not=>"not",Repeat=>"repeat",True=>"true",False=>"false",None=>"None" }
+keywords! { Export=>"export",Let=>"let",Mut=>"mut",Sig=>"sig",Reflect=>"reflect",Ref=>"ref",Fn=>"fn",Type=>"type",Enum=>"enum",Import=>"import",As=>"as",If=>"if",Else=>"else",For=>"for",In=>"in",Return=>"return",Match=>"match",Case=>"case",And=>"and",Or=>"or",Not=>"not",Repeat=>"repeat",True=>"true",False=>"false",None=>"None" }
 
 fn parse_module<'a>(
     source: &'a str,
@@ -373,6 +373,16 @@ impl<'a> Parser<'a> {
         }
     }
 }
+pub(crate) fn skip_trivia(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start();
+        if !rest.starts_with('#') {
+            return rest;
+        }
+        rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
+    }
+}
+
 impl Parser<'_> {
     fn span(&self) -> Span {
         Span {
@@ -911,7 +921,7 @@ impl Parser<'_> {
                 }
                 return Err(self.error("unexpected closing block"));
             }
-            match self.statement() {
+            match self.statement(block) {
                 Ok(statement) => {
                     out.push(statement);
                     self.fmt(crate::formatter::Sink::statement_boundary);
@@ -962,6 +972,7 @@ impl Parser<'_> {
             }
             items.push(item(self)?);
             if !self.eat(",") {
+                self.fmt(crate::formatter::Sink::trailing_comma);
                 if multiline {
                     self.skip_lines();
                 }
@@ -1203,12 +1214,13 @@ impl Parser<'_> {
             vec![]
         };
         Ok(Statement {
+            exported: false,
             kind: StatementKind::If { condition, yes, no },
             span: self.span_now(span),
             name_span: None,
         })
     }
-    fn statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn statement(&mut self, block: bool) -> Result<Statement, Diagnostic> {
         self.check_failure()?;
         if self.is_kw(Keyword::If) {
             return self.conditional();
@@ -1216,6 +1228,10 @@ impl Parser<'_> {
         let span = self.span();
         let declaration_start = self.meta.declarations.as_ref().map_or(0, Vec::len);
         let mut name_span = None;
+        let exported = self.eat_kw(Keyword::Export);
+        if exported && (block || !(self.is_kw(Keyword::Sig) || self.is_kw(Keyword::Let))) {
+            return Err(self.error_at("export requires a top-level let or sig declaration", span));
+        }
         let kind = if let Some(kind) = self.eat_binding_kind(true) {
             let (name, loc) = self.declared_name()?;
             name_span = Some(loc);
@@ -1389,6 +1405,7 @@ impl Parser<'_> {
             }
         }
         Ok(Statement {
+            exported,
             kind,
             span,
             name_span,
@@ -1517,33 +1534,24 @@ impl Parser<'_> {
             .and_then(Self::after_numeric_literal)
             .and_then(|rest| rest.strip_prefix(','))
             .is_some_and(|rest| {
-                let rest = Self::skip_numeric_type_trivia(rest);
+                let rest = skip_trivia(rest);
                 Self::after_numeric_literal(rest).is_some_and(|rest| rest.starts_with(','))
                     || ["min", "max", "step"].iter().any(|name| {
                         rest.strip_prefix(name)
-                            .and_then(|rest| Self::skip_numeric_type_trivia(rest).strip_prefix('='))
+                            .and_then(|rest| skip_trivia(rest).strip_prefix('='))
                             .and_then(Self::after_numeric_literal)
                             .is_some()
                     })
             })
     }
     fn after_numeric_literal(rest: &str) -> Option<&str> {
-        let rest = Self::skip_numeric_type_trivia(rest);
+        let rest = skip_trivia(rest);
         let rest = rest.strip_prefix(['-', '+']).unwrap_or(rest).trim_start();
         if !rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
             return None;
         }
         let length = ebi_core::math::number_literal_len(rest);
-        Some(Self::skip_numeric_type_trivia(&rest[length..]))
-    }
-    fn skip_numeric_type_trivia(mut rest: &str) -> &str {
-        loop {
-            rest = rest.trim_start();
-            if !rest.starts_with('#') {
-                return rest;
-            }
-            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
-        }
+        Some(skip_trivia(&rest[length..]))
     }
     fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
         self.check_failure()?;
@@ -1921,6 +1929,7 @@ impl Parser<'_> {
             let capabilities = self.function_capabilities()?;
             let kind = self.function_kind(format!("$fn{}", span.start), capabilities, span)?;
             ExprKind::Function(Box::new(Statement {
+                exported: false,
                 kind,
                 span: self.span_now(span),
                 name_span: None,

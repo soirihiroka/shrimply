@@ -33,6 +33,7 @@ mod refresh;
 mod scene_3d;
 mod section;
 mod selector;
+mod signals;
 mod target;
 mod timeline;
 mod track;

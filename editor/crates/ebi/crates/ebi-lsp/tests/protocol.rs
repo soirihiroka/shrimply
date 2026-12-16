@@ -859,7 +859,7 @@ fn source_formatting_uses_unsaved_text_preserves_literals_and_utf16_ranges() {
         request(
             2,
             "textDocument/formatting",
-            json!({"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}),
+            json!({"textDocument":{"uri":uri},"options":{"tabSize":2,"insertSpaces":true}}),
         ),
         request(
             5,
@@ -873,7 +873,7 @@ fn source_formatting_uses_unsaved_text_preserves_literals_and_utf16_ranges() {
         request(
             3,
             "textDocument/formatting",
-            json!({"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}),
+            json!({"textDocument":{"uri":uri},"options":{"tabSize":2,"insertSpaces":true}}),
         ),
         notification(
             "textDocument/didChange",
@@ -882,7 +882,7 @@ fn source_formatting_uses_unsaved_text_preserves_literals_and_utf16_ranges() {
         request(
             4,
             "textDocument/formatting",
-            json!({"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}),
+            json!({"textDocument":{"uri":uri},"options":{"tabSize":2,"insertSpaces":true}}),
         ),
     ];
     finish(&mut messages);

@@ -20,6 +20,7 @@ web-time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ebi-render = { workspace = true, optional = true }
+unicode-width = "0.2"
 url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

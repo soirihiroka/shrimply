@@ -17,6 +17,7 @@ use crate::{ControlKind, InspectorCommit, InspectorControl, InspectorTarget};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BasicInspectorAction {
+    ResetExpressionInputs(Vec<uuid::Uuid>),
     ResetFields {
         values: Vec<(String, Value)>,
     },
@@ -236,6 +237,7 @@ impl crate::InspectorController {
             ResetFields { values } => self.set_values(target, values),
             ResetVideo(reset) => self.reset_video(target, reset),
             ResetManim(reset) => self.reset_manim(target, reset),
+            ResetExpressionInputs(ids) => self.reset_expression_inputs(target, ids),
             ResetManimParameters(reset) => self.reset_manim_parameters(target, reset),
             SetBoolean { path, value } => self.set_value(target, path, Value::Bool(*value)),
         }
@@ -469,7 +471,8 @@ impl crate::InspectorController {
                     },
                 );
             }
-            if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
+            if (matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
+                || control.path.starts_with(crate::signals::INPUT))
                 && !control.commit_name.is_empty()
             {
                 if let Some(result) =
@@ -571,7 +574,8 @@ impl crate::InspectorController {
         {
             return r;
         }
-        if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
+        if (matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
+            || control.path.starts_with(crate::signals::INPUT))
             && !control.commit_name.is_empty()
         {
             self.set_video_fraction(target, &control.path, value, &control.commit_name)
@@ -642,6 +646,18 @@ impl crate::InspectorController {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(r) = self.set_video_generation_field(target, &control.path, value) {
             return r;
+        }
+        if let Some(path) = control.path.strip_prefix(crate::signals::LINK) {
+            if !control.values.iter().any(|choice| choice == value) {
+                return Err("Invalid signal source".into());
+            }
+            return self.connect_signal(target, path, value);
+        }
+        if control.path.starts_with(crate::signals::INPUT)
+            && let Some(result) =
+                self.set_ebi_text(target, &control.path, value, &control.commit_name)
+        {
+            return result;
         }
         let named = !control.commit_name.is_empty();
         match target {

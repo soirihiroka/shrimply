@@ -116,6 +116,16 @@ impl TextFiles {
     }
 }
 
+fn move_inputs<T>(inputs: &mut BTreeMap<String, T>, prefix: &str, to: &str) {
+    let moved: Vec<_> = inputs
+        .extract_if(.., |key, _| key.starts_with(prefix))
+        .collect();
+    for (key, value) in moved {
+        let name = &key[prefix.len()..];
+        inputs.entry(format!("{to}::{name}")).or_insert(value);
+    }
+}
+
 impl Project {
     pub fn move_text_file(&mut self, from: &str, to: String, expected: &str) -> Result<(), String> {
         let text = self.text_files.verify(from, expected)?.clone();
@@ -141,21 +151,8 @@ impl Project {
                 if settings.project_file.as_deref() == Some(from) {
                     settings.project_file = Some(to.clone());
                 }
-                let moved_inputs: Vec<_> = settings
-                    .parameters
-                    .keys()
-                    .filter_map(|key| {
-                        key.strip_prefix(&old_input_prefix)
-                            .map(|name| (key.clone(), format!("{to}::{name}")))
-                    })
-                    .collect();
-                for (old, new) in moved_inputs {
-                    let value = settings
-                        .parameters
-                        .remove(&old)
-                        .expect("input being moved exists");
-                    settings.parameters.entry(new).or_insert(value);
-                }
+                move_inputs(&mut settings.parameters, &old_input_prefix, &to);
+                move_inputs(&mut settings.connections, &old_input_prefix, &to);
             }
         }
         Ok(())

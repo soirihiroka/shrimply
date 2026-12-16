@@ -1138,6 +1138,7 @@ dependencies = [
  "shrimply-dependency-queue",
  "tempfile",
  "tokio",
+ "unicode-width 0.2.3",
  "url",
  "web-time",
 ]

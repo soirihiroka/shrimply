@@ -11,6 +11,8 @@ pub struct Options {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Declaration {
+    #[serde(default)]
+    pub signal: bool,
     pub key: String,
     pub name: String,
     pub label: String,
@@ -40,6 +42,7 @@ impl Options {
             return Err("reflection label must contain visible text; omit it to format the variable name automatically".into());
         }
         Ok(Arc::new(Declaration {
+            signal: false,
             key,
             name: name.into(),
             label,
@@ -124,6 +127,10 @@ impl Schema {
             }
         }
         Ok(schema)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Declaration>> {
+        self.declarations.values()
     }
 
     pub fn declaration(&self, provided: &str) -> Result<&Arc<Declaration>, Diagnostic> {

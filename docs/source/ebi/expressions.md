@@ -31,9 +31,25 @@ Use `condition ? yes : no` to choose a value; only the selected branch runs:
 t < 1 ? 0 : 100
 ```
 
-Property expressions support math, lists, typed functions, and local variables.
-Scene construction, animation scheduling, resource reads, imports, and `sig`
-bindings are available when writing [Ebi scenes](elements.md).
+Property expressions support math, lists, typed functions, local variables,
+and [shared values](variables.md#sharing-values-between-clips). Scene
+construction, animation scheduling, resource reads and imports require an
+[Ebi scene](elements.md).
+
+For example, put this expression on **Position**. In **Signals**, set
+**Gain** to the desired distance and choose a numeric export such as
+`wave` for **Level source**. With the local defaults the clip moves 25 pixels
+to the right. Other expressions and scenes can use `offset` as a source.
+
+```ebi
+sig level = reflect(0.25)
+let gain = reflect(100)
+export sig offset = level * gain
+value + [offset, 0]
+```
+
+To share a keyframed numeric property without changing it, put
+`export sig amount = value` on the first line and `value` on the last line.
 
 ## Property values
 

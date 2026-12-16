@@ -11,6 +11,7 @@ pub type HostCall<'a> = dyn Fn(&str, &Bindings) -> Result<Value, String> + 'a;
 /// Static input and result types for a host's expression slot.
 #[derive(Clone)]
 pub struct Interface {
+    pub(crate) ports: bool,
     pub(crate) inputs: BTreeMap<String, Type>,
     pub(crate) functions: BTreeMap<&'static str, prelude::Builtin>,
     pub(crate) result: Type,
@@ -19,10 +20,16 @@ pub struct Interface {
 impl Interface {
     pub fn new(result: Type) -> Self {
         Self {
+            ports: false,
             inputs: BTreeMap::new(),
             functions: BTreeMap::new(),
             result,
         }
+    }
+
+    pub fn with_ports(mut self) -> Self {
+        self.ports = true;
+        self
     }
 
     pub fn input(mut self, name: &str, ty: Type) -> Self {
@@ -82,7 +89,14 @@ pub(crate) struct Host<'a> {
     pub call: &'a HostCall<'a>,
 }
 
+pub struct Evaluation {
+    pub value: Value,
+    pub outputs: Bindings,
+    pub reflected: imbl::Vector<ebi_core::ReflectedInput>,
+}
+
 pub struct CheckedExpression {
+    pub ports: Arc<crate::reflection::Ports>,
     pub(crate) module: Loaded,
     pub(crate) interface: Interface,
     pub(crate) limits: Limits,
@@ -156,6 +170,7 @@ impl CheckedExpression {
                     .unwrap_or(usize::MAX),
             );
         Ok(Self {
+            ports: crate::reflection::Ports::compile(std::slice::from_ref(&module))?,
             module,
             interface,
             limits,
@@ -174,7 +189,17 @@ impl CheckedExpression {
     }
 
     pub fn evaluate(&self, inputs: Bindings, call: &HostCall<'_>) -> Result<Value, Diagnostic> {
-        crate::eval::evaluate_expression(self, inputs, call)
+        self.evaluate_with(inputs, &BTreeMap::new(), call)
+            .map(|result| result.value)
+    }
+
+    pub fn evaluate_with(
+        &self,
+        inputs: Bindings,
+        overrides: &BTreeMap<String, Value>,
+        call: &HostCall<'_>,
+    ) -> Result<Evaluation, Diagnostic> {
+        crate::eval::evaluate_expression(self, inputs, overrides, call)
     }
 }
 

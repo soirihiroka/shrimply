@@ -50,8 +50,8 @@ com `shrimply ebi`.
   verificações nativas de geometria.
 * `fmt FILE`: imprime o código-fonte formatado de forma canônica sem avaliá-lo. Use
   `--check` para sair com código 1 se forem necessárias alterações, `--write` para atualizar no local
-  de forma atômica, ou `-` para stdin. Flags de layout: `--indent-width 4`,
-  `--line-width 100`, `--tabs`. Combine `lint`/`check --check-format`
+  de forma atômica, ou `-` para stdin. Flags de layout: `--indent-width 2`,
+  `--line-width 80`, `--tabs`. Combine `lint`/`check --check-format`
   com `--deny-warnings` para exigir a formatação (código `F101`).
 * `duration`: calcula a duração exata da linha do tempo sem renderizar. Relata
   `forever` (com o prefixo finito) para animações indefinidas explícitas.

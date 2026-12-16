@@ -33,7 +33,13 @@ impl InspectorListState {
             key,
             matches!(
                 key,
-                "live-input" | "transform" | "text" | "caption-text" | "tts" | "ebi-parameters"
+                "live-input"
+                    | "transform"
+                    | "text"
+                    | "caption-text"
+                    | "tts"
+                    | "ebi-parameters"
+                    | "signals"
             ),
         )
     }

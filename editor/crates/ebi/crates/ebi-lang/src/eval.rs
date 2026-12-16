@@ -115,7 +115,7 @@ struct FunctionGroup {
 pub(crate) fn evaluate(
     loaded: &[Loaded],
     snapshot: &mut Snapshot<'_>,
-    overrides: &BTreeMap<String, Value>,
+    (ports, overrides): (Arc<crate::reflection::Ports>, &BTreeMap<String, Value>),
     preparation: crate::Preparation,
     (limits, viewport, available, measure_only, progress): (
         &Limits,
@@ -246,6 +246,37 @@ pub(crate) fn evaluate(
     } else {
         runtime.materialize(&scope, Span::default())?
     };
+    let mut output_nodes = BTreeMap::new();
+    let mut signal_inputs = BTreeMap::new();
+    if !measure_only {
+        for decl in ports.inputs.iter().filter(|d| d.signal) {
+            let id = runtime
+                .globals
+                .get(&decl.source)
+                .and_then(|env| env.get(&decl.name))
+                .and_then(Binding::reactive_id)
+                .ok_or_else(|| {
+                    runtime.error(
+                        "S113",
+                        format!("missing signal input '{}'", decl.name),
+                        decl.span,
+                    )
+                })?;
+            runtime.ensure_animated_cell(id, decl.span)?;
+            signal_inputs.insert(decl.key.clone(), id);
+        }
+        for name in ports.outputs.keys() {
+            let binding = scope.get(name).ok_or_else(|| {
+                runtime.error(
+                    "S110",
+                    format!("return before export '{name}'"),
+                    Span::default(),
+                )
+            })?;
+            let node = runtime.lower_binding(binding, Span::default(), 0)?;
+            output_nodes.insert(name.clone(), node);
+        }
+    }
     let deferred_bindings = runtime.deferred_bindings(&scope);
     if !measure_only
         && runtime.cp.reactive.revision != reactive_revision
@@ -375,6 +406,9 @@ pub(crate) fn evaluate(
                 })
             })
             .collect(),
+        ports,
+        output_nodes,
+        signal_inputs,
         bindings,
         result,
         deferred_bindings,
@@ -551,8 +585,9 @@ impl ModuleBindings {
 pub(crate) fn evaluate_expression(
     expression: &crate::expression::CheckedExpression,
     inputs: crate::expression::Bindings,
+    overrides: &BTreeMap<String, Value>,
     call: &crate::expression::HostCall<'_>,
-) -> Result<Value, Diagnostic> {
+) -> Result<crate::expression::Evaluation, Diagnostic> {
     let files = crate::MemorySources::default();
     let mut snapshot = Snapshot::empty(&files);
     let mut values = crate::cache::ValueCache::default();
@@ -575,6 +610,7 @@ pub(crate) fn evaluate_expression(
             call,
         }),
     );
+    runtime.overrides = overrides;
     runtime.module.clone_from(&module.id);
     runtime.root_active = true;
     let mut env = expression.bindings.env.clone();
@@ -612,7 +648,27 @@ pub(crate) fn evaluate_expression(
             runtime.block(std::slice::from_ref(statement), &mut env, capture_result)?
         {
             runtime.retain_binding_value(&value, statement.span)?;
-            return runtime.typed_value(&value, &expression.interface.result, statement.span);
+            let value =
+                runtime.typed_value(&value, &expression.interface.result, statement.span)?;
+            let mut outputs = Values::new();
+            for name in expression.ports.outputs.keys() {
+                let binding = env.get(name).ok_or_else(|| {
+                    runtime.error(
+                        "S110",
+                        format!("return before export '{name}'"),
+                        statement.span,
+                    )
+                })?;
+                outputs.insert(
+                    name.clone(),
+                    runtime.binding_value(binding, statement.span)?,
+                );
+            }
+            return Ok(crate::expression::Evaluation {
+                value,
+                outputs,
+                reflected: runtime.cp.reflected,
+            });
         }
         if !runtime.functions.is_empty() {
             runtime.globals.insert(module.id.clone(), env.clone());
@@ -1343,7 +1399,12 @@ impl<'a, 's> Runtime<'a, 's> {
             .map_err(|e| self.error("S140", e, default_span))?;
         let key = &declaration.key;
         let supplied = self.overrides.get(key);
-        let current = supplied.unwrap_or(&default).clone();
+        let current = match supplied {
+            Some(value) => value
+                .with_type(&declaration.ty)
+                .map_err(|e| self.error("S140", e, span))?,
+            None => default.clone(),
+        };
         if supplied.is_some() {
             self.cp.used_overrides.insert(key.clone());
         }

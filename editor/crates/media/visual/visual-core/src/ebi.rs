@@ -8,8 +8,7 @@ use ebi_runtime::{
 };
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{
-    CanvasSize, ProjectSources, Time, VideoItem, VideoItemContent,
-    generated_source_time_with_extent, generated_time_viewport,
+    CanvasSize, ProjectSources, Time, VideoItem, VideoItemContent, generated_time_viewport,
 };
 use std::{
     collections::BTreeMap,
@@ -87,6 +86,7 @@ pub enum Status {
 mod events;
 mod feedback;
 mod frame;
+use shrimply_project_evaluation::signals::SceneSample;
 pub mod gpu;
 pub mod inspection;
 #[cfg(test)]
@@ -230,7 +230,17 @@ impl Source {
         rate: ebi_core::Fraction,
         strict: bool,
     ) -> Result<Status, String> {
-        self.poll_in_project(item, position, canvas, rate, strict, None)
+        self.poll_in_project(
+            item,
+            SceneSample {
+                position,
+                inputs: Default::default(),
+            },
+            canvas,
+            rate,
+            strict,
+            None,
+        )
     }
 
     fn refresh_project_inner(
@@ -349,7 +359,7 @@ impl Source {
     pub fn poll_in_project(
         &mut self,
         item: &VideoItem,
-        position: Time,
+        SceneSample { position, inputs }: SceneSample,
         canvas: CanvasSize,
         rate: ebi_core::Fraction,
         strict: bool,
@@ -366,7 +376,7 @@ impl Source {
                 return Ok(Status::Loading);
             }
             return self
-                .record_frame(position.seconds, VideoMode::Export)
+                .record_frame(&prepared, position.seconds, VideoMode::Export, &inputs)
                 .map(Status::Ready);
         }
         let mut latest_state = None;
@@ -426,7 +436,7 @@ impl Source {
         if !self.poll_scene(&prepared, canvas)? {
             return Ok(Status::Loading);
         }
-        let frame = self.record_frame(time, mode)?;
+        let frame = self.record_frame(&prepared, time, mode, &inputs)?;
         if !strict && self.renderer.video_missing_frame() {
             return Ok(Status::Loading);
         }

@@ -59,6 +59,8 @@ pub struct ManimItem {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EbiItem {
+    #[serde(skip_serializing_if = "SignalLinks::is_empty")]
+    pub connections: SignalLinks,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_file: Option<String>,
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
@@ -73,6 +75,7 @@ impl fmt::Debug for EbiItem {
             .debug_struct("EbiItem")
             .field("project_file", &self.project_file)
             .field("parameters", &self.parameters)
+            .field("connections", &self.connections)
             .field("has_prepared_export", &self.prepared_export.is_some())
             .finish()
     }

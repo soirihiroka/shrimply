@@ -678,6 +678,14 @@ impl InspectorController {
                 (title, cats)
             }
         };
+        if let InspectorTarget::Item(
+            address @ (ItemAddress::Video { .. } | ItemAddress::Audio { .. }),
+        ) = &target
+            && let Some(category) = categories.first_mut()
+            && let Some(card) = self.signal_card(address, category)
+        {
+            category.items.push(card.boxed());
+        }
         if ebi.is_some() && !categories.iter().any(|tab| tab.icon == CategoryIcon::Code) {
             categories.insert(
                 1.min(categories.len()),
