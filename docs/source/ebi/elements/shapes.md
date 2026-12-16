@@ -18,6 +18,31 @@ An open path uses a 1pt stroke by default. Set `width` to change it. A closed pa
 
 Use [colors and gradients](../types/colors.md) for the fill and [animation methods](../animation.md#animation-methods) to move or reveal paths. Use `Box` for rectangular elements that also need layout or rounded corners.
 
+**Bend a grid and trace a moving point**
+
+```ebi-scene
+../scenes/deform.ebi
+```
+
+The square and grid share a function that maps each `[x, y]` to a new pair
+of data coordinates. Set `progress` from `0` to `1` to interpolate between
+the original and mapped positions on screen. Ebi reuses the mapped points
+when only progress changes. Use `parameter=` to pass a changing third
+argument to the mapping function.
+
+- `ax.deform_grid(f)` draws a line at each x and y tick.
+- `ax.deform_path(f, points=..., closed=true)` maps a polyline, including
+  the closing edge. Omit `closed` for an open path.
+- Both use `samples=32` intervals per grid line or polyline edge by default.
+  Increase the count for sharper bends. Each element accepts up to 16,384 points.
+
+The orange trace follows the orbit and the pale stroke travels around the
+frame. In both cases `progress` sets the head and `span` limits the visible
+trail behind it. Both are numbers from `0` to `1` and default to `1`.
+On `plot_parametric_curve` and `plot_polar_graph` they measure fractions of
+the parameter range. On a stroked `Path` they measure fractions of the path
+length. Set `width` on a closed path to trace its outline.
+
 ## Icons
 
 Use `Icon` to draw from a bundled icon set. Use `fill` or gradient utilities to color the artwork, including its strokes. Icons are vector paths and scale with the scene.

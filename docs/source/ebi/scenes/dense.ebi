@@ -1,0 +1,23 @@
+let ax = NumberPlane(x_range=[0, 8, 1], y_range=[-1, 4, 1], x_length=320pt, y_length=180pt)
+let xs = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8]
+fn trace(phase: Number): List<List<Number, 2>> {
+    return xs.map(fn (x: Number): List<Number, 2> {
+        return [x, 0.65 * sin(2 * x + phase)]
+    })
+}
+let traces = [trace(0), trace(1), trace(2)]
+let samples = traces[0]
+let ramp = ColorScale(domain=[-0.65, 0.65], palette="plasma")
+let inks = samples.map(fn (p: List<Number, 2>): Color {
+    return color_value(ramp, p[1])
+})
+let sizes = samples.map(fn (p: List<Number, 2>): Length {
+    return 3pt + p[1] * 2pt
+})
+mut spacing = 0
+<Plot axes={ax} font_size={10pt} edge_axes={true}>
+    {ax.plot_line_collection(traces, y_offset=spacing, stroke_width=1.5pt)}
+    {ax.scatter(samples, radii=sizes, colors=inks)}
+</Plot>
+animate(spacing, to=1.5, duration=2s, ease="smootherstep")
+wait(800ms)

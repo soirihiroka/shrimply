@@ -243,14 +243,22 @@ impl Runtime<'_, '_> {
         ) -> Option<&'a str> {
             label.or_else(|| builtin.parameters.get(index).map(|p| p.name))
         }
+        // Per-point styles and positions must change atomically, including
+        // when the number of observations changes.
+        let styled_points = name == "Axes.scatter"
+            && constructor
+                .chart
+                .as_ref()
+                .is_some_and(|a| a.contains_key("colors") || a.contains_key("radii"));
         let mut positional = offset;
         for ((label, expr), observed) in args.iter().zip(observed) {
             let label = label.as_deref().unwrap_or_else(|| {
                 positional += 1;
                 builtin.parameters[positional - 1].name
             });
-            let projection = crate::spatial::retained_property(name, label)
-                .or_else(|| crate::charts::retained_property(name, label));
+            let projection = crate::spatial::retained_property(name, label).or_else(|| {
+                crate::charts::retained_property(name, label).filter(|_| !styled_points)
+            });
             if label == "children" && projection.is_none() {
                 let fixed = matches!(name, "Plot" | "Scene2D");
                 if fixed

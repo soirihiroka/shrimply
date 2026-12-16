@@ -124,6 +124,7 @@ pub(super) fn schedule(
             || from.layout.effects != to.layout.effects
             || from.horizontal != to.horizontal
             || from.reveal.progress != to.reveal.progress
+            || from.reveal.span != to.reveal.span
         {
             return Err("transform requires matching alignments, stroke styles, effects, stretch and reveal".into());
         }

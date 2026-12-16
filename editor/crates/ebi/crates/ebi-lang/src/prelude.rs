@@ -364,6 +364,8 @@ fn build_builtins() -> Vec<Builtin> {
         ?"closed": Bool,
         ?"cap": LineCap::ty(),
         ?"join": LineJoin::ty(),
+        ?"progress": num.clone(),
+        ?"span": num.clone(),
     ]);
     let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(
         Dimension::Number,

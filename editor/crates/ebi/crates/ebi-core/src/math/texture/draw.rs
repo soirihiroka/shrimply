@@ -98,6 +98,12 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                     .ok_or("Texture.draw image work overflow")?;
                 0
             }
+            Geometry::Box { .. }
+                if let Some(crate::math::projection::Plot::Plane(plane)) =
+                    el.layout.plot.as_deref() =>
+            {
+                plane.discs.as_ref().map_or(0, |d| d.points.len())
+            }
             Geometry::Polygon { points: v } | Geometry::Polyline { points: v, .. } => v.len(),
             Geometry::Path { segments, .. } => crate::math::path::curve_count(segments),
             _ => 0,

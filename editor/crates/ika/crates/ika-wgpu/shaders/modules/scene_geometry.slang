@@ -199,6 +199,22 @@ float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
     return float3(edge.xy / max(length(edge.xy), 1e-5), edge.z);
 }
 
+float box_distance_pixels(float2 local, float4 bounds, float radius, bool continuous, float2 dx, float2 dy, float pixels_per_local) {
+    let edge = box_edge(local, bounds, radius, continuous);
+    let x2 = dot(dx, dx);
+    let y2 = dot(dy, dy);
+    let isotropic = abs(x2 - y2) + abs(dot(dx, dy)) < max(x2, y2) * 1e-3;
+    float coverage_scale = abs(pixels_per_local);
+    if (!isotropic && abs(edge) * coverage_scale < 1.0) {
+        // Finite differences measure the edge in device pixels without
+        // derivatives across fragments from different clip chains.
+        let ex = box_edge(local + dx * 0.25, bounds, radius, continuous) - edge;
+        let ey = box_edge(local + dy * 0.25, bounds, radius, continuous) - edge;
+        coverage_scale = 0.25 / max(length(float2(ex, ey)), 1e-5);
+    }
+    return edge * coverage_scale;
+}
+
 float clip_opacity(float2 position, uint2 range, float opacity) {
     let device = float3(position, 1.0);
     for (uint i = range.x; i < range.y; i++) {
@@ -210,21 +226,10 @@ float clip_opacity(float2 position, uint2 range, float opacity) {
         if (radius > 0.0) {
             let pixels_per_local = clip.y_axis.w;
             let continuous = pixels_per_local < 0.0;
-            let edge = box_edge(local, clip.bounds, radius, continuous);
             let dx = float2(clip.x_axis.x, clip.y_axis.x);
             let dy = float2(clip.x_axis.y, clip.y_axis.y);
-            let x2 = dot(dx, dx);
-            let y2 = dot(dy, dy);
-            let isotropic = abs(x2 - y2) + abs(dot(dx, dy)) < max(x2, y2) * 1e-3;
-            float coverage_scale = abs(pixels_per_local);
-            if (!isotropic && abs(edge) * coverage_scale < 1.0) {
-                // Finite differences measure the edge in device pixels without
-                // derivatives across fragments from different clip chains.
-                let ex = box_edge(local + dx * 0.25, clip.bounds, radius, continuous) - edge;
-                let ey = box_edge(local + dy * 0.25, clip.bounds, radius, continuous) - edge;
-                coverage_scale = 0.25 / max(length(float2(ex, ey)), 1e-5);
-            }
-            opacity *= saturate(0.5 - (exclude ? -edge : edge) * coverage_scale);
+            let distance = box_distance_pixels(local, clip.bounds, radius, continuous, dx, dy, pixels_per_local);
+            opacity *= saturate(0.5 - (exclude ? -distance : distance));
             if (opacity <= 0.0) {
                 discard;
             }

@@ -7,6 +7,15 @@ use lyon_tessellation::{
 };
 use std::cell::RefCell;
 
+/// Projected circle in local points, with straight sRGB color and source index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Disc {
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub color: [f32; 4],
+    pub index: usize,
+}
+
 thread_local! {
     static FILL_TESSELLATOR: RefCell<FillTessellator> = RefCell::new(FillTessellator::new());
     static STROKE_TESSELLATOR: RefCell<StrokeTessellator> = RefCell::new(StrokeTessellator::new());

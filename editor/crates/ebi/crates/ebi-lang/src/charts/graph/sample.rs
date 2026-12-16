@@ -105,6 +105,9 @@ pub(crate) fn sample(
             .into_iter()
             .map(|x| Ok(fetch(&mut evaluate, x)?.to_vec()))
             .collect::<Result<Vec<_>, String>>()?,
+        Op::DeformGrid | Op::DeformPath => {
+            math::projection::Warp::sample(axes.0, a, |point| Ok(evaluate(&point)?.vec2()?.values))?
+        }
         Op::Streamlines => {
             let x = sample_domain(args, "x_range", axes.x().domain.ends)?;
             let y = sample_domain(args, "y_range", axes.y().domain.ends)?;
@@ -208,7 +211,12 @@ pub(crate) fn sample(
                 None => vec![],
             };
             let mut points = Vec::new();
-            for t in domain.samples(a.usize_in("samples", 1, 4096, 128)?)? {
+            let ts = domain.trace(
+                a.usize_in("samples", 1, 4096, 128)?,
+                a.f64_in("progress", 0., 1., 1.)?,
+                a.f64_in("span", 0., 1., 1.)?,
+            )?;
+            for t in ts {
                 if !breaks.is_empty() && breaks.contains(&coordinates::sample_fraction(t)?) {
                     continue;
                 }

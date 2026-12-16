@@ -349,13 +349,40 @@ impl Contours {
         Ok(Self { events, length })
     }
 
-    pub(crate) fn partial(&self, progress: f32) -> Option<Path> {
-        if progress >= 1. {
+    pub(crate) fn partial(&self, start: f32, progress: f32) -> Option<Path> {
+        if start <= 0. && progress >= 1. {
             return None;
         }
         let mut remaining = self.length * progress;
+        let mut skip = self.length * start;
+        let trimmed = skip > 0.;
         let mut path = Path::builder();
         for &(event, length) in &self.events {
+            // A nonzero start is only available on single-contour Path strokes.
+            // Handle a closing edge like any other line when the tail is trimmed.
+            let event = if trimmed {
+                let (from, to) = match event {
+                    PathEvent::Line { from, to }
+                    | PathEvent::End {
+                        last: from,
+                        first: to,
+                        close: true,
+                    } => (from, to),
+                    _ => continue,
+                };
+                if skip > length {
+                    skip -= length;
+                    remaining -= length;
+                    continue;
+                }
+                if skip > 0. {
+                    path.begin(from.lerp(to, skip / length));
+                    skip = 0.;
+                }
+                PathEvent::Line { from, to }
+            } else {
+                event
+            };
             match event {
                 PathEvent::Begin { at } => {
                     path.begin(at);
@@ -368,7 +395,7 @@ impl Contours {
                 } if length > remaining => {
                     path.line_to(from.lerp(to, remaining / length));
                     path.end(false);
-                    break;
+                    return Some(path.build());
                 }
                 PathEvent::Line { to, .. } => {
                     path.line_to(to);
@@ -382,6 +409,9 @@ impl Contours {
                 _ => unreachable!("flattened event"),
             }
             remaining -= length;
+        }
+        if trimmed && skip == 0. {
+            path.end(false);
         }
         Some(path.build())
     }

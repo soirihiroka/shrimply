@@ -378,10 +378,16 @@ pub(crate) fn bounds_at(
                         .value,
                 )
             };
-            let init = Bounds::new(
-                [0., 0.],
-                [dim(element.layout.width)?, dim(element.layout.height)?],
-            );
+            let size = [dim(element.layout.width)?, dim(element.layout.height)?];
+            let mut init = Bounds::new([0., 0.], size);
+            if let Some(crate::math::projection::Plot::Plane(plane)) =
+                element.layout.plot.as_deref()
+                && let Some(bounds) = plane.discs.as_ref().and_then(|batch| batch.bounds)
+            {
+                init = init.union(Bounds::from_rect(std::array::from_fn(|i| {
+                    size[i % 2] * 0.5 + f64::from(bounds[i])
+                })));
+            }
             children
                 .iter()
                 .try_fold(init, |acc, c| Ok::<_, String>(acc.union(bounds(c)?)))?

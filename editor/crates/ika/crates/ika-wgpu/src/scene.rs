@@ -1247,6 +1247,17 @@ impl GpuRenderer {
                         materials::geometry_screen_rect(geometry, region),
                     );
                 }
+                Command::Discs { geometry, discs } => {
+                    let indices = frame.discs(geometry, discs, region)?;
+                    append_draw(
+                        draws,
+                        indices,
+                        self.white.clone(),
+                        Coverage::Opaque,
+                        GeometryPipeline::Standard,
+                        materials::geometry_screen_rect(geometry, region),
+                    );
+                }
                 Command::Mesh { geometry, mesh } => {
                     let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
                     let paint = &mut frame.paints[draw as usize];
@@ -2466,6 +2477,45 @@ impl FrameData {
         self.image_quad(opacity, |uv| {
             (region_uv(parent, child, uv), region_uv(source, child, uv))
         })
+    }
+
+    fn discs(
+        &mut self,
+        geometry: &Geometry,
+        discs: &[ika_2d::Disc],
+        region: Region,
+    ) -> Result<Range<u32>, String> {
+        // One paint and shared storage for the entire run. A quad carries the
+        // circle's local offset in uv, radius/alpha in local and RGB in normal.
+        const DISC_MODE: u32 = 17;
+        let draw = self.push_paint(geometry, None, region, DISC_MODE);
+        let origin = gpu::u32_vec2(region.origin);
+        let scale = gpu::u32_vec2(region.size).recip();
+        let inverse = geometry.transform.inverse().matrix2;
+        let pad = inverse.x_axis.abs() + inverse.y_axis.abs();
+        let start = u32::try_from(self.indices.len()).map_err(|_| "too many WebGPU indices")?;
+        self.vertices.reserve(discs.len() * 4);
+        self.indices.reserve(discs.len() * gpu::QUAD_INDICES.len());
+        let mut end = start;
+        for disc in discs {
+            let [r, g, b, a] = disc.color;
+            let normal = pack_normal([r, g, b]);
+            let center = Vec2::from_array(disc.center);
+            let half = Vec2::splat(disc.radius) + pad;
+            let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|corner| {
+                let offset = Vec2::from_array(corner) * half;
+                let point = (geometry.transform.transform_point2(center + offset) - origin) * scale;
+                Vertex {
+                    position: [point.x * 2. - 1., 1. - point.y * 2., 0.],
+                    local: [disc.radius, a],
+                    uv: offset.to_array(),
+                    draw,
+                    normal,
+                }
+            });
+            end = self.mesh(vertices, &gpu::QUAD_INDICES)?.end;
+        }
+        Ok(start..end)
     }
 
     fn image_quad(

@@ -111,6 +111,64 @@ pub(super) fn evaluate(
                 )?;
             }
         }
+        Op::DeformGrid | Op::DeformPath => {
+            let warp = math::projection::Warp::new(
+                &sampled,
+                |p| axes.point(p),
+                a.f64_in("progress", 0., 1., 1.)?,
+                math::from_f64(width)?,
+                Paint::from_value(&ink)?,
+                context.limits.max_elements,
+            )?;
+            return native::projected_element(
+                args,
+                &context,
+                math::projection::Plot::Warp(Box::new(warp)),
+                axes.size(),
+            );
+        }
+        Op::Lines => {
+            let lines = a.list("lines")?;
+            if lines.is_empty() || lines.len() >= context.limits.max_elements {
+                return Err(
+                    "line collection needs at least one trace and must fit the element budget"
+                        .into(),
+                );
+            }
+            let offset = a.f64_or("y_offset", 0.)?;
+            let colors = if a.opt("colors").is_some() || a.opt("fill").is_none() {
+                Some(series_colors(a, lines.len())?)
+            } else {
+                None
+            };
+            let bounds = plot.bounds();
+            for (i, line) in lines.iter().enumerate() {
+                let count = line.list()?.len();
+                context.charge_work(count)?;
+                if count < 2 {
+                    return Err(format!("line {i} needs at least two data points"));
+                }
+                let mut points = math::projection::read_points::<2>(line, Unit::Number)?;
+                let delta = math::float_arithmetic("*", i as f64, offset)?;
+                for p in &mut points {
+                    *p = axes.point([p[0], math::float_arithmetic("+", p[1], delta)?])?;
+                }
+                let paths = coordinates::paths(
+                    points
+                        .windows(2)
+                        .map(|pair| coordinates::clip(pair[0], pair[1], bounds)),
+                );
+                for (j, path) in paths.into_iter().enumerate() {
+                    plot.chart.path(
+                        &format!("trace/{i}/{j}"),
+                        &path,
+                        colors.as_ref().map_or(&ink, |c| &c[i]),
+                        Some(width),
+                        1.,
+                    )?;
+                }
+            }
+        }
         Op::Plot | Op::Line | Op::Scatter => {
             use ebi_core::math::projection::{Plane, Plot as ProjectionPlot, read_points};
             let (points, breaks) = if op == Op::Plot {
@@ -128,6 +186,8 @@ pub(super) fn evaluate(
                 &context,
                 ProjectionPlot::Plane(Box::new(Plane {
                     axes: axes.0,
+                    styles: math::projection::MarkerStyles::read(a, points.len())?,
+                    discs: None,
                     points: Arc::new(points),
                     breaks: Arc::new(breaks),
                     lines: op != Op::Scatter,
@@ -137,10 +197,7 @@ pub(super) fn evaluate(
                     paint: Paint::from_value(&ink)?,
                     limit: context.limits.max_elements,
                 })),
-                [
-                    axes.x().span()[1] - axes.x().span()[0],
-                    axes.y().span()[0] - axes.y().span()[1],
-                ],
+                axes.size(),
             );
         }
         Op::Bars => plot.bars(&mut context)?,
@@ -291,10 +348,14 @@ impl<'a> Plot<'a, '_> {
         AxisStyle::read(a, self.ink, self.width, 12., false)
     }
 
-    fn path(&mut self, points: &[Vec<f64>], breaks: &[f64]) -> Result<(), String> {
+    fn bounds(&self) -> [[f64; 2]; 2] {
         let mut y_span = self.axes.y().span();
         y_span.reverse();
-        let bounds = [self.axes.x().span(), y_span];
+        [self.axes.x().span(), y_span]
+    }
+
+    fn path(&mut self, points: &[Vec<f64>], breaks: &[f64]) -> Result<(), String> {
+        let bounds = self.bounds();
         let segments = points
             .windows(2)
             .map(|pair| {

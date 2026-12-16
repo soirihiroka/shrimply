@@ -713,20 +713,9 @@ pub(crate) fn evaluate(
             let point_opacity =
                 Value::approx(a.f64_in("point_opacity", 0., 1., 1.)?, Unit::Number)?;
             let keys = a.opt_list("keys")?;
-            let colors = a.opt_list("colors")?;
-            let radii = a.opt_list("radii")?;
-            if radii.is_some() && a.opt("radius").is_some() {
-                return Err("Scatter accepts radius or radii, not both".into());
-            }
+            let styles = math::projection::MarkerStyles::read(a, data.len())?;
             if keys.is_some_and(|v| v.len() != data.len()) {
                 return Err("Scatter keys must have one unique String per data row".into());
-            }
-            if [colors, radii]
-                .into_iter()
-                .flatten()
-                .any(|list| list.len() != data.len())
-            {
-                return Err("Scatter colors and radii require one entry per data row".into());
             }
             let mut seen = BTreeSet::new();
             for (index, item) in data.iter().enumerate() {
@@ -741,24 +730,17 @@ pub(crate) fn evaluate(
                 } else {
                     format!("point/{index}")
                 };
-                let radius = match radii {
-                    Some(radii) => {
-                        let value = radii[index].number()?.value;
-                        if value <= 0.into() || !math::finite(&value) {
-                            return Err(format!(
-                                "Scatter radius {index} must be finite and positive"
-                            ));
-                        }
-                        value
-                    }
-                    None => radius,
-                };
+                let radius = styles.radii.as_ref().map_or(radius, |r| r[index]);
+                let color = styles
+                    .colors
+                    .as_ref()
+                    .map(|c| Value::Color(c[index].clone()));
                 let point = plots::map_point(index, plots::row((index, item))?, xs, ys)
                     .map_err(|e| format!("Scatter {e}"))?;
                 chart.dot(
                     &key,
                     point,
-                    colors.map_or(&ink, |c| &c[index]),
+                    color.as_ref().unwrap_or(&ink),
                     radius,
                     &point_opacity,
                 )?;

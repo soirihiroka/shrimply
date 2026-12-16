@@ -25,6 +25,36 @@ impl Domain {
         Ok(Self { ends, step })
     }
 
+    /// Preserve the sample lattice when moving a window through the domain.
+    /// Only the ends need additional samples to track the exact parameter.
+    pub fn trace(self, intervals: usize, progress: f64, span: f64) -> Result<Vec<f64>, String> {
+        let mut values = self.samples(intervals)?;
+        if progress == 1. && span == 1. {
+            return Ok(values);
+        }
+        let [a, b] = self.ends;
+        let at = |t: f64| {
+            if t == 1. {
+                b
+            } else {
+                (a + (b - a) * t).clamp(a, b)
+            }
+        };
+        let start = at((progress - span).max(0.));
+        let end = at(progress);
+        if start >= end {
+            return Ok(Vec::new());
+        }
+        // Keep one slot on each side of the interior lattice points.
+        let i = values.partition_point(|&x| x <= start) - 1;
+        let j = values.partition_point(|&x| x < end);
+        values[i] = start;
+        values[j] = end;
+        values.truncate(j + 1);
+        values.drain(..i);
+        Ok(values)
+    }
+
     pub fn samples(self, intervals: usize) -> Result<Vec<f64>, String> {
         let span = self.ends[1] - self.ends[0];
         let count = self

@@ -192,12 +192,15 @@ impl Default for HorizontalTransform {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reveal {
     pub progress: Fraction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Fraction>,
     pub kind: RevealKind,
 }
 impl Default for Reveal {
     fn default() -> Self {
         Self {
             progress: 1.into(),
+            span: None,
             kind: RevealKind::Create,
         }
     }
@@ -374,6 +377,7 @@ define_properties! {
     AttachmentOffset    => (other,      false, _,                  ty(math::path::point_type())),
     Texture             => (other,      false, _,                  ty(crate::Type::union_of([crate::Type::Texture, crate::Type::Shader]))),
     ChartGeometry       => (other,      false, _,                  exact(crate::Type::Element)),
+    PlotProgress        => (plot,       false, _,                  plot()),
     PlotCamera          => (plot,       false, _,                  plot()),
     PlotDepth           => (plot,       false, _,                  plot()),
     PlotSeries          => (plot,       false, _,                  plot()),
@@ -392,7 +396,8 @@ define_properties! {
     StretchX            => (other,      true,  _,                  scalar(crate::Unit::Number)),
     Opacity             => (other,      true,  "opacity",          scalar(crate::Unit::Number)),
     Fill                => (other,      true,  "fill",             ty(crate::Paint::ty())),
-    Reveal              => (other,      true,  _,                  scalar(crate::Unit::Number)),
+    Reveal              => (other,      true,  "progress",         scalar(crate::Unit::Number)),
+    PathSpan            => (other,      true,  "span",             scalar(crate::Unit::Number)),
     Latex               => (other,      true,  _,                  exact(crate::Type::Element)),
     Radius              => (other,      true,  "radius",           scalar(crate::Unit::Length)),
     Width               => (other,      true,  "width",            scalar(crate::Unit::Length | crate::Unit::Percent)),
@@ -836,6 +841,7 @@ impl Element {
             Property::StretchX => Value::scalar(self.horizontal.scale),
             Property::Opacity => Value::scalar(self.opacity),
             Property::Reveal => Value::scalar(self.reveal.progress),
+            Property::PathSpan => Value::scalar(self.reveal.span.unwrap_or(1.into())),
             Property::Fill => self.fill.value(),
             Property::XAlign => crate::NativeEnum::variant_value(self.layout.x_align),
             Property::YAlign => crate::NativeEnum::variant_value(self.layout.y_align),
@@ -1119,6 +1125,21 @@ impl Element {
                 let offset = value.vec2()?;
                 crate::scrolling::validate(self, offset)?;
                 self.layout.scroll = Some(offset);
+            }
+            Property::PathSpan => {
+                if !matches!(
+                    self.geometry.as_ref(),
+                    Geometry::Path { width: Some(_), .. }
+                ) {
+                    return Err("Path span requires a stroke. Set width on closed paths".into());
+                }
+                self.reveal.span = Some(checked_number(
+                    &value,
+                    crate::Unit::Number,
+                    Some(0.into()),
+                    Some(1.into()),
+                    "Path span requires a finite Number in [0,1]",
+                )?);
             }
             Property::Position => self.position = value.vec2()?,
             Property::PathSegments => {
@@ -1464,7 +1485,7 @@ impl Animation {
                 Plot::update(out, plot)?;
             }
         }
-        if let Some(plot) = out.layout.plot.as_ref().filter(|p| p.needs_depth(out)) {
+        if let Some(plot) = out.layout.plot.as_ref().filter(|p| p.needs_projection(out)) {
             Plot::update(out, plot.as_ref().clone())?;
         }
         if let Some(properties) = self.tracks.get(&out.id) {
@@ -1509,7 +1530,11 @@ impl Animation {
             || self.reactive.properties(&el.id).is_some()
             || self.tracks.contains_key(&el.id)
             || self.list_views.view_cell(&el.id).is_some()
-            || el.layout.plot.as_ref().is_some_and(|p| p.needs_depth(el))
+            || el
+                .layout
+                .plot
+                .as_ref()
+                .is_some_and(|p| p.needs_projection(el))
             || el
                 .geometry
                 .children()

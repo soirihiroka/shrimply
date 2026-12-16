@@ -81,6 +81,15 @@ float4 shade(Vertex input) {
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
+    // DISC_MODE, indexed quads with one shared paint for a run of circles.
+    if (mode == 17u) {
+        let radius = input.local.x;
+        let pixels = 1.0 / max(length(float2(uv_dx.x, uv_dy.x)), length(float2(uv_dx.y, uv_dy.y)));
+        let bounds = float4(-radius, -radius, radius, radius);
+        let distance = box_distance_pixels(input.uv, bounds, radius, false, uv_dx, uv_dy, pixels);
+        let alpha = input.local.y * saturate(0.5 - distance) * opacity;
+        return float4(input.normal, 1.0) * alpha;
+    }
     if (mode >= 13u && mode <= 16u) {
         let ink = stops[draw.stops.x].color;
         let alpha = glyph_alpha(input.uv, ink.a);

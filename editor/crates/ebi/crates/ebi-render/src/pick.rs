@@ -31,6 +31,27 @@ pub struct RenderedElement {
     pub quad: [[f32; 2]; 4],
 }
 
+fn marker(
+    root: &str,
+    transform: panko::Affine2,
+    disc: &ika::draw::Disc,
+    depth: usize,
+) -> RenderedElement {
+    let center = Vec2::from_array(disc.center);
+    let radius = Vec2::splat(disc.radius);
+    let bounds = ika::draw::Rect::new(
+        (center - radius).to_array().into(),
+        (center + radius).to_array().into(),
+    );
+    RenderedElement {
+        id: format!("{root}/point/{}", disc.index),
+        kind: Some("Circle"),
+        depth,
+        quad: crate::geometry::corners(bounds)
+            .map(|p| transform.transform_point2(Vec2::from_array(p)).to_array()),
+    }
+}
+
 impl Recording {
     /// Elements submitted for drawing, with each ancestor listed before its children.
     pub fn element_tree(&self) -> Arc<[RenderedElement]> {
@@ -41,6 +62,7 @@ impl Recording {
                     id: &'a str,
                     kind: Option<&'static str>,
                     children: Vec<usize>,
+                    markers: Option<(panko::Affine2, &'a [ika::draw::Disc])>,
                     bounds: Option<[Vec2; 2]>,
                     quad: Option<[[f32; 2]; 4]>,
                 }
@@ -65,6 +87,13 @@ impl Recording {
                             }),
                         });
                         flatten(nodes, index, depth + 1, out);
+                        if let Some((transform, discs)) = node.markers {
+                            out.extend(
+                                discs
+                                    .iter()
+                                    .map(|disc| marker(node.id, transform, disc, depth + 1)),
+                            );
+                        }
                     }
                 }
 
@@ -99,6 +128,12 @@ impl Recording {
                         let bounds = nodes[parent].bounds.get_or_insert([min, max]);
                         *bounds = [bounds[0].min(min), bounds[1].max(max)];
                     }
+                    if let Command::Draw(draw) = cmd
+                        && let Payload::Discs(discs) = &draw.payload
+                    {
+                        nodes[parent].markers = Some((draw.geometry.transform, discs));
+                        return;
+                    }
                     nodes[parent].kind = Some(hit.kind);
                     nodes[parent].quad.get_or_insert(hit.quad);
                 });
@@ -115,7 +150,7 @@ fn hit(
     point: Vec2,
     tolerance: f32,
     depth_test: bool,
-) -> Result<Option<&Hit>, String> {
+) -> Result<Option<Hit>, String> {
     let (mut nearest, mut best_z) = (None, f32::INFINITY);
     for command in commands.iter().rev() {
         let candidate = match command {
@@ -126,7 +161,32 @@ fn hit(
             Command::Layer {
                 commands, depth, ..
             } if !depth_test => hit(commands, point, tolerance, *depth)?.map(|h| (h, 0.)),
-            Command::Canvas { list, hit } => list.depth_at(point).map(|z| (hit.as_ref(), z)),
+            Command::Canvas { list, hit } => {
+                list.depth_at(point).map(|z| (hit.as_ref().clone(), z))
+            }
+            Command::Draw(draw) if let Payload::Discs(discs) = &draw.payload => {
+                let (Some(parent), Some(local)) = (&draw.hit, draw.geometry.visible_local(point))
+                else {
+                    continue;
+                };
+                let Some(disc) = discs.iter().rev().find(|d| {
+                    local.distance_squared(Vec2::from_array(d.center)) <= d.radius * d.radius
+                }) else {
+                    continue;
+                };
+                let item = marker(&parent.id, draw.geometry.transform, disc, 0);
+                let mut ancestors = parent.ancestors.clone();
+                ancestors.push(parent.id.clone());
+                Some((
+                    Hit {
+                        id: item.id,
+                        kind: "Circle",
+                        ancestors,
+                        quad: item.quad,
+                    },
+                    0.,
+                ))
+            }
             Command::Draw(draw) => {
                 let Some((candidate, z, local)) = pick_primitive(draw, point, tolerance) else {
                     continue;
@@ -150,7 +210,7 @@ fn hit(
                         continue;
                     }
                 }
-                Some((candidate, z))
+                Some((candidate.clone(), z))
             }
             _ => None,
         };
@@ -216,12 +276,11 @@ impl Renderer {
             return Ok(None);
         }
         let recording = self.record(scene, time, options)?;
-        Ok(hit(
+        hit(
             &recording.commands,
             Vec2::from_array(point),
             tolerance,
             false,
-        )?
-        .cloned())
+        )
     }
 }

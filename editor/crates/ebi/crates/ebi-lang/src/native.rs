@@ -659,6 +659,13 @@ pub(crate) fn make_element_with_geometry(
         horizontal: HorizontalTransform::default(),
         layout,
     };
+    if name == "Path" {
+        for (key, property) in [("progress", Property::Reveal), ("span", Property::PathSpan)] {
+            if let Some(value) = a.opt(key) {
+                element.set(property, value.clone())?;
+            }
+        }
+    }
     if matches!(
         element.geometry.as_ref(),
         Geometry::Box { .. } | Geometry::Media { .. }
@@ -707,7 +714,7 @@ pub(crate) fn projected_element(
             .entry(key.into())
             .or_insert(Value::length(math::from_visual_f64(size)?));
     }
-    if matches!(projection, math::projection::Plot::Plane(_)) {
+    if !matches!(projection, math::projection::Plot::Scene(_)) {
         layout.remove("fill");
     }
     let mut root = overlay(&layout, context.module, context.identity, context.span)?;

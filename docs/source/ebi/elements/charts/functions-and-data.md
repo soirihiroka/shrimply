@@ -58,6 +58,22 @@ plane, pass `[real, imaginary]`.
 Set `edge_axes=true` on `Plot` to place the rulers and tick labels along the
 left and bottom edges. The grid draws behind the series.
 
+**Compare multiple traces**
+
+`ax.plot_line_collection(lines)` accepts one list of `[x, y]` pairs per trace.
+Set `colors` to one color per trace, or `fill` to use a single color. Set
+`y_offset` in data units to separate the traces vertically. Trace zero stays in
+place, trace one moves by the offset, trace two by twice the offset, and so on.
+
+`ax.scatter` accepts `colors` and `radii` with one entry per point, including
+points outside the axes. Use `radius` for a single marker size. Solid markers
+share a drawing batch and keep their original point indices when clipped.
+Here the first trace uses its height to control both marker color and size.
+
+```ebi-scene
+../../scenes/dense.ebi
+```
+
 **Animate the data**
 
 Pass signals directly to plotting arguments. In this example the curve splits
