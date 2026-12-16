@@ -85,7 +85,11 @@ impl Scene {
     fn dispatch_pointer(&mut self, event: PointerEvent<'_>) {
         match event {
             PointerEvent::Hover(input) | PointerEvent::Samples { input, .. } => {
-                self.pointer.move_to(input);
+                let history = match event {
+                    PointerEvent::Samples { samples, .. } => samples,
+                    _ => &[],
+                };
+                self.pointer.move_to(input, history);
                 pointer::on_motion(self, input.sample.position);
             }
             PointerEvent::Begin(input) => {
@@ -98,7 +102,7 @@ impl Scene {
                     return;
                 }
                 self.pointer
-                    .begin_drag(input, CLICK_DRAG_TOLERANCE as f32, input.click_count == 2);
+                    .begin_drag(input, CLICK_DRAG_TOLERANCE, input.click_count == 2);
                 pointer::on_press(self);
             }
             PointerEvent::End(input) => {
@@ -118,7 +122,17 @@ impl Scene {
                 self.cancel_touch_drag();
             }
         }
-        self.flush_seek();
+        // Dispatch player changes only after pointer handlers release the project borrow.
+        if let Some(position) = self.pending.seek.take() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.active_audio_recording.is_some()
+                && position < player_state::snapshot(&self.player).position
+            {
+                player_state::set_playing(&self.player, false);
+                self.finish_audio_recording();
+            }
+            player_state::seek_time(&self.player, position);
+        }
     }
 
     fn open_context_menu(&mut self, point: Vec2, touch: bool) {
@@ -188,10 +202,12 @@ impl Scene {
                     );
                 }
                 TouchAction::Release(point) => {
-                    if self
-                        .touch
-                        .button
-                        .is_some_and(|tb| !tb.bounds.contains(point))
+                    // Buttons require the actual lift inside their bounds, even for a tap.
+                    if let Some(button) = self.touch.button
+                        && changes.iter().any(|change| {
+                            change.phase == nori::input::TouchPhase::End
+                                && !button.bounds.contains(change.point)
+                        })
                     {
                         self.pointer_cancelled();
                     }
@@ -294,28 +310,14 @@ impl Scene {
         self.scrollbar_layout = nori_ui::Theme::scrollbar_layout(theme);
         self.viewport = Rect::from_min_size(Vec2::ZERO, size);
         self.view.track_controls_progress = track_controls_progress;
-        self.update_media();
         self.sync_revision();
         self.media_refresh.redraw.set(false);
         self.controls.animating = false;
         frame::draw(self, painter, theme);
-        self.flush_seek();
     }
 
-    fn flush_seek(&mut self) {
-        if let Some(position) = self.pending.seek.take() {
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.active_audio_recording.is_some()
-                && position < player_state::snapshot(&self.player).position
-            {
-                player_state::set_playing(&self.player, false);
-                self.finish_audio_recording();
-            }
-            player_state::seek_time(&self.player, position);
-        }
-    }
-
-    pub fn update_media(&mut self) -> bool {
+    /// Apply worker results and recording edits outside tracked paint, even when hidden.
+    pub fn poll(&mut self, size: Option<Vec2>) -> bool {
         let mut changed = false;
         if let Some(point) = self.touch.input.poll_long_press() {
             self.prepare_input(None);
@@ -332,7 +334,6 @@ impl Scene {
                     changed = true;
                 }
             }
-            changed |= self.poll_drop_preview();
             changed |= self.sync_waveforms();
             if self.media_refresh.beats.replace(false) {
                 self.beats
@@ -345,19 +346,15 @@ impl Scene {
         if changed {
             self.media_refresh.redraw.set(true);
         }
-        changed | self.performance.updated()
-    }
-
-    pub fn needs_redraw(&mut self, size: Vec2) -> bool {
-        let changed = self.update_media()
-            || self.overlay_pending()
-            || self.redraw_pending()
-            || self.viewport.size() != size;
+        changed |= self.performance.updated();
+        let Some(size) = size else {
+            return changed;
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if self.waveforms.loading() && self.wake.is_none() {
             return true;
         }
-        changed
+        changed || self.overlay_pending() || self.redraw_pending() || self.viewport.size() != size
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -402,7 +399,7 @@ impl Scene {
             || self.drags.move_preview.animating()
     }
 
-    pub fn overlay_pending(&self) -> bool {
+    fn overlay_pending(&self) -> bool {
         self.media_refresh.overlay.get()
             || self.scroll.overscroll.is_some()
             || self.scroll.horizontal.animating()
@@ -476,7 +473,6 @@ impl Scene {
     }
 
     pub fn take_requests(&mut self) -> Requests {
-        self.flush_seek();
         if std::mem::take(&mut self.pending.pause_playback) {
             player_state::set_playing(&self.player, false);
         }

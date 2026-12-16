@@ -77,10 +77,11 @@ pub enum Scope {
     Graph,
     Text,
     Code,
+    CodeFind,
 }
 
 impl Scope {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Editor,
         Self::Playback,
         Self::Timeline,
@@ -89,6 +90,7 @@ impl Scope {
         Self::Graph,
         Self::Text,
         Self::Code,
+        Self::CodeFind,
     ];
 
     const fn meta(self) -> (&'static str, &'static str, &'static str, Color) {
@@ -129,6 +131,12 @@ impl Scope {
                 "input-keyboard-symbolic",
                 Color::ACCENT_GREEN,
             ),
+            Self::CodeFind => (
+                "code-find",
+                "Find in Code",
+                "system-search-symbolic",
+                Color::ACCENT_GREEN,
+            ),
             Self::Paint => ("paint", "Paint", "draw-symbolic", Color::ACCENT_BLUE),
             Self::Preview => (
                 "preview",
@@ -154,6 +162,7 @@ impl Scope {
             Self::Graph => &[Scope::Graph, Scope::Playback, Scope::Editor],
             Self::Text => &[Scope::Text, Scope::Editor],
             Self::Code => &[Scope::Code, Scope::Text, Scope::Editor],
+            Self::CodeFind => &[Scope::CodeFind, Scope::Code, Scope::Text, Scope::Editor],
             Self::Playback => &[Scope::Playback, Scope::Editor],
             Self::Timeline => &[Scope::Timeline, Scope::Playback, Scope::Editor],
             Self::Paint => &[Scope::Paint, Scope::Preview, Scope::Playback, Scope::Editor],

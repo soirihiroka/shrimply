@@ -55,11 +55,9 @@ export function install(
     function forward(e: KeyboardEvent) {
       // Leave all candidate navigation and confirmation to the IME.
       if (composing || e.isComposing || e.keyCode === 229) return;
-      if (
-        !e.metaKey &&
-        (!e.ctrlKey || e.getModifierState("AltGraph")) &&
-        (e.key.length === 1 || e.key === "Dead" || e.key === "Process")
-      )
+      if (e.key === "Dead" || e.key === "Process") return;
+      // Alt shortcuts go to Nori. AltGraph still produces text in the input.
+      if (e.key.length === 1 && !e.metaKey && ((!e.ctrlKey && !e.altKey) || e.getModifierState("AltGraph")))
         return;
       if (!canvas.dispatchEvent(new KeyboardEvent(e.type, e))) e.preventDefault();
     }

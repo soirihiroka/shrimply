@@ -161,10 +161,11 @@ impl App {
             if self.ui.drag.update(point, editor.as_mut(), targets) == Some(Destination::Tracks) {
                 editor.timeline.hide_drop_preview();
             }
-            let cursor = match self.ui.drag.target() {
+            let cursor = match self.ui.drag.target().map(|hit| hit.operation) {
                 None => CursorIcon::NoDrop,
-                Some(Destination::Clip(_)) => CursorIcon::Alias,
-                Some(Destination::Tracks) => CursorIcon::Copy,
+                Some(Operation::Link) => CursorIcon::Alias,
+                Some(Operation::Copy) => CursorIcon::Copy,
+                Some(Operation::Move) => CursorIcon::Move,
             };
             self.set_cursor(cursor);
         }

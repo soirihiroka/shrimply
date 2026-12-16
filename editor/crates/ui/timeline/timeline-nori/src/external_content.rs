@@ -8,7 +8,7 @@ use shrimply_editing_api::bin_drag::BinFiles;
 use shrimply_project_document::project::project_directory;
 
 use super::*;
-use crate::import_queue::{BatchId, Destination, ImportStart, SourceDeletion};
+use crate::import_queue::{BatchId, Destination, ImportStart};
 
 pub(crate) fn clipboard_directory() -> PathBuf {
     project_directory().join("media/clipboard")
@@ -37,11 +37,6 @@ pub fn remux_prompt() -> RemuxPrompt {
         confirm: shrimply_i18n::text("Remux"),
         cancel: shrimply_i18n::text("Cancel"),
     }
-}
-
-pub struct ExternalImportEvent {
-    pub batch: BatchId,
-    pub retained_paths: Option<Vec<PathBuf>>,
 }
 
 fn image_url(text: &str) -> Option<&str> {
@@ -206,17 +201,6 @@ fn store_clipboard_bytes(
 }
 
 impl crate::scene::Scene {
-    fn fail_external_batch(&mut self, batch: BatchId, error: Option<String>) {
-        self.external.owned_files.remove(&batch);
-        self.external.import_events.push_back(ExternalImportEvent {
-            batch,
-            retained_paths: None,
-        });
-        if let Some(error) = error {
-            self.pending_errors.push_back(error);
-        }
-    }
-
     pub fn paste_content(
         &mut self,
         paste: &crate::scene::ClipboardPaste,
@@ -261,16 +245,13 @@ impl crate::scene::Scene {
         if !files.is_empty() && files.len() == paths.len() {
             destination = destination.staged_sources();
         }
-        let started = self.external.imports.enqueue_destination(
+        self.external.imports.enqueue_destination(
             paths,
+            files,
             &self.project.borrow(),
             destination,
             self.default_visual_duration(),
-        )?;
-        if !files.is_empty() {
-            self.external.owned_files.insert(started.batch, files);
-        }
-        Ok(started)
+        )
     }
 
     pub fn confirm_import_remux(&mut self, batch: BatchId, accepted: bool) -> Result<(), String> {
@@ -284,43 +265,12 @@ impl crate::scene::Scene {
             let mut project = self.project.borrow_mut();
             self.external.imports.poll(&mut project, self.wake.as_ref())
         } {
-            if completion.cancelled {
-                self.fail_external_batch(completion.batch, None);
-                continue;
-            }
-            match crate::import::finish_track_import(
-                &self.player,
-                &self.selection,
-                completion.result,
-            ) {
-                Ok(()) => {
-                    self.external.imports.finish_owned_sources(
-                        self.external
-                            .owned_files
-                            .remove(&completion.batch)
-                            .unwrap_or_default(),
-                        &completion.paths,
-                    );
-                    self.external.import_events.push_back(ExternalImportEvent {
-                        batch: completion.batch,
-                        retained_paths: Some(completion.paths),
-                    });
-                    changed = true;
-                }
-                Err(error) => self.fail_external_batch(completion.batch, Some(error)),
+            match crate::import::finish_track_import(&self.player, &self.selection, completion) {
+                Ok(()) => changed = true,
+                Err(error) => self.pending_errors.push_back(error),
             }
         }
         changed
-    }
-
-    pub fn drain_external_import_events(
-        &mut self,
-    ) -> impl Iterator<Item = ExternalImportEvent> + '_ {
-        self.external.import_events.drain(..)
-    }
-
-    pub fn take_source_deletion(&mut self) -> Option<SourceDeletion> {
-        self.external.imports.take_source_deletion()
     }
 
     pub fn drop_bin_files(&mut self, files: BinFiles, point: Vec2) -> Result<(), String> {

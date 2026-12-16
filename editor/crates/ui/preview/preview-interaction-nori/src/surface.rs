@@ -99,7 +99,7 @@ pub struct InteractionResponse {
 enum PointerSequence {
     #[default]
     Idle,
-    Active,
+    Active(PointerButton),
     Guide,
     Text,
     Suppressed,
@@ -129,8 +129,6 @@ pub struct Surface {
     base_exclusion: Option<Uuid>,
     presented_base_exclusion: Option<Uuid>,
     history_revision: Option<u64>,
-    pointer_input: Option<PointerInput>,
-    pointer_moved: bool,
     cursor: Cursor,
 }
 
@@ -191,12 +189,6 @@ impl Surface {
             .edit(|state| paint_toolbar::apply(state, paint, action, value))
     }
 
-    fn reset_pointer(&mut self) {
-        self.sequence = PointerSequence::Idle;
-        self.pointer_input = None;
-        self.pointer_moved = false;
-    }
-
     pub fn synchronize_history(&mut self) -> bool {
         let rev = shrimply_project_document::project::history_revision();
         let changed = self.history_revision.replace(rev).is_some_and(|b| b != rev);
@@ -209,7 +201,7 @@ impl Surface {
                     state.adjusting = false;
                 });
             }
-            self.reset_pointer();
+            self.sequence = PointerSequence::Idle;
             self.invalidate();
             self.live_base_pending = false;
             self.live_base_in_flight = None;
@@ -463,14 +455,13 @@ impl Surface {
             (PointerEvent::Begin(_), s) if s != PointerSequence::Idle => {
                 return PreviewResponse::IGNORED;
             }
-            (PointerEvent::End(end), _)
-                if self.pointer_input.is_some_and(|i| i.button != end.button) =>
-            {
+            (PointerEvent::End(end), PointerSequence::Active(button)) if end.button != button => {
                 return PreviewResponse::IGNORED;
             }
-            (PointerEvent::Samples { .. }, s) if s != PointerSequence::Active => {
-                return PreviewResponse::IGNORED;
-            }
+            (
+                PointerEvent::Samples { .. } | PointerEvent::End(_) | PointerEvent::Cancel,
+                PointerSequence::Active(_),
+            ) => {}
             (PointerEvent::End(_) | PointerEvent::Cancel, PointerSequence::Suppressed) => {
                 self.sequence = PointerSequence::Idle;
                 if std::mem::take(&mut self.context_invalidated) {
@@ -478,69 +469,21 @@ impl Surface {
                 }
                 return PreviewResponse::IGNORED;
             }
-            (PointerEvent::End(_) | PointerEvent::Cancel, s) if s != PointerSequence::Active => {
+            (PointerEvent::Samples { .. } | PointerEvent::End(_) | PointerEvent::Cancel, _) => {
                 return PreviewResponse::IGNORED;
             }
             _ => {}
         }
-        let strip_time = |s: PointerSample| PointerSample {
-            time_millis: 0,
-            ..s
-        };
-        let input = match event {
-            PointerEvent::Begin(i)
-            | PointerEvent::Samples { input: i, .. }
-            | PointerEvent::End(i) => Some(PointerInput {
-                sample: strip_time(i.sample),
-                ..i
-            }),
-            _ => None,
-        };
-        let mut response = PreviewResponse::IGNORED;
-        if let PointerEvent::End(end) = event
-            && self.pointer_input != input
-            && (self.pointer_moved
-                || (end.tool != PointerTool::Touch
-                    && self
-                        .pointer_input
-                        .zip(input)
-                        .is_some_and(|(a, b)| a.sample != b.sample)))
-        {
-            response = self.provider_pointer(
-                project,
-                snap,
-                PointerEvent::Samples {
-                    input: end,
-                    samples: std::slice::from_ref(&end.sample),
-                },
-            );
-        }
         let Some(prepared) = self.provider.as_mut() else {
             return PreviewResponse::IGNORED;
         };
-        match event {
-            PointerEvent::Begin(_) => {
-                self.sequence = PointerSequence::Active;
-                self.pointer_input = input;
-                self.pointer_moved = false;
-                self.live_base_pending = false;
-                self.live_base_in_flight = None;
-            }
-            PointerEvent::Samples { samples, .. } => {
-                if let Some((previous, latest)) = self.pointer_input.as_mut().zip(input) {
-                    self.pointer_moved |= previous.sample != latest.sample
-                        || samples.iter().any(|&s| previous.sample != strip_time(s));
-                    // Motion samples need not report the button that owns capture.
-                    *previous = PointerInput {
-                        button: previous.button,
-                        ..latest
-                    };
-                }
-            }
-            _ => {}
+        if let PointerEvent::Begin(input) = event {
+            self.sequence = PointerSequence::Active(input.button);
+            self.live_base_pending = false;
+            self.live_base_in_flight = None;
         }
         let terminal = matches!(event, PointerEvent::End(_) | PointerEvent::Cancel);
-        response.merge(prepared.pointer(project, &self.expressions, snap, event));
+        let mut response = prepared.pointer(project, &self.expressions, snap, event);
         // Rebuild resolved handles from the restored model after a canceled edit.
         self.context_invalidated |=
             matches!(event, PointerEvent::Cancel) && response.edit.changed();
@@ -552,7 +495,7 @@ impl Surface {
         }
         self.frame_pending |= response.redraw;
         if terminal || (matches!(event, PointerEvent::Begin(_)) && !response.handled) {
-            self.reset_pointer();
+            self.sequence = PointerSequence::Idle;
         }
         response
     }
@@ -714,7 +657,7 @@ impl Surface {
             self.finish_response(&mut response, adjusted);
         }
         if escape {
-            if self.sequence == PointerSequence::Active {
+            if matches!(self.sequence, PointerSequence::Active(_)) {
                 response.merge(self.cancel_pointer(project));
                 response.handled = true;
             } else if self.clear_text_selection() {
@@ -793,7 +736,7 @@ impl Surface {
             return PreviewResponse::IGNORED.redraw();
         }
         let text = self.selecting_text();
-        self.reset_pointer();
+        self.sequence = PointerSequence::Idle;
         self.context_invalidated = false;
         self.live_base_pending = false;
         let mut response = if let Some(mut p) = self.provider.take() {
@@ -838,7 +781,7 @@ impl Surface {
     }
 
     pub fn editing(&self) -> bool {
-        self.sequence == PointerSequence::Active
+        matches!(self.sequence, PointerSequence::Active(_))
             || self.live_base_pending
             || self.live_base_in_flight.is_some()
     }

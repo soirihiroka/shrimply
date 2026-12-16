@@ -4,7 +4,7 @@ pub(crate) use transport::PlaybackControls;
 
 use super::*;
 use crate::cross_ui::editor::{EditorTitle, project_menu};
-use crate::editor::{Editor, layout::BUTTON};
+use crate::editor::{Editor, Layout, layout::BUTTON};
 use nori_signals::Memo;
 use nori_ui::{Layer, Mount, View, WindowHeader};
 use shrimply_editor_state::preferences::SharedPreferences;
@@ -72,9 +72,7 @@ pub(super) struct Context<'a> {
     pub inspector_scroll: &'a mut nori::virtual_list::VirtualList,
 }
 
-pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
-    ui.controls.animating |= editor.advance_panels();
-    let layout = editor.layout(ctx.size, ctx.header_height);
+pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ctx: Context<'_>) {
     if !editor.fullscreen {
         header(editor, ui, &mut ctx);
     }
@@ -116,7 +114,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
     } else if let Some(list) = editor.scope.element_list() {
         list.detach();
     }
-    let mut transport = |ui: &mut Ui<'_>| transport::draw(editor, ui, &layout);
+    let mut transport = |ui: &mut Ui<'_>| transport::draw(editor, ui, layout);
     if covered {
         ui.without_input(transport);
         editor.layers.playback.scroll.detach();
@@ -190,9 +188,10 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
 fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
     let (leading, trailing) = ctx.chrome;
     let bounds = Rect::from_xywh(0.0, 0.0, ctx.size.x, ctx.header_height);
+    let layout = editor.panel_layout.get();
     let toggles = [
-        editor.view.inspector_visible,
-        editor.view.timeline_visible,
+        layout.inspector_visible,
+        layout.timeline_visible,
         editor.scopes_visible,
     ];
     let props = (

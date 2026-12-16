@@ -1,6 +1,6 @@
 use super::*;
 use crate::inspect::{self, Command as Request, Target};
-use nori::input::{Key, KeyboardEvent, TouchChange, TouchPhase};
+use nori::input::{KeyboardEvent, TouchChange, TouchPhase};
 use serde_json::{Value, json};
 use winit::event::MouseButton;
 
@@ -115,7 +115,7 @@ impl App {
                     .map(|input| {
                         let selection = input.display_selection();
                         json!({"text": input.display_text(),"composing":input.composing(),"caret":input.caret_bounds().map(rect), "selection_bytes": [selection.start, selection.end]})
-                    }).or_else(||self.focused_code().filter(|_|self.code_focused()).map(|draft| {
+                    }).or_else(||self.focused_code().map(|draft| {
                         let editor = &draft.editor;
                         let text = editor.input_text();
                         let selection = editor.selection_utf16();
@@ -217,7 +217,9 @@ impl App {
                 Ok(Value::Null)
             }
             Request::Press { key } => {
-                let event = parse_key(&key)?;
+                let event: KeyboardEvent = key
+                    .parse()
+                    .map_err(|_| format!("Unknown automation key {key:?}"))?;
                 let previous = std::mem::replace(&mut self.ui.modifiers, event.modifiers);
                 self.key(event_loop, event, None);
                 self.ui.modifiers = previous;
@@ -470,49 +472,4 @@ impl App {
 
 fn rect(rect: Rect) -> [f32; 4] {
     [rect.left(), rect.top(), rect.width(), rect.height()]
-}
-
-fn parse_key(value: &str) -> Result<KeyboardEvent, String> {
-    let mut parts = value.split('+').peekable();
-    let mut event = KeyboardEvent::default();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_some() {
-            match part {
-                "Ctrl" => event.modifiers.ctrl = true,
-                "Shift" => event.modifiers.shift = true,
-                "Alt" => event.modifiers.alt = true,
-                "Meta" => event.modifiers.meta = true,
-                "Primary" if cfg!(target_os = "macos") => event.modifiers.meta = true,
-                "Primary" => event.modifiers.ctrl = true,
-                _ => return Err(format!("Unknown modifier {part:?}")),
-            };
-            continue;
-        }
-        event.key = match part {
-            "Enter" => Key::Enter,
-            "Escape" => Key::Escape,
-            "Tab" => Key::Tab,
-            "Space" => Key::Space,
-            "Backspace" => Key::Backspace,
-            "Delete" => Key::Delete,
-            "PageDown" => Key::PageDown,
-            "PageUp" => Key::PageUp,
-            "Up" => Key::ArrowUp,
-            "Down" => Key::ArrowDown,
-            "Left" => Key::ArrowLeft,
-            "Right" => Key::ArrowRight,
-            "Home" => Key::Home,
-            "End" => Key::End,
-            "F5" => Key::Function(5),
-            "F6" => Key::Function(6),
-            "F11" => Key::Function(11),
-            "BrowserBack" => Key::BrowserBack,
-            _ => Key::character(part),
-        };
-        if event.key == Key::Unknown {
-            return Err(format!("Unknown automation key {part:?}"));
-        }
-        return Ok(event);
-    }
-    Err("Missing automation key".into())
 }

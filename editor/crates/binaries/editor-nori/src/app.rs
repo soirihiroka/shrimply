@@ -44,6 +44,7 @@ use crate::cross_ui::{
     editor::{EditorSession, project_menu},
     launcher,
 };
+use crate::editor::layout::Divider;
 use crate::{
     editor::{Editor, Layout, Player, code::CodeId, expression::ResultText},
     gpu::Gpu,
@@ -52,7 +53,6 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use ika::gpu::canvas::Canvas;
-use nori::split::{Axis, Drag};
 use nori_signals::{Reaction, ReadSignal, Runtime, WriteSignal};
 use nori_ui::{Controls, Pointer, frame::FrameArena};
 use panko::{Color, Vec2};
@@ -711,24 +711,6 @@ impl Appearance {
     }
 }
 
-pub(crate) struct Divider {
-    panel: crate::editor::Panel,
-    axis: Axis,
-    drag: Drag,
-    original: f32,
-}
-
-impl Divider {
-    fn value<'a>(&self, editor: &'a mut Editor) -> &'a mut f32 {
-        use crate::editor::Panel;
-        match self.panel {
-            Panel::Inspector => &mut editor.view.inspector_width,
-            Panel::Timeline => &mut editor.view.timeline_fraction,
-            Panel::Scopes => &mut editor.scope_extent[self.axis.index()],
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct Property {
     pub target: shrimply_inspector_core::InspectorTarget,
@@ -801,6 +783,13 @@ impl Gesture {
     fn step_deadline(&self) -> Option<Instant> {
         match *self {
             Self::StepRepeat(_, at) => Some(at),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn divider(&self) -> Option<&Divider> {
+        match self {
+            Self::Divider(divider) => Some(divider),
             _ => None,
         }
     }
@@ -1407,7 +1396,11 @@ impl App {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        Some(editor.layout(self.logical_size(), self.header_style().height))
+        Some(editor.layout(
+            self.logical_size(),
+            self.header_style().height,
+            self.ui.gesture.divider(),
+        ))
     }
 
     fn is_loading(&self) -> bool {
@@ -2031,6 +2024,14 @@ impl App {
                 self.status = error;
                 redraw = true;
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(point) = self.ui.pointer.position
+            && self.ui.drag.target().is_some()
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.timeline.drop_inspection_changed()
+        {
+            redraw |= self.drag_inspector(point, false);
         }
         redraw |= self.poll_graph();
         redraw |= self.poll_export();

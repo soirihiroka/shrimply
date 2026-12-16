@@ -195,10 +195,6 @@ impl Resizable {
     }
 }
 
-pub fn hit_bounds_handle(pointer: Vec2, transform: Mat3, bounds: Rect) -> Option<BoundsHandle> {
-    Resizable::new(transform, bounds).hit(pointer)
-}
-
 pub fn bounds_handle_cursor(handle: BoundsHandle) -> Cursor {
     match handle {
         BoundsHandle::Top | BoundsHandle::Bottom => Cursor::ResizeVertical,

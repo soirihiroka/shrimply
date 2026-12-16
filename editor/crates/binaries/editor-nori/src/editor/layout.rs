@@ -1,7 +1,7 @@
 use super::*;
 use nori::{
     animation::{Instant, Timing, Transition, ease_out_cubic},
-    split::{Axis, Split},
+    split::{Axis, Drag, Split},
 };
 use nori_ui::ToolRail;
 use shrimply_components_nori::audio_meter;
@@ -42,8 +42,8 @@ impl Editor {
         let panels = &mut self.panels;
         let layout = self.panel_layout.get();
         let targets = [
-            (&mut panels.inspector, self.view.inspector_visible),
-            (&mut panels.timeline, self.view.timeline_visible),
+            (&mut panels.inspector, layout.inspector_visible),
+            (&mut panels.timeline, layout.timeline_visible),
             (&mut panels.scopes, self.scopes_visible),
             (&mut panels.tools, layout.timeline_tools_visible),
             (
@@ -95,6 +95,35 @@ pub enum Panel {
     Inspector,
     Timeline,
     Scopes,
+}
+
+/// Only the captured divider owns the preview. Canceling simply drops it.
+pub(crate) struct Divider {
+    pub panel: Panel,
+    pub split: Drag,
+    pub extent: Option<f32>,
+}
+
+impl Divider {
+    pub fn commit(self, editor: &mut Editor) -> Result<(), String> {
+        let Some(extent) = self.extent else {
+            return Ok(());
+        };
+        match self.panel {
+            Panel::Inspector => {
+                preferences::update_editor_layout(&editor.session.preferences, |v| {
+                    v.inspector_width = extent
+                })?;
+            }
+            Panel::Timeline => {
+                preferences::update_editor_layout(&editor.session.preferences, |v| {
+                    v.timeline_fraction = extent
+                })?;
+            }
+            Panel::Scopes => editor.scope_extent[self.split.axis.index()] = extent,
+        }
+        Ok(())
+    }
 }
 
 fn scope_size(axis: Axis, bounds: Rect, requested: f32) -> f32 {
@@ -190,8 +219,14 @@ pub fn transport_bounds(viewer: Rect) -> Rect {
 }
 
 impl Editor {
-    pub fn layout(&self, size: Vec2, header_height: f32) -> Layout {
-        let view = self.view;
+    pub fn layout(&self, size: Vec2, header_height: f32, divider: Option<&Divider>) -> Layout {
+        let view = self.panel_layout.get();
+        let extent = |panel, axis, fallback| {
+            divider
+                .filter(|d| d.panel == panel && d.split.axis == axis)
+                .and_then(|d| d.extent)
+                .unwrap_or(fallback)
+        };
         let body = if self.fullscreen {
             Rect::from_min_size(Vec2::ZERO, size)
         } else {
@@ -200,7 +235,8 @@ impl Editor {
         let panels = &self.panels;
         let timeline = (!self.fullscreen && panels.timeline.value() > 0.0).then(|| {
             let available = Axis::Vertical.available(body);
-            let expanded = (view.timeline_fraction * available)
+            let expanded = (extent(Panel::Timeline, Axis::Vertical, view.timeline_fraction)
+                * available)
                 .max(TIMELINE_MIN)
                 .min((available - PREVIEW_MIN).max(0.0));
             Split::reveal_trailing(
@@ -213,7 +249,11 @@ impl Editor {
         let top = timeline.as_ref().map_or(body, |split| split.leading);
         let inspector = (!self.fullscreen && panels.inspector.value() > 0.).then(|| {
             nori_ui::SplitView::new(INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH)
-                .width(view.inspector_width)
+                .width(extent(
+                    Panel::Inspector,
+                    Axis::Horizontal,
+                    view.inspector_width,
+                ))
                 .reveal(panels.inspector.value() as f32)
                 .resolve(top)
         });
@@ -235,7 +275,11 @@ impl Editor {
             } else {
                 Axis::Horizontal
             };
-            let extent = scope_size(axis, host, self.scope_extent[usize::from(stacked)]);
+            let extent = scope_size(
+                axis,
+                host,
+                extent(Panel::Scopes, axis, self.scope_extent[axis.index()]),
+            );
             Split::reveal_trailing(axis, host, extent, panels.scopes.value() as f32)
         });
         let host = scopes.as_ref().map_or(host, |split| split.leading);

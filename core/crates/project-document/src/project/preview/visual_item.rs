@@ -5,9 +5,9 @@ use panko_geometry::snap::{
 use shrimply_preview_provider_nori::{
     AxisFeatures, AxisGap, AxisSnapKind, BoundsHandle, Color, Cursor, CursorUpdate, Modifiers,
     PointerDrag, PointerInput, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink,
-    PreviewItemGeometry, PreviewProvider, PreviewTarget, PreviewViewport, Rect, SnapAxis,
-    SnapResult, TransformHandle, bounds_handle_position, draw_anchor, draw_bounds_handles,
-    draw_control_line, draw_control_rect, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
+    PreviewItemGeometry, PreviewProvider, PreviewTarget, PreviewViewport, Rect, Resizable,
+    SnapAxis, SnapResult, TransformHandle, bounds_handle_position, draw_anchor,
+    draw_bounds_handles, draw_control_line, draw_control_rect, draw_rotation_handle, hit_keypoint,
     math::{MIN_SCALE, resize_scale, uniform_factor},
     rotation_handle_segment, selection_color,
 };
@@ -243,7 +243,7 @@ impl DragPreview for TransformHandler {
             return Some(((TransformHandle::Rotate, self.geometry), Cursor::Grab));
         }
         if self.resize_editable(input.modifiers.ctrl)
-            && let Some(handle) = hit_bounds_handle(point, map, self.geometry.bounds)
+            && let Some(handle) = Resizable::new(map, self.geometry.bounds).hit(point)
         {
             return Some((
                 (TransformHandle::Resize(handle), self.geometry),

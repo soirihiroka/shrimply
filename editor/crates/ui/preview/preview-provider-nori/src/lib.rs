@@ -11,8 +11,8 @@ pub use controls::{
     BOUNDS_HANDLES, BoundsHandle, CONTROL_LINE_WIDTH, KEYPOINT_HIT_RADIUS, KEYPOINT_RADIUS,
     ROTATION_HANDLE_OFFSET, TransformHandle, bounds_handle_cursor, bounds_handle_position,
     draw_anchor, draw_bounds_handles, draw_control_line, draw_control_polyline, draw_control_rect,
-    draw_keypoint, draw_keypoints, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
-    rotation_handle_segment, selection_color, with_control_outline,
+    draw_keypoint, draw_keypoints, draw_rotation_handle, hit_keypoint, rotation_handle_segment,
+    selection_color, with_control_outline,
 };
 pub use drag::{Click, DragPreview, DragProvider, Gesture, edit_response, target_mut};
 pub use ika::gpu::canvas::Canvas as PreviewCanvas;

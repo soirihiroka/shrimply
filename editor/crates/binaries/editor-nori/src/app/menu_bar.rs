@@ -90,17 +90,20 @@ impl App {
             return;
         };
         let (editing, can_undo, can_redo, inspector_open, timeline_open) = match &self.screen {
-            Screen::Editor(editor) => (
-                true,
-                shrimply_project_document::project::can_undo(),
-                shrimply_project_document::project::can_redo(),
-                editor.view.inspector_visible,
-                editor.view.timeline_visible,
-            ),
+            Screen::Editor(editor) => {
+                let layout = editor.panel_layout.get();
+                (
+                    true,
+                    shrimply_project_document::project::can_undo(),
+                    shrimply_project_document::project::can_redo(),
+                    layout.inspector_visible,
+                    layout.timeline_visible,
+                )
+            }
             _ => (false, false, false, false, false),
         };
         let focus = self.shortcut_focus();
-        let accepts_text = matches!(focus, Scope::Text | Scope::Code);
+        let accepts_text = focus.chain().contains(&Scope::Text);
         let key = MenuBarKey {
             editing,
             can_undo,
@@ -185,7 +188,7 @@ impl App {
         ];
 
         let (cut, copy, paste) = match focus {
-            Scope::Text | Scope::Code => (
+            _ if accepts_text => (
                 Some(Shortcut::TEXT_CUT),
                 Shortcut::TEXT_COPY,
                 Some(Shortcut::TEXT_PASTE),

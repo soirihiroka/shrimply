@@ -106,6 +106,8 @@ pub enum PointerEvent<'a> {
         unit: ScrollUnit,
     },
     Begin(PointerInput),
+    /// `input.sample` is current. Coalesced samples are ordered oldest first
+    /// and may include the current sample as their final entry.
     Samples {
         input: PointerInput,
         samples: &'a [PointerSample],
@@ -154,15 +156,26 @@ pub struct PointerDrag<T> {
 }
 
 impl<T> PointerDrag<T> {
+    pub fn new(input: PointerInput, threshold: f32, state: T) -> Self {
+        Self {
+            button: input.button,
+            modifiers: input.modifiers,
+            origin: input.sample.position,
+            position: input.sample.position,
+            moved: false,
+            threshold,
+            state,
+        }
+    }
+
     pub fn delta(&self) -> Vec2 {
         self.position - self.origin
     }
 
-    pub fn update(&mut self, position: Vec2) -> bool {
+    pub fn update(&mut self, position: Vec2, samples: &[PointerSample]) -> bool {
         self.position = position;
-        if !self.moved && (position - self.origin).abs().max_element() > self.threshold {
-            self.moved = true;
-        }
+        let moved = |point| crate::math::dragged(self.origin, point, self.threshold);
+        self.moved = self.moved || moved(position) || samples.iter().any(|s| moved(s.position));
         self.moved
     }
 }
@@ -191,10 +204,6 @@ impl<T> PointerState<T> {
         self.drag.as_ref()
     }
 
-    pub fn drag_mut(&mut self) -> Option<&mut PointerDrag<T>> {
-        self.drag.as_mut()
-    }
-
     pub fn is_down(&self, button: PointerButton) -> bool {
         self.drag.as_ref().is_some_and(|d| d.button == button)
     }
@@ -215,30 +224,22 @@ impl<T> PointerState<T> {
         self.touch = input.tool == PointerTool::Touch;
     }
 
-    pub fn move_to(&mut self, input: PointerInput) {
+    pub fn move_to(&mut self, input: PointerInput, samples: &[PointerSample]) {
         self.update(input);
         if let Some(drag) = self.drag.as_mut() {
-            drag.update(input.sample.position);
+            drag.update(input.sample.position, samples);
         }
     }
 
     pub fn begin_drag(&mut self, input: PointerInput, threshold: f32, state: T) {
         self.update(input);
-        self.drag = Some(PointerDrag {
-            button: input.button,
-            modifiers: input.modifiers,
-            origin: input.sample.position,
-            position: input.sample.position,
-            moved: false,
-            threshold,
-            state,
-        });
+        self.drag = Some(PointerDrag::new(input, threshold, state));
     }
 
     pub fn end_drag(&mut self, input: PointerInput) -> Option<PointerDrag<T>> {
         self.update(input);
         let mut drag = self.drag.take_if(|d| d.button == input.button)?;
-        drag.update(input.sample.position);
+        drag.update(input.sample.position, &[]);
         Some(drag)
     }
 

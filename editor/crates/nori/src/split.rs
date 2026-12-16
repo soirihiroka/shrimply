@@ -60,7 +60,7 @@ impl Split {
 }
 
 pub struct Drag {
-    axis: Axis,
+    pub axis: Axis,
     offset: f32,
 }
 

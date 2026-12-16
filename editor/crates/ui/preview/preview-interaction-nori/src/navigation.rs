@@ -1,21 +1,14 @@
 use panko::Vec2;
 use shrimply_preview_provider_nori::{
-    Cursor, CursorUpdate, Key, KeyboardEvent, PointerButton, PointerEvent, PreviewResponse,
-    PreviewViewport, Rect, math,
+    Cursor, CursorUpdate, Key, KeyboardEvent, PointerButton, PointerDrag, PointerEvent,
+    PointerSample, PreviewResponse, PreviewViewport, Rect, math,
 };
 
 #[derive(Clone, Copy)]
 pub(crate) struct Navigation {
     zoom: f32,
     center: Vec2,
-    drag: Option<Drag>,
-}
-
-#[derive(Clone, Copy)]
-struct Drag {
-    origin: Vec2,
-    previous: Vec2,
-    moved: bool,
+    drag: Option<PointerDrag<()>>,
 }
 
 impl Default for Navigation {
@@ -72,28 +65,18 @@ impl Navigation {
                 if busy {
                     return Some(PreviewResponse::IGNORED);
                 }
-                let p = input.sample.position;
-                self.drag.get_or_insert(Drag {
-                    origin: p,
-                    previous: p,
-                    moved: false,
+                self.drag.get_or_insert_with(|| {
+                    PointerDrag::new(input, math::PREVIEW_DRAG_THRESHOLD, ())
                 });
             }
             PointerEvent::Hover(input) if self.active() => {
-                self.pan(fit, bounds, input.sample.position)
+                self.pan(fit, bounds, input.sample.position, &[])
             }
-            PointerEvent::Samples { input, samples }
-                if self.active() && input.button == PointerButton::Middle =>
-            {
-                if let Some(d) = &mut self.drag {
-                    d.moved |= samples
-                        .iter()
-                        .any(|s| math::preview_dragged(d.origin, s.position));
-                }
-                self.pan(fit, bounds, input.sample.position);
+            PointerEvent::Samples { input, samples } if self.active() => {
+                self.pan(fit, bounds, input.sample.position, samples);
             }
             PointerEvent::End(input) if self.active() && input.button == PointerButton::Middle => {
-                self.pan(fit, bounds, input.sample.position);
+                self.pan(fit, bounds, input.sample.position, &[]);
                 if self.drag.take().is_some_and(|d| !d.moved) {
                     self.reset();
                 }
@@ -167,16 +150,16 @@ impl Navigation {
         self.set_center(fit, bounds, rect);
     }
 
-    fn pan(&mut self, fit: Rect, bounds: Rect, pos: Vec2) {
-        let Some(mut d) = self.drag else { return };
-        d.moved |= math::preview_dragged(d.origin, pos);
-        if d.moved {
-            if self.zoom > math::MIN_PREVIEW_ZOOM {
-                let rect = self.content_rect(fit, bounds).translated(pos - d.previous);
-                self.set_center(fit, bounds, rect);
-            }
-            d.previous = pos;
+    fn pan(&mut self, fit: Rect, bounds: Rect, pos: Vec2, samples: &[PointerSample]) {
+        let Some(drag) = &mut self.drag else { return };
+        let previous = if drag.moved {
+            drag.position
+        } else {
+            drag.origin
+        };
+        if drag.update(pos, samples) && self.zoom > math::MIN_PREVIEW_ZOOM {
+            let rect = self.content_rect(fit, bounds).translated(pos - previous);
+            self.set_center(fit, bounds, rect);
         }
-        self.drag = Some(d);
     }
 }

@@ -7,7 +7,6 @@ pub(super) struct DropPreview {
     files: BinFiles,
     asset: project::Asset,
     kind: import::FileKind,
-    point: Vec2,
     inspection: Option<ProjectFileInspection>,
 }
 
@@ -27,13 +26,12 @@ impl Scene {
             .as_mut()
             .filter(|p| &p.files == files)
         {
-            preview.point = point;
             if let Some(inspection) = &mut preview.inspection {
                 inspection.poll();
             }
         } else {
             self.clear_drop_preview();
-            self.external.drop_preview = self.begin_drop_preview(files, point);
+            self.external.drop_preview = self.begin_drop_preview(files);
         }
         self.refresh_drop_preview(placement)
     }
@@ -49,7 +47,7 @@ impl Scene {
             .inspection
     }
 
-    fn begin_drop_preview(&self, files: &BinFiles, point: Vec2) -> Option<DropPreview> {
+    fn begin_drop_preview(&self, files: &BinFiles) -> Option<DropPreview> {
         let project = self.project.borrow();
         let indexed;
         let project = if files.paths().any(|path| {
@@ -103,34 +101,19 @@ impl Scene {
             files: files.clone(),
             asset,
             kind,
-            point,
             inspection,
         })
     }
 
-    pub(super) fn poll_drop_preview(&mut self) -> bool {
-        let Some(drop) = self.external.drop_preview.as_mut() else {
-            return false;
-        };
-        if !drop.files.is_current() {
-            self.clear_drop_preview();
-            return true;
-        }
-        if self.import_preview.is_none()
-            || !drop
-                .inspection
-                .as_mut()
-                .is_some_and(ProjectFileInspection::poll)
-        {
-            return false;
-        }
-        let point = drop.point;
-        if let Some(placement) = self.external_drop_placement(point) {
-            self.refresh_drop_preview(placement);
-        } else {
-            self.hide_drop_preview();
-        }
-        true
+    /// A completed inspection can revoke acceptance without pointer motion.
+    pub fn drop_inspection_changed(&mut self) -> bool {
+        self.external.drop_preview.as_mut().is_some_and(|drop| {
+            !drop.files.is_current()
+                || drop
+                    .inspection
+                    .as_mut()
+                    .is_some_and(ProjectFileInspection::poll)
+        })
     }
 
     fn refresh_drop_preview(&mut self, placement: Placement) -> bool {

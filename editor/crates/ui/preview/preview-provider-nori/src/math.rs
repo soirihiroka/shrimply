@@ -81,10 +81,6 @@ pub fn preview_center(rect: Rect, bounds: Rect) -> Vec2 {
     (bounds.center() - rect.min) / rect.size()
 }
 
-pub fn preview_dragged(origin: Vec2, position: Vec2) -> bool {
-    origin.distance_squared(position) >= PREVIEW_DRAG_THRESHOLD * PREVIEW_DRAG_THRESHOLD
-}
-
 pub fn preview_zoom(zoom: f32, steps: f32) -> f32 {
     (zoom * PREVIEW_ZOOM_PER_STEP.powf(-steps)).clamp(MIN_PREVIEW_ZOOM, MAX_PREVIEW_ZOOM)
 }

@@ -114,8 +114,12 @@ impl SliderDrag {
 /// Separate an intentional drag from finger jitter while allowing a second
 /// contact to claim the gesture before any single-pointer edit begins.
 pub fn touch_dragged(origin: Vec2, point: Vec2) -> bool {
-    let slop = crate::touch_slop();
-    origin.distance_squared(point) >= slop * slop
+    dragged(origin, point, crate::touch_slop())
+}
+
+pub(super) fn dragged(origin: Vec2, point: Vec2, threshold: f32) -> bool {
+    let distance = origin.distance_squared(point);
+    distance > 0. && distance >= threshold * threshold
 }
 
 /// Centroid and RMS diameter keep pinch scaling independent of contact order.

@@ -44,9 +44,8 @@ pub struct Editor {
     pub session: EditorSession,
     pub timeline: Scene,
     pub inspector: InspectorController,
-    pub view: EditorLayout,
     pub render_prefs: ReadSignal<preferences::PreferencesSnapshot>,
-    panel_layout: Memo<EditorLayout>,
+    pub panel_layout: Memo<EditorLayout>,
     pub(crate) graph_snap_radius: Memo<Option<u32>>,
     pub fullscreen: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -352,7 +351,6 @@ impl Editor {
             guides,
             panels: layout::Panels::new(view),
             session,
-            view,
             rail_visible,
             meter: AudioMeter::default(),
             scope_surface: Default::default(),
@@ -439,10 +437,7 @@ impl Editor {
             self.invalidate_document.update(|n| n + 1);
             redraw = true;
         }
-        redraw |= match bounds.tracks {
-            Some(bounds) => self.timeline.needs_redraw(bounds.size()),
-            None => self.timeline.update_media(),
-        };
+        redraw |= self.timeline.poll(bounds.tracks.map(Rect::size));
         (
             redraw,
             update
@@ -494,14 +489,8 @@ impl Editor {
             }
         }
         let imported = self.inspector.poll_bin_import();
-        redraw |= imported.is_some()
-            || state.playing
-            || self.surface.frame_pending()
-            || self.timeline.poll_external_content();
-        // The desktop scene is drawn directly and has no external event consumer.
-        drop(self.timeline.drain_external_import_events());
-        // Keep the originals after a lossless remux.
-        while self.timeline.take_source_deletion().is_some() {}
+        redraw |= imported.is_some() || state.playing || self.surface.frame_pending();
+        redraw |= self.timeline.poll_external_content();
         (
             redraw,
             imported
@@ -659,7 +648,7 @@ impl Editor {
     }
 
     pub fn focus_inspector_at(&mut self, point: Vec2) -> bool {
-        if !self.view.inspector_visible || self.fullscreen {
+        if !self.panel_layout.get().inspector_visible || self.fullscreen {
             return false;
         }
         let Some((_, focus)) = self
@@ -708,17 +697,6 @@ impl Editor {
         self.document = Rc::new(document);
         self.filter_files();
         changed
-    }
-
-    pub fn save_view(&mut self) -> Result<(), String> {
-        let view = self.view;
-        self.view = preferences::update_editor_layout(&self.session.preferences, |saved| {
-            saved.inspector_visible = view.inspector_visible;
-            saved.timeline_visible = view.timeline_visible;
-            saved.inspector_width = view.inspector_width;
-            saved.timeline_fraction = view.timeline_fraction;
-        })?;
-        Ok(())
     }
 
     pub fn begin_preview_text_edit(

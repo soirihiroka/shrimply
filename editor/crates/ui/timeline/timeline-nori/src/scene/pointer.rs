@@ -237,6 +237,7 @@ pub(super) fn on_release(runtime: &mut Scene, drag: PointerDrag<bool>) {
             update_pointer_action(drag, &project_rc.borrow(), runtime, viewport);
             let double_click = drag.state;
             if double_click
+                && !drag.moved
                 && runtime.scrollbar_at(pos).is_none()
                 && let Some((key, duration)) = insert_caption_on_double_click(runtime, pos)
             {

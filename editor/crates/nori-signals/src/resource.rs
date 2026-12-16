@@ -40,7 +40,7 @@ impl Runtime {
         let runtime = self.clone();
         let load = Rc::new(load);
         let mut active = None;
-        let node = self.node(true, move || {
+        let node = self.node(super::Phase::Resource, move || {
             let key = source();
             if active.as_ref().is_some_and(|(last, _, _)| *last == key) {
                 return None;

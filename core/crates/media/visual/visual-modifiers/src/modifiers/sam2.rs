@@ -15,7 +15,7 @@ use super::preview;
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
     Color, DragProvider, Gesture, PointerButton, PreviewBuilder, PreviewProvider, PreviewTarget,
-    Rect, Resizable,
+    Rect, Resizable, math::inverse_point,
 };
 
 #[shrimply_property_model::model_enum(display)]
@@ -55,7 +55,7 @@ impl Sam2Point {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sam2Box {
     #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
@@ -64,9 +64,9 @@ pub struct Sam2Box {
 }
 
 impl Sam2Box {
-    pub fn new(a: Vec2, b: Vec2) -> Self {
+    fn from_corners(id: Uuid, a: Vec2, b: Vec2) -> Self {
         Self {
-            id: Uuid::new_v4(),
+            id,
             min: a.min(b).clamp(Vec2::ZERO, Vec2::ONE),
             max: a.max(b).clamp(Vec2::ZERO, Vec2::ONE),
         }
@@ -133,16 +133,7 @@ impl VisitTimelines for Sam2Modifier {
         self.softness.visit_timelines_mut(v);
         if let Some(box_prompt) = &mut self.box_prompt {
             v.visit_id(&mut box_prompt.id);
-            let min = box_prompt
-                .min
-                .min(box_prompt.max)
-                .clamp(Vec2::ZERO, Vec2::ONE);
-            let max = box_prompt
-                .min
-                .max(box_prompt.max)
-                .clamp(Vec2::ZERO, Vec2::ONE);
-            box_prompt.min = min;
-            box_prompt.max = max;
+            *box_prompt = Sam2Box::from_corners(box_prompt.id, box_prompt.min, box_prompt.max);
         }
     }
 }
@@ -171,65 +162,55 @@ impl Sam2Modifier {
         builder: &impl PreviewBuilder,
     ) -> Option<Box<dyn PreviewProvider>> {
         use std::{cell::Cell, rc::Rc};
-        let bounds = Rc::new(Cell::new(
-            self.box_prompt.map(|b| Rect::from_min_max(b.min, b.max)),
-        ));
-        let creating = bounds.clone();
-        let (mut overlay, map) = preview::canvas_overlay(target, builder, move |origin, input| {
-            let bounds = creating.clone();
-            let id = Uuid::new_v4();
+        let current = Rc::new(Cell::new(self.box_prompt));
+        let prompt = current.clone();
+        let resize = move |view: Resizable, handle, id: Uuid| {
+            let prompt = prompt.clone();
             Gesture::drag(move |m: &mut Self, _, context, screen| {
-                let viewport = context.viewport();
-                let point = viewport.screen_point_to_canvas(screen) / viewport.canvas_size;
-                if !point.is_finite() {
+                let Some(local) = inverse_point(view.map, screen) else {
+                    return false;
+                };
+                let rect = view.resized(handle, local);
+                let next = Sam2Box::from_corners(id, rect.min, rect.max);
+                if m.box_prompt == Some(next) {
                     return false;
                 }
-                let point = point.clamp(Vec2::ZERO, Vec2::ONE);
-                let rect = Rect::from_min_max(origin.min(point), origin.max(point));
-                m.box_prompt = Some(Sam2Box {
-                    id,
-                    min: rect.min,
-                    max: rect.max,
-                });
-                bounds.set(Some(rect));
-                m.seed_position.get_or_insert(context.timeline_position());
+                if m.box_prompt.is_none_or(|b| b.id != id) {
+                    m.seed_position.get_or_insert(context.timeline_position());
+                }
+                m.box_prompt = Some(next);
+                prompt.set(m.box_prompt);
                 true
             })
-            .on_click(move |m, time| {
-                let label = if input.button == PointerButton::Secondary || input.modifiers.ctrl {
-                    Sam2PointLabel::Background
-                } else {
-                    Sam2PointLabel::Foreground
-                };
-                m.points.push(Sam2Point::new(origin, label));
-                m.seed_position.get_or_insert(time);
-                true
-            })
-        })?;
+        };
+        let create = resize.clone();
+        let (mut overlay, map) =
+            preview::canvas_overlay(target, builder, move |origin, input, map| {
+                let view = Resizable::new(map, Rect::from_min_max(origin, origin));
+                create(view, preview::Handle::BottomRight, Uuid::new_v4()).on_click(
+                    move |m, time| {
+                        let label =
+                            if input.button == PointerButton::Secondary || input.modifiers.ctrl {
+                                Sam2PointLabel::Background
+                            } else {
+                                Sam2PointLabel::Foreground
+                            };
+                        m.points.push(Sam2Point::new(origin, label));
+                        m.seed_position.get_or_insert(time);
+                        true
+                    },
+                )
+            })?;
         overlay.accept =
             |button| matches!(button, PointerButton::Primary | PointerButton::Secondary);
-        let current = bounds.clone();
+        let draw = current.clone();
         overlay.resizable(
-            move || Some(Resizable::new(map, current.get()?).corners()),
-            preview::selection_color,
-            move |view, handle| {
-                let bounds = bounds.clone();
-                Gesture::drag(move |m: &mut Self, _, _, screen| {
-                    let Some(local) = preview::normalized_point(map, Vec2::ONE, screen) else {
-                        return false;
-                    };
-                    let rect = view.resized(handle, local);
-                    let rect = Rect::from_min_max(rect.min.min(rect.max), rect.min.max(rect.max));
-                    if bounds.get() == Some(rect) {
-                        return false;
-                    }
-                    let prompt = m.box_prompt.as_mut().expect("captured box");
-                    prompt.min = rect.min;
-                    prompt.max = rect.max;
-                    bounds.set(Some(rect));
-                    true
-                })
+            move || {
+                let b = draw.get()?;
+                Some(Resizable::new(map, Rect::from_min_max(b.min, b.max)).corners())
             },
+            preview::selection_color,
+            move |view, handle| resize(view, handle, current.get().expect("hit box").id),
         );
         for point in &self.points {
             let id = point.id;

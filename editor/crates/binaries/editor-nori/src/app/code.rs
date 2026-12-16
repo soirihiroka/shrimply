@@ -1,7 +1,7 @@
 use super::shortcuts::register;
 use super::*;
 use crate::editor::code::CodeField;
-use ebi_editor::{Command, utf16_at_byte};
+use ebi_editor::{Command, FindAction, FindOption, utf16_at_byte};
 use nori::input::shortcut::Handler::Sync;
 use nori::input::{Key, KeyboardEvent, PointerInput, PointerTool, TouchPhase};
 use shrimply_inspector_core::CategoryIcon;
@@ -22,6 +22,12 @@ register! { Code {
     }));
     CODE_FOLD ("code-fold", "Fold"): ["Primary+[", "Primary+{"] => Sync(|app, _| app.code_command(Command::Fold));
     CODE_UNFOLD ("code-unfold", "Unfold"): ["Primary+]", "Primary+}"] => Sync(|app, _| app.code_command(Command::Unfold));
+}}
+
+register! { CodeFind {
+    FIND_CASE ("code-find-case", "Match case"): ["Alt+C"] once => Sync(|app, _| app.toggle_find(FindOption::CaseSensitive));
+    FIND_WORD ("code-find-word", "Match whole word"): ["Alt+W"] once => Sync(|app, _| app.toggle_find(FindOption::WholeWord));
+    FIND_REGEX ("code-find-regex", "Use regular expression"): ["Alt+R"] once => Sync(|app, _| app.toggle_find(FindOption::Regex));
 }}
 
 impl Editor {
@@ -118,7 +124,7 @@ impl App {
             .document
             .categories
             .get(self.inspector_tab)
-            .filter(|_| editor.view.inspector_visible && !editor.fullscreen)
+            .filter(|_| editor.panel_layout.get().inspector_visible && !editor.fullscreen)
             .map(|tab| tab.icon);
         if let Err(error) = editor.sync_controls(tab.map(|_| self.inspector_tab)) {
             let _ = proxy.send_event(Event::ReportError(error));
@@ -194,11 +200,10 @@ impl App {
         let Some(Action::Code(id)) = self.ui.controls.focused() else {
             return None;
         };
-        if self
-            .ui
-            .dialog
-            .as_ref()
-            .is_some_and(|d| d.expression.as_ref().map(|v| CodeId::Expression(v.index)) != Some(id))
+        if self.ui.dropdown.is_some()
+            || self.ui.dialog.as_ref().is_some_and(|d| {
+                d.expression.as_ref().map(|v| CodeId::Expression(v.index)) != Some(id)
+            })
         {
             return None;
         }
@@ -206,7 +211,7 @@ impl App {
     }
 
     pub(super) fn code_focused(&self) -> bool {
-        self.ui.dropdown.is_none() && self.focused_code().is_some()
+        self.focused_code().is_some()
     }
 
     pub(super) fn edit_code(&mut self, edit: impl FnOnce(&mut CodeField)) {
@@ -240,6 +245,12 @@ impl App {
                 Ime::Preedit(..) | Ime::Disabled => editor.cancel_composition(),
                 Ime::Enabled => {}
             }
+        });
+    }
+
+    fn toggle_find(&mut self, option: FindOption) {
+        self.edit_code(|draft| {
+            draft.editor.find_action(FindAction::Toggle { option });
         });
     }
 

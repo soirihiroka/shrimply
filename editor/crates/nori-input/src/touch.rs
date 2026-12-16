@@ -413,10 +413,17 @@ impl TouchInput {
                     if !pressed {
                         actions.push(TouchAction::Press(origin));
                     }
+                    let end = released
+                        .filter(|(released, _)| *released == id)
+                        .map_or(point, |(_, point)| point);
+                    // A deferred tap stays at its press position. A drag may
+                    // cross the movement threshold for the first time on lift.
                     actions.push(TouchAction::Release(
-                        released
-                            .filter(|(released, _)| *released == id)
-                            .map_or(point, |(_, point)| point),
+                        if !pressed && !touch_dragged(origin, end) {
+                            origin
+                        } else {
+                            end
+                        },
                     ));
                 }
             }

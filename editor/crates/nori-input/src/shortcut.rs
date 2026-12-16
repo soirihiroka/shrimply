@@ -132,7 +132,9 @@ impl fmt::Display for Chord {
     }
 }
 
-impl FromStr for Chord {
+/// Parse a physical or portable modifier name and preserve the event's key as
+/// entered. Chord normalization only applies when resolving a binding.
+impl FromStr for KeyboardEvent {
     type Err = ();
 
     fn from_str(mut value: &str) -> Result<Self, Self::Err> {
@@ -148,6 +150,8 @@ impl FromStr for Chord {
                 }
                 "Primary" => modifiers.ctrl = true,
                 "Secondary" => modifiers.meta = true,
+                "Ctrl" => modifiers.ctrl = true,
+                "Meta" => modifiers.meta = true,
                 "Alt" => modifiers.alt = true,
                 "Shift" => modifiers.shift = true,
                 _ => break,
@@ -157,11 +161,37 @@ impl FromStr for Chord {
         let key = if let Some(&(key, _)) = NAMED_KEYS.iter().find(|&&(_, name)| name == value) {
             key
         } else if let Some(n) = value.strip_prefix('F').filter(|n| !n.is_empty()) {
-            Key::Function(n.parse().map_err(|_| ())?)
+            match n.parse() {
+                Ok(n @ 1..=24) => Key::Function(n),
+                _ => return Err(()),
+            }
         } else {
-            Key::character(value)
+            match value {
+                "Enter" => Key::Enter,
+                "Escape" => Key::Escape,
+                "Tab" => Key::Tab,
+                "BrowserBack" => Key::BrowserBack,
+                "PageUp" => Key::PageUp,
+                "PageDown" => Key::PageDown,
+                _ => match Key::character(value) {
+                    Key::Unknown => return Err(()),
+                    key => key,
+                },
+            }
         };
-        Self::new(key, modifiers).ok_or(())
+        Ok(Self {
+            key,
+            modifiers,
+            ..Default::default()
+        })
+    }
+}
+
+impl FromStr for Chord {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::from_event(value.parse()?).ok_or(())
     }
 }
 

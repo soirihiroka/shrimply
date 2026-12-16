@@ -1275,13 +1275,15 @@ fn hit_stroke_transform_handle(m: PaintMapping, point: Vec2) -> Option<StrokeTra
             .unwrap_or(m.stroke.rotation_degrees);
         return Some(StrokeTransformDrag::Rotate { start_angle });
     }
-    preview::hit_bounds_handle(point, m.raw_to_screen, m.bounds()).map(|h| {
-        let (x, y) = h.axes();
-        StrokeTransformDrag::Scale {
-            x: x != 0,
-            y: y != 0,
-        }
-    })
+    preview::Resizable::new(m.raw_to_screen, m.bounds())
+        .hit(point)
+        .map(|h| {
+            let (x, y) = h.axes();
+            StrokeTransformDrag::Scale {
+                x: x != 0,
+                y: y != 0,
+            }
+        })
 }
 
 fn stroke_diameter(options: ResolvedPaintStrokeOptions, scale: f32, pressure: Option<f32>) -> f32 {

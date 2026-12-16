@@ -84,7 +84,7 @@ impl TransparentFillModifier {
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
     ) -> Option<Box<dyn PreviewProvider>> {
-        let (mut overlay, map) = preview::canvas_overlay(target, builder, |position, _| {
+        let (mut overlay, map) = preview::canvas_overlay(target, builder, |position, _, _| {
             Gesture::press(move |m: &mut Self, _| {
                 m.points.push(TransparentFillPoint {
                     id: Uuid::new_v4(),

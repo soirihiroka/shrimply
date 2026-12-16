@@ -7,6 +7,7 @@ use nori::input::{
     PointerInput, ScrollUnit, SliderMove, TouchChange, TouchPhase as Phase, TransformGesture,
     scroll::ScrollEvent,
 };
+use nori::split::Axis;
 use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
 use shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK;
 use winit::{
@@ -261,12 +262,13 @@ impl App {
             self.set_cursor(cursor);
             return;
         }
-        if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref())
-            && let Gesture::Divider(drag) = &self.ui.gesture
-        {
-            if let Some(split) = layout.handle(drag.panel).filter(|s| s.axis == drag.axis) {
-                let leading = drag.drag.position(split.bounds(), position);
-                *drag.value(editor) = layout.position(drag.panel, split, leading);
+        if let (Some(layout), Gesture::Divider(drag)) = (layout.as_ref(), &mut self.ui.gesture) {
+            if let Some(split) = layout
+                .handle(drag.panel)
+                .filter(|s| s.axis == drag.split.axis)
+            {
+                let leading = drag.split.position(split.bounds(), position);
+                drag.extent = Some(layout.position(drag.panel, split, leading));
             }
             return;
         }
@@ -420,14 +422,8 @@ impl App {
             list.end_drag();
         }
         self.finish_trackpad(true);
-        match std::mem::take(&mut self.ui.gesture) {
-            Gesture::Seek(mut seek) => seek.flush(),
-            Gesture::Divider(divider) => {
-                if let Screen::Editor(editor) = &mut self.screen {
-                    *divider.value(editor) = divider.original;
-                }
-            }
-            _ => {}
+        if let Gesture::Seek(mut seek) = std::mem::take(&mut self.ui.gesture) {
+            seek.flush();
         }
         if self.ui.presenter.is_some() {
             return;
@@ -484,10 +480,8 @@ impl App {
                     let Gesture::Divider(divider) = std::mem::take(&mut self.ui.gesture) else {
                         unreachable!()
                     };
-                    if divider.panel != crate::editor::Panel::Scopes
-                        && let Screen::Editor(editor) = &mut self.screen
-                    {
-                        let res = editor.save_view();
+                    if let Screen::Editor(editor) = &mut self.screen {
+                        let res = divider.commit(editor);
                         self.report_err(res);
                     }
                     return;
@@ -689,18 +683,12 @@ impl App {
             {
                 self.finish_edit(true);
             }
-            if primary
-                && let Some((panel, split)) = layout.handle_at(position)
-                && let Screen::Editor(editor) = &mut self.screen
-            {
-                let mut divider = Divider {
+            if primary && let Some((panel, split)) = layout.handle_at(position) {
+                self.ui.gesture = Gesture::Divider(Divider {
                     panel,
-                    axis: split.axis,
-                    drag: split.begin_drag(position),
-                    original: 0.,
-                };
-                divider.original = *divider.value(editor);
-                self.ui.gesture = Gesture::Divider(divider);
+                    split: split.begin_drag(position),
+                    extent: None,
+                });
                 return;
             }
             if let Some(split) = &layout.inspector {
@@ -1482,10 +1470,13 @@ impl App {
                 return false;
             }
             self.cancel_touch_scroll();
-            let canvas = self.layout().and_then(|layout| {
-                if !self.ui.no_overlay() {
-                    return None;
-                }
+            let layout = self.layout().filter(|_| self.ui.no_overlay());
+            // The divider overlaps both panes and gets the same priority as on mouse down.
+            let divider = owner.is_none()
+                && layout
+                    .as_ref()
+                    .is_some_and(|l| l.handle_at(point).is_some());
+            let canvas = layout.filter(|_| !divider).and_then(|layout| {
                 if owner.is_none()
                     && self
                         .ui
@@ -1512,7 +1503,8 @@ impl App {
                 }
                 owner = Some(pane);
                 self.pane_focus = Some(pane);
-            } else if (self.projects_at(point)
+            } else if !divider
+                && (self.projects_at(point)
                 || self.scroll_axes(point).is_some()
                 // A short sheet has no scrollbar. Its surface still owns a downward drag.
                 || self.ui.dropdown.as_ref().is_some_and(|popup| {
@@ -1751,10 +1743,10 @@ impl App {
         if let Some(command) = command
             && match focus {
                 Scope::Graph | Scope::Paint => true,
-                Scope::Text | Scope::Code => {
-                    matches!(command.entry().scope, Scope::Text | Scope::Code)
+                _ if focus.chain().contains(&Scope::Text) => {
+                    command.entry().scope != Scope::Editor
                         || matches!(command, Command::UNDO | Command::REDO)
-                        || focus == Scope::Code
+                        || focus.chain().contains(&Scope::Code)
                             && (self.ui.no_overlay() || command == Command::SAVE)
                 }
                 _ => false,
@@ -2208,12 +2200,15 @@ impl App {
     }
 
     pub(super) fn shortcut_focus(&self) -> Scope {
-        if self.accepts_text() {
-            return if self.code_focused() {
-                Scope::Code
+        if let Some(code) = self.focused_code() {
+            return if code.editor.find_focused() {
+                Scope::CodeFind
             } else {
-                Scope::Text
+                Scope::Code
             };
+        }
+        if self.accepts_text() {
+            return Scope::Text;
         }
         if self.is_revision() {
             return Scope::Playback;

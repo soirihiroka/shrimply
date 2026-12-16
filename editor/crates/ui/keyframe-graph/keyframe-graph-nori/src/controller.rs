@@ -178,33 +178,21 @@ impl GraphViewState {
     }
 }
 
-#[derive(Clone, Copy)]
-struct GraphSelectionBox {
-    start_x: f64,
-    start_y: f64,
-    end_x: f64,
-    end_y: f64,
-    add_to_selection: bool,
-}
-
-impl GraphSelectionBox {
-    fn bounds(self) -> (f64, f64, f64, f64) {
-        (
-            self.start_x.min(self.end_x),
-            self.start_x.max(self.end_x),
-            self.start_y.min(self.end_y),
-            self.start_y.max(self.end_y),
-        )
-    }
-}
-
-#[derive(Clone, Copy)]
 enum ActiveDrag {
     Point(Time),
     Cursor,
-    SelectBox(Option<GraphSelectionBox>),
-    Scrollbar { start_x: f64 },
-    Pan { start_x: f64, start_scroll: f64 },
+    SelectBox {
+        origin: Vec2,
+        bounds: Rect,
+        initial: Box<[Time]>,
+    },
+    Scrollbar {
+        start_x: f64,
+    },
+    Pan {
+        start_x: f64,
+        start_scroll: f64,
+    },
 }
 
 use shrimply_components_nori::EdgeOverscroll as GraphOverscroll;
@@ -294,16 +282,14 @@ impl FrameGraphState {
         let frame = self.scrollbar.frame(base_sb, self.pointer);
         let overscroll = GraphOverscroll::sample(&mut self.overscroll);
         draw_state(self, painter, plot, height, frame, overscroll, theme);
-        if let Some(ActiveDrag::SelectBox(Some(sb))) = self.active_drag {
-            let (l, r, t, b) = sb.bounds();
-            let (t, b) = (
-                t.clamp(CURSOR_LANE_HEIGHT, content_height),
-                b.clamp(CURSOR_LANE_HEIGHT, content_height),
-            );
-            if r > l && b > t {
+        if let Some(ActiveDrag::SelectBox { bounds, .. }) = &self.active_drag {
+            let mut bounds = *bounds;
+            bounds.min.y = bounds.min.y.max(CURSOR_LANE_HEIGHT as f32);
+            bounds.max.y = bounds.max.y.min(content_height as f32);
+            if bounds.max.cmpgt(bounds.min).all() {
                 shrimply_components_nori::theme::draw_selection_rect(
                     painter,
-                    Rect::from_xywh(l as f32, t as f32, (r - l) as f32, (b - t) as f32),
+                    bounds,
                     theme.colors.accent_bg,
                 );
             }
@@ -482,20 +468,17 @@ impl FrameGraphState {
             self.active_drag = Some(ActiveDrag::Point(time));
             return Vec::new();
         }
-        let sb = (y < content_height).then(|| {
+        self.active_drag = (y < content_height).then(|| {
             if !modifiers.primary() {
                 self.selected_keys.clear();
                 self.focused_key = None;
             }
-            GraphSelectionBox {
-                start_x: x,
-                start_y: y,
-                end_x: x,
-                end_y: y,
-                add_to_selection: modifiers.primary(),
+            ActiveDrag::SelectBox {
+                origin: local,
+                bounds: Rect::from_min_max(local, local),
+                initial: self.selected_keys.as_slice().into(),
             }
         });
-        self.active_drag = Some(ActiveDrag::SelectBox(sb));
         Vec::new()
     }
 
@@ -504,13 +487,14 @@ impl FrameGraphState {
         self.pointer = Some(local);
         let [x, y] = local.to_array().map(f64::from);
         let [width, height] = self.bounds.size().to_array().map(f64::from);
-        let Some(drag) = self.active_drag else {
+        let Some(drag) = &mut self.active_drag else {
             return Vec::new();
         };
         match drag {
             ActiveDrag::Scrollbar { start_x } => {
+                let delta = x - *start_x;
                 if self.scrollbar(width, height).is_some() {
-                    self.apply_scroll_callback(width, |sb, set| sb.drag_by(x - start_x, set));
+                    self.apply_scroll_callback(width, |sb, set| sb.drag_by(delta, set));
                 }
                 Vec::new()
             }
@@ -518,35 +502,32 @@ impl FrameGraphState {
                 start_x,
                 start_scroll,
             } => {
-                self.set_scroll(
-                    width,
-                    start_scroll - self.view.seconds_per_pixel * (x - start_x),
-                );
+                let scroll = *start_scroll - self.view.seconds_per_pixel * (x - *start_x);
+                self.set_scroll(width, scroll);
                 Vec::new()
             }
             ActiveDrag::Cursor => self.drag_cursor(x, width),
-            ActiveDrag::SelectBox(Some(mut sb)) => {
-                (sb.end_x, sb.end_y) = (x, y);
+            ActiveDrag::SelectBox {
+                origin,
+                bounds,
+                initial,
+            } => {
+                *bounds = Rect::from_min_max(origin.min(local), origin.max(local));
+                let area = *bounds;
+                self.selected_keys.clear();
+                self.selected_keys.extend_from_slice(initial);
                 let plot = self.plot(width, graph_content_height(height));
-                let (l, r, t, b) = sb.bounds();
-                let mut selected = if sb.add_to_selection {
-                    self.selected_keys.clone()
-                } else {
-                    Vec::new()
-                };
                 plot.for_each_keyframe(&self.graph, |time, pos| {
-                    if (l..=r).contains(&pos.x) && (t..=b).contains(&pos.y) {
-                        selected.push(time);
+                    if area.contains(pos.as_vec2()) {
+                        self.selected_keys.push(time);
                     }
                 });
-                sort_dedup_times(&mut selected);
-                let focused = selected.last().copied();
-                self.set_selection(selected, focused);
-                self.active_drag = Some(ActiveDrag::SelectBox(Some(sb)));
+                sort_dedup_times(&mut self.selected_keys);
+                self.focused_key = self.selected_keys.last().copied();
                 Vec::new()
             }
-            ActiveDrag::SelectBox(None) => Vec::new(),
             ActiveDrag::Point(focus_time) => {
+                let focus_time = *focus_time;
                 let plot = self.plot(width, graph_content_height(height));
                 let is_step = matches!(self.graph, KeyframeGraph::Step { .. });
                 let px = if is_step {
@@ -601,8 +582,13 @@ impl FrameGraphState {
         let edited = matches!(self.active_drag, Some(ActiveDrag::Point(_)));
         self.scrollbar.end_drag();
         self.active_drag = None;
-        self.pending_move = None;
-        self.retain_valid_selection();
+        // A release may itself emit KeysMoved. Keep its snapshot until the model replies.
+        if cancelled {
+            self.pending_move = None;
+        }
+        if self.pending_move.is_none() {
+            self.retain_valid_selection();
+        }
         if cancelled {
             let mut actions = vec![FrameGraphAction::EditCancelled];
             if let Some(time) = self.touch_playhead.take() {
@@ -1017,9 +1003,9 @@ fn plan_point_moves(
     };
     let min_t = active.iter().min().copied().unwrap_or(focus_time);
     let max_t = active.iter().max().copied().unwrap_or(focus_time);
-    let delta = (requested_time.as_secs_f64() - focus_time.as_secs_f64()).clamp(
-        item_range.0.as_secs_f64() - min_t.as_secs_f64(),
-        item_range.1.as_secs_f64() - max_t.as_secs_f64(),
+    let delta = requested_time.signed_sub(focus_time).clamp(
+        item_range.0.signed_sub(min_t),
+        item_range.1.signed_sub(max_t),
     );
     let delta_val = if matches!(graph, KeyframeGraph::RawValue { .. }) {
         requested_value - focus_point.value
@@ -1032,7 +1018,7 @@ fn plan_point_moves(
             let p = points.iter().find(|p| p.time.approx_eq(old))?;
             Some(FrameGraphKeyMove {
                 old_time: p.time,
-                time: Time::from_seconds_f64(p.time.as_secs_f64() + delta),
+                time: p.time.saturating_add(delta),
                 value: p.value + delta_val,
             })
         })
@@ -1040,18 +1026,14 @@ fn plan_point_moves(
     if moves.is_empty() {
         return None;
     }
-    if delta > 0.0 {
+    if delta > Time::ZERO {
         moves.sort_by_key(|m| std::cmp::Reverse(m.old_time));
     } else {
         moves.sort_by_key(|m| m.old_time);
     }
     let mut selected: Vec<_> = moves.iter().map(|m| m.time).collect();
     sort_dedup_times(&mut selected);
-    Some((
-        moves,
-        selected,
-        Time::from_seconds_f64(focus_time.as_secs_f64() + delta),
-    ))
+    Some((moves, selected, focus_time.saturating_add(delta)))
 }
 
 fn remap_graph_times(graph: &mut KeyframeGraph, remap: impl Fn(Time) -> Time) {

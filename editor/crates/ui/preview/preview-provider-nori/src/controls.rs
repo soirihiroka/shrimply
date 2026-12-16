@@ -9,9 +9,7 @@ pub use ika::overlay::{
     draw_control_rect, draw_keypoint, draw_keypoints, rotation_handle_segment,
 };
 
-pub use nori::canvas::{
-    KEYPOINT_HIT_RADIUS, bounds_handle_cursor, hit_bounds_handle, hit_keypoint,
-};
+pub use nori::canvas::{KEYPOINT_HIT_RADIUS, bounds_handle_cursor, hit_keypoint};
 
 #[derive(Clone, Copy)]
 pub enum TransformHandle {

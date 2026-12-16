@@ -61,6 +61,7 @@ struct Scheduler {
     #[cfg(not(target_arch = "wasm32"))]
     futures: future::native::Queue,
     derived: RefCell<Vec<Weak<EffectNode>>>,
+    resources: RefCell<VecDeque<Weak<EffectNode>>>,
     publications: RefCell<VecDeque<Weak<Publication>>>,
     effects: RefCell<Vec<Weak<EffectNode>>>,
 }
@@ -97,6 +98,7 @@ impl Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             futures: Default::default(),
             derived: RefCell::default(),
+            resources: RefCell::default(),
             publications: RefCell::default(),
             effects: RefCell::default(),
         }))
@@ -129,7 +131,7 @@ impl Runtime {
         mut compute: impl FnMut() -> T + 'static,
     ) -> Memo<T> {
         let (read, write) = self.create_signal(None);
-        let node = self.node(true, move || {
+        let node = self.node(Phase::Memo, move || {
             write.0.commit(Some(compute()));
             None
         });
@@ -156,7 +158,7 @@ impl Runtime {
     ) -> Effect {
         let mut previous = None;
         let apply = Rc::new(apply);
-        let node = self.node(false, move || {
+        let node = self.node(Phase::Effect, move || {
             let next = compute();
             if previous.as_deref() == Some(&next) {
                 return None;
@@ -173,7 +175,7 @@ impl Runtime {
     /// Create a one-shot invalidation for a host that controls when to render.
     pub fn create_reaction(&self, invalidate: impl Fn() + 'static) -> Reaction {
         let invalidate = Rc::new(invalidate);
-        Reaction(self.node(false, move || {
+        Reaction(self.node(Phase::Effect, move || {
             let invalidate = invalidate.clone();
             Some(Box::new(move || invalidate()))
         }))
@@ -181,12 +183,12 @@ impl Runtime {
 
     fn node(
         &self,
-        derived: bool,
+        phase: Phase,
         compute: impl FnMut() -> Option<Work> + 'static,
     ) -> Rc<EffectNode> {
         Rc::new(EffectNode {
             runtime: Rc::downgrade(&self.0),
-            derived,
+            phase,
             queued: Cell::new(false),
             sources: RefCell::default(),
             compute: RefCell::new(Box::new(compute)),
@@ -228,6 +230,7 @@ impl Runtime {
         while !scheduler.writes.borrow().is_empty()
             || !scheduler.effects.borrow().is_empty()
             || !scheduler.derived.borrow().is_empty()
+            || !scheduler.resources.borrow().is_empty()
             || !scheduler.publications.borrow().is_empty()
         {
             passes += 1;
@@ -246,6 +249,15 @@ impl Runtime {
                 }
             }
             if !scheduler.derived.borrow().is_empty() || !scheduler.writes.borrow().is_empty() {
+                continue;
+            }
+            // A key may read a signal and a memo of that same signal. Wait for
+            // both to settle before replacing an in-flight request.
+            let resource = scheduler.resources.borrow_mut().pop_front();
+            if let Some(queued) = resource {
+                if let Some(node) = queued.upgrade() {
+                    node.run();
+                }
                 continue;
             }
             // Settle keys before publishing a result, then derive any dependents
@@ -313,9 +325,15 @@ impl Reaction {
     }
 }
 
+enum Phase {
+    Memo,
+    Resource,
+    Effect,
+}
+
 struct EffectNode {
     runtime: Weak<Scheduler>,
-    derived: bool,
+    phase: Phase,
     queued: Cell<bool>,
     sources: RefCell<Vec<Weak<Subscribers>>>,
     compute: RefCell<Compute>,
@@ -326,12 +344,12 @@ impl EffectNode {
         if let Some(runtime) = self.runtime.upgrade()
             && !self.queued.replace(true)
         {
-            let queue = if self.derived {
-                &runtime.derived
-            } else {
-                &runtime.effects
-            };
-            queue.borrow_mut().push(Rc::downgrade(self));
+            let node = Rc::downgrade(self);
+            match self.phase {
+                Phase::Memo => runtime.derived.borrow_mut().push(node),
+                Phase::Resource => runtime.resources.borrow_mut().push_back(node),
+                Phase::Effect => runtime.effects.borrow_mut().push(node),
+            }
             runtime.schedule();
         }
     }

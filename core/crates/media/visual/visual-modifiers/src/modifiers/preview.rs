@@ -4,7 +4,7 @@ pub use shrimply_preview_provider_nori::{
     bounds_handle_position as handle_point, draw_anchor, draw_bounds_handles,
     draw_control_line as draw_line, draw_control_polyline as draw_polyline,
     draw_control_rect as draw_rect, draw_keypoint as draw_handle, draw_rotation_handle, editable,
-    hit_bounds_handle, hit_keypoint as hit, rotation_handle_segment, selection_color,
+    hit_keypoint as hit, rotation_handle_segment, selection_color,
 };
 use shrimply_preview_provider_nori::{
     Color, Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
@@ -121,7 +121,7 @@ pub fn bounds_edges<M: Clone + 'static, S: Copy + 'static>(
 pub fn canvas_overlay<M: 'static>(
     target: PreviewTarget,
     builder: &impl PreviewBuilder,
-    bind: impl Fn(Vec2, PointerInput) -> Gesture<M> + 'static,
+    bind: impl Fn(Vec2, PointerInput, Mat3) -> Gesture<M> + 'static,
 ) -> Option<(Overlay<Gesture<M>>, Mat3)> {
     let (item, size) = screen_map(target, builder)?;
     let viewport = builder.viewport();
@@ -143,7 +143,7 @@ pub fn canvas_overlay<M: 'static>(
             }
             Some((normalized_point(map, Vec2::ONE, screen)?, Cursor::Crosshair))
         },
-        bind,
+        move |origin, input| bind(origin, input, map),
     );
     Some((overlay, map))
 }

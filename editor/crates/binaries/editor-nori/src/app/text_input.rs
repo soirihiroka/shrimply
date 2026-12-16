@@ -1092,7 +1092,7 @@ impl App {
         screen: &Screen,
         dialog: Option<&super::Dialog>,
         dropdown: Option<&super::dropdown::Popup>,
-        header_height: f32,
+        preview_visible: bool,
         ui: &mut crate::view::Ui<'_>,
         viewport: Rect,
     ) -> Option<Rect> {
@@ -1118,19 +1118,15 @@ impl App {
             field
                 .overlay_snapshot(None)
                 .map(|snap| (snap, field.toolbar_capabilities(), false))
-        } else if dialog.is_none()
+        } else if preview_visible
+            && dialog.is_none()
             && dropdown.is_none()
             && let Screen::Editor(editor) = screen
         {
-            let layout = editor.layout(viewport.size(), header_height);
-            (!layout.preview_covered())
-                .then(|| {
-                    let entry = editor.ocr_text_entry()?;
-                    entry
-                        .overlay_snapshot(Some(editor.ocr_accent()))
-                        .map(|snap| (snap, entry.toolbar_capabilities(), true))
-                })
-                .flatten()
+            let entry = editor.ocr_text_entry()?;
+            entry
+                .overlay_snapshot(Some(editor.ocr_accent()))
+                .map(|snap| (snap, entry.toolbar_capabilities(), true))
         } else {
             None
         };

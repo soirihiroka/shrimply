@@ -166,11 +166,8 @@ impl<P: DragPreview> PreviewProvider for DragProvider<P> {
                     ..PreviewResponse::handled()
                 }
             }
-            PointerEvent::Samples { mut input, samples } => {
-                if let Some(sample) = samples.last() {
-                    input.sample = *sample;
-                }
-                self.pointer.move_to(input);
+            PointerEvent::Samples { input, samples } => {
+                self.pointer.move_to(input, samples);
                 let Some(drag) = self.pointer.drag() else {
                     return PreviewResponse::IGNORED;
                 };
@@ -186,6 +183,7 @@ impl<P: DragPreview> PreviewProvider for DragProvider<P> {
                 edit_response(changed, false).redraw()
             }
             PointerEvent::End(_) | PointerEvent::Cancel => {
+                let previous = (self.pointer.position, self.pointer.modifiers);
                 let (drag, end) = if let PointerEvent::End(input) = event {
                     (self.pointer.end_drag(input), Some(input.sample.position))
                 } else {
@@ -195,12 +193,24 @@ impl<P: DragPreview> PreviewProvider for DragProvider<P> {
                     return PreviewResponse::IGNORED;
                 };
                 let mut changed = std::mem::take(&mut self.changed);
-                if end.is_some()
-                    && !drag.moved
-                    && let Some(click) = P::click(&drag.state)
-                {
-                    changed =
-                        (click.run)(target_mut(edits, self.target), context.timeline_position());
+                if let PointerEvent::End(input) = event {
+                    // A release can carry a final position with no preceding motion event.
+                    if drag.moved {
+                        if previous != (end, input.modifiers) {
+                            changed |= self.handler.drag(
+                                &drag,
+                                input.modifiers,
+                                context,
+                                self.target,
+                                edits,
+                            );
+                        }
+                    } else if let Some(click) = P::click(&drag.state) {
+                        changed = (click.run)(
+                            target_mut(edits, self.target),
+                            context.timeline_position(),
+                        );
+                    }
                 }
                 let rollback = self.rollback.take();
                 if changed && end.is_none() {
@@ -289,12 +299,10 @@ impl<M: Clone + 'static> DragPreview for Overlay<Gesture<M>> {
         target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
+        let Some(update) = &drag.state.update else {
+            return false;
+        };
         let time = edits.keyframe_time();
-        let update = drag
-            .state
-            .update
-            .as_ref()
-            .expect("captured drag has an update binding");
         update(target_mut(edits, target), time, context, drag.position)
     }
 }

@@ -45,8 +45,15 @@ impl FrameGraphState {
                     false,
                 );
             }
-            PointerEvent::End(_) => {
-                return FrameGraphInputResult::handled(self.end_pointer(false), false);
+            PointerEvent::End(input) => {
+                let point = input.sample.position;
+                let mut actions = if self.pointer == Some(point - self.bounds.min) {
+                    Vec::new()
+                } else {
+                    self.update_pointer(point)
+                };
+                actions.extend(self.end_pointer(false));
+                return FrameGraphInputResult::handled(actions, false);
             }
             PointerEvent::Cancel => {
                 return FrameGraphInputResult::handled(self.end_pointer(true), false);

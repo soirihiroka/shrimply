@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use shrimply_preview_provider_nori::{
     Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
     PreviewCanvas, PreviewContext, PreviewEditSink, PreviewProvider, PreviewTarget, Rect,
-    TransformHandle,
+    Resizable, TransformHandle,
     math::{angle_delta_degrees, inverse_point, resize_scale, uniform_factor},
     target_mut,
 };
@@ -138,7 +138,7 @@ impl DragPreview for TransformPreview {
             TransformHandle::Rotate
         } else if self.editable[0]
             && self.editable[2]
-            && let Some(handle) = preview::hit_bounds_handle(point, self.screen_map, bounds)
+            && let Some(handle) = Resizable::new(self.screen_map, bounds).hit(point)
         {
             TransformHandle::Resize(handle)
         } else {

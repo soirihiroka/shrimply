@@ -160,7 +160,7 @@ fn apply_to_keymap(
                 .as_deref()
                 .and_then(|c| c.parse().ok())
                 .ok_or_else(|| text("Press a supported key combination.").into_owned())?;
-            if matches!(cmd.scope, Scope::Editor | Scope::Text | Scope::Code) {
+            if cmd.scope == Scope::Editor || cmd.scope.chain().contains(&Scope::Text) {
                 let m = chord.modifiers;
                 if !m.primary()
                     && !m.secondary()

@@ -99,9 +99,9 @@ impl<S, P, T: Eq> DragDrop<S, P, T> {
         }
     }
 
-    pub fn target(&self) -> Option<&T> {
+    pub fn target(&self) -> Option<&DropHit<T>> {
         match self {
-            Self::Dragging { target, .. } => target.as_ref().map(|t| &t.id),
+            Self::Dragging { target, .. } => target.as_ref(),
             _ => None,
         }
     }

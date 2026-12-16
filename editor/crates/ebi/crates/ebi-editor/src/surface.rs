@@ -265,7 +265,11 @@ impl Editor {
         })
     }
 
-    fn find_action(&mut self, action: FindAction) -> bool {
+    pub fn find_focused(&self) -> bool {
+        self.find_focus
+    }
+
+    pub fn find_action(&mut self, action: FindAction) -> bool {
         let Some(focus) = self.buffer.find_action(action) else {
             return false;
         };

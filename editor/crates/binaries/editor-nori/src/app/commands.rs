@@ -339,9 +339,10 @@ impl App {
             }
             Action::Performance => {
                 let editor = self.active_editor()?;
-                if editor.session.toggle_performance_inspector() && !editor.view.inspector_visible {
-                    editor.view.inspector_visible = true;
-                    editor.save_view()?;
+                if editor.session.toggle_performance_inspector() {
+                    preferences::update_editor_layout(&editor.session.preferences, |layout| {
+                        layout.inspector_visible = true
+                    })?;
                 }
             }
             Action::CopyPerformance => {
@@ -566,15 +567,17 @@ impl App {
             }
             Action::Inspector | Action::Timeline => {
                 let editor = self.active_editor()?;
-                if action == Action::Inspector {
-                    editor.view.inspector_visible = !editor.view.inspector_visible;
-                    if !editor.view.inspector_visible {
-                        editor.session.dismiss_performance_inspector();
-                    }
-                } else {
-                    editor.view.timeline_visible = !editor.view.timeline_visible;
+                let layout =
+                    preferences::update_editor_layout(&editor.session.preferences, |layout| {
+                        if action == Action::Inspector {
+                            layout.inspector_visible = !layout.inspector_visible;
+                        } else {
+                            layout.timeline_visible = !layout.timeline_visible;
+                        }
+                    })?;
+                if action == Action::Inspector && !layout.inspector_visible {
+                    editor.session.dismiss_performance_inspector();
                 }
-                editor.save_view()?;
             }
         }
         Ok(())

@@ -191,6 +191,7 @@ pub fn draw(
         });
     };
     let mut popup_focus = None;
+    let mut preview_visible = false;
     if app.ui.presenter.is_some() {
         ui.pointer = app.ui.pointer;
         ui.painter
@@ -304,30 +305,36 @@ pub fn draw(
             }
             #[cfg(not(target_arch = "wasm32"))]
             Screen::Revision(_) => unreachable!("Revisions have an independent presenter"),
-            Screen::Editor(editor) => editor::draw(
-                editor,
-                &mut ui,
-                editor::Context {
-                    size,
-                    scale,
-                    header_height: header_style.height,
-                    chrome: (leading, trailing),
-                    gpu,
-                    nodes: &mut app.ui.nodes,
-                    status: &mut app.status,
-                    expression_expanded: app
-                        .ui
-                        .dialog
-                        .as_ref()
-                        .is_some_and(|d| d.expression.is_some()),
-                    drop_clip: match app.ui.drag.target() {
-                        Some(crate::app::drag::Destination::Clip(address)) => Some(address),
-                        _ => None,
+            Screen::Editor(editor) => {
+                ui.controls.animating |= editor.advance_panels();
+                let layout = editor.layout(size, header_style.height, app.ui.gesture.divider());
+                preview_visible = !layout.preview_covered();
+                editor::draw(
+                    editor,
+                    &mut ui,
+                    &layout,
+                    editor::Context {
+                        size,
+                        scale,
+                        header_height: header_style.height,
+                        chrome: (leading, trailing),
+                        gpu,
+                        nodes: &mut app.ui.nodes,
+                        status: &mut app.status,
+                        expression_expanded: app
+                            .ui
+                            .dialog
+                            .as_ref()
+                            .is_some_and(|d| d.expression.is_some()),
+                        drop_clip: match app.ui.drag.target().map(|hit| &hit.id) {
+                            Some(crate::app::drag::Destination::Clip(address)) => Some(address),
+                            _ => None,
+                        },
+                        inspector_tab: &mut app.inspector_tab,
+                        inspector_scroll: &mut app.inspector_scroll,
                     },
-                    inspector_tab: &mut app.inspector_tab,
-                    inspector_scroll: &mut app.inspector_scroll,
-                },
-            ),
+                );
+            }
         }
 
         if !matches!(&app.screen, Screen::Editor(editor) if editor.fullscreen) {
@@ -565,7 +572,7 @@ pub fn draw(
         &app.screen,
         app.ui.dialog.as_ref(),
         app.ui.dropdown.as_ref(),
-        header_style.height,
+        preview_visible,
         &mut ui,
         content_bounds,
     );

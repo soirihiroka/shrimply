@@ -121,10 +121,6 @@ pub struct Requests {
 pub(crate) struct ExternalContentState {
     drop_preview: Option<drop_preview::DropPreview>,
     pub(crate) imports: crate::import_queue::ImportQueue,
-    pub(crate) import_events:
-        std::collections::VecDeque<crate::external_content::ExternalImportEvent>,
-    pub(crate) owned_files:
-        HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
 }
 
 struct BeatState {
