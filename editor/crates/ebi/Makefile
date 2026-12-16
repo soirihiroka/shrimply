@@ -579,12 +579,17 @@ web-video:
 web-assets:
 	bun build web/playground.ts --target browser --format iife --outdir "$(WEB_OUTPUT)"
 	cp web/index.html web/playground.css web/syntax.css ../../../docs/source/ebi/scenes/hello.ebi "$(WEB_OUTPUT)/"
+# Package the GL backend separately so WebGPU browsers never load wgpu-core.
+define web_package
+	$(call web_cargo,build --locked $(2) --profile "$(WEB_PROFILE)" --target-dir "$(WEB_TARGET_DIR)")
+	"$(WASM_BINDGEN)" --target web --out-name "$(1)" --remove-name-section --out-dir "$(WEB_OUTPUT)/pkg" "$(WEB_TARGET_DIR)/wasm32-unknown-unknown/$(WEB_PROFILE_DIR)/ebi_web.wasm"
+	bun -e 'const wasm = Bun.file(Bun.argv[1]); await Bun.write(wasm.name + ".gz", Bun.gzipSync(await wasm.bytes()));' "$(WEB_OUTPUT)/pkg/$(1)_bg.wasm"
+endef
 web-bindings:
-	$(call web_cargo,build --locked --profile "$(WEB_PROFILE)" --target-dir "$(WEB_TARGET_DIR)")
-	mkdir -p "$(WEB_OUTPUT)"
-	"$(WASM_BINDGEN)" --target web --remove-name-section --out-dir "$(WEB_OUTPUT)/pkg" "$(WEB_TARGET_DIR)/wasm32-unknown-unknown/$(WEB_PROFILE_DIR)/ebi_web.wasm"
+	mkdir -p "$(WEB_OUTPUT)/pkg"
+	$(call web_package,ebi_web)
+	$(call web_package,ebi_gl,--features webgl)
 	cp ../ika-icons/catalogs/*-LICENSE "$(WEB_OUTPUT)/pkg/"
-	bun -e 'const wasm = Bun.file(Bun.argv[1]); await Bun.write(wasm.name + ".gz", Bun.gzipSync(await wasm.bytes()));' "$(WEB_OUTPUT)/pkg/ebi_web_bg.wasm"
 web-check:
 	@dependencies=$$($(CARGO) tree --locked --target wasm32-unknown-unknown -p ebi-web \
 		--edges normal,build --prefix none --format '{p}') && \
@@ -592,3 +597,4 @@ web-check:
 		echo 'Native GUI dependencies in the Ebi WebAssembly runtime' >&2; exit 1; \
 	fi
 	$(call web_cargo,check --locked)
+	$(call web_cargo,check --locked --features webgl)

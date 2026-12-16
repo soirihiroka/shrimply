@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+webgl = []
 default = ["native-text", "media"]
 native-text = ["ebi-data/native-text"]
 media = ["ebi-data/media", "dep:ebi-render"]

@@ -300,10 +300,26 @@ fn compile_pipeline(
     output: Output,
     builtin: bool,
 ) -> Result<wgpu::RenderPipeline, String> {
+    let shadow = output == Output::Replace && source == SHADOW;
+    let adapter = SURFACE_ADAPTER;
+    #[cfg(ika_webgl)]
+    let (source, adapter) = if device.as_webgpu().is_none() {
+        let source = if let Some(index) = builtin_index(source) {
+            crate::shaders::WEBGL_MATERIALS[index].ok_or("This material requires WebGPU")?
+        } else {
+            source
+        };
+        (
+            source,
+            include_str!(concat!(env!("OUT_DIR"), "/webgl/surface_adapter.wgsl")),
+        )
+    } else {
+        (source, adapter)
+    };
     let source = if builtin {
         std::borrow::Cow::Borrowed(source)
     } else {
-        let source = format!("{SURFACE_ADAPTER}\n{source}");
+        let source = format!("{adapter}\n{source}");
         validate(&source)?;
         std::borrow::Cow::Owned(source)
     };
@@ -312,7 +328,7 @@ fn compile_pipeline(
     } else {
         bindings::SURFACE_OVERLAY_ENTRY
     };
-    let blend = if output == Output::Replace && source.as_ref() == SHADOW {
+    let blend = if shadow {
         Some(wgpu::BlendState {
             color: wgpu::BlendComponent::REPLACE,
             alpha: wgpu::BlendComponent::OVER,
@@ -349,7 +365,7 @@ pub(super) struct Renderer {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
-    pub(super) empty_values: wgpu::Buffer,
+    empty_values: std::cell::OnceCell<wgpu::Buffer>,
     values: Cache<Arc<str>, wgpu::Buffer>,
     builtins: Arc<BuiltinTable>,
     source_digests: HashMap<(usize, usize), (Arc<str>, [u8; 32])>,
@@ -403,7 +419,14 @@ impl Renderer {
                 Some(4),
             ),
         ];
-        let bindings = gpu::bind_group_layout(device, "Ika material bindings", &entries);
+        let entries = &entries[..];
+        #[cfg(ika_webgl)]
+        let entries = if device.as_webgpu().is_none() {
+            &entries[..entries.len() - 1]
+        } else {
+            entries
+        };
+        let bindings = gpu::bind_group_layout(device, "Ika material bindings", entries);
         let pipeline_layout = gpu::pipeline_layout(
             device,
             "Ika material pipeline layout",
@@ -414,12 +437,7 @@ impl Renderer {
             pipeline_layout,
             sampler,
             fallback,
-            empty_values: gpu::buffer(
-                device,
-                "Ika empty layer values",
-                4,
-                wgpu::BufferUsages::STORAGE,
-            ),
+            empty_values: Default::default(),
             values: Cache::new(16 * 1024 * 1024, 128),
             builtins: Arc::new(std::array::from_fn(|_| OnceLock::new())),
             source_digests: HashMap::new(),
@@ -915,6 +933,10 @@ impl Renderer {
         }
         let backdrop = output == Output::Replace;
         let pipeline = if let Some(index) = builtin {
+            #[cfg(ika_webgl)]
+            if device.as_webgpu().is_none() && crate::shaders::WEBGL_MATERIALS[index].is_none() {
+                return Err("This material requires WebGPU".into());
+            }
             get_builtin(
                 &self.builtins,
                 device,
@@ -973,7 +995,7 @@ impl Renderer {
     ) -> Arc<wgpu::BindGroup> {
         let layer = filtered.or(material.layer.as_ref());
         let create = || {
-            let entries = [
+            let [image, sampler, inputs, layer] = [
                 gpu::bg_tex(bindings::IMAGE_BINDING, backdrop.unwrap_or(&self.fallback)),
                 gpu::bg_sampler(bindings::IMAGE_SAMPLER_BINDING, &self.sampler),
                 gpu::bg_entry(
@@ -991,17 +1013,36 @@ impl Renderer {
                     bindings::IKA_SURFACE_LAYER_BINDING,
                     layer.unwrap_or(&self.fallback),
                 ),
-                gpu::bg_buf(
-                    bindings::LAYER_VALUES_BINDING,
-                    material.values.as_ref().unwrap_or(&self.empty_values),
-                ),
             ];
-            Arc::new(gpu::bind_group(
-                device,
-                "Ika surface bind group",
-                &self.bindings,
-                &entries,
-            ))
+            let bind = |entries: &[wgpu::BindGroupEntry<'_>]| {
+                Arc::new(gpu::bind_group(
+                    device,
+                    "Ika surface bind group",
+                    &self.bindings,
+                    entries,
+                ))
+            };
+            #[cfg(ika_webgl)]
+            if device.as_webgpu().is_none() {
+                return bind(&[image, sampler, inputs, layer]);
+            }
+            let values = material.values.as_ref().unwrap_or_else(|| {
+                self.empty_values.get_or_init(|| {
+                    gpu::buffer(
+                        device,
+                        "Ika empty layer values",
+                        4,
+                        wgpu::BufferUsages::STORAGE,
+                    )
+                })
+            });
+            bind(&[
+                image,
+                sampler,
+                inputs,
+                layer,
+                gpu::bg_buf(bindings::LAYER_VALUES_BINDING, values),
+            ])
         };
         if backdrop.is_none() && layer.is_none() && material.values.is_none() {
             return Arc::clone(self.common_binding.get_or_init(create));

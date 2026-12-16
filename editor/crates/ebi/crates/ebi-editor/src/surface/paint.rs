@@ -685,19 +685,34 @@ impl Editor {
         Ok(())
     }
 
+    pub fn glyph_at(&mut self, x: f32, y: f32) -> Option<usize> {
+        self.display_glyph_offset_at_utf16(x, y - self.find_panel_height())
+    }
+
+    pub fn input_rect(&mut self, utf16: usize) -> Rect {
+        self.input_box(crate::byte_at_utf16(self.input_text(), utf16))
+    }
+
     pub fn caret_rect(&mut self) -> Rect {
+        self.input_box(self.active_core().caret)
+    }
+
+    fn input_box(&mut self, byte: usize) -> Rect {
         if self.find_focus {
             let (layout, origin) = self.query_layout(self.find_query_bounds());
-            caret_box(&layout, self.active_core().caret, CARET_WIDTH).translated(origin)
+            caret_box(&layout, byte, CARET_WIDTH).translated(origin)
         } else {
-            self.code_caret_rect()
+            self.code_box(byte)
                 .translated(Vec2::new(0., self.find_panel_height()))
         }
     }
 
     pub(super) fn code_caret_rect(&mut self) -> Rect {
+        self.code_box(self.buffer.core.caret)
+    }
+
+    fn code_box(&mut self, caret: usize) -> Rect {
         self.layout();
-        let caret = self.buffer.core.caret;
         let byte = self.buffer.display().offset_bytes(caret, false);
         caret_box(
             self.layout.as_ref().expect("editor layout"),

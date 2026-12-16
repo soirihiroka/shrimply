@@ -75,16 +75,14 @@ impl GpuRenderer {
             )
         });
         let bgl = pipeline.get_bind_group_layout(0);
-        let entries = [
-            gpu::bg_tex(0, &view),
-            gpu::bg_buf(1, inputs.as_ref().unwrap_or(&self.materials.empty_values)),
-        ];
-        let compute = gpu::bind_group(
-            &self.device,
-            "Ika shader bindings",
-            &bgl,
-            &entries[..1 + usize::from(inputs.is_some())],
-        );
+        let image = gpu::bg_tex(0, &view);
+        let input = inputs.as_ref().map(|buffer| gpu::bg_buf(1, buffer));
+        let compute = match input {
+            Some(input) => {
+                gpu::bind_group(&self.device, "Ika shader bindings", &bgl, &[image, input])
+            }
+            None => gpu::bind_group(&self.device, "Ika shader bindings", &bgl, &[image]),
+        };
         Ok(Target {
             pipeline,
             groups,
@@ -117,6 +115,11 @@ impl GpuRenderer {
         shader: Shader<'_>,
         slot: usize,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
+        #[cfg(ika_webgl)]
+        if self.webgl.is_some() {
+            let output = self.rasterize_pixel_shader(encoder, shader, slot)?;
+            return Ok(output.image_bind(|| self.bind_image(&self.sampler, &output.view)));
+        }
         let program = self.shader_digest(shader.wgsl);
         let key = TargetKey {
             program,
@@ -152,6 +155,15 @@ impl GpuRenderer {
     }
 
     pub async fn shader_rgba(&mut self, shader: Shader<'_>) -> Result<Vec<u8>, String> {
+        #[cfg(ika_webgl)]
+        if self.webgl.is_some() {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let target = self.rasterize_pixel_shader(&mut encoder, shader, 0)?;
+            let readback = RgbaReadback::copy(&self.device, &mut encoder, &target.texture)?;
+            self.submit(encoder)?;
+            readback.ready().await?;
+            return readback.into_pixels();
+        }
         let key = digest_bytes(shader.wgsl.as_bytes());
         let Shader { wgsl, inputs, .. } = shader;
         let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);

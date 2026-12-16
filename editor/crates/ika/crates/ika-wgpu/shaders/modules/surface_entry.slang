@@ -12,14 +12,14 @@ float4 material_color(Vertex input, bool is_area) {
 float surface_opacity(Vertex input, uint mode) {
     let opacity = geometry_opacity(input.position.xy, input.draw);
     if (mode == 9u || mode == 10u) {
-        return opacity * pixel_area(input.position.xy, input.uv, draws[input.draw].projection[2].xyz, mode == 10u);
+        return opacity * pixel_area(input.position.xy, input.uv, load_paint(input.draw).projection[2].xyz, mode == 10u);
     }
     return opacity;
 }
 
 [shader("fragment")]
 float4 surface_overlay(Vertex input) : SV_Target {
-    let mode = draws[input.draw].image.x & 0xffu;
+    let mode = load_paint(input.draw).image.x & 0xffu;
     let color = material_color(input, mode == 9u || mode == 10u);
     return color * surface_opacity(input, mode);
 }
@@ -29,7 +29,7 @@ float4 surface_backdrop(Vertex input) : SV_Target {
 #ifdef IKA_SHADOW
     return capsule_color(input, geometry_opacity(input.position.xy, input.draw));
 #else
-    let mode = draws[input.draw].image.x & 0xffu;
+    let mode = load_paint(input.draw).image.x & 0xffu;
     let color = material_color(input, mode == 9u || mode == 10u);
     let opacity = surface_opacity(input, mode);
     let original = backdrop(input.position.xy);

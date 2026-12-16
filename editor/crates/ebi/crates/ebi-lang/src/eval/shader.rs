@@ -294,9 +294,12 @@ fn generate(@builtin(global_invocation_id) id: vec3u) {{
         } else {
             shader::MAX_INPUT_COMPONENTS
         };
+        let webgl = cfg!(all(target_arch = "wasm32", feature = "webgl"));
         let read = |index: usize| {
             if material {
                 format!("param({}u)[{}u]", index / 4, index % 4)
+            } else if webgl {
+                format!("ika_input({index}u)")
             } else {
                 format!("ebi_inputs[{index}u]")
             }
@@ -337,7 +340,7 @@ fn generate(@builtin(global_invocation_id) id: vec3u) {{
         }
 
         let mut source = String::new();
-        if !material {
+        if !material && !webgl {
             source.push_str(
                 "@group(0) @binding(0) var ebi_output: texture_storage_2d<rgba8unorm, write>;
              @group(0) @binding(1) var<storage, read> ebi_inputs: array<f32>;
@@ -362,6 +365,8 @@ fn generate(@builtin(global_invocation_id) id: vec3u) {{
     let size = max(input.bounds.zw - input.bounds.xy, vec2f(1.0e-6f));
 ",
             );
+        } else if webgl {
+            source.push_str("fn ika_pixel(uv: vec2f, size: vec2u) -> vec4f {\n");
         } else {
             let workgroup = shader::WORKGROUP;
             writeln!(
@@ -385,7 +390,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
         .unwrap();
         source.push_str(&loads);
         let arguments = arguments.join(", ");
-        if material {
+        if material || webgl {
             writeln!(source, "    return {entry_name}({arguments});\n}}").unwrap();
         } else {
             writeln!(

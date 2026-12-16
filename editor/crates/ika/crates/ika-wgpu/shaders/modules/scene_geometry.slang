@@ -15,7 +15,11 @@ float4 half_rgba(float4 color) {
 
 struct Vertex {
     float4 position : SV_Position;
-    [[vk::location(0)]] noperspective float2 local : TEXCOORD0;
+    [[vk::location(0)]]
+#ifndef IKA_WEBGL
+    noperspective
+#endif
+    float2 local : TEXCOORD0;
     [[vk::location(1)]] float2 uv : TEXCOORD1;
     [[vk::location(2)]] nointerpolation uint draw : TEXCOORD2;
     [[vk::location(3)]] float3 normal : TEXCOORD3;
@@ -44,10 +48,65 @@ struct Clip {
     float4 y_axis;
 };
 
+#ifdef IKA_WEBGL
+[[vk::binding(0, 0)]] Texture2D<uint4> draws;
+[[vk::binding(1, 0)]] Texture2D<uint4> stops;
+[[vk::binding(2, 0)]] Texture2D<uint4> clips;
+[[vk::binding(3, 0)]] Texture2D<uint4> edges;
+
+uint4 words(Texture2D<uint4> table, uint index) {
+    uint width, height;
+    table.GetDimensions(width, height);
+    return table.Load(int3(index % width, index / width, 0));
+}
+
+// Read the original reflected records in 16-byte texels, preserving integer bits.
+Paint load_paint(uint index) {
+    uint start = index * 11u;
+    Paint p;
+    p.axis_opacity = asfloat(words(draws, start));
+    p.radial[0] = asfloat(words(draws, start + 1u));
+    p.radial[1] = asfloat(words(draws, start + 2u));
+    p.depth = asfloat(words(draws, start + 3u));
+    p.normal = asfloat(words(draws, start + 4u));
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        p.projection[i] = asfloat(words(draws, start + 5u + i));
+    }
+    let ranges = words(draws, start + 9u);
+    p.stops = ranges.xy;
+    p.clips = ranges.zw;
+    p.image = words(draws, start + 10u);
+    return p;
+}
+
+Stop load_stop(uint index) {
+    Stop s = {};
+    s.color = asfloat(words(stops, index * 2u));
+    s.offset = asfloat(words(stops, index * 2u + 1u).x);
+    return s;
+}
+
+Clip load_clip(uint index) {
+    uint start = index * 3u;
+    Clip c = {asfloat(words(clips, start)), asfloat(words(clips, start + 1u)), asfloat(words(clips, start + 2u))};
+    return c;
+}
+
+float4 load_edge(uint index) { return asfloat(words(edges, index)); }
+#else
 [[vk::binding(0, 0)]] StructuredBuffer<Paint> draws;
 [[vk::binding(1, 0)]] StructuredBuffer<Stop> stops;
 [[vk::binding(2, 0)]] StructuredBuffer<Clip> clips;
 [[vk::binding(3, 0)]] StructuredBuffer<float4> edges;
+[ForceInline]
+Paint load_paint(uint index) { return draws[index]; }
+[ForceInline]
+Stop load_stop(uint index) { return stops[index]; }
+[ForceInline]
+Clip load_clip(uint index) { return clips[index]; }
+[ForceInline]
+float4 load_edge(uint index) { return edges[index]; }
+#endif
 [[vk::binding(0, 1)]] Texture2D<float4> image;
 [[vk::binding(1, 1)]] SamplerState image_sampler;
 
@@ -218,7 +277,7 @@ float box_distance_pixels(float2 local, float4 bounds, float radius, bool contin
 float clip_opacity(float2 position, uint2 range, float opacity) {
     let device = float3(position, 1.0);
     for (uint i = range.x; i < range.y; i++) {
-        let clip = clips[i];
+        let clip = load_clip(i);
         let local = float2(dot(clip.x_axis.xyz, device), dot(clip.y_axis.xyz, device));
         // Negative radii subtract the inner rounded box of an outline.
         let exclude = clip.x_axis.w < 0.0;
@@ -246,7 +305,7 @@ float geometry_opacity_paint(float2 position, Paint draw) {
 }
 
 float geometry_opacity(float2 position, uint draw_index) {
-    return geometry_opacity_paint(position, draws[draw_index]);
+    return geometry_opacity_paint(position, load_paint(draw_index));
 }
 
 // Integral of clamp(x, 0, 1) dy over the part of a directed edge in
@@ -274,12 +333,12 @@ float pixel_area(float2 position, float2 range, float3 shift_row, bool even_odd)
     let pixel = floor(position);
     let base = uint(round(range.x));
     let count = uint(round(range.y));
-    float winding = edges[base][uint(int(pixel.y) - int(shift_row.z)) & 3u];
+    float winding = load_edge(base)[uint(int(pixel.y) - int(shift_row.z)) & 3u];
     if (count > 0u) {
         let origin = pixel - shift_row.xy;
         let end = base + count;
         for (uint i = base + 1u; i <= end; ++i) {
-            let edge = edges[i];
+            let edge = load_edge(i);
             winding += edge_area(edge.xy - origin, edge.zw - origin);
         }
     }

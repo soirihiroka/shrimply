@@ -25,6 +25,8 @@ pub(crate) mod headless;
 pub mod materials;
 mod mesh;
 mod surface;
+#[cfg(ika_webgl)]
+mod webgl;
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::{bake_shader, copy_headless_frame, set_shared_device};
 pub use surface::SurfacePresenter;
@@ -335,6 +337,8 @@ pub struct GpuRenderer {
     meshes: mesh::Renderer,
     compute_pipeline: std::cell::OnceCell<ika_compositing::compute::Pipeline>,
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
+    #[cfg(ika_webgl)]
+    webgl: Option<webgl::Tables>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     scene_bindings: Vec<([wgpu::Buffer; 4], wgpu::BindGroup)>,
@@ -371,6 +375,18 @@ impl GpuRenderer {
             } else {
                 ShaderStages::FRAGMENT
             };
+            #[cfg(ika_webgl)]
+            if device.as_webgpu().is_none() {
+                return gpu::bgl_entry(
+                    binding,
+                    stages,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                );
+            }
             gpu::bgl_buffer(
                 binding,
                 stages,
@@ -380,7 +396,14 @@ impl GpuRenderer {
             )
         });
         let scene_layout = gpu::bind_group_layout(&device, "Ika scene layout", &scene_entries);
-        let geometry_shader = gpu::wgsl_module(&device, "Ika geometry", geometry_bindings::WGSL);
+        let source = geometry_bindings::WGSL;
+        #[cfg(ika_webgl)]
+        let source = if device.as_webgpu().is_none() {
+            webgl::SHADER
+        } else {
+            source
+        };
+        let geometry_shader = gpu::wgsl_module(&device, "Ika geometry", source);
         let (image_layout, layout, pipeline) = image_pipeline(
             &device,
             &scene_layout,
@@ -415,7 +438,7 @@ impl GpuRenderer {
             materials::Renderer::new(&device, &scene_layout, mip_sampler.clone(), white.clone());
         #[cfg(target_os = "android")]
         materials.prepare_stretch(&device, format);
-        let meshes = mesh::Renderer::new(&device, linear_sampler.clone(), white.clone());
+        let meshes = mesh::Renderer::new(linear_sampler.clone(), white.clone());
         let white = Arc::new(bind_resource(
             &device,
             &image_layout,
@@ -425,6 +448,8 @@ impl GpuRenderer {
         Self {
             cache: FrameCache::default(),
             frame: FrameData::default(),
+            #[cfg(ika_webgl)]
+            webgl: device.as_webgpu().is_none().then(webgl::Tables::default),
             device,
             queue,
             format,
@@ -773,60 +798,73 @@ impl GpuRenderer {
             &frame.indices,
             BufferUsages::INDEX,
         )?;
-        let paint = paints.write(
-            &self.device,
-            &self.queue,
-            "Ika paints",
-            &frame.paints,
-            BufferUsages::STORAGE,
-        )?;
-        let stops = stops.write(
-            &self.device,
-            &self.queue,
-            "Ika gradient stops",
-            &frame.stops,
-            BufferUsages::STORAGE,
-        )?;
-        let clips = clips.write(
-            &self.device,
-            &self.queue,
-            "Ika clips",
-            &frame.clips,
-            BufferUsages::STORAGE,
-        )?;
-        let edges = edges.write(
-            &self.device,
-            &self.queue,
-            "Ika coverage edges",
-            &frame.edges,
-            BufferUsages::STORAGE,
-        )?;
-        let storage = [paint, stops, clips, edges];
-        let binding_index = if let Some(idx) = self
-            .scene_bindings
-            .iter()
-            .position(|(previous, _)| *previous == storage)
-        {
-            idx
+        #[cfg(ika_webgl)]
+        let tables = self
+            .webgl
+            .as_mut()
+            .map(|tables| tables.upload(&self.device, &self.queue, &self.scene_layout, frame))
+            .transpose()?;
+        #[cfg(not(ika_webgl))]
+        let tables: Option<wgpu::BindGroup> = None;
+        let bindings = if let Some(tables) = &tables {
+            tables
         } else {
-            let entries =
-                std::array::from_fn::<_, 4, _>(|i| gpu::bg_buf(SCENE_BINDINGS[i], &storage[i]));
-            let bindings = gpu::bind_group(
+            let paint = paints.write(
                 &self.device,
-                "Ika frame buffers",
-                &self.scene_layout,
-                &entries,
-            );
-            if self.scene_bindings.len() >= 8 {
-                self.scene_bindings.remove(0);
-            }
-            self.scene_bindings.push((storage, bindings));
-            self.scene_bindings.len() - 1
+                &self.queue,
+                "Ika paints",
+                &frame.paints,
+                BufferUsages::STORAGE,
+            )?;
+            let stops = stops.write(
+                &self.device,
+                &self.queue,
+                "Ika gradient stops",
+                &frame.stops,
+                BufferUsages::STORAGE,
+            )?;
+            let clips = clips.write(
+                &self.device,
+                &self.queue,
+                "Ika clips",
+                &frame.clips,
+                BufferUsages::STORAGE,
+            )?;
+            let edges = edges.write(
+                &self.device,
+                &self.queue,
+                "Ika coverage edges",
+                &frame.edges,
+                BufferUsages::STORAGE,
+            )?;
+            let storage = [paint, stops, clips, edges];
+            let binding_index = if let Some(idx) = self
+                .scene_bindings
+                .iter()
+                .position(|(previous, _)| *previous == storage)
+            {
+                idx
+            } else {
+                let entries =
+                    std::array::from_fn::<_, 4, _>(|i| gpu::bg_buf(SCENE_BINDINGS[i], &storage[i]));
+                let bindings = gpu::bind_group(
+                    &self.device,
+                    "Ika frame buffers",
+                    &self.scene_layout,
+                    &entries,
+                );
+                if self.scene_bindings.len() >= 8 {
+                    self.scene_bindings.remove(0);
+                }
+                self.scene_bindings.push((storage, bindings));
+                self.scene_bindings.len() - 1
+            };
+            &self.scene_bindings[binding_index].1
         };
         let buffers = FrameBuffers {
             vertex: &vertex,
             index: &index,
-            bindings: &self.scene_bindings[binding_index].1,
+            bindings,
         };
         let pass_count = frame.passes.len();
         let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);
@@ -847,6 +885,10 @@ impl GpuRenderer {
                 .draws
                 .iter()
                 .any(|draw| draw.coverage() != Coverage::Opaque);
+            #[cfg(ika_webgl)]
+            let ordered = self.webgl.as_ref().filter(|_| translucent);
+            #[cfg(ika_webgl)]
+            let translucent = translucent && ordered.is_none();
             let (msaa_kind, depth_kind, store) = if translucent {
                 (
                     scratch::Kind::Multisample,
@@ -894,6 +936,27 @@ impl GpuRenderer {
                         .map(|pipeline| (pipeline, self.white.as_ref())),
                     false,
                 );
+                // WebGL 2 lacks independent blending and sampled MSAA targets.
+                // Blend translucent fragments in submission order over opaque depth.
+                #[cfg(ika_webgl)]
+                if let Some(gl) = ordered {
+                    let pipeline = gl.translucent.get_or_init(|| {
+                        self.scene_pipeline(
+                            geometry_bindings::TRANSLUCENT_ENTRY,
+                            Some(depth_state(false)),
+                            &[Some(color_target(self.format))],
+                        )
+                    });
+                    buffers.draw(
+                        &mut gpu_pass,
+                        pipeline,
+                        pass.draws
+                            .iter()
+                            .filter(|draw| draw.coverage() != Coverage::Opaque),
+                        None,
+                        true,
+                    );
+                }
             }
             if translucent {
                 let (pipeline, composite) = self.transparency.get_or_init(|| {
@@ -1027,6 +1090,16 @@ impl GpuRenderer {
                     // A single textured quad can be cropped and graded as it is drawn.
                     mixer = Some((*red, *green, *blue, *opacity));
                     command = child;
+                }
+            }
+            #[cfg(ika_webgl)]
+            if self.webgl.is_some() {
+                match &command {
+                    Command::Mesh { .. } => return Err("Programmable meshes require WebGPU".into()),
+                    Command::Layer { effect, .. } if !effect.is_normal() => {
+                        return Err("Layer effects require WebGPU".into());
+                    }
+                    _ => {}
                 }
             }
             match command {
@@ -1945,8 +2018,14 @@ impl GpuRenderer {
 
     fn prepare_strokes(&mut self) {
         self.stroke_pipeline.get_or_insert_with(|| {
-            let shader =
-                gpu::wgsl_module(&self.device, "Ika retained strokes", stroke_bindings::WGSL);
+            let source = stroke_bindings::WGSL;
+            #[cfg(ika_webgl)]
+            let source = if self.webgl.is_some() {
+                include_str!(concat!(env!("OUT_DIR"), "/webgl/stroke.wgsl"))
+            } else {
+                source
+            };
+            let shader = gpu::wgsl_module(&self.device, "Ika retained strokes", source);
             geometry_pipeline(
                 &self.device,
                 &self.pipeline_layout,

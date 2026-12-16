@@ -249,13 +249,7 @@ pub(crate) fn sample(
 fn pack(rows: impl IntoIterator<Item = Vec<f64>>) -> Result<Value, String> {
     Ok(Value::List(
         rows.into_iter()
-            .map(|row| {
-                let values = row
-                    .into_iter()
-                    .map(|value| Value::approx(value, Unit::Number))
-                    .collect::<Result<Vec<_>, String>>()?;
-                Ok(Value::List(values.into()))
-            })
+            .map(|row| math::projection::output_vector(row, Unit::Number))
             .collect::<Result<Vec<_>, String>>()?
             .into(),
     ))

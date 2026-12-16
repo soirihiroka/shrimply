@@ -187,6 +187,10 @@ impl Editor {
     pub fn input_text(&self) -> &str {
         &self.active_core().source
     }
+    pub fn commit_composition(&mut self) {
+        self.active_composition(true);
+    }
+
     pub fn cancel_composition(&mut self) {
         self.active_composition(false);
     }

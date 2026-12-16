@@ -38,26 +38,16 @@ function previewMarkup() {
 export type PlaygroundMode = "expression" | "animation";
 
 export function playgroundMarkup(source: string, mode: PlaygroundMode, {
-  highlighted, active = true, lineNumbers = false, foldControls = false,
-}: { highlighted?: string; active?: boolean; lineNumbers?: boolean; foldControls?: boolean } = {}) {
+  highlighted, active = true,
+}: { highlighted?: string; active?: boolean; } = {}) {
   const height = editorHeight(source.split("\n").length);
   const preview = mode === "animation";
   return `
   ${preview ? `<div class="ebi-preview-slot" ${active ? "data-loading" : "data-inactive"}>${previewMarkup()}</div>` : ""}
-  <div class="ebi-editor"${lineNumbers ? " data-line-numbers" : ""}${foldControls ? " data-fold-controls" : ""} style="--ebi-editor-height:${height}px">
+  <div class="ebi-editor" style="--ebi-editor-height:${height}px">
     ${highlighted === undefined ? "" : `<pre class="ebi-editor-fallback" tabindex="0"><code>${highlighted}</code></pre>`}
-    <div class="ebi-editor-scroll" tabindex="-1"${highlighted === undefined ? "" : " hidden"}>
-      <div class="ebi-editor-viewport">
-        <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>
-        ${["horizontal", "vertical"].map(axis => `
-        <div class="ebi-scrollbar ebi-scrollbar-${axis}" hidden>
-          <span aria-hidden="true"></span>
-          <input type="range" min="0" step="any" aria-label="Scroll source ${axis === "horizontal" ? "horizontally" : "vertically"}" aria-orientation="${axis}">
-        </div>`).join("")}
-      </div>
-    </div>
+    <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert${highlighted === undefined ? "" : " hidden"}></canvas>
     <div class="ebi-hover" role="tooltip" hidden></div>
-    <div class="ebi-completions" aria-label="Completions" hidden></div>
     ${highlighted === undefined ? "" : copyCodeMarkup}
   </div>
   <section class="ebi-reflection" aria-label="Inputs" hidden>

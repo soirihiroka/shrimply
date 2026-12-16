@@ -1,4 +1,4 @@
-import { connectEditor, type EditorModel } from "./editor";
+import { connectEditor, type EditorGpu, type EditorModel } from "./editor";
 import { editorHeight, playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { bindCodeCopy } from "./code-copy";
 import { highlightSource, type EbiCodeTools } from "./code-highlight";
@@ -6,7 +6,6 @@ import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evalua
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
 import { inspectorTextLayer } from "./inspector-gpu";
-import type { EditorGpu } from "./editor-paint";
 
 type Evaluator = {
   evaluate(source: string, overrides: string): Promise<Evaluation>;
@@ -77,13 +76,12 @@ function setupExample(
   ebi: EbiWeb,
   frameRate: Promise<number>,
   createInspector: ((canvas: HTMLCanvasElement) => Promise<Player>) | undefined,
-  createEditorGpu: (() => Promise<EditorGpu | undefined>) | undefined,
+  createEditorGpu: () => Promise<EditorGpu>,
   signal: AbortSignal,
   onInteract?: () => void,
 ) {
   const { root, source } = example;
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
-  const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const status = root.querySelector<HTMLOutputElement>(".ebi-evaluation-status")!;
   const result = root.querySelector<HTMLElement>(".ebi-result");
   const hasPreviewSlot = !!root.querySelector(".ebi-preview-slot");
@@ -92,13 +90,6 @@ function setupExample(
     : undefined;
   const model = new ebi.CodeEditor(source);
   example.model = model;
-  const fallback = root.querySelector<HTMLElement>(".ebi-editor-fallback");
-  const hadFocus = fallback === document.activeElement;
-  const scroll = root.querySelector<HTMLElement>(".ebi-editor-scroll")!;
-  const scrollTop = fallback?.scrollTop ?? 0;
-  const scrollLeft = fallback?.scrollLeft ?? 0;
-  if (fallback) fallback.hidden = true;
-  scroll.hidden = false;
   const reflection = reflectionFields(root.querySelector(".ebi-reflection")!, signal, schedule);
   let preview: PreviewHandle | undefined;
   let evaluator: Evaluator | undefined;
@@ -110,10 +101,7 @@ function setupExample(
   let evaluating: Promise<void> | undefined;
   let shown: Evaluation | undefined;
 
-  const showSourceError = connectEditor(editor, menu, model, signal, schedule, createEditorGpu);
-  scroll.scrollTo(scrollLeft, scrollTop);
-  editor.inert = false;
-  if (hadFocus) editor.focus({ preventScroll: true });
+  const showSourceError = connectEditor(editor, model, signal, schedule, createEditorGpu);
 
   async function evaluate(request: number, source: string, edits: Map<string, string>) {
     const stale = () => signal.aborted || revision !== request;
@@ -259,7 +247,7 @@ async function mountAll(
   }
 
   const hasGpu = "gpu" in navigator && !!navigator.gpu;
-  const frameRate = hasGpu && previewEntries.length > 0
+  const frameRate = previewEntries.length > 0
     ? displayFrameRate(signal)
     : Promise.resolve(defaultFrameRate);
   const ebi = await loadEbiRuntime(base);
@@ -279,15 +267,13 @@ async function mountAll(
     }
   }
   const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
-  let editorDevice: Promise<EditorGpu | undefined> | undefined;
-  const createEditorGpu = () => editorDevice ??= ebi.EditorGpu.create(document.createElement("canvas")).then(device => {
-    if (signal.aborted) {
-      device.free();
-      return undefined;
-    }
-    signal.addEventListener("abort", () => device.free(), { once: true });
+  let editorDevice: Promise<EditorGpu> | undefined;
+  const createEditorGpu = () => editorDevice ??= ebi.load_editor_font().then(async () => {
+    const device = await ebi.EditorGpu.create(document.createElement("canvas"));
+    if (signal.aborted) device.free();
+    else signal.addEventListener("abort", () => device.free(), { once: true });
     return device;
-  }).catch(() => undefined);
+  });
 
   type SetupHandle = ReturnType<typeof setupExample>;
   const mounted = new Map<HTMLElement, SetupHandle>();
@@ -298,7 +284,7 @@ async function mountAll(
     let handle = mounted.get(example.root);
     if (!handle) {
       handle = setupExample(example, ebi, frameRate, hasGpu ? createPlayer : undefined,
-        hasGpu ? createEditorGpu : undefined, signal, onInteract);
+        createEditorGpu, signal, onInteract);
       mounted.set(example.root, handle);
     }
     return handle;
@@ -321,10 +307,7 @@ async function mountAll(
     }
     if (signal.aborted || token !== activeSwitch) return;
     const handle = ensureMounted(entry.example, () => { void activateSlot(entry); });
-    const preview = mountPreview(entry.slot, async (canvas) => {
-      if (!hasGpu) throw new Error("This preview needs a browser with WebGPU enabled.");
-      return createPlayer(canvas);
-    }, frameRate, signal);
+    const preview = mountPreview(entry.slot, createPlayer, frameRate, signal);
     handle.attachPreview(preview);
   }
 
@@ -381,7 +364,7 @@ async function standalonePlayer(root: HTMLElement, base: URL) {
     const example = await fetch("./hello.ebi");
     if (!example.ok) throw new Error("Could not load the Ebi example");
     const source = await example.text();
-    root.innerHTML = playgroundMarkup(source, "animation", { lineNumbers: true, foldControls: true });
+    root.innerHTML = playgroundMarkup(source, "animation", {});
     await mountAll([{ root, source }], base, new AbortController().signal);
   } catch (error) {
     root.textContent = describe(error);

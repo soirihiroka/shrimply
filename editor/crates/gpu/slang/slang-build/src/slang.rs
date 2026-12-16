@@ -36,6 +36,7 @@ struct CompileRequest {
     entries: *const *const c_char,
     entry_count: usize,
     precise_math: u32,
+    define: *const c_char,
 }
 
 pub struct Artifacts {
@@ -53,6 +54,7 @@ pub struct Compiler {
     directory: PathBuf,
     output: PathBuf,
     precise_math: bool,
+    define: Option<&'static std::ffi::CStr>,
 }
 
 impl Compiler {
@@ -103,12 +105,18 @@ impl Compiler {
             directory: directory.to_owned(),
             output: output.to_owned(),
             precise_math: false,
+            define: None,
         }
     }
 
     /// Preserve floating-point operation order for numerical kernels.
     pub fn precise_math(mut self) -> Self {
         self.precise_math = true;
+        self
+    }
+
+    pub fn define(mut self, name: &'static std::ffi::CStr) -> Self {
+        self.define = Some(name);
         self
     }
 
@@ -183,6 +191,7 @@ impl Compiler {
             entries: entry_pointers.as_ptr(),
             entry_count: entry_pointers.len(),
             precise_math: u32::from(self.precise_math),
+            define: self.define.map_or(std::ptr::null(), |name| name.as_ptr()),
         };
         // The synchronous C++ API call borrows only the strings owned above.
         let result = unsafe {

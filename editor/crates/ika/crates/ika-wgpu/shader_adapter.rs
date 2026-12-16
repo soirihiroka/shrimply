@@ -203,3 +203,13 @@ fn compiler_name(symbol: &str, spelling: &str) -> bool {
                 !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
             })
 }
+
+pub fn write_pixel(output: &Path) {
+    let mut module = read_module(output, "pixel_webgl");
+    preserve_functions(&mut module, ["ika_pixel", "ika_input"]);
+    std::fs::write(
+        output.join("pixel_adapter.wgsl"),
+        remove_function(&stable_source(&module), "ika_pixel"),
+    )
+    .expect("write WebGL pixel adapter");
+}

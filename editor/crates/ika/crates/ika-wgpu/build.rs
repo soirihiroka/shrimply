@@ -17,6 +17,17 @@ fn compile() {
     let material_entries = &["vertex", "surface_overlay", "surface_backdrop"][..];
     let mut modules = String::new();
     let mut builtins = Vec::new();
+    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    let webgl = wasm && cfg!(feature = "webgl");
+    println!("cargo:rustc-check-cfg=cfg(ika_webgl)");
+    if webgl {
+        println!("cargo:rustc-cfg=ika_webgl");
+    }
+    let gl_out = output.join("webgl");
+    let gl = webgl.then(|| {
+        std::fs::create_dir_all(&gl_out).expect("create WebGL shader directory");
+        Compiler::new(&shaders, &gl_out).define(c"IKA_WEBGL")
+    });
     for (module, entries, emit_bindings) in [
         (
             "geometry",
@@ -52,11 +63,15 @@ fn compile() {
         ("material_layer", material_entries, true),
         ("custom_surface", material_entries, false),
     ] {
-        let artifacts = compiler.compile(
-            &shaders.join(format!("{module}.slang")),
-            Target::Wgsl,
-            entries,
-        );
+        let source = shaders.join(format!("{module}.slang"));
+        let artifacts = compiler.compile(&source, Target::Wgsl, entries);
+        let portable = (matches!(module, "geometry" | "stroke") || entries == material_entries)
+            && !matches!(module, "material_layer" | "material_waveform");
+        if let Some(gl) = &gl
+            && portable
+        {
+            gl.compile(&source, Target::Wgsl, entries);
+        }
         if emit_bindings {
             modules.push_str(&generate_wgpu_module(
                 module,
@@ -66,30 +81,56 @@ fn compile() {
             ));
         }
         if let Some(name) = module.strip_prefix("material_") {
-            builtins.push((name.to_ascii_uppercase(), artifacts.filename));
+            builtins.push((name.to_ascii_uppercase(), artifacts.filename, portable));
         }
     }
     modules.push_str("pub mod builtin_materials {\n");
-    for (name, file) in &builtins {
+    for (name, file, _) in &builtins {
         modules.push_str(&format!(
             "    pub const {name}: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n"
         ));
     }
     let list = builtins
         .iter()
-        .map(|(n, _)| n.as_str())
+        .map(|(n, _, _)| n.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     modules.push_str(&format!(
         "    pub const ALL: [&str; {}] = [{list}];\n}}\n",
         builtins.len()
     ));
-    std::fs::write(output.join("shaders.rs"), modules).expect("write Ika shader bindings");
     shader_adapter::write(&output);
     shader_adapter::write_mesh(&output);
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+    if webgl {
+        let pixel = compiler.compile(
+            &shaders.join("pixel_webgl.slang"),
+            Target::Wgsl,
+            &["vertex", "fragment"],
+        );
+        modules.push_str(&generate_wgpu_module(
+            "pixel_webgl",
+            &pixel.filename,
+            &pixel.abi,
+            &pixel.reflection,
+        ));
+        shader_adapter::write_pixel(&output);
+        shader_adapter::write(&gl_out);
+        modules.push_str("pub const WEBGL_MATERIALS: &[Option<&str>] = &[\n");
+        for (_, file, portable) in &builtins {
+            if *portable {
+                modules.push_str(&format!(
+                    "    Some(include_str!(concat!(env!(\"OUT_DIR\"), \"/webgl/{file}\"))),\n"
+                ));
+            } else {
+                modules.push_str("    None,\n");
+            }
+        }
+        modules.push_str("];\n");
+    }
+    if wasm {
         for name in ["geometry", "waveform"] {
             shader_adapter::write_external(&output, name);
         }
     }
+    std::fs::write(output.join("shaders.rs"), modules).expect("write Ika shader bindings");
 }
