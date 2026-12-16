@@ -384,7 +384,7 @@ impl CodeEditor {
                 && ui.controls.window_active
                 && editor.composition_utf16().is_none()
                 && editor.selected_text().is_empty();
-            let (alpha, deadline) = self.blink.alpha(visible, ui.controls.cursor_blink);
+            let (alpha, deadline) = self.blink.alpha(visible, ui.cursor_blink());
             if let Some(at) = deadline {
                 ui.controls.redraw_at(at);
             }

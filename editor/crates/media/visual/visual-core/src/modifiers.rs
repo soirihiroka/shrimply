@@ -211,7 +211,10 @@ pub fn corner_pin(
         &effect.bottom_left,
     ]
     .map(|v| e.v01(v));
-    let perspective = e.s01(&effect.perspective);
+    pin_quad(corners, e.s01(&effect.perspective))
+}
+
+pub(crate) fn pin_quad(corners: [panko::Vec2; 4], perspective: f32) -> Result<PixelEffect, String> {
     let inverse_homography = if corners == panko_geometry::UNIT_QUAD {
         panko::Mat3::IDENTITY
     } else {

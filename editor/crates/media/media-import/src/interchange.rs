@@ -3,13 +3,16 @@ use super::av::{check_cancellation, remux_to};
 use super::*;
 use percent_encoding::percent_decode_str;
 use shrimply_project_document::project::{
-    AudioSource, InterchangeDocument, SequenceReference, VisualSource,
+    AudioSource, AudioTrack, AudioTransition, InterchangeDocument, SequenceReference,
+    TransitionSide, VisualSource, VisualTrack, VisualTransition, scaled_time_delta,
 };
 use shrimply_resource_pipeline::CancelToken;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::ops::Range;
 use uuid::Uuid;
+
+pub mod math;
 
 pub mod xml {
     use std::fs;
@@ -97,6 +100,7 @@ impl NestedClip {
 
     pub fn audio(&self) -> AudioItem {
         AudioItem::builder(self.range.start, self.range.end)
+            .gain_db(0.0)
             .source(AudioSource::FoldedSequence(sequence_reference(
                 self.sequence_id,
             )))
@@ -113,13 +117,46 @@ pub struct MediaClip {
     pub source_duration: Option<Time>,
     /// Zero-based index among streams of the requested media kind.
     pub stream: u32,
+    pub enabled: bool,
+    pub speed: Fraction,
+    pub group_id: Option<u64>,
+    pub level: f32,
+    pub fades: [Time; 2],
 }
 
 impl MediaClip {
+    pub fn new(path: PathBuf, range: Range<Time>) -> Self {
+        Self {
+            path,
+            range,
+            source_offset: Time::ZERO,
+            source_duration: None,
+            stream: 0,
+            enabled: true,
+            speed: shrimply_project_document::default_playback_speed(),
+            group_id: None,
+            level: 1.0,
+            fades: [Time::ZERO; 2],
+        }
+    }
+
+    fn fades<T>(&self, fade: impl Fn(TransitionSide, Time) -> T) -> [Option<T>; 2] {
+        let [intro, outro] = self.fades;
+        let (intro, outro) = shrimply_timeline_edit::edit::fitted_transition_durations(
+            range_duration(&self.range),
+            (intro > Time::ZERO).then_some(intro),
+            (outro > Time::ZERO).then_some(outro),
+        );
+        [
+            intro.map(|duration| fade(TransitionSide::Intro, duration)),
+            outro.map(|duration| fade(TransitionSide::Outro, duration)),
+        ]
+    }
+
     fn source_duration(&self) -> Time {
         self.source_duration.unwrap_or_else(|| {
             self.source_offset
-                .saturating_add(range_duration(&self.range))
+                .saturating_add(scaled_time_delta(range_duration(&self.range), self.speed))
         })
     }
 
@@ -144,16 +181,77 @@ impl MediaClip {
             self.stream,
             Asset::new(&self.path),
         );
+        item.playback_speed = self.speed;
+        item.group_id = self.group_id;
+        if self.level != 1.0 {
+            item.compositing.opacity = TimelineValue::new_const(self.level.min(1.0));
+        }
+        [item.transitions.intro, item.transitions.outro] =
+            self.fades(|side, duration| VisualTransition::new(side, duration, canvas_size));
+        if !self.enabled {
+            item.visibility = TimelineValue::new_const(TimelineBool::False);
+        }
         item
     }
 
     pub fn audio(&self) -> AudioItem {
-        AudioItem::builder(self.range.start, self.range.end)
+        let mut item = AudioItem::builder(self.range.start, self.range.end)
+            .gain_db(if self.level > 0.0 {
+                math::gain_db(self.level)
+            } else {
+                0.0
+            })
             .time_offset(self.source_offset)
             .source_duration(self.source_duration())
             .track_id(self.stream)
+            .playback_speed(self.speed)
+            .group_id(self.group_id)
             .file(Asset::new(&self.path))
-            .build()
+            .build();
+        item.enabled = self.enabled && self.level > 0.0;
+        [item.transitions.intro, item.transitions.outro] = self.fades(AudioTransition::new);
+        item
+    }
+}
+
+pub fn push_tracks(
+    project: &mut Project,
+    kind: MediaTrackKind,
+    enabled: bool,
+    clips: Vec<MediaClip>,
+    warnings: &mut BTreeSet<String>,
+) {
+    // An interchange track can contain overlapping source intervals even without
+    // transition records. Put those clips on adjacent tracks so both cuts survive.
+    let (lanes, overflowed) = pack_lanes(
+        clips
+            .into_iter()
+            .map(|clip| (clip.range.clone(), clip))
+            .collect(),
+    );
+    if overflowed {
+        warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
+    }
+    match kind {
+        MediaTrackKind::Video => project.video_tracks.extend(lanes.into_iter().map(|clips| {
+            VisualTrack {
+                enabled,
+                items: clips
+                    .into_iter()
+                    .map(|clip| clip.video(project.canvas_size))
+                    .collect(),
+                ..VisualTrack::default()
+            }
+        })),
+        MediaTrackKind::Audio => {
+            project
+                .audio_tracks
+                .extend(lanes.into_iter().map(|clips| AudioTrack {
+                    enabled,
+                    items: clips.into_iter().map(|clip| clip.audio()).collect(),
+                    ..AudioTrack::default()
+                }))
+        }
     }
 }
 

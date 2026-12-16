@@ -124,7 +124,7 @@ impl Context<'_, '_> {
         previous: Option<Node<'_, '_>>,
         next: Option<Node<'_, '_>>,
         warnings: &mut BTreeSet<String>,
-    ) -> Option<Clip> {
+    ) -> Option<MediaClip> {
         let name = text(node, "name").unwrap_or("Unnamed clip");
         if child(node, "sequence").is_some() || child(node, "multiclip").is_some() {
             warnings.insert("XML nested sequences and multicam clips were omitted.".into());
@@ -166,16 +166,11 @@ impl Context<'_, '_> {
         if child(node, "filter").is_some() {
             warnings.insert("XML effects and retiming filters were omitted.".into());
         }
-        Some(Clip {
-            media: MediaClip {
-                path,
-                range: start..end,
-                source_offset,
-                source_duration,
-                stream: 0,
-            },
+        Some(MediaClip {
             enabled: !text(node, "enabled").is_some_and(is_false),
-            speed: Fraction::from(1u64),
+            source_offset,
+            source_duration,
+            ..MediaClip::new(path, start..end)
         })
     }
 

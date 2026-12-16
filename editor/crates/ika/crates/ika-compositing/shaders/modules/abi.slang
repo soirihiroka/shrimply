@@ -243,7 +243,14 @@ enum VisualTransitionMaskKind : uint {
   ClockWipe,
   TriangularFold,
   StreakWipe,
-  Circles,
+  Grid,
+};
+
+enum GridShape : uint {
+  Circle,
+  Square,
+  Diamond,
+  Hexagon,
 };
 
 struct VisualTransitionMaskParams {
@@ -254,8 +261,9 @@ struct VisualTransitionMaskParams {
   Vec2 center;
   uint grain_size;
   float line_variation;
-  Vec2 circle_direction;
-  float circle_growth_feather;
+  Vec2 grid_direction;
+  float grid_midpoint_radius;
+  GridShape grid_shape;
 };
 
 struct Sam2ProxyParams {

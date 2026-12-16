@@ -167,6 +167,7 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
     for stream_index in 0..preview.audio_streams {
         let track_index = preview.audio_base + stream_index;
         let item = AudioItem::builder(preview.start, preview.end)
+            .gain_db(0.0)
             .source_duration(info.duration)
             .repeat_strategy(repeat_strategy)
             .group_id(group_id)

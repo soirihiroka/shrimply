@@ -90,6 +90,7 @@ fn to_latest(mut project: Value) -> Result<Value, String> {
                 map.remove(&key("source_index"));
             }),
             31 => migrate_v31_reverse_tracks(&mut project)?,
+            34 => try_walk_maps(&mut project, &mut migrate_v34_audio_gain)?,
             _ => {
                 return Err(format!(
                     "unsupported project format {version}; expected {PROJECT_FORMAT_VERSION}"
@@ -749,6 +750,48 @@ fn migrate_v25_tts(settings: &mut BTreeMap<Value, Value>) {
         }
     }
     settings.insert(key("inputs"), Value::Map(inputs));
+}
+
+// The former clip gain ran after all modifiers. Preserve its timeline ID,
+// keyframes and expression by moving the entire configuration to the end.
+pub(super) fn legacy_id(key: &str) -> uuid::Uuid {
+    let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(key.as_bytes());
+    uuid::Uuid::from_bytes(digest[..16].try_into().expect("SHA-256 contains 32 bytes"))
+}
+
+fn migrate_v34_audio_gain(map: &mut BTreeMap<Value, Value>) -> Result<(), String> {
+    let Some(tracks) = sequence_field(map, "audio_tracks") else {
+        return Ok(());
+    };
+    for item in tracks
+        .iter_mut()
+        .filter_map(value_map)
+        .filter_map(|track| sequence_field(track, "items"))
+        .flatten()
+        .filter_map(value_map)
+    {
+        let Some(gain) = item.remove(&key("gain")) else {
+            continue;
+        };
+        // Reopening the same project must produce the same modifier IDs and revision.
+        let id = match item.get(&key("id")) {
+            Some(Value::String(id)) => Value::String(legacy_id(&format!("gain:{id}")).to_string()),
+            Some(Value::Bytes(bytes)) => {
+                let id = uuid::Uuid::from_slice(bytes).map_err(|error| error.to_string())?;
+                Value::Bytes(legacy_id(&format!("gain:{id}")).as_bytes().to_vec())
+            }
+            _ => return Err("audio clip has no valid ID".into()),
+        };
+        let modifiers = item
+            .entry(key("modifiers"))
+            .or_insert_with(|| Value::Seq(Vec::new()));
+        let Value::Seq(modifiers) = unwrap_value(modifiers) else {
+            return Err("audio modifiers must be a sequence".into());
+        };
+        let effect = value_map_from([("kind", key("gain")), ("config", gain)]);
+        modifiers.push(value_map_from([("id", id), ("effect", effect)]));
+    }
+    Ok(())
 }
 
 fn migrate_v31_reverse_tracks(project: &mut Value) -> Result<(), String> {

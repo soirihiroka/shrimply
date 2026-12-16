@@ -205,4 +205,4 @@ pub fn validate_video_settings(
 }
 
 mod video;
-pub use video::{ColorGradingGamut, ColorGradingTransfer, VideoSampleMethod};
+pub use video::{ColorGradingGamut, ColorGradingTransfer, GridShape, VideoSampleMethod};

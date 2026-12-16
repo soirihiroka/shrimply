@@ -31,8 +31,9 @@ pub struct FrameSources {
     element_tree: Option<(ItemAddress, ElementTree)>,
 }
 
+#[derive(Clone)]
 pub struct ElementTree {
-    pub elements: Arc<[RenderedElement]>,
+    pub recording: Arc<ebi_runtime::ebi_render::Recording>,
     pub transform: panko::Mat3,
 }
 
@@ -89,12 +90,13 @@ impl FrameSources {
 }
 
 impl FrameSource {
-    pub fn same_description(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.prepared, &other.prepared)
-    }
-
     pub fn element_utilities(&self, id: &str) -> Option<&str> {
         self.prepared.element_sources.get(id)?.utilities.as_deref()
+    }
+
+    pub fn element_location(&self, id: &str) -> Option<(&str, usize, usize)> {
+        let location = &self.prepared.element_sources.get(id)?.creation;
+        Some((&location.source, location.span.line, location.span.column))
     }
 
     pub(super) fn new(

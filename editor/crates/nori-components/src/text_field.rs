@@ -424,7 +424,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             }
             let (cursor_alpha, next) = self.entry.cursor_alpha(
                 self.focused && frame.controls.window_active,
-                frame.controls.cursor_blink,
+                frame.cursor_blink(),
             );
             if let Some(at) = next {
                 frame.controls.redraw_at(at);

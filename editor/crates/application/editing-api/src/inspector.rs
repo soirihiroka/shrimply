@@ -354,7 +354,6 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
     const GROUPS: &[&str] = &[
         "transform",
         "compositing",
-        "gain",
         "modifiers",
         "visibility",
         "motion_blur",

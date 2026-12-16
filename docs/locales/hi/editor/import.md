@@ -13,6 +13,7 @@
 | [Adobe Premiere Pro](import/premiere.md) | `.prproj`, Final Cut Pro 7 XML (`.xml`) |
 | [Final Cut Pro](import/final-cut-pro.md) | `.fcpxml`, `.fcpxmld` (`Info.fcpxml`), Final Cut Pro 7 XML (`.xml`) |
 | [DaVinci Resolve](import/davinci-resolve.md) | `.drp`, `.drt`, `.otio`, `.fcpxml`, `.xml` |
+| Sony / MAGIX VEGAS Pro | `.veg` |
 
 यदि फ़ाइल पिकर `.fcpxmld` बंडल को फ़ोल्डर के रूप में दिखाता है, तो उसके अंदर
 `Info.fcpxml` खोलें।
@@ -27,3 +28,7 @@ Shrimply में रीलिंक करने के लिए लिंक
 
 टर्मिनल से आयातित टाइमलाइन को रेंडर करने के लिए, पहले इसे एडिटर में खोलकर
 `.shrimp` के रूप में सहेजें। देखें [CLI](cli.md#render-a-project)।
+
+## VEGAS Pro
+
+मीडिया के सापेक्ष पथ बनाए रखते हुए मूल `.veg` फ़ाइल खोलें। Shrimply ट्रैक, कट, ट्रिम पॉइंट और समूह इंपोर्ट करता है। मार्कर टिप्पणियों में बदल जाते हैं। प्लेबैक की गति और फ़ेड जाँचें। जिन शीर्षकों, जनरेट किए गए मीडिया, नेस्टेड प्रोजेक्ट और इफ़ेक्ट को रखना है, उन्हें इंपोर्ट से पहले VEGAS में रेंडर करें।

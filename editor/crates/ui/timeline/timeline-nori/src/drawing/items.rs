@@ -4,7 +4,6 @@ use crate::draw_state::{
     LiveRecordingDraw, NaturalEndMarker, PreviewTimeMode, TimelineDraw, WaveformState,
 };
 use crate::geometry::rect;
-use crate::import::VisualMediaKind;
 use crate::math::{item_rect, preview_media_time_offset, time_to_x};
 use crate::metrics::*;
 use crate::project::{
@@ -32,20 +31,6 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Ebi(_) => "code-symbolic",
         VideoItemContent::Blender(_) => "blender-symbolic",
         VideoItemContent::FoldedSequence(_) => "folder-symbolic",
-    })
-}
-
-pub fn visual_media_kind_icon(kind: VisualMediaKind) -> Icon {
-    Icon(match kind {
-        VisualMediaKind::Video => "video-camera-symbolic",
-        VisualMediaKind::Image | VisualMediaKind::LayeredImage => "image-symbolic",
-        VisualMediaKind::Gif | VisualMediaKind::AnimatedImage => "layers-symbolic",
-        VisualMediaKind::Svg => "draw-symbolic",
-        VisualMediaKind::Pdf => "rich-text-symbolic",
-        VisualMediaKind::Manim => "manim-symbolic",
-        VisualMediaKind::Ebi => "code-symbolic",
-        VisualMediaKind::Blender => "blender-symbolic",
-        VisualMediaKind::Obj | VisualMediaKind::Gaussian => "3d-box-symbolic",
     })
 }
 

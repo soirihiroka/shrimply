@@ -82,7 +82,7 @@ float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
     let center = second.w > 0.0f ? second.xy * float2(width, height) : second.xy;
     VisualTransitionMaskParams params = {
       VisualTransitionMaskKind(uint(pixel_params.amount)), first.x, first.y, first.z,
-      {center.x, center.y}, uint(first.w), second.z, {third.x, third.y}, third.z
+      {center.x, center.y}, uint(first.w), second.z, {third.x, third.y}, third.z, GridShape(uint(third.w))
     };
     if (params.kind == VisualTransitionMaskKind::TriangularFold) {
       let fold = triangular_fold(float(pixel.x), float(pixel.y), width, height, params.visibility,

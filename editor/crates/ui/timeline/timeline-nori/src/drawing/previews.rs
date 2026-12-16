@@ -8,43 +8,33 @@ use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_
 use shrimply_i18n::{text, text_args};
 use std::{cell::RefCell, time::Duration};
 
-pub(super) fn draw_import_preview(draw: &TimelineDraw<'_>, import_preview: &TimelineImportPreview) {
-    let preview = &import_preview.preview;
-    let visual_icon = import_preview.visual_kind.map(visual_media_kind_icon);
-    let range = (preview.start, preview.end);
-    for stream_index in 0..preview.video_streams {
-        let Some(row) = draw
-            .layout
-            .preview_row_for_track(TrackKind::Video, preview.video_base + stream_index)
-        else {
-            continue;
-        };
-        let y = row_screen_y(row, draw.view);
-        draw_video_item(
-            draw,
-            NaturalEndMarker::plain(range.0, range.1),
-            visual_icon.expect("video import preview has no visual kind"),
-            y,
-            false,
-        );
-        draw_status_box(draw, range, y, true, DragPreviewStatus::Clear, false);
-    }
-    for stream_index in 0..preview.audio_streams {
-        let Some(row) = draw
-            .layout
-            .preview_row_for_track(TrackKind::Audio, preview.audio_base + stream_index)
-        else {
-            continue;
-        };
-        let y = row_screen_y(row, draw.view);
-        let item = crate::project::AudioItem::builder(range.0, range.1)
-            .id(uuid::Uuid::nil())
-            .source_duration(import_preview.duration)
-            .track_id(stream_index as u32)
-            .file(import_preview.source.clone())
-            .build();
-        draw_audio_preview(draw, &item, range, PreviewTimeMode::Move, y, false, None);
-        draw_status_box(draw, range, y, true, DragPreviewStatus::Clear, false);
+fn draw_ghost(draw: &TimelineDraw<'_>, (x, width): (f64, f64), y: f64, status: DragPreviewStatus) {
+    let color = drag_status_color(&draw.theme, true, status);
+    draw_framed_rect(
+        draw.painter,
+        rect(x - 1., y, width + 2., TRACK_HEIGHT - 1.),
+        1.,
+        color.alpha_multiply(0.19),
+        Stroke::new(1., color.alpha_multiply(0.72)),
+    );
+}
+
+pub(super) fn draw_import_preview(draw: &TimelineDraw<'_>, preview: &import::ImportPreview) {
+    let span = item_rect(preview.start, preview.end, draw.timeline_x, draw.view);
+    for (kind, base, streams) in [
+        (TrackKind::Video, preview.video_base, preview.video_streams),
+        (TrackKind::Audio, preview.audio_base, preview.audio_streams),
+    ] {
+        for index in base..base + streams {
+            if let Some(row) = draw.layout.preview_row_for_track(kind, index) {
+                draw_ghost(
+                    draw,
+                    span,
+                    row_screen_y(row, draw.view),
+                    DragPreviewStatus::Clear,
+                );
+            }
+        }
     }
 }
 
@@ -164,18 +154,11 @@ impl MovePreview {
             let x = time_to_x(left.value() * scale, draw.timeline_x, draw.view);
             let width = ((right.value() - left.value()) * scale / draw.view.seconds_per_pixel)
                 .max(MIN_ITEM_PIXEL_WIDTH);
-            let color = drag_status_color(&draw.theme, true, placement.status);
-            draw_framed_rect(
-                draw.painter,
-                rect(
-                    x - 1.0,
-                    top.value() - draw.view.scroll_y,
-                    width + 2.0,
-                    TRACK_HEIGHT - 1.0,
-                ),
-                1.,
-                color.alpha_multiply(0.19),
-                Stroke::new(1.0, color.alpha_multiply(0.72)),
+            draw_ghost(
+                draw,
+                (x, width),
+                top.value() - draw.view.scroll_y,
+                placement.status,
             );
         }
 

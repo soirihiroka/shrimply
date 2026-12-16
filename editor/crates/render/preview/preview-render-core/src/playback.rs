@@ -141,6 +141,7 @@ mod desktop {
         record_performance: bool,
         visible: Cell<bool>,
         scope_target: RefCell<Option<Arc<ItemAddress>>>,
+        rgb_scope: Cell<bool>,
         preview_extent: Cell<Option<[u32; 2]>>,
         preferences: preferences_store::SharedPreferences,
         text_selection_enabled: Cell<bool>,
@@ -272,6 +273,7 @@ mod desktop {
                     record_performance,
                     visible: Cell::new(true),
                     scope_target: RefCell::default(),
+                    rgb_scope: Cell::default(),
                     preview_extent: Cell::default(),
                     preferences: preferences.clone(),
                     text_selection_enabled: Cell::new(!read_only && pref.preview_ocr_enabled),
@@ -330,18 +332,21 @@ mod desktop {
         pub fn sync_scope_selection(
             &self,
             selection: Option<&shrimply_timeline_edit::selection_state::SharedSelectionState>,
+            rgb: bool,
         ) {
+            let rgb = selection.is_some() && rgb;
+            let was_rgb = self.inner.rgb_scope.replace(rgb);
             let target = selection.and_then(|s| crate::scope_clip(&self.inner.project.borrow(), s));
             let mut current = self.inner.scope_target.borrow_mut();
-            if current.as_deref() == target.as_ref() {
-                return;
+            let changed = current.as_deref() != target.as_ref();
+            if changed || was_rgb != rgb {
+                *current = target.map(Arc::new);
+                send(
+                    &self.inner.video_tx,
+                    VideoCommand::SetScopeTarget(current.clone(), rgb),
+                );
             }
-            *current = target.map(Arc::new);
-            send(
-                &self.inner.video_tx,
-                VideoCommand::SetScopeTarget(current.clone()),
-            );
-            if current.is_some() {
+            if (changed && current.is_some()) || (rgb && !was_rgb) {
                 self.request_current_frame();
             }
         }

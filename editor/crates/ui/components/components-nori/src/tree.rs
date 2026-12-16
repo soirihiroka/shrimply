@@ -9,11 +9,15 @@ pub struct Row<'a> {
 }
 
 impl Row<'_> {
+    pub fn label_left(&self, bounds: Rect) -> f32 {
+        bounds.left() + (self.depth as f32 * 14.0 + 5.0).min((bounds.width() - 40.0).max(0.0)) + 16.
+    }
+
     pub fn draw(&self, painter: &Painter<'_>, bounds: Rect, color: Color, hovered: bool) {
         if hovered {
             painter.rect_filled(bounds, 6.0, color.alpha_multiply(0.08));
         }
-        let x = (self.depth as f32 * 14.0 + 5.0).min((bounds.width() - 40.0).max(0.0));
+        let x = self.label_left(bounds);
         if let Some(expanded) = self.expanded {
             let symbol = if expanded {
                 "pan-down-symbolic"
@@ -23,18 +27,15 @@ impl Row<'_> {
             nori_ui::icon(
                 painter,
                 symbol,
-                Rect::from_center_size(
-                    vec2(bounds.left() + x + 6.0, bounds.center().y),
-                    Vec2::splat(12.0),
-                ),
+                Rect::from_center_size(vec2(x - 10., bounds.center().y), Vec2::splat(12.0)),
                 color,
             );
         }
         painter.text_ellipsized(
             Rect::from_xywh(
-                bounds.left() + x + 16.0,
+                x,
                 bounds.top(),
-                (bounds.width() - x - 20.0).max(0.0),
+                (bounds.right() - x - 4.).max(0.0),
                 bounds.height(),
             ),
             self.label,

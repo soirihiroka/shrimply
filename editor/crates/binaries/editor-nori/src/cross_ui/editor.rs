@@ -536,6 +536,7 @@ mod native {
         FinalCut,
         Xml,
         Resolve,
+        Vegas,
     }
 
     const IMPORT_EXTENSIONS: &[(&str, ImportKind)] = &[
@@ -547,7 +548,14 @@ mod native {
         ("xml", ImportKind::Xml),
         ("drp", ImportKind::Resolve),
         ("drt", ImportKind::Resolve),
+        ("veg", ImportKind::Vegas),
     ];
+
+    pub fn project_extensions() -> Vec<&'static str> {
+        std::iter::once("shrimp")
+            .chain(IMPORT_EXTENSIONS.iter().map(|&(ext, _)| ext))
+            .collect()
+    }
 
     impl ImportKind {
         fn for_path(path: &Path) -> Option<Self> {
@@ -565,6 +573,7 @@ mod native {
                 Self::FinalCut => "Could not import FCPXML",
                 Self::Xml => "Could not import timeline XML",
                 Self::Resolve => "Could not import DaVinci Resolve project",
+                Self::Vegas => "Could not import VEGAS Pro project",
             }
         }
     }
@@ -693,6 +702,9 @@ mod native {
                 Some(kind @ ImportKind::Xml) => self.start_import(kind, import_xml),
                 Some(kind @ ImportKind::Resolve) => {
                     self.start_import(kind, shrimply_resolve_parser::from_file)
+                }
+                Some(kind @ ImportKind::Vegas) => {
+                    self.start_import(kind, shrimply_vegas_parser::from_file)
                 }
                 None => self.start_native_load(None),
             }

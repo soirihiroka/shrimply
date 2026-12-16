@@ -370,18 +370,31 @@ impl App {
                     self.inspector_scroll.reset();
                 }
             }
+            Action::ScopeMenu => {
+                let (context, active) = self.active_editor()?.scope.menu();
+                let choices = shrimply_preview_render_core::scopes::Mode::ALL
+                    .into_iter()
+                    .filter_map(|mode| {
+                        Some(
+                            Choice::new(mode.menu_label(context)?, Command::Scope(mode))
+                                .selected(mode == active),
+                        )
+                    })
+                    .collect();
+                self.present_dropdown(action, choices);
+            }
+            Action::PickElement => {
+                let tree = &mut self.active_editor()?.scope.tree;
+                tree.picking = !tree.picking;
+            }
+            Action::SelectElement(index) => self.active_editor()?.scope.tree.select(index),
+            Action::FoldElement(index) => self.active_editor()?.scope.tree.toggle(index),
             Action::Scopes => {
                 let editor = self.active_editor()?;
                 editor.scopes_visible = !editor.scopes_visible;
                 if !editor.scopes_visible {
                     editor.scope.suspend();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                editor.media.sync_scope_selection(
-                    editor
-                        .scopes_visible
-                        .then_some(&editor.session.selection_state),
-                );
             }
             Action::TextToolbar(action) => self.activate_floating_text_toolbar(action),
             Action::PreviewText => {}
@@ -404,10 +417,12 @@ impl App {
             }
             Action::InspectInfo => {
                 let editor = self.active_editor()?;
-                self.ui.dialog = Some(Dialog::inspector_properties(
-                    editor,
-                    editor.document.target.clone(),
-                ));
+                use shrimply_inspector_core::InspectorTarget;
+                let target = match &editor.document.target {
+                    InspectorTarget::Transition { item, .. } => InspectorTarget::Item(item.clone()),
+                    target => target.clone(),
+                };
+                self.ui.dialog = Some(Dialog::inspector_properties(editor, target));
             }
             Action::Fullscreen => {
                 let editor = self.active_editor()?;
@@ -467,17 +482,24 @@ impl App {
                     editor.layers.inspector.invalidate();
                 }
             }
-            Action::Category(tab) => {
+            Action::EbiPreview(_) | Action::Category(_) => {
                 let editor = self.active_editor()?;
-                let doc = &editor.document;
-                let Some(category) = doc.categories.get(tab) else {
-                    return Ok(());
-                };
-                editor
-                    .inspector_state
-                    .list
-                    .set_active_category(&doc.target, category.key);
-                self.inspector_tab = tab;
+                if let Action::Category(tab) = action {
+                    let doc = &editor.document;
+                    let Some(category) = doc.categories.get(tab) else {
+                        return Ok(());
+                    };
+                    editor
+                        .inspector_state
+                        .list
+                        .set_active_category(&doc.target, category.key);
+                    self.inspector_tab = tab;
+                } else if let Action::EbiPreview(preview) = action {
+                    if preview && let Some(draft) = editor.code.current_mut() {
+                        draft.save_for_preview(&editor.inspector)?;
+                    }
+                    editor.code.preview = preview;
+                }
                 self.inspector_scroll.reset();
                 self.ui.cancel_controls();
                 self.ui.controls.focus(Some(action));
@@ -916,11 +938,15 @@ impl App {
         };
         let mut dialog = nori_sys::FileDialog::new().set_title(title);
         let save = matches!(action, PathAction::New(_) | PathAction::SaveAs);
-        if save || matches!(action, PathAction::Open) {
+        if save {
             dialog = dialog.add_filter("Shrimply", &["shrimp"]);
-            if !save {
-                dialog = dialog.add_filter("All files", &["*"]);
-            }
+        } else if matches!(action, PathAction::Open) {
+            dialog = dialog
+                .add_filter(
+                    "Projects and timelines",
+                    &crate::cross_ui::editor::project_extensions(),
+                )
+                .add_filter("All files", &["*"]);
         }
         let mode = if save {
             nori_sys::Selection::Save

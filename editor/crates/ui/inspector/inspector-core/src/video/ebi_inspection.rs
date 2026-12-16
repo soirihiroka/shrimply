@@ -119,6 +119,7 @@ impl InspectorController {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inspection {
     pub source: Source,
+    pub duration: Option<shrimply_project_document::Time>,
     pub tree: Option<Arc<Node>>,
     pub diagnostic: Option<String>,
 }

@@ -5,9 +5,7 @@ use crate::rows::TrackLayout;
 use shrimply_editing_api::bin_drag::BinFiles;
 
 pub(super) struct PreviewSpec {
-    pub source: project::Asset,
     pub duration: Time,
-    pub visual_kind: Option<import::VisualMediaKind>,
     pub video_streams: usize,
     pub audio_streams: usize,
 }
@@ -15,9 +13,7 @@ pub(super) struct PreviewSpec {
 impl PreviewSpec {
     pub(super) fn from_info(info: &import::MediaInfo) -> Self {
         Self {
-            source: info.source.clone(),
             duration: info.duration,
-            visual_kind: info.visual_kind,
             video_streams: info.video_streams,
             audio_streams: info.audio_streams,
         }
@@ -109,20 +105,15 @@ impl Scene {
             return false;
         }
         self.media_refresh.redraw.set(true);
-        self.import_preview = Some(TimelineImportPreview {
-            source: spec.source,
-            duration: spec.duration,
-            visual_kind: spec.visual_kind,
-            preview: import::preview(
-                &self.project.borrow(),
-                spec.duration,
-                spec.video_streams,
-                spec.audio_streams,
-                placement.start,
-                placement.target,
-                placement.collision,
-            ),
-        });
+        self.import_preview = Some(import::preview(
+            &self.project.borrow(),
+            spec.duration,
+            spec.video_streams,
+            spec.audio_streams,
+            placement.start,
+            placement.target,
+            placement.collision,
+        ));
         true
     }
 
@@ -155,9 +146,7 @@ impl Scene {
             return self.set_import_preview(
                 placement,
                 PreviewSpec {
-                    source: project::Asset::default(),
                     duration: self.default_visual_duration(),
-                    visual_kind: Some(import::VisualMediaKind::Ebi),
                     video_streams: 1,
                     audio_streams: 0,
                 },

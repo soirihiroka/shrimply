@@ -1071,6 +1071,10 @@ impl<'a, A, T: Theme> Frame<'a, A, T> {
         draw(&mut self.subframe(Painter::themed(canvas, &theme), theme))
     }
 
+    pub fn cursor_blink(&self) -> nori_theme::CursorBlink {
+        self.theme.cursor_blink(self.controls.cursor_blink)
+    }
+
     pub fn colors(&self) -> Palette {
         self.theme.palette()
     }

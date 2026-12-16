@@ -8465,6 +8465,7 @@ dependencies = [
  "shrimply-timeline-nori",
  "shrimply-trust-core",
  "shrimply-tts",
+ "shrimply-vegas-parser",
  "shrimply-visual-core",
  "shrimply-visual-modifiers",
  "tempfile",
@@ -8566,6 +8567,7 @@ dependencies = [
  "panko",
  "panko-core",
  "panko-geometry",
+ "panko-media",
  "reqwest",
  "serde",
  "serde_json",
@@ -9054,7 +9056,6 @@ dependencies = [
  "roxmltree 0.21.2",
  "shrimply-media-import",
  "shrimply-project-document",
- "shrimply-property-model",
 ]
 
 [[package]]
@@ -9654,6 +9655,16 @@ dependencies = [
  "shrimply-asset",
  "shrimply-compute-client",
  "tracing",
+]
+
+[[package]]
+name = "shrimply-vegas-parser"
+version = "0.1.0"
+dependencies = [
+ "panko-core",
+ "shrimply-media-import",
+ "shrimply-project-document",
+ "uuid",
 ]
 
 [[package]]

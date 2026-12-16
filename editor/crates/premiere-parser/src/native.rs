@@ -140,7 +140,7 @@ impl<'a, 'input> Graph<'a, 'input> {
         item: Node<'a, 'input>,
         kind: MediaTrackKind,
         warnings: &mut BTreeSet<String>,
-    ) -> Option<Clip> {
+    ) -> Option<MediaClip> {
         let Some((binding, timing, subclip)) = self.clip_binding(item) else {
             warnings.insert("A Premiere clip could not be resolved.".into());
             return None;
@@ -207,18 +207,14 @@ impl<'a, 'input> Graph<'a, 'input> {
         if child(binding, "TimeRemapping").is_some() {
             warnings.insert("Premiere variable-speed remapping was omitted.".into());
         }
-        Some(Clip {
-            media: MediaClip {
-                path,
-                range: tick_time(start)..tick_time(end),
-                source_offset: tick_time(offset.max(0)),
-                source_duration: duration.map(tick_time),
-                stream: 0,
-            },
+        Some(MediaClip {
             enabled: !child(item, "ClipTrackItem")
                 .and_then(|item| text(item, "IsMuted"))
                 .is_some_and(is_true),
             speed,
+            source_offset: tick_time(offset.max(0)),
+            source_duration: duration.map(tick_time),
+            ..MediaClip::new(path, tick_time(start)..tick_time(end))
         })
     }
 

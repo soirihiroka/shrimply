@@ -35,7 +35,7 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub(crate) drags: &'a mut crate::scene::ActiveDrags,
     pub drag_pointer: Option<Vec2>,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
-    pub import_preview: Option<&'a TimelineImportPreview>,
+    pub import_preview: Option<&'a import::ImportPreview>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
     pub view: TimelineViewState,
     pub width: f64,

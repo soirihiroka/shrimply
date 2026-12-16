@@ -255,7 +255,6 @@ fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
 
 fn replace_audio_properties(source: &AudioItem, target: &mut AudioItem) {
     copy_fields!(source => target; enabled, playback_speed, repeat_strategy, speed_method);
-    target.gain = source.gain.clone();
     if matches!(&source.source, AudioSource::Media | AudioSource::Tts(_))
         && matches!(&target.source, AudioSource::Media | AudioSource::Tts(_))
     {

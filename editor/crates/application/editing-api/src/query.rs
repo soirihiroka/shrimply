@@ -747,7 +747,7 @@ fn push_presentation<'a>(
                 file_label(i.file.path(), kind),
                 json!({
                     "enabled": i.enabled,
-                    "gain": i.gain,
+                    "gain": i.gains().next_back(),
                     "playback_speed": exact(i.playback_speed),
                     "repeat_strategy": i.repeat_strategy,
                 }),

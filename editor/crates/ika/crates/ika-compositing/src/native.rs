@@ -15,8 +15,9 @@ pub struct TransitionMask {
     pub normalized_center: bool,
     pub grain_size: u32,
     pub line_variation: f32,
-    pub circle_direction: panko::Vec2,
-    pub circle_growth_feather: f32,
+    pub grid_direction: panko::Vec2,
+    pub grid_midpoint_radius: f32,
+    pub grid_shape: shrimply_project_types::GridShape,
 }
 
 /// A normal layer with no addressing, motion sampling, or crop effects.

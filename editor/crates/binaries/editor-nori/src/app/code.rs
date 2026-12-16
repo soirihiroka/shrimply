@@ -200,6 +200,7 @@ impl App {
             }
             let state = &mut editor.inspector_state;
             state.tree.clear();
+            editor.code.preview = false;
             state.transitions.clear();
             state.graphs.settle();
             state.unlocked.clear();
@@ -233,11 +234,12 @@ impl App {
         } else {
             *live = None;
         }
-        editor.inspect(tab == Some(CategoryIcon::Preview));
-        let visible = tab == Some(CategoryIcon::Code);
+        let source = tab == Some(CategoryIcon::Preview);
+        let visible = source && editor.document.ebi.is_some() && !editor.code.preview;
         let changed = editor
             .code
             .mount(&editor.inspector, visible.then_some(&editor.document));
+        editor.inspect(source && !visible);
         let expanded = self.ui.dialog.as_ref().and_then(|d| d.expression.as_ref());
         let expanded = match expanded {
             Some(view)

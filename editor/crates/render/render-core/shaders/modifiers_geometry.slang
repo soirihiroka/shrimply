@@ -166,3 +166,21 @@ void corner_pin(StructuredBuffer<uint> input, uniform CornerPinParams params,
   out[i] = sample_bilinear_rgba(input, params.width, params.height,
                                 source.x * extent.x, source.y * extent.y);
 }
+
+// Shift horizontal strips and separate red and blue around the displaced sample.
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void transition_glitch(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                       RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+                       uniform float strength, uniform uint seed, uint3 id : SV_DispatchThreadID) {
+  uint i = linear_index(id);
+  if (i >= out_len) return;
+  float x = float(i % w), y = float(i / w);
+  float band = hash_unit(int(y * 24.0f / float(h)), 0, seed) * 2.0f - 1.0f;
+  float line = hash_unit(int(y * 180.0f / float(h)), 1, seed) * 2.0f - 1.0f;
+  float spread = float(w) * strength * 0.02f;
+  x += spread * (band * band * band * 8.0f + line);
+  Color c = color_from_rgba(sample_clamped(input, w, h, x, y));
+  c.r = color_from_rgba(sample_clamped(input, w, h, x + spread, y)).r;
+  c.b = color_from_rgba(sample_clamped(input, w, h, x - spread, y)).b;
+  out[i] = color_to_rgba(c);
+}

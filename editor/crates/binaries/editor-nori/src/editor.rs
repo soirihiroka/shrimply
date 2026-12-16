@@ -69,7 +69,8 @@ pub struct Editor {
     #[cfg(not(target_arch = "wasm32"))]
     rgb_plot: Option<(Option<u64>, ika::gpu::waveform::Mode, bool)>,
     pub scopes_visible: bool,
-    pub scope_extent: [f32; 2],
+    pub scope_width: f32,
+    pub tree_fraction: f32,
     pub title: Rc<crate::cross_ui::editor::EditorTitle>,
     pub document: Rc<InspectorDocument>,
     pub document_revision: ReadSignal<u64>,
@@ -162,7 +163,7 @@ impl PreviewTextEdit {
                 canvas,
                 info.paragraph_to_preview,
                 focused,
-                ui.controls.cursor_blink,
+                ui.cursor_blink(),
                 accent,
                 accent.alpha_multiply(0.35),
             )
@@ -361,7 +362,8 @@ impl Editor {
             rgb_plot: None,
             scope: scopes::Pane::default(),
             scopes_visible: false,
-            scope_extent: [0.0; 2],
+            scope_width: 0.,
+            tree_fraction: 0.5,
             document,
             document_revision,
             invalidate_document,
@@ -403,6 +405,11 @@ impl Editor {
         let native = false;
         native
             || self.surface.frame_pending()
+            || self.inspection.as_ref().is_some_and(|i| {
+                i.waveform.is_none()
+                    && i.audio.is_some()
+                    && matches!(i.target, shrimply_inspector_core::InspectorTarget::Item(_))
+            })
             || self.fullscreen_until.is_some()
             || self.inspector_state.performance.is_some()
     }
@@ -437,6 +444,14 @@ impl Editor {
             self.invalidate_document.update(|n| n + 1);
             redraw = true;
         }
+        let (inspector_redraw, inspector_error) =
+            self.inspection.as_mut().map_or((false, None), |i| {
+                i.poll(
+                    #[cfg(target_arch = "wasm32")]
+                    &self.media,
+                )
+            });
+        redraw |= inspector_redraw;
         redraw |= self.timeline.poll(bounds.tracks.map(Rect::size));
         (
             redraw,
@@ -445,6 +460,7 @@ impl Editor {
                 .or(update.recording_error)
                 .or(update.version_notice)
                 .or(platform_error)
+                .or(inspector_error)
                 .or_else(|| self.timeline.take_error()),
         )
     }
@@ -847,9 +863,8 @@ impl Editor {
     }
 
     pub fn preview_text_at(&self, preview_bounds: Rect, window_point: Vec2) -> bool {
-        let (clock, config) = self.input_config(preview_bounds.size());
-        let project = self.session.project.borrow();
-        let layout = self.surface.layout(&project, config);
+        let clock = Self::preview_clock(&self.session.player_state);
+        let layout = self.element_layout(preview_bounds);
         self.surface
             .text_at(clock, layout, window_point - preview_bounds.min)
     }

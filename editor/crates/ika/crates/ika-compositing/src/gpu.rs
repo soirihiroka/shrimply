@@ -245,10 +245,10 @@ impl PixelPipeline {
                     u8::from(mask.normalized_center) as f32,
                 ];
                 values[2] = [
-                    mask.circle_direction.x,
-                    mask.circle_direction.y,
-                    mask.circle_growth_feather,
-                    0.,
+                    mask.grid_direction.x,
+                    mask.grid_direction.y,
+                    mask.grid_midpoint_radius,
+                    mask.grid_shape as u32 as f32,
                 ];
                 (PixelEffectKind::Transition, mask.kind as u32 as f32)
             }

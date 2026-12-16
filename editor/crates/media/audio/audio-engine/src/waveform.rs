@@ -65,7 +65,6 @@ pub fn key(item: &AudioItem, density: u32) -> String {
             generator,
             item.file.path(),
             item.track_id,
-            &item.gain,
             &item.modifiers,
         ),
     )
@@ -207,15 +206,14 @@ impl Waveform {
 
     /// A whole source with no time remapping uses its existing bins directly.
     pub fn unmodified(&self, item: &AudioItem, track_gain_db: f32, length: usize) -> bool {
-        use shrimply_property_model::timeline_value::TimelineBase;
         item.time_offset == panko_core::Time::ZERO
             && item.playback_speed == shrimply_project_document::project::default_playback_speed()
             && self.peaks.len() == length
             && item.transitions.intro.is_none()
             && item.transitions.outro.is_none()
             && item.transitions.to_next.is_none()
-            && item.gain.decibels.expression_source().is_none()
-            && matches!(item.gain.decibels.base, TimelineBase::Const(g) if g + track_gain_db == 0.0)
+            && track_gain_db == 0.0
+            && item.modifiers.iter().all(|m| !m.affects_audio())
     }
 
     pub fn range(&self, left: f64, right: f64) -> f64 {

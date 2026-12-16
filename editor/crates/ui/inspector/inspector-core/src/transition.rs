@@ -1,9 +1,9 @@
 use serde_json::Value;
 use shrimply_project_document::project::{
-    Interpolation, ItemAddress, ItemMut, MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS,
-    MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE, MAX_VISUAL_CLIP_TRANSITION_SOFTNESS,
-    MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE, Project, TransitionSide, VideoItemContent,
-    VisualTransitionKind,
+    AudioClipTransition, AudioTransition, GridShape, Interpolation, ItemAddress, ItemMut, ItemRef,
+    MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS, MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE,
+    MAX_VISUAL_CLIP_TRANSITION_SOFTNESS, MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE, Project, Time,
+    TransitionSide, VideoItemContent, VisualClipTransition, VisualTransition, VisualTransitionKind,
 };
 
 use crate::model::{EditKind, InspectorCommit};
@@ -53,62 +53,118 @@ macro_rules! tfields {
     };
 }
 
-pub(crate) fn present(
-    project: &Project,
-    item: &ItemAddress,
-    side: TransitionSide,
-) -> Option<(&'static str, InspectorSection)> {
-    let side_title = match side {
-        TransitionSide::Intro => "Intro",
-        TransitionSide::Outro => "Outro",
-    };
-    match item {
-        ItemAddress::Video { .. } => {
-            let item = project.video_item(item)?;
-            if side == TransitionSide::Outro
-                && let Some(t) = item.transitions.to_next.as_ref()
-            {
-                return Some(("Transition", visual_clip_section(&json(t))));
-            }
-            let t = if side == TransitionSide::Intro {
-                item.transitions.intro.as_ref()
-            } else {
-                item.transitions.outro.as_ref()
-            }?;
-            let cap = Capabilities {
-                vector_transitions: item.supports_vector_transitions(),
-                text: matches!(&item.content, VideoItemContent::Text(_)),
-                drawing: matches!(&item.content, VideoItemContent::Paint(_)),
-            };
-            Some((side_title, visual_section(&json(t), side, cap)))
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum Selected<'a> {
+    Video(&'a VisualTransition),
+    VideoCut(&'a VisualClipTransition),
+    Audio(&'a AudioTransition),
+    AudioCut(&'a AudioClipTransition),
+}
+
+impl<'a> Selected<'a> {
+    pub fn resolve(item: ItemRef<'a>, side: TransitionSide) -> Option<Self> {
+        Some(match item {
+            ItemRef::Video(i) => match side {
+                TransitionSide::Intro => Self::Video(i.transitions.intro.as_ref()?),
+                TransitionSide::Outro => match &i.transitions.to_next {
+                    Some(t) => Self::VideoCut(t),
+                    None => Self::Video(i.transitions.outro.as_ref()?),
+                },
+            },
+            ItemRef::Audio(i) => match side {
+                TransitionSide::Intro => Self::Audio(i.transitions.intro.as_ref()?),
+                TransitionSide::Outro => match &i.transitions.to_next {
+                    Some(t) => Self::AudioCut(t),
+                    None => Self::Audio(i.transitions.outro.as_ref()?),
+                },
+            },
+            _ => return None,
+        })
+    }
+
+    pub fn duration(self) -> Time {
+        match self {
+            Self::Video(t) => t.duration,
+            Self::VideoCut(t) => t.duration,
+            Self::Audio(t) => t.duration,
+            Self::AudioCut(t) => t.duration,
         }
-        ItemAddress::Audio { .. } => {
-            let item = project.audio_item(item)?;
-            if side == TransitionSide::Outro
-                && let Some(t) = item.transitions.to_next.as_ref()
-            {
-                return Some(("Transition", audio_clip_section(&json(t.as_ref()))));
+    }
+
+    pub fn present(
+        self,
+        item: ItemRef<'_>,
+        side: TransitionSide,
+    ) -> (&'static str, InspectorSection) {
+        let title = match side {
+            TransitionSide::Intro => "Intro",
+            TransitionSide::Outro => "Outro",
+        };
+        let value = json(&self);
+        match self {
+            Self::VideoCut(_) => ("Transition", visual_clip_section(&value)),
+            Self::AudioCut(_) => ("Transition", audio_clip_section(&value)),
+            Self::Audio(_) => (title, audio_section(&value)),
+            Self::Video(_) => {
+                let ItemRef::Video(item) = item else {
+                    unreachable!()
+                };
+                let cap = Capabilities {
+                    vector_transitions: item.supports_vector_transitions(),
+                    text: matches!(&item.content, VideoItemContent::Text(_)),
+                    drawing: matches!(&item.content, VideoItemContent::Paint(_)),
+                };
+                (title, visual_section(&value, side, cap))
             }
-            let t = if side == TransitionSide::Intro {
-                item.transitions.intro.as_ref()
-            } else {
-                item.transitions.outro.as_ref()
-            }?;
-            Some((side_title, audio_section(&json(t))))
         }
-        ItemAddress::Comment { .. } | ItemAddress::Caption { .. } => None,
+    }
+
+    pub fn details(
+        self,
+        project: &Project,
+        address: &ItemAddress,
+        side: TransitionSide,
+    ) -> Vec<crate::InspectorDetail> {
+        use shrimply_project_document::time_format::playback_time;
+        let (start, end) = project.item(address).expect("selected clip").times();
+        let duration = self.duration();
+        let (from, to) = match self {
+            Self::VideoCut(_) | Self::AudioCut(_) => {
+                panko_media::clip_transition_bounds(end, duration)
+            }
+            _ if side == TransitionSide::Intro => (start, start.saturating_add(duration)),
+            _ => (end.saturating_sub(duration), end),
+        };
+        let track = address.track();
+        let mut details = vec![
+            crate::InspectorDetail {
+                label: "Duration",
+                value: playback_time(duration),
+            },
+            crate::InspectorDetail {
+                label: "Frames",
+                value: duration.as_frame_ceil(project.fps).to_string(),
+            },
+        ];
+        if let (Some(a), Some(b)) = (
+            project.sequence_time_to_timeline(&track, from),
+            project.sequence_time_to_timeline(&track, to),
+        ) {
+            details.push(crate::InspectorDetail {
+                label: "Timeline Start",
+                value: playback_time(a.min(b)),
+            });
+            details.push(crate::InspectorDetail {
+                label: "Timeline End",
+                value: playback_time(a.max(b)),
+            });
+        }
+        details
     }
 }
 
 impl InspectorController {
-    pub(crate) fn set_transition_kind(
-        &self,
-        target: &InspectorTarget,
-        text: &str,
-    ) -> Result<(), String> {
-        self.set_transition_field(target, "/kind", text, "transition-kind", true)
-    }
-
     pub(crate) fn set_transition_field(
         &self,
         target: &InspectorTarget,
@@ -131,6 +187,38 @@ impl InspectorController {
         } else {
             (EditKind::Live, InspectorCommit::Deferred)
         };
+        if matches!(path, "/linked" | "/incoming/kind") {
+            return self.edit_project_if_changed(target, kind, false, None, commit, |project| {
+                let Some(ItemMut::Video(item)) = project.item_mut(item) else {
+                    return Err("clip transition is no longer available".into());
+                };
+                let t = item
+                    .transitions
+                    .to_next
+                    .as_mut()
+                    .filter(|t| *side == TransitionSide::Outro && t.kind.is_motion())
+                    .ok_or("clip motion is no longer available")?;
+                if path == "/linked" {
+                    let linked = text.parse::<bool>().map_err(|_| "expected a boolean")?;
+                    if linked == t.incoming.is_none() {
+                        return Ok(false);
+                    }
+                    t.incoming = (!linked).then(|| t.motion());
+                } else {
+                    let mut incoming = *t;
+                    incoming.set_kind(crate::present::from_json(Value::String(text.into()))?);
+                    if !incoming.kind.is_motion() {
+                        return Err("invalid incoming motion".into());
+                    }
+                    let current = t.incoming.as_mut().ok_or("clip motion is linked")?;
+                    if current.kind == incoming.kind {
+                        return Ok(false);
+                    }
+                    *current = incoming.motion();
+                }
+                Ok(true)
+            });
+        }
         if path != "/kind" {
             return self.set_field_with_commit(target, path, text, kind, commit);
         }
@@ -281,11 +369,11 @@ impl<'a> JsonBuilder<'a> {
             .num_opt(&format!("{base}/1"), "Center Y", UNIT, None)
     }
 
-    fn curve(&mut self) -> &mut Self {
+    fn curve(&mut self, path: &str) -> &mut Self {
         self.section.add(crate::selector::selector(
-            "/interpolation",
+            path,
             "Curve",
-            self.text("/interpolation"),
+            self.text(path),
             Interpolation::CONTINUOUS.iter().copied().map(|v| {
                 (
                     json(&v).as_str().expect("interpolation text").into(),
@@ -314,27 +402,85 @@ impl<'a> JsonBuilder<'a> {
     }
 }
 
+const MOTIONS: &[(&str, &str)] = &[
+    ("whip_pan", "Whip Pan"),
+    ("crash_zoom", "Crash Zoom"),
+    ("spin", "Spin"),
+    ("bounce_push", "Bounce Push"),
+    ("flip", "Flip"),
+    ("glitch", "Glitch"),
+];
+
+fn motion_controls(b: &mut JsonBuilder<'_>, prefix: &str, kind: &str) {
+    let angle = format!("{prefix}/direction_degrees");
+    let strength = format!("{prefix}/strength");
+    match kind {
+        "whip_pan" | "bounce_push" => {
+            let selected = (b.f64(&angle) as i32).to_string();
+            b.choice(
+                &angle,
+                "Direction",
+                &selected,
+                &[
+                    ("0", "Left"),
+                    ("180", "Right"),
+                    ("90", "Up"),
+                    ("-90", "Down"),
+                ],
+            );
+            if kind == "whip_pan" {
+                b.pct(&strength, "Motion blur", PCT_SPEC, None);
+            }
+        }
+        "spin" => {
+            b.num_opt(&angle, "Rotation", num(-720.0, 720.0, 1.0, 1, "°"), None);
+        }
+        "flip" => {
+            b.pct(&strength, "Perspective", PCT_SPEC, None);
+        }
+        "glitch" | "crash_zoom" => {
+            b.pct(&strength, "Strength", PCT_SPEC, None);
+        }
+        _ => unreachable!("non-motion preset"),
+    }
+}
+
 fn visual_clip_section(t: &Value) -> InspectorSection {
     let mut b = JsonBuilder::new(t);
     let kind = b.text("/kind");
+    let mut kinds = vec![
+        ("cross_fade", "Cross Fade"),
+        ("fade_through_color", "Fade Through Color"),
+        ("wipe", "Wipe"),
+        ("morph", "Morph"),
+        ("iris", "Iris"),
+        ("clock_wipe", "Clock Wipe"),
+        ("dissolve", "Dissolve"),
+        ("slide", "Slide"),
+        ("push", "Push"),
+        ("zoom", "Zoom"),
+    ];
+    kinds.extend_from_slice(MOTIONS);
+    let incoming = t.pointer("/incoming/kind").and_then(Value::as_str);
+    if MOTIONS.iter().any(|&(key, _)| key == kind) {
+        b.section.add(crate::present::toggle(
+            "/linked",
+            "Linked",
+            incoming.is_none(),
+            "",
+        ));
+    }
     b.choice(
         "/kind",
-        "Kind",
+        if incoming.is_some() {
+            "Outgoing"
+        } else {
+            "Kind"
+        },
         kind,
-        &[
-            ("cross_fade", "Cross Fade"),
-            ("fade_through_color", "Fade Through Color"),
-            ("wipe", "Wipe"),
-            ("morph", "Morph"),
-            ("iris", "Iris"),
-            ("clock_wipe", "Clock Wipe"),
-            ("dissolve", "Dissolve"),
-            ("slide", "Slide"),
-            ("push", "Push"),
-            ("zoom", "Zoom"),
-        ],
+        if incoming.is_some() { MOTIONS } else { &kinds },
     )
-    .curve();
+    .curve("/interpolation");
     let soft = range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_SOFTNESS), "");
     match kind {
         "fade_through_color" => {
@@ -381,7 +527,15 @@ fn visual_clip_section(t: &Value) -> InspectorSection {
             num "/zoom_start_scale" => "Starting scale", range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE), "x");
             toggle "/fade_opacity" => "Fade opacity";
         ),
-        _ => {}
+        "cross_fade" | "morph" => {}
+        _ => {
+            motion_controls(&mut b, "", kind);
+            if let Some(next) = incoming {
+                b.choice("/incoming/kind", "Incoming", next, MOTIONS)
+                    .curve("/incoming/interpolation");
+                motion_controls(&mut b, "/incoming", next);
+            }
+        }
     }
     b.finish(
         "edit-visual-clip-transition",
@@ -403,7 +557,7 @@ fn audio_clip_section(t: &Value) -> InspectorSection {
 fn audio_section(t: &Value) -> InspectorSection {
     let mut b = JsonBuilder::new(t);
     b.choice("/kind", "Kind", b.text("/kind"), &[("fade", "Fade")])
-        .curve();
+        .curve("/interpolation");
     b.finish("edit-audio-transition", "edit-audio-transition")
 }
 
@@ -415,6 +569,14 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
         ("fade", "Fade"),
         ("slide", "Slide"),
         ("slide_fade", "Slide + Fade"),
+        ("whip", "Whip"),
+        ("drop", "Drop"),
+        ("rise", "Rise"),
+        ("pop", "Pop"),
+        ("zoom_blur", "Zoom + Blur"),
+        ("tv_power", if intro { "TV On" } else { "TV Off" }),
+        ("flip", "Flip"),
+        ("glitch", "Glitch"),
         ("wipe", "Wipe"),
         ("iris", "Iris"),
         ("clock_wipe", "Clock Wipe"),
@@ -426,7 +588,7 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
         ("triangular_fold", "Triangular Fold"),
         ("origami", "Origami"),
         ("streak_wipe", "Streak Wipe"),
-        ("circles", "Circles"),
+        ("grid", "Grid"),
     ];
     if cap.text {
         kinds.push(("morph", "Morph"));
@@ -451,7 +613,8 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             },
         ]);
     }
-    b.choice("/kind", "Kind", kind, &kinds).curve();
+    b.choice("/kind", "Kind", kind, &kinds)
+        .curve("/interpolation");
     if cap.text && kind == "morph" {
         b.choice(
             "/morph_unit",
@@ -504,9 +667,27 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
                 choice "/effect_amount" => "Direction", sel, &[("1", "Clockwise"), ("0", "Counterclockwise")];
             );
         }
-        "zoom" => tfields!(b; num "/effect_amount" => "Starting scale", range(0.0, 2.0, "x");),
-        "spin" => {
-            tfields!(b; num "/effect_amount" => "Starting scale", range(0.0, 2.0, "x"); num "/effect_angle_degrees" => "Rotation", num(-1440.0, 1440.0, 1.0, 1, "°");)
+        "whip" | "drop" | "rise" => {
+            tfields!(b;
+                num "/effect_angle_degrees" => "Direction", DIR_SPEC;
+                pct "/effect_amount" => "Distance", int_range(0.0, 200.0, "%");
+            );
+            if kind == "whip" {
+                tfields!(b; num "/effect_detail" => "Maximum radius", int_range(0.0, 100.0, "px"););
+            }
+        }
+        "zoom" | "spin" | "pop" | "zoom_blur" => {
+            tfields!(b; num "/effect_amount" => if intro { "Starting scale" } else { "Ending scale" }, range(0.0, 2.0, "x"););
+            if matches!(kind, "spin" | "pop") {
+                tfields!(b; num "/effect_angle_degrees" => "Rotation", num(-1440.0, 1440.0, 1.0, 1, "°"););
+            } else if kind == "zoom_blur" {
+                tfields!(b; center "/iris_center"; pct "/effect_detail" => "Blur", PCT_SPEC;);
+            }
+        }
+        "flip" => tfields!(b; pct "/effect_amount" => "Perspective", PCT_SPEC;),
+        "glitch" => tfields!(b; pct "/effect_amount" => "Strength", PCT_SPEC;),
+        "tv_power" => {
+            tfields!(b; pct "/effect_amount" => "Line height", int_range(1.0, 100.0, "%");)
         }
         "blur" | "pixelate" => {
             let (lbl, max) = if kind == "blur" {
@@ -514,7 +695,7 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             } else {
                 ("Maximum block size", 512.0)
             };
-            tfields!(b; num "/effect_amount" => lbl, int_range(1.0, max, "px"); toggle "/effect_fade" => "Fade opacity";);
+            tfields!(b; num "/effect_amount" => lbl, int_range(1.0, max, "px"););
         }
         "dissolve" => {
             tfields!(b; num "/effect_detail" => "Grain size", int_range(1.0, 64.0, "px");)
@@ -531,13 +712,15 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             num "/effect_amount" => "Variation", UNIT;
             num "/effect_softness" => "Edge softness", num(0.0, 128.0, 1.0, 1, "px");
         ),
-        "circles" => tfields!(b;
-            num "/effect_detail" => "Circle size", int_range(4.0, 1024.0, "px");
+        "grid" => tfields!(b;
+            choice "/grid_shape" => "Shape", b.text("/grid_shape"), GridShape::CHOICES;
+            num "/effect_detail" => "Cell size", int_range(4.0, 1024.0, "px");
+            pct "/grid_midpoint_radius" => "Midpoint radius", int_range(1.0, 99.0, "%");
             num "/effect_amount" => "Row offset", UNIT;
             center "/iris_center";
             num "/effect_angle_degrees" => "Direction", DIR_SPEC;
-            pct "/circle_direction_strength" => "Direction strength", PCT_SPEC;
-            pct "/circle_growth_feather" => "Growth feather", PCT_SPEC;
+            pct "/grid_direction_strength" => "Direction strength", PCT_SPEC;
+            pct "/grid_growth_feather" => "Growth feather", PCT_SPEC;
         ),
         "coalesce" => {
             tfields!(b; num "/effect_amount" => "Softness", f05(0.25, 2.5); num "/effect_detail" => "Pools", int_range(2.0, 5.0, "");)
@@ -589,6 +772,9 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
                 ("simultaneous", "Simultaneous"),
             ],
         );
+    }
+    if matches!(kind, "blur" | "pixelate" | "whip" | "zoom_blur" | "glitch") {
+        b.toggle("/effect_fade", "Fade opacity");
     }
     b.finish("edit-visual-transition", "transition-effect-config")
 }

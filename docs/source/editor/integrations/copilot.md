@@ -2,7 +2,7 @@
 
 Shrimply can show GitHub Copilot inline suggestions when editing
 [property expressions](../../ebi/expressions.md) and `.ebi` files in the clip
-inspector's **Code** tab.
+inspector's **Source** tab. Select **Preview** to see the animation and **Source** to return to the code.
 
 ## Setup
 

@@ -1,11 +1,9 @@
 use super::*;
 use crate::import_queue::{Placement, ProjectFileInspection};
 use shrimply_editing_api::bin_drag::BinFiles;
-use std::path::PathBuf;
 
 pub(super) struct DropPreview {
     files: BinFiles,
-    asset: project::Asset,
     kind: import::FileKind,
     inspection: Option<ProjectFileInspection>,
 }
@@ -62,15 +60,12 @@ impl Scene {
         let asset = project.asset_files.get(first);
         let kind =
             import::file_kind(asset.map_or(std::path::Path::new(first), project::Asset::path))?;
-        let asset = if let Some(asset) = asset {
-            asset.clone().with_project_path(first)
-        } else if kind == import::FileKind::Visual(import::VisualMediaKind::Ebi)
-            && project.text_files.get(first).is_some()
+        if asset.is_none()
+            && !(kind == import::FileKind::Visual(import::VisualMediaKind::Ebi)
+                && project.text_files.get(first).is_some())
         {
-            project::Asset::new(PathBuf::from(first))
-        } else {
             return None;
-        };
+        }
         let requires_drop = |k| {
             matches!(
                 k,
@@ -99,7 +94,6 @@ impl Scene {
         });
         Some(DropPreview {
             files: files.clone(),
-            asset,
             kind,
             inspection,
         })
@@ -132,17 +126,15 @@ impl Scene {
         {
             placement::PreviewSpec::from_info(info)
         } else {
-            let (visual_kind, video_streams, audio_streams) = match drop.kind {
+            let (video_streams, audio_streams) = match drop.kind {
                 import::FileKind::Visual(import::VisualMediaKind::Video)
-                | import::FileKind::RemuxToMp4 => (Some(import::VisualMediaKind::Video), 1, 1),
-                import::FileKind::Visual(kind) => (Some(kind), 1, 0),
-                import::FileKind::Audio => (None, 0, 1),
+                | import::FileKind::RemuxToMp4 => (1, 1),
+                import::FileKind::Visual(_) => (1, 0),
+                import::FileKind::Audio => (0, 1),
                 import::FileKind::Vtt => return true,
             };
             placement::PreviewSpec {
-                source: drop.asset.clone(),
                 duration: self.default_visual_duration(),
-                visual_kind,
                 video_streams,
                 audio_streams,
             }

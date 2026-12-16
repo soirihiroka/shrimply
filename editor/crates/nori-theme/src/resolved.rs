@@ -352,6 +352,13 @@ impl crate::Theme for ResolvedTheme {
         }
     }
 
+    fn cursor_blink(&self, settings: crate::CursorBlink) -> crate::CursorBlink {
+        crate::CursorBlink {
+            style: self.style,
+            ..settings
+        }
+    }
+
     fn entry_style(&self, search: bool) -> crate::EntryStyle {
         use crate::{EntryStyle, Shape};
         let mut entry = EntryStyle::from_palette(self.palette());

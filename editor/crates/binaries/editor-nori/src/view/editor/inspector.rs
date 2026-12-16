@@ -99,49 +99,32 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                                 .selected(selected)
                                 .draw_with(ui, rect, |p, rect, color| {
                                     let mut rect = rect.outset(vec2(-8.0, 0.0));
-                                    if !file.prefix_icon.is_empty() {
-                                        nori_ui::icon(
-                                            p,
-                                            &file.prefix_icon,
-                                            Rect::from_center_size(
-                                                vec2(rect.left() + 8.0, rect.center().y),
-                                                Vec2::splat(16.0),
-                                            ),
-                                            color,
-                                        );
-                                        rect.min.x += 22.0;
-                                    }
                                     if let Some((name, _)) = file.media_access {
                                         nori_ui::icon(
                                             p,
                                             name,
                                             Rect::from_center_size(
-                                                vec2(rect.right() - 8.0, rect.center().y),
-                                                Vec2::splat(16.0),
+                                                vec2(
+                                                    rect.right() - ICON_SIZE / 2.,
+                                                    rect.center().y,
+                                                ),
+                                                Vec2::splat(ICON_SIZE),
                                             ),
                                             color,
                                         );
-                                        rect.max.x -= 22.0;
+                                        rect.max.x -= FILE_ICON_WIDTH;
                                     }
-                                    if !file.value.is_empty() {
-                                        let label = shrimply_i18n::text(&file.value);
-                                        let width = FontId::supporting()
-                                            .width(&label)
-                                            .ceil()
-                                            .min(rect.width() * 0.5);
-                                        let x = rect.right() - width;
-                                        p.text_ellipsized(
-                                            Rect::from_xywh(x, rect.top(), width, rect.height()),
-                                            label,
-                                            FontId::supporting(),
-                                            color,
-                                        );
-                                        rect.max.x = x - 6.0;
-                                    }
-                                    p.text_ellipsized_start(
+                                    let detail = if file.value.is_empty() {
+                                        std::borrow::Cow::Borrowed("")
+                                    } else {
+                                        shrimply_i18n::text(&file.value)
+                                    };
+                                    media_file_label(
+                                        p,
                                         rect,
+                                        &file.prefix_icon,
                                         &file.label,
-                                        FontId::body(),
+                                        &detail,
                                         color,
                                     );
                                 });
@@ -203,13 +186,48 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                 });
         }
     }
+    let ebi = doc.ebi.is_some()
+        && doc
+            .categories
+            .get(category)
+            .is_some_and(|tab| tab.icon == CategoryIcon::Preview);
+    let code = ebi && !editor.code.preview;
+    if ebi {
+        let bar = rows.outset(margin);
+        let scratch = ui.scratch;
+        let modes = [
+            ("Source", "code-symbolic", false),
+            ("Preview", "media-playback-start-symbolic", true),
+        ]
+        .into_iter()
+        .map(|(label, icon, preview)| {
+            (
+                Button::new(
+                    scratch.text(&shrimply_i18n::text(label)),
+                    Action::EbiPreview(preview),
+                ),
+                Icon::new(icon),
+            )
+        });
+        let width = (bar.width() - BUTTON).max(0.);
+        ui.draw(
+            nori_ui::ToggleGroup::new(modes, usize::from(editor.code.preview)).tabs(),
+            Rect::from_xywh(bar.left(), bar.top(), width, BUTTON),
+        );
+        if code {
+            editor.layers.playback.inspect.info(
+                ui,
+                Rect::from_xywh(bar.right() - BUTTON, bar.top(), BUTTON, BUTTON),
+            );
+        }
+        rows.min.y = (bar.top() + BUTTON + 8.).min(rows.bottom());
+    }
     // Live frames go straight to the parent canvas. Keep tab labels, the
     // transport and the property list on independent retained surfaces.
     if let Some(inspection) = &mut editor.inspection {
-        let player = player_state::snapshot(&editor.session.player_state);
+        let player = player_state::snapshot(&inspection.state);
         let clip = preview::Clip {
             inspection,
-            session: &editor.session,
             #[cfg(not(target_arch = "wasm32"))]
             prefs: &editor.render_prefs,
             #[cfg(not(target_arch = "wasm32"))]
@@ -251,11 +269,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             editor.document_revision.get();
             ctx.state.focus_regions.clear();
 
-            if doc
-                .categories
-                .get(category)
-                .is_some_and(|tab| tab.icon == CategoryIcon::Code)
-            {
+            if code {
                 ctx.inspector_scroll.set_extent(0., 0.);
                 editor.code.draw(ui, bounds);
             } else {

@@ -1,4 +1,4 @@
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
 use shrimply_preview_provider_nori::PreviewTarget;
@@ -460,8 +460,10 @@ impl InspectorController {
                 Ok(true)
             });
         }
-        if path == "/kind" && matches!(target, InspectorTarget::Transition { .. }) {
-            return self.set_transition_kind(target, text);
+        if matches!(path, "/kind" | "/linked" | "/incoming/kind")
+            && matches!(target, InspectorTarget::Transition { .. })
+        {
+            return self.set_transition_field(target, path, text, "transition-kind", true);
         }
         let kind = if asset_path(path) {
             EditKind::Asset
@@ -1239,37 +1241,8 @@ pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Optio
         InspectorTarget::Item(address) => address.read(project).ok(),
         InspectorTarget::Track(address) => address.read(project).ok(),
         InspectorTarget::Transition { item, side } => {
-            fn entry<T: Serialize, C: Serialize>(
-                side: TransitionSide,
-                intro: Option<&T>,
-                outro: Option<&T>,
-                to_next: Option<&C>,
-            ) -> Option<Value> {
-                if side == TransitionSide::Outro
-                    && let Some(t) = to_next
-                {
-                    return Some(crate::present::json(t));
-                }
-                Some(crate::present::json(match side {
-                    TransitionSide::Intro => intro?,
-                    TransitionSide::Outro => outro?,
-                }))
-            }
-            match project.item(item)? {
-                ItemRef::Video(i) => entry(
-                    *side,
-                    i.transitions.intro.as_ref(),
-                    i.transitions.outro.as_ref(),
-                    i.transitions.to_next.as_ref(),
-                ),
-                ItemRef::Audio(i) => entry(
-                    *side,
-                    i.transitions.intro.as_ref(),
-                    i.transitions.outro.as_ref(),
-                    i.transitions.to_next.as_deref(),
-                ),
-                ItemRef::Comment(_) | ItemRef::Caption(_) => None,
-            }
+            crate::transition::Selected::resolve(project.item(item)?, *side)
+                .map(|t| crate::present::json(&t))
         }
     }
 }

@@ -83,6 +83,7 @@ pub struct Layout {
     pub preview: Rect,
     pub rail: Option<Rect>,
     pub scopes: Option<Split>,
+    pub elements: Option<Split>,
     pub transport: Rect,
     pub track_toolbar: Option<Rect>,
     pub track_controls_progress: f64,
@@ -95,6 +96,7 @@ pub enum Panel {
     Inspector,
     Timeline,
     Scopes,
+    Elements,
 }
 
 /// Only the captured divider owns the preview. Canceling simply drops it.
@@ -120,19 +122,16 @@ impl Divider {
                     v.timeline_fraction = extent
                 })?;
             }
-            Panel::Scopes => editor.scope_extent[self.split.axis.index()] = extent,
+            Panel::Scopes => editor.scope_width = extent,
+            Panel::Elements => editor.tree_fraction = extent,
         }
         Ok(())
     }
 }
 
-fn scope_size(axis: Axis, bounds: Rect, requested: f32) -> f32 {
-    layout::scopes_extent_with_divider(
-        axis.available(bounds),
-        axis == Axis::Vertical,
-        requested,
-        0.,
-    )
+pub fn scope_body(mut bounds: Rect) -> Rect {
+    bounds.min.y = (bounds.top() + BUTTON + GAP).min(bounds.bottom());
+    bounds
 }
 
 impl Layout {
@@ -151,31 +150,34 @@ impl Layout {
                 .timeline
                 .as_ref()
                 .filter(|_| self.body.height() > TIMELINE_MIN + PREVIEW_MIN),
-            Panel::Scopes => self.scopes.as_ref(),
+            Panel::Scopes => self.scopes.as_ref().filter(|_| !self.overlay),
+            Panel::Elements => self.elements.as_ref().filter(|_| !self.overlay),
         }
     }
 
     pub fn handle_at(&self, point: Vec2, glass: bool, touch: bool) -> Option<(Panel, &Split)> {
-        [Panel::Timeline, Panel::Inspector, Panel::Scopes]
-            .into_iter()
-            .find_map(|panel| {
-                let split = self.handle(panel)?;
-                (nori_ui::split_view::divider_hit_bounds(split, glass, touch).contains(point)
-                    && !(self.overlay && panel == Panel::Scopes))
-                    .then_some((panel, split))
-            })
+        [
+            Panel::Timeline,
+            Panel::Inspector,
+            Panel::Scopes,
+            Panel::Elements,
+        ]
+        .into_iter()
+        .find_map(|panel| {
+            let split = self.handle(panel)?;
+            nori_ui::split_view::divider_hit_bounds(split, glass, touch)
+                .contains(point)
+                .then_some((panel, split))
+        })
     }
 
     pub fn position(&self, panel: Panel, split: &Split, leading: f32) -> f32 {
         match panel {
             Panel::Scopes => {
-                let bounds = split.bounds();
-                scope_size(
-                    split.axis,
-                    bounds,
-                    (split.axis.available(bounds) - leading).max(1.),
-                )
+                let width = split.bounds().width();
+                layout::scopes_width(width, (width - leading).max(1.))
             }
+            Panel::Elements => (leading / split.bounds().height().max(1.)).clamp(0., 1.),
             Panel::Inspector => Split::new(
                 Axis::Horizontal,
                 self.top,
@@ -260,6 +262,33 @@ impl Editor {
         });
         let viewer = inspector.as_ref().map_or(top, |panes| panes.split.trailing);
         let overlay = inspector.as_ref().is_some_and(|panes| panes.overlay);
+        let scopes = (!self.fullscreen && panels.scopes.value() > 0.).then(|| {
+            let width = layout::scopes_width(
+                viewer.width(),
+                extent(Panel::Scopes, Axis::Horizontal, self.scope_width),
+            );
+            Split::reveal_trailing(
+                Axis::Horizontal,
+                viewer,
+                width,
+                panels.scopes.value() as f32,
+            )
+        });
+        let elements = scopes
+            .as_ref()
+            .filter(|_| self.scope.is_ebi())
+            .map(|split| {
+                let body = scope_body(split.trailing);
+                let min =
+                    (2. * shrimply_components_nori::tree::ROW_HEIGHT).min(body.height() * 0.5);
+                Split::new(
+                    Axis::Vertical,
+                    body,
+                    body.height() * extent(Panel::Elements, Axis::Vertical, self.tree_fraction),
+                    [min; 2],
+                )
+            });
+        let viewer = scopes.as_ref().map_or(viewer, |split| split.leading);
         let mut transport = transport_bounds(viewer);
         if self.fullscreen {
             transport.min.y = (transport.min.y - 8.).max(viewer.top());
@@ -269,21 +298,6 @@ impl Editor {
         } else {
             Rect::from_min_max(viewer.min, vec2(viewer.right(), transport.top()))
         };
-        let scopes = (!self.fullscreen && panels.scopes.value() > 0.0).then(|| {
-            let stacked = layout::scopes_stacked_with_divider(host.width(), 0.);
-            let axis = if stacked {
-                Axis::Vertical
-            } else {
-                Axis::Horizontal
-            };
-            let extent = scope_size(
-                axis,
-                host,
-                extent(Panel::Scopes, axis, self.scope_extent[axis.index()]),
-            );
-            Split::reveal_trailing(axis, host, extent, panels.scopes.value() as f32)
-        });
-        let host = scopes.as_ref().map_or(host, |split| split.leading);
         let rail = (!self.fullscreen && self.rail_visible.get()).then(|| rail_bounds(host));
         let preview = Rect::from_min_max(
             vec2(rail.map_or(host.left(), |r| r.right()), host.top()),
@@ -331,6 +345,7 @@ impl Editor {
             transport,
             rail,
             scopes,
+            elements,
             track_toolbar,
             track_controls_progress: panels.track_controls.value(),
             tracks,

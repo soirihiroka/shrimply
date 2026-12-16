@@ -112,14 +112,12 @@ pub(crate) fn audio_path_change(
             ..base
         },
         "/source" => base,
-        p if matches!(p, "/gain" | "/gain/decibels") || p.starts_with("/modifiers/") => {
-            ProjectChange {
-                audio: true,
-                audio_waveforms: !live_preview,
-                live_preview,
-                ..base
-            }
-        }
+        p if p.starts_with("/modifiers/") => ProjectChange {
+            audio: true,
+            audio_waveforms: !live_preview,
+            live_preview,
+            ..base
+        },
         _ => return None,
     })
 }

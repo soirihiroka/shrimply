@@ -16,7 +16,7 @@ pub use shrimply_property_model::{
 };
 use uuid::Uuid;
 
-use shrimply_audio_modifiers::{AudioModifier, GainModifier};
+use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect, GainModifier};
 use shrimply_property_model::modifier_model::{
     TimelineVisitor, TimelineVisitorMut, VisitTimelines, ensure_unique_id, impl_visit_timelines,
 };
@@ -120,7 +120,7 @@ pub use shrimply_project_types::tags::{TagEdit, edit_tags, normalize_tags};
 use shrimply_project_types::tags::{deserialize_tags, serialize_tags};
 pub use shrimply_project_types::{
     AudioClipTransitionCurve, COMMON_FRAME_RATES, CanvasSize, DEFAULT_CANVAS_SIZE,
-    DEFAULT_PROJECT_FPS, FrameRate, ItemKey, MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION,
+    DEFAULT_PROJECT_FPS, FrameRate, GridShape, ItemKey, MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION,
     PROJECT_PRESETS, ProjectPreset, TrackGap, TrackKey, TrackKind, TransitionSide,
     clamp_item_end_to_next_start, frame_rate_choices,
 };
@@ -128,7 +128,7 @@ pub use text_files::{MAX_TEXT_FILE_BYTES, TextFiles, text_digest, validate_text_
 pub use timing::*;
 pub use track_items::TrackItems;
 
-pub const PROJECT_FORMAT_VERSION: u32 = 34;
+pub const PROJECT_FORMAT_VERSION: u32 = 35;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_ANGLE_DEGREES: u32 = 180;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_PHASE_DEGREES: i32 = -90;
 pub const DEFAULT_MOTION_BLUR_SAMPLES: u32 = 8;
@@ -527,7 +527,7 @@ impl_visit_timelines!(
     VisualItem,
     fields: [transform, compositing, visibility, sample_method, modifiers, default_transform, content]
 );
-impl_visit_timelines!(AudioItem, fields: [source, gain, modifiers]);
+impl_visit_timelines!(AudioItem, fields: [source, modifiers]);
 
 impl VisitTimelines for AudioSource {
     fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
@@ -645,7 +645,6 @@ default_struct! {
         pub repeat_strategy: RepeatStrategy,
         pub speed_method: AudioSpeedMethod,
         pub enabled: bool = true,
-        pub gain: Box<GainModifier>,
         pub beat_detection: bool,
         pub group_id: Option<u64>,
         pub source: AudioSource,
@@ -679,6 +678,34 @@ impl AudioItem {
                 ..Self::default()
             },
         }
+    }
+
+    pub fn gains(&self) -> impl DoubleEndedIterator<Item = &GainModifier> {
+        self.modifiers
+            .iter()
+            .filter_map(|modifier| match &modifier.effect {
+                AudioModifierEffect::Gain(gain) if modifier.enabled => Some(gain),
+                _ => None,
+            })
+    }
+
+    /// The clip-level editing command targets the last enabled Gain in the stack.
+    pub fn gain_mut_or_insert(&mut self) -> &mut GainModifier {
+        let index = self
+            .modifiers
+            .iter()
+            .rposition(|m| m.enabled && matches!(m.effect, AudioModifierEffect::Gain(_)))
+            .unwrap_or_else(|| {
+                self.modifiers
+                    .push(AudioModifier::new(AudioModifierEffect::Gain(
+                        Default::default(),
+                    )));
+                self.modifiers.len() - 1
+            });
+        let AudioModifierEffect::Gain(gain) = &mut self.modifiers[index].effect else {
+            unreachable!()
+        };
+        gain
     }
 
     pub fn source_builder(&self) -> AudioItemBuilder {
@@ -729,6 +756,11 @@ impl AudioItemBuilder {
         group_id: Option<u64>, source: AudioSource, track_id: u32,
     );
 
+    pub fn gain_db(mut self, db: f32) -> Self {
+        self.item.gain_mut_or_insert().decibels.base = TimelineBase::Const(db);
+        self
+    }
+
     pub fn file(mut self, file: impl Into<Asset>) -> Self {
         self.item.file = file.into();
         self
@@ -771,6 +803,9 @@ default_struct! {
         pub dissolve_grain_size: u32 = 4,
         pub zoom_start_scale: f32,
         pub fade_opacity: bool,
+        pub strength: f32 = 0.5,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub incoming: Option<ClipMotion>,
     }
 }
 
@@ -795,6 +830,31 @@ snake_enum! {
         Slide,
         Push,
         Zoom,
+        WhipPan,
+        CrashZoom,
+        Spin,
+        BouncePush,
+        Flip,
+        Glitch,
+    }
+}
+
+/// A cut shares one motion until its incoming side is customized.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ClipMotion {
+    pub kind: VisualClipTransitionKind,
+    pub interpolation: Interpolation,
+    pub direction_degrees: f32,
+    pub strength: f32,
+}
+
+impl VisualClipTransitionKind {
+    pub fn is_motion(self) -> bool {
+        use VisualClipTransitionKind::*;
+        matches!(
+            self,
+            WhipPan | CrashZoom | Spin | BouncePush | Flip | Glitch
+        )
     }
 }
 
@@ -815,8 +875,12 @@ default_struct! {
         pub effect_detail: f32 = 1.0,
         pub effect_angle_degrees: f32,
         pub effect_softness: f32,
-        pub circle_direction_strength: f32,
-        pub circle_growth_feather: f32,
+        pub grid_shape: GridShape,
+        pub grid_midpoint_radius: f32 = 0.5,
+        #[serde(alias = "circle_direction_strength")]
+        pub grid_direction_strength: f32 = 0.5,
+        #[serde(alias = "circle_growth_feather")]
+        pub grid_growth_feather: f32,
         pub iris_center: panko::Vec2 = Vec2::splat(0.5),
         pub effect_fade: bool = true,
         pub effect_evolve_seed: bool,
@@ -861,7 +925,16 @@ snake_enum! {
         TriangularFold,
         Origami,
         StreakWipe,
-        Circles,
+        #[serde(alias = "circles")]
+        Grid,
+        Whip,
+        Drop,
+        Rise,
+        Pop,
+        ZoomBlur,
+        TvPower,
+        Flip,
+        Glitch,
     }
 }
 
@@ -920,9 +993,11 @@ impl VisualTransition {
             self.effect_detail,
             self.effect_angle_degrees,
             self.effect_softness,
-        ) = visual_transition_effect_defaults(kind);
-        self.circle_direction_strength = defaults.circle_direction_strength;
-        self.circle_growth_feather = defaults.circle_growth_feather;
+        ) = visual_transition_effect_defaults(side, kind);
+        self.grid_shape = defaults.grid_shape;
+        self.grid_midpoint_radius = defaults.grid_midpoint_radius;
+        self.grid_direction_strength = defaults.grid_direction_strength;
+        self.grid_growth_feather = defaults.grid_growth_feather;
         self.effect_fade = defaults.effect_fade;
         self.effect_evolve_seed = defaults.effect_evolve_seed;
         self.effect_seed_frequency = defaults.effect_seed_frequency;
@@ -940,6 +1015,15 @@ impl VisualClipTransition {
         t
     }
 
+    pub fn motion(&self) -> ClipMotion {
+        ClipMotion {
+            kind: self.kind,
+            interpolation: self.interpolation,
+            direction_degrees: self.direction_degrees,
+            strength: self.strength,
+        }
+    }
+
     pub fn set_kind(&mut self, kind: VisualClipTransitionKind) {
         let is_clock = kind == VisualClipTransitionKind::ClockWipe;
         *self = Self {
@@ -947,7 +1031,12 @@ impl VisualClipTransition {
             duration: self.duration,
             kind,
             interpolation: visual_clip_transition_default_interpolation(kind),
-            direction_degrees: if is_clock { -90.0 } else { 0.0 },
+            direction_degrees: match kind {
+                VisualClipTransitionKind::ClockWipe => -90.0,
+                VisualClipTransitionKind::Spin => 180.0,
+                _ => 0.0,
+            },
+            incoming: self.incoming.filter(|_| kind.is_motion()),
             softness: if is_clock {
                 0.02
             } else {
@@ -966,15 +1055,25 @@ pub fn visual_clip_transition_default_interpolation(
     use VisualClipTransitionKind as K;
     match kind {
         K::Morph => Interpolation::ManimSmooth,
-        K::Iris | K::Slide | K::Push | K::Zoom => Interpolation::SineInOut,
-        K::CrossFade | K::FadeThroughColor | K::Wipe | K::ClockWipe | K::Dissolve => {
-            Interpolation::Linear
-        }
+        K::WhipPan => Interpolation::CubicInOut,
+        K::BouncePush => Interpolation::BackOut,
+        K::Iris | K::Slide | K::Push | K::Zoom | K::CrashZoom | K::Spin => Interpolation::SineInOut,
+        K::Flip
+        | K::Glitch
+        | K::CrossFade
+        | K::FadeThroughColor
+        | K::Wipe
+        | K::ClockWipe
+        | K::Dissolve => Interpolation::Linear,
     }
 }
 
-pub fn visual_transition_effect_defaults(kind: VisualTransitionKind) -> (f32, f32, f32, f32) {
+pub fn visual_transition_effect_defaults(
+    side: TransitionSide,
+    kind: VisualTransitionKind,
+) -> (f32, f32, f32, f32) {
     use VisualTransitionKind as K;
+    let intro = side == TransitionSide::Intro;
     match kind {
         K::Coalesce => (1.0, 3.0, 0.0, 0.0),
         K::ContourCurrent => (1.0, 0.24, 0.0, 0.0),
@@ -982,6 +1081,13 @@ pub fn visual_transition_effect_defaults(kind: VisualTransitionKind) -> (f32, f3
         K::LivingFill => (0.16, 0.5, 12.0, 0.0),
         K::Wipe | K::Iris => (1.0, 0.05, 0.0, 0.0),
         K::ClockWipe => (1.0, 0.02, -90.0, 0.0),
+        K::Whip => (1.0, 80.0, if intro { 180.0 } else { 0.0 }, 0.0),
+        K::Drop => (1.0, 0.0, if intro { -90.0 } else { 90.0 }, 0.0),
+        K::Rise => (0.12, 0.0, if intro { 90.0 } else { -90.0 }, 0.0),
+        K::Pop => (0.0, 0.0, -12.0, 0.0),
+        K::ZoomBlur => (1.75, 0.25, 0.0, 0.0),
+        K::TvPower => (0.02, 0.0, 0.0, 0.0),
+        K::Flip | K::Glitch => (0.5, 0.0, 0.0, 0.0),
         K::Zoom => (0.0, 1.0, 0.0, 0.0),
         K::Spin => (0.0, 1.0, 360.0, 0.0),
         K::Blur => (24.0, 1.0, 0.0, 0.0),
@@ -990,7 +1096,7 @@ pub fn visual_transition_effect_defaults(kind: VisualTransitionKind) -> (f32, f3
         K::TriangularFold => (0.85, 144.0, 25.0, 0.0),
         K::Origami => (0.95, 4.0, 25.0, 0.0),
         K::StreakWipe => (0.65, 12.0, 0.0, 2.0),
-        K::Circles => (0.0, 96.0, 0.0, 0.0),
+        K::Grid => (0.0, 96.0, 0.0, 0.0),
         _ => (1.0, 1.0, 0.0, 0.0),
     }
 }
@@ -1010,8 +1116,19 @@ pub fn visual_transition_default_interpolation(
     kind: VisualTransitionKind,
 ) -> Interpolation {
     use VisualTransitionKind as K;
+    let directional = |intro, outro| match side {
+        TransitionSide::Intro => intro,
+        TransitionSide::Outro => outro,
+    };
     match kind {
-        K::Fade | K::Write | K::Drawing | K::Dissolve | K::ClockWipe => Interpolation::Linear,
+        K::Fade | K::Write | K::Drawing | K::Dissolve | K::ClockWipe | K::TvPower | K::Glitch => {
+            Interpolation::Linear
+        }
+        K::Pop => directional(Interpolation::ElasticOut, Interpolation::ElasticIn),
+        K::Drop => directional(Interpolation::BounceOut, Interpolation::BounceIn),
+        K::Whip | K::Rise | K::ZoomBlur | K::Flip => {
+            directional(Interpolation::CubicOut, Interpolation::CubicIn)
+        }
         K::Morph | K::Create => Interpolation::ManimSmooth,
         K::FacetAssembly | K::MorphologicalResolve => Interpolation::CubicOut,
         K::Coalesce
@@ -1022,13 +1139,10 @@ pub fn visual_transition_default_interpolation(
         | K::Pixelate
         | K::TriangularFold
         | K::Origami
-        | K::Circles
+        | K::Grid
         | K::Diffusion
         | K::ReverseDiffusion => Interpolation::SineInOut,
-        _ => match side {
-            TransitionSide::Intro => Interpolation::ExpoOut,
-            TransitionSide::Outro => Interpolation::ExpoIn,
-        },
+        _ => directional(Interpolation::ExpoOut, Interpolation::ExpoIn),
     }
 }
 

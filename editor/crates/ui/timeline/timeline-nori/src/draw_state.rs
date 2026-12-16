@@ -149,14 +149,6 @@ pub struct TimelineDraw<'a> {
 }
 
 #[derive(Clone)]
-pub struct TimelineImportPreview {
-    pub source: crate::project::Asset,
-    pub duration: Time,
-    pub visual_kind: Option<import::VisualMediaKind>,
-    pub preview: import::ImportPreview,
-}
-
-#[derive(Clone)]
 pub struct TimelineCut {
     pub key: crate::project::ItemAddress,
     pub time: Time,

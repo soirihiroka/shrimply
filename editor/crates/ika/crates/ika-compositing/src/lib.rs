@@ -268,8 +268,8 @@ impl PixelEffect {
                     && mask.center.is_finite()
                     && mask.angle_degrees.is_finite()
                     && mask.softness.is_finite()
-                    && mask.circle_direction.is_finite()
-                    && mask.circle_growth_feather.is_finite()
+                    && mask.grid_direction.is_finite()
+                    && mask.grid_midpoint_radius.is_finite()
                     && mask.line_variation.is_finite()
                     && (mask.grain_size > 0
                         || matches!(

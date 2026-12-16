@@ -1,4 +1,5 @@
 mod inspector;
+mod scopes;
 mod transport;
 pub(crate) use transport::PlaybackControls;
 
@@ -102,17 +103,18 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
     }
     let covered = layout.preview_covered();
     if let Some(split) = &layout.scopes {
-        if let Err(error) = editor.draw_scope(ctx.gpu, ui, split.trailing, ctx.scale) {
-            *ctx.status = error;
+        let bounds = split.trailing;
+        let mut draw = |ui: &mut Ui<'_>| scopes::draw(editor, ui, layout, &mut ctx, bounds);
+        if covered {
+            ui.without_input(draw);
+        } else {
+            draw(ui);
         }
-        ctx.nodes.push(("scopes", "canvas", split.trailing));
+        ctx.nodes.push(("scopes", "canvas", bounds));
     }
-    if !covered && let Some(split) = &layout.scopes {
-        if let Some(list) = editor.scope.measure_elements(split.trailing.height()) {
-            nori_ui::ScrollView::new(split.trailing).overlay(ui, list);
-        }
-    } else if let Some(list) = editor.scope.element_list() {
-        list.detach();
+    editor.sync_scope_target();
+    if covered || layout.scopes.is_none() {
+        editor.scope.tree.detach();
     }
     let mut transport = |ui: &mut Ui<'_>| transport::draw(editor, ui, layout);
     if covered {
@@ -174,11 +176,10 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
     for (panel, id) in [
         (Panel::Inspector, "inspector-divider"),
         (Panel::Scopes, "scopes-divider"),
+        (Panel::Elements, "elements-divider"),
         (Panel::Timeline, "timeline-divider"),
     ] {
-        if let Some(split) = layout.handle(panel)
-            && !(layout.overlay && panel == Panel::Scopes)
-        {
+        if let Some(split) = layout.handle(panel) {
             ctx.nodes
                 .push((id, "separator", ui.resize_handle(split, false)));
         }

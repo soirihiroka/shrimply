@@ -1,7 +1,10 @@
 //! Shared clip-pair selection and transition state, preserving CUDA ordering.
-use super::transition::{Spatial, scale_around_center};
+use super::transition::Spatial;
+use panko_geometry::Size2D;
 use shrimply_project_document::{
-    project::{CanvasSize, Time, VideoItem, VisualClipTransition, VisualClipTransitionKind},
+    project::{
+        CanvasSize, ClipMotion, Time, VideoItem, VisualClipTransition, VisualClipTransitionKind,
+    },
     timeline_search,
 };
 use uuid::Uuid;
@@ -25,6 +28,37 @@ pub enum ClipTransitionRole {
     Incoming,
 }
 
+impl ActiveClipTransition {
+    pub(super) fn motion(&self) -> ClipMotion {
+        match (self.role, self.definition.incoming) {
+            (ClipTransitionRole::Incoming, Some(motion)) => motion,
+            _ => self.definition.motion(),
+        }
+    }
+
+    fn at(definition: VisualClipTransition, role: ClipTransitionRole, mut progress: f32) -> Self {
+        use VisualClipTransitionKind::{BouncePush, Flip};
+        let mut active = Self {
+            definition,
+            progress,
+            role,
+        };
+        // Two faces share the same edge-on instant, even with independent curves.
+        if definition.kind == Flip && definition.incoming.is_none_or(|m| m.kind == Flip) {
+            let incoming = role == ClipTransitionRole::Incoming;
+            progress = (progress * 2.0 - f32::from(incoming)).clamp(0.0, 1.0);
+        }
+        let motion = active.motion();
+        let eased = motion.interpolation.value(f64::from(progress)) as f32;
+        active.progress = if motion.kind == BouncePush {
+            eased.max(0.0)
+        } else {
+            eased.clamp(0.0, 1.0)
+        };
+        active
+    }
+}
+
 pub fn active_items<'a>(
     items: &'a [VideoItem],
     position: Time,
@@ -43,7 +77,6 @@ pub fn active_items<'a>(
         else {
             continue;
         };
-        let progress = (transition.interpolation.value(f64::from(progress)) as f32).clamp(0.0, 1.0);
         return [
             (outgoing, ClipTransitionRole::Outgoing),
             (incoming, ClipTransitionRole::Incoming),
@@ -53,11 +86,7 @@ pub fn active_items<'a>(
         .map(|(item, role)| ActiveItem {
             item,
             previous: None,
-            clip_transition: Some(ActiveClipTransition {
-                definition: *transition,
-                progress,
-                role,
-            }),
+            clip_transition: Some(ActiveClipTransition::at(*transition, role, progress)),
         })
         .collect();
     }
@@ -101,13 +130,10 @@ pub fn spatial(transition: ActiveClipTransition, render_canvas: CanvasSize) -> S
             ));
         }
         Zoom if incoming => {
-            let center = definition.center
-                * panko::Vec2::new(
-                    render_canvas.width.max(1) as f32,
-                    render_canvas.height.max(1) as f32,
-                );
+            let center = definition.center * render_canvas.size_2d();
             let scale = panko_media::lerp(definition.zoom_start_scale, 1.0, transition.progress);
-            spatial.transform = scale_around_center(scale, 0.0, center);
+            spatial.transform =
+                panko_media::scale_around_center(panko::Vec2::splat(scale), 0.0, center);
         }
         _ => {}
     }

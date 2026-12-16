@@ -170,7 +170,7 @@ impl Scene {
                     self.ebi_sources.set_element_tree(
                         address.clone(),
                         shrimply_visual_core::ebi::inspection::ElementTree {
-                            elements: frame.element_tree(),
+                            recording: frame.clone(),
                             transform,
                         },
                     );
@@ -600,6 +600,14 @@ impl Scene {
                     K::Fade
                         | K::Slide
                         | K::SlideFade
+                        | K::Whip
+                        | K::Drop
+                        | K::Rise
+                        | K::Pop
+                        | K::ZoomBlur
+                        | K::TvPower
+                        | K::Flip
+                        | K::Glitch
                         | K::Zoom
                         | K::Spin
                         | K::Wipe
@@ -608,7 +616,7 @@ impl Scene {
                         | K::Dissolve
                         | K::TriangularFold
                         | K::StreakWipe
-                        | K::Circles
+                        | K::Grid
                         | K::Blur
                         | K::Pixelate
                         | K::Origami

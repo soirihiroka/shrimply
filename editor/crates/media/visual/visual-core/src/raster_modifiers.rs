@@ -547,11 +547,9 @@ pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
             }
             if matches!(
                 mask.kind,
-                Kind::Dissolve | Kind::TriangularFold | Kind::StreakWipe | Kind::Circles
+                Kind::Dissolve | Kind::TriangularFold | Kind::StreakWipe | Kind::Grid
             ) {
-                mask.grain_size = (mask.grain_size as f32 * scale.max_element())
-                    .round()
-                    .max(1.) as u32;
+                radius(&mut mask.grain_size);
             }
         }
         TransitionPixelate(block) => radius(block),

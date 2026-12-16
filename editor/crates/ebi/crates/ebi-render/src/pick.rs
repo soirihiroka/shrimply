@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 pub struct Hit {
     pub id: String,
     pub kind: &'static str,
+    pub opacity: f32,
     /// Outer to inner container identities, excluding this element.
     pub ancestors: Vec<String>,
     /// Full geometry bounds transformed to source canvas pixels, clockwise.
@@ -28,6 +29,10 @@ pub struct RenderedElement {
     pub id: String,
     pub kind: Option<&'static str>,
     pub depth: usize,
+    pub opacity: Option<f32>,
+    /// Unpremultiplied sRGB stops (RGBA and offset) from the painted geometry.
+    pub fill: Box<[[f32; 5]]>,
+    pub stroke: Box<[[f32; 5]]>,
     pub quad: [[f32; 2]; 4],
 }
 
@@ -47,6 +52,15 @@ fn marker(
         id: format!("{root}/point/{}", disc.index),
         kind: Some("Circle"),
         depth,
+        opacity: None,
+        fill: Box::new([[
+            disc.color[0],
+            disc.color[1],
+            disc.color[2],
+            disc.color[3],
+            0.,
+        ]]),
+        stroke: Box::default(),
         quad: crate::geometry::corners(bounds)
             .map(|p| transform.transform_point2(Vec2::from_array(p)).to_array()),
     }
@@ -65,6 +79,9 @@ impl Recording {
                     markers: Option<(panko::Affine2, &'a [ika::draw::Disc])>,
                     bounds: Option<[Vec2; 2]>,
                     quad: Option<[[f32; 2]; 4]>,
+                    opacity: Option<f32>,
+                    fill: &'a [[f32; 5]],
+                    stroke: &'a [[f32; 5]],
                 }
 
                 fn flatten(
@@ -79,6 +96,9 @@ impl Recording {
                             id: node.id.to_owned(),
                             kind: node.kind,
                             depth,
+                            opacity: node.opacity,
+                            fill: node.fill.into(),
+                            stroke: node.stroke.into(),
                             quad: node.quad.unwrap_or_else(|| {
                                 let [min, max] = node.bounds.expect("rendered element bounds");
                                 crate::geometry::corners(crate::geometry::rect([
@@ -128,14 +148,21 @@ impl Recording {
                         let bounds = nodes[parent].bounds.get_or_insert([min, max]);
                         *bounds = [bounds[0].min(min), bounds[1].max(max)];
                     }
-                    if let Command::Draw(draw) = cmd
-                        && let Payload::Discs(discs) = &draw.payload
-                    {
-                        nodes[parent].markers = Some((draw.geometry.transform, discs));
-                        return;
+                    let node = &mut nodes[parent];
+                    node.opacity = Some(hit.opacity);
+                    if let Command::Draw(draw) = cmd {
+                        if let Payload::Discs(discs) = &draw.payload {
+                            node.markers = Some((draw.geometry.transform, discs));
+                            return;
+                        }
+                        if draw.stroke_hit {
+                            node.stroke = &draw.geometry.brush.stops;
+                        } else if !matches!(draw.payload, Payload::Image(_) | Payload::Surface(_)) {
+                            node.fill = &draw.geometry.brush.stops;
+                        }
                     }
-                    nodes[parent].kind = Some(hit.kind);
-                    nodes[parent].quad.get_or_insert(hit.quad);
+                    node.kind = Some(hit.kind);
+                    node.quad.get_or_insert(hit.quad);
                 });
                 let mut elements = Vec::with_capacity(nodes.len() - 1);
                 flatten(&nodes, 0, 0, &mut elements);
@@ -227,6 +254,7 @@ fn pick_primitive(
             Cow::Owned(Hit {
                 id: item.id,
                 kind: "Circle",
+                opacity: hit.opacity,
                 ancestors,
                 quad: item.quad,
             }),
@@ -266,26 +294,28 @@ impl Renderer {
         point: [f32; 2],
         tolerance: f32,
     ) -> Result<Option<Hit>, String> {
+        let recording = self.record(scene, time, options)?;
+        recording.pick(point, tolerance)
+    }
+}
+
+impl Recording {
+    /// Hit-test the presented sample without evaluating or recording the scene again.
+    pub fn pick(&self, point: [f32; 2], tolerance: f32) -> Result<Option<Hit>, String> {
         if point.iter().any(|v| !v.is_finite()) || !tolerance.is_finite() || tolerance < 0. {
             return Err("pick point and nonnegative tolerance must be finite".into());
         }
-        if options.width == 0 || options.height == 0 {
+        if self.width == 0 || self.height == 0 {
             return Err("pick canvas dimensions must be positive".into());
         }
         if point[0] < 0.
             || point[1] < 0.
-            || point[0] >= options.width as f32
-            || point[1] >= options.height as f32
+            || point[0] >= self.width as f32
+            || point[1] >= self.height as f32
         {
             return Ok(None);
         }
-        let recording = self.record(scene, time, options)?;
-        hit(
-            &recording.commands,
-            Vec2::from_array(point),
-            tolerance,
-            false,
-        )
-        .map(|hit| hit.map(Cow::into_owned))
+        hit(&self.commands, Vec2::from_array(point), tolerance, false)
+            .map(|hit| hit.map(Cow::into_owned))
     }
 }

@@ -152,6 +152,7 @@ pub struct Source {
     renderer: Renderer,
     output: Option<wgpu::TextureView>,
     inspection: Option<(Arc<inspection::FrameSource>, Arc<Recording>)>,
+    pub placement: panko::Mat3,
     pending: bool,
     visible: bool,
 }
@@ -173,14 +174,15 @@ impl Source {
         self.renderer.video_decoder_mut()
     }
 
-    pub fn elements(
-        &self,
-    ) -> Option<(
-        Arc<inspection::FrameSource>,
-        Arc<[inspection::RenderedElement]>,
-    )> {
+    pub fn elements(&self) -> Option<(Arc<inspection::FrameSource>, inspection::ElementTree)> {
         let (source, recording) = self.inspection.as_ref()?;
-        Some((source.clone(), recording.element_tree()))
+        Some((
+            source.clone(),
+            inspection::ElementTree {
+                recording: recording.clone(),
+                transform: self.placement,
+            },
+        ))
     }
 
     pub fn pending(&self) -> bool {

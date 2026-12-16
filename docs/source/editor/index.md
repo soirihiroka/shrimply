@@ -8,6 +8,10 @@ timeline.
 The **preview** shows the edit. The **timeline** arranges clips. Select a clip
 to change its settings in the **inspector**.
 
+Use **Effect** to adjust an audio or video clip. Open **Source** to play the full
+media without the clip’s trims, speed changes, or effects. Scrubbing there leaves
+the timeline playhead in place. **Info** (ⓘ) shows the selected clip’s details.
+
 ## Tracks
 
 | Track | Holds |
@@ -81,6 +85,9 @@ accepted). Saving the script, an imported module, or a data file refreshes the
 clip. Extend the clip if the animation gets longer. Values exposed with
 [`reflect(...)`](../ebi/variables.md#reflected-inputs) appear in the inspector.
 
+Open **Source** to edit the script. Switch to **Preview** to play the animation
+and explore its elements, then select **Source** to return to the script.
+
 In the CLI, use `shrimply ebi get --help` and
 `shrimply ebi set --help` to inspect or change reflected parameters.
 
@@ -110,15 +117,37 @@ clip.
   source's usual cadence. The limit applies in preview and export, and the
   keyframe graph keeps its timeline timing. The Playback panel also offers
   speed and repeat where supported.
+- Imported audio starts with a **Gain** modifier at 0 dB unless the import
+  specifies another level. You can move, disable, or remove it like any other
+  modifier.
 - **Video modifiers:** Vector modifiers work on paths and raster modifiers work
   on pixels. A modifier that converts between the two changes which modifiers
   can follow it.
 - **Transitions:** Drag inward from the **top-left** or **top-right** corner of
   a video or audio clip to add an intro or outro fade, and drag the inner
-  handle to resize it. To add a transition between clips, click the **top of
-  the cut** where two clips touch on the same track (clear separate edge fades
-  first), drag either outside handle to resize, or click it to edit settings in
-  the inspector.
+  handle to resize it. Select the fade on a visual clip and change **Kind**
+  in the inspector. Try **Pop** for a springy logo, **Drop** for a bounce,
+  or **Rise** for a short slide with a fade. **Whip** adds directional blur
+  and **Zoom + Blur** lets you choose the focus point. **TV On** opens a
+  thin line into the full picture and **TV Off** reverses it. **Grid** reveals
+  or hides the clip with circles, squares, diamonds, or hexagons. **Cell size**
+  sets the spacing between centers. **Midpoint radius** sets how large each
+  shape is halfway through its growth, as a percentage of the radius needed
+  to fill the grid. Set **Direction strength** to 0% to animate all cells
+  together. Each end has its own settings.
+- **Transitions between clips:** Clear separate edge fades, then click the
+  **top of the cut** where two clips touch on the same track. Drag either
+  outside handle to resize the transition. Click it to choose **Whip Pan**,
+  **Crash Zoom**, **Spin**, **Bounce Push**, **Flip**, or **Glitch** in the
+  inspector. Turn off **Linked** to give each clip its own motion and curve.
+  For example, spin the outgoing clip away and bring the incoming clip in
+  with a bounce. Turning **Linked** back on applies the outgoing settings to
+  both clips. **Flip** and **Glitch** also work as intros and outros.
+
+Select an intro, outro, or transition and open **Source** to play or scrub a
+demonstration with static A and B samples. Audio transitions show the levels
+of A and B. Below the preview you can see the duration, frame count, and
+timeline start and end.
 
 ## Export
 

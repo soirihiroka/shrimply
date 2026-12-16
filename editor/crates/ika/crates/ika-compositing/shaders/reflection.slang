@@ -22,6 +22,8 @@ import abi;
     uniform VisualTransitionMaskParams visual_transition,
     uniform Sam2ProxyParams sam2_proxy, uniform Sam2MaskParams sam2_mask,
     uniform TransparentFillMaskParams transparent_fill,
+    [RustType("shrimply_project_types::GridShape")]
+    uniform GridShape grid_shape,
     [RustType("panko::LayerBlendMode")]
     uniform LayerBlendMode layer_blend_mode,
     [RustType("ika_compositing::VideoSampleMethod")]

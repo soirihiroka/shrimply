@@ -45,36 +45,14 @@ impl InspectorTarget {
     }
 
     pub fn available(&self, project: &Project) -> bool {
-        fn has_transition<T, C>(
-            side: TransitionSide,
-            intro: &Option<T>,
-            outro: &Option<T>,
-            to_next: &Option<C>,
-        ) -> bool {
-            match side {
-                TransitionSide::Intro => intro.is_some(),
-                TransitionSide::Outro => to_next.is_some() || outro.is_some(),
-            }
-        }
         match self {
             Self::Project | Self::MediaBin | Self::Performance => true,
             Self::Item(address) => project.item(address).is_some(),
             Self::Track(address) => project.track(address).is_some(),
-            Self::Transition { item, side } => match project.item(item) {
-                Some(ItemRef::Video(i)) => has_transition(
-                    *side,
-                    &i.transitions.intro,
-                    &i.transitions.outro,
-                    &i.transitions.to_next,
-                ),
-                Some(ItemRef::Audio(i)) => has_transition(
-                    *side,
-                    &i.transitions.intro,
-                    &i.transitions.outro,
-                    &i.transitions.to_next,
-                ),
-                _ => false,
-            },
+            Self::Transition { item, side } => project
+                .item(item)
+                .and_then(|i| crate::transition::Selected::resolve(i, *side))
+                .is_some(),
         }
     }
 }

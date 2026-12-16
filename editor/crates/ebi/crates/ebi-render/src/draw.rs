@@ -722,6 +722,7 @@ impl Context {
         Arc::new(crate::Hit {
             id: element.id.clone(),
             kind,
+            opacity: to_f64(element.opacity).expect("validated element opacity") as f32,
             ancestors: self.ancestors.clone(),
             quad: corners(bounds).map(|p| {
                 self.transform

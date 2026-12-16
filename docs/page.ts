@@ -279,6 +279,7 @@ const importFormats = [
   { name: "Premiere Pro", ext: ".prproj" },
   { name: "Final Cut Pro", ext: ".fcpxml" },
   { name: "DaVinci Resolve", ext: ".drp · .drt" },
+  { name: "VEGAS Pro", ext: ".veg" },
   { name: "Kdenlive", ext: ".kdenlive" },
   { name: "OpenTimelineIO", ext: ".otio" },
 ];

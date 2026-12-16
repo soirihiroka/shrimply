@@ -818,9 +818,13 @@ pub fn validate_visual_transitions(item: &VisualItem) -> Result<(), String> {
             "transition effect parameters must be finite and nonnegative"
         );
         check!(
-            (0.0..=1.0).contains(&t.circle_direction_strength)
-                && (0.0..=1.0).contains(&t.circle_growth_feather),
-            "circle direction strength and growth feather must be between 0 and 1"
+            (0.01..=0.99).contains(&t.grid_midpoint_radius),
+            "grid midpoint radius must be between 1% and 99%"
+        );
+        check!(
+            (0.0..=1.0).contains(&t.grid_direction_strength)
+                && (0.0..=1.0).contains(&t.grid_growth_feather),
+            "grid direction strength and growth feather must be between 0 and 1"
         );
         check!(
             in_unit_vec2(t.iris_center),
@@ -960,6 +964,22 @@ fn validate_visual_clip_transition_config(t: &VisualClipTransition) -> Result<()
             || t.direction_degrees.is_finite(),
         "visual clip transition direction must be finite"
     );
+    check!(
+        t.incoming.is_none() || t.kind.is_motion(),
+        "only motion transitions can have independent incoming settings"
+    );
+    if t.kind.is_motion() {
+        for motion in [Some(t.motion()), t.incoming].into_iter().flatten() {
+            check!(
+                motion.kind.is_motion()
+                    && motion.direction_degrees.is_finite()
+                    && (!matches!(motion.kind, K::WhipPan | K::BouncePush)
+                        || [0.0, 180.0, 90.0, -90.0].contains(&motion.direction_degrees))
+                    && (0.0..=1.0).contains(&motion.strength),
+                "invalid clip transition motion settings"
+            );
+        }
+    }
     let max_softness = match t.kind {
         K::ClockWipe => Some(MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS),
         K::Wipe | K::Iris => Some(MAX_VISUAL_CLIP_TRANSITION_SOFTNESS),
@@ -970,7 +990,8 @@ fn validate_visual_clip_transition_config(t: &VisualClipTransition) -> Result<()
         "visual clip transition softness is out of range"
     );
     check!(
-        !matches!(t.kind, K::Iris | K::ClockWipe | K::Zoom) || in_unit_vec2(t.center),
+        !(t.kind.is_motion() || matches!(t.kind, K::Iris | K::ClockWipe | K::Zoom))
+            || in_unit_vec2(t.center),
         "visual clip transition center must be between 0 and 1"
     );
     check!(

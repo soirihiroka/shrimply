@@ -51,6 +51,7 @@ members = [
     "editor/crates/otio-parser",
     "editor/crates/premiere-parser",
     "editor/crates/resolve-parser",
+    "editor/crates/vegas-parser",
     "editor/crates/property-transfer",
     "editor/crates/ui/preview/preview-provider-nori",
     "editor/crates/ui/preview/preview-interaction-nori",
@@ -175,6 +176,7 @@ shrimply-mesh-flow-stabilization = { path = "editor/crates/media/visual/stabiliz
 shrimply-otio-parser = { path = "editor/crates/otio-parser" }
 shrimply-premiere-parser = { path = "editor/crates/premiere-parser" }
 shrimply-resolve-parser = { path = "editor/crates/resolve-parser" }
+shrimply-vegas-parser = { path = "editor/crates/vegas-parser" }
 shrimply-paint-edit-nori = { path = "editor/crates/ui/paint/paint-edit-nori" }
 shrimply-paint-geometry = { path = "editor/crates/media/visual/paint/paint-geometry" }
 shrimply-paint-model = { path = "core/crates/paint-model" }

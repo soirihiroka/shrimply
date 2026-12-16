@@ -688,6 +688,33 @@ impl Media {
         }
     }
 
+    pub fn source_waveform(&self, project: &Project) -> Result<Option<waveform::Waveform>, String> {
+        let item = &project.audio_tracks[0].items[0];
+        let mut sources = self.sources.borrow_mut();
+        let used = sources
+            .generated
+            .values()
+            .filter_map(|(_, sound)| sound.audio.as_ref())
+            .map(pcm_bytes)
+            .sum();
+        let mut available = PCM_BUDGET.saturating_sub(used);
+        let Some(sound) = sources.prepare_sound(item, &mut available)? else {
+            return Err("Audio source unavailable".into());
+        };
+        if sound.audio.is_none()
+            && !sound.soundtrack_pending
+            && !self
+                .decoding
+                .as_ref()
+                .is_some_and(|job| job.path == item.file.path())
+        {
+            return Err("No decoded audio available".into());
+        }
+        Ok(sound
+            .waveform(waveform::chunks_per_second(project.fps))?
+            .cloned())
+    }
+
     pub fn audio_peaks(&mut self) -> [f32; 2] {
         let Some(output) = self
             .output
@@ -775,6 +802,15 @@ impl Media {
         project: &Project,
         state: player_state::Snapshot,
     ) -> Result<(), String> {
+        self.sync_audio(project, state, true)
+    }
+
+    pub(in crate::editor) fn sync_audio(
+        &mut self,
+        project: &Project,
+        state: player_state::Snapshot,
+        publish_analysis: bool,
+    ) -> Result<(), String> {
         // Pointer events also poll the session. Only synchronize Web Audio
         // when the project clock or revision has actually changed.
         if self.audio_state == Some(state) {
@@ -786,9 +822,10 @@ impl Media {
         if changed {
             self.mixed = None;
             let mut sources = self.sources.borrow_mut();
-            sources.prepared = None;
             if state.playback_speed == project::default_playback_speed() {
                 self.mixed = Playback::new(project, &sources)?;
+            }
+            if publish_analysis {
                 sources.prepared = self
                     .mixed
                     .as_ref()
@@ -1012,7 +1049,7 @@ impl Playback {
         if !project.audio_items().any(|item| {
             item.enabled
                 && (item.transitions.to_next.is_some()
-                    || item.modifiers.iter().any(|m| m.enabled)
+                    || item.modifiers.iter().any(|m| m.affects_audio())
                     || project::playback_speed_is_negative(item.playback_speed)
                     || item.repeat_strategy == project::RepeatStrategy::PingPong)
         }) {
@@ -1389,9 +1426,11 @@ fn audio_volume(track: &project::AudioTrack, item: &project::AudioItem, time: Ti
 }
 
 fn item_gain(item: &project::AudioItem, time: Time) -> f32 {
-    panko_media::math::audio::decibels_to_amplitude(
-        item.gain.decibels.value_at(time.saturating_sub(item.start)),
-    ) * item.transition_gain(time)
+    let local = time.saturating_sub(item.start);
+    item.gains()
+        .fold(item.transition_gain(time), |level, gain| {
+            level * engine::mixer::db_gain(gain.decibels.value_at(local).clamp(-60., 36.))
+        })
 }
 
 // Keep the browser's native PCM buffers in the lazy volume resolver. Normal

@@ -194,22 +194,25 @@ impl InspectorController {
             Err(e) => Some(e.clone()),
             Ok(None) => None,
         };
-        let tree = state
+        let prepared = state
             .as_ref()
             .ok()
             .and_then(Option::as_ref)
-            .and_then(|s| s.prepared.as_ref())
-            .map(|prepared| {
-                let current = Arc::downgrade(prepared);
-                if tracker
-                    .tree
-                    .as_ref()
-                    .is_none_or(|(prev, _)| !Weak::ptr_eq(prev, &current))
-                {
-                    tracker.tree = Some((current, Node::from_prepared(prepared)));
-                }
-                tracker.tree.as_ref().expect("ready Ebi tree").1.clone()
-            });
+            .and_then(|s| s.prepared.as_ref());
+        let duration = prepared
+            .and_then(|p| p.natural_duration())
+            .map(|seconds| shrimply_project_document::Time { seconds });
+        let tree = prepared.map(|prepared| {
+            let current = Arc::downgrade(prepared);
+            if tracker
+                .tree
+                .as_ref()
+                .is_none_or(|(prev, _)| !Weak::ptr_eq(prev, &current))
+            {
+                tracker.tree = Some((current, Node::from_prepared(prepared)));
+            }
+            tracker.tree.as_ref().expect("ready Ebi tree").1.clone()
+        });
         if tree.is_none() {
             tracker.tree = None;
         }
@@ -217,6 +220,7 @@ impl InspectorController {
             card(item, state),
             Inspection {
                 source: file,
+                duration,
                 tree,
                 diagnostic,
             },

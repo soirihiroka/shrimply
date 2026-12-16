@@ -24,6 +24,19 @@ pub struct DropdownSurface<'a> {
 }
 
 impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
+    /// Paint a drag preview above the pointer, outside the source's clip and hit targets.
+    pub fn drag_surface(&self, viewport: Rect, size: Vec2) -> Option<Rect> {
+        let point = self.pointer.position.filter(|&p| viewport.contains(p))?;
+        let anchor = Rect::from_center_size(point, Vec2::splat(32.));
+        let bounds = crate::math::floating_toolbar_bounds(viewport, anchor, size, 0.);
+        let bounds = crate::clipped(bounds, Some(viewport));
+        if is_empty(bounds) {
+            return None;
+        }
+        self.popover_surface(bounds, None);
+        Some(bounds)
+    }
+
     pub fn popover_surface(&self, panel: Rect, native: Option<DropdownSurface<'_>>) {
         self.menu_surface(panel, native, None, &self.theme.dropdown_style());
     }

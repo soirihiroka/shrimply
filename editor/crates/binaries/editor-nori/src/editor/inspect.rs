@@ -1,13 +1,14 @@
-//! Inspect borrows the main preview whenever its rendered layers match the selection.
+//! Clip sources play independently. Track inspection follows the main timeline.
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoStream;
 use panko_core::Time;
+use shrimply_audio_engine::waveform;
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_inspector_core::preview;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
-use shrimply_project_document::project::ItemRef;
+use shrimply_project_document::project::{ItemRef, Project};
 
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_vulkan::worker::{spawn_inspection_worker, spawn_snapshot_worker};
@@ -29,7 +30,17 @@ pub struct Inspection {
     pub(super) extent: Vec2,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) shared: bool,
-    revision: Option<u64>,
+    revision: u64,
+    ebi_duration: Option<Time>,
+    pub project: Rc<RefCell<Project>>,
+    pub state: player_state::SharedPlayerState,
+    #[cfg(not(target_arch = "wasm32"))]
+    output: Option<Rc<shrimply_audio_engine::AudioPlayer>>,
+    #[cfg(target_arch = "wasm32")]
+    output: Option<Box<browser::Media>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending: Option<Arc<std::sync::OnceLock<Result<waveform::Waveform, String>>>>,
+    pub waveform: Option<Result<waveform::Waveform, String>>,
     pub range: Option<[Time; 2]>,
     pub audio: Option<preview::WaveformClip>,
     pub text: Option<String>,
@@ -44,56 +55,156 @@ impl Inspection {
         target_is_video(&self.target)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn can_share(&self, frame: &VideoFrame, position: Time) -> bool {
-        use shrimply_preview_render_core::FrameContent;
-        let FrameContent::Track { track, only_item } = frame.content else {
-            return false;
+    fn new(
+        session: &EditorSession,
+        target: &InspectorTarget,
+        snapshot: player_state::Snapshot,
+        ebi_duration: Option<Time>,
+        #[cfg(target_arch = "wasm32")] sources: &browser::Sources,
+    ) -> Self {
+        let original = session.project.borrow();
+        let source = preview::source_project(&original, target, ebi_duration);
+        let duration = preview::transition_duration(&original, target)
+            .or_else(|| source.as_ref().map(Project::duration));
+        let state = duration.map_or_else(
+            || session.player_state.clone(),
+            |end| player_state::new(end, original.fps),
+        );
+        let project = source.map_or_else(|| session.project.clone(), |p| Rc::new(RefCell::new(p)));
+        drop(original);
+        let mut inspection = Self {
+            target: target.clone(),
+            project,
+            state,
+            revision: snapshot.revision,
+            ebi_duration,
+            #[cfg(target_arch = "wasm32")]
+            video: target_is_video(target).then(|| {
+                if duration.is_some() {
+                    Video::default()
+                } else {
+                    Video::inspection(target.clone())
+                }
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            video: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            extent: Vec2::ZERO,
+            #[cfg(not(target_arch = "wasm32"))]
+            shared: false,
+            output: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending: None,
+            waveform: None,
+            range: None,
+            audio: None,
+            text: None,
         };
-        match &self.target {
-            InspectorTarget::Item(item) => {
-                item.sequence_path().is_empty()
-                    && item.track_id() == track
-                    && only_item == Some(item.item_id())
-                    && self
-                        .range
-                        .is_some_and(|[start, end]| (start..end).contains(&position))
+        let project = inspection.project.borrow();
+        if let Some(end) = duration {
+            let range = [Time::ZERO, end];
+            inspection.range = Some(range);
+            if matches!(target, InspectorTarget::Item(_))
+                && let Some(audio) = project
+                    .audio_tracks
+                    .first()
+                    .and_then(|track| track.items.first())
+            {
+                inspection.audio = preview::WaveformClip::resolve(&project, target, audio, range);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    match crate::cross_ui::editor::connect_audio(
+                        &inspection.project,
+                        &inspection.state,
+                        Arc::default(),
+                    ) {
+                        Ok(output) => inspection.output = Some(output),
+                        Err(error) => inspection.waveform = Some(Err(error)),
+                    }
+                    if inspection.audio.is_some() && inspection.output.is_some() {
+                        let pending = Arc::new(std::sync::OnceLock::new());
+                        let weak = Arc::downgrade(&pending);
+                        let audio = audio.clone();
+                        let density = waveform::chunks_per_second(project.fps);
+                        std::thread::spawn(move || {
+                            let cancel = weak.clone();
+                            let result =
+                                waveform::load(&audio, density, move || cancel.strong_count() == 0)
+                                    .map(waveform::Waveform::new);
+                            if let Some(slot) = weak.upgrade() {
+                                let _ = slot.set(result);
+                            }
+                        });
+                        inspection.pending = Some(pending);
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let mut media = Box::<browser::Media>::default();
+                    media.sources = sources.clone();
+                    inspection.output = Some(media);
+                }
             }
-            InspectorTarget::Track(address) => {
-                address.sequence_path().is_empty() && address.track_id() == track
-            }
-            _ => false,
-        }
-    }
-
-    // Resolve a track once per edit. Seeking through a cut must not replace
-    // the audio clip or its slider range in the middle of the gesture.
-    fn refresh(&mut self, session: &EditorSession) {
-        let state = player_state::snapshot(&session.player_state);
-        if self.revision == Some(state.revision) {
-            return;
-        }
-        self.revision = Some(state.revision);
-        let project = session.project.borrow();
-        if self.is_video() {
-            self.range = preview::playback_range(&project, &self.target, state.position);
-            return;
-        }
-        self.audio = None;
-        self.range = None;
-        self.text = None;
-        if let Some((item, (start, end))) =
-            preview::preview_item(&project, &self.target, state.position)
+        } else if let InspectorTarget::Track(track) = target
+            && inspection.is_video()
+        {
+            inspection.range = preview::track_range(&project, track);
+        } else if let Some((item, (start, end))) =
+            preview::preview_item(&project, target, snapshot.position)
         {
             match item {
                 ItemRef::Audio(audio) => {
-                    self.range = Some([start, end]);
-                    self.audio =
-                        preview::WaveformClip::resolve(&project, &self.target, audio, [start, end]);
+                    inspection.range = Some([start, end]);
+                    inspection.audio =
+                        preview::WaveformClip::resolve(&project, target, audio, [start, end]);
                 }
-                item => self.text = preview::text(item).map(str::to_owned),
+                item => inspection.text = preview::text(item).map(str::to_owned),
             }
         }
+        drop(project);
+        inspection
+    }
+
+    pub fn poll(
+        &mut self,
+        #[cfg(target_arch = "wasm32")] main: &browser::Media,
+    ) -> (bool, Option<String>) {
+        if matches!(self.target, InspectorTarget::Track(_)) || self.range.is_none() {
+            return (false, None);
+        }
+        let mut redraw = player_state::snapshot(&self.state).playing;
+        if redraw {
+            player_state::tick(&self.state);
+            let state = player_state::snapshot(&self.state);
+            if state.position >= state.duration {
+                player_state::set_playing(&self.state, false);
+                player_state::seek_step(&self.state, state.duration);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let error = {
+            if let Some(result) = self.pending.as_ref().and_then(|p| p.get()) {
+                self.waveform = Some(result.clone());
+                self.pending = None;
+                redraw = true;
+            }
+            self.output.as_ref().and_then(|audio| audio.take_failure())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let error = self.output.as_mut().and_then(|media| {
+            let project = self.project.borrow();
+            if self.waveform.is_none() && self.audio.is_some() {
+                self.waveform = main.source_waveform(&project).transpose();
+                redraw |= self.waveform.is_some();
+            }
+            media
+                .sync_audio(&project, player_state::snapshot(&self.state), false)
+                .err()
+        });
+        if error.is_some() {
+            player_state::set_playing(&self.state, false);
+        }
+        (redraw, error)
     }
 }
 
@@ -108,25 +219,26 @@ pub struct Video {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Video {
-    fn new(session: &EditorSession, capture: CaptureTarget) -> Self {
-        let media = PreviewMedia::new(
-            session.project.clone(),
-            session.player_state.clone(),
-            None,
-            session.preferences.clone(),
-            true,
-            move |project, config, _| spawn_inspection_worker(project, config, capture),
-        );
-        Self::from_media(media, &session.selection_state)
-    }
-
-    fn from_media(
-        media: PreviewMedia<VideoFrame>,
-        selection: &timeline::selection_state::SharedSelectionState,
+    fn new(
+        project: &Rc<RefCell<Project>>,
+        state: &player_state::SharedPlayerState,
+        preferences: &preferences::SharedPreferences,
+        capture: Option<CaptureTarget>,
     ) -> Self {
+        let media = PreviewMedia::new(
+            project.clone(),
+            state.clone(),
+            None,
+            preferences.clone(),
+            true,
+            move |project, config, observer| match capture {
+                Some(target) => spawn_inspection_worker(project, config, target),
+                None => spawn_snapshot_worker(project, config, observer),
+            },
+        );
         Self {
             media,
-            surface: Surface::new(selection),
+            surface: Surface::new(&timeline::selection_state::new()),
             frame: None,
             stream: Default::default(),
             error: None,
@@ -200,7 +312,14 @@ impl Editor {
 
     pub fn inspect(&mut self, visible: bool) {
         let target = visible.then_some(&self.document.target);
-        if self.inspection.as_ref().map(|i| &i.target) != target {
+        let state = player_state::snapshot(&self.session.player_state);
+        let duration = self.document.ebi.as_ref().and_then(|ebi| ebi.duration);
+        if self
+            .inspection
+            .as_ref()
+            .map(|i| (&i.target, i.revision, i.ebi_duration))
+            != target.map(|t| (t, state.revision, duration))
+        {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.timeline.inspect_waveform(None);
@@ -208,46 +327,57 @@ impl Editor {
                     retire(old.video, &mut self.retiring);
                 }
             }
-            self.inspection = target.map(|target| Inspection {
-                target: target.clone(),
-                #[cfg(target_arch = "wasm32")]
-                video: target_is_video(target).then(|| Video::inspection(target.clone())),
-                #[cfg(not(target_arch = "wasm32"))]
-                video: None,
-                #[cfg(not(target_arch = "wasm32"))]
-                extent: Vec2::ZERO,
-                #[cfg(not(target_arch = "wasm32"))]
-                shared: false,
-                revision: None,
-                range: None,
-                audio: None,
-                text: None,
+            self.inspection = target.map(|target| {
+                Inspection::new(
+                    &self.session,
+                    target,
+                    state,
+                    duration,
+                    #[cfg(target_arch = "wasm32")]
+                    &self.media.sources,
+                )
             });
             self.layers.inspector.invalidate();
         }
-        let Some(inspection) = &mut self.inspection else {
-            return;
-        };
-        inspection.refresh(&self.session);
         #[cfg(not(target_arch = "wasm32"))]
-        if inspection.is_video() {
-            let position = player_state::current_time(&self.session.player_state);
-            inspection.shared = match &self.frame {
-                Some(frame) => inspection.can_share(frame, position),
-                // An item capture holds its last frame past the exclusive end.
-                None => {
-                    self.unfiltered_clear
-                        && matches!(&inspection.target,
-                    InspectorTarget::Track(track) if track.sequence_path().is_empty())
-                }
-            };
+        if let Some(inspection) = &mut self.inspection
+            && inspection.is_video()
+        {
+            if let InspectorTarget::Track(track) = &inspection.target {
+                inspection.shared = track.is_root()
+                    && match &self.frame {
+                        Some(frame) => {
+                            matches!(frame.content, shrimply_preview_render_core::FrameContent::Track { track: id, .. } if id == track.track_id())
+                        }
+                        None => self.unfiltered_clear,
+                    };
+            }
             // Park the isolated compositor across cuts. Rebuilding its project
             // and decoder on every scrub through an overlay stalls input.
             if let Some(video) = &mut inspection.video {
                 video.media.set_visible(!inspection.shared);
             } else if !inspection.shared {
-                let capture = preview::capture_target(&inspection.target).expect("video target");
-                inspection.video = Some(Video::new(&self.session, capture));
+                let capture = match &inspection.target {
+                    InspectorTarget::Track(track) => Some(CaptureTarget::Track(track.clone())),
+                    InspectorTarget::Transition { .. } => None,
+                    _ => {
+                        let project = inspection.project.borrow();
+                        let track = &project.video_tracks[0];
+                        Some(CaptureTarget::Item(
+                            shrimply_project_document::project::ItemAddress::Video {
+                                sequence_path: Vec::new(),
+                                track_id: track.id,
+                                item_id: track.items[0].id,
+                            },
+                        ))
+                    }
+                };
+                inspection.video = Some(Video::new(
+                    &inspection.project,
+                    &inspection.state,
+                    &self.session.preferences,
+                    capture,
+                ));
             }
         }
     }
@@ -338,9 +468,6 @@ impl Transport<'_> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_document::project::Project;
-
-#[cfg(not(target_arch = "wasm32"))]
 pub use revision::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod revision {
@@ -423,15 +550,7 @@ mod revision {
             let state = player_state::new(project.duration(), project.fps);
             let project = Rc::new(RefCell::new(project));
             let audio = crate::cross_ui::editor::connect_audio(&project, &state, Arc::default())?;
-            let media = PreviewMedia::new(
-                project.clone(),
-                state.clone(),
-                None,
-                preferences.clone(),
-                true,
-                spawn_snapshot_worker,
-            );
-            let video = Video::from_media(media, &timeline::selection_state::new());
+            let video = Video::new(&project, &state, preferences, None);
             Ok(Self {
                 state,
                 project,

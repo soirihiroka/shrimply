@@ -244,6 +244,7 @@ pub struct Video {
     loading_delay: LoadingDelay,
     late: bool,
     isolated: nori_ui::Surface,
+    pub(in crate::editor) rgb_scope: bool,
     plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
     last_preview: Option<(Time, Instant)>,
     scrub_images: Vec<u32>,
@@ -490,7 +491,7 @@ impl Video {
         address: &project::ItemAddress,
     ) -> Option<(
         Arc<ebi::inspection::FrameSource>,
-        Arc<[ebi::inspection::RenderedElement]>,
+        ebi::inspection::ElementTree,
     )> {
         use std::fmt::Write;
         let mut key = String::new();
@@ -755,6 +756,9 @@ impl Video {
             },
             samples,
             scope_depth,
+            content_accurate: self.rgb_scope
+                || scope_depth.is_some()
+                || mode != video::Mode::Playback,
             audio,
             decoded_audio,
             morphs: &mut self.morphs,
@@ -899,6 +903,7 @@ struct Composition<'a> {
     target: Option<Selection<'a>>,
     samples: Samples<'a>,
     scope_depth: Option<usize>,
+    content_accurate: bool,
     morphs: &'a mut Morphs,
     paint: &'a mut HashMap<uuid::Uuid, shrimply_visual_core::paint::Cache>,
     expressions: &'a mut shrimply_project_evaluation::TransformExpressionCache,
@@ -1150,7 +1155,7 @@ impl Composition<'_> {
                     },
                     &evaluation,
                     self.expressions,
-                    self.mode != video::Mode::Playback,
+                    self.content_accurate,
                 )?;
                 let [w, h] = if is_canvas_visual(item) {
                     [size.width, size.height]
@@ -1350,11 +1355,7 @@ impl Composition<'_> {
                 VideoSampleMethod::Bilinear => ImageSampling::Linear,
                 VideoSampleMethod::Mitchell => ImageSampling::Bicubic,
                 // A specialized sampler already received source pixels one-to-one.
-                VideoSampleMethod::Bicubic if self.mode == video::Mode::Playback => {
-                    ImageSampling::Linear
-                }
-                VideoSampleMethod::Bicubic => ImageSampling::Bicubic,
-                _ if self.mode != video::Mode::Playback => ImageSampling::Bicubic,
+                _ if self.content_accurate => ImageSampling::Bicubic,
                 _ => ImageSampling::Linear,
             };
             use shrimply_visual_core::motion_blur;
@@ -1365,7 +1366,7 @@ impl Composition<'_> {
                         item,
                         position: sample_time,
                         current: transform.composed(),
-                        content_accurate: self.mode != video::Mode::Playback,
+                        content_accurate: self.content_accurate,
                     },
                     self.expressions,
                     |position| {
@@ -1491,6 +1492,7 @@ impl Composition<'_> {
                                     decoded.ebi_sources.get_mut(self.key.as_str()).unwrap();
                                 if !*visited {
                                     *visited = true;
+                                    source.placement = raster::affine_matrix(canvas.local_to_device()) * matrix;
                                     let result = self.expressions.scene_sample(&evaluation, sample_time, &settings.connections)
                                         .and_then(|sample| source.render(self.gpu, project, item, sample, self.mode));
                                     if let Err(error) = result {

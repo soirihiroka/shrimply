@@ -136,7 +136,6 @@ fn bake_project(
     item.start = Time::ZERO;
     item.end = duration;
     item.modifiers.truncate(index);
-    item.gain = Default::default();
     item.transitions = Default::default();
     project.caption_tracks.clear();
     project.video_tracks.clear();

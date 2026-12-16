@@ -1,5 +1,6 @@
 use std::{borrow::Cow, collections::BTreeMap, path::Path, sync::Arc};
 
+use super::conversion::legacy_id as legacy_asset_id;
 use super::{Asset, Project, TextFiles, validate_text_path};
 
 /// How media entered the project. Its format and storage are independent.
@@ -240,11 +241,6 @@ impl Project {
         }
         Ok(())
     }
-}
-
-fn legacy_asset_id(path: &str) -> uuid::Uuid {
-    let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(path.as_bytes());
-    uuid::Uuid::from_bytes(digest[..16].try_into().expect("SHA-256 contains 32 bytes"))
 }
 
 fn paths_overlap(a: &str, b: &str) -> bool {

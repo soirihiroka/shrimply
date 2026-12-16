@@ -14,6 +14,7 @@ przekonwertowany montaż z oryginałem.
 | [Adobe Premiere Pro](import/premiere.md) | `.prproj`, Final Cut Pro 7 XML (`.xml`) |
 | [Final Cut Pro](import/final-cut-pro.md) | `.fcpxml`, `.fcpxmld` (`Info.fcpxml`), Final Cut Pro 7 XML (`.xml`) |
 | [DaVinci Resolve](import/davinci-resolve.md) | `.drp`, `.drt`, `.otio`, `.fcpxml`, `.xml` |
+| Sony / MAGIX VEGAS Pro | `.veg` |
 
 Jeśli okno wyboru plików wyświetla pakiet `.fcpxmld` jako folder, otwórz
 znajdujący się w nim plik `Info.fcpxml`.
@@ -30,3 +31,7 @@ Shrimply.
 
 Aby wyrenderować zaimportowaną oś czasu z poziomu terminala, najpierw otwórz ją
 i zapisz jako `.shrimp` w edytorze. Zobacz [CLI](cli.md#render-a-project).
+
+## VEGAS Pro
+
+Otwórz oryginalny plik `.veg`, zachowując względne ścieżki do multimediów. Shrimply importuje ścieżki, cięcia, punkty wejścia i wyjścia oraz grupy. Znaczniki stają się komentarzami. Sprawdź prędkość i zanikanie. Przed importem wyrenderuj w VEGAS tytuły, wygenerowane multimedia, zagnieżdżone projekty i efekty, które chcesz zachować.

@@ -216,7 +216,7 @@ pub struct Scene {
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(target_arch = "wasm32")]
     pub media_info: HashMap<std::path::PathBuf, Arc<import::MediaInfo>>,
-    import_preview: Option<TimelineImportPreview>,
+    import_preview: Option<import::ImportPreview>,
     scratch: nori_ui::frame::FrameArena,
     waveform_demand: RefCell<hashbrown::HashSet<uuid::Uuid>>,
     #[cfg(not(target_arch = "wasm32"))]

@@ -516,11 +516,10 @@ impl<'a> Importer<'a> {
         let media_clip = |importer: &mut Self, range: Range<Time>| {
             let source_offset = range.start.saturating_sub(source_begin);
             Some(MediaClip {
-                path: path.clone(),
-                range: importer.frame_range(range)?,
                 source_offset,
                 source_duration: source_end,
                 stream,
+                ..MediaClip::new(path.clone(), importer.frame_range(range)?)
             })
         };
         let video = video.then(|| media_clip(self, video_range)).flatten();
@@ -548,7 +547,7 @@ impl<'a> Importer<'a> {
             let mut item = clip.audio();
             item.group_id = group_id;
             item.enabled = scope.enabled;
-            item.gain.decibels = TimelineValue::new_const(scope.gain);
+            item.gain_mut_or_insert().decibels = TimelineValue::new_const(scope.gain);
             let role = node
                 .attribute("audioRole")
                 .or_else(|| node.attribute("role"))

@@ -11,12 +11,11 @@ use flate2::bufread::GzDecoder;
 use panko_core::{Fraction, Time};
 use roxmltree::{Document, Node};
 use shrimply_media_import::interchange::{
-    MediaClip, MediaTrackKind, document, pack_lanes, project_name, resolve_media_path,
+    MediaClip, MediaTrackKind, document, project_name, push_tracks, resolve_media_path,
     warn_if_offline,
     xml::{at, attr, child, children, number, text},
 };
-use shrimply_project_document::project::{AudioTrack, CanvasSize, Project, VisualTrack};
-use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
+use shrimply_project_document::project::{CanvasSize, Project};
 
 pub use shrimply_project_document::project::InterchangeDocument as ImportResult;
 
@@ -83,64 +82,4 @@ fn project(
     });
     project.set_video_settings(canvas, fps)?;
     Ok(project)
-}
-
-struct Clip {
-    media: MediaClip,
-    enabled: bool,
-    speed: Fraction,
-}
-
-fn push_tracks(
-    project: &mut Project,
-    kind: MediaTrackKind,
-    enabled: bool,
-    clips: Vec<Clip>,
-    warnings: &mut BTreeSet<String>,
-) {
-    // An interchange track can contain overlapping source intervals even without
-    // transition records. Put those clips on adjacent tracks so both cuts survive.
-    let (lanes, overflowed) = pack_lanes(
-        clips
-            .into_iter()
-            .map(|clip| (clip.media.range.clone(), clip))
-            .collect(),
-    );
-    if overflowed {
-        warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
-    }
-    match kind {
-        MediaTrackKind::Video => project.video_tracks.extend(lanes.into_iter().map(|clips| {
-            VisualTrack {
-                enabled,
-                items: clips
-                    .into_iter()
-                    .map(|clip| {
-                        let mut item = clip.media.video(project.canvas_size);
-                        item.playback_speed = clip.speed;
-                        if !clip.enabled {
-                            item.visibility = TimelineValue::new_const(TimelineBool::False);
-                        }
-                        item
-                    })
-                    .collect(),
-                ..VisualTrack::default()
-            }
-        })),
-        MediaTrackKind::Audio => project.audio_tracks.extend(lanes.into_iter().map(|clips| {
-            AudioTrack {
-                enabled,
-                items: clips
-                    .into_iter()
-                    .map(|clip| {
-                        let mut item = clip.media.audio();
-                        item.playback_speed = clip.speed;
-                        item.enabled = clip.enabled;
-                        item
-                    })
-                    .collect(),
-                ..AudioTrack::default()
-            }
-        })),
-    }
 }

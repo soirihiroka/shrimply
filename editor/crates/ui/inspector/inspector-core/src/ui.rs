@@ -359,6 +359,10 @@ impl InspectorCategory {
         Self::new(key, "Effect", CategoryIcon::Effect, items)
     }
 
+    fn source() -> Self {
+        Self::new("source", "Source", CategoryIcon::Preview, Vec::new())
+    }
+
     fn preview(items: Vec<InspectorListItem>) -> Self {
         Self::new(
             crate::preview::CATEGORY,
@@ -371,7 +375,6 @@ impl InspectorCategory {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CategoryIcon {
-    Code,
     Project,
     MediaBin,
     Track,
@@ -387,7 +390,6 @@ pub enum CategoryIcon {
 impl CategoryIcon {
     pub const fn symbolic_name(self) -> &'static str {
         match self {
-            Self::Code => "code-symbolic",
             Self::Project | Self::Track => "sliders-symbolic",
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
@@ -592,17 +594,26 @@ impl InspectorController {
                 track_categories(&self.project.borrow(), address, false),
             ),
             InspectorTarget::Transition { item, side } => {
-                let (title, section) =
-                    crate::transition::present(&self.project.borrow(), item, *side)
-                        .expect("resolved transition inspector target must have a presentation");
+                let project = self.project.borrow();
+                let clip = project.item(item).expect("selected transition clip");
+                let transition =
+                    crate::transition::Selected::resolve(clip, *side).expect("selected transition");
+                let (title, section) = transition.present(clip, *side);
+                let mut source = InspectorCategory::source();
+                source
+                    .items
+                    .push(detail_item(&transition.details(&project, item, *side)));
                 (
                     title.into(),
-                    vec![InspectorCategory::single(
-                        "transition",
-                        title,
-                        CategoryIcon::Transition,
-                        InspectorItem::new("transition", title, section),
-                    )],
+                    vec![
+                        InspectorCategory::single(
+                            "transition",
+                            "Effect",
+                            CategoryIcon::Transition,
+                            InspectorItem::new("transition", title, section),
+                        ),
+                        source,
+                    ],
                 )
             }
             InspectorTarget::Item(address @ ItemAddress::Comment { .. }) => {
@@ -685,12 +696,6 @@ impl InspectorController {
             && let Some(card) = self.signal_card(address, category)
         {
             category.items.push(card.boxed());
-        }
-        if ebi.is_some() && !categories.iter().any(|tab| tab.icon == CategoryIcon::Code) {
-            categories.insert(
-                1.min(categories.len()),
-                InspectorCategory::new("code", "Code", CategoryIcon::Code, Vec::new()),
-            );
         }
         for category in &mut categories {
             for item in &mut category.items {
@@ -854,7 +859,7 @@ impl InspectorController {
             title,
             vec![
                 InspectorCategory::effect("visual", items),
-                InspectorCategory::preview(Vec::new()),
+                InspectorCategory::source(),
             ],
             ebi,
         )
@@ -1071,7 +1076,7 @@ fn caption_categories(caption: &CaptionItem) -> Vec<InspectorCategory> {
     vec![
         InspectorCategory::single("text", "Text", CategoryIcon::Text, text),
         InspectorCategory::effect("visual", vec![layout.boxed(), appearance.boxed()]),
-        InspectorCategory::preview(Vec::new()),
+        InspectorCategory::source(),
     ]
 }
 
@@ -1089,25 +1094,10 @@ fn audio_categories(
         audio.enabled,
         "",
     ));
-    output.add(crate::present::layered_scalar(
-        "/gain/decibels",
-        "Level",
-        &audio.gain.decibels,
-        runtime,
-        crate::present::range(-60.0, 36.0, "dB"),
-        8,
-        "audio-gain",
-    ));
     let mut items = vec![
         InspectorItem::new("output", "Output", output)
             .reset(BasicInspectorAction::ResetFields {
-                values: vec![
-                    ("/enabled".into(), Value::Bool(true)),
-                    (
-                        "/gain".into(),
-                        crate::present::json(&shrimply_audio_modifiers::GainModifier::default()),
-                    ),
-                ],
+                values: vec![("/enabled".into(), Value::Bool(true))],
             })
             .boxed(),
     ];
@@ -1134,6 +1124,20 @@ fn audio_categories(
     } else {
         audio_playback_item(audio)
     });
+    if audio.uses_file_asset() && !audio.file.as_os_str().is_empty() {
+        items.push(InspectorListItem::Flat(InspectorSection {
+            controls: vec![
+                InspectorControl::new(
+                    ControlKind::BeatDetection,
+                    "/beat_detection",
+                    "Beat Detection",
+                )
+                .target(audio.id)
+                .subtitle("Analyze this clip for beat-grid snapping")
+                .value(audio.beat_detection.to_string()),
+            ],
+        }));
+    }
     items.extend(audio.modifiers.iter().enumerate().map(|(index, modifier)| {
         modifier_item(
             format!("audio-modifier:{}", modifier.id),
@@ -1155,28 +1159,9 @@ fn audio_categories(
             .into_iter()
             .map(|c| (c.key, c.label.to_string(), c.search_text)),
     ));
-    let mut info = Vec::new();
-    if matches!(
-        audio.source,
-        AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_)
-    ) && !audio.file.as_os_str().is_empty()
-    {
-        info.push(InspectorListItem::Flat(InspectorSection {
-            controls: vec![
-                InspectorControl::new(
-                    ControlKind::BeatDetection,
-                    "/beat_detection",
-                    "Beat Detection",
-                )
-                .target(audio.id)
-                .subtitle("Analyze this clip for beat-grid snapping")
-                .value(audio.beat_detection.to_string()),
-            ],
-        }));
-    }
     vec![
         InspectorCategory::effect("audio", items),
-        InspectorCategory::preview(info),
+        InspectorCategory::source(),
     ]
 }
 

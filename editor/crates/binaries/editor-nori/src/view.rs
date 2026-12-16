@@ -14,7 +14,7 @@ pub use launcher::{Layout as LauncherLayout, Metrics as LauncherMetrics};
 pub(super) use nori_ui::scrollbar::scroll_offset;
 
 use crate::{
-    app::{Action, App, Screen},
+    app::{Action, App, Screen, drag::Source},
     gpu::Gpu,
 };
 use ika::gpu::canvas::Canvas;
@@ -39,6 +39,42 @@ type Nodes = Vec<(&'static str, &'static str, Rect)>;
 
 pub fn body(size: Vec2, height: f32) -> Rect {
     Rect::from_xywh(0.0, height, size.x, (size.y - height).max(0.0))
+}
+
+const FILE_GAP: f32 = 6.;
+const FILE_ICON_WIDTH: f32 = ICON_SIZE + FILE_GAP;
+
+fn media_file_label(
+    p: &Painter<'_>,
+    mut rect: Rect,
+    icon: &str,
+    label: &str,
+    detail: &str,
+    color: Color,
+) {
+    if !icon.is_empty() {
+        let center = vec2(rect.left() + ICON_SIZE / 2., rect.center().y);
+        nori_ui::icon(
+            p,
+            icon,
+            Rect::from_center_size(center, Vec2::splat(ICON_SIZE)),
+            color,
+        );
+        rect.min.x += FILE_ICON_WIDTH;
+    }
+    if !detail.is_empty() {
+        let font = FontId::supporting();
+        let width = font.width(detail).ceil().min(rect.width() * 0.5);
+        let x = rect.right() - width;
+        p.text_ellipsized(
+            Rect::from_xywh(x, rect.top(), width, rect.height()),
+            detail,
+            font,
+            color,
+        );
+        rect.max.x = x - FILE_GAP;
+    }
+    p.text_ellipsized_start(rect, label, FontId::body(), color);
 }
 
 pub fn draw(
@@ -580,6 +616,33 @@ pub fn draw(
         content_bounds,
     );
     ui.finish(content_bounds);
+    if let Some(drag) = app.ui.drag.active()
+        && let Source::File { path, icon } = &drag.source
+        && let Some(files) = &drag.payload
+    {
+        let font = FontId::body();
+        let height = font.line_height();
+        let mut width = font.width(path).ceil().min(16. * height);
+        let extra = files.paths().count() - 1;
+        let detail = if extra > 0 {
+            let count = format!("+{extra}");
+            width += FILE_GAP + FontId::supporting().width(&count).ceil();
+            count
+        } else {
+            String::new()
+        };
+        let size = vec2(width + FILE_ICON_WIDTH + 2. * MARGIN, height + MARGIN);
+        if let Some(bounds) = ui.drag_surface(content_bounds, size) {
+            media_file_label(
+                &ui.painter.with_clip_rect(bounds),
+                bounds.outset(vec2(-MARGIN, 0.)),
+                icon,
+                path,
+                &detail,
+                ui.colors().on_popover,
+            );
+        }
+    }
     #[cfg(target_os = "macos")]
     window.set_sheet_visible(ui.controls.sheet_visible);
     if app.ui.exiting_dialog.is_none()

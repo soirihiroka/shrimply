@@ -77,6 +77,13 @@ shrimply_property_model::modifier_model::impl_visit_timelines!(
 );
 
 impl AudioModifier {
+    pub fn affects_audio(&self) -> bool {
+        use shrimply_property_model::timeline_value::TimelineBase;
+        self.enabled
+            && !matches!(&self.effect, AudioModifierEffect::Gain(gain)
+            if gain.decibels.expression.is_none() && matches!(gain.decibels.base, TimelineBase::Const(0.0)))
+    }
+
     pub fn new(effect: AudioModifierEffect) -> Self {
         Self {
             id: Uuid::new_v4(),

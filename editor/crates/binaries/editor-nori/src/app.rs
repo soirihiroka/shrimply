@@ -115,6 +115,7 @@ pub enum Action {
     Fullscreen,
     MediaSearch,
     Category(usize),
+    EbiPreview(bool),
     Code(CodeId),
     ExpandExpression(usize),
     InspectorText(usize),
@@ -123,6 +124,10 @@ pub enum Action {
     Rename,
     SaveError,
     Scopes,
+    ScopeMenu,
+    PickElement,
+    SelectElement(usize),
+    FoldElement(usize),
     Guides,
     Paint(PaintAction),
     PaintSize,
@@ -2148,17 +2153,18 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let playback = (!self.ui.occluded
-            && matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing))
+            && matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing || editor.inspection.as_ref().is_some_and(|i| player_state::snapshot(&i.state).playing)))
             .then_some(frame_due.max(now + Duration::from_millis(1)));
         // Browser timer callbacks also run after input and redraw. Preserve the
         // project's frame deadline across those wakeups instead of drifting by
         // another display interval every time the event queue goes idle.
         #[cfg(target_arch = "wasm32")]
         let playback = match &self.screen {
-            Screen::Editor(editor) => {
-                player_state::next_update(&editor.session.player_state, FRAME)
-                    .map(|delay| Instant::now() + delay)
-            }
+            Screen::Editor(editor) => std::iter::once(&editor.session.player_state)
+                .chain(editor.inspection.as_ref().map(|i| &i.state))
+                .filter_map(|state| player_state::next_update(state, FRAME))
+                .min()
+                .map(|delay| Instant::now() + delay),
             _ => None,
         };
 

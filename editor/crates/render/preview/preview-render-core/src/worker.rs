@@ -58,7 +58,7 @@ pub enum VideoCommand {
         live_preview: bool,
     },
     SetPreviewExclusion(Option<Uuid>),
-    SetScopeTarget(Option<Arc<ItemAddress>>),
+    SetScopeTarget(Option<Arc<ItemAddress>>, bool),
     SetPreviewExtent(Option<[u32; 2]>),
     ConfigureResources(RenderResourceConfig),
     Render {
@@ -421,6 +421,7 @@ pub fn run_gpu_worker<C, F>(
     compositor.set_decoder_limit(config.maximum_temporal_decoders);
     let mut project = Arc::new(project);
     let (mut revision, mut exclusion) = (0u64, None);
+    let mut rgb_scope = false;
     let (mut request, mut last_request): (Option<GpuRequest>, Option<GpuRequest>) = (None, None);
     let mut pending: VecDeque<PendingSubmission<C::Pending>> = VecDeque::new();
     if channels.editable {
@@ -500,7 +501,8 @@ pub fn run_gpu_worker<C, F>(
                     exclusion = item;
                     compositor.scene().set_exclusion(item);
                 }
-                WorkerCommand::Video(VideoCommand::SetScopeTarget(target)) => {
+                WorkerCommand::Video(VideoCommand::SetScopeTarget(target, rgb)) => {
+                    rgb_scope = rgb;
                     compositor.scene().scope_target = target;
                 }
                 WorkerCommand::Video(VideoCommand::SetPreviewExtent(extent)) => {
@@ -650,7 +652,13 @@ pub fn run_gpu_worker<C, F>(
         let position = compositor
             .scene()
             .inspection_position(&project, current.position);
-        let rendered = compositor.render(&project, position, current.accuracy);
+        // Keep real-time scheduling, but measure RGB on the same grid as a paused frame.
+        let accuracy = if rgb_scope && current.accuracy.continuous_playback() {
+            CompositeAccuracy::CONTINUOUS_FULLY_ACCURATE
+        } else {
+            current.accuracy
+        };
+        let rendered = compositor.render(&project, position, accuracy);
         for error in compositor.scene().take_ebi_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                 error,

@@ -929,6 +929,7 @@ fn apply_audio_to_tracks(
         .enumerate()
         .map(|(stream, &track_index)| {
             let item = AudioItem::builder(start, end)
+                .gain_db(0.0)
                 .source_duration(info.duration)
                 .group_id(group_id)
                 .track_id(stream as u32)

@@ -48,7 +48,26 @@ float clock_wipe_alpha(float x, float y, float visibility, float start_degrees,
   return reveal_alpha(angle / tau, 1.0f, visibility, clamp(softness, 0.0f, 0.25f));
 }
 
-float circles_alpha(float2 point, float2 size, float visibility, VisualTransitionMaskParams params) {
+// Distance in cells, measured in the same units as each shape's horizontal radius.
+float grid_distance(float2 delta, GridShape shape) {
+  float2 d = abs(delta);
+  if (shape == GridShape::Square) return max(d.x, d.y);
+  if (shape == GridShape::Diamond) return d.x + d.y;
+  if (shape == GridShape::Hexagon) return max(d.x, (d.x + sqrt(3.0f) * d.y) * 0.5f);
+  return length(d);
+}
+
+// The last gap closes halfway between two centers in a row, where their
+// boundaries meet one from the other row. The nearer row shift is symmetric.
+float grid_cover_radius(float offset, GridShape shape) {
+  float shift = min(offset, 1.0f - offset);
+  if (shape == GridShape::Square) return 0.5f;
+  if (shape == GridShape::Diamond) return 1.0f - 0.5f * shift;
+  if (shape == GridShape::Hexagon) return (1.0f - shift + sqrt(3.0f)) * 0.25f;
+  return length(float2(0.5f, (1.0f - shift * (1.0f - shift)) * 0.5f));
+}
+
+float grid_alpha(float2 point, float2 size, float visibility, VisualTransitionMaskParams params) {
   if (visibility <= 0.0f || visibility >= 1.0f) return visibility;
   float spacing = float(params.grain_size);
   float2 origin = vec2_value(params.center);
@@ -56,19 +75,17 @@ float circles_alpha(float2 point, float2 size, float visibility, VisualTransitio
   float2 middle = (size * 0.5f - origin) / spacing;
   float2 projection = float2(0.0f, 0.0f);
   float stagger = 0.0f;
-  float2 direction = vec2_value(params.circle_direction);
+  float2 direction = vec2_value(params.grid_direction);
   float strength = length(direction);
   if (strength > 0.0f) {
     float span = dot(size / spacing, abs(direction));
     projection = direction / span;
-    // At full strength a circle still spends about one grid cell of the sweep resizing.
+    // At full strength a shape still spends about one grid cell of the sweep resizing.
     stagger = strength * span / (span + abs(direction.x) + abs(direction.y));
   }
   float row_offset = params.line_variation;
-  // The circumradius of a triangle between adjacent rows is the radius needed
-  // to cover the grid. It is below one cell, so only the four adjacent centers matter.
-  float circum_y = (1.0f - row_offset * (1.0f - row_offset)) * 0.5f;
-  float max_r2 = 0.25f + circum_y * circum_y;
+  float radius = grid_cover_radius(row_offset, params.grid_shape);
+  float midpoint = params.grid_midpoint_radius;
   int row = int(floor_f32(position.y));
   for (int r = row; r <= row + 1; r++) {
     float shift = (r & 1) != 0 ? row_offset : 0.0f;
@@ -78,8 +95,12 @@ float circles_alpha(float2 point, float2 size, float visibility, VisualTransitio
       float2 delta = position - center;
       float phase = clamp(dot(center - middle, projection) + 0.5f, 0.0f, 1.0f);
       float progress = clamp((visibility - stagger * phase) / (1.0f - stagger), 0.0f, 1.0f);
-      float growth = lerp(progress, smoothstep_exact(0.0f, 1.0f, progress), params.circle_growth_feather);
-      if (progress > 0.0f && dot(delta, delta) <= max_r2 * growth * growth) return 1.0f;
+      if (progress <= 0.0f) continue;
+      float growth = lerp(progress, smoothstep_exact(0.0f, 1.0f, progress), params.softness);
+      // Map half growth to the chosen radius while preserving both endpoints.
+      float scaled = growth * midpoint;
+      float weight = scaled + (1.0f - growth) * (1.0f - midpoint);
+      if (grid_distance(delta, params.grid_shape) * weight <= radius * scaled) return 1.0f;
     }
   }
   return 0.0f;
@@ -133,8 +154,8 @@ float transition_alpha(float x, float y, uint width, uint height, VisualTransiti
   else if (params.kind == VisualTransitionMaskKind::ClockWipe)
     alpha = clock_wipe_alpha(x, y, visibility, params.angle_degrees, params.softness,
                              params.center.x, params.center.y, params.grain_size != 0u);
-  else if (params.kind == VisualTransitionMaskKind::Circles)
-    alpha = circles_alpha(float2(x + 0.5f, y + 0.5f), float2(float(width), float(height)), visibility, params);
+  else if (params.kind == VisualTransitionMaskKind::Grid)
+    alpha = grid_alpha(float2(x + 0.5f, y + 0.5f), float2(float(width), float(height)), visibility, params);
   else
     alpha = streak_wipe_alpha(
         float2(x + 0.5f, y + 0.5f), float2(float(max(width, 1u)), float(max(height, 1u))),

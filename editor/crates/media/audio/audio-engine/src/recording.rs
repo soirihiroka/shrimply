@@ -636,7 +636,7 @@ fn process_live_input(shared: &LiveMicShared, agc_gain_db: &mut f32, buf: &mut [
     shared
         .effective_gain_db
         .store(effective_gain_db, Ordering::Relaxed);
-    let gain = super::effects::db_gain(effective_gain_db);
+    let gain = super::mixer::db_gain(effective_gain_db);
 
     let mut peak = 0.0_f32;
     for ch in buf.as_chunks_mut::<CHANNELS>().0 {

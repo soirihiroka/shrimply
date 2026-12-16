@@ -295,12 +295,16 @@ impl App {
             }
         };
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
-            if let Some(split) = &layout.scopes {
-                let rect = split.trailing;
-                editor.scope.hover(
-                    rect.contains(position).then_some(position.y - rect.top()),
-                    rect.height(),
-                );
+            if editor.scope.tree.picking
+                && layout.preview_contains(position)
+                && preview_capture.is_none()
+                && timeline_capture.is_none()
+            {
+                if let Err(error) = editor.pick_element(layout.preview, position, false) {
+                    self.status = error;
+                }
+                self.set_cursor(CursorIcon::Crosshair);
+                return;
             }
             if let Some(tracks) = layout.tracks {
                 if tracks.contains(position) || timeline_capture.is_some() {
@@ -394,6 +398,7 @@ impl App {
         if let Some(layout) = self.layout()
             && let Screen::Editor(editor) = &mut self.screen
         {
+            editor.scope.tree.hover = None;
             let _ = editor.preview_event(layout.preview.size(), PointerEvent::Leave);
         }
     }
@@ -776,28 +781,13 @@ impl App {
                 self.command_menu(MenuAnchor::Context(position, None), choices, state);
                 return;
             }
-            if !layout.overlay
-                && let Some(split) = &layout.scopes
-                && split.trailing.contains(position)
+            if primary
+                && layout.preview_contains(position)
                 && let Screen::Editor(editor) = &mut self.screen
+                && editor.scope.tree.picking
             {
-                if primary {
-                    editor
-                        .scope
-                        .toggle(position.y - split.trailing.top(), split.trailing.height());
-                }
-                if button == MouseButton::Right {
-                    let (context, active) = editor.scope.menu();
-                    let choices = shrimply_preview_render_core::scopes::Mode::ALL
-                        .into_iter()
-                        .filter_map(|mode| {
-                            Some(
-                                Choice::new(mode.menu_label(context)?, super::Command::Scope(mode))
-                                    .selected(mode == active),
-                            )
-                        })
-                        .collect();
-                    self.context_menu(Action::Scopes, position, choices, false);
+                if let Err(error) = editor.pick_element(layout.preview, position, true) {
+                    self.status = error;
                 }
                 return;
             }
@@ -2045,6 +2035,13 @@ impl App {
             }
         }
         if key == Key::Escape {
+            if self.ui.dialog.is_none()
+                && let Screen::Editor(editor) = &mut self.screen
+                && std::mem::take(&mut editor.scope.tree.picking)
+            {
+                editor.scope.tree.hover = None;
+                return;
+            }
             if self
                 .ui
                 .dialog
@@ -2380,13 +2377,14 @@ impl App {
         &mut self,
     ) -> impl Iterator<Item = (&'static str, &mut nori_ui::VirtualList)> {
         let lists = if self.ui.exiting_dialog.is_some() {
-            [None, None, None]
+            [None, None, None, None]
         } else if let Some(popup) = self.ui.active_dropdown_mut() {
-            [Some(("Options", &mut popup.state.list)), None, None]
+            [Some(("Options", &mut popup.state.list)), None, None, None]
         } else if let Some(dialog) = &mut self.ui.dialog {
             [
                 Some(("Sidebar", &mut dialog.search_scroll)),
                 Some(("Content", &mut dialog.scroll)),
+                None,
                 None,
             ]
         } else {
@@ -2395,20 +2393,23 @@ impl App {
                     Some(("Sources", &mut launcher.sources)),
                     Some(("Projects", &mut launcher.projects)),
                     None,
+                    None,
                 ],
                 Screen::Editor(editor) => [
                     Some(("Inspector", &mut self.inspector_scroll)),
                     Some(("Preview controls", &mut editor.layers.playback.scroll)),
-                    editor.scope.element_list().map(|list| ("Elements", list)),
+                    Some(("Elements", &mut editor.scope.tree.list)),
+                    Some(("Properties", &mut editor.scope.tree.properties)),
                 ],
                 #[cfg(not(target_arch = "wasm32"))]
                 Screen::Revision(revision) => [
                     Some(("Preview controls", &mut revision.controls.scroll)),
                     None,
                     None,
+                    None,
                 ],
                 #[cfg(not(target_arch = "wasm32"))]
-                Screen::Loading(_) => [None, None, None],
+                Screen::Loading(_) => [None, None, None, None],
             }
         };
         lists.into_iter().flatten()
@@ -2589,12 +2590,18 @@ impl App {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        Some(Transport {
-            state: &editor.session.player_state,
-            range: match player {
-                Player::Main => None,
-                Player::Inspect | Player::Waveform => Some(editor.inspection.as_ref()?.range?),
+        Some(match player {
+            Player::Main => Transport {
+                state: &editor.session.player_state,
+                range: None,
             },
+            Player::Inspect | Player::Waveform => {
+                let inspection = editor.inspection.as_ref()?;
+                Transport {
+                    state: &inspection.state,
+                    range: Some(inspection.range?),
+                }
+            }
         })
     }
 

@@ -67,6 +67,7 @@ const AUTOSAVE: Duration = Duration::from_millis(750);
 
 #[derive(Default)]
 pub struct Scripts {
+    pub preview: bool,
     mounted: Option<Weak<InspectorDocument>>,
     drafts: HashMap<PathBuf, Draft>,
     active: Option<PathBuf>,
@@ -248,6 +249,17 @@ impl Draft {
         if self.view.widget.changed() {
             self.save_at = Some(Instant::now() + AUTOSAVE);
         }
+    }
+
+    pub fn save_for_preview(&mut self, controller: &InspectorController) -> Result<(), String> {
+        self.save(controller);
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if self.original.as_ref() != self.view.widget.editor.source() {
+            return Err("Finish editing the current text before previewing".into());
+        }
+        Ok(())
     }
 
     pub fn save(&mut self, controller: &InspectorController) {

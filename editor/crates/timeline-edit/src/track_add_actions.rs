@@ -4,7 +4,6 @@ use shrimply_project_document::{
     AudioItem, AudioSource, FontFamily, LiveInput, Project, ProjectItem, Time, TrackAddress,
     VideoItem, VideoItemContent,
 };
-use shrimply_property_model::timeline_value::TimelineValue;
 const DEFAULT_GENERATOR_GAIN_DB: f32 = -12.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,13 +175,12 @@ pub fn prepare_track_add(
                 .source(AudioSource::Tts(Box::default()))
                 .build(),
         ),
-        TrackAddAction::AudioGenerator => {
-            let mut item = AudioItem::builder(start, end)
+        TrackAddAction::AudioGenerator => audio(
+            AudioItem::builder(start, end)
                 .source(AudioSource::Generator(Box::default()))
-                .build();
-            item.gain.decibels = TimelineValue::new_const(DEFAULT_GENERATOR_GAIN_DB);
-            audio(item)
-        }
+                .gain_db(DEFAULT_GENERATOR_GAIN_DB)
+                .build(),
+        ),
         TrackAddAction::AudioGeneration => audio(AudioItem::audio_generation_item(start, end)),
         TrackAddAction::LiveMicrophone => {
             audio(AudioItem::live_audio_item(start, end, LiveInput::default()))

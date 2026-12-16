@@ -832,7 +832,7 @@ pub(crate) fn set_properties(
                 if !gain_db.is_finite() {
                     return Err("gain_db must be finite".into());
                 }
-                let gain = &mut item.gain.decibels;
+                let gain = &mut item.gain_mut_or_insert().decibels;
                 if gain.expression.as_ref().is_some_and(|e| e.enabled)
                     || !matches!(gain.base, TimelineBase::Const(_))
                 {

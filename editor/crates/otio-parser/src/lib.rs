@@ -306,27 +306,21 @@ impl Importer<'_> {
                     )
                 });
                 let media = MediaClip {
-                    path,
-                    range,
+                    speed,
                     source_offset: offset,
                     source_duration: Some(source_duration),
-                    stream: 0,
+                    ..MediaClip::new(path, range)
                 };
                 Ok(Some(match kind {
                     MediaTrackKind::Video => {
                         let mut item = media.video(self.canvas_size);
-                        item.playback_speed = speed;
                         if available.is_some() {
                             item.playback_fps =
                                 rational_rate(&reference["available_range"]["duration"]["rate"])?;
                         }
                         Item::Video(Box::new(item))
                     }
-                    MediaTrackKind::Audio => {
-                        let mut item = media.audio();
-                        item.playback_speed = speed;
-                        Item::Audio(Box::new(item))
-                    }
+                    MediaTrackKind::Audio => Item::Audio(Box::new(media.audio())),
                 }))
             }
             Some("GeneratorReference.1") if kind == MediaTrackKind::Video => {

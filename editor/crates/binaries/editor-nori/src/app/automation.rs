@@ -372,6 +372,10 @@ impl App {
                     |c| format!("graph.{}.{part}", c.path),
                 )
             }
+            Action::ScopeMenu => "scopes.mode".into(),
+            Action::PickElement => "scopes.pick".into(),
+            Action::SelectElement(i) => format!("scopes.element.{i}"),
+            Action::FoldElement(i) => format!("scopes.fold.{i}"),
             Action::InspectNode(i) => format!("inspector.tree.{i}"),
             Action::ExpandSection(i) => format!("inspector.section.{i}"),
             Action::Section(i, command) => {
@@ -404,6 +408,8 @@ impl App {
                 };
                 format!("{prefix}.{verb}")
             }
+            Action::EbiPreview(false) => "inspector.ebi.source".into(),
+            Action::EbiPreview(true) => "inspector.ebi.preview".into(),
             Action::InspectInfo => "inspector.info".into(),
             Action::Code(CodeId::Script) => "inspector.code".into(),
             Action::DiscardScript => "inspector.code.discard".into(),

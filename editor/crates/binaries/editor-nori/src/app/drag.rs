@@ -1,7 +1,7 @@
 use super::*;
 use nori_ui::drag::{Accept, DragDrop, DropTarget, Operation};
 use shrimply_editing_api::bin_drag::BinFiles;
-use shrimply_inspector_core::InspectorTarget;
+use shrimply_inspector_core::{InspectorControl, InspectorTarget};
 use shrimply_timeline_nori::scene::TimelineContextTarget;
 use winit::window::CursorIcon;
 
@@ -14,7 +14,10 @@ pub(crate) enum Destination {
 }
 
 pub(crate) enum Source {
-    File(Box<str>),
+    File {
+        path: Box<str>,
+        icon: Box<str>,
+    },
     Mask {
         owner: InspectorTarget,
         modifier: uuid::Uuid,
@@ -22,15 +25,12 @@ pub(crate) enum Source {
 }
 
 impl App {
-    pub(super) fn draggable_file(&self, index: usize) -> Option<&str> {
+    pub(super) fn draggable_file(&self, index: usize) -> Option<&InspectorControl> {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
         let (_, files) = editor.document.media_bin()?;
-        files
-            .get(index)
-            .filter(|file| file.draggable)
-            .map(|file| file.path.as_str())
+        files.get(index).filter(|file| file.draggable)
     }
 
     pub(super) fn arm_drag(&mut self, action: Action, point: Vec2) -> bool {
@@ -39,10 +39,13 @@ impl App {
         };
         let source = match action {
             Action::MediaFile(index) => {
-                let Some(path) = self.draggable_file(index) else {
+                let Some(file) = self.draggable_file(index) else {
                     return false;
                 };
-                Source::File(path.into())
+                Source::File {
+                    path: file.path.as_str().into(),
+                    icon: file.prefix_icon.as_str().into(),
+                }
             }
             Action::Property(index, 0) => {
                 let Some(modifier) = self.inspector_control(index).and_then(|c| c.mask_source)
@@ -91,7 +94,7 @@ impl App {
             return false;
         };
         let Some(_) = self.ui.drag.start(point, |source| match source {
-            Source::File(path) => editor
+            Source::File { path, .. } => editor
                 .files
                 .drag_payload(path, editor.document.media_bin()?.1),
             Source::Mask { .. } => None,
@@ -143,7 +146,7 @@ impl App {
             let result =
                 if let Some(transfer) = self.ui.drag.release(point, editor.as_mut(), targets) {
                     match (transfer.hit.id, transfer.drag.source, transfer.drag.payload) {
-                        (Destination::Tracks, Source::File(_), Some(files)) => {
+                        (Destination::Tracks, Source::File { .. }, Some(files)) => {
                             editor.timeline.drop_bin_files(files, transfer.hit.point)
                         }
                         (Destination::Clip(address), Source::Mask { owner, modifier }, _) => {

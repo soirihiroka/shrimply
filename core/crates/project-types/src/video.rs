@@ -21,7 +21,7 @@ impl VideoSampleMethod {
     }
 }
 
-macro_rules! grading_spaces {
+macro_rules! video_choices {
     ($name:ident { $($(#[$attribute:meta])* $variant:ident = $id:literal => $key:literal, $label:literal;)+ }) => {
         #[repr(u32)]
         #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -35,7 +35,17 @@ macro_rules! grading_spaces {
     };
 }
 
-grading_spaces! {
+video_choices! {
+    GridShape {
+        #[default]
+        Circle = 0 => "circle", "Circle";
+        Square = 1 => "square", "Square";
+        Diamond = 2 => "diamond", "Diamond";
+        Hexagon = 3 => "hexagon", "Hexagon";
+    }
+}
+
+video_choices! {
     ColorGradingTransfer {
         #[default]
         Srgb = 0 => "srgb", "sRGB";
@@ -61,7 +71,7 @@ grading_spaces! {
     }
 }
 
-grading_spaces! {
+video_choices! {
     ColorGradingGamut {
         #[default]
         Rec709 = 0 => "rec709", "sRGB / Rec.709";

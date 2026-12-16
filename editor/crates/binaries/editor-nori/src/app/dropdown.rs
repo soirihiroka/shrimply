@@ -84,8 +84,7 @@ impl Popup {
         for (i, choice) in self.choices.iter().enumerate() {
             match choice.action {
                 Command::Submenu(_) => self.state.submenu(i),
-                Command::Scope(_)
-                | Command::Graph(_, _, graph::Menu::Interpolation(..) | graph::Menu::Text(..)) => {
+                Command::Graph(_, _, graph::Menu::Interpolation(..) | graph::Menu::Text(..)) => {
                     self.state.radio(i)
                 }
                 _ => {}

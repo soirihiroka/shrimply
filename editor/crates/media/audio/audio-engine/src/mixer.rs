@@ -9,7 +9,7 @@ use super::{
     },
 };
 use panko_core::time_from_sample_frame;
-use shrimply_property_model::timeline_value::TimelineBase;
+pub use shrimply_audio_modifiers::dsp::db_gain;
 use std::hash::Hasher;
 
 pub trait Sources {
@@ -73,7 +73,7 @@ pub fn mix_tracks_into<'a>(
                 sample_rate,
                 scratch,
             );
-            mix_samples_scaled(mixed, 0, &track_buf, super::effects::db_gain(gain_db));
+            mix_samples_scaled(mixed, 0, &track_buf, db_gain(gain_db));
             scratch.track = track_buf;
             res
         };
@@ -457,13 +457,10 @@ pub(crate) fn contiguous_source_range(
 }
 
 fn modifier_hash(item: &AudioItem) -> u64 {
-    if item.modifiers.is_empty()
-        && item.gain.decibels.expression.is_none()
-        && matches!(item.gain.decibels.base, TimelineBase::Const(db) if db == 0.0)
-    {
+    if item.modifiers.is_empty() {
         0
     } else {
-        shrimply_project_document::settings_hasher(&(&item.gain, &item.modifiers)).finish() | 1
+        shrimply_project_document::settings_hasher(&item.modifiers).finish() | 1
     }
 }
 

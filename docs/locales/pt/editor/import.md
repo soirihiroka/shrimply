@@ -14,6 +14,7 @@ antes de continuar.
 | [Adobe Premiere Pro](import/premiere.md) | `.prproj`, Final Cut Pro 7 XML (`.xml`) |
 | [Final Cut Pro](import/final-cut-pro.md) | `.fcpxml`, `.fcpxmld` (`Info.fcpxml`), Final Cut Pro 7 XML (`.xml`) |
 | [DaVinci Resolve](import/davinci-resolve.md) | `.drp`, `.drt`, `.otio`, `.fcpxml`, `.xml` |
+| Sony / MAGIX VEGAS Pro | `.veg` |
 
 Se o seletor de arquivos exibir um pacote `.fcpxmld` como uma pasta, abra
 `Info.fcpxml` dentro dele.
@@ -29,3 +30,7 @@ revinculação no Shrimply.
 
 Para renderizar uma linha do tempo importada pelo terminal, abra-a e salve-a
 como `.shrimp` no editor primeiro. Consulte a [CLI](cli.md#render-a-project).
+
+## VEGAS Pro
+
+Abra o arquivo `.veg` original e mantenha os caminhos relativos das mídias. O Shrimply importa faixas, cortes, pontos de entrada e saída e grupos. Os marcadores viram comentários. Confira a velocidade e os fades. Antes de importar, renderize no VEGAS os títulos, as mídias geradas, os projetos aninhados e os efeitos que deseja manter.

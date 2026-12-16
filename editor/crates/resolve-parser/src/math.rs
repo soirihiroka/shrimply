@@ -1,7 +1,4 @@
-use panko_core::{
-    Fraction, Time, fraction_from_f64, fraction_new, frame_index, frame_rate_from_f64,
-    time_from_signed_frame,
-};
+use panko_core::{Fraction, Time, fraction_from_f64, frame_index, time_from_signed_frame};
 use shrimply_project_document::project::CanvasSize;
 use std::ops::Range;
 
@@ -26,13 +23,7 @@ fn double(hex: &str, little_endian: bool) -> Option<f64> {
 
 pub(super) fn frame_rate(hex: &str) -> Option<Fraction> {
     let rate = double(hex, true)?;
-    // Resolve stores nominal or fractional NTSC rates as IEEE doubles.
-    for numerator in [24_000, 30_000, 48_000, 60_000, 120_000] {
-        if (rate - f64::from(numerator) / 1001.0).abs() < 0.001 {
-            return Some(fraction_new(i64::from(numerator), 1001));
-        }
-    }
-    frame_rate_from_f64(rate)
+    shrimply_media_import::interchange::math::frame_rate(rate)
 }
 
 pub(super) fn canvas_size(hex: &str) -> Option<CanvasSize> {

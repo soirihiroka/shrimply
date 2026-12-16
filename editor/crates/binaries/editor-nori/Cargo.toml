@@ -70,6 +70,7 @@ shrimply-otio-parser.workspace = true
 shrimply-premiere-parser.workspace = true
 shrimply-preview-render-vulkan.workspace = true
 shrimply-resolve-parser.workspace = true
+shrimply-vegas-parser.workspace = true
 shrimply-rpc.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]

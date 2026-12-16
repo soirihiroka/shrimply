@@ -10,7 +10,7 @@ use shrimply_audio_engine::spectrogram::{self, Window};
 use shrimply_components_nori::{
     VirtualList,
     canvas::{FontId, Painter, Rect, ika_rect, vec2},
-    tree::{ROW_HEIGHT, Row},
+    tree::ROW_HEIGHT,
 };
 use shrimply_editor_state::player_state::Snapshot;
 use shrimply_i18n::text;
@@ -21,11 +21,11 @@ use shrimply_project_document::{
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::ebi::inspection::FrameSources;
-use shrimply_visual_core::ebi::inspection::{FrameSource, RenderedElement};
+use shrimply_visual_core::ebi::inspection::{ElementTree, FrameSource, RenderedElement};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{atomic::AtomicBool, mpsc};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -122,7 +122,7 @@ pub struct Pane {
     mode: Mode,
     rgb: Mode,
     audio: Audio,
-    tree: Tree,
+    pub tree: Tree,
 }
 
 impl Default for Pane {
@@ -139,7 +139,7 @@ impl Default for Pane {
 }
 
 impl Pane {
-    fn is_ebi(&self) -> bool {
+    pub fn is_ebi(&self) -> bool {
         self.menu() == (Some(Context::Ebi), Mode::Selection)
     }
 
@@ -158,7 +158,7 @@ impl Pane {
         self.mode = mode;
         if mode.rgb().is_some() {
             self.rgb = mode;
-            self.tree.hover = None;
+            self.tree.detach();
         }
     }
 
@@ -170,10 +170,8 @@ impl Pane {
         #[cfg(not(target_arch = "wasm32"))] sources: Option<&FrameSources>,
         #[cfg(target_arch = "wasm32")] elements: impl FnOnce(
             &ItemAddress,
-        ) -> Option<(
-            Arc<FrameSource>,
-            Arc<[RenderedElement]>,
-        )>,
+        )
+            -> Option<(Arc<FrameSource>, ElementTree)>,
         #[cfg(target_arch = "wasm32")] samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
     ) -> bool {
         let focus = selection_state::focused_item_address(selection, project);
@@ -224,66 +222,17 @@ impl Pane {
                 let sources = sources?;
                 Some((
                     sources.get(address)?.clone(),
-                    sources.element_tree(address)?.elements.clone(),
+                    sources.element_tree(address)?.clone(),
                 ))
             });
-            let (source, elements) = source.unzip();
-            changed |= match (&self.tree.source, &source) {
-                (Some(prev), Some(next)) => !prev.same_description(next),
-                (None, None) => false,
-                _ => true,
-            };
-            self.tree.source = source;
-            let rebuild = match (&self.tree.elements, &elements) {
-                (Some(prev), Some(next)) => {
-                    !Arc::ptr_eq(prev, next)
-                        && (prev.len() != next.len()
-                            || prev.iter().zip(next.iter()).any(|(a, b)| {
-                                a.id != b.id || a.depth != b.depth || a.kind != b.kind
-                            }))
-                }
-                (None, None) => false,
-                _ => true,
-            };
-            self.tree.elements = elements;
-            if rebuild {
-                self.tree.rebuild();
-                changed = true;
-            }
+            self.tree.update(source);
         }
         changed
     }
 
     pub fn suspend(&mut self) {
         self.audio.clear();
-        self.tree.hover = None;
-    }
-
-    pub fn hover(&mut self, y: Option<f32>, height: f32) -> bool {
-        if !self.is_ebi() {
-            return false;
-        }
-        let before = self.tree.hovered_row(height);
-        self.tree.hover = y;
-        before != self.tree.hovered_row(height)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn highlight(&self, sources: Option<&FrameSources>, height: f32) -> Option<[[f32; 2]; 4]> {
-        if !self.is_ebi() {
-            return None;
-        }
-        let frame = sources?.element_tree(self.focus.as_ref()?)?;
-        if !Arc::ptr_eq(&frame.elements, self.tree.elements.as_ref()?) {
-            return None;
-        }
-        let (element, _) = self.tree.row(self.tree.hovered_row(height)?)?;
-        Some(element.quad.map(|p| {
-            frame
-                .transform
-                .transform_point2(Vec2::from_array(p))
-                .to_array()
-        }))
+        self.tree.detach();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -291,39 +240,6 @@ impl Pane {
         self.audio.pending()
             && self.context == Some(Context::Audio)
             && self.menu().1.rgb().is_none()
-    }
-
-    pub fn element_list(&mut self) -> Option<&mut VirtualList> {
-        self.is_ebi().then_some(&mut self.tree.list)
-    }
-
-    pub fn measure_elements(&mut self, height: f32) -> Option<&mut VirtualList> {
-        let extent = self.tree.visible.len() as f32 * ROW_HEIGHT;
-        let list = self.element_list()?;
-        list.set_extent(extent, height);
-        Some(list)
-    }
-
-    pub fn scroll(&mut self, delta: f32, height: f32) -> bool {
-        self.measure_elements(height)
-            .is_some_and(|list| list.scroll(delta, false))
-    }
-
-    pub fn toggle(&mut self, y: f32, height: f32) -> bool {
-        if !self.is_ebi() {
-            return false;
-        }
-        let Some((element, true)) = self.tree.row_at(y, height).and_then(|r| self.tree.row(r))
-        else {
-            return false;
-        };
-        let id = element.id.clone();
-        if !self.tree.collapsed.remove(&id) {
-            self.tree.collapsed.insert(id);
-        }
-        self.tree.rebuild();
-        self.measure_elements(height);
-        true
     }
 
     pub fn canvas(
@@ -345,7 +261,7 @@ impl Pane {
         let painter = Painter::new(&canvas);
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
         match self.context {
-            Some(Context::Ebi) => self.tree.draw(&painter, bounds, foreground),
+            Some(Context::Ebi) => unreachable!("Ebi elements use interactive rows"),
             Some(Context::Audio) => {
                 let mode = self.menu().1;
                 let texture = self
@@ -377,29 +293,79 @@ impl Pane {
 }
 
 #[derive(Default)]
-struct Tree {
-    elements: Option<Arc<[RenderedElement]>>,
-    source: Option<Arc<FrameSource>>,
-    hover: Option<f32>,
-    visible: Vec<usize>,
-    collapsed: HashSet<String>,
-    list: VirtualList,
+pub struct Tree {
+    pub source: Option<Arc<FrameSource>>,
+    frame: Option<ElementTree>,
+    pub elements: Arc<[RenderedElement]>,
+    pub visible: Vec<usize>,
+    expanded: HashMap<Box<str>, bool>,
+    pub selected: Option<usize>,
+    pub hover: Option<usize>,
+    pub picking: bool,
+    pub list: VirtualList,
+    pub properties: VirtualList,
 }
 
 impl Tree {
+    pub fn detach(&mut self) {
+        self.list.detach();
+        self.properties.detach();
+        self.picking = false;
+        self.hover = None;
+        self.frame = None;
+    }
+
+    fn update(&mut self, sample: Option<(Arc<FrameSource>, ElementTree)>) {
+        let (source, frame) = sample.unzip();
+        let elements = frame
+            .as_ref()
+            .map(|f| f.recording.element_tree())
+            .unwrap_or_default();
+        self.source = source;
+        self.frame = frame;
+        if !Arc::ptr_eq(&self.elements, &elements) {
+            let changed = self.elements.len() != elements.len()
+                || self
+                    .elements
+                    .iter()
+                    .zip(elements.iter())
+                    .any(|(a, b)| a.id != b.id || a.depth != b.depth);
+            if changed {
+                self.selected = self
+                    .selected
+                    .and_then(|i| elements.iter().position(|e| e.id == self.elements[i].id));
+                if self.selected.is_none() {
+                    self.properties.reset();
+                }
+                self.hover = None;
+            }
+            self.elements = elements;
+            if changed {
+                self.rebuild();
+                if self.selected.is_none() {
+                    self.selected = self.visible.first().copied();
+                }
+            }
+        }
+    }
+
+    pub fn expanded(&self, index: usize) -> Option<bool> {
+        let element = self.elements.get(index)?;
+        (self.elements.get(index + 1)?.depth > element.depth).then(|| {
+            self.expanded
+                .get(element.id.as_str())
+                .copied()
+                .unwrap_or(element.depth == 0)
+        })
+    }
+
     fn rebuild(&mut self) {
         self.visible.clear();
         let mut hidden_below = usize::MAX;
-        for (index, element) in self
-            .elements
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
+        for (index, element) in self.elements.iter().enumerate() {
             if element.depth <= hidden_below {
                 self.visible.push(index);
-                hidden_below = if self.collapsed.contains(&element.id) {
+                hidden_below = if self.expanded(index) == Some(false) {
                     element.depth
                 } else {
                     usize::MAX
@@ -408,71 +374,80 @@ impl Tree {
         }
     }
 
-    fn row(&self, index: usize) -> Option<(&RenderedElement, bool)> {
-        let elements = self.elements.as_deref()?;
-        let index = *self.visible.get(index)?;
-        let element = &elements[index];
-        let expandable = elements
-            .get(index + 1)
-            .is_some_and(|n| n.depth > element.depth);
-        Some((element, expandable))
-    }
-
-    fn offset(&self, height: f32) -> f32 {
-        self.list.offset().min(VirtualList::max_offset(
-            self.visible.len(),
-            ROW_HEIGHT,
-            height,
-        ))
-    }
-
-    fn row_at(&self, y: f32, height: f32) -> Option<usize> {
-        (0.0..height)
-            .contains(&y)
-            .then(|| ((y + self.offset(height)) / ROW_HEIGHT) as usize)
-            .filter(|&i| i < self.visible.len())
-    }
-
-    fn hovered_row(&self, height: f32) -> Option<usize> {
-        self.row_at(self.hover?, height)
-    }
-
-    fn draw(&self, painter: &Painter<'_>, bounds: Rect, color: Color) {
-        if self.visible.is_empty() {
-            painter.text_ellipsized(
-                bounds,
-                text("No visible Ebi elements"),
-                FontId::proportional(12.0),
-                color,
-            );
-            return;
-        }
-        let rows = VirtualList::cells_at(
-            bounds,
-            self.visible.len(),
-            ROW_HEIGHT,
-            0.,
-            self.offset(bounds.height()),
-        );
-        let hovered = self.hovered_row(bounds.height());
-        for (index, rect) in rows {
-            let (element, expandable) = self.row(index).expect("visible tree row");
-            let kind = element.kind.unwrap_or("Group");
-            let utilities = self
-                .source
-                .as_ref()
-                .and_then(|s| s.element_utilities(&element.id));
-            let label = match utilities {
-                Some(u) => format!("<{kind} class=\"{u}\">"),
-                None => format!("<{kind}>"),
-            };
-            Row {
-                label: &label,
-                depth: element.depth,
-                expanded: expandable.then(|| !self.collapsed.contains(&element.id)),
+    pub fn toggle(&mut self, index: usize) {
+        if let Some(open) = self.expanded(index) {
+            self.expanded
+                .insert(self.elements[index].id.as_str().into(), !open);
+            self.rebuild();
+            if self
+                .selected
+                .is_some_and(|i| self.visible.binary_search(&i).is_err())
+            {
+                self.select(index);
             }
-            .draw(painter, rect, color, hovered == Some(index));
         }
+    }
+
+    pub fn select(&mut self, index: usize) {
+        let Some(element) = self.elements.get(index) else {
+            return;
+        };
+        if self.visible.binary_search(&index).is_err() {
+            let mut depth = element.depth;
+            for ancestor in self.elements[..index].iter().rev() {
+                if ancestor.depth < depth {
+                    self.expanded.insert(ancestor.id.as_str().into(), true);
+                    depth = ancestor.depth;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            self.rebuild();
+        }
+        self.picking = false;
+        self.hover = None;
+        if self.selected != Some(index) {
+            self.selected = Some(index);
+            self.properties.reset();
+        }
+        if let Ok(row) = self.visible.binary_search(&index) {
+            let y = row as f32 * ROW_HEIGHT;
+            let height = self.list.bounds().map_or(0., |r| r.height());
+            self.list
+                .set_extent(self.visible.len() as f32 * ROW_HEIGHT, height);
+            self.list.reveal(y..y + ROW_HEIGHT);
+        }
+    }
+
+    pub fn pick(&mut self, point: Vec2, commit: bool) -> Result<(), String> {
+        self.hover = None;
+        let Some(frame) = &self.frame else {
+            return Ok(());
+        };
+        let local = frame.transform.inverse().transform_point2(point);
+        if local.is_finite()
+            && let Some(hit) = frame.recording.pick(local.to_array(), 2.)?
+            && let Some(index) = self.elements.iter().position(|e| e.id == hit.id)
+        {
+            if commit {
+                self.select(index);
+            } else {
+                self.hover = Some(index);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn highlight(&self) -> Option<[Vec2; 4]> {
+        let frame = self.frame.as_ref()?;
+        let index = self.hover.or(self.selected.filter(|_| !self.picking))?;
+        Some(
+            self.elements
+                .get(index)?
+                .quad
+                .map(|p| frame.transform.transform_point2(Vec2::from_array(p))),
+        )
     }
 }
 

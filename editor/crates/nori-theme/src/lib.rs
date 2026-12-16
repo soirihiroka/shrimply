@@ -14,11 +14,12 @@ pub use colors::Colors;
 pub use resolved::ResolvedTheme;
 mod math;
 pub use math::{
-    EDGE_BOUNCE_PEAK, GLASS_DRAIN, GLASS_LIFT, GLASS_LIFT_IN, GLASS_PRESS_SETTLE, GLASS_TRACK,
-    GlassMotion, GlassSliderLift, GlassSliderMotion, MaterialNavigation, OVERSHOOT_MAX_DISTANCE,
-    OVERSHOOT_VISIBLE_DISTANCE, PagePose, SWITCH_LIFT, edge_bounce, glass_slider_lag,
-    glass_switch_track, glass_track_layers, loading_indicator, overshoot_distance,
-    refresh_spin_progress, rubber_band, rubber_band_inverse, scroll_stretch, stretch_impulse,
+    CursorBlink, EDGE_BOUNCE_PEAK, GLASS_DRAIN, GLASS_LIFT, GLASS_LIFT_IN, GLASS_PRESS_SETTLE,
+    GLASS_TRACK, GlassMotion, GlassSliderLift, GlassSliderMotion, MaterialNavigation,
+    OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, PagePose, SWITCH_LIFT, edge_bounce,
+    glass_slider_lag, glass_switch_track, glass_track_layers, loading_indicator,
+    overshoot_distance, refresh_spin_progress, rubber_band, rubber_band_inverse, scroll_stretch,
+    stretch_impulse,
 };
 mod presets;
 mod scale;
@@ -544,6 +545,10 @@ pub trait Theme {
 
     fn palette(&self) -> Palette;
 
+    fn cursor_blink(&self, settings: CursorBlink) -> CursorBlink {
+        settings
+    }
+
     fn entry_style(&self, _search: bool) -> EntryStyle {
         EntryStyle::from_palette(self.palette())
     }
@@ -686,6 +691,7 @@ impl<T: Theme + ?Sized> Theme for &T {
     forward_theme! {
         fn inactive_card_overlay(&self) -> Color;
         fn row_group_style(&self) -> RowGroupStyle;
+        fn cursor_blink(&self, settings: CursorBlink) -> CursorBlink;
         fn entry_style(&self, search: bool) -> EntryStyle;
         fn tooltip_colors(&self) -> (Color, Color, Color);
         fn toggle_group_style(&self) -> Option<ToggleGroupStyle>;

@@ -23,6 +23,7 @@ shrimply-project-evaluation = { workspace = true }
 shrimply-i18n = { workspace = true }
 shrimply-keyframe-graph-nori = { workspace = true }
 panko-core = { workspace = true }
+panko-media.workspace = true
 panko-geometry.workspace = true
 shrimply-media-info = { workspace = true }
 shrimply-media-import.workspace = true

@@ -158,7 +158,7 @@ impl Scene {
         if let Some(group) = &self.drags.dragged_group {
             &group.new_tracks
         } else if let Some(import) = &self.import_preview {
-            &import.preview.virtual_tracks
+            &import.virtual_tracks
         } else {
             &[]
         }

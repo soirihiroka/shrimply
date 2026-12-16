@@ -1,6 +1,83 @@
-use super::Timing;
+use super::{Style, Timing};
 use panko::Vec2;
 use std::time::Duration;
+
+/// The desktop period and idle timeout apply to Adwaita. Disabling
+/// blinking through either setting keeps the caret steady in every theme.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CursorBlink {
+    pub style: Style,
+    pub period: Duration,
+    pub timeout: Duration,
+}
+
+impl Default for CursorBlink {
+    fn default() -> Self {
+        Self {
+            style: Style::Adwaita,
+            period: Duration::from_millis(1200),
+            timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+impl CursorBlink {
+    /// Opacity and time until the next change. Zero requests the next frame.
+    pub fn sample(self, elapsed: Duration, after_edit: bool) -> (f32, Option<Duration>) {
+        if self.period.is_zero() || self.timeout.is_zero() {
+            return (1., None);
+        }
+        // Each step holds its opacity until the given microsecond in the cycle.
+        let steps: &[(u64, f32)] = match self.style {
+            Style::Adwaita => return self.gtk_blink(elapsed, after_edit),
+            // AOSP Editor.shouldRenderCursor, default 500 ms blink interval.
+            Style::MaterialExpressive => &[(500_000, 1.), (1_000_000, 0.)],
+            // macOS OpacityCaretAnimator keyframes, including the 37.5 ms steps.
+            Style::LiquidGlass => &[
+                (537_500, 1.),
+                (575_000, 0.75),
+                (612_500, 0.5),
+                (650_000, 0.25),
+                (887_500, 0.),
+                (925_000, 0.25),
+                (962_500, 0.5),
+                (1_000_000, 0.75),
+            ],
+        };
+        let phase = Duration::new(0, elapsed.subsec_nanos());
+        let &(end, alpha) = steps
+            .iter()
+            .find(|&&(end, _)| Duration::from_micros(end) > phase)
+            .unwrap();
+        (alpha, Some(Duration::from_micros(end) - phase))
+    }
+
+    // GtkText.compute_blink and add_blink_timeout delay the cycle after edits.
+    fn gtk_blink(self, elapsed: Duration, after_edit: bool) -> (f32, Option<Duration>) {
+        if elapsed >= self.timeout {
+            return (1., None);
+        }
+        let delay = if after_edit {
+            self.period / 2
+        } else {
+            Duration::ZERO
+        };
+        let quarter = self.period / 4;
+        let next = |time: Duration| Some(time.min(self.timeout - elapsed));
+        if elapsed < delay {
+            return (1., next(delay - elapsed + quarter));
+        }
+        let ticks = (elapsed - delay).as_nanos() % self.period.as_nanos();
+        let phase = ticks as f32 / self.period.as_nanos() as f32;
+        let remaining = |end: f32| next(self.period.mul_f32((end - phase).max(0.)));
+        match phase {
+            p if p < 0.25 => (1., remaining(0.25)),
+            p if p < 0.5 => (2. - 4. * p, Some(Duration::ZERO)),
+            p if p < 0.75 => (0., remaining(0.75)),
+            p => (4. * p - 3., Some(Duration::ZERO)),
+        }
+    }
+}
 
 // AdwDialog AUTO breakpoints, min natural width and AdwBottomSheet top padding.
 pub(super) fn adwaita_bottom_sheet(window: Vec2, natural: Vec2, requested: bool) -> Option<Vec2> {

@@ -4,6 +4,7 @@ mod positioned;
 mod touch;
 
 pub use nori::animation::Instant;
+pub use nori_theme::CursorBlink;
 pub use overlay::{ToolbarItem, draw_text_overlay};
 pub use positioned::{PositionedLine, PositionedToken};
 pub use touch::{
@@ -17,70 +18,35 @@ use crate::{
     next_revision,
 };
 use ika_fonts::portable::{Affinity, Cursor, Selection, ShapedParagraph, VerticalLayout};
-use std::{ops::Range, time::Duration};
+use std::ops::Range;
 use touch::{HANDLE_FADE_DELAY, LONG_PRESS_TIMEOUT};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Default)]
-pub struct CursorTimer(Option<(Instant, bool)>);
+pub struct CursorTimer {
+    start: Option<Instant>,
+    after_edit: bool,
+    style: Option<nori_theme::Style>,
+}
 
 impl CursorTimer {
     pub fn restart(&mut self) {
-        self.0 = Some((Instant::now(), true));
+        self.start = Some(Instant::now());
+        self.after_edit = true;
     }
 
     pub fn alpha(&mut self, active: bool, blink: CursorBlink) -> (f32, Option<Instant>) {
+        if !active || self.style.is_some_and(|style| style != blink.style) {
+            *self = Self::default();
+        }
         if !active {
-            self.0 = None;
             return (1., None);
         }
+        self.style = Some(blink.style);
         let now = Instant::now();
-        let (start, delay) = *self.0.get_or_insert((now, false));
-        let (alpha, next) = blink.sample(now.saturating_duration_since(start), delay);
+        let start = *self.start.get_or_insert(now);
+        let (alpha, next) = blink.sample(now.saturating_duration_since(start), self.after_edit);
         (alpha, next.map(|interval| now + interval))
-    }
-}
-
-/// GTK's four-phase insertion cursor. Static phases need just one timer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct CursorBlink {
-    pub period: Duration,
-    pub timeout: Duration,
-}
-
-impl Default for CursorBlink {
-    fn default() -> Self {
-        Self {
-            period: Duration::from_millis(1200),
-            timeout: Duration::from_secs(10),
-        }
-    }
-}
-
-impl CursorBlink {
-    pub fn sample(self, elapsed: Duration, after_edit: bool) -> (f32, Option<Duration>) {
-        if self.period.is_zero() || elapsed >= self.timeout {
-            return (1., None);
-        }
-        let delay = if after_edit {
-            self.period / 2
-        } else {
-            Duration::ZERO
-        };
-        let quarter = self.period / 4;
-        let next = |time: Duration| Some(time.min(self.timeout - elapsed));
-        if elapsed < delay {
-            return (1., next(delay - elapsed + quarter));
-        }
-        let ticks = (elapsed - delay).as_nanos() % self.period.as_nanos();
-        let phase = ticks as f32 / self.period.as_nanos() as f32;
-        let remaining = |end: f32| next(self.period.mul_f32((end - phase).max(0.)));
-        match phase {
-            p if p < 0.25 => (1., remaining(0.25)),
-            p if p < 0.5 => (2. - 4. * p, Some(Duration::ZERO)),
-            p if p < 0.75 => (0., remaining(0.75)),
-            p => (4. * p - 3., Some(Duration::ZERO)),
-        }
     }
 }
 

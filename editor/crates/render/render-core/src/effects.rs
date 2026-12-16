@@ -94,6 +94,10 @@ pub enum PixelEffect {
     ZoomBlur(crate::ZoomBlurParams),
     RadialBlur(crate::RadialBlurParams),
     TransitionMask(TransitionMask),
+    TransitionGlitch {
+        strength: f32,
+        seed: u32,
+    },
     TransitionBlur(u32),
     TransitionPixelate(u32),
     Posterize(f32),
@@ -820,6 +824,11 @@ impl PixelEffect {
                 ));
                 passes
             }
+            Self::TransitionGlitch { strength, seed } => one(
+                "transition_glitch",
+                iwh_s("w", "h", Output),
+                [("strength", vf(strength)), ("seed", vu(seed))],
+            ),
             Self::TransitionBlur(radius) => blur_pair(Input, Scratch, Output, radius),
             Self::TransitionMask(m) => {
                 let c = if m.normalized_center {
@@ -838,10 +847,11 @@ impl PixelEffect {
                                 .u32(m.grain_size)
                                 .f32s(&[
                                     m.line_variation,
-                                    m.circle_direction.x,
-                                    m.circle_direction.y,
-                                    m.circle_growth_feather,
-                                ]);
+                                    m.grid_direction.x,
+                                    m.grid_direction.y,
+                                    m.grid_midpoint_radius,
+                                ])
+                                .u32(m.grid_shape as u32);
                         }),
                     )],
                 )

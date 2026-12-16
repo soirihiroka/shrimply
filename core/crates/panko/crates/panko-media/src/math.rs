@@ -10,6 +10,34 @@ pub fn lerp<T: Float>(left: T, right: T, amount: T) -> T {
     left + (right - left) * amount
 }
 
+pub fn scale_around_center(scale: Vec2, rotation_radians: f32, center: Vec2) -> Mat3 {
+    Mat3::from_scale_angle_translation(scale, rotation_radians, center)
+        * Mat3::from_translation(-center)
+}
+
+/// Uniform scale needed to keep the corners of the frame covered during rotation.
+pub fn rotation_cover(size: Vec2, radians: f32) -> f32 {
+    let (sin, cos) = radians.sin_cos();
+    cos.abs() + sin.abs() * size.max_element() / size.min_element()
+}
+
+/// Project the front face of a card turning around its vertical center line.
+pub fn flip_corners(visible: f32, perspective: f32) -> [Vec2; 4] {
+    let (depth, width) = ((1.0 - visible) * std::f32::consts::FRAC_PI_2).sin_cos();
+    let center = Vec2::splat(0.5);
+    panko_geometry::UNIT_QUAD.map(|corner| {
+        let p = corner - center;
+        center + Vec2::new(p.x * width, p.y) / (1.0 + p.x * depth * perspective)
+    })
+}
+
+pub fn tv_power_scale(visibility: f32, line_height: f32) -> Vec2 {
+    // The first third opens a horizontal line, then the picture expands vertically.
+    let width = super::smooth_unit((visibility * 3.0).clamp(0.0, 1.0));
+    let open = super::smooth_unit(((visibility * 3.0 - 1.0) * 0.5).clamp(0.0, 1.0));
+    Vec2::new(width, lerp(line_height, 1.0, open))
+}
+
 #[inline(always)]
 pub fn polar_degrees(distance: f32, direction_degrees: f32) -> Vec2 {
     Vec2::from_angle(direction_degrees.to_radians()) * distance

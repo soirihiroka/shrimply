@@ -13,6 +13,7 @@
 | [Adobe Premiere Pro](import/premiere.md) | `.prproj`, Final Cut Pro 7 XML (`.xml`) |
 | [Final Cut Pro](import/final-cut-pro.md) | `.fcpxml`, `.fcpxmld` (`Info.fcpxml`), Final Cut Pro 7 XML (`.xml`) |
 | [DaVinci Resolve](import/davinci-resolve.md) | `.drp`, `.drt`, `.otio`, `.fcpxml`, `.xml` |
+| Sony / MAGIX VEGAS Pro | `.veg` |
 
 파일 선택기에서 `.fcpxmld` 번들이 폴더로 표시되면 그 안의 `Info.fcpxml`을 여세요.
 
@@ -26,3 +27,7 @@
 
 가져온 타임라인을 터미널에서 렌더링하려면 먼저 에디터에서 열어 `.shrimp`로 저장하세요.
 [CLI](cli.md#render-a-project)를 참조하세요.
+
+## VEGAS Pro
+
+미디어의 상대 경로를 유지한 채 원본 `.veg` 파일을 엽니다. Shrimply는 트랙, 컷, 트리밍 지점, 그룹을 가져오고 마커를 댓글로 변환합니다. 재생 속도와 페이드를 확인하세요. 유지할 제목, 생성 미디어, 중첩 프로젝트, 효과는 가져오기 전에 VEGAS에서 렌더링하세요.

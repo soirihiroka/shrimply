@@ -627,6 +627,7 @@ impl Converter<'_> {
             item.start,
             item.end,
         );
+        item.gain_mut_or_insert();
         Ok(item)
     }
 }

@@ -408,11 +408,10 @@ impl<'a> Importer<'a> {
                 .and_then(|value| math::source_duration(value, rate.unwrap_or(metadata.fps)))
                 .map(|duration| duration.max(trim_end));
             Source::Media(MediaClip {
-                path,
-                range,
                 source_offset: offset,
                 source_duration,
                 stream: number(node, "MediaTrackIdx").unwrap_or(0),
+                ..MediaClip::new(path, range)
             })
         } else {
             self.warnings.insert(format!(
