@@ -111,7 +111,6 @@ export function connectEditor(canvas: HTMLCanvasElement, model: EditorModel, sig
     (canvas as HTMLCanvasElement & { editContext: EditContextBridge }).editContext = edit;
   }
 
-
   function dispose() {
     cancelAnimationFrame(frame);
     frame = 0;
@@ -122,11 +121,16 @@ export function connectEditor(canvas: HTMLCanvasElement, model: EditorModel, sig
 
   function unavailable(error: unknown) {
     dispose();
-    if (signal.aborted) return;
-    const source = document.createElement("pre");
+    if (signal.aborted || !canvas.parentElement) return;
+    const source = document.createElement("textarea");
     source.className = "ebi-editor-fallback";
-    source.tabIndex = 0;
-    source.textContent = model.source;
+    source.setAttribute("aria-label", "Source");
+    source.spellcheck = false;
+    source.value = model.source;
+    source.addEventListener("input", () => {
+      model.replace(0, model.source.length, source.value, false);
+      onSourceChange();
+    }, options);
     source.title = describe(error);
     fallback?.remove();
     canvas.replaceWith(source);
@@ -281,6 +285,7 @@ export function connectEditor(canvas: HTMLCanvasElement, model: EditorModel, sig
     }
   }, { signal, passive: false });
 
+  canvas.addEventListener("webglcontextlost", () => unavailable(new Error("WebGL context lost")), options);
   const observer = new ResizeObserver(draw);
   observer.observe(canvas);
   theme.addEventListener("change", draw, options);

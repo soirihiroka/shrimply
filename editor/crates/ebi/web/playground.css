@@ -53,6 +53,7 @@
   overflow-wrap: anywhere;
 }
 .ebi-editor-fallback code { font: inherit; }
+textarea.ebi-editor-fallback { width: 100%; height: 100%; box-sizing: border-box; resize: none; border: 0; }
 .ebi-editor .syntax-inlay { color: var(--ebi-muted); }
 .ebi-editor .syntax-warning { color: light-dark(#905400, #ffc252); }
 .ebi-editor .syntax-error { color: var(--ebi-error); }

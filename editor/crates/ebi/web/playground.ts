@@ -16,7 +16,7 @@ type EbiWeb = EbiCodeTools & {
   load_editor_font(): Promise<void>;
   configure_video_worker(url: string): void;
   CodeEditor: new (source: string) => EditorModel;
-  EditorGpu: { create(canvas: HTMLCanvasElement): Promise<EditorGpu> };
+  EditorGpu: { create(): Promise<EditorGpu> };
   Evaluator: new (width: number, height: number, frameRate: number, captureResult: boolean) => Evaluator;
   Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts: boolean): Promise<Player> };
 };
@@ -27,15 +27,15 @@ type Example = {
   model?: EditorModel;
 };
 
-async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
+async function loadRuntime(base: URL, name: string): Promise<[EbiWeb, Response]> {
   if (base.protocol !== "file:") {
     return Promise.all([
-      import(/* @vite-ignore */ new URL("./pkg/ebi_web.js", base).href) as Promise<EbiWeb>,
-      fetch(new URL("./pkg/ebi_web_bg.wasm.gz", base)),
+      import(/* @vite-ignore */ new URL(`./pkg/${name}.js`, base).href) as Promise<EbiWeb>,
+      fetch(new URL(`./pkg/${name}_bg.wasm.gz`, base)),
     ]);
   }
   const script = document.createElement("script");
-  script.src = new URL("./pkg/ebi_web_local.js", base).href;
+  script.src = new URL(`./pkg/${name}_local.js`, base).href;
   await new Promise<void>((resolve, reject) => {
     script.onload = () => resolve();
     script.onerror = () => reject(new Error("Could not load the local Ebi runtime"));
@@ -48,10 +48,13 @@ async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
   return [ebi, new Response(Uint8Array.from(atob(gzip), (character) => character.charCodeAt(0)))];
 }
 
-let loading: Promise<EbiWeb> | undefined;
+let loading: Promise<EbiWeb & { webgpu: boolean }> | undefined;
 export function loadEbiRuntime(base: URL) {
   loading ??= (async () => {
-    const [ebi, wasm] = await loadRuntime(base);
+    // Some browsers expose navigator.gpu but have no usable adapter.
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+    const webgpu = !!await gpu?.requestAdapter().catch(() => null);
+    const [ebi, wasm] = await loadRuntime(base, webgpu ? "ebi_web" : "ebi_gl");
     if (!wasm.ok || !wasm.body) throw new Error("Could not load the Ebi WebAssembly runtime");
     await ebi.default({
       module_or_path: new Response(wasm.body.pipeThrough(new DecompressionStream("gzip")), {
@@ -61,7 +64,7 @@ export function loadEbiRuntime(base: URL) {
     if (base.protocol !== "file:") {
       ebi.configure_video_worker(new URL("./pkg/ika-video-worker.js", base).href);
     }
-    return ebi;
+    return { ...ebi, webgpu };
   })().catch((error) => {
     loading = undefined;
     throw error;
@@ -246,7 +249,6 @@ async function mountAll(
     }, { signal });
   }
 
-  const hasGpu = "gpu" in navigator && !!navigator.gpu;
   const frameRate = previewEntries.length > 0
     ? displayFrameRate(signal)
     : Promise.resolve(defaultFrameRate);
@@ -269,7 +271,7 @@ async function mountAll(
   const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
   let editorDevice: Promise<EditorGpu> | undefined;
   const createEditorGpu = () => editorDevice ??= ebi.load_editor_font().then(async () => {
-    const device = await ebi.EditorGpu.create(document.createElement("canvas"));
+    const device = await ebi.EditorGpu.create();
     if (signal.aborted) device.free();
     else signal.addEventListener("abort", () => device.free(), { once: true });
     return device;
@@ -283,7 +285,7 @@ async function mountAll(
   function ensureMounted(example: Example, onInteract?: () => void) {
     let handle = mounted.get(example.root);
     if (!handle) {
-      handle = setupExample(example, ebi, frameRate, hasGpu ? createPlayer : undefined,
+      handle = setupExample(example, ebi, frameRate, ebi.webgpu ? createPlayer : undefined,
         createEditorGpu, signal, onInteract);
       mounted.set(example.root, handle);
     }
@@ -364,7 +366,7 @@ async function standalonePlayer(root: HTMLElement, base: URL) {
     const example = await fetch("./hello.ebi");
     if (!example.ok) throw new Error("Could not load the Ebi example");
     const source = await example.text();
-    root.innerHTML = playgroundMarkup(source, "animation", {});
+    root.innerHTML = playgroundMarkup(source, "animation");
     await mountAll([{ root, source }], base, new AbortController().signal);
   } catch (error) {
     root.textContent = describe(error);
