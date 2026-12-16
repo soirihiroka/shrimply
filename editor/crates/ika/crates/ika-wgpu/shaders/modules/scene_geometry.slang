@@ -23,7 +23,21 @@ struct Vertex {
     [[vk::location(1)]] float2 uv : TEXCOORD1;
     [[vk::location(2)]] nointerpolation uint draw : TEXCOORD2;
     [[vk::location(3)]] float3 normal : TEXCOORD3;
+#ifdef IKA_WEBGL
+    // Mobile interpolation can round edge indices above 2048. Carry the
+    // original UV bits flat for area tiles, while images still interpolate.
+    [[vk::location(4)]] nointerpolation uint2 edge_range : TEXCOORD4;
+#endif
 };
+
+[ForceInline]
+float2 area_range(Vertex input) {
+#ifdef IKA_WEBGL
+    return asfloat(input.edge_range);
+#else
+    return input.uv;
+#endif
+}
 
 struct Paint {
     float4 axis_opacity;
@@ -127,7 +141,11 @@ Vertex project_vertex(GeometryVertexInput input, Paint paint) {
         let z = clamp(dot(paint.projection[2], pos), 0.0, w);
         clip_position = float4(dot(paint.projection[0], pos), dot(paint.projection[1], pos), z, w);
     }
-    Vertex result = {clip_position, input.local, input.uv, input.draw, input.normal.xyz};
+    Vertex result = {clip_position, input.local, input.uv, input.draw, input.normal.xyz
+#ifdef IKA_WEBGL
+        , asuint(input.uv)
+#endif
+    };
     return result;
 }
 
