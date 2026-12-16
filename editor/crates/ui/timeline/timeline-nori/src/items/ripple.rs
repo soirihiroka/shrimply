@@ -35,30 +35,24 @@ pub fn ripple_delete_item_addresses(
     })
 }
 
-pub fn ripple_trim_item_addresses(
+pub fn trim_item_addresses(
     context: &SequenceTimeline,
     project: &mut Project,
     selected: &[ItemAddress],
     cut: Time,
+    trim_end: bool,
+    ripple: bool,
 ) -> Option<AddressRippleResult> {
-    let selected: Vec<_> = expand_grouped_item_addresses(context, project, selected)
-        .into_iter()
-        .filter(|a| {
-            context
-                .timeline_item_times(project, a)
-                .is_some_and(|(s, e)| s < cut && cut < e)
-        })
-        .collect();
-    let ranges: Vec<_> = selected
-        .iter()
-        .filter_map(|a| {
-            context
-                .timeline_item_times(project, a)
-                .map(|(s, _)| (s, cut))
-        })
-        .collect();
-    let intervals = ripple_intervals_from_ranges(&ranges);
-    if intervals.is_empty() {
+    let (selected, ranges): (Vec<_>, Vec<_>) =
+        expand_grouped_item_addresses(context, project, selected)
+            .into_iter()
+            .filter_map(|address| {
+                let (start, end) = context.timeline_item_times(project, &address)?;
+                (start < cut && cut < end)
+                    .then_some((address, if trim_end { (cut, end) } else { (start, cut) }))
+            })
+            .unzip();
+    if selected.is_empty() {
         return None;
     }
     let frame_step = project.frame_step();
@@ -66,13 +60,26 @@ pub fn ripple_trim_item_addresses(
         let local_cut = project
             .timeline_time_to_sequence(&address.track(), cut)?
             .snapped(frame_step);
-        dispatch_item_mut!(project.item_mut(address)?, |item| item
-            .trim_start(local_cut));
+        // Time conversion in a retimed sequence can snap the cut onto an edge.
+        let (start, end) = project.item(address)?.times();
+        if !(start < local_cut && local_cut < end) {
+            return None;
+        }
+        dispatch_item_mut!(project.item_mut(address)?, |item| if trim_end {
+            item.set_end(local_cut)
+        } else {
+            item.trim_start(local_cut)
+        });
     }
-    ripple_context_tracks(context, project, &intervals, None)?;
+    let mut shifted_position = cut;
+    if ripple {
+        let intervals = ripple_intervals_from_ranges(&ranges);
+        ripple_context_tracks(context, project, &intervals, None)?;
+        shifted_position = cut.saturating_sub(ripple_position_shift(&intervals, cut));
+    }
     Some(AddressRippleResult {
         selection: selected,
-        shifted_position: cut.saturating_sub(ripple_total_shift(&intervals)),
+        shifted_position,
     })
 }
 

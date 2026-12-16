@@ -71,7 +71,7 @@ impl Scene {
         self.commit_context_edit(edited, "delete-selected-tracks", Some(Vec::new()))
     }
 
-    pub(super) fn split_spanning_in(
+    fn split_spanning_in(
         scope: &SequenceTimeline,
         edited: &mut Project,
         candidates: Vec<ItemAddress>,
@@ -93,7 +93,11 @@ impl Scene {
         if select_left { left } else { right }
     }
 
-    pub(super) fn split_context_items(&mut self, all: bool) -> Result<(), String> {
+    pub(super) fn split_context_items(
+        &mut self,
+        all: bool,
+        select_left: bool,
+    ) -> Result<(), String> {
         let position = self
             .context
             .split_time
@@ -105,7 +109,8 @@ impl Scene {
         } else {
             items::expand_grouped_item_addresses(&scope, &edited, &self.context.selected)
         };
-        let selected = Self::split_spanning_in(&scope, &mut edited, candidates, position, false);
+        let selected =
+            Self::split_spanning_in(&scope, &mut edited, candidates, position, select_left);
         if selected.is_empty() {
             return Ok(());
         }
@@ -149,6 +154,24 @@ impl Scene {
             return Err("The project changed while reading the clipboard".into());
         }
         Ok(paste.placement)
+    }
+
+    pub(super) fn duplicate_selection(&mut self) -> Result<(), String> {
+        let mut paste = self.clipboard_paste();
+        let project = self.project.borrow();
+        let Some(clipboard) = items::copy_items(&project, &self.context.selected) else {
+            return Ok(());
+        };
+        paste.clipboard = Some(Rc::new(clipboard));
+        paste.placement.start = self
+            .context
+            .selected
+            .iter()
+            .filter_map(|address| project.projected_item_times(address).map(|(_, end)| end))
+            .max()
+            .expect("copied selection");
+        drop(project);
+        self.paste_clipboard(&paste)
     }
 
     pub fn paste_clipboard(&mut self, paste: &ClipboardPaste) -> Result<(), String> {

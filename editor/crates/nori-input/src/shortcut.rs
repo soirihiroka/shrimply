@@ -30,6 +30,7 @@ pub struct Chord {
 
 const NAMED_KEYS: &[(Key, &str)] = &[
     (Key::Space, "Space"),
+    (Key::Enter, "Enter"),
     (Key::Backspace, "Backspace"),
     (Key::Delete, "Delete"),
     (Key::ArrowUp, "Up"),
@@ -67,6 +68,11 @@ impl Chord {
                 Key::Character(c.to_lowercase().next()?)
             }
             Key::Function(1..=24) => key,
+            Key::Enter
+                if !(modifiers.ctrl || modifiers.meta || modifiers.alt || modifiers.shift) =>
+            {
+                return None;
+            }
             _ if name(key).is_some() => key,
             _ => return None,
         };
@@ -177,7 +183,6 @@ impl FromStr for KeyboardEvent {
             }
         } else {
             match value {
-                "Enter" => Key::Enter,
                 "Escape" => Key::Escape,
                 "Tab" => Key::Tab,
                 "BrowserBack" => Key::BrowserBack,

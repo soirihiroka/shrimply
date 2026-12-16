@@ -1,4 +1,13 @@
 [bindings]
+project-start = "Home"
+project-end = "End"
+timeline-clip-start = ""
+timeline-clip-end = ""
+timeline-split-left = ""
+redo = "Primary+Shift+z"
+timeline-pointer = "a"
+timeline-razor = "b"
+timeline-split-selected = "Primary+b"
 timeline-split = "Primary+Shift+b"
 timeline-zoom = "Shift+z"
 timeline-delete = "Delete"

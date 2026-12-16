@@ -203,9 +203,6 @@ fn validate_chord(cmd: &Entry, chord: Chord) -> Result<(), String> {
                 text("Use a modifier or function key for a general shortcut.").into_owned(),
             );
         }
-        if m.primary() && !m.secondary() && !m.alt && chord.key == Key::Character('a') {
-            return Err(text("This shortcut is reserved for text editing.").into_owned());
-        }
     }
     if chord.key == Key::Function(6)
         && !(chord.modifiers.ctrl || chord.modifiers.meta || chord.modifiers.alt)

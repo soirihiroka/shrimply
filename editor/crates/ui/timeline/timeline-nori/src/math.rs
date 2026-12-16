@@ -30,10 +30,11 @@ pub fn clip_speed_percentage(speed: Fraction) -> f64 {
     (fraction_as_f64(speed) * 100.0).round()
 }
 
-pub fn toggle_timeline_zoom(
+/// Fit the full timeline, or toggle between fit and detail around a playhead.
+pub(crate) fn zoom_timeline(
     view: &mut crate::TimelineViewState,
     duration: Time,
-    position: Time,
+    toggle_at: Option<Time>,
     width: f64,
     minimum: f64,
 ) {
@@ -44,16 +45,18 @@ pub fn toggle_timeline_zoom(
         return;
     }
     let global = (duration.as_secs_f64() / width).clamp(minimum, crate::MAX_SECONDS_PER_PIXEL);
-    let detail = (global * DETAIL_SCALE)
-        .min(Time::from_seconds(MAX_DETAIL_SECONDS).as_secs_f64() / width)
-        .max(minimum);
-    let zoomed_in = view.seconds_per_pixel < global * GLOBAL_THRESHOLD;
-    view.seconds_per_pixel = if zoomed_in { global } else { detail };
-    view.scroll_seconds = if zoomed_in {
-        0.0
+    if let Some(position) = toggle_at
+        && view.seconds_per_pixel >= global * GLOBAL_THRESHOLD
+    {
+        let detail = (global * DETAIL_SCALE)
+            .min(Time::from_seconds(MAX_DETAIL_SECONDS).as_secs_f64() / width)
+            .max(minimum);
+        view.seconds_per_pixel = detail;
+        view.scroll_seconds = (position.as_secs_f64() - width * detail / 2.0).max(0.0);
     } else {
-        (position.as_secs_f64() - width * detail / 2.0).max(0.0)
-    };
+        view.seconds_per_pixel = global;
+        view.scroll_seconds = 0.0;
+    }
 }
 
 pub fn time_at_x(view: crate::view::TimelineViewState, x: f64) -> Time {
@@ -106,6 +109,29 @@ pub(crate) fn visible_markers<T>(
 
 pub fn snap_distance(view: crate::view::TimelineViewState, radius_pixels: f64) -> Time {
     Time::from_big_fraction(bf(view.seconds_per_pixel) * bf(radius_pixels))
+}
+
+pub(crate) fn step_timeline_zoom(
+    view: &mut crate::TimelineViewState,
+    position: Time,
+    width: f64,
+    minimum: f64,
+    zoom_in: bool,
+) {
+    let origin = view.timeline_x();
+    let playhead = time_to_x(position.as_secs_f64(), origin, *view);
+    let anchor = if (origin..=origin + width).contains(&playhead) {
+        playhead
+    } else {
+        origin + width / 2.
+    };
+    zoom_and_pan_x(
+        view,
+        anchor,
+        anchor,
+        if zoom_in { 2. } else { 0.5 },
+        minimum,
+    );
 }
 
 fn zoom_and_pan_x(

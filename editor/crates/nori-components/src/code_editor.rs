@@ -284,7 +284,11 @@ impl CodeEditor {
                 return true;
             }
         };
-        self.editor.command(command, modifiers.shift, primary) || key != Key::Escape
+        let by_word = primary
+            || (cfg!(target_os = "macos")
+                && modifiers.alt
+                && matches!(command, Left | Right | Delete | Backspace));
+        self.editor.command(command, modifiers.shift, by_word) || key != Key::Escape
     }
 
     pub fn component<'a, A: Copy + Eq + Hash + 'a>(

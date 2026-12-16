@@ -11,6 +11,9 @@ pub(super) use settings::{apply, apply_to_keymap, snapshot};
 use std::sync::LazyLock;
 
 pub(super) type Keymap = nori::input::shortcut::Keymap<Command, Scope>;
+// A cleared or rebound gesture must not fall through to the widget's built-in shortcut.
+pub(super) static DEFAULTS: LazyLock<Keymap> =
+    LazyLock::new(|| REGISTRY.keymap(ShortcutStyle::CURRENT, &Default::default()));
 pub(super) type Entry = Registration<Command, Scope, App, ActiveEventLoop>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +159,17 @@ impl Scope {
     }
 
     fn overlaps(self, other: Self) -> bool {
+        // Code widgets and the graph handle their own commands before
+        // falling back to the application and transport respectively.
+        if matches!(
+            (self, other),
+            (Self::Code | Self::CodeFind, Self::Editor)
+                | (Self::Editor, Self::Code | Self::CodeFind)
+                | (Self::Graph, Self::Playback)
+                | (Self::Playback, Self::Graph)
+        ) {
+            return false;
+        }
         Self::ALL
             .into_iter()
             .any(|focus| focus.chain().contains(&self) && focus.chain().contains(&other))

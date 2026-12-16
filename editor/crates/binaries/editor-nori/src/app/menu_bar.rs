@@ -25,15 +25,13 @@ impl MenuBarKey {
         if self.modal {
             return None;
         }
-        if !self.focus.chain().contains(&command.entry().scope) {
-            return None;
-        }
-        self.shortcuts.bindings(command).next().filter(|chord| {
+        self.shortcuts.bindings(command).find(|&chord| {
             let m = chord.modifiers;
-            m.ctrl
+            (m.ctrl
                 || m.meta
                 || m.alt
-                || (cfg!(target_os = "linux") && matches!(chord.key, Key::Function(_)))
+                || (cfg!(target_os = "linux") && matches!(chord.key, Key::Function(_))))
+                && self.shortcuts.resolve(self.focus.chain(), chord) == Some(command)
         })
     }
 }
@@ -137,7 +135,9 @@ impl App {
                 id: bar.commands.len(),
                 shortcut: match target {
                     Command(command) => key.binding(command),
-                    Project(_) => None,
+                    Project(action) => {
+                        Shortcut::from_id(action.id()).and_then(|command| key.binding(command))
+                    }
                 },
             }
         };
@@ -169,6 +169,7 @@ impl App {
         let file_items = vec![
             action("New Project", Command(Shortcut::NEW_PROJECT), true),
             action("Open Project…", Command(Shortcut::OPEN_PROJECT), true),
+            action("Import…", Command(Shortcut::IMPORT), editing),
             NativeMenuItem::Separator,
             new_track,
             NativeMenuItem::Separator,

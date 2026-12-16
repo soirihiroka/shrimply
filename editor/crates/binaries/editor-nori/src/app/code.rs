@@ -9,7 +9,10 @@ use shrimply_inspector_core::CategoryIcon;
 use winit::event::Ime;
 
 register! { Code {
-    CODE_SELECT_ALL ("code-select-all", "Select All"): ["Primary+A"] => Sync(|app, _| app.code_command(Command::SelectAll));
+    CODE_FORMAT ("code-format", "Format document"): ["Alt+Shift+F"] once => Sync(|app, _| app.code_command(Command::Format));
+    CODE_REPLACE ("code-replace", "Find and replace"): { Apple: ["Primary+Alt+F"], Standard: ["Primary+H"] } once => Sync(|app, _| app.find_action(FindAction::OpenReplace));
+    CODE_NEXT_OCCURRENCE ("code-select-next-occurrence", "Select next occurrence"): ["Primary+D"] => Sync(|app, _| app.edit_code(|draft| { draft.editor.select_next_occurrence(); }));
+
     CODE_MENU ("code-context-menu", "Show Context Menu"): ["Shift+F10"] once => Sync(|app, _| {
         if let Some(Action::Code(id)) = app.ui.controls.focused() {
             app.code_context_menu(id, None, false);
@@ -32,9 +35,95 @@ register! { Code {
 }}
 
 register! { CodeFind {
-    FIND_CASE ("code-find-case", "Match case"): ["Alt+C"] once => Sync(|app, _| app.toggle_find(FindOption::CaseSensitive));
-    FIND_WORD ("code-find-word", "Match whole word"): ["Alt+W"] once => Sync(|app, _| app.toggle_find(FindOption::WholeWord));
-    FIND_REGEX ("code-find-regex", "Use regular expression"): ["Alt+R"] once => Sync(|app, _| app.toggle_find(FindOption::Regex));
+    FIND_TOGGLE_REPLACE ("code-find-toggle-replace", "Toggle replace field"): [] once => Sync(|app, _| app.find_action(FindAction::ToggleReplace));
+    FIND_REPLACE ("code-replace-current", "Replace current match"): [] once => Sync(|app, _| app.find_action(FindAction::Replace { all: false }));
+    FIND_REPLACE_ALL ("code-replace-all", "Replace all matches"): ["Primary+Alt+Enter"] once => Sync(|app, _| app.find_action(FindAction::Replace { all: true }));
+    FIND_CASE ("code-find-case", "Match case"): ["Alt+C"] once => Sync(|app, _| app.find_action(FindAction::Toggle { option: FindOption::CaseSensitive }));
+    FIND_WORD ("code-find-word", "Match whole word"): ["Alt+W"] once => Sync(|app, _| app.find_action(FindAction::Toggle { option: FindOption::WholeWord }));
+    FIND_REGEX ("code-find-regex", "Use regular expression"): ["Alt+R"] once => Sync(|app, _| app.find_action(FindAction::Toggle { option: FindOption::Regex }));
+}}
+
+register! { Text {
+    CODE_SELECT_ALL ("code-select-all", "Select All"): ["Primary+A"] => Sync(|app, _| {
+        if app.code_focused() {
+            app.code_command(Command::SelectAll);
+        } else if let Some(field) = app.input_field() {
+            field.select_all();
+        }
+    });
+    DESELECT_TEXT ("text-deselect", "Deselect text"): ["Primary+Shift+A", "Primary+\\"] => Sync(|app, _| {
+        if app.code_focused() {
+            app.edit_code(|draft| {
+                let caret = draft.editor.caret_utf16();
+                draft.editor.select_utf16(caret, caret);
+            });
+        } else if let Some(field) = app.input_field() {
+            field.select_none();
+        }
+    });
+}}
+
+// Nori and Ebi already implement these editing gestures. Route a custom
+// binding to the original gesture without sending it through dispatch again.
+macro_rules! editing_keys {
+    ($scope:ident { $($name:ident $meta:tt : $keys:tt;)+ }) => {
+        register! { $scope {
+            $($name $meta: $keys => Sync(|app, _| {
+                static EVENT: std::sync::LazyLock<KeyboardEvent> = std::sync::LazyLock::new(|| {
+                    let keys = (register!(@keys $keys))(shortcuts::ShortcutStyle::CURRENT).unwrap();
+                    keys[0].parse().expect("registered editing gesture")
+                });
+                if app.code_focused() {
+                    app.code_key(*EVENT, None);
+                } else {
+                    app.edit_text(*EVENT, None);
+                }
+            });)+
+        }}
+    };
+}
+
+editing_keys! { Text {
+    WORD_LEFT ("text-word-left", "Move left one word"): { Apple: ["Alt+Left"], Standard: ["Primary+Left"] };
+    WORD_RIGHT ("text-word-right", "Move right one word"): { Apple: ["Alt+Right"], Standard: ["Primary+Right"] };
+    SELECT_WORD_LEFT ("text-select-word-left", "Select word to the left"): { Apple: ["Alt+Shift+Left"], Standard: ["Primary+Shift+Left"] };
+    SELECT_WORD_RIGHT ("text-select-word-right", "Select word to the right"): { Apple: ["Alt+Shift+Right"], Standard: ["Primary+Shift+Right"] };
+    DELETE_WORD_LEFT ("text-delete-word-left", "Delete previous word"): { Apple: ["Alt+Backspace"], Standard: ["Primary+Backspace"] };
+    DELETE_WORD_RIGHT ("text-delete-word-right", "Delete next word"): { Apple: ["Alt+Delete"], Standard: ["Primary+Delete"] };
+    DOCUMENT_START ("text-start", "Move to document start"): ["Primary+Home"];
+    DOCUMENT_END ("text-end", "Move to document end"): ["Primary+End"];
+    SELECT_TO_START ("text-select-start", "Select to document start"): ["Primary+Shift+Home"];
+    SELECT_TO_END ("text-select-end", "Select to document end"): ["Primary+Shift+End"];
+}}
+
+editing_keys! { Code {
+    SELECT_LINE ("code-select-line", "Select line"): ["Primary+L"];
+    SELECT_OCCURRENCES ("code-select-occurrences", "Select all occurrences"): ["Primary+Shift+L", "Primary+F2"];
+    CURSOR_UNDO ("code-cursor-undo", "Undo last cursor change"): ["Primary+U"];
+    CURSOR_ABOVE ("code-cursor-above", "Add cursor above"): ["Primary+Alt+Up"];
+    CURSOR_BELOW ("code-cursor-below", "Add cursor below"): ["Primary+Alt+Down"];
+    LINE_END_CURSORS ("code-line-end-cursors", "Add cursors at line ends"): ["Alt+Shift+I"];
+    EXPAND_SELECTION ("code-expand-selection", "Expand selection"): { Apple: ["Primary+Secondary+Shift+Right"], Standard: ["Alt+Shift+Right"] };
+    SHRINK_SELECTION ("code-shrink-selection", "Shrink selection"): { Apple: ["Primary+Secondary+Shift+Left"], Standard: ["Alt+Shift+Left"] };
+    COLUMN_LEFT ("code-column-left", "Extend column selection left"): ["Primary+Alt+Shift+Left"];
+    COLUMN_RIGHT ("code-column-right", "Extend column selection right"): ["Primary+Alt+Shift+Right"];
+    COLUMN_UP ("code-column-up", "Extend column selection up"): ["Primary+Alt+Shift+Up"];
+    COLUMN_DOWN ("code-column-down", "Extend column selection down"): ["Primary+Alt+Shift+Down"];
+    COLUMN_PAGE_UP ("code-column-page-up", "Extend column selection one page up"): ["Primary+Alt+Shift+Page Up"];
+    COLUMN_PAGE_DOWN ("code-column-page-down", "Extend column selection one page down"): ["Primary+Alt+Shift+Page Down"];
+    MOVE_LINE_UP ("code-move-line-up", "Move lines up"): ["Alt+Up"];
+    MOVE_LINE_DOWN ("code-move-line-down", "Move lines down"): ["Alt+Down"];
+    DUPLICATE_UP ("code-duplicate-up", "Duplicate lines above"): ["Alt+Shift+Up"];
+    DUPLICATE_DOWN ("code-duplicate-down", "Duplicate lines below"): ["Alt+Shift+Down"];
+    INSERT_ABOVE ("code-insert-above", "Insert line above"): ["Primary+Shift+Enter"];
+    INSERT_BELOW ("code-insert-below", "Insert line below"): ["Primary+Enter"];
+    DELETE_LINE ("code-delete-line", "Delete lines"): ["Primary+Shift+K"];
+    JOIN_LINES ("code-join-lines", "Join lines"): { Apple: ["Secondary+J"], Standard: ["Primary+Shift+J"] };
+    BLOCK_COMMENT ("code-block-comment", "Toggle block comment"): ["Alt+Shift+A"];
+}}
+
+editing_keys! { CodeFind {
+    FIND_SELECT_ALL ("code-find-select-all", "Select all matches"): ["Alt+Enter"];
 }}
 
 impl Editor {
@@ -248,9 +337,9 @@ impl App {
         });
     }
 
-    fn toggle_find(&mut self, option: FindOption) {
+    fn find_action(&mut self, action: FindAction) {
         self.edit_code(|draft| {
-            draft.editor.find_action(FindAction::Toggle { option });
+            draft.editor.find_action(action);
         });
     }
 

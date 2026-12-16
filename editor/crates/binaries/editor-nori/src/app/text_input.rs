@@ -402,21 +402,7 @@ impl App {
         let Some(field) = field else { return false };
         let word = modifiers.ctrl || (cfg!(target_os = "macos") && modifiers.alt);
         let edited = match key {
-            Key::Character(value) if primary => match value.to_ascii_lowercase() {
-                'a' if shift => {
-                    field.select_none();
-                    false
-                }
-                '\\' => {
-                    field.select_none();
-                    false
-                }
-                'a' | '/' => {
-                    field.select_all();
-                    false
-                }
-                _ => false,
-            },
+            Key::Character(_) if primary => false,
             Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
                 let along_y = matches!(key, Key::ArrowUp | Key::ArrowDown);
                 let dir = if matches!(key, Key::ArrowUp | Key::ArrowLeft) {

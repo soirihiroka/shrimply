@@ -4,15 +4,28 @@ use crate::timeline_operation::SequenceTimeline;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TimelineCommand {
-    Copy,
-    Cut,
-    Paste,
-    ReplaceProperties,
-    Group,
-    Ungroup,
+    Context(ContextMenuAction),
+    Tool(TimelineTool),
+    ToggleTool,
+    SplitAtCursor,
+    TrimStart,
+    TrimEnd,
+    Duplicate,
+    SelectAll,
+    Deselect,
+    PreviousEdit,
+    NextEdit,
+    ClipStart,
+    ClipEnd,
+    ScrollUp,
+    ScrollDown,
+    Fit,
+    ZoomIn,
+    ZoomOut,
     Split,
     SplitLeft,
     RippleTrim,
+    RippleTrimEnd,
     Delete,
     RippleCut,
     Zoom,
@@ -28,50 +41,155 @@ impl Scene {
         action: TimelineCommand,
     ) -> Result<Option<ContextMenuRequest>, String> {
         self.pointer_cancelled();
-        self.context.folded_track = None;
-        self.capture_context_selection();
-        let context = match action {
-            TimelineCommand::Copy => Some(ContextMenuAction::Copy),
-            TimelineCommand::Cut => Some(ContextMenuAction::Cut),
-            TimelineCommand::Paste => Some(ContextMenuAction::Paste),
-            TimelineCommand::ReplaceProperties => Some(ContextMenuAction::ReplaceProperties),
-            TimelineCommand::Group => Some(ContextMenuAction::Group),
-            TimelineCommand::Ungroup => Some(ContextMenuAction::Ungroup),
-            _ => None,
+        let action = if action == TimelineCommand::ToggleTool {
+            TimelineCommand::Tool(match self.preferences.tools.get().cursor {
+                CursorTool::Pointer => TimelineTool::Cut,
+                CursorTool::Cut => TimelineTool::Pointer,
+            })
+        } else {
+            action
         };
-        if let Some(action) = context {
-            return self.dispatch_context_action(action);
+        match action {
+            TimelineCommand::Tool(tool) => {
+                tool.activate(
+                    &self.preferences.store,
+                    tool.active(self.preferences.tools.get()),
+                );
+                return Ok(None);
+            }
+            TimelineCommand::ScrollUp | TimelineCommand::ScrollDown => {
+                let viewport = self.track_viewport();
+                let max = max_scroll_y(viewport.track_content_height, viewport.height);
+                let delta = if action == TimelineCommand::ScrollUp {
+                    -TRACK_HEIGHT
+                } else {
+                    TRACK_HEIGHT
+                };
+                self.scroll.vertical.cancel_scroll();
+                self.scroll.cancel_edges();
+                self.view.scroll_y = (self.view.scroll_y + delta).clamp(0., max);
+                return Ok(None);
+            }
+            TimelineCommand::Fit
+            | TimelineCommand::Zoom
+            | TimelineCommand::ZoomIn
+            | TimelineCommand::ZoomOut => {
+                self.keyboard_zoom(action);
+                return Ok(None);
+            }
+            _ => {}
         }
-        if matches!(action, TimelineCommand::Zoom) {
-            self.toggle_zoom();
-            return Ok(None);
-        }
-        let mut edited = self.project.borrow().clone();
+        self.context = Default::default();
+        self.capture_context_selection();
         let scope = SequenceTimeline::new(self.context.scope.clone());
         let position = player_state::current_time(&self.player);
+        self.context.split_time = Some(position);
+        match action {
+            TimelineCommand::SplitAtCursor
+            | TimelineCommand::Split
+            | TimelineCommand::SplitLeft => {
+                let all =
+                    action != TimelineCommand::SplitAtCursor || self.context.selected.is_empty();
+                self.split_context_items(all, action == TimelineCommand::SplitLeft)?;
+                return Ok(None);
+            }
+            TimelineCommand::Context(command) => {
+                self.context.track = self.context.tracks.first().cloned();
+                return self.dispatch_context_action(command);
+            }
+            TimelineCommand::Duplicate => {
+                self.duplicate_selection()?;
+                return Ok(None);
+            }
+            TimelineCommand::SelectAll | TimelineCommand::Deselect => {
+                let project = self.project.borrow();
+                let selected = if action == TimelineCommand::SelectAll {
+                    scope.items(&project)
+                } else {
+                    Vec::new()
+                };
+                let focus = selected.first().cloned();
+                selection_state::set_selected_gap(&self.selection, None);
+                selection_state::set_selected_item_addresses(
+                    &self.selection,
+                    &project,
+                    selected,
+                    focus,
+                );
+                return Ok(None);
+            }
+            TimelineCommand::PreviousEdit
+            | TimelineCommand::NextEdit
+            | TimelineCommand::ClipStart
+            | TimelineCommand::ClipEnd => {
+                let project = self.project.borrow();
+                let next = match action {
+                    TimelineCommand::ClipStart | TimelineCommand::ClipEnd => self
+                        .context
+                        .focus
+                        .as_ref()
+                        .and_then(|a| scope.timeline_item_times(&project, a))
+                        .map(|(start, end)| {
+                            if action == TimelineCommand::ClipStart {
+                                start
+                            } else {
+                                end
+                            }
+                        }),
+                    _ => {
+                        let edges = scope
+                            .items(&project)
+                            .into_iter()
+                            .filter_map(|a| project.timeline_item_times(&a))
+                            .flat_map(|(start, end)| [start, end]);
+                        if action == TimelineCommand::PreviousEdit {
+                            edges.filter(|&t| t < position).max()
+                        } else {
+                            edges.filter(|&t| t > position).min()
+                        }
+                    }
+                };
+                drop(project);
+                if let Some(time) = next {
+                    player_state::seek_time(&self.player, time);
+                }
+                return Ok(None);
+            }
+            _ => {}
+        }
+        let mut edited = self.project.borrow().clone();
         let mut seek = None;
         let (message, selected) = match action {
-            TimelineCommand::Split | TimelineCommand::SplitLeft => {
-                let select_left = action == TimelineCommand::SplitLeft;
-                let candidates = scope.items(&edited);
-                let selected =
-                    Self::split_spanning_in(&scope, &mut edited, candidates, position, select_left);
-                if selected.is_empty() {
-                    return Ok(None);
-                }
-                ("split-timeline-item", selected)
-            }
-            TimelineCommand::RippleTrim => {
-                let Some(result) = items::ripple_trim_item_addresses(
+            TimelineCommand::RippleTrim
+            | TimelineCommand::RippleTrimEnd
+            | TimelineCommand::TrimStart
+            | TimelineCommand::TrimEnd => {
+                let ripple = matches!(
+                    action,
+                    TimelineCommand::RippleTrim | TimelineCommand::RippleTrimEnd
+                );
+                let Some(result) = items::trim_item_addresses(
                     &scope,
                     &mut edited,
                     &self.context.selected,
                     position,
+                    matches!(
+                        action,
+                        TimelineCommand::RippleTrimEnd | TimelineCommand::TrimEnd
+                    ),
+                    ripple,
                 ) else {
                     return Ok(None);
                 };
                 seek = Some(result.shifted_position);
-                ("ripple-trim-timeline-items", result.selection)
+                (
+                    if ripple {
+                        "ripple-trim-timeline-items"
+                    } else {
+                        "trim-timeline-items"
+                    },
+                    result.selection,
+                )
             }
             TimelineCommand::Delete | TimelineCommand::RippleCut => {
                 let ripple = action == TimelineCommand::RippleCut;
@@ -112,7 +230,7 @@ impl Scene {
                 edited.prune_folded_sequences();
                 ("delete-timeline-selection", Vec::<ItemAddress>::new())
             }
-            _ => unreachable!("context and zoom commands handled above"),
+            _ => unreachable!("non-editing commands handled above"),
         };
         self.commit_context_edit(edited, message, Some(selected))?;
         selection_state::set_selected_gap(&self.selection, None);
@@ -140,23 +258,34 @@ impl Scene {
         self.remove_tracks_and_commit(&deletion.tracks, "Selected track no longer exists")
     }
 
-    fn toggle_zoom(&mut self) {
+    fn keyboard_zoom(&mut self, action: TimelineCommand) {
         let width = timeline_width(f64::from(self.viewport.width()), self.view);
         if width <= 0.0 {
             return;
         }
         let player = player_state::snapshot(&self.player);
         let project = self.project.borrow();
-        let duration = folded_sequence::expanded_timeline_end(&project)
-            .max(player.duration)
-            .max(Time::from_seconds(1));
-        crate::math::toggle_timeline_zoom(
-            &mut self.view,
-            duration,
-            player.position,
-            width,
-            min_seconds_per_pixel(frame_step_seconds(&project)),
-        );
+        let minimum = min_seconds_per_pixel(frame_step_seconds(&project));
+        if matches!(action, TimelineCommand::Zoom | TimelineCommand::Fit) {
+            let duration = folded_sequence::expanded_timeline_end(&project)
+                .max(player.duration)
+                .max(Time::from_seconds(1));
+            crate::math::zoom_timeline(
+                &mut self.view,
+                duration,
+                (action == TimelineCommand::Zoom).then_some(player.position),
+                width,
+                minimum,
+            );
+        } else {
+            crate::math::step_timeline_zoom(
+                &mut self.view,
+                player.position,
+                width,
+                minimum,
+                action == TimelineCommand::ZoomIn,
+            );
+        }
         self.scroll.horizontal.cancel_scroll();
         self.scroll.cancel_edges();
         drop(project);

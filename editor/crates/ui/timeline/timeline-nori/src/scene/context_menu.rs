@@ -626,7 +626,7 @@ impl Scene {
                 None
             }
             A::SplitSelected | A::SplitAll => {
-                self.split_context_items(action == A::SplitAll)?;
+                self.split_context_items(action == A::SplitAll, false)?;
                 None
             }
             A::InspectProperties => {

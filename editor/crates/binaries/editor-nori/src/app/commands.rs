@@ -12,10 +12,11 @@ use shrimply_inspector_core::InspectorTarget;
 use shrimply_keyframe_graph_nori::FrameGraphKey as Graph;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
-use shrimply_timeline_nori::scene::TimelineCommand as Timeline;
 use shrimply_timeline_nori::{
-    self as timeline, ContextMenuRequest, TrackAddMenuEntry, TrackAddOutcome,
+    self as timeline, ContextMenuAction as Clip, ContextMenuRequest, TrackAddMenuEntry,
+    TrackAddOutcome,
 };
+use shrimply_timeline_nori::{TimelineTool as Tool, scene::TimelineCommand as Timeline};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
@@ -23,7 +24,19 @@ register! { Editor {
     NEW_PROJECT NewProject: ["Primary+N"] => Sync(|app, el| app.activate(Action::NewProject, el));
     OPEN_PROJECT OpenProject: ["Primary+O"] => Sync(|app, el| app.activate(Action::OpenProject, el));
     SAVE_AS SaveAs: ["Primary+Shift+S"] => Sync(|app, el| app.project_action(Project::SaveAs, el));
-    IMPORT Import: { Apple: ["Primary+I"], Standard: hidden } => Sync(|app, _| app.open_path(PathAction::ImportBin));
+    IMPORT Import: ["Primary+I"] => Sync(|app, _| app.open_path(PathAction::ImportBin));
+    RENAME_PROJECT ("rename-project", "Rename project"): [] once => Sync(|app, el| app.activate(Action::Rename, el));
+    FOCUS_INSPECTOR ("focus-inspector", "Focus inspector"): [] once => Sync(|app, el| app.focus_pane(Pane::Inspector, el));
+    FOCUS_TIMELINE ("focus-timeline", "Focus timeline"): [] once => Sync(|app, el| app.focus_pane(Pane::Timeline, el));
+    FOCUS_PREVIEW ("focus-preview", "Focus preview"): [] once => Sync(|app, el| app.focus_pane(Pane::Preview, el));
+    PROJECT_SETTINGS ("project-settings", "Project Settings"): [] once => Sync(|app, el| app.activate(Action::ProjectSettings, el));
+    SHOW_SCOPES ("show-scopes", "Toggle Video Scopes"): [] once => Sync(|app, el| app.activate(Action::Scopes, el));
+    PERFORMANCE ("show-performance", "Performance Inspector"): [] once => Sync(|app, el| app.activate(Action::Performance, el));
+    ABOUT About: [] once => Sync(|app, el| app.project_action(Project::About, el));
+    NEW_VIDEO_TRACK NewVideoTrack: [] once => Sync(|app, el| app.project_action(Project::NewVideoTrack, el));
+    NEW_AUDIO_TRACK NewAudioTrack: [] once => Sync(|app, el| app.project_action(Project::NewAudioTrack, el));
+    NEW_CAPTION_TRACK NewCaptionTrack: [] once => Sync(|app, el| app.project_action(Project::NewCaptionTrack, el));
+    NEW_COMMENT_TRACK NewCommentTrack: [] once => Sync(|app, el| app.project_action(Project::NewCommentTrack, el));
     EXPORT ("export", "Export media"): ["Primary+E"] => Sync(|app, el| app.activate(Action::Export, el));
     UNDO Undo: ["Primary+Z"] => Sync(|app, el| app.history_shortcut(false, el));
     REDO Redo: { Apple: ["Primary+Shift+Z"], Standard: ["Primary+Shift+Z", "Primary+Y"] } => Sync(|app, el| app.history_shortcut(true, el));
@@ -332,6 +345,7 @@ impl App {
                 self.ui.dialog = Some(Dialog::error("Save failed", Vec::new()).message(error));
             }
             Action::Rename => {
+                self.exit_fullscreen(event_loop);
                 let editor = self.active_editor()?;
                 let mut field = TextField::new(editor.title.name.clone());
                 field.select_all();
@@ -402,6 +416,9 @@ impl App {
                 let fullscreen = editor
                     .fullscreen
                     .then_some(winit::window::Fullscreen::Borderless(None));
+                if editor.fullscreen {
+                    self.pane_focus = Some(Pane::Preview);
+                }
                 self.window().set_fullscreen(fullscreen);
                 self.ui.controls.focus(None);
             }
@@ -577,6 +594,12 @@ impl App {
                     })?;
                 if action == Action::Inspector && !layout.inspector_visible {
                     editor.session.dismiss_performance_inspector();
+                }
+                if matches!(self.pane_focus, Some(Pane::Timeline) if !layout.timeline_visible)
+                    || matches!(self.pane_focus, Some(Pane::Inspector) if !layout.inspector_visible)
+                {
+                    self.pane_focus = Some(Pane::Preview);
+                    self.ui.controls.focus(None);
                 }
             }
         }
@@ -1861,6 +1884,33 @@ impl App {
         }
     }
 
+    fn exit_fullscreen(&mut self, event_loop: &ActiveEventLoop) {
+        if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
+            self.activate(Action::Fullscreen, event_loop);
+        }
+    }
+
+    fn focus_pane(&mut self, pane: Pane, event_loop: &ActiveEventLoop) {
+        if pane != Pane::Preview {
+            self.exit_fullscreen(event_loop);
+        }
+        let Screen::Editor(editor) = &self.screen else {
+            return;
+        };
+        let layout = editor.panel_layout.get();
+        match pane {
+            Pane::Inspector if !layout.inspector_visible => {
+                self.activate(Action::Inspector, event_loop)
+            }
+            Pane::Timeline if !layout.timeline_visible => {
+                self.activate(Action::Timeline, event_loop)
+            }
+            _ => {}
+        }
+        self.ui.controls.focus(None);
+        self.pane_focus = Some(pane);
+    }
+
     fn history_shortcut(&mut self, redo: bool, event_loop: &ActiveEventLoop) {
         if self.code_focused() {
             self.code_command(if redo { Code::Redo } else { Code::Undo });
@@ -1880,12 +1930,61 @@ impl App {
 
 register! { Playback {
     PLAY_PAUSE ("play-pause", "Play / Pause"): ["Space"] once => Sync(|app, el| app.playback_shortcut(Graph::TogglePlayback, Action::Play(Player::Main), el));
-    STEP_PLAYBACK ("step-playback", "Step playback"): ["L"] => Sync(|app, _| { if let Some(transport) = app.transport(Player::Main) { player_state::step_playback_speed_forward(transport.state); } });
+    PLAY_FROM_START ("play-from-start", "Play from start"): [] once => Sync(|app, _| {
+        if let Some(transport) = app.transport(Player::Main) {
+            transport.seek_frame(0);
+            player_state::set_playing(transport.state, true);
+        }
+    });
+    PAUSE ("pause", "Pause"): ["K"] once => Sync(|app, _| {
+        if let Some(transport) = app.transport(Player::Main) { player_state::set_playing(transport.state, false); }
+    });
+    BACK_FIVE ("back-five-frames", "Back five frames"): ["Shift+Left"] => Sync(|app, _| app.step_frames(-5));
+    FORWARD_FIVE ("forward-five-frames", "Forward five frames"): ["Shift+Right"] => Sync(|app, _| app.step_frames(5));
+    BACK_TEN ("back-ten-frames", "Back ten frames"): [] => Sync(|app, _| app.step_frames(-10));
+    FORWARD_TEN ("forward-ten-frames", "Forward ten frames"): [] => Sync(|app, _| app.step_frames(10));
+    BACK_SECOND ("back-one-second", "Back one second"): [] => Sync(|app, _| app.step_second(false));
+    FORWARD_SECOND ("forward-one-second", "Forward one second"): [] => Sync(|app, _| app.step_second(true));
+    PROJECT_START ("project-start", "Go to project start"): ["Primary+Home"] => Sync(|app, _| app.seek_boundary(false));
+    PROJECT_END ("project-end", "Go to project end"): ["Primary+End"] => Sync(|app, _| app.seek_boundary(true));
+    STEP_PLAYBACK ("step-playback", "Play forward / increase speed"): ["L"] => Sync(|app, _| { if let Some(transport) = app.transport(Player::Main) { player_state::step_playback_speed_forward(transport.state); } });
     PREVIOUS_FRAME ("previous-frame", "Previous Frame"): ["Left"] => Sync(|app, el| app.playback_shortcut(Graph::PreviousFrame, Action::Previous(Player::Main), el));
     NEXT_FRAME ("next-frame", "Next Frame"): ["Right"] => Sync(|app, el| app.playback_shortcut(Graph::NextFrame, Action::Next(Player::Main), el));
 }}
 
 impl App {
+    fn step_frames(&self, frames: i32) {
+        if let Some(transport) = self.transport(Player::Main) {
+            player_state::step_frames(transport.state, frames);
+        }
+    }
+
+    fn step_second(&self, forward: bool) {
+        if let Some(transport) = self.transport(Player::Main) {
+            let time = player_state::current_time(transport.state);
+            let step = shrimply_project_document::project::Time::from_seconds(1);
+            player_state::seek_time(
+                transport.state,
+                if forward {
+                    time.saturating_add(step)
+                } else {
+                    time.saturating_sub(step)
+                },
+            );
+        }
+    }
+
+    fn seek_boundary(&self, end: bool) {
+        if let Some(transport) = self.transport(Player::Main) {
+            let target = if end {
+                player_state::snapshot(transport.state).duration
+            } else {
+                shrimply_project_document::project::Time::ZERO
+            };
+            player_state::seek_time(transport.state, target);
+        }
+    }
+
     fn playback_shortcut(&mut self, graph: Graph, action: Action, event_loop: &ActiveEventLoop) {
         if self.shortcut_focus() == Scope::Graph {
             self.graph_command(graph);
@@ -1896,15 +1995,47 @@ impl App {
 }
 
 register! { Timeline {
-    COPY ("timeline-copy", "Copy selection"): ["Primary+C"] => Sync(|app, _| app.timeline_command(Timeline::Copy));
-    CUT ("timeline-cut", "Cut selection"): ["Primary+X"] => Sync(|app, _| app.timeline_command(Timeline::Cut));
-    PASTE ("timeline-paste", "Paste"): ["Primary+V"] => Sync(|app, _| app.timeline_command(Timeline::Paste));
-    REPLACE_PROPERTIES ("timeline-replace-properties", "Replace selected item properties"): ["Primary+Shift+V"] => Sync(|app, _| app.timeline_command(Timeline::ReplaceProperties));
-    GROUP ("timeline-group", "Group selection"): ["Primary+G"] => Sync(|app, _| app.timeline_command(Timeline::Group));
-    UNGROUP ("timeline-ungroup", "Ungroup selection"): ["Primary+Shift+G"] => Sync(|app, _| app.timeline_command(Timeline::Ungroup));
+    TOGGLE_TOOL ("timeline-toggle-tool", "Switch between move and razor"): ["Alt+X"] once => Sync(|app, _| app.timeline_command(Timeline::ToggleTool));
+    SNAP ("timeline-snap", "Toggle snapping"): ["N"] once => Sync(|app, _| app.timeline_command(Timeline::Tool(Tool::Magnet)));
+    POINTER ("timeline-pointer", "Selection / move tool"): ["V"] once => Sync(|app, _| app.timeline_command(Timeline::Tool(Tool::Pointer)));
+    RAZOR ("timeline-razor", "Razor / cut tool"): ["C"] once => Sync(|app, _| app.timeline_command(Timeline::Tool(Tool::Cut)));
+    OVERWRITE ("timeline-overwrite", "Overwrite when dragging"): ["Alt+O"] once => Sync(|app, _| app.timeline_command(Timeline::Tool(Tool::Overwrite)));
+    BLOCK ("timeline-block", "Block overlapping clips"): ["Alt+B"] once => Sync(|app, _| app.timeline_command(Timeline::Tool(Tool::Block)));
+    NEW_TRACK ("timeline-drag-new-track", "Move overlapping clips to a new track"): ["Alt+N"] once => Sync(|app, _| app.timeline_command(Timeline::Tool(Tool::NewTrack)));
+    COPY ("timeline-copy", "Copy selection"): ["Primary+C"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Copy)));
+    CUT ("timeline-cut", "Cut selection"): ["Primary+X"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Cut)));
+    PASTE ("timeline-paste", "Paste"): ["Primary+V"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Paste)));
+    REPLACE_PROPERTIES ("timeline-replace-properties", "Replace selected item properties"): ["Primary+Shift+V"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::ReplaceProperties)));
+    GROUP ("timeline-group", "Group selection"): ["Primary+G"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Group)));
+    UNGROUP ("timeline-ungroup", "Ungroup selection"): ["Primary+Shift+G"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Ungroup)));
+    DUPLICATE ("timeline-duplicate", "Duplicate selected clips"): ["Primary+D"] once => Sync(|app, _| app.timeline_command(Timeline::Duplicate));
+    SELECT_ALL ("timeline-select-all", "Select all clips"): ["Primary+A"] => Sync(|app, _| app.timeline_command(Timeline::SelectAll));
+    DESELECT ("timeline-deselect", "Deselect all clips"): ["Primary+Shift+A"] => Sync(|app, _| app.timeline_command(Timeline::Deselect));
+    SPLIT_AT_CURSOR ("timeline-split-at-cursor", "Split selection or all clips at playhead"): [] once => Sync(|app, _| app.timeline_command(Timeline::SplitAtCursor));
+    SPLIT_SELECTED ("timeline-split-selected", "Split selected clips at playhead"): ["Primary+K"] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::SplitSelected)));
+    SPEED ("timeline-speed", "Adjust clip speed"): ["Primary+R"] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::AdjustClipSpeed)));
+    PASTE_MODIFIERS ("timeline-paste-modifiers", "Paste modifiers"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::PasteModifiers)));
+    COPY_FRAME ("timeline-copy-frame", "Copy video frame"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::CopyFrame)));
+    SAVE_FRAME ("timeline-save-frame", "Save video frame"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::SaveFrame)));
+    TRACK_CONTROLS ("timeline-track-controls", "Toggle track controls"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::ShowTrackControls)));
+    TOOLS ("timeline-tools", "Toggle timeline tools"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::ShowTools)));
+    AUDIO_MONITOR ("timeline-audio-monitor", "Toggle audio monitor"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::ShowAudioMonitor)));
+    BEATS ("timeline-beats", "Toggle beat grid"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::ShowBeats)));
+    PREVIOUS_EDIT ("timeline-previous-edit", "Previous edit point"): ["Up"] => Sync(|app, _| app.timeline_command(Timeline::PreviousEdit));
+    NEXT_EDIT ("timeline-next-edit", "Next edit point"): ["Down"] => Sync(|app, _| app.timeline_command(Timeline::NextEdit));
+    CLIP_START ("timeline-clip-start", "Go to selected clip start"): ["Home"] => Sync(|app, _| app.timeline_command(Timeline::ClipStart));
+    CLIP_END ("timeline-clip-end", "Go to selected clip end"): ["End"] => Sync(|app, _| app.timeline_command(Timeline::ClipEnd));
+    SCROLL_UP ("timeline-scroll-up", "Scroll up one track"): [] => Sync(|app, _| app.timeline_command(Timeline::ScrollUp));
+    SCROLL_DOWN ("timeline-scroll-down", "Scroll down one track"): [] => Sync(|app, _| app.timeline_command(Timeline::ScrollDown));
+    FIT ("timeline-fit", "Zoom to fit timeline"): [] => Sync(|app, _| app.timeline_command(Timeline::Fit));
+    ZOOM_IN ("timeline-zoom-in", "Zoom in"): ["Primary++", "Primary+="] => Sync(|app, _| app.timeline_command(Timeline::ZoomIn));
+    ZOOM_OUT ("timeline-zoom-out", "Zoom out"): ["Primary+-"] => Sync(|app, _| app.timeline_command(Timeline::ZoomOut));
+    TRIM_START ("timeline-trim-start", "Trim clip start to playhead"): [] once => Sync(|app, _| app.timeline_command(Timeline::TrimStart));
+    TRIM_END ("timeline-trim-end", "Trim clip end to playhead"): [] once => Sync(|app, _| app.timeline_command(Timeline::TrimEnd));
+    RIPPLE_TRIM_END ("timeline-ripple-trim-end", "Ripple trim from playhead to clip end"): ["W"] once => Sync(|app, _| app.timeline_command(Timeline::RippleTrimEnd));
     SPLIT ("timeline-split", "Split all clips at playhead"): ["S"] => Sync(|app, _| app.timeline_command(Timeline::Split));
     SPLIT_LEFT ("timeline-split-left", "Split all clips and select left"): ["Shift+S"] => Sync(|app, _| app.timeline_command(Timeline::SplitLeft));
-    RIPPLE_TRIM ("timeline-ripple-trim", "Ripple trim selected clip to playhead"): ["Q"] => Sync(|app, _| app.timeline_command(Timeline::RippleTrim));
+    RIPPLE_TRIM ("timeline-ripple-trim", "Ripple trim from clip start to playhead"): ["Q"] => Sync(|app, _| app.timeline_command(Timeline::RippleTrim));
     DELETE ("timeline-delete", "Delete selection"): ["D", "Delete", "Backspace"] => Sync(|app, _| app.timeline_command(Timeline::Delete));
     RIPPLE_CUT ("timeline-ripple-cut", "Ripple cut"): ["Shift+D", "Shift+Delete", "Shift+Backspace"] => Sync(|app, _| app.timeline_command(Timeline::RippleCut));
     ZOOM ("timeline-zoom", "Toggle timeline zoom"): ["Z"] => Sync(|app, _| app.timeline_command(Timeline::Zoom));

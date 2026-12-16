@@ -806,6 +806,9 @@ impl App {
             let mut skip_controls = false;
             if press {
                 let hit = self.ui.controls.hit(position);
+                if matches!(hit, Some(Action::Tool(_))) {
+                    self.pane_focus = Some(Pane::Timeline);
+                }
                 if !on_toolbar
                     && let Some(index) = self.ui.editing_number()
                     && hit != Some(Action::Choice(index))
@@ -1760,17 +1763,17 @@ impl App {
         let pane_cycle =
             key == Key::Function(6) && !(modifiers.alt || modifiers.meta || modifiers.ctrl);
         let find = primary && matches!(key, Key::Character('f' | 'F'));
-        if !self.popup_active()
-            && let Some(dialog) = &mut self.ui.dialog
+        let chord = Chord::from_event(event);
+        if let Some(dialog) = &mut self.ui.dialog
             && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
             && let Some(apply) = dialog.choices.first_mut()
             && let super::Command::SettingsApply(command) = &mut apply.action
             && let preferences::remote::SettingsCommand::Shortcut(
                 preferences::remote::ShortcutCommand::Set { chord: target, .. },
             ) = command
-            && !matches!(key, Key::Tab | Key::Escape | Key::Enter)
+            && let Some(chord) = chord
         {
-            if !repeat && let Some(chord) = Chord::from_event(event) {
+            if !repeat {
                 *target = Some(chord.to_string());
                 let mut current = preferences::shortcuts::Shortcuts::current(&self.preferences);
                 let result = shortcuts::apply_to_keymap(&mut current, command);
@@ -1789,8 +1792,20 @@ impl App {
             return;
         }
         let focus = self.shortcut_focus();
-        let command = Chord::from_event(event)
-            .and_then(|chord| self.shortcuts.with(|map| map.resolve(focus.chain(), chord)));
+        let command =
+            chord.and_then(|chord| self.shortcuts.with(|map| map.resolve(focus.chain(), chord)));
+        if focus.chain().contains(&Scope::Text) {
+            if self.text_field().is_some_and(TextField::composing) && key != Key::Escape {
+                return;
+            }
+            if command.is_none()
+                && let Some(original) =
+                    chord.and_then(|key| shortcuts::DEFAULTS.resolve(focus.chain(), key))
+                && original.entry().scope != Scope::Editor
+            {
+                return;
+            }
+        }
         if let Some(command) = command
             && match focus {
                 Scope::Graph | Scope::Paint => true,
@@ -1827,7 +1842,10 @@ impl App {
         {
             return;
         }
-        if self.accepts_text() && self.text_field().is_some_and(|field| field.composing()) {
+        if key == Key::Escape
+            && self.accepts_text()
+            && self.text_field().is_some_and(TextField::composing)
+        {
             return;
         }
         if let Some(index) = self.ui.editing_number() {
@@ -2208,6 +2226,7 @@ impl App {
             return;
         }
         if !repeat
+            && modifiers == nori::input::Modifiers::default()
             && (key == Key::Enter || key == Key::Space && !self.accepts_text())
             && let Some(action) = self
                 .ui
