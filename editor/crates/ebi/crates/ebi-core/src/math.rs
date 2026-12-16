@@ -27,6 +27,7 @@ pub mod string;
 pub mod temporal;
 pub mod texture;
 pub mod transform;
+pub mod view;
 
 pub use ika::animation::math::{MAX_TIMELINE_SECONDS, eased_progress, timeline_end};
 pub(crate) use panko_interpolation::rational::signal_lerp;

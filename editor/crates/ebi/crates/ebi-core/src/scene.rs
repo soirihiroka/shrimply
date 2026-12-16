@@ -218,6 +218,8 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<Arc<math::projection::Plot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Arc<math::view::Placement>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_depth: Option<[f32; 3]>,
     /// Generated geometry positions are already expressed relative to the chart center.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -368,6 +370,8 @@ define_string_enum! {
 }
 
 define_properties! {
+    Camera2D            => (other,      false, _,                  ty(math::view::Camera::ty())),
+    AttachmentOffset    => (other,      false, _,                  ty(math::path::point_type())),
     Texture             => (other,      false, _,                  ty(crate::Type::union_of([crate::Type::Texture, crate::Type::Shader]))),
     ChartGeometry       => (other,      false, _,                  exact(crate::Type::Element)),
     PlotCamera          => (plot,       false, _,                  plot()),
@@ -750,6 +754,12 @@ impl Element {
             return Ok(Value::Number(n));
         }
         Ok(match property {
+            Property::Camera2D | Property::AttachmentOffset => self
+                .layout
+                .placement
+                .as_deref()
+                .ok_or("missing 2D placement")?
+                .property(property)?,
             Property::Morph | Property::ChartGeometry => Value::Element(Arc::new(self.clone())),
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
             Property::Material => self
@@ -932,6 +942,15 @@ impl Element {
                 self.geometry = next.geometry.clone();
                 self.layout.width = next.layout.width;
                 self.layout.height = next.layout.height;
+            }
+            Property::Camera2D | Property::AttachmentOffset => {
+                Arc::make_mut(
+                    self.layout
+                        .placement
+                        .as_mut()
+                        .ok_or("missing 2D placement")?,
+                )
+                .set(property, &value)?;
             }
             Property::Effects => self.layout.effects = crate::effect::list(&value)?,
             Property::Ripple | Property::Material | Property::CornerStyle => {
@@ -1909,7 +1928,13 @@ pub(crate) fn collect_flow_positions(
     ids: &mut OrdSet<String>,
 ) {
     if let Some(children) = element.geometry.children() {
-        if element.layout.direction.is_some() {
+        if matches!(
+            element.layout.placement.as_deref(),
+            Some(math::view::Placement::Attach { .. })
+        ) && let Some(child) = children.get(1)
+        {
+            ids.insert(child.id.clone());
+        } else if element.layout.direction.is_some() {
             ids.extend(
                 children
                     .iter()

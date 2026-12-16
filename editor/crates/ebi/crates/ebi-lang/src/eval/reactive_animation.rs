@@ -252,13 +252,14 @@ impl Runtime<'_, '_> {
             let projection = crate::spatial::retained_property(name, label)
                 .or_else(|| crate::charts::retained_property(name, label));
             if label == "children" && projection.is_none() {
-                if name == "Plot"
+                let fixed = matches!(name, "Plot" | "Scene2D");
+                if fixed
                     && !matches!(expr.kind, ExprKind::List(_))
                     && (self.signal_in(expr, env) || !observed.is_empty())
                 {
-                    return self.fail("S140", "Plot requires fixed children; animate the signals that position or draw the children", expr.span);
+                    return self.fail("S140", format!("{name} requires fixed children; animate the signals that position or draw the children"), expr.span);
                 }
-                if name != "Plot" && self.bind_list_children(element, expr, env)? {
+                if !fixed && self.bind_list_children(element, expr, env)? {
                     continue;
                 }
                 if let ExprKind::List(children) = &expr.kind {

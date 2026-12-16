@@ -1,0 +1,24 @@
+let start = <Box w-10 h-10 rounded-full bg-blue3 position={[-90pt, 0pt]}
+    x_align={Align.Center} y_align={Align.Center} />
+let finish = <Box w-10 h-10 rounded-full bg-green3 position={[90pt, 0pt]}
+    x_align={Align.Center} y_align={Align.Center} />
+let left = element_anchor(start)
+let right = element_anchor(finish)
+let route = Path(start=left, segments=[{to=right}], width=2pt, fill=Color("light5"))
+
+mut progress = 0
+sig point = left + (right - left) * progress
+sig camera = Camera2D(target=point, zoom=1 + 0.5 * progress, rotation=20deg * progress)
+
+let marker = <Box w-16 h-16 rounded-full bg-orange3 position={point}
+    x_align={Align.Center} y_align={Align.Center} />
+let caption = <Text font_size={12pt} fill="light1">Rider</Text>
+let rider = Attach(marker, caption, at=[50%, 0%], origin=[50%, 100%], offset=[0pt, -6pt])
+
+<Scene2D camera={camera}>{route}{start}{finish}{rider}</Scene2D>
+<Text font_size={12pt} fill="green2" position={project2d(right, camera) + [0pt, 20pt]}>
+    Finish
+</Text>
+<Text font_size={12pt} fill="light1" position={[-126pt, -80pt]}>Tracking</Text>
+animate(progress, to=1, duration=3s, ease="smootherstep")
+wait(500ms)

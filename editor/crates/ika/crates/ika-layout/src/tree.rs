@@ -86,6 +86,10 @@ pub trait Node: Sized + scroll::Content {
     fn appearance(&mut self) -> (&mut Fraction, &mut Fraction);
     fn bounds_at_origin(&self, rotation: Fraction, scale: f64) -> Result<Bounds, String>;
     fn positioned_bounds(&self) -> Result<Bounds, String>;
+    /// Resolve relative placement after child frames are known, before scrolling.
+    fn finish_children(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub struct ListTransition<'a, N> {
@@ -416,6 +420,7 @@ impl<N: Node, H: Host<N>> Resolver<'_, N, H> {
                 resolve_len(h)?.unwrap_or(parent[1]),
             ];
             self.place_children(node, size)?;
+            node.finish_children()?;
         }
         if node.position().0.iter().any(|v| !v.is_finite()) {
             return Err("layout arithmetic overflow".into());

@@ -132,6 +132,38 @@ Use `width={60%}` for other percentages or `h-full` to fill a parent's set heigh
 
 Use `x_align={Align.Center}` or `y_align={Align.End}` to align the element itself. `position={[x, y]}` offsets it. A child with `absolute` can overlay siblings without taking up space in the flow. For a clipped, scrollable box, see [Scrolling](#scrolling).
 
+**Follow an element with a label or a camera**
+
+```ebi-scene
+../scenes/camera.ebi
+```
+
+`Attach(target, child, at=[50%, 0%], origin=[50%, 100%], offset=[0pt, -6pt])`
+places the bottom center of the child six points above the target. Both
+anchors default to the center. They use the axis-aligned frames after
+layout and rotation, so the label follows the target when it moves or
+resizes. A Box uses its own frame, excluding overflowing children. The
+attachment mounts both elements. Leave the child's position at zero and
+animate `offset` for independent movement.
+
+`Scene2D` and `Attach` fill the available space by default. Set a width and
+height for an inset and use `overflow="hidden"` to clip its edges.
+`Camera2D(target=[0pt, 0pt], zoom=1, rotation=0deg)` centers the target
+in the scene. Positive rotation turns the camera clockwise, so the content
+turns counterclockwise. Zoom must stay positive. Keep fixed overlays outside
+the scene. For an upright label like “Finish”, `project2d(point, camera)`
+maps a world point to a position relative to the center of the view.
+`unproject2d(position, camera)` reverses this mapping. Both accept signals.
+
+For a snapshot of the initial layout, `element_bounds(item, within=group)`
+returns `min` and `max` points relative to the canvas center.
+`element_anchor(item, at=[50%, 50%], within=group)` selects a point on
+that frame. `local_to_world(item, point, within=group)` and
+`world_to_local(item, point, within=group)` convert between the item's
+local coordinates and the same canvas coordinates. A Box's local origin
+is its top-left corner. Omitting `within` lays the item out on its own.
+These queries work before mounting and exclude animation tracks.
+
 ## Surface materials
 
 A `Box` accepts a `material` along with its usual layout attributes.

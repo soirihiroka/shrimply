@@ -1310,10 +1310,7 @@ pub fn vector_list<const N: usize>(points: &[[f64; N]], unit: Unit) -> Result<Va
         .map(Value::List)
 }
 
-pub(super) fn output_vector(
-    values: impl IntoIterator<Item = f64>,
-    unit: Unit,
-) -> Result<Value, String> {
+pub fn output_vector(values: impl IntoIterator<Item = f64>, unit: Unit) -> Result<Value, String> {
     values
         .into_iter()
         .map(|v| Value::approx(v, unit))
