@@ -12,7 +12,7 @@ use std::{
 };
 
 use ika::gpu::{
-    canvas::Canvas,
+    canvas::{Canvas, VectorTile},
     scene::{GpuRenderer, SurfacePresenter},
     wgpu,
 };
@@ -290,11 +290,8 @@ impl Gpu {
             &formats,
             wgpu::PresentMode::Fifo,
             None,
-        )?;
-        // With only two Metal drawables the next acquire can block until a
-        // whole refresh after presentation. Keep FIFO's default queue on Mac.
-        #[cfg(not(target_os = "macos"))]
-        let presenter = presenter.with_low_latency();
+        )?
+        .with_low_latency();
         let renderer = GpuRenderer::new(device, queue, presenter.format());
         Ok(Self {
             presenter,
@@ -372,6 +369,7 @@ struct DemoState {
     sheet_draft: [bool; 6],
     dropdown: Option<ActiveDropdown>,
     modal: ModalState<ActiveModal>,
+    modal_background: Option<VectorTile>,
     preview: nori::animation::Transition,
     swipe: Option<nori_components::modal::SheetSwipe>,
     refresh_until: Option<Instant>,
@@ -438,6 +436,7 @@ impl Default for DemoState {
             sheet_draft: DEFAULT_SWITCHES,
             dropdown: None,
             modal: ModalState::default(),
+            modal_background: None,
             preview: Default::default(),
             swipe: None,
             refresh_until: None,
@@ -1005,7 +1004,13 @@ impl DemoState {
         }
     }
 
-    fn draw(&mut self, canvas: &Canvas, size: Vec2, caption_inset: f32) -> Color {
+    fn draw(
+        &mut self,
+        canvas: &Canvas,
+        size: Vec2,
+        caption_inset: f32,
+        format: wgpu::TextureFormat,
+    ) -> Color {
         let theme = self.theme();
         if self.dropdown.as_ref().is_some_and(|menu| {
             menu.closing_at
@@ -1301,6 +1306,11 @@ impl DemoState {
                     }
                 });
 
+                if style == Style::LiquidGlass && self.modal.is_active() && !ui.controls.animating {
+                    canvas.retain_background(&mut self.modal_background, theme.colors.window_bg, format);
+                } else {
+                    self.modal_background = None;
+                }
                 // Active Modal (AlertDialog or Sheet, animated open & close via ModalState)
                 if let Some(&modal_kind) = self.modal.current() {
                     match modal_kind {
@@ -3256,16 +3266,17 @@ impl ApplicationHandler<HostEvent> for App {
                 }
 
                 let size = [physical.width, physical.height];
-                if (self.state.controls.animating || self.state.controls.captured().is_some())
-                    && let Some(gpu) = &mut self.gpu
-                {
+                let Some(gpu) = &mut self.gpu else { return };
+                if self.state.controls.animating || self.state.controls.captured().is_some() {
                     gpu.presenter.begin_frame(size);
                 }
                 let canvas = Canvas::new(size);
                 canvas.save();
                 canvas.translate(host.content_origin() * scale);
                 canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-                let clear = self.state.draw(&canvas, logical, caption_inset);
+                let clear = self
+                    .state
+                    .draw(&canvas, logical, caption_inset, gpu.renderer.format());
                 #[cfg(target_os = "macos")]
                 host.set_sheet_visible(self.state.controls.sheet_visible);
                 canvas.restore();
@@ -3384,7 +3395,7 @@ fn main() {
             let canvas = Canvas::new(physical);
             canvas.save();
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-            state.draw(&canvas, logical, 76.0);
+            state.draw(&canvas, logical, 76.0, wgpu::TextureFormat::Rgba8Unorm);
             canvas.restore();
             canvas
         };

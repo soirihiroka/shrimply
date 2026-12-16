@@ -359,6 +359,16 @@ opt-level = 2
 [profile.dev.package.lyon_tessellation]
 opt-level = 2
 
+# Font shaping and autohinting run on the UI thread on a glyph cache miss.
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.read-fonts]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
 [profile.dev.package.parley]
 opt-level = 2
 

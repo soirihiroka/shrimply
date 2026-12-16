@@ -107,7 +107,7 @@ enum DrawKind {
         seed: Range<u32>,
         texture: Arc<wgpu::BindGroup>,
         opacity: f32,
-        bounds: [u32; 4],
+        copy_bounds: [u32; 4],
     },
 }
 
@@ -145,15 +145,15 @@ impl Draw {
     fn backdrop_bounds(&self) -> Option<[u32; 4]> {
         match &self.kind {
             DrawKind::Material(material) => material.bounds,
-            DrawKind::BackdropLayer { bounds, .. } => Some(*bounds),
+            DrawKind::BackdropLayer { .. } => Some(self.screen_bounds),
             _ => None,
         }
     }
 
-    fn backdrop_copy_bounds(&self, pass_size: [u32; 2]) -> [u32; 4] {
+    fn backdrop_copy_bounds(&self) -> [u32; 4] {
         match &self.kind {
             DrawKind::Material(material) => material.copy_bounds,
-            DrawKind::BackdropLayer { .. } => [0, 0, pass_size[0], pass_size[1]],
+            DrawKind::BackdropLayer { copy_bounds, .. } => *copy_bounds,
             _ => [0, 0, 0, 0],
         }
     }
@@ -327,7 +327,7 @@ pub struct GpuRenderer {
     pipeline: wgpu::RenderPipeline,
     flat_pipeline: wgpu::RenderPipeline,
     darker_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
-    backdrop_composite: std::cell::OnceCell<wgpu::RenderPipeline>,
+    backdrop_composite: Arc<std::sync::OnceLock<wgpu::RenderPipeline>>,
     spatial_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     stroke_pipeline: Option<wgpu::RenderPipeline>,
     transparency: std::cell::OnceCell<(wgpu::RenderPipeline, transparency::Composite)>,
@@ -517,16 +517,11 @@ impl GpuRenderer {
 
     fn backdrop_composite_pipeline(&self) -> &wgpu::RenderPipeline {
         self.backdrop_composite.get_or_init(|| {
-            self.scene_pipeline(
-                geometry_bindings::FRAGMENT_ENTRY,
-                None,
-                &[Some(gpu::color_target(
-                    self.format,
-                    Some(gpu::uniform_blend(
-                        wgpu::BlendFactor::Constant,
-                        wgpu::BlendFactor::OneMinusConstant,
-                    )),
-                ))],
+            compile_backdrop_composite(
+                &self.device,
+                &self.pipeline_layout,
+                &self.geometry_shader,
+                self.format,
             )
         })
     }
@@ -1342,12 +1337,7 @@ impl GpuRenderer {
                     sampling,
                 } => {
                     let key = (identity, sampling);
-                    let retained = matches!(
-                        sampling,
-                        TileSampling::Retained
-                            | TileSampling::RetainedMask
-                            | TileSampling::RetainedLinear
-                    );
+                    let retained = sampling.is_retained();
                     let image = if let Some(image) = frame.tiles.get(&key) {
                         image.clone()
                     } else if let Some(image) = if retained {
@@ -1596,14 +1586,29 @@ impl GpuRenderer {
                     };
                     if inherited {
                         let bounds = materials::region_rect_in_pass(region, child_region, 2);
+                        // Keep the parent's coordinate system, but seed only pixels
+                        // the group composites or any nested material can sample.
+                        let child = &frame.passes[pass];
+                        let copy_bounds = if child.filter.is_some() {
+                            [0, 0, region.size[0], region.size[1]]
+                        } else {
+                            child.draws.iter().fold(bounds, |area, draw| {
+                                materials::rect_union(area, draw.backdrop_copy_bounds())
+                            })
+                        };
+                        let [x, y, width, height] = copy_bounds;
+                        let seed = Region {
+                            origin: [region.origin[0] + x, region.origin[1] + y],
+                            size: [width, height],
+                        };
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
                             kind: DrawKind::BackdropLayer {
                                 pass,
-                                seed: frame.composite(1., region, region, region)?,
+                                seed: frame.composite(1., region, seed, region)?,
                                 texture: image,
                                 opacity,
-                                bounds,
+                                copy_bounds,
                             },
                             screen_bounds: bounds,
                         });
@@ -2197,6 +2202,30 @@ fn check_pass_draws(
         return Err("surface materials require a 2D layer".into());
     }
     Ok(())
+}
+
+fn compile_backdrop_composite(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let blend = gpu::uniform_blend(
+        wgpu::BlendFactor::Constant,
+        wgpu::BlendFactor::OneMinusConstant,
+    );
+    geometry_pipeline(
+        device,
+        layout,
+        shader,
+        (
+            geometry_bindings::VERTEX_ENTRY,
+            geometry_bindings::FRAGMENT_ENTRY,
+        ),
+        Vertex::LAYOUT,
+        None,
+        &[Some(gpu::color_target(format, Some(blend)))],
+    )
 }
 
 fn geometry_pipeline(

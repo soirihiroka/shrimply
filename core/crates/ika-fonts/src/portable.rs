@@ -22,16 +22,18 @@ pub use vertical::{VerticalCluster, VerticalColumn, VerticalGlyph, VerticalLayou
 use crate::{ShapedText, TextSegment, typography};
 pub use parley::{Brush, GlyphRun, Layout};
 use parley::{FontData, PositionedLayoutItem};
+use shrimply_resource_pipeline::cache::Cache;
 use skrifa::{
     FontRef, MetadataProvider,
     color::{Brush as ColrBrush, ColorPainter, CompositeMode, Transform as ColrTransform},
     instance::{LocationRef, NormalizedCoord, Size},
     outline::{
-        DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target,
+        DrawSettings, Engine, GlyphStyles, HintingInstance, HintingOptions, OutlinePen, SmoothMode,
+        Target,
     },
     raw::TableProvider,
 };
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 
 pub type Paragraph = parley::Layout<()>;
 
@@ -540,6 +542,13 @@ pub struct OutlineGlyph<'a> {
     collection: skrifa::outline::OutlineGlyphCollection<'a>,
 }
 
+// The auto-hinter classifies the entire face. Share that immutable map
+// across sizes and variations, keeping instance metrics local to each draw.
+type FaceStyles = Cache<(u64, u32), GlyphStyles, GlyphStyles>;
+thread_local! {
+    static AUTO_STYLES: RefCell<FaceStyles> = RefCell::new(Cache::new(usize::MAX, 8));
+}
+
 impl OutlineGlyph<'_> {
     fn append(&self, pen: &mut Pen, origin: [f32; 2]) -> Result<(), String> {
         let size = f32::from_bits(self.key.size);
@@ -587,8 +596,21 @@ impl OutlineGlyph<'_> {
         {
             return self.outline();
         }
+        let engine = if self.collection.prefer_interpreter() {
+            Engine::Interpreter
+        } else {
+            let key = (self.key.font, self.key.face);
+            let styles = AUTO_STYLES.with_borrow_mut(|cache| {
+                cache.get(&key).unwrap_or_else(|| {
+                    let styles = GlyphStyles::new(&self.collection);
+                    cache.insert(key, styles.clone(), 0);
+                    styles
+                })
+            });
+            Engine::Auto(Some(styles))
+        };
         let options = HintingOptions {
-            engine: Engine::AutoFallback,
+            engine,
             target: Target::Smooth {
                 mode: SmoothMode::Light,
                 symmetric_rendering: true,

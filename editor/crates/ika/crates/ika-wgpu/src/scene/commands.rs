@@ -3,7 +3,7 @@ pub use ika_compositing::{Region, RetainedLayers};
 use panko::{Affine2, Color, LayerBlendMode, Vec2, Vec3};
 use std::sync::Arc;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Clip {
     pub inverse: Affine2,
     pub bounds: Rect,
@@ -18,7 +18,7 @@ impl Clip {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(u32)]
 pub enum Spread {
     #[default]
@@ -27,13 +27,13 @@ pub enum Spread {
     Repeat,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Gradient {
     Linear([f32; 3]),
     Radial { inverse: Affine2, focus: Vec2 },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum BrushStops {
     Solid([f32; 5]),
     Gradient(Vec<[f32; 5]>),
@@ -86,7 +86,7 @@ impl<'a> IntoIterator for &'a mut BrushStops {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Brush {
     pub stops: BrushStops,
     pub(super) gradient: Gradient,
@@ -384,6 +384,13 @@ impl TileSampling {
     pub(crate) const CACHE_PIXEL_LIMIT: usize = 256 * 1024;
     pub(crate) const FRAME_PIXEL_LIMIT: usize = 16 * 1024 * 1024;
 
+    pub(crate) fn is_retained(self) -> bool {
+        matches!(
+            self,
+            Self::Retained | Self::RetainedMask | Self::RetainedLinear
+        )
+    }
+
     pub const fn scale(self) -> u32 {
         match self {
             Self::Retained
@@ -460,14 +467,14 @@ pub struct Shader<'a> {
 }
 
 /// A WGSL surface function. See [`super::materials`] for its inputs and compositing rules.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Material<'a> {
     pub wgsl: &'a str,
     pub inputs: [[f32; 4]; 4],
     pub backdrop: Option<Backdrop>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Backdrop {
     Raw,
     /// Gaussian standard deviation and maximum sample displacement in device pixels.

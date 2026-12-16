@@ -849,6 +849,7 @@ pub(crate) struct WindowState {
     pub nodes: Vec<(&'static str, &'static str, Rect)>,
     pub dialog: Option<Dialog>,
     pub(crate) modal_parents: Vec<Dialog>,
+    pub(crate) dialog_background: Option<ika::gpu::canvas::VectorTile>,
     pub(crate) exiting_dialog: Option<Dialog>,
     pub(crate) dropdown: Option<dropdown::Popup>,
     pub(crate) restore_dropdown_focus: Option<Action>,
@@ -1531,19 +1532,13 @@ impl App {
                 .appearance()
                 .theme()
                 .window_active(self.window_host().active());
-            let clear = if gpu.transparent_surface {
-                Color::TRANSPARENT
-            } else {
-                theme.colors.window_bg
-            };
-            let canvas = self.text_options().scope(|| {
+            self.text_options().scope(|| {
                 nori_ui::canvas::with_typography(nori_ui::Theme::typography(&theme), || {
                     arena.frame(|scratch| {
                         view::draw(event_loop, self, &mut gpu, pixels, scale, theme, scratch)
                     })
                 })
-            });
-            (canvas, clear)
+            })
         });
         self.frame_arena = arena;
         if let Gesture::Seek(seek) = &self.ui.gesture
@@ -1583,6 +1578,12 @@ impl App {
             if self.ui.controls.animating || self.ui.touch_scroll.animating() {
                 self.request_android_frame();
             }
+        }
+        // FIFO acquisition already paces Metal. Queue the next animation
+        // before submitting so scheduler jitter cannot cost a refresh.
+        #[cfg(target_os = "macos")]
+        if self.ui.controls.animating {
+            self.window().request_redraw();
         }
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
@@ -1954,7 +1955,8 @@ impl App {
         #[cfg(not(target_os = "android"))]
         let back_animating = false;
         redraw |= self.repeat_step(event_loop);
-        paced |= self.ui.controls.animating || self.ui.retry_present || back_animating;
+        let timed_animation = self.ui.controls.animating && !cfg!(target_os = "macos");
+        paced |= timed_animation || self.ui.retry_present || back_animating;
         if let Screen::Launcher(launcher) = &mut self.screen {
             redraw |= launcher.poll_refresh_hold();
             if launcher.poll_search() {
@@ -2082,7 +2084,7 @@ impl App {
                 active |= app.poll_text_touch();
                 active |= app.repeat_step(event_loop)
                     || revision
-                    || app.ui.controls.animating
+                    || (app.ui.controls.animating && !cfg!(target_os = "macos"))
                     || app.ui.retry_present;
                 let next = app
                     .ui
@@ -2147,7 +2149,7 @@ impl App {
 
         let animating = child_active
             || (!self.ui.occluded
-                && (self.ui.controls.animating
+                && (timed_animation
                     || self.ui.gesture.auto_scroll().is_some()
                     || self.ui.touch_scroll.animating()
                     || back_animating));

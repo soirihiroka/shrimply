@@ -24,7 +24,7 @@ use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::{
     Rect,
     canvas::{FontId, Painter, TextAnchor, ika_rect},
-    theme::Theme,
+    theme::{Style, Theme},
 };
 use shrimply_editor_state::player_state;
 use shrimply_inspector_core::{ControlKind, InspectorListItem};
@@ -49,7 +49,12 @@ pub fn draw(
     scale: f32,
     theme: Theme,
     scratch: FrameScratch<'_>,
-) -> Canvas {
+) -> (Canvas, Color) {
+    let clear = if gpu.transparent_surface {
+        Color::TRANSPARENT
+    } else {
+        theme.colors.window_bg
+    };
     let canvas = Canvas::new(physical_size);
     let window = app.ui.window.as_ref().expect("active Nori window");
     let inset = window.inset();
@@ -326,6 +331,13 @@ pub fn draw(
         if !matches!(&app.screen, Screen::Editor(editor) if editor.fullscreen) {
             draw_chrome(&mut ui, &mut app.ui.chrome, &mut app.ui.nodes);
         }
+        if theme.style == Style::LiquidGlass
+            && (app.ui.dialog.is_some() || app.ui.exiting_dialog.is_some())
+        {
+            canvas.retain_background(&mut app.ui.dialog_background, clear, gpu.renderer.format());
+        } else {
+            app.ui.dialog_background = None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let ready = app.overlays.as_ref().expect("active renderer").is_ready()
             && (app.ui.dialog.as_ref().is_none_or(|d| d.panel.is_none())
@@ -579,5 +591,5 @@ pub fn draw(
         );
     }
     canvas.restore();
-    canvas
+    (canvas, clear)
 }

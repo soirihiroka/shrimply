@@ -120,6 +120,21 @@ pub(super) fn rect_union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
+// Nearby controls can share work. Keep disjoint regions separate so
+// controls at opposite window edges don't filter everything between them.
+fn footprints(
+    rects: impl Iterator<Item = [u32; 4]> + Clone,
+) -> impl Iterator<Item = [u32; 4]> + Clone {
+    let mut rects = rects.filter(|r| r[2] > 0 && r[3] > 0).peekable();
+    std::iter::from_fn(move || {
+        let mut bounds = rects.next()?;
+        while let Some(next) = rects.next_if(|r| rects_overlap(bounds, *r)) {
+            bounds = rect_union(bounds, next);
+        }
+        Some(bounds)
+    })
+}
+
 fn blur_plan(
     points: [Vec2; 4],
     region_size: [u32; 2],
@@ -257,6 +272,9 @@ impl GpuRenderer {
         let format = self.format;
         let layout = self.materials.pipeline_layout.clone();
         let builtins = self.materials.builtins.clone();
+        let composite = self.backdrop_composite.clone();
+        let scene_layout = self.pipeline_layout.clone();
+        let shader = self.geometry_shader.clone();
         move || {
             for (shader, output) in [
                 (LAYER, Output::Over),
@@ -267,6 +285,9 @@ impl GpuRenderer {
                 let index = builtin_index(shader).expect("built-in material");
                 get_builtin(&builtins, &device, &layout, format, index, output);
             }
+            composite.get_or_init(|| {
+                compile_backdrop_composite(&device, &scene_layout, &shader, format)
+            });
         }
     }
 }
@@ -1098,7 +1119,7 @@ impl<'a> FlatFrame<'a> {
         let mut snapshot: Option<Arc<scratch::Target>> = None;
         let mut index = first_backdrop;
         loop {
-            let batch_end = backdrop_batch_end(&pass.draws, index, pass.size);
+            let batch_end = backdrop_batch_end(&pass.draws, index);
             let next_backdrop = pass.draws[batch_end..]
                 .iter()
                 .position(Draw::reads_backdrop)
@@ -1126,10 +1147,7 @@ impl<'a> FlatFrame<'a> {
                 let slot = if direct { level * 2 } else { level * 2 + 1 };
                 gpu.scratch_target(scratch::Kind::Backdrop, pass.size, slot)
             });
-            let copy_rect = batch.iter().fold([0u32; 4], |acc, draw| {
-                rect_union(acc, draw.backdrop_copy_bounds(pass.size))
-            });
-            if copy_rect[2] > 0 && copy_rect[3] > 0 {
+            for copy_rect in footprints(batch.iter().map(Draw::backdrop_copy_bounds)) {
                 let origin = wgpu::Origin3d {
                     x: copy_rect[0],
                     y: copy_rect[1],
@@ -1209,7 +1227,7 @@ impl<'a> FlatFrame<'a> {
         }
         let mut index = first_backdrop;
         loop {
-            let batch_end = backdrop_batch_end(&pass.draws, index, pass.size);
+            let batch_end = backdrop_batch_end(&pass.draws, index);
             let next_backdrop = pass.draws[batch_end..]
                 .iter()
                 .position(Draw::reads_backdrop)
@@ -1263,7 +1281,7 @@ impl<'a> FlatFrame<'a> {
             .filter_map(Draw::material)
             .filter(|m| m.pyramid_levels > 0);
         if let Some(material) = glass.clone().max_by_key(|m| m.pyramid_levels) {
-            let bounds = glass.map(|m| m.copy_bounds).reduce(rect_union).unwrap();
+            let bounds = footprints(glass.map(|m| m.copy_bounds));
             let pyramid = self.glass_pyramid(encoder, level, backdrop, material, bounds);
             for (draw, target) in batch.iter().zip(&mut filtered) {
                 if draw.material().is_some_and(|m| m.pyramid_levels > 0) {
@@ -1472,7 +1490,7 @@ impl<'a> FlatFrame<'a> {
         level: usize,
         backdrop: &scratch::Target,
         material: &Prepared,
-        [x, y, width, height]: [u32; 4],
+        bounds: impl Iterator<Item = [u32; 4]> + Clone,
     ) -> Arc<scratch::Target> {
         let gpu = self.renderer;
         let size = [backdrop.texture.width(), backdrop.texture.height()];
@@ -1493,8 +1511,6 @@ impl<'a> FlatFrame<'a> {
                 let end = if end == size[axis] { padded[axis] } else { end };
                 (start / step, end.div_ceil(step) - start / step)
             };
-            let (left, w) = span(x, width, 0);
-            let (top, h) = span(y, height, 1);
             let binding = gpu
                 .materials
                 .bind(&gpu.device, Some(source), None, material);
@@ -1502,18 +1518,24 @@ impl<'a> FlatFrame<'a> {
                 encoder,
                 target,
                 None,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                // Only the padded footprint is sampled. Preserve untouched tiles
+                // instead of clearing the window-sized mip for each control.
+                wgpu::LoadOp::Load,
                 wgpu::StoreOp::Store,
             );
             pass.set_pipeline(self.blur_pipeline());
-            pass.set_scissor_rect(left, top, w, h);
             pass.set_bind_group(
                 blur_bindings::SOURCE_GROUP,
                 binding.as_ref(),
                 &[material.offset],
             );
             let stage = if mip == 0 { 2 } else { 3 };
-            pass.draw(0..3, stage..stage + 1);
+            for [x, y, width, height] in bounds.clone() {
+                let (left, w) = span(x, width, 0);
+                let (top, h) = span(y, height, 1);
+                pass.set_scissor_rect(left, top, w, h);
+                pass.draw(0..3, stage..stage + 1);
+            }
             source = target;
         }
         pyramid
@@ -1687,17 +1709,16 @@ impl<'a> FlatFrame<'a> {
     }
 }
 
-fn can_batch_backdrop(existing: &[Draw], candidate: &Draw, pass_size: [u32; 2]) -> bool {
+fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
     if candidate.backdrop_bounds().is_none() {
         return false;
     }
-    let cand_copy = candidate.backdrop_copy_bounds(pass_size);
+    let cand_copy = candidate.backdrop_copy_bounds();
     let cand_blur = candidate.material().and_then(|m| m.blur.as_ref());
     for prev in existing {
         // A nearby material can refract a preceding draw even when their
         // visible edges are disjoint. Only share snapshots outside its input.
-        let written = prev.backdrop_bounds().unwrap_or(prev.screen_bounds);
-        if rects_overlap(written, cand_copy) {
+        if rects_overlap(prev.screen_bounds, cand_copy) {
             return false;
         }
         if let (Some(a), Some(b)) = (prev.material().and_then(|m| m.blur.as_ref()), cand_blur)
@@ -1711,7 +1732,7 @@ fn can_batch_backdrop(existing: &[Draw], candidate: &Draw, pass_size: [u32; 2]) 
     true
 }
 
-fn backdrop_batch_end(draws: &[Draw], start: usize, pass_size: [u32; 2]) -> usize {
+fn backdrop_batch_end(draws: &[Draw], start: usize) -> usize {
     if draws[start].backdrop_bounds().is_none() {
         return start + 1;
     }
@@ -1719,7 +1740,7 @@ fn backdrop_batch_end(draws: &[Draw], start: usize, pass_size: [u32; 2]) -> usiz
     let mut end = start + 1;
     while end < draws.len() {
         if draws[end].reads_backdrop() {
-            if !can_batch_backdrop(&draws[start..end], &draws[end], pass_size) {
+            if !can_batch_backdrop(&draws[start..end], &draws[end]) {
                 break;
             }
             last_backdrop = end;

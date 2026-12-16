@@ -60,8 +60,12 @@ impl SurfacePresenter {
 
     /// Limit queued frames for interactive surfaces.
     pub fn with_low_latency(mut self) -> Self {
-        self.configuration.desired_maximum_frame_latency = 1;
-        self.configured = false;
+        // With two Metal drawables, acquisition can block for an extra
+        // refresh after presentation. Keep FIFO's default queue on macOS.
+        if !cfg!(target_os = "macos") {
+            self.configuration.desired_maximum_frame_latency = 1;
+            self.configured = false;
+        }
         self
     }
 

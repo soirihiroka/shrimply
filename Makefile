@@ -487,9 +487,8 @@ android-deps: android-toolchain
 	python3 packaging/android-native.py --ndk "$(ANDROID_NDK_HOME)" --cache "$(CARGO_TARGET_DIR)/android-native" --abi $(ANDROID_ABI) --profile $(ANDROID_PROFILE) --jobs $(or $(CARGO_BUILD_JOBS),4)
 	ln -sfn "$(ANDROID_MEDIA_PREFIX)/lib/pkgconfig" "$(ANDROID_MEDIA_PREFIX)/../pkgconfig-$$(cat '$(ANDROID_MEDIA_PREFIX)/../build.sha256')"
 
-# Keep the demo and Nori debuggable. Optimize the driver and font kernels
-# used on the frame thread, like the existing dev overrides for Ika and Parley.
-NORI_DEMO_KERNELS := wgpu-core wgpu-hal ika ika-fonts fontique harfrust skrifa read-fonts ab_glyph_rasterizer
+# Additional Android demo kernels beyond the workspace dev overrides.
+NORI_DEMO_KERNELS := ika ika-fonts fontique ab_glyph_rasterizer
 .PHONY: nori-demo-android nori-demo-install
 nori-demo-android: android-toolchain prepare-winit
 	$(ANDROID_ENV) $(CARGO) build --locked -p nori-components --example nori_demo --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release,$(foreach pkg,$(NORI_DEMO_KERNELS),--config profile.dev.package.$(pkg).opt-level=2))

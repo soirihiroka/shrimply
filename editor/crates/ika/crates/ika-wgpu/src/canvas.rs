@@ -107,13 +107,13 @@ impl CoverageBatch {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct SubpixelFill {
     pub(crate) background: [f32; 3],
     pub(crate) axis: Vec2,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PreparedFill {
     pub(crate) edges: Arc<Vec<[f32; 4]>>,
     pub(crate) even_odd: bool,
@@ -200,7 +200,7 @@ impl GlyphMask {
 }
 
 /// A repeating single-channel coverage map for a tinted path.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct AlphaPattern {
     pub revision: u64,
     pub size: [u32; 2],
@@ -297,6 +297,71 @@ pub(crate) enum DrawKind {
 }
 
 impl Item {
+    // An immutable tile identity can still refer to a live texture or video.
+    fn cacheable(&self, remaining: &mut usize) -> bool {
+        match self {
+            Self::Draw(
+                _,
+                DrawKind::Solid
+                | DrawKind::Image(..)
+                | DrawKind::AlphaPattern(..)
+                | DrawKind::GlyphMask(..)
+                | DrawKind::Material(..),
+            ) => true,
+            Self::Draw(_, DrawKind::Tile(tile, _, sampling)) => {
+                if sampling.is_retained() {
+                    let [w, h] = tile.list.size;
+                    let pixels = (w as usize).saturating_mul(h as usize);
+                    if pixels > *remaining {
+                        return false;
+                    }
+                    *remaining -= pixels;
+                }
+                tile.list
+                    .items()
+                    .iter()
+                    .all(|item| item.cacheable(remaining))
+            }
+            Self::Layer(children, _, _, effect) => {
+                !effect.is_filter()
+                    && children
+                        .as_ref()
+                        .borrow()
+                        .iter()
+                        .all(|item| item.cacheable(remaining))
+            }
+            _ => false,
+        }
+    }
+
+    fn same_draw(&self, other: &Self) -> bool {
+        let (Self::Draw(a, lhs), Self::Draw(b, rhs)) = (self, other) else {
+            return false;
+        };
+        let same_content = match (lhs, rhs) {
+            (DrawKind::Solid, DrawKind::Solid) => true,
+            (DrawKind::AlphaPattern(x), DrawKind::AlphaPattern(y)) => x == y,
+            (DrawKind::Image(x, u), DrawKind::Image(y, v)) => x.revision == y.revision && u == v,
+            (DrawKind::GlyphMask(x, u), DrawKind::GlyphMask(y, v)) => {
+                x.revision == y.revision && u == v
+            }
+            (DrawKind::Tile(x, u, r), DrawKind::Tile(y, v, s)) => x == y && u == v && r == s,
+            (DrawKind::Material(x, u), DrawKind::Material(y, v)) => x == y && u == v,
+            _ => false,
+        };
+        same_content
+            && a.transform == b.transform
+            && a.bounds == b.bounds
+            && a.opacity == b.opacity
+            && a.brush == b.brush
+            && a.clips == b.clips
+            && a.normal == b.normal
+            && a.depth == b.depth
+            && a.outline == b.outline
+            && (Arc::ptr_eq(&a.mesh, &b.mesh)
+                || (a.mesh.indices == b.mesh.indices && a.mesh.vertices == b.mesh.vertices))
+    }
+
     // Retain the display list, not the backdrop it sampled on a previous frame.
     // Map device-space clips and filter regions along with the recorded geometry.
     fn placed(&self, size: [u32; 2], state: &DrawingState, inverse: Affine2) -> Option<Self> {
@@ -678,6 +743,12 @@ impl Canvas {
             region,
         }) = scope.layer
         {
+            // The first frame of a fade still lays out its children, but a
+            // transparent source-over group has no effect on the destination.
+            if opacity == 0. && effect.is_normal() && mask.is_none() {
+                recording.items.truncate(start);
+                return;
+            }
             if let Some(mask) = mask {
                 recording.items.push(*mask);
             }
@@ -953,6 +1024,72 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Reuse the complete background behind a modal only when its draw
+    /// commands match. The clear belongs inside the tile for glass refraction.
+    pub fn retain_background(
+        &self,
+        cache: &mut Option<VectorTile>,
+        clear: Color,
+        format: wgpu::TextureFormat,
+    ) {
+        let mut scene = self.recording.borrow_mut();
+        let [w, h] = self.size;
+        let area = (w as usize).saturating_mul(h as usize);
+        // Leave the other half of the retained frame budget for the modal.
+        let bytes = crate::wgpu_util::gpu_cache_budget().retained_layers_bytes;
+        let limit = TileSampling::FRAME_PIXEL_LIMIT
+            .min(bytes / format.block_copy_size(None).unwrap_or(4) as usize);
+        if area == 0
+            || area > limit
+            || !(clear.a == 0. || clear.a == 1.)
+            || self.work_limit.is_some()
+            || scene.scopes.iter().any(|s| s.layer.is_some())
+            || scene.error.is_some()
+        {
+            *cache = None;
+            return;
+        }
+        let rect = draw::rect([0., 0., w as f32, h as f32]);
+        let mut parent = Self::new(self.size);
+        parent.rect(rect, Corners::Round(0.), clear);
+        let items = &mut parent.recording.get_mut().items;
+        let hit = cache.as_ref().is_some_and(|tile| {
+            let previous = tile.list.items();
+            tile.list.size == self.size
+                && items.len() + scene.items.len() == previous.len()
+                && items
+                    .iter()
+                    .chain(&scene.items)
+                    .zip(previous)
+                    .all(|(a, b)| a.same_draw(b))
+        });
+        if !hit {
+            // Only root draws have a content comparison. Check nested resources
+            // once per new tile, before allowing reuse by identity.
+            let mut remaining = limit - area;
+            if !scene
+                .items
+                .iter()
+                .all(|item| matches!(item, Item::Draw(..)) && item.cacheable(&mut remaining))
+            {
+                *cache = None;
+                return;
+            }
+            items.append(&mut scene.items);
+            *cache = Some(parent.into_tile_replacing(cache.as_ref()));
+        }
+        let tile = cache.as_ref().unwrap();
+        let mut layer = Self::new(self.size);
+        layer.image_quad(rect, 1., |g| {
+            Item::Draw(
+                g,
+                DrawKind::Tile(tile.clone(), None, TileSampling::Retained),
+            )
+        });
+        scene.items.clear();
+        scene.items.append(&mut layer.recording.get_mut().items);
     }
 
     /// Finish an independent recording. Tile pixels are produced on the destination device.
