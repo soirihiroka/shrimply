@@ -1,5 +1,7 @@
 mod animation;
 mod math;
+mod transform;
+pub use transform::Transforms;
 
 use animation::Channels;
 pub use animation::{Animation, Cel, Opacity, Raster};
@@ -9,15 +11,12 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 use std::sync::{Arc, Mutex};
 
 use half::f16;
+use ika_compositing::layers::{LayerPixels, RgbaTiles, TILE_EDGE, validate_canvas};
 use moxcms::{ColorProfile, Layout, TransformOptions};
-use panko::{I64Vec2, IVec2, UVec2};
+use panko::IVec2;
 use roxmltree::Node as Element;
 use shrimply_asset::ReadSeek;
 use zip::ZipArchive;
-
-const TILE_WIDTH: usize = 64;
-const TILE_HEIGHT: usize = 64;
-const MAX_CANVAS_PIXELS: usize = 268_435_456;
 
 pub struct Document {
     pub width: u32,
@@ -34,12 +33,12 @@ pub struct Layer {
     pub content: LayerContent,
     pub visible: bool,
     pub opacity: Opacity,
+    pub transforms: Transforms,
     pub blend_mode: String,
 }
 
 pub enum LayerContent {
-    Rgba(Vec<u8>),
-    Krita(Box<Raster>),
+    Paint(Box<Raster>),
     Svg(Option<Arc<ika::svg::Svg>>),
 }
 
@@ -49,6 +48,7 @@ pub struct Group {
     pub parent: Option<u32>,
     pub visible: bool,
     pub opacity: Opacity,
+    pub transforms: Transforms,
 }
 
 #[derive(Clone, Copy)]
@@ -162,11 +162,7 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
         .ok_or("Krita document has no image")?;
     let width = number(image, "width")?;
     let height = number(image, "height")?;
-    let size = UVec2::new(width, height);
-    (width as usize)
-        .checked_mul(height as usize)
-        .filter(|pixels| (1..=MAX_CANVAS_PIXELS).contains(pixels))
-        .ok_or_else(|| format!("invalid Krita canvas {width}x{height}"))?;
+    validate_canvas(width, height)?;
     let name = required(image, "name")?;
     let directory = format!("{name}/layers");
     let document_profile = read_optional_entry(&mut archive, &format!("{name}/annotations/icc"))?;
@@ -182,7 +178,9 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
         }
         let parent = node.ancestors().find_map(|n| parents.get(&n.id()).copied());
         let name = required(node, "name")?.to_owned();
-        let visible = !matches!(node.attribute("visible"), Some("0" | "false"));
+        let visible = is_visible(node);
+        let transforms = Transforms::read(&mut archive, &directory, node)?;
+        last_key = last_key.max(transforms.last_key());
         let channels = Channels::read(&mut archive, &directory, node)?;
         last_key = last_key.max(channels.last_key());
         let opacity = channels.opacity;
@@ -195,6 +193,7 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
                 parent,
                 visible,
                 opacity,
+                transforms,
             });
             nodes.push(Node::Group(id));
             continue;
@@ -222,9 +221,8 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
             if frames.is_empty() {
                 frames.insert(0, Cel::new(&archive, &base, position(node)?)?);
             }
-            LayerContent::Krita(Box::new(Raster {
+            LayerContent::Paint(Box::new(Raster {
                 archive: shared.clone(),
-                size,
                 spec,
                 transform,
                 frames,
@@ -237,6 +235,7 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
             content,
             visible,
             opacity,
+            transforms,
             blend_mode: node.attribute("compositeop").unwrap_or("normal").to_owned(),
         });
     }
@@ -299,6 +298,10 @@ fn number<T: std::str::FromStr>(node: Element<'_, '_>, key: &str) -> Result<T, S
         .map_err(|_| format!("invalid Krita {key} attribute"))
 }
 
+fn is_visible(node: Element<'_, '_>) -> bool {
+    !matches!(node.attribute("visible"), Some("0" | "false"))
+}
+
 fn position(node: Element<'_, '_>) -> Result<IVec2, String> {
     let coordinate = |key| {
         node.attribute(key)
@@ -313,12 +316,11 @@ fn decode_tiles(
     raster: &Raster,
     offset: IVec2,
     default_pixel: &[u8],
-) -> Result<Vec<u8>, String> {
-    let size = raster.size;
+) -> Result<LayerPixels, String> {
     let pixel_size = raster.spec.pixel_size();
     read_header(&mut cursor, "VERSION", Some("2"))?;
-    read_header(&mut cursor, "TILEWIDTH", Some(&TILE_WIDTH.to_string()))?;
-    read_header(&mut cursor, "TILEHEIGHT", Some(&TILE_HEIGHT.to_string()))?;
+    read_header(&mut cursor, "TILEWIDTH", Some(&TILE_EDGE.to_string()))?;
+    read_header(&mut cursor, "TILEHEIGHT", Some(&TILE_EDGE.to_string()))?;
     read_header(&mut cursor, "PIXELSIZE", Some(&pixel_size.to_string()))?;
     let tile_count = read_header(&mut cursor, "DATA", None)?
         .parse::<usize>()
@@ -327,14 +329,8 @@ fn decode_tiles(
     // second canvas in the source color space, even for 32-bit float layers.
     let mut background = [0; 4];
     raster.convert(default_pixel, &mut background)?;
-    let pixels = size.x as usize * size.y as usize;
-    let mut canvas = if background == [0; 4] {
-        vec![0; pixels * 4]
-    } else {
-        background.repeat(pixels)
-    };
-    let mut rgba = vec![0; TILE_WIDTH * TILE_HEIGHT * 4];
-    let tile_bytes = TILE_WIDTH * TILE_HEIGHT * pixel_size;
+    let mut tiles = RgbaTiles::new(tile_count, background)?;
+    let tile_bytes = TILE_EDGE * TILE_EDGE * pixel_size;
     let mut header = String::new();
     let mut payload = Vec::new();
     let mut tile = vec![0; tile_bytes];
@@ -383,18 +379,12 @@ fn decode_tiles(
             }
             flag => return Err(format!("unknown Krita tile compression flag {flag}")),
         };
-        raster.convert(tile_slice, &mut rgba)?;
-        copy_tile(
-            &mut canvas,
-            size,
-            tile_position.as_i64vec2() + offset.as_i64vec2(),
-            &rgba,
-        );
+        raster.convert(tile_slice, tiles.push(tile_position)?)?;
     }
     if !cursor.fill_buf().map_err(|e| e.to_string())?.is_empty() {
         return Err("trailing Krita tile data".into());
     }
-    Ok(canvas)
+    tiles.finish(offset)
 }
 
 fn read_header(
@@ -425,25 +415,6 @@ fn delinearize_into(linear: &[u8], pixel_size: usize, out: &mut [u8]) {
         for byte in 0..pixel_size {
             out[pixel * pixel_size + byte] = linear[byte * stride + pixel];
         }
-    }
-}
-
-fn copy_tile(canvas: &mut [u8], canvas_size: UVec2, tile_position: I64Vec2, tile: &[u8]) {
-    let x_start = (-tile_position.x).clamp(0, TILE_WIDTH as i64) as usize;
-    let x_end = (i64::from(canvas_size.x) - tile_position.x).clamp(0, TILE_WIDTH as i64) as usize;
-    if x_start >= x_end {
-        return;
-    }
-    let copy_bytes = (x_end - x_start) * 4;
-    let dst_x = (tile_position.x + x_start as i64) as usize;
-    for row in 0..TILE_HEIGHT {
-        let y = tile_position.y + row as i64;
-        if !(0..i64::from(canvas_size.y)).contains(&y) {
-            continue;
-        }
-        let src = (row * TILE_WIDTH + x_start) * 4;
-        let dst = (y as usize * canvas_size.x as usize + dst_x) * 4;
-        canvas[dst..dst + copy_bytes].copy_from_slice(&tile[src..src + copy_bytes]);
     }
 }
 

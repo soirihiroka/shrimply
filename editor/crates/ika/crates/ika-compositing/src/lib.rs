@@ -10,6 +10,7 @@ pub mod wgpu_util;
 pub use gpu::{Compositor, PixelPipeline};
 
 pub mod grading;
+pub mod layers;
 pub use grading::{
     ColorGradingGamut, ColorGradingSpec, ColorGradingTransfer, CubeLut, kelvin_tint_relative_gains,
     load_lut_cached, read_braw_grading_lut,

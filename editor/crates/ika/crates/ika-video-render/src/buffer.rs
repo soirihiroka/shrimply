@@ -31,7 +31,7 @@ impl Buffer {
     }
 
     pub(crate) fn allocate(device: &Arc<Device>, length: usize) -> Result<Self, String> {
-        let raw = device.acquire_buffer(length as u64);
+        let raw = device.acquire_buffer(length as u64)?;
         Ok(Self::from_raw(device, raw, length))
     }
 
@@ -39,7 +39,7 @@ impl Buffer {
         if bytes.is_empty() {
             return Self::allocate(device, 0);
         }
-        let raw = device.acquire_buffer(bytes.len() as u64);
+        let raw = device.acquire_buffer(bytes.len() as u64)?;
         write_buffer_padded(&device.queue, &raw.raw, 0, bytes);
         Ok(Self::from_raw(device, raw, bytes.len()))
     }

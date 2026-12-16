@@ -51,21 +51,8 @@ Các khối đặc và lưới có chỉ số được đổ bóng theo mặc đ
 Đặt `opaque = true` trên một `Mesh3D` có fragment shader hoặc màu tô luôn xuất ra
 màu đục hoàn toàn để WebGPU có thể bỏ qua lượt xử lý trong suốt.
 
-```ebi-demo-open
-fn stretch(ctx: VertexContext): List<Length, 3> {
-    let p = ctx.position
-    return [p[0], p[1], p[2] * 1.4]
-}
-
-fn shade(ctx: FragmentContext): Color {
-    let light = 0.25 + 0.75 * max(0, ctx.normal[0] * 0.6 + ctx.normal[2] * 0.8)
-    return Rgb(0.3 * light, 0.7 * light, light)
-}
-
-let ball = Sphere(radius=54pt, smooth=true)
-<Scene3D>
-    {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
-</Scene3D>
+```ebi-scene
+../scenes/mesh_ball.ebi
 ```
 
 ### Đại dương chuyển động

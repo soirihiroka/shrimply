@@ -1,5 +1,5 @@
 use super::*;
-use crate::math::{Interpolation, OpacityKey};
+use crate::math::{Interpolation, ScalarKey};
 use panko_core::{Fraction, Time};
 use std::collections::BTreeMap;
 
@@ -93,7 +93,6 @@ impl Cel {
 
 pub struct Raster {
     pub(super) archive: Arc<Mutex<Archive>>,
-    pub(super) size: UVec2,
     pub(super) spec: PixelSpec,
     pub(super) transform: Option<Arc<moxcms::Transform8BitExecutor>>,
     pub(super) frames: BTreeMap<u32, Cel>,
@@ -104,7 +103,7 @@ impl Raster {
         self.frames.range(..=frame).next_back().map(|(_, cel)| *cel)
     }
 
-    pub fn decode(&self, cel: Cel) -> Result<Vec<u8>, String> {
+    pub fn decode(&self, cel: Cel) -> Result<LayerPixels, String> {
         let mut archive = self.archive.lock().expect("Krita archive lock poisoned");
         let mut default_pixel = vec![0; self.spec.pixel_size()];
         if let Some(index) = cel.default_pixel {
@@ -122,7 +121,7 @@ impl Raster {
 
 pub struct Opacity {
     base: u8,
-    keys: BTreeMap<u32, OpacityKey>,
+    keys: Curve,
 }
 
 impl From<u8> for Opacity {
@@ -136,21 +135,49 @@ impl From<u8> for Opacity {
 
 impl Opacity {
     pub fn at(&self, frame: u32) -> u8 {
-        let Some((&start, key)) = self.keys.range(..=frame).next_back() else {
-            return self
-                .keys
-                .first_key_value()
-                .map_or(self.base, |(_, key)| math::opacity(key.value));
-        };
-        let next = self.keys.range(frame..).next();
-        let value = match next {
-            Some((&end, next)) if start < frame => {
-                key.interpolate(next, frame - start, end - start)
-            }
-            _ => key.value,
-        };
-        math::opacity(value)
+        sample(&self.keys, frame).map_or(self.base, math::opacity)
     }
+}
+
+pub(super) type Curve = BTreeMap<u32, ScalarKey>;
+
+pub(super) fn sample(keys: &Curve, frame: u32) -> Option<f32> {
+    let Some((&start, key)) = keys.range(..=frame).next_back() else {
+        return keys.first_key_value().map(|(_, key)| key.value);
+    };
+    Some(match keys.range(frame..).next() {
+        Some((&end, next)) if start < frame => key.interpolate(next, frame - start, end - start),
+        _ => key.value,
+    })
+}
+
+pub(super) fn read_channels(
+    archive: &mut Archive,
+    directory: &str,
+    node: Element<'_, '_>,
+    mut visit: impl FnMut(&Archive, &str, Element<'_, '_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(file) = node.attribute("keyframes") else {
+        return Ok(());
+    };
+    let bytes = read_entry(archive, &format!("{directory}/{file}"))?;
+    let doc = xml(&bytes)?;
+    for channel in doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("channel"))
+    {
+        visit(archive, required(channel, "name")?, channel)?;
+    }
+    Ok(())
+}
+
+pub(super) fn read_curve(channel: Element<'_, '_>) -> Result<Curve, String> {
+    channel
+        .children()
+        .filter(|n| n.has_tag_name("keyframe"))
+        .map(|key| Ok((number(key, "time")?, scalar_key(key)?)))
+        .collect()
 }
 
 pub(super) struct Channels {
@@ -181,23 +208,13 @@ impl Channels {
             opacity: base.into(),
             content: BTreeMap::new(),
         };
-        let Some(file) = node.attribute("keyframes") else {
-            return Ok(result);
-        };
-        let bytes = read_entry(archive, &format!("{directory}/{file}"))?;
-        let doc = xml(&bytes)?;
-        // A repeated filename is a clone of the original cel, including its offset.
-        let mut cels = HashMap::new();
-        for channel in doc
-            .root_element()
-            .children()
-            .filter(|n| n.has_tag_name("channel"))
-        {
-            let name = required(channel, "name")?;
-            for key in channel.children().filter(|n| n.has_tag_name("keyframe")) {
-                let time = number(key, "time")?;
-                match name {
-                    "content" => {
+        read_channels(archive, directory, node, |archive, name, channel| {
+            match name {
+                "content" => {
+                    // Clones share the original cel, including its offset.
+                    let mut cels = HashMap::new();
+                    for key in channel.children().filter(|n| n.has_tag_name("keyframe")) {
+                        let time = number(key, "time")?;
                         let file = required(key, "frame")?;
                         let cel = match cels.entry(file) {
                             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
@@ -214,18 +231,22 @@ impl Channels {
                         };
                         result.content.insert(time, cel);
                     }
-                    "opacity" => {
-                        result.opacity.keys.insert(time, opacity_key(key)?);
-                    }
-                    _ => {}
                 }
+                "opacity" => {
+                    result.opacity.keys = read_curve(channel)?;
+                    for key in result.opacity.keys.values_mut() {
+                        key.value = key.value.clamp(0., 100.);
+                    }
+                }
+                _ => {}
             }
-        }
+            Ok(())
+        })?;
         Ok(result)
     }
 }
 
-fn opacity_key(key: Element<'_, '_>) -> Result<OpacityKey, String> {
+fn scalar_key(key: Element<'_, '_>) -> Result<ScalarKey, String> {
     let tangent = |name: &str| {
         let Some(n) = key.children().find(|n| n.has_tag_name(name)) else {
             return Ok::<_, String>(panko::Vec2::ZERO);
@@ -244,10 +265,10 @@ fn opacity_key(key: Element<'_, '_>) -> Result<OpacityKey, String> {
     let left = tangent("leftTangent")?;
     let right = tangent("rightTangent")?;
     if !value.is_finite() || !left.is_finite() || !right.is_finite() {
-        return Err("invalid Krita opacity keyframe".into());
+        return Err("invalid Krita scalar keyframe".into());
     }
-    Ok(OpacityKey {
-        value: value.clamp(0., 100.),
+    Ok(ScalarKey {
+        value,
         interpolation,
         left,
         right,

@@ -66,9 +66,13 @@ between **Video** and **Single Frame**. Single Frame shows the frame displayed
 when you saved the file in Krita. Switching modes keeps the clip length and
 layer visibility edits.
 
-Shrimply reads paint-layer drawings, including held and cloned frames, and
-opacity keyframes on layers and groups. Transform masks and embedded audio
-are outside the scope of this importer.
+Shrimply reads held and cloned drawings, opacity keyframes, and animated
+Free Transform masks on layers and groups. A transform mask can pan, scale,
+rotate, or shear a drawing without changing its pixels. Single Frame applies
+the mask at the saved frame. Video follows the keyframes over time.
+
+Krita audio links are ignored. To include a soundtrack, import the audio
+file separately. Warp, cage, liquify, and mesh masks are unsupported.
 
 ### Ebi clips
 

@@ -1,4 +1,4 @@
-use panko::Vec2;
+use panko::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3};
 
 pub(super) enum Interpolation {
     Constant,
@@ -6,7 +6,7 @@ pub(super) enum Interpolation {
     Bezier,
 }
 
-pub(super) struct OpacityKey {
+pub(super) struct ScalarKey {
     pub value: f32,
     pub interpolation: Interpolation,
     pub left: Vec2,
@@ -17,7 +17,7 @@ pub(super) fn opacity(percent: f32) -> u8 {
     (percent * f32::from(u8::MAX) / 100.) as u8
 }
 
-impl OpacityKey {
+impl ScalarKey {
     pub fn interpolate(&self, next: &Self, elapsed: u32, span: u32) -> f32 {
         let span = span as f32;
         let x = elapsed as f32;
@@ -56,4 +56,41 @@ impl OpacityKey {
             }
         }
     }
+}
+
+// KisTransformUtils::MatricesPack, in column-vector order.
+pub(super) fn transform(
+    [x, y, sx, sy, hx, hy, rx, ry, rz]: [f32; 9],
+    original: Vec2,
+    pivot: Vec2,
+    camera_z: f32,
+    perspective: Option<Mat3>,
+) -> Mat3 {
+    let projection = perspective.unwrap_or_else(|| {
+        let rotation =
+            Mat3::from_mat4(Mat4::from_quat(Quat::from_euler(EulerRot::XYZ, rx, ry, rz)));
+        let depth = if camera_z == 0. {
+            0.
+        } else {
+            -camera_z.recip()
+        };
+        let project = |axis: Vec3| axis.truncate().extend(axis.z * depth);
+        Mat3::from_cols(project(rotation.x_axis), project(rotation.y_axis), Vec3::Z)
+    });
+    // Krita applies horizontal and vertical shear in two successive steps.
+    let shear = Mat3::from_cols(
+        Vec3::new(1., hy, 0.),
+        Vec3::new(hx, 1. + hx * hy, 0.),
+        Vec3::Z,
+    );
+    let linear = projection * shear * Mat3::from_scale(Vec2::new(sx, sy));
+    let mut center = Vec2::new(x, y);
+    if pivot != Vec2::ZERO {
+        // Animated positions have the untransformed pivot offset subtracted on disk.
+        let mapped = linear * pivot.extend(1.);
+        center += pivot - mapped.truncate() / mapped.z;
+    }
+    // Krita's runPartialDst maps integer pixel centers. Ika uses half-integers.
+    let half = Vec2::splat(0.5);
+    Mat3::from_translation(center + half) * linear * Mat3::from_translation(-original - half)
 }

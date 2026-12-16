@@ -534,6 +534,7 @@ Color blend_rgb(Color source, Color destination, LayerBlendMode mode, bool clamp
 float layer_opacity(float alpha, float opacity, LayerBlendMode mode, uint seed, uint index) {
   alpha *= clamp(opacity, 0.0f, 1.0f);
   if (mode == LayerBlendMode::Dissolve) {
+    if (alpha <= 0.0f) return 0.0f;
     uint noise = seed ^ index * 0x9e3779b9u;
     noise ^= noise >> 16; noise *= 0x7feb352du;
     noise ^= noise >> 15; noise *= 0x846ca68bu;
@@ -567,6 +568,8 @@ float2 transform_point2(Mat3 t, float2 p) {
                 t.x_axis.y * p.x + (t.y_axis.y * p.y + t.z_axis.y));
 }
 
+// Avoid passing a matrix field by pointer in generated WGSL (Naga SPIR-V).
+[ForceInline]
 bool projective_point(Mat3 t, float2 p, out float2 result) {
   result = float2(0.0f);
   float d = t.x_axis.z * p.x + (t.y_axis.z * p.y + t.z_axis.z);

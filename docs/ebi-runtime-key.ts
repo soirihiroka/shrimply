@@ -12,6 +12,7 @@ export async function ebiRuntimeKey() {
     ...["2d", "animation", "compositing", "image", "layout", "wgpu"]
       .map((name) => "editor/crates/ika/crates/ika-" + name),
     "core/crates/ika-fonts",
+    "core/crates/model-macros",
     "editor/crates/ika-icons",
     "editor/crates/gpu/slang/slang-build",
     "editor/crates/nori",
@@ -23,6 +24,7 @@ export async function ebiRuntimeKey() {
     "core/crates/panko/crates/panko-interpolation",
     "core/crates/project-types",
     "core/crates/resource-pipeline",
+    "vendor/libcodec/shrimply-braw",
     "vendor/libcodec/shrimply-prores",
   ];
   const files = [
@@ -35,6 +37,7 @@ export async function ebiRuntimeKey() {
     "editor/crates/ebi/Makefile",
     "editor/crates/ebi/web/grammar-builtins.h",
     "editor/crates/ebi/web/wasm-cc",
+    "editor/crates/ebi/web/wasm.mk",
     "editor/crates/ika/crates/ika-video/Cargo.toml",
     "editor/crates/ika/crates/ika-video/Makefile",
     "editor/crates/ika/crates/ika-video/src/browser.rs",
@@ -47,7 +50,6 @@ export async function ebiRuntimeKey() {
     "vendor/libcodec/shrimply-decode/av1/grain.c",
     "vendor/libcodec/shrimply-decode/av1/src/grain.wgsl",
     "docs/ebi-runtime-key.ts",
-    "docs/ebi-web.ts",
     "docs/wasm-tools.ts",
     ...[
       "assets/icons/**/*.svg",

@@ -187,18 +187,9 @@ impl Frame {
                 let [w, h] = frame.image.size();
                 (w as usize).saturating_mul(h as usize).saturating_mul(4)
             }
-            Self::LayeredImage(frame) => frame.archive_bytes.saturating_add(
-                frame
-                    .document
-                    .layers
-                    .iter()
-                    .map(|layer| match &layer.content {
-                        shrimply_layered_image_loader::LayerContent::Rgba(bytes) => bytes.len(),
-                        shrimply_layered_image_loader::LayerContent::Svg(_)
-                        | shrimply_layered_image_loader::LayerContent::Krita(_) => 64 * 1024,
-                    })
-                    .sum(),
-            ),
+            Self::LayeredImage(frame) => frame
+                .archive_bytes
+                .saturating_add(frame.document.layers.len().saturating_mul(64 * 1024)),
             Self::Svg(_) => 64 * 1024,
             Self::Offline(error) => error.len(),
             Self::Loading(_) => 0,
@@ -860,7 +851,17 @@ fn prepare_still(
     let task = if source.kind == Kind::LayeredImage && !source.file.remote() {
         // Keep the seekable archive open. Only remote sources need a full download.
         queue::enqueue_cpu("Prepare layered image", move |_| {
-            layered_frame(&snapshot, &key.source_key, 0)
+            // PSD retains its compressed channel data. KRA keeps a seekable ZIP reader.
+            let retained = if snapshot
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("psd"))
+            {
+                snapshot.len() as usize
+            } else {
+                0
+            };
+            layered_frame(&snapshot, &key.source_key, retained)
         })
     } else {
         if source.file.has_bound_reader() && !source.file.remote() {

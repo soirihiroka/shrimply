@@ -71,6 +71,8 @@ pub fn rgba_params(
         motion_transform_offset: 0,
         motion_transform_count: 0,
         motion_sample_count: 0,
+        clipping_base: 0,
+        noise_seed: 0,
         opacity,
         blend_mode,
         sample_method,

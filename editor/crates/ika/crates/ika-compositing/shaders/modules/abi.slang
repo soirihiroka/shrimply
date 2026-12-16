@@ -27,17 +27,6 @@ struct CornerPinParams {
   float perspective;
 };
 
-struct LayerCompositeParams {
-  uint source_pitch;
-  uint clipping_base_pitch;
-  uint width;
-  float opacity;
-  float clipping_base_opacity;
-  uint noise_seed;
-  LayerBlendMode mode;
-  uint has_clipping_base;
-};
-
 enum DitheringPattern : uint {
   Bayer2x2,
   Bayer4x4,
@@ -208,12 +197,14 @@ enum TextureAddressMode : EnumStorage {
   MirrorRepeat,
   BlurredMirror,
   Stochastic,
+  DefaultPixel,
 };
 
 enum LayerKind : EnumStorage {
   Nv12,
   Rgba,
   RgbaOpaque,
+  RgbaTiles,
 };
 
 struct Nv12LayerParams {
@@ -229,6 +220,8 @@ struct Nv12LayerParams {
   uint motion_transform_offset;
   uint motion_transform_count;
   uint motion_sample_count;
+  uint clipping_base; // One-based layer index, zero disables clipping.
+  uint noise_seed;
   float opacity;
   LayerBlendMode blend_mode;
   VideoSampleMethod sample_method;

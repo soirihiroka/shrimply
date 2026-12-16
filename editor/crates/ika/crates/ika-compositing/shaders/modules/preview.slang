@@ -48,7 +48,24 @@ float load_chroma(StructuredBuffer<uint> uv_plane, Nv12LayerParams p, int x, int
     return 0.5f;
   return float(load_byte(uv_plane, sy * p.uv_pitch + sx * 2u + component)) / 255.0f;
 }
+// RgbaTiles stores a default pixel, tile edge, table offset and grid bounds.
+uint tiled_rgba(StructuredBuffer<uint> data, Nv12LayerParams p, int2 point) {
+  uint edge = data[1];
+  uint2 pos = uint2(point - int2(data[3], data[4]));
+  uint2 tile = pos / edge;
+  if (all(tile < uint2(data[5], data[6]))) {
+    uint address = data[data[2] + tile.y * data[5] + tile.x];
+    if (address != 0u)
+      return data[address + (pos.y % edge) * edge + pos.x % edge];
+  }
+  if (p.address_mode == TextureAddressMode::DefaultPixel ||
+      all(uint2(point) < uint2(p.source_width, p.source_height)))
+    return data[0];
+  return 0u;
+}
 Color load_rgba(StructuredBuffer<uint> rgba, Nv12LayerParams p, int x, int y) {
+  if (p.kind == LayerKind::RgbaTiles)
+    return color_premultiply(color_from_rgba(tiled_rgba(rgba, p, int2(x, y))));
   uint sx, sy;
   if (!address_index(x, p.source_width, p.crop.w, p.crop.y, p.address_mode, sx) ||
       !address_index(y, p.source_height, p.crop.x, p.crop.z, p.address_mode, sy))
@@ -793,35 +810,9 @@ Color sample_nv12_layer(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> u
   return from_bt709_ycbcr(sum.x, sum.y, sum.z, sum.w);
 }
 
-uint blend_pixel(uint source_value, uint destination_value, LayerBlendMode mode,
-                 float opacity, uint seed, uint index) {
-  Color source = color_from_rgba(source_value),
-        destination = color_from_rgba(destination_value);
-  float alpha = layer_opacity(source.a, opacity, mode, seed, index);
-  return color_to_rgba(blend_over(source, destination, mode, alpha, false));
-}
-
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void composite_layered_image_layer(uint3 id : SV_DispatchThreadID,
-                                   StructuredBuffer<uint> source_buf,
-                                   StructuredBuffer<uint> clipping_base_buf,
-                                   uniform LayerCompositeParams params,
-                                   RWStructuredBuffer<uint> output,
-                                   uniform BufferIndex output_count) {
-  uint i = id.x;
-  if (i >= output_count)
-    return;
-  uint column = i % params.width, row = i / params.width;
-  uint source = source_buf[row * (params.source_pitch / 4u) + column];
-  float clipping = 1.0f;
-  if (params.has_clipping_base != 0u)
-    clipping = color_from_rgba(clipping_base_buf[row * (params.clipping_base_pitch / 4u) + column]).a *
-               clamp(params.clipping_base_opacity, 0.0f, 1.0f);
-  output[i] = blend_pixel(source, output[i], params.mode,
-                          params.opacity * clipping, params.noise_seed, i);
-}
-
 bool layer_contains(Nv12LayerParams p, float2 source) {
+  // Stored tiles can extend beyond the original canvas.
+  if (p.kind == LayerKind::RgbaTiles && all(p.crop == 0.0f)) return true;
   float left = float(p.source_width) * p.crop.w,
         right = float(p.source_width) * (1.0f - p.crop.y),
         top = float(p.source_height) * p.crop.x,
@@ -1041,40 +1032,15 @@ float4 sample_rgba_filtered_fast(StructuredBuffer<uint> rgba, uint stride,
   return abs(total) > 0.000001f ? acc / total : float4(0.0f);
 }
 
-[shader("compute")][numthreads(16, 8, 1)]
-void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
-                          StructuredBuffer<uint> rgba,
-                          RWStructuredBuffer<uint> output,
-                          uniform Nv12LayerParams p,
-                          uniform uint width, uniform uint height,
-                          uniform uint output_stride,
-                          uniform uint dst_x, uniform uint dst_y,
-                          uniform uint origin_x, uniform uint origin_y,
-                          uniform uint clear_first, uniform uint background) {
-  if (id.x >= width || id.y >= height)
-    return;
-  uint ox = id.x + dst_x;
-  uint oy = id.y + dst_y;
-  uint idx = oy * output_stride + ox;
-  float canvas_x = float(ox + origin_x) + 0.5f;
-  float canvas_y = float(oy + origin_y) + 0.5f;
-  float2 source = float2(
-      p.inverse.x_axis.x * canvas_x + p.inverse.y_axis.x * canvas_y + p.inverse.z_axis.x,
-      p.inverse.x_axis.y * canvas_x + p.inverse.y_axis.y * canvas_y + p.inverse.z_axis.y);
+Color sample_rgba_fast(StructuredBuffer<uint> rgba, Nv12LayerParams p, float2 source) {
+  if (!layer_contains(p, source)) return color(0.0f, 0.0f, 0.0f, 0.0f);
+  if (p.kind == LayerKind::RgbaTiles)
+    return color_unpremultiply(sample_rgba_bilinear_p(rgba, p, source.x - 0.5f, source.y - 0.5f));
   float left = float(p.source_width) * p.crop.w,
         right = float(p.source_width) * (1.0f - p.crop.y),
         top = float(p.source_height) * p.crop.x,
         bottom = float(p.source_height) * (1.0f - p.crop.z);
   bool clamp_edge = p.address_mode == TextureAddressMode::ClampToEdge;
-  if (source.x < left - p.padding.w || source.y < top - p.padding.x ||
-      source.x >= right + p.padding.y || source.y >= bottom + p.padding.z ||
-      (!clamp_edge &&
-       (source.x < left || source.y < top || source.x >= right || source.y >= bottom))) {
-    if (clear_first != 0u)
-      output[idx] = background;
-    return;
-  }
-
   int max_x = int(max(p.source_width, 1u)) - 1;
   int max_y = int(max(p.source_height, 1u)) - 1;
   int first_x = clamp(int(ceil_f32(left - 0.5f)), 0, max_x);
@@ -1098,8 +1064,41 @@ void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
                                     first_x, last_x, first_y, last_y, clamp_edge);
   }
 
-  Color single = finish_rgba_sample(sum);
-  float alpha = single.a * p.opacity;
+  return finish_rgba_sample(sum);
+}
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
+                          StructuredBuffer<uint> rgba,
+                          StructuredBuffer<uint> clip_rgba,
+                          uniform int4 clip_rect, uniform uint clip_pitch,
+                          RWStructuredBuffer<uint> output,
+                          uniform Nv12LayerParams p,
+                          uniform uint width, uniform uint height,
+                          uniform uint output_stride,
+                          uniform uint dst_x, uniform uint dst_y,
+                          uniform uint origin_x, uniform uint origin_y,
+                          uniform uint clear_first, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  uint ox = id.x + dst_x;
+  uint oy = id.y + dst_y;
+  uint idx = oy * output_stride + ox;
+  float canvas_x = float(ox + origin_x) + 0.5f;
+  float canvas_y = float(oy + origin_y) + 0.5f;
+  float2 source;
+  Color single = color(0.0f, 0.0f, 0.0f, 0.0f);
+  if (projective_point(p.inverse, float2(canvas_x, canvas_y), source))
+    single = sample_rgba_fast(rgba, p, source);
+  float opacity = p.opacity;
+  if (p.clipping_base != 0u) {
+    int2 pos = int2(ox + origin_x, oy + origin_y) - clip_rect.xy;
+    if (any(uint2(pos) >= uint2(clip_rect.zw)))
+      opacity = 0.0f;
+    else
+      opacity *= color_from_rgba(clip_rgba[uint(pos.y) * (clip_pitch / 4u) + uint(pos.x)]).a;
+  }
+  float alpha = layer_opacity(single.a, opacity, p.blend_mode, p.noise_seed, idx);
   if (p.blend_mode == LayerBlendMode::Normal && alpha >= 1.0f) {
     output[idx] = color_to_rgba(color(single.r, single.g, single.b, 1.0f));
     return;

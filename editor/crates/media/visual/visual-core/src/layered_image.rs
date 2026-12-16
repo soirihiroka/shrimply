@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use hashbrown::HashMap;
+use panko::Mat3;
 use shrimply_layered_image_loader::LayeredImage;
 use shrimply_project_document::project::{CanvasSize, LayeredImageItem};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_bool};
 
-pub use shrimply_layered_image_loader::{Cel, LayerContent, LayerEntry};
+pub use shrimply_layered_image_loader::{Cel, DecodedLayer, LayerEntry, LayerLayout};
 
 use crate::generated::{GeneratedFrame, GeneratedVisual, Source, VectorOperation};
 
@@ -56,11 +57,8 @@ pub struct Prepared {
 
 pub struct Layer {
     pub source: usize,
-    pub cel: Option<Cel>,
-    pub clipping_base: Option<(usize, f32)>,
-    pub mode: shrimply_render_core::LayerBlendMode,
-    pub opacity: f32,
-    pub noise_seed: u32,
+    pub cel: Cel,
+    pub params: shrimply_render_core::Nv12LayerParams,
 }
 
 pub fn prepare(
@@ -82,16 +80,17 @@ pub fn prepare(
         .enumerate()
         .map(|(i, g)| (g.id, i))
         .collect();
-    let mut group_cache: HashMap<u32, (bool, f32)> = HashMap::with_capacity(document.groups.len());
+    let mut group_cache: HashMap<u32, (bool, f32, Mat3)> =
+        HashMap::with_capacity(document.groups.len());
     let mut chain = Vec::new();
     let mut resolve_group =
-        |parent: Option<u32>, expressions: &mut TransformExpressionCache| -> (bool, f32) {
+        |parent: Option<u32>, expressions: &mut TransformExpressionCache| -> (bool, f32, Mat3) {
             chain.clear();
             let mut cur = parent;
-            let (mut vis, mut op) = (true, 1.0_f32);
+            let (mut vis, mut op, mut matrix) = (true, 1.0_f32, Mat3::IDENTITY);
             while let Some(id) = cur {
                 if let Some(&cached) = group_cache.get(&id) {
-                    (vis, op) = cached;
+                    (vis, op, matrix) = cached;
                     break;
                 }
                 let Some(&idx) = group_idx.get(&id) else {
@@ -107,57 +106,72 @@ pub fn prepare(
                         .get(g.path.as_str())
                         .map_or(g.visible, |v| resolve_bool(v, evaluation, expressions));
                 op *= f32::from(g.opacity.at(frame)) / f32::from(u8::MAX);
-                group_cache.insert(id, (vis, op));
+                matrix = g.transforms.at(frame, matrix);
+                group_cache.insert(id, (vis, op, matrix));
             }
-            (vis, op)
+            (vis, op, matrix)
         };
 
     let mut layers = Vec::with_capacity(document.layers.len());
-    let mut clipping_base = None::<(Option<u32>, usize, f32)>;
+    let mut clipping_base = None::<(Option<u32>, usize)>;
     for (index, layer) in document.layers.iter().enumerate().rev() {
         let self_vis = overrides
             .get(layer.path.as_str())
             .map_or(layer.visible, |v| resolve_bool(v, evaluation, expressions));
-        let (parents_vis, parent_op) = if self_vis {
+        let (parents_vis, parent_op, parent_matrix) = if self_vis {
             resolve_group(layer.parent, expressions)
         } else {
-            (false, 1.0)
+            (false, 1.0, Mat3::IDENTITY)
         };
         let opacity = f32::from(layer.opacity.at(frame)) / f32::from(u8::MAX) * parent_op;
-        if !self_vis || !parents_vis || opacity == 0.0 {
-            if !layer.clipped {
-                clipping_base = None;
-            }
+        if !layer.clipped {
+            clipping_base = None;
+        }
+        if !parents_vis || opacity == 0.0 {
             continue;
         }
-        if !layer.clipped {
-            clipping_base = Some((layer.parent, index, opacity));
-        }
-        let clipped_to = layer
-            .clipped
-            .then_some(clipping_base)
-            .flatten()
-            .filter(|(parent, _, _)| *parent == layer.parent)
-            .map(|(_, idx, op)| (idx, op));
+        let clipped_to = clipping_base
+            .filter(|(parent, _)| *parent == layer.parent)
+            .map(|(_, idx)| idx);
         if layer.clipped && clipped_to.is_none() {
             continue;
         }
-        let cel = match &layer.content {
-            LayerContent::Krita(raster) => {
-                let Some(cel) = raster.cel_at(frame) else {
-                    continue;
-                };
-                Some(cel)
-            }
-            _ => None,
+        let Some(cel) = layer.cel_at(frame) else {
+            continue;
         };
+        let transform = layer.transforms.at(frame, parent_matrix);
+        let inverse = if transform == Mat3::IDENTITY {
+            transform
+        } else {
+            transform.inverse()
+        };
+        if !inverse.is_finite() {
+            // An animated scale can pass through zero.
+            continue;
+        }
+        if !layer.clipped {
+            clipping_base = Some((layer.parent, layers.len()));
+        }
+        let mut params = crate::raster_modifiers::rgba_params(
+            document.width,
+            document.height,
+            document.width,
+            inverse,
+            opacity,
+            layer.blend_mode,
+            shrimply_render_core::VideoSampleMethod::Bilinear,
+        );
+        // A paint device extends its default pixel indefinitely. A group
+        // transform instead moves the finite group projection.
+        if matches!(cel, Cel::Paint(_)) && parent_matrix == Mat3::IDENTITY {
+            params.address_mode = shrimply_render_core::TextureAddressMode::DefaultPixel;
+        }
+        params.noise_seed = (index as u32).wrapping_mul(LAYER_NOISE_MULTIPLIER);
+        params.clipping_base = clipped_to.map_or(0, |idx| idx as u32 + 1);
         layers.push(Layer {
             source: index,
             cel,
-            clipping_base: clipped_to,
-            mode: layer.blend_mode,
-            opacity,
-            noise_seed: (index as u32).wrapping_mul(LAYER_NOISE_MULTIPLIER),
+            params,
         });
     }
     Prepared {

@@ -2,9 +2,52 @@ use hashbrown::HashMap;
 
 use shrimply_asset::AssetSnapshot;
 
-use kra_parser::Opacity;
-pub use kra_parser::{Animation, Cel, LayerContent};
+pub use ika::compositing::layers::LayerLayout;
+use ika::compositing::layers::LayerPixels;
+pub use kra_parser::Animation;
+use kra_parser::{Opacity, Transforms};
 pub use shrimply_render_core::LayerBlendMode as BlendMode;
+use std::sync::Arc;
+
+enum LayerContent {
+    Psd(psd_parser::Raster),
+    Krita(kra_parser::LayerContent),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cel {
+    Still,
+    Paint(kra_parser::Cel),
+}
+
+pub enum DecodedLayer {
+    Pixels(LayerPixels),
+    Svg(Option<Arc<ika::svg::Svg>>),
+}
+
+impl ImageLayer {
+    pub fn cel_at(&self, frame: u32) -> Option<Cel> {
+        match &self.content {
+            LayerContent::Krita(kra_parser::LayerContent::Paint(raster)) => {
+                raster.cel_at(frame).map(Cel::Paint)
+            }
+            _ => Some(Cel::Still),
+        }
+    }
+
+    pub fn decode(&self, cel: Cel) -> Result<DecodedLayer, String> {
+        match (&self.content, cel) {
+            (LayerContent::Psd(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Krita(kra_parser::LayerContent::Paint(raster)), Cel::Paint(key)) => {
+                raster.decode(key).map(DecodedLayer::Pixels)
+            }
+            (LayerContent::Krita(kra_parser::LayerContent::Svg(svg)), Cel::Still) => {
+                Ok(DecodedLayer::Svg(svg.clone()))
+            }
+            _ => Err("cel does not belong to this layer".into()),
+        }
+    }
+}
 
 pub struct LayeredImage {
     pub width: u32,
@@ -19,9 +62,10 @@ pub struct ImageLayer {
     pub path: String,
     pub name: String,
     pub parent: Option<u32>,
-    pub content: LayerContent,
+    content: LayerContent,
     pub visible: bool,
     pub opacity: Opacity,
+    pub transforms: Transforms,
     pub blend_mode: BlendMode,
     pub clipped: bool,
 }
@@ -33,6 +77,7 @@ pub struct LayerGroup {
     pub parent: Option<u32>,
     pub visible: bool,
     pub opacity: Opacity,
+    pub transforms: Transforms,
 }
 
 #[derive(Clone, Debug)]
@@ -51,23 +96,24 @@ pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
         .and_then(|e| e.to_str())
         .ok_or_else(|| format!("{} has no file extension", asset.display()))?;
     macro_rules! map_groups {
-        ($groups:expr) => {
+        ($groups:expr, $g:ident => $transforms:expr) => {
             $groups
                 .into_iter()
-                .map(|g| LayerGroup {
-                    id: g.id,
+                .map(|$g| LayerGroup {
+                    id: $g.id,
                     path: String::new(),
-                    name: g.name,
-                    parent: g.parent,
-                    visible: g.visible,
-                    opacity: Opacity::from(g.opacity),
+                    name: $g.name,
+                    parent: $g.parent,
+                    visible: $g.visible,
+                    opacity: Opacity::from($g.opacity),
+                    transforms: $transforms,
                 })
                 .collect()
         };
     }
     let parsed = if extension.eq_ignore_ascii_case("psd") {
         psd_parser::parse(&snapshot.read()?).and_then(|doc| {
-            let groups = map_groups!(doc.groups);
+            let groups = map_groups!(doc.groups, g => Transforms::default());
             let layers = doc
                 .layers
                 .into_iter()
@@ -76,9 +122,10 @@ pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
                         path: String::new(),
                         name: l.name,
                         parent: l.parent,
-                        content: LayerContent::Rgba(l.rgba),
+                        content: LayerContent::Psd(l.raster),
                         visible: l.visible,
                         opacity: l.opacity.into(),
+                        transforms: Transforms::default(),
                         blend_mode: parse_blend_mode(&l.blend_mode, true)?,
                         clipped: l.clipped,
                     })
@@ -89,7 +136,7 @@ pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
     } else if extension.eq_ignore_ascii_case("kra") {
         kra_parser::parse_reader(snapshot.open_reader().map_err(|e| e.to_string())?).and_then(
             |doc| {
-                let groups = map_groups!(doc.groups);
+                let groups = map_groups!(doc.groups, g => g.transforms);
                 let layers = doc
                     .layers
                     .into_iter()
@@ -98,9 +145,10 @@ pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
                             path: String::new(),
                             name: l.name,
                             parent: l.parent,
-                            content: l.content,
+                            content: LayerContent::Krita(l.content),
                             visible: l.visible,
                             opacity: l.opacity,
+                            transforms: l.transforms,
                             blend_mode: parse_blend_mode(&l.blend_mode, false)?,
                             clipped: false,
                         })

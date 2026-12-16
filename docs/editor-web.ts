@@ -60,6 +60,7 @@ export async function editorRuntimeKey() {
   const files = listed.stdout.toString().split("\0").filter((path) =>
     path
     && !path.endsWith(".md")
+    && !/^editor\/crates\/ebi\/web\/.*\.(ts|html|css)$/.test(path)
     && !ignoredPrefixes.some((prefix) => path.startsWith(prefix))
     && existsSync(resolve(repository, path)),
   );

@@ -18,16 +18,17 @@ async function buildRuntime() {
     workspace,
     "Could not build the Ebi WebAssembly runtime",
   );
-
-  // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
-  for (const name of runtimes) await bundleLocal(name);
 }
 
 async function bundleLocal(name: string) {
   const local = join(pkg, "local-runtime.entry.js");
   const gzip = Buffer.from(await Bun.file(join(pkg, name + "_bg.wasm.gz")).bytes()).toString("base64");
+  // Base64 can push a Pages-sized gzip file over the 25 MiB limit. Split the
+  // encoded text evenly and reassemble it before decoding on file:// pages.
+  const split = gzip.length / 2;
+  await Bun.write(join(pkg, name + "_local.1.js"), `window.ebiLocal.gzip += ${JSON.stringify(gzip.slice(split))};`);
   await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font } from "./${name}.js";
-window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font, gzip: ${JSON.stringify(gzip)} };`);
+window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font, gzip: ${JSON.stringify(gzip.slice(0, split))} };`);
   try {
     const localBuild = await Bun.build({
       entrypoints: [local],
@@ -47,12 +48,14 @@ window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, con
 const stampPath = join(pkg, "runtime-key");
 const stamp = Bun.file(stampPath);
 const key = await ebiRuntimeKey();
-export const bindings = [
-  ...runtimes.flatMap((name) => [name + ".js", name + "_bg.wasm.gz", name + "_local.js"]),
-  "ebi_web_bg.wasm", // Synchronous prerendering during the docs build.
-  "ika-video-worker.js", "ika-ffmpeg.js", "ika-ffmpeg.wasm"];
+// The worker loads FFmpeg relative to its own URL. Version those files together.
+export const packages = [
+  ...runtimes.map((name) => [name + ".js", name + "_bg.wasm.gz"]),
+  ["ika-video-worker.js", "ika-ffmpeg.js", "ika-ffmpeg.wasm"],
+];
+const compiled = [...packages.flat(), "ebi_web_bg.wasm"];
 const ready = await stamp.exists() && (await stamp.text()) === key &&
-  (await Promise.all(bindings.map((file) => Bun.file(join(pkg, file)).exists()))).every(Boolean);
+  (await Promise.all(compiled.map((file) => Bun.file(join(pkg, file)).exists()))).every(Boolean);
 if (ready) {
   console.log("Reusing the Ebi WebAssembly runtime");
 } else {
@@ -60,6 +63,10 @@ if (ready) {
   await buildRuntime();
   await Bun.write(stamp, key);
 }
+// Package file:// scripts from the cached runtime without recompiling Wasm.
+for (const name of runtimes) await bundleLocal(name);
+export const offline = runtimes.flatMap((name) => [name + "_local.js", name + "_local.1.js"]);
+
 export const ebiCodeTools = await import(pathToFileURL(join(pkg, "ebi_web.js")).href) as EbiCodeTools & {
   initSync(options: { module: Uint8Array }): unknown;
 };

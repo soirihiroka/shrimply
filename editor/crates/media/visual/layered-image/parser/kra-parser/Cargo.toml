@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika-compositing.workspace = true
 half.workspace = true
 panko.workspace = true
 lzf.workspace = true

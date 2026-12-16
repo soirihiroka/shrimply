@@ -195,7 +195,7 @@ float4 shade(Vertex input) {
     if (mode == 11u || mode == 12u) {
         let cov = pixel_area_subpixel(
             input.position.xy,
-            input.uv,
+            area_range(input),
             draw.projection[1].xy,
             draw.projection[1].z != 0.0,
             mode == 12u
@@ -205,7 +205,7 @@ float4 shade(Vertex input) {
         return float4(bg * (a - cov) + color.rgb * cov, a);
     }
     if (mode == 9u || mode == 10u) {
-        color.a *= pixel_area(input.position.xy, input.uv, draw.projection[2].xyz, mode == 10u);
+        color.a *= pixel_area(input.position.xy, area_range(input), draw.projection[2].xyz, mode == 10u);
     } else if (draw.image.x == 3u) {
         color.a *= image.SampleLevel(image_sampler, input.uv, 0.0).r;
     } else if (mode == 8u) {

@@ -183,11 +183,7 @@ fn pool_bucket_size(size: u64, max_buffer_size: u64) -> u64 {
     } else {
         size.next_multiple_of(BUFFER_POOL_GRANULARITY)
     };
-    if size <= max_buffer_size {
-        bucket.min(max_buffer_size)
-    } else {
-        size
-    }
+    bucket.min(max_buffer_size)
 }
 
 pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
@@ -332,22 +328,23 @@ impl Device {
     }
 
     #[cfg(feature = "renderer")]
-    pub(crate) fn acquire_buffer(&self, size: u64) -> PooledBuffer {
-        let aligned = size.max(4).next_multiple_of(4);
+    pub(crate) fn acquire_buffer(&self, size: u64) -> Result<PooledBuffer, String> {
         let limit = self.max_storage_binding_size;
+        if size > limit {
+            return Err(format!(
+                "GPU storage buffer requires {size} bytes, device limit is {limit}"
+            ));
+        }
+        let aligned = size.max(4).next_multiple_of(4);
         let bucket = pool_bucket_size(aligned, limit);
-        let max_match = if aligned <= limit {
-            bucket.max(aligned.saturating_mul(2)).min(limit)
-        } else {
-            bucket
-        };
+        let max_match = bucket.max(aligned.saturating_mul(2)).min(limit);
         if let Some(buffer) = self
             .buffer_pool
             .lock()
             .expect("buffer pool poisoned")
             .pop(aligned, max_match)
         {
-            return buffer;
+            return Ok(buffer);
         }
         let raw = wgpu_util::buffer(
             &self.device,
@@ -357,10 +354,10 @@ impl Device {
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
         );
-        PooledBuffer {
+        Ok(PooledBuffer {
             raw,
             raw_id: Self::next_raw_buffer_id(),
-        }
+        })
     }
 
     #[cfg(feature = "renderer")]
