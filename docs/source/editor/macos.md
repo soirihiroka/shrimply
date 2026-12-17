@@ -8,21 +8,28 @@
 
 ## Install with Homebrew
 
-Install the Shrimply cask:
+Install Shrimply Tumbleweed (rolling builds from `main`):
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-To update to the latest build:
+To install Shrimply Dev (active development builds from `dev`) alongside Tumbleweed as `Shrimply Dev.app`:
+
+```console
+$ brew install --cask soirihiroka/tap/shrimply-dev
+```
+
+To update to the latest builds:
 
 ```console
 $ brew upgrade --cask soirihiroka/tap/shrimply
+$ brew upgrade --cask soirihiroka/tap/shrimply-dev
 ```
 
 ## Platform notes
 
-- The cask removes macOS quarantine attributes automatically on install and
+- Both casks remove macOS quarantine attributes automatically on install and
   upgrade (Shrimply is ad-hoc signed).
 - Shrimply defaults to the Liquid Glass window style on macOS; change styles in
   **Settings → Appearance**.

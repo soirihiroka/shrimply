@@ -24,7 +24,7 @@ con lo stesso account Windows, quindi apri un nuovo terminale per usare
 Per aggiornare all'ultima build:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Archivio portatile

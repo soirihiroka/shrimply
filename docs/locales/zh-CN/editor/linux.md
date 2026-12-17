@@ -12,7 +12,7 @@
 为当前用户账户安装 Shrimply Dev：
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
 如需更新到最新构建：

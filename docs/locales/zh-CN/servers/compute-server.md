@@ -16,7 +16,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,7 +45,7 @@ Pneuma 声音转换权重（`.safetensors` 或 `.pth`）放入 `.docker/pneuma/m
 - CUDA 13.0（适用于配备兼容驱动的 Turing 及更新架构 NVIDIA GPU）：
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - 从 `compose.yaml` 中移除 `gpus: all`。语音、OCR、SAM 2 分割和 COLMAP 摄像机跟踪

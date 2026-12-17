@@ -6,7 +6,7 @@ import { ebiCodeTools, offline, packages, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { defaultLocale, localePrefix, locales, messages, type LocaleCode } from "./locales";
 import { pageTree, sections } from "./navigation";
-import { renderLanding, renderPage, type Heading } from "./page";
+import { origin, renderLanding, renderPage, type Heading } from "./page";
 
 export const source = import.meta.dir + "/source";
 export const localesDir = import.meta.dir + "/locales";
@@ -216,7 +216,7 @@ export async function renderSite() {
             element(element) {
               const href = element.getAttribute("href")!;
               const url = new URL(href, base);
-              if (isDefault && id === "editor/android" && url.hostname === "apps.obtainium.imranr.dev") obtainium = url.href;
+              if (isDefault && !obtainium && id === "editor/android" && url.hostname === "apps.obtainium.imranr.dev") obtainium = url.href;
               if (url.origin !== site) return;
               links.push(url);
               const path = href.split(/[?#]/, 1)[0];
@@ -358,8 +358,18 @@ if (import.meta.main) {
     renderSite(), bundleScripts(),
   ]);
   await rm(output, { recursive: true, force: true });
+  const headers = [
+    "/docs/_ebi/pkg/:version/*",
+    "  Cache-Control: public, max-age=31536000, immutable",
+    ...(origin === "https://shrimply.pages.dev" ? [] : ["", "/*", "  X-Robots-Tag: noindex"]),
+    "",
+  ].join("\n");
+  const installScript = await Bun.file(source + "/install.ps1").text();
+  const installDevScript = installScript.replace("Soirihiroka.Shrimply.Tumbleweed", "Soirihiroka.Shrimply.Dev");
+  if (installDevScript === installScript) throw new Error("install.ps1 is missing the Tumbleweed WinGet package ID");
   await Promise.all([
-    Bun.write(output + "/_headers", "/docs/_ebi/pkg/:version/*\n  Cache-Control: public, max-age=31536000, immutable\n"),
+    Bun.write(output + "/_headers", headers),
+    Bun.write(output + "/install-dev.ps1", installDevScript),
     ...[...documents, ...scripts].map(([path, contents]) => Bun.write(output + path, contents)),
     ...[...staticFiles].map(([path, file]) => Bun.write(output + path, Bun.file(file))),
   ]);

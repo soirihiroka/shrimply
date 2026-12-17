@@ -23,7 +23,7 @@ irm https://shrimply.pages.dev/install.ps1 | iex
 En son derlemeye güncellemek için:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Taşınabilir arşiv

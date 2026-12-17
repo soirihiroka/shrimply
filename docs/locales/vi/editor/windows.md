@@ -23,7 +23,7 @@ khoản Windows, sau đó mở một cửa sổ dòng lệnh mới để sử d�
 Để cập nhật lên bản dựng mới nhất:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Tệp lưu trữ di động

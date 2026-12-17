@@ -2,8 +2,8 @@ name: CI checks
 
 on:
   push:
-    branches: [main]
-    paths-ignore: &outside-editor
+    branches: [main, dev]
+    paths-ignore:
       - "editor/crates/ebi/crates/ebi-presenter/**"
       - "editor/crates/ika/crates/ika-video/src/browser.rs"
       - "editor/crates/ebi/crates/ebi-web/**"
@@ -25,9 +25,28 @@ on:
       - "**/*.rst"
       - "**/docs/**"
   pull_request:
-    branches: [main]
-    paths-ignore: *outside-editor
+    branches: [main, dev]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to run (all, linux, macos, windows, or android).
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+          - android
+      suite:
+        description: Verification depth (auto uses full tests on main, fast checks on dev).
+        type: choice
+        default: auto
+        options:
+          - auto
+          - check
+          - full
 
 permissions:
   contents: read
@@ -37,34 +56,85 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify commit timezones for main
+        if: (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_COMMITS: ${{ join(github.event.commits.*.id, ',') }}
+        run: |
+          commits_file="$RUNNER_TEMP/main-commits.txt"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits" --paginate --jq '.[].sha' > "$commits_file"
+          elif [[ -n "$PUSH_COMMITS" ]]; then
+            tr ',' '\n' <<< "$PUSH_COMMITS" > "$commits_file"
+          else
+            git rev-parse HEAD > "$commits_file"
+          fi
+          mapfile -t commits < "$commits_file"
+          if [[ "${#commits[@]}" -gt 0 ]]; then
+            missing=()
+            for sha in "${commits[@]}"; do
+              if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+                missing+=("$sha")
+              fi
+            done
+            if [[ "${#missing[@]}" -gt 0 ]]; then
+              git fetch --no-tags --depth=1 origin "${missing[@]}"
+            fi
+            python3 .github/scripts/check-commit-tz.py < "$commits_file"
+          fi
+      - name: Select platforms and test suite
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_SUITE: ${{ inputs.suite }}
+        run: |
+          changed=true
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')"
+            status=0
+            python3 .github/scripts/paths-changed.py .github/workflows/check.yml <<< "$files" || status=$?
+            if [[ "$status" -eq 1 ]]; then
+              changed=false
+            elif [[ "$status" -ne 0 ]]; then
+              exit "$status"
+            fi
+          fi
+          if [[ "$changed" != "true" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          python3 .github/scripts/plan-ci.py >> "$GITHUB_OUTPUT"
+
   check:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     name: ${{ matrix.platform }}
     concurrency:
       group: ci-checks-${{ github.ref }}-${{ matrix.platform }}
       cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: linux
-            runner: ubuntu-24.04
-            timeout: 240
-            command: >-
-              nix develop .#default --accept-flake-config --command make fmt-check nori-check ebi-check manim-python-check test
-              "ARGS=-p shrimply-preview-render-core -p ika-video -p ika-compositing -p shrimply-audio-engine --lib playback"
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -155,3 +225,22 @@ jobs:
           name: android-lint
           path: packaging/android/app/build/reports/lint-results-release.html
           if-no-files-found: error
+
+  status:
+    name: All CI checks
+    needs: [plan, check]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify required CI results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_RUN: ${{ needs.plan.outputs.run }}
+          CHECK_RESULT: ${{ needs.check.result }}
+        run: |
+          test "$PLAN_RESULT" = "success"
+          if [[ "$PLAN_RUN" == "true" ]]; then
+            test "$CHECK_RESULT" = "success"
+          else
+            test "$CHECK_RESULT" = "skipped"
+          fi

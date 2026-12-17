@@ -24,7 +24,7 @@ verwenden.
 Um auf den neuesten Build zu aktualisieren:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Portables Archiv

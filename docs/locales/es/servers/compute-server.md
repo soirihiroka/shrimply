@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ junto a `compose.yaml`. Coloca los pesos locales de conversión de voz de Pneuma
 
 ### Imágenes de GPU y CPU
 
-- CUDA 12.6 es la imagen predeterminada (`dev`).
+- CUDA 12.6 es la imagen predeterminada (`tumbleweed`).
 - CUDA 13.0 (para GPU NVIDIA Turing o posteriores con un controlador compatible):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - Elimina `gpus: all` de `compose.yaml`. Voz, OCR, segmentación SAM 2 y

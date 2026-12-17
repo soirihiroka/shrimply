@@ -20,7 +20,7 @@ Zapisz `compose.yaml` obok `project-server.env` i uruchom kontener poleceniem
 ```docker-compose
 services:
   shrimply-project-server:
-    image: ghcr.io/soirihiroka/shrimply-project:dev
+    image: ghcr.io/soirihiroka/shrimply-project:tumbleweed
     restart: unless-stopped
     env_file:
       - project-server.env

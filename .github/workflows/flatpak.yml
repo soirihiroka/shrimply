@@ -1,10 +1,11 @@
-name: Flatpak Dev build
+name: Flatpak build
 run-name: ${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'Verify Flatpak cache' || github.event.head_commit.message || github.workflow }}
 
 on:
   push:
     branches:
       - main
+      - dev
     paths:
       - ".github/workflows/flatpak.yml"
       - ".github/actions/setup-flatpak/**"
@@ -61,7 +62,9 @@ defaults:
 
 env:
   TZ: UTC
-  FLATPAK_APP_ID: dev.shrimply.Shrimply
+  SHRIMPLY_RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
+  FLATPAK_APP_ID: ${{ github.ref == 'refs/heads/main' && 'dev.shrimply.Shrimply' || 'dev.shrimply.Shrimply.Dev' }}
+  FLATPAK_APP_NAME: ${{ github.ref == 'refs/heads/main' && 'Shrimply' || 'Shrimply Dev' }}
   FLATPAK_COMMAND: shrimply
   FLATPAK_REPO_DIR: target/flatpak/repo
   FLATPAK_PAGES_DIR: target/flatpak-pages
@@ -87,6 +90,7 @@ jobs:
         id: setup
         with:
           require-cache: ${{ inputs.cache-verification == 'require' }}
+          release-channel: ${{ env.SHRIMPLY_RELEASE_CHANNEL }}
 
       - name: Build Flatpak
         run: |
@@ -101,7 +105,7 @@ jobs:
         run: |
           desktop="share/applications/$FLATPAK_APP_ID.desktop"
           test -x "$FLATPAK_BUILD_DIR/files/bin/$FLATPAK_COMMAND"
-          grep -Fx 'Name=Shrimply' "$FLATPAK_BUILD_DIR/export/$desktop"
+          grep -Fx "Name=$FLATPAK_APP_NAME" "$FLATPAK_BUILD_DIR/export/$desktop"
           grep -Fx "Icon=$FLATPAK_APP_ID" "$FLATPAK_BUILD_DIR/export/$desktop"
           grep -Fx "Exec=$FLATPAK_COMMAND %f" "$FLATPAK_BUILD_DIR/export/$desktop"
           if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
@@ -112,7 +116,7 @@ jobs:
           grep -Eq "^Exec=.*flatpak run .*--command=$FLATPAK_COMMAND .*${FLATPAK_APP_ID//./[.]} " \
             "$FLATPAK_USER_DIR/exports/$desktop"
           flatpak run --user "$FLATPAK_APP_ID" --version |
-            grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
+            grep -Ex "shrimply ${SHRIMPLY_RELEASE_CHANNEL}-.+-\\(${GITHUB_SHA:0:7}\\)"
           flatpak run --user --command=/app/bin/ffmpeg "$FLATPAK_APP_ID" -hide_banner -encoders |
             awk '$2 == "libvpx" { vp8 = 1 } $2 == "libvpx-vp9" { vp9 = 1 } END { exit !(vp8 && vp9) }'
 
@@ -188,11 +192,8 @@ jobs:
 
   package:
     needs: build
-    if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
+    if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
     runs-on: ubuntu-24.04
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      commit: ${{ steps.release.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -204,33 +205,23 @@ jobs:
       - name: Install repository tools
         run: bash packaging/flatpak/install-tools.sh ostree gnupg
       - name: Sign and verify Shrimply Flatpak
-        id: release
         env:
           FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
-        run: |
-          bash packaging/flatpak/prepare-repository.sh
-          echo "tag=flatpak-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+        run: bash packaging/flatpak/prepare-repository.sh
 
       - name: Upload release assets
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.release.outputs.tag }}
+          name: flatpak-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/*.flatpak
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload Pages repository
-        uses: actions/upload-pages-artifact@v4
-        with:
-          name: pages-${{ steps.release.outputs.tag }}
-          path: ${{ env.FLATPAK_PAGES_DIR }}
-          retention-days: 7
-
   publish:
-    if: github.ref == 'refs/heads/main'
-    needs: package
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
+    needs: build
     concurrency:
-      group: flatpak-prerelease-${{ github.ref }}
+      group: flatpak-pages-publish
       queue: max
     runs-on: ubuntu-24.04
     permissions:
@@ -244,7 +235,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      EXPECTED_COMMIT: ${{ needs.package.outputs.commit }}
 
     steps:
       - uses: actions/checkout@v7
@@ -254,7 +244,7 @@ jobs:
       - name: Check whether this build is current
         id: revision
         run: |
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flatpak.yml/runs?branch=main&per_page=100" \
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flatpak.yml/runs?branch=${GITHUB_REF_NAME}&per_page=100" \
             --jq '[.workflow_runs[] | select(.display_title != "Verify Flatpak cache")][0].run_number')
           if [[ "$GITHUB_RUN_NUMBER" == "$latest" ]]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
@@ -262,12 +252,31 @@ jobs:
             echo "::notice::Keeping the current Flatpak repository because this build was superseded"
           fi
 
-      - name: Download release assets
+      - uses: actions/download-artifact@v8
         if: steps.revision.outputs.current == 'true'
-        uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.package.outputs.tag }}
-          path: dist
+          name: unsigned-shrimply
+          path: unsigned
+
+      - name: Install repository tools
+        if: steps.revision.outputs.current == 'true'
+        run: bash packaging/flatpak/install-tools.sh ostree gnupg
+
+      - name: Sign and merge multi-channel Flatpak repository
+        if: steps.revision.outputs.current == 'true'
+        id: release
+        env:
+          FLATPAK_PRESERVE_URL: ${{ env.FLATPAK_PAGES_URL }}/repo/
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: bash packaging/flatpak/prepare-repository.sh
+
+      - name: Upload Pages repository
+        if: steps.revision.outputs.current == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          name: pages-flatpak-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.FLATPAK_PAGES_DIR }}
+          retention-days: 7
 
       - name: Configure Pages
         if: steps.revision.outputs.current == 'true'
@@ -278,27 +287,31 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: pages-${{ needs.package.outputs.tag }}
+          artifact_name: pages-flatpak-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify published remote
         if: steps.revision.outputs.current == 'true'
+        env:
+          EXPECTED_COMMIT: ${{ steps.release.outputs.commit }}
+          PRESERVED_APP_ID: ${{ steps.release.outputs.preserved-app-id }}
+          PRESERVED_COMMIT: ${{ steps.release.outputs.preserved-commit }}
         run: |
-          bash packaging/flatpak/install-tools.sh
           export FLATPAK_USER_DIR="${RUNNER_TEMP}/flatpak-user"
-          for filename in shrimply-{dev,prerelease}.{flatpakref,flatpakrepo} shrimply-nori.flatpakref; do
+          for filename in shrimply.flatpakrepo shrimply-{tumbleweed,dev,prerelease}.{flatpakref,flatpakrepo} shrimply.flatpakref shrimply-nori.flatpakref; do
             curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
               "${FLATPAK_PAGES_URL}/$filename" --output "$RUNNER_TEMP/$filename"
           done
-          for extension in flatpakref flatpakrepo; do
-            cmp "$RUNNER_TEMP/shrimply-dev.$extension" "$RUNNER_TEMP/shrimply-prerelease.$extension"
-          done
-          cmp "$RUNNER_TEMP/shrimply-dev.flatpakref" "$RUNNER_TEMP/shrimply-nori.flatpakref"
-          grep -Fx "Name=$FLATPAK_APP_ID" "$RUNNER_TEMP/shrimply-dev.flatpakref"
-          flatpak remote-add --user shrimply-prerelease "$RUNNER_TEMP/shrimply-dev.flatpakrepo"
-          actual=$(flatpak remote-info --user --show-commit shrimply-prerelease "$FLATPAK_APP_ID")
+          grep -Fx "Name=dev.shrimply.Shrimply" "$RUNNER_TEMP/shrimply-tumbleweed.flatpakref"
+          grep -Fx "Name=dev.shrimply.Shrimply.Dev" "$RUNNER_TEMP/shrimply-dev.flatpakref"
+          flatpak remote-add --user shrimply "$RUNNER_TEMP/shrimply.flatpakrepo"
+          actual=$(flatpak remote-info --user --show-commit shrimply "$FLATPAK_APP_ID")
           test "$actual" = "$EXPECTED_COMMIT"
+          if [[ -n "$PRESERVED_APP_ID" ]]; then
+            actual_preserved=$(flatpak remote-info --user --show-commit shrimply "$PRESERVED_APP_ID")
+            test "$actual_preserved" = "$PRESERVED_COMMIT"
+          fi
 
-      - name: Publish Dev release
+      - name: Publish release
         if: steps.revision.outputs.current == 'true'
         run: |
-          bash .github/scripts/publish-prerelease.sh dist/*.flatpak
+          bash .github/scripts/publish-release.sh dist/*.flatpak

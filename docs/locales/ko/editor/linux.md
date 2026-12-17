@@ -12,7 +12,7 @@
 사용자 계정에 Shrimply Dev를 설치합니다:
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
 최신 빌드로 업데이트하려면:

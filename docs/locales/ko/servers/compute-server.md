@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ $ docker compose up -d
 
 ### GPU 및 CPU 이미지
 
-- 기본 이미지(`dev`)는 CUDA 12.6입니다.
+- 기본 이미지(`tumbleweed`)는 CUDA 12.6입니다.
 - CUDA 13.0(호환 드라이버가 설치된 Turing 이상 NVIDIA GPU용):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - `compose.yaml`에서 `gpus: all`을 제거하세요. 음성, OCR, SAM 2 분할, COLMAP

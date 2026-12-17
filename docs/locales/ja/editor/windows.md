@@ -21,7 +21,7 @@ irm https://shrimply.pages.dev/install.ps1 | iex
 最新のビルドに更新するには、以下を実行します。
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### ポータブルアーカイブ

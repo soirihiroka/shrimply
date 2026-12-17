@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ $ docker compose up -d
 
 ### GPU और CPU इमेज
 
-- CUDA 12.6 डिफ़ॉल्ट इमेज (`dev`) है।
+- CUDA 12.6 डिफ़ॉल्ट इमेज (`tumbleweed`) है।
 - CUDA 13.0 (संगत ड्राइवर के साथ Turing या नए NVIDIA GPU के लिए):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - `compose.yaml` से `gpus: all` हटाएँ। स्पीच, OCR, SAM 2 सेगमेंटेशन और COLMAP

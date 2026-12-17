@@ -1,9 +1,10 @@
-name: Nix Dev build
+name: Nix build
 
 on:
   push:
     branches:
       - main
+      - dev
     paths:
       - ".github/workflows/nix.yml"
       - "external/**"

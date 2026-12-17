@@ -37,8 +37,10 @@ android {
     sourceSets["main"].kotlin.directories.add(rootProject.file("shared").path)
     compileSdk = 37
     ndkVersion = "28.2.13676358"
+    val isDevChannel = providers.gradleProperty("releaseChannel").orElse("").get() == "dev"
     defaultConfig {
-        applicationId = "dev.shrimply.app"
+        applicationId = if (isDevChannel) "dev.shrimply.app.dev" else "dev.shrimply.app"
+        manifestPlaceholders["appLabel"] = if (isDevChannel) "Shrimply Dev" else "Shrimply"
         minSdk = 33
         targetSdk = 37
         versionCode = 3

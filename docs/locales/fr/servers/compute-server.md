@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ conversion vocale Pneuma (`.safetensors` ou `.pth`) dans `.docker/pneuma/models`
 
 ### Images GPU et CPU
 
-- CUDA 12.6 est l’image par défaut (`dev`).
+- CUDA 12.6 est l’image par défaut (`tumbleweed`).
 - CUDA 13.0 (pour les GPU NVIDIA Turing ou plus récents avec un pilote compatible) :
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - Supprimez `gpus: all` de `compose.yaml`. La parole, l’OCR, la segmentation

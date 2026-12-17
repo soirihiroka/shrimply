@@ -78,7 +78,7 @@ MIME_ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/mimetypes
 PROJECT_MIME := assets/dev.shrimply.Shrimply-mime.xml
 PROJECT_ICON := assets/icons/dev.shrimply.Shrimply-project.svg
 APP_ID := dev.shrimply.Shrimply
-DESKTOP_FILE := assets/$(APP_ID).desktop
+DESKTOP_FILE := assets/dev.shrimply.Shrimply.desktop
 ifneq ($(PREFIX),/app)
 DESKTOP_PATHS = -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|'
 endif
@@ -345,7 +345,7 @@ ebi-check:
 
 ifeq ($(HOST_OS),Linux)
 ifeq ($(SHRIMPLY_FFMPEG_PREFIX),)
-dev-project-server project-server project-server-release project-server-check project-server-smoke: linux-ffmpeg
+dev-project-server project-server project-server-release project-server-check project-server-test project-server-smoke: linux-ffmpeg
 endif
 PROJECT_SERVER_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="$(FFMPEG_LINK_FLAG) -C link-arg=-Wl,-rpath,$(FFMPEG_PREFIX)/lib $(RUSTFLAGS)"
 else
@@ -367,6 +367,9 @@ project-server-release:
 project-server-check:
 	$(PROJECT_SERVER_ENV) $(CARGO) clippy $(PROJECT_SERVER_ARGS) --all-targets $(ARGS) -- -D warnings
 
+project-server-test:
+	$(PROJECT_SERVER_ENV) $(CARGO) test $(PROJECT_SERVER_ARGS) --workspace --no-fail-fast $(ARGS)
+
 project-server-smoke:
 	$(PROJECT_SERVER_ENV) $(CARGO) test $(PROJECT_SERVER_ARGS) --test grpc_smoke $(ARGS)
 
@@ -387,8 +390,8 @@ fmt fmt-check:
 
 lint: nori-check
 
-test: $(if $(filter Linux,$(HOST_OS)),native-deps)
-	$(DEV_BUILD_ENV) $(CARGO) test $(ARGS)
+test: $(NORI_DEPS)
+	$(NORI_ENV) $(CARGO) test $(ARGS)
 
 crash-report:
 	@pid=""; \
@@ -436,7 +439,7 @@ endif
 	$(INSTALL) -Dm644 core/crates/panko/src/perceptual/material-LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Material-Color-Utilities.txt"
 	$(INSTALL) -Dm644 core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	$(INSTALL) -m644 $(ICON_LICENSES) "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/"
-	sed $(DESKTOP_PATHS) -e 's|^Icon=.*|Icon=$(APP_ID)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/$(APP_ID).desktop"
+	sed $(DESKTOP_PATHS) -e 's|^Name=.*|Name=$(APP_NAME)|' -e 's|^Icon=.*|Icon=$(APP_ID)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/$(APP_ID).desktop"
 	@if test -z "$(DESTDIR)"; then \
 		update-mime-database "$(MIMEDIR)"; \
 		command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null || true; \
@@ -513,7 +516,7 @@ android-native: android-deps | prepare-winit
 
 android-build: android-native
 	@test -n "$(ANDROID_GRADLE)" || { echo "Set ANDROID_GRADLE to Gradle 9.8.0's executable" >&2; exit 1; }
-	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) -PdevSigning=$(ANDROID_DEV_SIGN) :app:assemble$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
+	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) -PdevSigning=$(ANDROID_DEV_SIGN) $(if $(SHRIMPLY_RELEASE_CHANNEL),-PreleaseChannel=$(SHRIMPLY_RELEASE_CHANNEL)) :app:assemble$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
 
 android-install: ANDROID_DEV_SIGN = true
 android-install: android-device-check android-build
@@ -521,7 +524,7 @@ android-install: android-device-check android-build
 
 android-check: android-deps android-dependency-check
 	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) clippy -p shrimply-editor-android -p $(NORI_PACKAGE) --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release) --no-deps -- -D warnings
-	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) compile$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)Kotlin lint$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
+	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) $(if $(SHRIMPLY_RELEASE_CHANNEL),-PreleaseChannel=$(SHRIMPLY_RELEASE_CHANNEL)) compile$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)Kotlin lint$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
 
 android-dependency-check:
 	mkdir -p $(CARGO_TARGET_DIR)

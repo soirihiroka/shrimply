@@ -18,7 +18,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -44,11 +44,11 @@ $ docker compose up -d
 
 ### תמונות GPU ו-CPU
 
-- CUDA 12.6 היא תמונת ברירת המחדל (`dev`).
+- CUDA 12.6 היא תמונת ברירת המחדל (`tumbleweed`).
 - CUDA 13.0 (עבור כרטיסי NVIDIA GPU מדור Turing ומעלה עם מנהל התקן תואם):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - הסירו את `gpus: all` מ-`compose.yaml`. דיבור, OCR, סגמנטציית SAM 2 ומעקב

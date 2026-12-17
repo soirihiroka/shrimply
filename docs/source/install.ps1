@@ -48,6 +48,6 @@
         if ($process.ExitCode) { throw 'Shrimply WinGet setup failed. Approve the administrator prompt with the same Windows account.' }
     }
 
-    winget.exe install --source shrimply --id Soirihiroka.Shrimply.Dev --exact --scope user
+    winget.exe install --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact --scope user
     if ($LASTEXITCODE) { throw "WinGet exited with code $LASTEXITCODE." }
 }

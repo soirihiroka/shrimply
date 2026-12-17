@@ -12,7 +12,7 @@
 Cài đặt Shrimply Dev cho tài khoản người dùng của bạn:
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
 Để cập nhật lên bản dựng mới nhất:

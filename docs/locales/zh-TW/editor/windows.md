@@ -21,7 +21,7 @@ irm https://shrimply.pages.dev/install.ps1 | iex
 若要更新至最新建置版本：
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### 免安裝封存檔

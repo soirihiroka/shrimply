@@ -20,7 +20,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -46,11 +46,11 @@ veya `.pth`) `.docker/pneuma/models` içine yerleştirin.
 
 ### GPU ve CPU görüntüleri
 
-- CUDA 12.6 varsayılan görüntüdür (`dev`).
+- CUDA 12.6 varsayılan görüntüdür (`tumbleweed`).
 - CUDA 13.0 (uyumlu sürücülü Turing veya daha yeni NVIDIA GPU’lar için):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - `compose.yaml` dosyasından `gpus: all` satırını kaldırın. Konuşma, OCR, SAM 2

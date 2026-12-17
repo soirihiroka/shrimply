@@ -2,8 +2,8 @@ name: Update Homebrew tap
 
 on:
   workflow_run:
-    workflows: [macOS Dev build]
-    branches: [main]
+    workflows: [macOS build]
+    branches: [main, dev]
     types: [completed]
   workflow_dispatch:
 

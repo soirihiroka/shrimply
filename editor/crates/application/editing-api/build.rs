@@ -10,7 +10,7 @@ fn git(arguments: &[&str]) -> Option<String> {
 
 fn main() {
     for name in [
-        "SHRIMPLY_DEV_BUILD",
+        "SHRIMPLY_RELEASE_CHANNEL",
         "SHRIMPLY_BUILD_GIT_HASH",
         "SHRIMPLY_BUILD_SOURCE_TIME",
         "GITHUB_SHA",
@@ -37,10 +37,19 @@ fn main() {
         .filter(|value| !value.is_empty())
         .or_else(|| git(&["rev-parse", "HEAD"]))
         .or_else(|| env::var("GITHUB_SHA").ok());
-    let dev_build = env::var("SHRIMPLY_DEV_BUILD").is_ok_and(|value| value == "1");
+    let channel = env::var("SHRIMPLY_RELEASE_CHANNEL")
+        .ok()
+        .filter(|value| !value.is_empty());
+    if let Some(channel) = &channel {
+        assert!(
+            matches!(channel.as_str(), "tumbleweed" | "dev"),
+            "Unsupported release channel: {channel}"
+        );
+        println!("cargo:rustc-env=SHRIMPLY_RELEASE_CHANNEL={channel}");
+    }
     assert!(
-        !dev_build || hash.is_some(),
-        "Dev builds require a Git commit"
+        channel.is_none() || hash.is_some(),
+        "Release channel builds require a Git commit"
     );
     if let Some(hash) = hash {
         let hash = hash.strip_suffix("-dirty").unwrap_or(&hash);
@@ -49,10 +58,10 @@ fn main() {
             "Build Git hash must be a full commit SHA"
         );
         println!("cargo:rustc-env=SHRIMPLY_BUILD_GIT_HASH={hash}");
-        if dev_build {
+        if let Some(channel) = &channel {
             let version = env!("CARGO_PKG_VERSION");
             println!(
-                "cargo:rustc-env=SHRIMPLY_DEV_VERSION=dev-{version}-({})",
+                "cargo:rustc-env=SHRIMPLY_RELEASE_VERSION={channel}-{version}-({})",
                 &hash[..7]
             );
         }

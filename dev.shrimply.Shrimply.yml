@@ -182,7 +182,7 @@ modules:
         CARGO_INCREMENTAL: "0"
         CARGO_NET_OFFLINE: '@SHRIMPLY_CARGO_OFFLINE@'
         CARGO_TERM_VERBOSE: '@SHRIMPLY_CARGO_VERBOSE@'
-        SHRIMPLY_DEV_BUILD: '@SHRIMPLY_DEV_BUILD@'
+        SHRIMPLY_RELEASE_CHANNEL: '@SHRIMPLY_RELEASE_CHANNEL@'
         SHRIMPLY_BUILD_GIT_HASH: '@SHRIMPLY_GIT_HASH@'
         SHRIMPLY_BUILD_SOURCE_TIME: '@SHRIMPLY_SOURCE_TIME@'
         SHRIMPLY_SOURCE_MTIME: '@SHRIMPLY_SOURCE_MTIME@'
@@ -201,7 +201,7 @@ modules:
         find . -exec touch -h -d "@$SHRIMPLY_SOURCE_MTIME" {} +
         # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
         # The source archive already contains the patched winit tree.
-        SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app CARGO='cargo --locked'
+        SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app APP_ID='@SHRIMPLY_FLATPAK_APP_ID@' APP_NAME='@SHRIMPLY_APP_NAME@' CARGO='cargo --locked'
         SOURCE_DATE_EPOCH=315532800 make -C vendor/nonfree-codec worker WORKER_TARGET_DIR="$CARGO_TARGET_DIR"
         install -Dm755 -t /app/libexec/shrimply/codecs \
           target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker

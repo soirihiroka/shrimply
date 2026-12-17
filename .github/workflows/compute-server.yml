@@ -1,9 +1,10 @@
-name: Compute server Dev image
+name: Compute server image
 
 on:
   push:
     branches:
       - main
+      - dev
     paths: &inputs
       - ".github/workflows/compute-server.yml"
       - "compute-server/**"
@@ -11,7 +12,7 @@ on:
       - "!**/*.rst"
       - "!**/docs/**"
   pull_request:
-    branches: [main]
+    branches: [main, dev]
     paths: *inputs
   workflow_dispatch:
     inputs:
@@ -24,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: server-prerelease-${{ github.event_name == 'pull_request' && github.ref || inputs.verify-cache && 'cache-check' || 'publish' }}
+  group: compute-server-${{ github.event_name == 'pull_request' && github.ref || inputs.verify-cache && 'cache-check' || format('publish-{0}', github.ref_name) }}
   cancel-in-progress: true
 
 env:
@@ -47,7 +48,7 @@ jobs:
 
   build-and-release:
     needs: check
-    if: github.ref == 'refs/heads/main' || inputs.verify-cache
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || inputs.verify-cache
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -57,18 +58,19 @@ jobs:
       matrix:
         include:
           - cuda: "12.6"
-            aliases: dev-cuda12 dev
+            aliases: cuda12 default
           - cuda: "13.0"
-            aliases: dev-cuda13
+            aliases: cuda13
     env:
       CUDA_VERSION: ${{ matrix.cuda }}
+      IMAGE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Timestamp Dev image
-        run: echo "IMAGE_TAG=dev-$(date -u +%Y%m%dT%H%M%SZ)-cuda${CUDA_VERSION}" >> "${GITHUB_ENV}"
+      - name: Timestamp image
+        run: echo "IMAGE_TAG=${IMAGE_CHANNEL}-$(date -u +%Y%m%dT%H%M%SZ)-cuda${CUDA_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Make room for CUDA libraries and native build stages
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
@@ -124,15 +126,21 @@ jobs:
           '
           git diff --exit-code -- compute-server/pyproject.toml compute-server/uv.lock
 
-      - name: Publish Dev image
+      - name: Publish channel image
         if: '!inputs.verify-cache'
         env:
-          DEV_ALIASES: ${{ matrix.aliases }}
+          CHANNEL_ALIASES: ${{ matrix.aliases }}
         run: |
           timestamped="$SERVER_IMAGE:$IMAGE_TAG"
           docker push "$timestamped"
-          read -ra aliases <<< "$DEV_ALIASES"
-          tags=("dev-cuda$CUDA_VERSION" "${aliases[@]}")
+          tags=("${IMAGE_CHANNEL}-cuda${CUDA_VERSION}")
+          for suffix in ${CHANNEL_ALIASES}; do
+            if [[ "$suffix" == "default" ]]; then
+              tags+=("${IMAGE_CHANNEL}")
+            else
+              tags+=("${IMAGE_CHANNEL}-${suffix}")
+            fi
+          done
           args=()
           for tag in "${tags[@]}"; do
             args+=(--tag "$SERVER_IMAGE:$tag")

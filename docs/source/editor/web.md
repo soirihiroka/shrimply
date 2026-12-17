@@ -6,7 +6,7 @@
 
 ## Open in the browser
 
-Open [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) to use Shrimply without installing anything.
+Open [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) or [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) to use Shrimply without installing anything.
 
 To prefer a discrete or integrated GPU on a multi-GPU system, open **Settings → Performance**, change the WebGPU power preference (High performance, Browser default, or Low power), and reload the tab.
 

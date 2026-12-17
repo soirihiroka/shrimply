@@ -12,7 +12,7 @@
 Kullanıcı hesabınız için Shrimply Dev'i kurun:
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
 En son derlemeye güncellemek için:

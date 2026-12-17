@@ -23,7 +23,7 @@ Windows e abra um novo terminal para usar `shrimply`.
 Para atualizar para a compilação mais recente:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Arquivo portátil

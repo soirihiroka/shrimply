@@ -2,8 +2,9 @@ $ErrorActionPreference = "Stop"
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $dist = Join-Path $root "dist"
-$stage = Join-Path $dist "shrimply-windows-x86_64"
-$archive = Join-Path $dist "shrimply-windows-x86_64.zip"
+$packagePrefix = if ($env:SHRIMPLY_RELEASE_CHANNEL -eq "dev") { "shrimply-dev" } else { "shrimply" }
+$stage = Join-Path $dist "$packagePrefix-windows-x86_64"
+$archive = Join-Path $dist "$packagePrefix-windows-x86_64.zip"
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
 $release = Join-Path $target "release"
 $installed = if ($env:VCPKG_INSTALLED_DIR) {

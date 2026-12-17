@@ -12,7 +12,7 @@
 Pasang Shrimply Dev untuk akun pengguna Anda:
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
 Untuk memperbarui ke build terbaru:

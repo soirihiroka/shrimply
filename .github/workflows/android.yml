@@ -1,15 +1,15 @@
-name: Android Dev build
+name: Android build
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - ".github/workflows/android.yml"
       - ".github/workflows/publish-zip.yml"
       - ".github/actions/cache-cargo/**"
       - ".github/actions/release-cache/**"
       - ".github/actions/setup-android/**"
-      - ".github/scripts/publish-prerelease.sh"
+      - ".github/scripts/publish-release.sh"
       - "packaging/android/**"
       - "packaging/android-*.py"
       - "packaging/native_sources.py"
@@ -44,6 +44,9 @@ permissions:
 
 env:
   TZ: UTC
+  SHRIMPLY_RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
+  ARTIFACT_NAME: ${{ github.ref == 'refs/heads/main' && 'shrimply-android-arm64' || 'shrimply-dev-android-arm64' }}
+  ANDROID_APP_ID: ${{ github.ref == 'refs/heads/main' && 'dev.shrimply.app' || 'dev.shrimply.app.dev' }}
 
 jobs:
   build:
@@ -76,8 +79,6 @@ jobs:
           restore-prefix: ${{ env.TARGET_ABI }}-
 
       - name: Build release APK
-        env:
-          SHRIMPLY_DEV_BUILD: "1"
         run: make android-build ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
 
       - name: Sign, verify, and package APK
@@ -94,7 +95,7 @@ jobs:
           mkdir -p dist
           tools="${ANDROID_HOME}/build-tools/37.0.0"
           readelf="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          name="shrimply-android-arm64"
+          name="${ARTIFACT_NAME}"
           apk="dist/$name.apk"
           "$tools/apksigner" sign \
             --ks "${keystore}" --ks-key-alias shrimply-release \
@@ -105,14 +106,14 @@ jobs:
           python3 packaging/android-check.py "$apk" "$readelf" "$ANDROID_HOME"
           unzip -p "$apk" lib/arm64-v8a/libshrimply_android.so | "$readelf" --dyn-syms - |
             grep -E ' GLOBAL .* ANativeActivity_onCreate$'
-          "$tools/aapt2" dump badging "$apk" | grep -F "package: name='dev.shrimply.app'"
+          "$tools/aapt2" dump badging "$apk" | grep -F "package: name='${ANDROID_APP_ID}'"
           (cd dist && zip -9 -q "$name.zip" "$name.apk")
 
       - name: Upload signed release APK ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: shrimply-android-arm64
-          path: dist/shrimply-android-arm64.zip
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/${{ env.ARTIFACT_NAME }}.zip
           if-no-files-found: error
 
   publish:
@@ -121,4 +122,5 @@ jobs:
     permissions:
       contents: write
     with:
-      artifact: shrimply-android-arm64
+      artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply-android-arm64' || 'shrimply-dev-android-arm64' }}
+      channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}

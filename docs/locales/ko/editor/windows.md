@@ -23,7 +23,7 @@ irm https://shrimply.pages.dev/install.ps1 | iex
 최신 빌드로 업데이트하려면:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### 포터블 아카이브

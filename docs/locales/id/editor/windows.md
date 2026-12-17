@@ -23,7 +23,7 @@ sama, lalu buka terminal baru untuk menggunakan `shrimply`.
 Untuk memperbarui ke build terbaru:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Arsip portabel

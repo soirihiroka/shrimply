@@ -10,6 +10,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--build-number")
+    parser.add_argument("--app-name")
+    parser.add_argument("--bundle-id")
     args = parser.parse_args()
 
     template = Path(__file__).resolve().with_name("Info.plist")
@@ -20,6 +22,11 @@ def main():
         info["CFBundleShortVersionString"] = tomllib.load(stream)["workspace"]["package"]["version"]
     if args.build_number is not None:
         info["CFBundleVersion"] = args.build_number
+    if args.app_name is not None:
+        info["CFBundleName"] = args.app_name
+        info["CFBundleDisplayName"] = args.app_name
+    if args.bundle_id is not None:
+        info["CFBundleIdentifier"] = args.bundle_id
     with args.output.open("wb") as stream:
         plistlib.dump(info, stream)
 

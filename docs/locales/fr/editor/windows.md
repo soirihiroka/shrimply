@@ -23,7 +23,7 @@ compte Windows, puis ouvrez un nouveau terminal pour utiliser `shrimply`.
 Pour mettre à jour vers la dernière version :
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Archive portable

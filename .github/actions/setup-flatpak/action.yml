@@ -4,6 +4,9 @@ inputs:
   require-cache:
     description: Require exact release cache hits and log Cargo artifact reuse.
     default: 'false'
+  release-channel:
+    description: Release channel (tumbleweed or dev).
+    default: 'dev'
 outputs:
   target-key:
     description: Key for saving the successful Flatpak Cargo target.
@@ -171,6 +174,7 @@ runs:
         NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch') }}
         RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
         CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'vendor/nonfree-codec/worker/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
+        RELEASE_CHANNEL: ${{ inputs.release-channel }}
       run: |
         sdk="$(flatpak info --user --show-commit "$FLATPAK_SDK")"
         sdk_llvm="$(flatpak info --user --show-commit "$FLATPAK_LLVM_SDK")"
@@ -182,7 +186,7 @@ runs:
             sed -e '/^  - name: shrimply$/,$d' \
               -e '/^  - --env=SHRIMPLY_CODEC_\(WORKER\|PACKAGES\)=/d' dev.shrimply.Shrimply.yml
             git rev-parse :external/ffmpeg
-            printf '%s\n' "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"
+            printf '%s\n' "$RELEASE_CHANNEL" "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"
           } | sha256sum | cut -d ' ' -f 1
         )
         {
@@ -261,7 +265,7 @@ runs:
         SHRIMPLY_CARGO_OFFLINE: 'true'
         SHRIMPLY_CARGO_TARGET_HIT: ${{ steps.target.outputs.cache-hit }}
         SHRIMPLY_CARGO_VERBOSE: ${{ inputs.require-cache }}
-        SHRIMPLY_DEV_BUILD: '1'
+        SHRIMPLY_RELEASE_CHANNEL: ${{ inputs.release-channel }}
       run: |
         source_archive="$RUNNER_TEMP/shrimply-source.tar"
         bash packaging/flatpak/source-archive.sh "$source_archive"

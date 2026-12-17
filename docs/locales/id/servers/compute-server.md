@@ -18,7 +18,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -44,11 +44,11 @@ atau `.pth`) di `.docker/pneuma/models`.
 
 ### Image GPU dan CPU
 
-- CUDA 12.6 adalah image default (`dev`).
+- CUDA 12.6 adalah image default (`tumbleweed`).
 - CUDA 13.0 (untuk GPU NVIDIA Turing atau lebih baru dengan driver yang kompatibel):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - Hapus `gpus: all` dari `compose.yaml`. Ucapan, OCR, segmentasi SAM 2, dan

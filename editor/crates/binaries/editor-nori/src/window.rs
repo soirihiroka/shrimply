@@ -7,6 +7,7 @@ pub use nori_winit::{Outcome, WindowHost};
 pub use preferences::Preferences;
 
 use nori_winit::{ResizeBorder, WindowBuilder};
+use shrimply_editing_api::protocol::BuildVersion;
 use winit::{error::OsError, event_loop::ActiveEventLoop};
 
 pub fn create(event_loop: &ActiveEventLoop, editor: bool) -> Result<WindowHost, OsError> {
@@ -15,7 +16,12 @@ pub fn create(event_loop: &ActiveEventLoop, editor: bool) -> Result<WindowHost, 
     } else {
         ([760, 560], [440, 350])
     };
-    let builder = builder("Shrimply");
+    let title = if BuildVersion::release_channel() == Some("dev") {
+        "Shrimply Dev"
+    } else {
+        "Shrimply"
+    };
+    let builder = builder(title);
     #[cfg(target_arch = "wasm32")]
     let builder = builder.canvas(crate::canvas());
     builder
@@ -29,6 +35,8 @@ pub fn builder(title: &str) -> WindowBuilder {
         .application_id(
             if cfg!(debug_assertions) {
                 "dev.shrimply.Shrimply.Devel"
+            } else if BuildVersion::release_channel() == Some("dev") {
+                "dev.shrimply.Shrimply.Dev"
             } else {
                 "dev.shrimply.Shrimply"
             },

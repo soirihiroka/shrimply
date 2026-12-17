@@ -19,7 +19,7 @@ dengan `docker compose up -d`:
 ```docker-compose
 services:
   shrimply-project-server:
-    image: ghcr.io/soirihiroka/shrimply-project:dev
+    image: ghcr.io/soirihiroka/shrimply-project:tumbleweed
     restart: unless-stopped
     env_file:
       - project-server.env

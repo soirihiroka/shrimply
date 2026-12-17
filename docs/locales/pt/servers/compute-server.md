@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ Os modelos são baixados no primeiro uso em `.docker/huggingface` ao lado de
 
 ### Imagens GPU e CPU
 
-- CUDA 12.6 é a imagem padrão (`dev`).
+- CUDA 12.6 é a imagem padrão (`tumbleweed`).
 - CUDA 13.0 (para GPUs NVIDIA Turing ou mais recentes com driver compatível):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - Remova `gpus: all` de `compose.yaml`. Fala, OCR, segmentação SAM 2 e

@@ -3,16 +3,28 @@ set -euo pipefail
 
 source_binary="${1:-shrimply-nori}"
 binary=shrimply
-MACOS_APP="dist/Shrimply.app"
-MACOS_ARCHIVE="dist/shrimply-macos-arm64.zip"
-contents="${MACOS_APP}/Contents"
+channel="${SHRIMPLY_RELEASE_CHANNEL:-tumbleweed}"
+if [[ "${channel}" == "dev" ]]; then
+  APP_NAME="Shrimply Dev"
+  BUNDLE_ID="dev.shrimply.Shrimply.Dev"
+  MACOS_ARCHIVE="dist/shrimply-dev-macos-arm64.zip"
+else
+  APP_NAME="Shrimply"
+  BUNDLE_ID="dev.shrimply.Shrimply"
+  MACOS_ARCHIVE="dist/shrimply-macos-arm64.zip"
+fi
+MACOS_APP="dist/${APP_NAME}.app"
+STAGE_APP="dist/Shrimply.app"
+rm -rf "${MACOS_APP}" "${STAGE_APP}"
+contents="${STAGE_APP}/Contents"
 mkdir -p "${contents}/Frameworks" "${contents}/MacOS" "${contents}/Resources/licenses"
 install -m 755 "target/release/${source_binary}" "${contents}/MacOS/${binary}"
 install -m 755 target/nonfree-codec/shrimply-red-worker "${contents}/MacOS/shrimply-red-worker"
 install -m 755 target/nonfree-codec/shrimply-braw-worker "${contents}/MacOS/shrimply-braw-worker"
 install -m 755 target/macos-ffmpeg/install/bin/ffmpeg "${contents}/MacOS/shrimply-ffmpeg"
 uv run --no-project --python 3.13 python packaging/macos/info-plist.py \
-  "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}"
+  "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}" \
+  --app-name "${APP_NAME}" --bundle-id "${BUNDLE_ID}"
 license() {
   install -m 644 "$1" "${contents}/Resources/licenses/$2"
   cmp "$1" "${contents}/Resources/licenses/$2"
@@ -65,12 +77,16 @@ find "${contents}/MacOS" "${contents}/Frameworks" -type f -print0 \
             install_name_tool -delete_rpath "${duplicate}" "$file" 2>> "${bundle_log}"
           done
     done
+if [[ "${STAGE_APP}" != "${MACOS_APP}" ]]; then
+  mv "${STAGE_APP}" "${MACOS_APP}"
+  contents="${MACOS_APP}/Contents"
+fi
 xattr -cr "${MACOS_APP}"
 codesign --force --deep --sign - "${MACOS_APP}"
 
 plutil -lint "${contents}/Info.plist"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${contents}/Info.plist")" = "Shrimply"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${contents}/Info.plist")" = "dev.shrimply.Shrimply"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${contents}/Info.plist")" = "${APP_NAME}"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${contents}/Info.plist")" = "${BUNDLE_ID}"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "${contents}/Info.plist")" = "Shrimply"
 test -s "${contents}/Resources/Assets.car"
 test -s "${contents}/Resources/Shrimply.icns"
@@ -84,7 +100,7 @@ message=$("${contents}/MacOS/shrimply-red-worker" verify braw missing 2>&1) || s
 test "$status" = 1
 printf '%s\n' "$message" | grep -F 'This worker cannot decode the requested codec'
 env PATH=/usr/bin:/bin "${contents}/MacOS/${binary}" --version |
-  grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
+  grep -Ex "shrimply ${channel}-.+-\\(${GITHUB_SHA:0:7}\\)"
 env PATH=/usr/bin:/bin "${contents}/MacOS/uv" --version
 ffmpeg_version="$(env PATH=/usr/bin:/bin "${contents}/MacOS/shrimply-ffmpeg" -version)"
 test "$(awk 'NR == 1 {print $3}' <<< "${ffmpeg_version}")" = "$(cat external/ffmpeg/RELEASE)"
@@ -122,5 +138,5 @@ ditto -c -k --sequesterRsrc --keepParent "${MACOS_APP}" "${MACOS_ARCHIVE}"
 unpacked="${RUNNER_TEMP}/${binary}-macos-verify"
 mkdir -p "${unpacked}"
 ditto -x -k "${MACOS_ARCHIVE}" "${unpacked}"
-codesign --verify --deep --strict --verbose=2 "${unpacked}/Shrimply.app"
+codesign --verify --deep --strict --verbose=2 "${unpacked}/${APP_NAME}.app"
 test -s "${MACOS_ARCHIVE}.sha256"

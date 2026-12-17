@@ -18,7 +18,7 @@ type Page = {
   next?: string;
 };
 
-const origin = "https://shrimply.pages.dev";
+export const origin = (process.env.SHRIMPLY_DOCS_ORIGIN || "https://shrimply.pages.dev").replace(/\/$/, "");
 const localeFont: Partial<Record<LocaleCode, string>> = {
   ja: "Noto+Sans+JP:wght@400..800",
   "zh-CN": "Noto+Sans+SC:wght@400..800",

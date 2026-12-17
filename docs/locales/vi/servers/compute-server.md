@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ cạnh `compose.yaml`. Đặt các trọng số chuyển đổi giọng nói c�
 
 ### Ảnh GPU và CPU
 
-- CUDA 12.6 là ảnh mặc định (`dev`).
+- CUDA 12.6 là ảnh mặc định (`tumbleweed`).
 - CUDA 13.0 (dành cho GPU NVIDIA Turing trở lên với trình điều khiển tương thích):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - Xóa `gpus: all` khỏi `compose.yaml`. Giọng nói, OCR, phân đoạn SAM 2 và theo

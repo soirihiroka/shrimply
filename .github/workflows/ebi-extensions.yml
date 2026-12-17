@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - dev
     paths:
       - ".github/workflows/ebi-extensions.yml"
       - ".github/actions/cache-cargo/**"

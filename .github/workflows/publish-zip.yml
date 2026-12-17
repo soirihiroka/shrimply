@@ -1,4 +1,4 @@
-name: Publish Dev ZIP
+name: Publish release ZIP
 
 on:
   workflow_call:
@@ -6,13 +6,16 @@ on:
       artifact:
         required: true
         type: string
+      channel:
+        required: true
+        type: string
 
 jobs:
   publish:
     concurrency:
-      group: publish-${{ inputs.artifact }}
+      group: publish-${{ inputs.channel }}-${{ inputs.artifact }}
       queue: max
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -24,12 +27,13 @@ jobs:
         with:
           name: ${{ inputs.artifact }}
           path: dist
-      - name: Verify and publish Dev ZIP
+      - name: Verify and publish release ZIP
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           ARCHIVE: ${{ inputs.artifact }}.zip
+          SHRIMPLY_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           unzip -tq "$ARCHIVE"
-          bash ../.github/scripts/publish-prerelease.sh "$ARCHIVE"
+          bash ../.github/scripts/publish-release.sh "$ARCHIVE"

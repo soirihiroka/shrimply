@@ -50,6 +50,7 @@
 
 ## Agent Workflow & Coordination
 
+- Push active development to `dev` (Dev channel); promote to `main` (Tumbleweed) via PR.
 - Focus on your task. Never revert changes made by other agents or users unless explicitly requested.
 - Use the ignored root `LOCAL.md` for agent coordination:
   - Create it locally if absent and keep it uncommitted.

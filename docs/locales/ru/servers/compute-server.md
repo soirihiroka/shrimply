@@ -19,7 +19,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -45,11 +45,11 @@ $ docker compose up -d
 
 ### Образы GPU и CPU
 
-- По умолчанию используется образ с CUDA 12.6 (`dev`).
+- По умолчанию используется образ с CUDA 12.6 (`tumbleweed`).
 - CUDA 13.0 (для GPU NVIDIA архитектуры Turing или новее с совместимым драйвером):
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - Удалите `gpus: all` из `compose.yaml`. Речь, OCR, сегментация SAM 2 и

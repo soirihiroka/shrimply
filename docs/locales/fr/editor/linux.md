@@ -12,7 +12,7 @@
 Installez Shrimply Dev pour votre compte utilisateur :
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
 Pour mettre à jour vers la dernière version :

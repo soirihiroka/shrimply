@@ -20,7 +20,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
     volumes:
@@ -50,7 +50,7 @@ $ docker compose up -d
 - CUDA 13.0（対応ドライバーを備えた Turing 以降の NVIDIA GPU 向け）：
 
 ```console
-$ SHRIMPLY_SERVER_TAG=dev-cuda13 docker compose up -d
+$ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ```
 
 - `compose.yaml` から `gpus: all` を削除してください。音声、OCR、SAM 2

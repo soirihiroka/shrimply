@@ -683,14 +683,19 @@ pub enum EditOperation {
 }
 
 impl BuildVersion {
-    const DEV_LABEL: Option<&'static str> = option_env!("SHRIMPLY_DEV_VERSION");
+    const RELEASE_CHANNEL: Option<&'static str> = option_env!("SHRIMPLY_RELEASE_CHANNEL");
+    const RELEASE_LABEL: Option<&'static str> = option_env!("SHRIMPLY_RELEASE_VERSION");
+
+    pub fn release_channel() -> Option<&'static str> {
+        Self::RELEASE_CHANNEL
+    }
 
     pub fn application_version() -> &'static str {
-        Self::DEV_LABEL.unwrap_or(env!("CARGO_PKG_VERSION"))
+        Self::RELEASE_LABEL.unwrap_or(env!("CARGO_PKG_VERSION"))
     }
 
     pub fn display_current() -> String {
-        Self::DEV_LABEL.map_or_else(|| Self::current().to_string(), str::to_owned)
+        Self::RELEASE_LABEL.map_or_else(|| Self::current().to_string(), str::to_owned)
     }
 
     pub fn current() -> Self {

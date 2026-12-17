@@ -23,7 +23,7 @@ irm https://shrimply.pages.dev/install.ps1 | iex
 नवीनतम बिल्ड पर अपडेट करने के लिए:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### पोर्टेबल आर्काइव

@@ -2,8 +2,8 @@ name: Publish documentation
 
 on:
   push:
-    branches: [main]
-    paths-ignore: &outside-site
+    branches: [main, dev]
+    paths-ignore:
       - "compute-server/**"
       - "project-server/**"
       - "packaging/android/**"
@@ -41,8 +41,7 @@ on:
       - "THIRDPARTY.md"
       - "TODO.md"
   pull_request:
-    branches: [main]
-    paths-ignore: *outside-site
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
@@ -58,8 +57,45 @@ env:
   EMSDK_VERSION: "4.0.23"
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check whether documentation inputs changed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != "soirihiroka/shrimply" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" != "pull_request" ]]; then
+            if [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == "refs/heads/dev" ]]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')"
+            status=0
+            python3 .github/scripts/paths-changed.py .github/workflows/docs.yml <<< "$files" || status=$?
+            if [[ "$status" -eq 0 ]]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            elif [[ "$status" -eq 1 ]]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            else
+              exit "$status"
+            fi
+          fi
+
   build:
-    if: github.repository == 'soirihiroka/shrimply' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && github.repository == 'soirihiroka/shrimply' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -113,6 +149,8 @@ jobs:
           version: ${{ env.EMSDK_VERSION }}
 
       - name: Prerender documentation
+        env:
+          SHRIMPLY_DOCS_ORIGIN: ${{ (github.ref == 'refs/heads/dev' || github.base_ref == 'dev') && 'https://dev.shrimply.pages.dev' || 'https://shrimply.pages.dev' }}
         run: make docs
 
       - uses: actions/upload-artifact@v7
@@ -123,7 +161,8 @@ jobs:
           retention-days: 1
 
   editor:
-    if: github.repository == 'soirihiroka/shrimply' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && github.repository == 'soirihiroka/shrimply' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -195,7 +234,7 @@ jobs:
           retention-days: 1
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event_name != 'pull_request'
     needs: [build, editor]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -221,4 +260,23 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: |
           bunx wrangler@4.169.1 pages deploy docs/build \
-            --project-name=shrimply --branch=main --commit-hash="$GITHUB_SHA"
+            --project-name=shrimply --branch="${GITHUB_REF_NAME}" --commit-hash="$GITHUB_SHA"
+
+  status:
+    name: Docs check
+    needs: [plan, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify documentation check results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_RUN: ${{ needs.plan.outputs.run }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          test "$PLAN_RESULT" = "success"
+          if [[ "$PLAN_RUN" == "true" ]]; then
+            test "$BUILD_RESULT" = "success"
+          else
+            test "$BUILD_RESULT" = "skipped"
+          fi

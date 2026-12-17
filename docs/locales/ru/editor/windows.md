@@ -23,7 +23,7 @@ irm https://shrimply.pages.dev/install.ps1 | iex
 Чтобы обновиться до последней сборки:
 
 ```powershell
-winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
 ```
 
 ### Портативный архив
