@@ -375,6 +375,78 @@ impl Drop for Voice {
     }
 }
 
+// Browser waveform analysis shares the playback buffers. Advance one block
+// per poll so a long sequence never needs a full PCM copy on the UI thread.
+pub(super) struct SequenceWave {
+    id: uuid::Uuid,
+    mix: AudioMix,
+    decoded: js_sys::Map,
+    peaks: Vec<u8>,
+    next: u64,
+    end: u64,
+}
+
+impl Media {
+    fn sequence_waveform(
+        &mut self,
+        project: &Project,
+        item: &project::AudioItem,
+    ) -> Result<Option<waveform::Waveform>, String> {
+        let density = waveform::chunks_per_second(project.fps);
+        let rate = spectrogram::SAMPLE_RATE;
+        let mut job = match self.sequence_wave.take().filter(|job| job.id == item.id) {
+            Some(job) => job,
+            None => {
+                let snapshot = waveform::sequence_project(project, item);
+                if let Some(ready) = prepare_model(&snapshot) {
+                    let Some(result) = ready.now_or_never() else {
+                        return Ok(None);
+                    };
+                    result?;
+                }
+                let decoded = js_sys::Map::new();
+                let sources = self.sources.borrow();
+                for clip in AudioClip::inputs(&snapshot)? {
+                    let input = clip.item;
+                    if input.uses_file_asset() && !input.file.as_os_str().is_empty() {
+                        let buffer = sources
+                            .sound(input)
+                            .and_then(|s| s.audio.as_ref())
+                            .ok_or("No decoded sequence audio available")?;
+                        decoded.set(&input.id.to_string().into(), buffer);
+                    }
+                }
+                Box::new(SequenceWave {
+                    id: item.id,
+                    end: snapshot.duration().as_sample_frame(rate),
+                    mix: AudioMix::from_snapshot(snapshot, rate),
+                    decoded,
+                    peaks: vec![0; waveform::bin_count(item, density)?],
+                    next: 0,
+                })
+            }
+        };
+        let count = (job.end - job.next).min(u64::from(rate) / 4) as usize;
+        if count > 0 {
+            let samples = job.mix.render(&job.decoded, job.next, count)?;
+            waveform::accumulate_peaks(
+                &mut job.peaks,
+                waveform::stereo_peaks(&samples),
+                job.next,
+                rate,
+                density,
+            );
+            job.next += count as u64;
+        }
+        if job.next == job.end {
+            Ok(Some(waveform::Waveform::new(job.peaks)))
+        } else {
+            self.sequence_wave = Some(job);
+            Ok(None)
+        }
+    }
+}
+
 impl Editor {
     pub(crate) fn sync_browser_waveforms(&mut self, attached: bool) -> Result<bool, String> {
         let decoded = self
@@ -384,8 +456,30 @@ impl Editor {
             .and_then(|job| job.result.take());
         let Some((waves, beats)) = self.timeline.refresh_waveforms(attached, decoded.is_some())
         else {
-            return Ok(false);
+            let current = self.media.sequence_wave.as_ref().map(|job| job.id);
+            let Some(id) = self.timeline.pending_sequence_waveform(current) else {
+                self.media.sequence_wave = None;
+                return Ok(false);
+            };
+            if self.media.decoding.is_some() {
+                return Ok(false);
+            }
+            let project = self.session.project.borrow();
+            let Some(item) = project.audio_items().find(|item| item.id == id) else {
+                return Ok(false);
+            };
+            let wave = match self.media.sequence_waveform(&project, item) {
+                Ok(None) => return Ok(true),
+                Ok(wave) => wave,
+                Err(error) => {
+                    tracing::debug!(%error, "Could not mix sequence waveform");
+                    None
+                }
+            };
+            self.timeline.waveforms.insert(id, wave);
+            return Ok(true);
         };
+        self.media.sequence_wave = None;
         if let Some(result) = decoded {
             let job = self.media.decoding.take().unwrap();
             if let Some(source) = self
@@ -453,6 +547,9 @@ impl Editor {
         let mut failure = None;
         for track in project.all_audio_tracks() {
             for item in &track.items {
+                if matches!(item.source, project::AudioSource::FoldedSequence(_)) {
+                    continue;
+                }
                 if (!track.enabled || !item.enabled)
                     && matches!(item.source, project::AudioSource::Generator(_))
                 {
@@ -688,8 +785,18 @@ impl Media {
         }
     }
 
-    pub fn source_waveform(&self, project: &Project) -> Result<Option<waveform::Waveform>, String> {
+    pub fn source_waveform(
+        &self,
+        project: &Project,
+        inspection: &mut Media,
+    ) -> Result<Option<waveform::Waveform>, String> {
         let item = &project.audio_tracks[0].items[0];
+        if matches!(item.source, project::AudioSource::FoldedSequence(_)) {
+            if self.decoding.is_some() {
+                return Ok(None);
+            }
+            return inspection.sequence_waveform(project, item);
+        }
         let mut sources = self.sources.borrow_mut();
         let used = sources
             .generated
@@ -1229,25 +1336,6 @@ enum InputBuffer {
     },
 }
 
-fn audio_snapshot(project: &Project) -> Project {
-    Project {
-        fps: project.fps,
-        audio_tracks: project.audio_tracks.clone(),
-        folded_sequences: project
-            .folded_sequences
-            .iter()
-            .map(|s| project::FoldedSequence {
-                name: s.name.clone(),
-                id: s.id,
-                comment_tracks: Vec::new(),
-                audio_tracks: s.audio_tracks.clone(),
-                video_tracks: Vec::new(),
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
-
 // Feed FFmpeg at source speed, following the same timeline mapping as the
 // native decoder for reverse, ping-pong and the handles around a cut.
 fn tempo_input(
@@ -1282,8 +1370,11 @@ fn tempo_input(
 
 impl AudioMix {
     pub(crate) fn new(project: &Project, rate: u32) -> Self {
+        Self::from_snapshot(engine::mixer::audio_snapshot(project), rate)
+    }
+
+    fn from_snapshot(project: Project, rate: u32) -> Self {
         Self {
-            project: audio_snapshot(project),
             rate,
             scratch: Default::default(),
             tempo: Vec::new(),
@@ -1292,6 +1383,7 @@ impl AudioMix {
                 .iter()
                 .map(|_| Inputs::default())
                 .collect(),
+            project,
         }
     }
 
@@ -1461,7 +1553,7 @@ pub(super) fn analysis(
     let (start, end) = spans[0];
     // TrackItems is shared. Keep the snapshot read-only so normal playback
     // never deep-copies clips just to create the lazy expression resolver.
-    let snapshot = audio_snapshot(project);
+    let snapshot = engine::mixer::audio_snapshot(project);
     let mut resident = Vec::new();
     let decoded = decoded.filter(|map| map.size() != 0);
     let prepared = decoded.or(sources.prepared.as_ref());

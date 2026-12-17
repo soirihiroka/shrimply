@@ -11,7 +11,7 @@ use crate::project::{
     VideoItemContent, generated_item_keyframe_span, generated_item_natural_span, media_real_span,
     video_media_span, video_natural_end_interval, video_natural_end_position,
 };
-use crate::renderer::{Color, Stroke, vec2};
+use crate::renderer::{Color, Rect, Stroke, vec2};
 use crate::view::TransitionDrag;
 use shrimply_project_document::source_events::{self, Events};
 
@@ -30,7 +30,7 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Manim(_) => "manim-symbolic",
         VideoItemContent::Ebi(_) => "code-symbolic",
         VideoItemContent::Blender(_) => "blender-symbolic",
-        VideoItemContent::FoldedSequence(_) => "layers-symbolic",
+        VideoItemContent::FoldedSequence(_) => "layers-and-objects-symbolic",
     })
 }
 
@@ -93,15 +93,10 @@ pub fn draw_video_item(
     (clip_x, clip_width)
 }
 
-fn draw_sequence_name(
-    draw: &TimelineDraw<'_>,
-    id: uuid::Uuid,
-    span: (f64, f64),
-    y: f64,
-    color: Color,
-) {
+const SEQUENCE_HEADER: f32 = ITEM_ICON_SIZE + ITEM_BORDER_STROKE_WIDTH;
+
+fn draw_sequence_name(draw: &TimelineDraw<'_>, id: uuid::Uuid, mut bounds: Rect, color: Color) {
     if let Some(name) = draw.project.sequence_name(id) {
-        let mut bounds = rect(span.0, y, span.1, TRACK_HEIGHT);
         bounds.min.x += ITEM_ICON_SIZE + ITEM_ICON_PADDING;
         draw_label(draw.painter, bounds, &name, color);
     }
@@ -140,7 +135,12 @@ pub fn draw_video_clip(
         } else {
             Color::BLUE1.alpha_multiply(0.5)
         };
-        draw_sequence_name(draw, reference.sequence_id, span, y, color);
+        draw_sequence_name(
+            draw,
+            reference.sequence_id,
+            rect(span.0, y, span.1, TRACK_HEIGHT),
+            color,
+        );
     }
     if let Some(events) = events {
         draw_source_events(draw, item, &events, y);
@@ -302,34 +302,29 @@ pub fn draw_audio_clip(
     selected: bool,
     detailed: bool,
 ) {
-    let skip_waveform = matches!(&item.source, AudioSource::FoldedSequence(_))
-        || ((matches!(&item.source, AudioSource::Tts(_)) || item.audio_generation.is_some())
-            && item.file.as_os_str().is_empty());
-    let (waveform, fill_color, accent) = if skip_waveform {
-        (
-            WaveformState::Loaded(None),
-            Color::GREEN5.alpha_multiply(0.55),
-            Color::GREEN1,
-        )
-    } else {
-        let wave = if waveform::supports(item) {
-            let state = WaveformState::lookup(draw.waveforms, item.id);
-            if matches!(state, WaveformState::Loading)
-                && let Some(visible) = draw.waveform_demand
-            {
-                visible.borrow_mut().insert(item.id);
-            }
-            state
+    let waveform = if waveform::supports(item) {
+        let state = if matches!(item.source, AudioSource::FoldedSequence(_))
+            && !draw.waveforms.contains_key(&item.id)
+        {
+            WaveformState::Loading
         } else {
-            WaveformState::Loaded(None)
+            WaveformState::lookup(draw.waveforms, item.id)
         };
-        let (fill, border) = match item.live_state() {
-            Some(crate::project::LiveClipState::Live) => (Color::RED5, Color::RED1),
-            Some(crate::project::LiveClipState::Invalidated) => (Color::ORANGE5, Color::ORANGE1),
-            _ => (Color::GREEN5, Color::GREEN1),
-        };
-        (wave, fill.alpha_multiply(0.55), border)
+        if matches!(state, WaveformState::Loading)
+            && let Some(visible) = draw.waveform_demand
+        {
+            visible.borrow_mut().insert(item.id);
+        }
+        state
+    } else {
+        WaveformState::Loaded(None)
     };
+    let (fill, accent) = match item.live_state() {
+        Some(crate::project::LiveClipState::Live) => (Color::RED5, Color::RED1),
+        Some(crate::project::LiveClipState::Invalidated) => (Color::ORANGE5, Color::ORANGE1),
+        _ => (Color::GREEN5, Color::GREEN1),
+    };
+    let fill_color = fill.alpha_multiply(0.55);
     let (fill_color, accent) = if item.enabled {
         (fill_color, accent)
     } else {
@@ -348,29 +343,25 @@ pub fn draw_audio_clip(
         selected,
         detailed,
     );
+    let mut label = rect(clip_x, y, clip_width, TRACK_HEIGHT);
     if let AudioSource::FoldedSequence(reference) = item.source {
-        draw_sequence_name(draw, reference.sequence_id, (clip_x, clip_width), y, accent);
-    }
-    if !skip_waveform && detailed {
+        label.max.y = label.top() + SEQUENCE_HEADER;
+        draw_sequence_name(draw, reference.sequence_id, label, accent);
+    } else if detailed {
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
     let icon = if item.audio_generation.is_some() {
         Some(Icon("magic-wand-symbolic"))
     } else {
         match &item.source {
-            AudioSource::FoldedSequence(_) => Some(Icon("layers-symbolic")),
+            AudioSource::FoldedSequence(_) => Some(Icon("layers-and-objects-symbolic")),
             AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
             AudioSource::Generator(_) => Some(Icon("sound-symbolic")),
             _ => None,
         }
     };
     if let Some(icon) = icon {
-        draw_item_icon(
-            draw.painter,
-            rect(clip_x, y, clip_width, TRACK_HEIGHT),
-            icon,
-            accent,
-        );
+        draw_item_icon(draw.painter, label, icon, accent);
     }
 }
 
@@ -462,10 +453,22 @@ fn draw_audio_body(
 
     let mut batch = draw.batch.borrow_mut();
     let baseline = y + TRACK_HEIGHT - 3.0;
+    let header = if matches!(item.source, AudioSource::FoldedSequence(_)) {
+        SEQUENCE_HEADER
+    } else {
+        0.
+    };
     let waveform = match waveform {
         WaveformState::Loading if detailed => {
             batch.animating = true;
-            draw_loading_waveform(draw, visible_clip_x, visible_clip_width, baseline, accent);
+            draw_loading_waveform(
+                draw,
+                visible_clip_x,
+                visible_clip_width,
+                baseline,
+                TRACK_HEIGHT - f64::from(header),
+                accent,
+            );
             return (clip_x, clip_width);
         }
         WaveformState::Loaded(Some(wave)) if !wave.peaks.is_empty() && wave.max_peak != 0 => {
@@ -550,6 +553,7 @@ fn draw_audio_body(
             });
     let (key, samples) = waveform.gpu_pyramid();
     batch.draws.push(crate::draw_state::WaveformDraw::Gpu {
+        top: y as f32 + header,
         x: visible_clip_x,
         width: visible_clip_width,
         values: ika::gpu::scene::LayerValues::with_key(
@@ -577,6 +581,7 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
                     .rect_filled(rect(x, baseline - 1.0, width.max(1.0), 1.0), 0., color);
             }
             crate::draw_state::WaveformDraw::Gpu {
+                top,
                 x,
                 width,
                 values,
@@ -586,12 +591,7 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
                 fade_curves,
             } => {
                 draw.painter.canvas().audio_waveform(
-                    ika::draw::rect([
-                        x as f32,
-                        y as f32,
-                        (x + width) as f32,
-                        (y + TRACK_HEIGHT) as f32,
-                    ]),
+                    ika::draw::rect([x as f32, top, (x + width) as f32, (y + TRACK_HEIGHT) as f32]),
                     ika::gpu::canvas::AudioWaveform {
                         values,
                         bin_count,
@@ -613,6 +613,7 @@ fn draw_loading_waveform(
     clip_x: f64,
     clip_width: f64,
     baseline_y: f64,
+    height: f64,
     accent: Color,
 ) {
     let painter = draw.painter;
@@ -626,7 +627,7 @@ fn draw_loading_waveform(
     let bar_width = 4.0f64.min(width);
     let bar_spacing = 8.0;
     let bar_count = ((width / bar_spacing).ceil() as usize).clamp(8, 240);
-    let max_bar_h = (TRACK_HEIGHT - 15.0).max(1.0);
+    let max_bar_h = (height - 15.0).max(1.0);
     for index in 0..bar_count {
         let bar_x = (left + index as f64 * bar_spacing).min(left + width - bar_width);
         let phase = ((bar_x - left) / 34.0 - draw.animation_seconds * 1.4) * std::f64::consts::TAU;

@@ -32,6 +32,60 @@ pub fn row<const N: usize>(bounds: Rect, gap: f32, items: [Item; N]) -> [Rect; N
     fixed(bounds, gap, 0, items)
 }
 
+/// Lay out a single row without wrapping or shrinking its ordinary items.
+/// Returns one slot per natural width (None means folded) and the trailing
+/// menu slot, reserved only when needed. A preferred item, such as the active
+/// tab, stays in order and may shrink to the menu button's width.
+pub fn overflow_row(
+    bounds: Rect,
+    widths: &[f32],
+    menu_width: f32,
+    preferred: Option<usize>,
+) -> (
+    impl ExactSizeIterator<Item = Option<Rect>> + '_,
+    Option<Rect>,
+) {
+    let width = bounds.width().max(0.);
+    let single = widths.len() == 1 && preferred == Some(0) && width >= menu_width;
+    let overflow = !single && widths.iter().sum::<f32>() > width;
+    let reserved = if overflow {
+        menu_width.clamp(0., width)
+    } else {
+        0.
+    };
+    let available = width - reserved;
+    let menu = overflow.then(|| {
+        Rect::from_xywh(
+            bounds.left() + available,
+            bounds.top(),
+            reserved,
+            bounds.height(),
+        )
+    });
+    let preferred_width = preferred
+        .and_then(|i| widths.get(i).copied())
+        .filter(|&w| available >= menu_width.min(w))
+        .map(|w| w.min(available));
+    let mut remaining = available - preferred_width.unwrap_or_default();
+    let mut x = bounds.left();
+    let slots = widths.iter().enumerate().map(move |(index, &natural)| {
+        let w = if preferred == Some(index) {
+            preferred_width?
+        } else {
+            // Once the first item folds, later ordinary items fold too.
+            remaining -= natural;
+            if overflow && remaining < 0. {
+                return None;
+            }
+            natural
+        };
+        let slot = Rect::from_xywh(x, bounds.top(), w, bounds.height());
+        x += w;
+        Some(slot)
+    });
+    (slots, menu)
+}
+
 pub fn column<const N: usize>(bounds: Rect, gap: f32, items: [Item; N]) -> [Rect; N] {
     fixed(bounds, gap, 1, items)
 }

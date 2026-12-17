@@ -25,7 +25,7 @@ The left pane changes its tabs to match your current selection:
 | --- | --- | --- |
 | Nothing selected | Media Bin | Search project files, click **+** (Import File… or New Ebi File), drag assets onto tracks, and manage [Project Server](../servers/project-server.md) sync. |
 | Video or audio clip | Effect, Source | Adjust playback, transforms, and [modifiers](effects.md) in Effect, or scrub the untrimmed source media on its own clock in Source without moving the timeline playhead. Click Info (ⓘ) for stream details. |
-| [Ebi clip](media.md#ebi-clips) | Effect, Source (Source / Preview) | Effect shows [`reflect(...)`](../ebi/variables.md#reflected-inputs) inputs and Signals connections; Source toggles between the built-in Ebi code editor and an isolated scene preview. |
+| [Ebi clip](media.md#ebi-clips) | Effect, Source (Code / Preview) | Effect shows [`reflect(...)`](../ebi/variables.md#reflected-inputs) inputs and Signals connections; Source toggles between the built-in Ebi code editor and an isolated scene preview. |
 | [Caption clip](media.md#captions) | Text, Effect, Source | Edit text and writing direction in Text, or enable Layout and Appearance overrides in Effect. |
 | [Transition](transitions.md) | Effect, Source | Pick the transition kind and curve in Effect, or play an A/B demonstration in Source. |
 | Track or Comment | Track / Inspect, or Comment | Toggle tracks on or off, set caption track language, or edit timeline notes. |

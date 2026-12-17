@@ -538,6 +538,17 @@ impl Scene {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn pending_sequence_waveform(&self, current: Option<uuid::Uuid>) -> Option<uuid::Uuid> {
+        let visible = self.waveform_demand.borrow();
+        current.filter(|id| visible.contains(id)).or_else(|| {
+            visible
+                .iter()
+                .find(|id| !self.waveforms.contains_key(*id))
+                .copied()
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn refresh_waveforms(
         &mut self,
         attached: bool,

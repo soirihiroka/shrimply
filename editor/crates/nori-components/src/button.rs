@@ -12,6 +12,10 @@ const SYMBOL_SIZE: f32 = Icon::SIZE;
 const SYMBOL_GAP: f32 = 6.0;
 pub(crate) const SYMBOL_WIDTH: f32 = SYMBOL_SIZE + SYMBOL_GAP;
 
+pub(crate) fn label_width(label: &str, font: FontId) -> f32 {
+    font.width(label).ceil() + 2. * HORIZONTAL_PADDING
+}
+
 pub(crate) enum Click {
     Sync(Rc<dyn Fn()>),
     Async(Rc<dyn Fn(&nori_signals::AsyncAction)>),
@@ -138,8 +142,7 @@ impl<'a, A> Button<'a, A> {
     }
 
     pub fn preferred_width(&self) -> f32 {
-        self.font.width(self.label).ceil()
-            + 2.0 * HORIZONTAL_PADDING
+        label_width(self.label, self.font)
             + if self.role == Role::ComboBox {
                 SYMBOL_WIDTH
             } else {

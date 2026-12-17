@@ -12,12 +12,8 @@ fn insert_on_track(
     start: Time,
     default_duration: Time,
 ) -> Option<ItemKey> {
-    let step = project.frame_step();
-    let target_duration = start
-        .saturating_add(default_duration)
-        .snapped(step)
-        .saturating_sub(start)
-        .max(step);
+    let target_duration =
+        crate::items::snapped_clip_duration(start, default_duration, project.frame_step());
     let (start, end) = free_range_on_track(project, kind, track_index, start, target_duration)?;
     let item_index = match kind {
         TrackKind::Comment => insert_sorted(

@@ -1239,6 +1239,15 @@ impl Editor {
     }
 
     pub fn text_cursor(&mut self, point: Vec2) -> bool {
+        if self.scroll_press.is_some() {
+            return false;
+        }
+        if let Some((control, _)) = self.find_press {
+            return matches!(control, FindControl::Query | FindControl::Replacement);
+        }
+        if self.buffer.pointer.mouse.is_some() {
+            return true;
+        }
         if self.over_find(point) {
             return self.find_fields().any(|(_, bounds)| bounds.contains(point));
         }

@@ -114,6 +114,7 @@ pub(crate) enum WaveformDraw {
         width: f64,
     },
     Gpu {
+        top: f32,
         x: f64,
         width: f64,
         values: ika::gpu::scene::LayerValues,

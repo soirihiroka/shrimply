@@ -1,12 +1,12 @@
 use super::*;
 use crate::editor::layout::{GAP, scope_body};
-use nori_ui::{ButtonColor, Paragraph, Role, ScrollView, canvas::Stroke};
+use nori_ui::{Paragraph, Role, ScrollView, canvas::Stroke};
 use shrimply_components_nori::{
     color::color_hex,
     tree::{ROW_HEIGHT, Row},
 };
 use shrimply_i18n::text;
-use shrimply_preview_render_core::scopes::{Context as ScopeContext, Mode, Pane, Tree};
+use shrimply_preview_render_core::scopes::{Context as ScopeContext, Mode, Tree};
 
 pub(super) fn draw(
     editor: &mut Editor,
@@ -23,7 +23,7 @@ pub(super) fn draw(
     let scope = editor.draw_scope(ctx.gpu, ui, body, ctx.scale);
     report_draw_error(ctx.toasts, &mut editor.layers.scope_error, scope.err());
     let header = Rect::from_min_max(bounds.min, vec2(bounds.right(), body.top()));
-    ui.with_clip(header, |ui| tabs(&editor.scope, ui, header));
+    ui.with_clip(header, |ui| tabs(editor, ui, header));
     if editor.scope.is_console() {
         ui.with_clip(body, |ui| console(editor, ui, body));
         return;
@@ -62,7 +62,8 @@ pub(super) fn draw(
     }
 }
 
-fn tabs(scope: &Pane, ui: &mut Ui<'_>, header: Rect) {
+fn tabs(editor: &mut Editor, ui: &mut Ui<'_>, header: Rect) {
+    let scope = &editor.scope;
     let (context, active) = scope.menu();
     let colors = ui.theme.colors;
     ui.painter.rect_filled(header, 0., colors.headerbar_bg);
@@ -89,73 +90,23 @@ fn tabs(scope: &Pane, ui: &mut Ui<'_>, header: Rect) {
         bar.min.x += BUTTON;
     }
 
-    let mut total = 0.;
-    let mut active_width = 0.;
-    let tabs = Mode::ALL.map(|mode| {
+    let scratch = ui.scratch;
+    let tabs = Mode::ALL.into_iter().filter_map(|mode| {
         let label = if mode == Mode::Selection && context == Some(ScopeContext::Ebi) {
             text("Elements")
         } else {
             mode.menu_label(context)?
         };
-        let label = ui.scratch.text(&label);
-        let selected = mode == active;
-        let tab = Button::new(label, Action::Scope(mode))
-            .font(FontId::body())
-            .style(ButtonStyle::TEXT)
-            .role(Role::Tab)
-            .tooltip(label)
-            .selected(selected);
-        let width = tab.preferred_width().max(BUTTON);
-        total += width;
-        if selected {
-            active_width = width;
-        }
-        Some((selected, tab, width))
+        Some((mode, scratch.text(&label)))
     });
-    let overflow = total > bar.width();
-    if overflow {
-        bar.max.x -= BUTTON;
-    }
-    // Keep the longest leading run that fits alongside the selected tab.
-    let mut spare = bar.width() - active_width;
-    for (selected, mut tab, width) in tabs.into_iter().flatten() {
-        if !selected {
-            spare -= width;
-            if spare < 0. {
-                continue;
-            }
-        }
-        let width = width.min(bar.width());
-        if width < BUTTON {
-            break;
-        }
-        let rect = Rect::from_xywh(bar.left(), bar.top(), width, BUTTON);
-        if selected {
-            tab = tab.color(ButtonColor::Primary);
-            ui.painter.rect_filled(
-                Rect::from_xywh(
-                    rect.left() + GAP / 2.,
-                    header.bottom() - 3.,
-                    width - GAP,
-                    3.,
-                ),
-                1.5,
-                colors.accent_bg,
-            );
-        }
-        ui.draw(tab, rect);
-        bar.min.x += width;
-    }
-    if overflow {
-        let label = text("More tabs");
-        ui.draw(
-            Button::new(&label, Action::ScopeMenu)
-                .style(ButtonStyle::TEXT)
-                .tooltip(&label)
-                .child(Icon::new("view-more-horizontal-symbolic")),
-            Rect::from_xywh(bar.right(), bar.top(), BUTTON, BUTTON),
-        );
-    }
+    editor.scope_tabs.show(
+        ui,
+        bar,
+        tabs,
+        active,
+        Action::Scope,
+        Button::new(&text("More tabs"), Action::ScopeMenu),
+    );
 }
 
 fn console(editor: &mut Editor, ui: &mut Ui<'_>, mut bounds: Rect) {

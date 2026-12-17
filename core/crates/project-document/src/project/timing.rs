@@ -162,6 +162,12 @@ pub fn audio_source_time_with_duration(
 
 /// External clip duration expressed on the generated source clock; offsets are a crop.
 pub fn generated_time_viewport(item: &VideoItem) -> Time {
+    if playback_speed_is_zero(item.playback_speed) {
+        return item
+            .source_duration
+            .max(item.end.saturating_sub(item.start))
+            .max(item.animation_time_offset);
+    }
     let mut duration = scaled_time_delta(item.end.signed_sub(item.start), item.playback_speed);
     if duration.seconds < FRACTION_ZERO {
         duration.seconds = -duration.seconds;

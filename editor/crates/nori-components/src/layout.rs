@@ -4,7 +4,7 @@ use crate::{
     canvas::{FontId, Rect, vec2},
     math::{hbar, inset_x},
 };
-pub use nori::adaptive::{Item, aligned_row, column, row, stack};
+pub use nori::adaptive::{Item, aligned_row, column, overflow_row, row, stack};
 use nori::animation::{Instant, Timing, Transition, ease_out_cubic};
 use std::{collections::HashMap, hash::Hash, time::Duration};
 

@@ -49,10 +49,9 @@ pub fn media_bin(project: &Project) -> InspectorSection {
             format!("sequence:{}", sequence.id),
             name,
         )
-        .value("Sequence")
         .read_only();
         control.target_id = Some(sequence.id);
-        control.prefix_icon = "layers-symbolic".into();
+        control.prefix_icon = "layers-and-objects-symbolic".into();
         control.draggable =
             sequence.duration() > project::Time::ZERO && project.can_place_sequence(sequence.id);
         controls.push(control);
@@ -116,13 +115,6 @@ pub fn media_bin(project: &Project) -> InspectorSection {
     InspectorSection { controls }
 }
 
-#[derive(Clone)]
-pub struct MediaFileProperties {
-    pub fields: Vec<(&'static str, String)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub sync: Option<Arc<MediaFileSync>>,
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub struct MediaFileSync {
     project: PathBuf,
@@ -173,7 +165,7 @@ impl MediaFileSync {
         Self::for_file(project, path).transpose()
     }
 
-    fn for_file(project: &Project, path: &str) -> Result<Option<Arc<Self>>, String> {
+    pub fn for_file(project: &Project, path: &str) -> Result<Option<Arc<Self>>, String> {
         let Some(original) = project
             .asset_originals
             .get(path)
@@ -296,7 +288,16 @@ pub(crate) struct BinImports {
 }
 
 impl crate::InspectorController {
-    pub fn media_file_properties(&self, path: &str) -> Result<MediaFileProperties, String> {
+    pub fn media_file_properties(
+        &self,
+        path: &str,
+    ) -> Result<Vec<crate::InspectorCategory>, String> {
+        use crate::{CategoryIcon, InspectorCategory};
+        let field = |label: &str, value: String| {
+            InspectorControl::new(ControlKind::ReadOnly, "", label)
+                .value(value)
+                .read_only()
+        };
         let t = |s| shrimply_i18n::text(s).into_owned();
         let project = self.project.borrow();
         let project = project.indexed_assets()?;
@@ -311,9 +312,10 @@ impl crate::InspectorController {
             .map(str::to_ascii_uppercase)
             .unwrap_or_else(|| t("File"));
         let source = project.asset_origin(path);
-        let mut fields = vec![
-            ("File type", kind),
-            (
+        let mut general = vec![
+            field("File name", path.to_owned()),
+            field("File type", kind),
+            field(
                 "Source",
                 t(match source {
                     AssetOrigin::Recording => "Recording",
@@ -322,7 +324,12 @@ impl crate::InspectorController {
                     AssetOrigin::Imported => "Imported file",
                 }),
             ),
-            (
+        ];
+        if let AssetOrigin::Internet { url } = source {
+            general.push(field("Source URL", url.clone()));
+        }
+        let storage = vec![
+            field(
                 "Storage",
                 t(match asset {
                     Some(a) if a.has_bound_reader() => "Project server",
@@ -330,7 +337,7 @@ impl crate::InspectorController {
                     None => "Embedded text",
                 }),
             ),
-            (
+            field(
                 "Access",
                 t(if asset.is_some() {
                     "Read-only"
@@ -339,32 +346,40 @@ impl crate::InspectorController {
                 }),
             ),
         ];
-        if let AssetOrigin::Internet { url } = source {
-            fields.push(("Source URL", url.clone()));
-        }
         #[cfg(not(target_arch = "wasm32"))]
-        let sync = MediaFileSync::for_file(&project, path)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(sync) = &sync {
-            fields.push((
-                "Sync",
-                t(sync
-                    .binding
-                    .as_ref()
-                    .map_or("Sync off on this device", |b| b.status.label())),
-            ));
-            if let Some(binding) = &sync.binding {
-                fields.push(("Local path", binding.path.display().to_string()));
-                if let Status::Error(error) = &binding.status {
-                    fields.push(("Sync error", error.clone()));
+        let storage = {
+            let mut fields = storage;
+            if let Some(sync) = MediaFileSync::for_file(&project, path)? {
+                fields.push(field(
+                    "Sync",
+                    t(sync
+                        .binding
+                        .as_ref()
+                        .map_or("Sync off on this device", |b| b.status.label())),
+                ));
+                if let Some(binding) = &sync.binding {
+                    fields.push(field("Local path", binding.path.display().to_string()));
+                    if let Status::Error(error) = &binding.status {
+                        fields.push(field("Sync error", error.clone()));
+                    }
                 }
             }
-        }
-        Ok(MediaFileProperties {
-            fields,
-            #[cfg(not(target_arch = "wasm32"))]
-            sync,
-        })
+            fields
+        };
+        Ok(vec![
+            InspectorCategory::flat(
+                "file",
+                "File",
+                CategoryIcon::File,
+                InspectorSection { controls: general },
+            ),
+            InspectorCategory::flat(
+                "storage",
+                "Storage",
+                CategoryIcon::MediaBin,
+                InspectorSection { controls: storage },
+            ),
+        ])
     }
 
     #[cfg(not(target_arch = "wasm32"))]

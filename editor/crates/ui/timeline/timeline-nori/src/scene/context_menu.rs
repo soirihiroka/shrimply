@@ -396,15 +396,17 @@ impl Scene {
                     .any(|a| matches!(a.kind(), ItemKind::Audio | ItemKind::Video))
                 {
                     let mut speed = vec![(A::AdjustClipSpeed, true)];
-                    if selected.iter().any(|a| {
-                        project
-                            .video_item(a)
-                            .is_some_and(crate::project::VideoItem::supports_playback_speed)
-                    }) {
+                    if selected
+                        .iter()
+                        .any(|a| project.video_item(a).is_some_and(items::is_freezable_video))
+                    {
+                        let scope =
+                            SequenceTimeline::new(selection_state::active_scope(&self.selection));
                         let position = player_state::current_time(&self.player);
+                        self.context.split_time = Some(position);
                         speed.push((
                             A::FreezeFrame,
-                            items::can_freeze_frame(&project, &selected, position, true),
+                            items::can_freeze_frame(&scope, &project, &selected, position, true),
                         ));
                     }
                     sections.enabled(&speed);

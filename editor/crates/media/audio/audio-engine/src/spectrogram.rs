@@ -74,7 +74,7 @@ mod native {
     ) {
         let mut sampler =
             (|| -> Result<Option<(OfflineAudioRenderer, Option<AssetSnapshot>)>, String> {
-                if !crate::waveform::supports(item) {
+                if !crate::waveform::supports_source(item) {
                     return Ok(None);
                 }
                 let source = item

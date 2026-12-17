@@ -1300,13 +1300,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         action: A,
         trigger: Rect,
         arrow: Rect,
-        value: &str,
+        value: Option<&str>,
     ) {
         if !self.controls.scope.passive {
             let anchor = (self.surface_bounds(trigger), self.surface_bounds(arrow));
             if let Some(target) = self.last_target(action) {
                 target.dropdown = Some(anchor);
-                target.value = Some(value.into());
+                target.value = value.map(Into::into);
             }
         }
     }
@@ -1401,6 +1401,16 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             None => self.controls.hit_targets.last_mut(),
         }
         .filter(|t| t.action == action)
+    }
+
+    /// A group shares one Tab stop and selects members with the arrow keys.
+    pub(crate) fn group_member(&mut self, group: &mut Option<A>, action: A, selected: bool) {
+        if let Some(target) = self.last_target(action)
+            && !target.disabled
+        {
+            target.selected = selected;
+            target.group = Some(*group.get_or_insert(action));
+        }
     }
 
     /// Announce a changing message without adding a focus or activation stop.

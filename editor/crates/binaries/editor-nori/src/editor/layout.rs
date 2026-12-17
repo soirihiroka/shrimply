@@ -78,6 +78,9 @@ pub struct Layout {
     pub body: Rect,
     pub top: Rect,
     pub inspector: Option<nori_ui::Panes>,
+    pub inspection: Option<Split>,
+    inspection_limits: [f32; 2],
+    inspection_handle: bool,
     pub overlay: bool,
     pub timeline: Option<Split>,
     pub preview: Rect,
@@ -94,6 +97,7 @@ pub struct Layout {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     Inspector,
+    Inspection,
     Timeline,
     Scopes,
     Elements,
@@ -124,6 +128,7 @@ impl Divider {
             }
             Panel::Scopes => editor.scope_width = extent,
             Panel::Elements => editor.tree_fraction = extent,
+            Panel::Inspection => editor.inspection_fraction = Some(extent),
         }
         Ok(())
     }
@@ -132,6 +137,65 @@ impl Divider {
 pub fn scope_body(mut bounds: Rect) -> Rect {
     bounds.min.y = (bounds.top() + BUTTON + GAP).min(bounds.bottom());
     bounds
+}
+
+fn inspector_body(doc: &InspectorDocument, bounds: Rect, ebi_bar: bool) -> Rect {
+    let mut top = bounds.top();
+    if doc.categories.len() > 1 {
+        top += 12. + BUTTON + 8.;
+    }
+    if ebi_bar {
+        top += BUTTON + 8.;
+    }
+    Rect::from_min_max(vec2(bounds.left(), top.min(bounds.bottom())), bounds.max)
+}
+
+fn has_inspection_bottom(doc: &InspectorDocument) -> bool {
+    doc.ebi.is_some()
+        || doc
+            .categories
+            .iter()
+            .find(|c| c.icon == shrimply_inspector_core::CategoryIcon::Preview)
+            .is_some_and(|c| !c.items.is_empty())
+}
+
+pub struct InspectionMetrics {
+    pub transport: bool,
+    pub bar_height: f32,
+    pub preferred: f32,
+    pub video_size: Option<Vec2>,
+}
+
+impl InspectionMetrics {
+    pub fn for_bounds(inspection: &inspect::Inspection, bounds: Rect, info: bool) -> Self {
+        use shrimply_project_document::project::ItemKind;
+        let kind = shrimply_inspector_core::preview::media_kind(&inspection.target);
+        let transport = matches!(kind, Some(ItemKind::Audio | ItemKind::Video));
+        let bar_height = if transport {
+            transport_bounds(bounds).height()
+        } else if info {
+            BUTTON
+        } else {
+            0.
+        };
+        let video_size = (kind == Some(ItemKind::Video)).then(|| {
+            let size = inspection.project.borrow().canvas_size;
+            vec2(size.width.max(1) as f32, size.height.max(1) as f32)
+        });
+        let body = if let Some(size) = video_size {
+            bounds.width() * size.y / size.x
+        } else if kind == Some(ItemKind::Audio) {
+            96.
+        } else {
+            BUTTON
+        };
+        Self {
+            transport,
+            bar_height,
+            preferred: body + bar_height,
+            video_size,
+        }
+    }
 }
 
 impl Layout {
@@ -146,6 +210,7 @@ impl Layout {
     pub fn handle(&self, panel: Panel) -> Option<&Split> {
         match panel {
             Panel::Inspector => self.inspector.as_ref()?.handle(),
+            Panel::Inspection => self.inspection.as_ref().filter(|_| self.inspection_handle),
             Panel::Timeline => self
                 .timeline
                 .as_ref()
@@ -159,6 +224,7 @@ impl Layout {
         [
             Panel::Timeline,
             Panel::Inspector,
+            Panel::Inspection,
             Panel::Scopes,
             Panel::Elements,
         ]
@@ -178,6 +244,13 @@ impl Layout {
                 layout::scopes_width(width, (width - leading).max(1.))
             }
             Panel::Elements => (leading / split.bounds().height().max(1.)).clamp(0., 1.),
+            Panel::Inspection => {
+                let bounds = split.bounds();
+                let leading = Split::new(Axis::Vertical, bounds, leading, self.inspection_limits)
+                    .leading
+                    .height();
+                (leading / bounds.height().max(1.)).clamp(0., 1.)
+            }
             Panel::Inspector => Split::new(
                 Axis::Horizontal,
                 self.top,
@@ -260,6 +333,33 @@ impl Editor {
                 .reveal(panels.inspector.value() as f32)
                 .resolve(top)
         });
+        let mut inspection_limits = [0.; 2];
+        let mut inspection_handle = false;
+        let inspection = inspector
+            .as_ref()
+            .filter(|panes| {
+                panes.split.leading.width() >= 1.0 && has_inspection_bottom(&self.document)
+            })
+            .zip(self.inspection.as_ref())
+            .and_then(|(panes, inspection)| {
+                let ebi = self.document.ebi.is_some();
+                let area = inspector_body(&self.document, panes.split.leading, ebi);
+                if area.height() <= 0. {
+                    return None;
+                }
+                let metrics = InspectionMetrics::for_bounds(inspection, area, !ebi);
+                let min_top = (metrics.bar_height + BUTTON).min(area.height() * 0.5);
+                let min_bottom = (2. * BUTTON).min(area.height() * 0.5);
+                inspection_limits = [min_top, min_bottom];
+                inspection_handle =
+                    panels.inspector.value() == 1.0 && area.height() > min_top + min_bottom;
+                let leading = divider
+                    .filter(|d| d.panel == Panel::Inspection && d.split.axis == Axis::Vertical)
+                    .and_then(|d| d.extent)
+                    .or(self.inspection_fraction)
+                    .map_or(metrics.preferred, |fraction| area.height() * fraction);
+                Some(Split::new(Axis::Vertical, area, leading, inspection_limits))
+            });
         let viewer = inspector.as_ref().map_or(top, |panes| panes.split.trailing);
         let overlay = inspector.as_ref().is_some_and(|panes| panes.overlay);
         let scopes = (!self.fullscreen && panels.scopes.value() > 0.).then(|| {
@@ -339,6 +439,9 @@ impl Editor {
             body,
             top,
             inspector,
+            inspection,
+            inspection_limits,
+            inspection_handle,
             overlay,
             timeline,
             preview,

@@ -63,7 +63,7 @@ pub use model::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::MediaFileSync;
-pub use project::{MediaFileProperties, MediaSyncAction};
+pub use project::MediaSyncAction;
 pub use section::{
     ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, InspectorControl,
     InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint, NumberMapping,

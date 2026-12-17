@@ -5,10 +5,10 @@ use std::sync::{Arc, OnceLock};
 
 use hashbrown::HashMap;
 use panko_core::{Fraction, fraction_denominator, fraction_numerator};
-use shrimply_audio_modifiers::AudioModifierEffect;
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_document::Time;
-use shrimply_project_document::project::{AudioItem, AudioSource};
+use shrimply_audio_modifiers::AudioModifierEffect;
+use shrimply_project_document::project::{AudioItem, AudioSource, AudioTrack, Project, Time};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::fingerprint;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_rpc::waveform::MAX_BINS;
@@ -41,46 +41,122 @@ pub fn chunks_per_second(fps: Fraction) -> u32 {
 }
 
 pub fn supports(item: &AudioItem) -> bool {
+    matches!(item.source, AudioSource::FoldedSequence(_)) || supports_source(item)
+}
+
+pub(crate) fn supports_source(item: &AudioItem) -> bool {
     matches!(&item.source, AudioSource::Generator(_))
         || item.uses_file_asset() && !item.file.as_os_str().is_empty()
 }
 
-pub fn key(item: &AudioItem, density: u32) -> String {
-    let generator = match &item.source {
-        AudioSource::Generator(g) => Some(g),
-        _ => None,
-    };
-    let mut writer = fingerprint::Writer::default();
-    serde_json::to_writer(
-        &mut writer,
-        &(
-            "waveform-v1",
-            density,
-            item.end.saturating_sub(item.start),
-            item.time_offset,
-            item.source_duration,
-            item.playback_speed.to_string(),
-            item.repeat_strategy,
-            item.speed_method,
-            generator,
-            item.file.path(),
-            item.track_id,
-            &item.modifiers,
-        ),
-    )
-    .expect("waveform inputs must serialize");
-    writer.finish()
+// Waveforms use clip-local time. The timeline draws the outer fades itself.
+fn local_clip(item: &AudioItem) -> AudioItem {
+    let mut clip = item.clone();
+    clip.end = clip.end.saturating_sub(clip.start);
+    clip.start = Time::ZERO;
+    clip.enabled = true;
+    clip.transitions = Default::default();
+    clip
 }
 
-/// Results from local caches or the configured voice server are device-specific.
-pub fn is_portable(item: &AudioItem) -> bool {
-    item.modifiers.iter().all(|m| {
-        !m.enabled
-            || !matches!(
-                m.effect,
-                AudioModifierEffect::Cache(_) | AudioModifierEffect::VoiceChange(_)
-            )
-    })
+pub fn sequence_project(project: &Project, item: &AudioItem) -> Project {
+    let mut mix = super::mixer::audio_snapshot(project);
+    mix.audio_tracks = vec![AudioTrack {
+        items: vec![local_clip(item)].into(),
+        ..Default::default()
+    }];
+    mix.prune_folded_sequences();
+    mix
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Clip {
+    item: AudioItem,
+    density: u32,
+    sequence: Option<Box<Project>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Clip {
+    pub fn new(project: &Project, item: &AudioItem) -> Self {
+        Self {
+            item: item.clone(),
+            density: chunks_per_second(project.fps),
+            sequence: matches!(item.source, AudioSource::FoldedSequence(_))
+                .then(|| Box::new(sequence_project(project, item))),
+        }
+    }
+
+    fn inputs(&self) -> impl Iterator<Item = &AudioItem> {
+        std::iter::once(&self.item).chain(self.sequence.iter().flat_map(|mix| {
+            mix.folded_sequences
+                .iter()
+                .flat_map(|s| &s.audio_tracks)
+                .filter(|t| t.enabled)
+                .flat_map(|t| &t.items)
+                .filter(|i| i.enabled)
+        }))
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &AudioItem> {
+        self.inputs()
+            .filter(|item| item.uses_file_asset() && !item.file.as_os_str().is_empty())
+    }
+
+    pub fn bin_count(&self) -> Result<usize, String> {
+        bin_count(&self.item, self.density)
+    }
+
+    pub fn key(&self) -> String {
+        let item = &self.item;
+        let density = self.density;
+        let generator = match &item.source {
+            AudioSource::Generator(g) => Some(g),
+            _ => None,
+        };
+        let mut writer = fingerprint::Writer::default();
+        serde_json::to_writer(
+            &mut writer,
+            &(
+                "waveform-v1",
+                density,
+                item.end.saturating_sub(item.start),
+                item.time_offset,
+                item.source_duration,
+                item.playback_speed.to_string(),
+                item.repeat_strategy,
+                item.speed_method,
+                generator,
+                item.file.path(),
+                item.track_id,
+                &item.modifiers,
+            ),
+        )
+        .expect("waveform inputs must serialize");
+        if let Some(mix) = &self.sequence
+            && let AudioSource::FoldedSequence(reference) = item.source
+        {
+            serde_json::to_writer(&mut writer, &(reference.sequence_id, &mix.folded_sequences))
+                .expect("sequence audio must serialize");
+            // Serialized project paths may stay the same when media is replaced.
+            for input in self.files() {
+                serde_json::to_writer(&mut writer, input.file.path())
+                    .expect("sequence source path must serialize");
+            }
+        }
+        writer.finish()
+    }
+
+    /// Results from local caches or the configured voice server are device-specific.
+    pub fn is_portable(&self) -> bool {
+        self.inputs().flat_map(|i| i.modifiers.iter()).all(|m| {
+            !m.enabled
+                || !matches!(
+                    m.effect,
+                    AudioModifierEffect::Cache(_) | AudioModifierEffect::VoiceChange(_)
+                )
+        })
+    }
 }
 
 // Keep browser memory bounded by the same per-clip limit as the waveform service.
@@ -99,75 +175,83 @@ pub fn bin_count(item: &AudioItem, density: u32) -> Result<usize, String> {
     Ok(bins as usize)
 }
 
-/// Read or render the complete clip. Only complete, current results enter the cache.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load(
-    item: &AudioItem,
-    density: u32,
-    cancelled: impl Fn() -> bool + Clone + Send + 'static,
-) -> Result<Vec<u8>, String> {
-    let bins = bin_count(item, density)?;
-    let source = item
-        .uses_file_asset()
-        .then(|| item.file.snapshot())
-        .transpose()?;
-    let cache = is_portable(item).then(|| {
-        let base = key(item, density);
-        let key = match &source {
-            Some(s) if !item.file.has_bound_reader() => {
-                fingerprint::digest(format!("{base}:{}", s.cache_key()).as_bytes())
+impl Clip {
+    /// Read or render the complete clip. Only complete, current results enter the cache.
+    pub fn load(
+        &self,
+        cancelled: impl Fn() -> bool + Clone + Send + 'static,
+    ) -> Result<Vec<u8>, String> {
+        let bins = self.bin_count()?;
+        let sources = self
+            .files()
+            .map(|item| item.file.snapshot())
+            .collect::<Result<Vec<_>, _>>()?;
+        let cache = self.is_portable().then(|| {
+            let mut key = self.key();
+            for (item, source) in self.files().zip(&sources) {
+                if !item.file.has_bound_reader() {
+                    key = fingerprint::digest(format!("{key}:{}", source.cache_key()).as_bytes());
+                }
             }
-            _ => base,
+            shrimply_path_core::project_cache_directory()
+                .join("waveforms")
+                .join(key)
+        });
+        let check_sources = || {
+            sources
+                .iter()
+                .try_for_each(|source| source.ensure_current())
         };
-        shrimply_path_core::project_cache_directory()
-            .join("waveforms")
-            .join(key)
-    });
-    if let Some(peaks) = cache
-        .as_ref()
-        .and_then(|p| fs::read(p).ok())
-        .filter(|p| p.len() == bins)
-    {
-        if let Some(source) = source {
-            source.ensure_current()?;
+        if let Some(peaks) = cache
+            .as_ref()
+            .and_then(|p| fs::read(p).ok())
+            .filter(|p| p.len() == bins)
+        {
+            check_sources()?;
+            return Ok(peaks);
         }
-        return Ok(peaks);
-    }
-    let mut clip = item.clone();
-    clip.end = clip.end.saturating_sub(clip.start);
-    clip.start = Time::ZERO;
-    clip.transitions = Default::default();
-
-    let mut peaks = vec![0; bins];
-    let mut renderer =
-        OfflineAudioRenderer::new_with_interrupt(&clip, SAMPLE_RATE, cancelled.clone())?;
-    let frames = clip.end.as_sample_frame(SAMPLE_RATE);
-    for start in (0..frames).step_by(SAMPLE_RATE as usize) {
+        let mut peaks = vec![0; bins];
+        let mut start = 0;
+        let mut append = |samples: &[f32]| {
+            accumulate_peaks(
+                &mut peaks,
+                stereo_peaks(samples),
+                start,
+                SAMPLE_RATE,
+                self.density,
+            );
+            start += (samples.len() / CHANNELS) as u64;
+        };
+        if let Some(project) = &self.sequence {
+            let mut mix = super::streaming::OfflineProjectMix::new(project, SAMPLE_RATE);
+            while let Some(samples) = mix.next_chunk(|_, _| !cancelled())? {
+                append(&samples);
+            }
+        } else {
+            let clip = local_clip(&self.item);
+            let mut renderer =
+                OfflineAudioRenderer::new_with_interrupt(&clip, SAMPLE_RATE, cancelled.clone())?;
+            let frames = clip.end.as_sample_frame(SAMPLE_RATE);
+            for offset in (0..frames).step_by(SAMPLE_RATE as usize) {
+                if cancelled() {
+                    return Err("Waveform generation canceled".into());
+                }
+                let length = (frames - offset).min(u64::from(SAMPLE_RATE)) as usize;
+                append(renderer.render_frames(&clip, offset, length)?);
+            }
+        }
         if cancelled() {
             return Err("Waveform generation canceled".into());
         }
-        let length = (frames - start).min(u64::from(SAMPLE_RATE)) as usize;
-        let samples = renderer.render_frames(&clip, start, length)?;
-        accumulate_peaks(
-            &mut peaks,
-            stereo_peaks(samples),
-            start,
-            SAMPLE_RATE,
-            density,
-        );
+        check_sources()?;
+        if let Some(path) = cache
+            && let Err(error) = crate::write_atomic(&path, &peaks)
+        {
+            tracing::debug!(%error, "Could not cache waveform");
+        }
+        Ok(peaks)
     }
-    if cancelled() {
-        return Err("Waveform generation canceled".into());
-    }
-    if let Some(source) = source {
-        source.ensure_current()?;
-    }
-    if let Some(path) = cache
-        && let Err(error) = crate::write_atomic(&path, &peaks)
-    {
-        tracing::debug!(%error, "Could not cache waveform");
-    }
-    Ok(peaks)
 }
 
 pub fn from_stereo_samples(samples: &[f32], sample_rate: u32, density: u32) -> Waveform {
@@ -254,7 +338,7 @@ pub fn accumulate_peaks(
     }
 }
 
-fn stereo_peaks(samples: &[f32]) -> impl Iterator<Item = f32> {
+pub fn stereo_peaks(samples: &[f32]) -> impl Iterator<Item = f32> {
     samples
         .as_chunks::<CHANNELS>()
         .0

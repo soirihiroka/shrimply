@@ -155,6 +155,68 @@ impl App {
         self.report_err(result);
     }
 
+    pub(super) fn media_file_choices(&mut self, index: usize) -> Result<Vec<Choice>, String> {
+        let editor = self.active_editor()?;
+        let file = editor
+            .document
+            .media_bin()
+            .and_then(|(_, files)| files.get(index))
+            .ok_or("The media item no longer exists")?;
+        if let Some(id) = file.target_id {
+            return Ok(vec![
+                Choice::new("Open Sequence", Command::OpenSequence(id)),
+                Choice::new(
+                    "Delete Sequence…",
+                    Command::RemoveBin(BinItem::Sequence(id), None),
+                ),
+            ]);
+        }
+        let path = &file.path;
+        #[cfg(not(target_arch = "wasm32"))]
+        let choices = MediaFileSync::for_file(&editor.session.project.borrow(), path)?.map_or_else(
+            Vec::new,
+            |sync| {
+                sync.actions()
+                    .iter()
+                    .map(|&action| Choice::media_sync(&sync, action))
+                    .collect()
+            },
+        );
+        #[cfg(target_arch = "wasm32")]
+        let choices = if let Some(asset) = editor.session.project.borrow().asset_files.get(path) {
+            Choice::download(&editor.media.sources, asset.path())
+                .into_iter()
+                .chain([Choice::new("Relink…", Command::Relink(path.clone()))])
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut choices: Vec<Choice> = choices;
+        choices.push(Choice::new(
+            "Properties…",
+            Command::FileProperties(path.as_str().into()),
+        ));
+        #[cfg(not(target_arch = "wasm32"))]
+        if editor
+            .session
+            .project
+            .borrow()
+            .asset_files
+            .get(path)
+            .is_some_and(|asset| !asset.is_available())
+        {
+            choices.push(Choice::new(
+                Project::MissingMedia.label(),
+                Command::Project(Project::MissingMedia),
+            ));
+        }
+        choices.push(Choice::new(
+            "Remove from Media Bin…",
+            Command::RemoveBin(BinItem::File(path.as_str().into()), None),
+        ));
+        Ok(choices)
+    }
+
     fn activate_checked(
         &mut self,
         action: Action,
@@ -226,72 +288,6 @@ impl App {
                 let editor = self.active_editor()?;
                 editor.select_file(index, shift, additive);
                 editor.layers.inspector.invalidate();
-            }
-            Action::FileProperties(index) => {
-                let editor = self.active_editor()?;
-                let file = editor
-                    .document
-                    .media_bin()
-                    .and_then(|(_, files)| files.get(index))
-                    .ok_or("The media item no longer exists")?;
-                if let Some(id) = file.target_id {
-                    self.ui.dialog = Some(Dialog::new(
-                        &file.label,
-                        vec![
-                            Choice::new("Open Sequence", Command::OpenSequence(id)),
-                            Choice::new(
-                                "Delete Sequence…",
-                                Command::RemoveBin(BinItem::Sequence(id), None),
-                            ),
-                        ],
-                    ));
-                    return Ok(());
-                }
-                let path = file.path.clone();
-                let properties = editor.inspector.media_file_properties(&path)?;
-                #[cfg(not(target_arch = "wasm32"))]
-                let choices = properties.sync.map_or_else(Vec::new, |sync| {
-                    sync.actions()
-                        .iter()
-                        .map(|&action| Choice::media_sync(&sync, action))
-                        .collect()
-                });
-                #[cfg(target_arch = "wasm32")]
-                let choices =
-                    if let Some(asset) = editor.session.project.borrow().asset_files.get(&path) {
-                        Choice::download(&editor.media.sources, asset.path())
-                            .into_iter()
-                            .chain([Choice::new("Relink…", Command::Relink(path.clone()))])
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                let mut choices: Vec<Choice> = choices;
-                #[cfg(not(target_arch = "wasm32"))]
-                if editor
-                    .session
-                    .project
-                    .borrow()
-                    .asset_files
-                    .get(&path)
-                    .is_some_and(|asset| !asset.is_available())
-                {
-                    choices.push(Choice::new(
-                        Project::MissingMedia.label(),
-                        Command::Project(Project::MissingMedia),
-                    ));
-                }
-                choices.push(Choice::new(
-                    "Remove from Media Bin…",
-                    Command::RemoveBin(BinItem::File(path.as_str().into()), None),
-                ));
-                let details = properties
-                    .fields
-                    .into_iter()
-                    .map(|(label, value)| format!("{}  {value}", shrimply_i18n::text(label)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.ui.dialog = Some(Dialog::new(&path, choices).message(details));
             }
             Action::Export => self.open_export(false)?,
             Action::Dismiss => self.dismiss(event_loop),
@@ -435,12 +431,13 @@ impl App {
             }
             Action::ClearConsole => self.active_editor()?.console.clear(),
             Action::ScopeMenu => {
-                let (context, active) = self.active_editor()?.scope.menu();
-                let targets = self.ui.controls.targets();
-                let choices = ScopeMode::ALL
-                    .into_iter()
-                    .filter(|&mode| !targets.iter().any(|t| t.action == Action::Scope(mode)))
-                    .filter_map(|mode| {
+                let editor = self.active_editor()?;
+                let (context, active) = editor.scope.menu();
+                let choices = editor
+                    .scope_tabs
+                    .overflow
+                    .iter()
+                    .filter_map(|&mode| {
                         Some(
                             Choice::new(mode.menu_label(context)?, Command::Scope(mode))
                                 .selected(mode == active),
@@ -1373,6 +1370,9 @@ impl App {
             Command::OpenSequence(id) => {
                 self.active_editor()?.timeline.navigate_sequence(Some(id))?;
                 self.pane_focus = Some(Pane::Timeline);
+            }
+            Command::FileProperties(path) => {
+                self.ui.dialog = Some(Dialog::file_properties(self.active_editor()?, path)?);
             }
             Command::RemoveBin(item, confirmed) => {
                 let revision = shrimply_project_document::project::history_revision();

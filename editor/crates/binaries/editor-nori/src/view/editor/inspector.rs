@@ -13,7 +13,13 @@ pub(super) enum Header {
     Tabs(usize),
 }
 
-pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, bounds: Rect) {
+pub(super) fn draw(
+    editor: &mut Editor,
+    ui: &mut Ui<'_>,
+    ctx: &mut Context<'_>,
+    bounds: Rect,
+    inspection_split: Option<&nori::split::Split>,
+) {
     if bounds.width() < 1.0 {
         ctx.inspector_scroll.detach();
         return;
@@ -196,7 +202,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
         let bar = rows.outset(margin);
         let scratch = ui.scratch;
         let modes = [
-            ("Source", "code-symbolic", false),
+            ("Code", "code-symbolic", false),
             ("Preview", "media-playback-start-symbolic", true),
         ]
         .into_iter()
@@ -214,17 +220,27 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             nori_ui::ToggleGroup::new(modes, usize::from(editor.code.preview)).tabs(),
             Rect::from_xywh(bar.left(), bar.top(), width, BUTTON),
         );
-        if code {
-            editor.layers.playback.inspect.info(
-                ui,
-                Rect::from_xywh(bar.right() - BUTTON, bar.top(), BUTTON, BUTTON),
-            );
-        }
+        editor.layers.playback.inspect.info(
+            ui,
+            Rect::from_xywh(bar.right() - BUTTON, bar.top(), BUTTON, BUTTON),
+        );
         rows.min.y = (bar.top() + BUTTON + 8.).min(rows.bottom());
     }
     // Live frames go straight to the parent canvas. Keep tab labels, the
     // transport and the property list on independent retained surfaces.
     if let Some(inspection) = &mut editor.inspection {
+        let (lead, rest) = if let Some(split) = inspection_split {
+            (split.leading, split.trailing)
+        } else {
+            let height = crate::editor::layout::InspectionMetrics::for_bounds(
+                inspection, rows, !ebi,
+            )
+            .preferred
+            .min(rows.height());
+            let lead = Rect::from_xywh(rows.left(), rows.top(), rows.width(), height);
+            let rest = Rect::from_min_max(vec2(rows.left(), lead.bottom()), rows.max);
+            (lead, rest)
+        };
         let player = player_state::snapshot(&inspection.state);
         let clip = preview::Clip {
             inspection,
@@ -239,8 +255,10 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             scale: ctx.scale,
             gpu: ctx.gpu,
             player,
+            info: !ebi,
         };
-        rows.min.y = clip.draw(ui, rows, &mut editor.layers.playback.inspect);
+        clip.draw(ui, lead, &mut editor.layers.playback.inspect);
+        rows = rest;
     }
     if ctx.expression_expanded {
         ctx.inspector_scroll.detach();
@@ -275,7 +293,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             } else {
                 let focus =
                     shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus);
-                let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
+                let padding = vec2(inset, 4.);
                 nori_ui::ScrollView::new(bounds)
                     .padding(padding)
                     .scrolled(ctx.inspector_scroll)

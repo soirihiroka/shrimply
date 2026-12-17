@@ -12,6 +12,26 @@ use panko_core::time_from_sample_frame;
 pub use shrimply_audio_modifiers::dsp::db_gain;
 use std::hash::Hasher;
 
+/// Keep shared audio tracks without retaining video or editor state.
+pub fn audio_snapshot(project: &Project) -> Project {
+    Project {
+        fps: project.fps,
+        audio_tracks: project.audio_tracks.clone(),
+        folded_sequences: project
+            .folded_sequences
+            .iter()
+            .map(|s| super::project::FoldedSequence {
+                name: Default::default(),
+                id: s.id,
+                comment_tracks: Vec::new(),
+                audio_tracks: s.audio_tracks.clone(),
+                video_tracks: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 pub trait Sources {
     fn render(
         &mut self,

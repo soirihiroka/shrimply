@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use shrimply_audio_engine::waveform;
-use shrimply_project_document::project::{AudioItem, AudioSource, Project};
+use shrimply_project_document::project::Project;
 use shrimply_project_service::{ProjectClient, RequestError};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -10,8 +10,7 @@ use uuid::Uuid;
 static WORKER: Semaphore = Semaphore::const_new(1);
 
 pub(super) async fn load(
-    item: AudioItem,
-    density: u32,
+    clip: waveform::Clip,
     shared: Option<(ProjectClient, Uuid)>,
     cancel: CancellationToken,
 ) -> Result<Vec<u8>, String> {
@@ -21,13 +20,11 @@ pub(super) async fn load(
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let count = waveform::bin_count(&item, density)?;
+        let count = clip.bin_count()?;
         let mut shared = shared.filter(|_| {
-            waveform::is_portable(&item)
-                && (item.file.has_bound_reader()
-                    || matches!(&item.source, AudioSource::Generator(_)))
+            clip.is_portable() && clip.files().all(|item| item.file.has_bound_reader())
         });
-        let key = waveform::key(&item, density);
+        let key = clip.key();
         if let Some((client, project)) = &shared {
             match client.waveform(*project, &key) {
                 Ok(Some(bins)) if bins.len() == count => return Ok(bins),
@@ -38,7 +35,7 @@ pub(super) async fn load(
                 Err(error) => tracing::debug!(%error, "Could not read shared waveform"),
             }
         }
-        let bins = waveform::load(&item, density, {
+        let bins = clip.load({
             let cancel = cancel.clone();
             move || cancel.is_cancelled()
         })?;
@@ -66,22 +63,14 @@ pub(super) fn publish_recordings(
     let Ok(runtime) = shrimply_rpc::client_runtime() else {
         return;
     };
-    let density = waveform::chunks_per_second(project.fps);
     let items: Vec<_> = project
         .audio_items()
         .filter(|item| recordings.contains(&item.id) && waveform::supports(item))
-        .cloned()
+        .map(|item| waveform::Clip::new(project, item))
         .collect();
     runtime.spawn(async move {
         for item in items {
-            if let Err(error) = load(
-                item,
-                density,
-                Some(shared.clone()),
-                CancellationToken::new(),
-            )
-            .await
-            {
+            if let Err(error) = load(item, Some(shared.clone()), CancellationToken::new()).await {
                 tracing::debug!(%error, "Could not prepare recorded waveform");
             }
         }

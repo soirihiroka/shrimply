@@ -414,7 +414,7 @@ impl App {
                 };
                 format!("{prefix}.{verb}")
             }
-            Action::EbiPreview(false) => "inspector.ebi.source".into(),
+            Action::EbiPreview(false) => "inspector.ebi.code".into(),
             Action::EbiPreview(true) => "inspector.ebi.preview".into(),
             Action::InspectInfo => "inspector.info".into(),
             Action::Code(CodeId::Script) => "inspector.code".into(),

@@ -32,8 +32,8 @@ use shrimply_editor_state::{
 };
 use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis;
 use shrimply_project_document::project::{
-    self as document, AudioItem, AudioSource, ItemAddress, ManimParameter, ManimParameterValue,
-    Project, SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
+    self as document, AudioSource, ItemAddress, ManimParameter, ManimParameterValue, Project,
+    SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
 };
 use shrimply_project_service::ProjectClient;
 use shrimply_resource_pipeline::{CancelToken, process};
@@ -156,7 +156,7 @@ struct Work {
     canceled: CancelToken,
 }
 
-type WaveformQuery = (Uuid, oneshot::Sender<Option<(AudioItem, u32)>>);
+type WaveformQuery = (Uuid, oneshot::Sender<Option<waveform::Clip>>);
 
 struct Server {
     socket_path: PathBuf,
@@ -271,7 +271,7 @@ fn start_session(
                 let item = project
                     .audio_items()
                     .find(|item| item.id == item_id && waveform::supports(item))
-                    .map(|item| (item.clone(), waveform::chunks_per_second(project.fps)));
+                    .map(|item| waveform::Clip::new(&project, item));
                 let _ = reply.send(item);
             }
         }
@@ -569,19 +569,19 @@ impl EditingService for EditingRpc {
         self.verify_path(&req.path)?;
         let item = Uuid::parse_str(&req.item)
             .map_err(|_| Status::invalid_argument("invalid waveform clip ID"))?;
-        let (item, density) = tokio::time::timeout(Duration::from_secs(25), async {
+        let clip = tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 let (reply, receive) = oneshot::channel();
                 self.waveform_sender
                     .send((item, reply))
                     .await
                     .map_err(|_| Status::unavailable("editing service is closing"))?;
-                if let Some((item, density)) = receive
+                if let Some(clip) = receive
                     .await
                     .map_err(|_| Status::unavailable("editing service is closing"))?
-                    && waveform::key(&item, density) == req.key
+                    && clip.key() == req.key
                 {
-                    return Ok::<_, Status>((item, density));
+                    return Ok::<_, Status>(clip);
                 }
                 tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
             }
@@ -590,7 +590,7 @@ impl EditingService for EditingRpc {
         .map_err(|_| Status::aborted("waveform clip changed"))??;
         let cancel = self.shutdown.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let bins = waveforms::load(item, density, self.waveform_source.clone(), cancel)
+        let bins = waveforms::load(clip, self.waveform_source.clone(), cancel)
             .await
             .map_err(Status::failed_precondition)?;
         Ok(Response::new(shrimply_rpc::waveform::Peaks { bins }))

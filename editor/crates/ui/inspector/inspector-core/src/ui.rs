@@ -338,7 +338,7 @@ impl InspectorCategory {
         }
     }
 
-    fn flat(
+    pub(crate) fn flat(
         key: &'static str,
         label: &'static str,
         icon: CategoryIcon,

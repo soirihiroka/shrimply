@@ -216,6 +216,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
             Some(_) => value,
             None => trigger,
         };
-        ui.set_dropdown_anchor(action, anchor, arrow, self.value);
+        ui.set_dropdown_anchor(action, anchor, arrow, Some(self.value));
     }
 }

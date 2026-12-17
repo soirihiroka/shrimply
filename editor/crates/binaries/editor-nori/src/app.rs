@@ -146,7 +146,6 @@ pub enum Action {
     ClearPerformance,
     CopyPerformance,
     Seek(Player),
-    FileProperties(usize),
     ProjectSettings,
     SequenceBack,
     MediaFile(usize),
@@ -350,6 +349,7 @@ enum Command {
         from_selection: bool,
     },
     OpenSequence(uuid::Uuid),
+    FileProperties(Box<str>),
     RemoveBin(shrimply_project_document::project::BinItem, Option<u64>),
     DeleteTracks,
     ChooseExport,
@@ -867,7 +867,6 @@ pub(crate) struct WindowState {
     pub toasts: nori_ui::ToastOverlay,
     pub(crate) chrome: Option<nori_ui::Layer<Action, (bool, [u8; 3])>>,
     pub pointer: Pointer,
-    text_cursor: bool,
     last_cursor: winit::window::CursorIcon,
     refresh_monitor: Option<winit::monitor::MonitorHandle>,
     refresh_interval: Duration,
@@ -1716,21 +1715,15 @@ impl App {
             self.window().request_redraw();
         }
         self.update_ime();
-        let text_cursor = self.ui.gesture.auto_scroll().is_none()
+        if self.ui.gesture.is_none()
+            && self.ui.drag.is_idle()
             && self.ui.active_dropdown().is_none()
-            && self
-                .ui
-                .pointer
-                .position
-                .and_then(|position| self.text_hit(position))
-                .is_some();
-        if text_cursor != self.ui.text_cursor {
-            self.ui.text_cursor = text_cursor;
-            self.set_cursor(if text_cursor {
-                winit::window::CursorIcon::Text
-            } else {
-                winit::window::CursorIcon::Default
-            });
+            && let Some(position) = self.ui.pointer.position
+        {
+            let text = self.text_cursor_at(position);
+            if text != (self.ui.last_cursor == winit::window::CursorIcon::Text) {
+                self.set_text_cursor(text);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_waiters(true);

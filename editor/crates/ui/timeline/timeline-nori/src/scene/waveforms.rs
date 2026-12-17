@@ -15,17 +15,18 @@ pub(super) struct Waveforms {
 #[derive(PartialEq, Eq)]
 struct Input {
     key: String,
-    source_version: Option<String>,
+    source_versions: Vec<String>,
 }
 
 impl Input {
-    fn new(item: &AudioItem, density: u32) -> Self {
-        let source_version = (item.uses_file_asset() && !item.file.has_bound_reader())
-            .then(|| item.file.snapshot().ok().map(|source| source.cache_key()))
-            .flatten();
+    fn new(clip: &waveform::Clip) -> Self {
         Self {
-            key: waveform::key(item, density),
-            source_version,
+            key: clip.key(),
+            source_versions: clip
+                .files()
+                .filter(|i| !i.file.has_bound_reader())
+                .filter_map(|i| i.file.snapshot().ok().map(|source| source.cache_key()))
+                .collect(),
         }
     }
 }
@@ -44,7 +45,6 @@ impl Drop for Job {
 
 impl Waveforms {
     pub(super) fn refresh(&mut self, project: &Project) {
-        let density = waveform::chunks_per_second(project.fps);
         let inspected = self.inspected.take();
         self.inputs = project
             .audio_items()
@@ -54,13 +54,16 @@ impl Waveforms {
                     self.inspected = inspected;
                 }
             })
-            .filter(|item| waveform::is_portable(item))
             .filter_map(|item| {
                 let input = self.inputs.get(&item.id)?;
                 if self.values.get(&item.id).is_some_and(Option::is_none) {
                     return None;
                 }
-                let current = Input::new(item, density);
+                let clip = waveform::Clip::new(project, item);
+                if !clip.is_portable() {
+                    return None;
+                }
+                let current = Input::new(&clip);
                 (*input == current).then_some((item.id, current))
             })
             .collect();
@@ -130,7 +133,7 @@ impl Waveforms {
             return;
         };
         let id = item.id;
-        let input = Input::new(item, waveform::chunks_per_second(project.fps));
+        let input = Input::new(&waveform::Clip::new(project, item));
         let key = input.key.clone();
         self.inputs.insert(id, input);
         let (sender, result) = mpsc::channel();

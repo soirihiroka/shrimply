@@ -7,7 +7,7 @@ use super::*;
 use crate::cross_ui::editor::{EditorTitle, project_menu};
 use crate::editor::{Editor, Layout, layout::BUTTON};
 use nori_signals::Memo;
-use nori_ui::{Layer, Mount, View, WindowHeader};
+use nori_ui::{Layer, Mount, ToolRail, View, WindowHeader};
 use shrimply_editor_state::preferences::SharedPreferences;
 use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{ToolState, tools};
@@ -133,7 +133,9 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
     if let Some(panes) = &layout.inspector {
         panes.paint(ui, ui.colors().background);
         let bounds = panes.split.leading;
-        ui.with_clip(bounds, |ui| inspector::draw(editor, ui, &mut ctx, bounds));
+        ui.with_clip(bounds, |ui| {
+            inspector::draw(editor, ui, &mut ctx, bounds, layout.inspection.as_ref())
+        });
 
         ctx.nodes.push(("inspector", "panel", panes.split.leading));
     } else {
@@ -175,20 +177,18 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
             canvas.restore();
             let project = editor.session.project.borrow();
             if let Some(id) = project.active_sequence() {
-                let height = shrimply_timeline_nori::metrics::RULER_HEIGHT as f32;
-                let bounds = Rect::from_xywh(tracks.left(), tracks.top(), height, height);
+                let rail = Rect::from_min_size(tracks.min, Vec2::splat(ToolRail::WIDTH));
                 ui.draw(
-                    Button::new("Back to parent sequence", Action::SequenceBack)
-                        .style(ButtonStyle::TEXT)
+                    ToolRail::button("Back to parent sequence", Action::SequenceBack)
                         .child(Icon::new("go-previous-symbolic")),
-                    bounds,
+                    ToolRail::new(rail).slot(),
                 );
-                let width = timeline.track_label_width() - height;
+                let width = timeline.track_label_width() - rail.width();
                 if width > 0.
                     && let Some(name) = project.sequence_name(id)
                 {
                     ui.label(
-                        Rect::from_xywh(bounds.right(), bounds.top(), width, height),
+                        Rect::from_xywh(rail.right(), rail.top(), width, rail.height()),
                         &name,
                         12.,
                     );
@@ -202,6 +202,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
     use crate::editor::Panel;
     for (panel, id) in [
         (Panel::Inspector, "inspector-divider"),
+        (Panel::Inspection, "inspection-divider"),
         (Panel::Scopes, "scopes-divider"),
         (Panel::Elements, "elements-divider"),
         (Panel::Timeline, "timeline-divider"),

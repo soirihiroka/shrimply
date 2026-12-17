@@ -141,12 +141,7 @@ where
                 } else {
                     ui.draw(content.icon_only(), slot);
                 }
-                if let Some(target) = ui.last_target(action)
-                    && !target.disabled
-                {
-                    target.selected = selected;
-                    target.group = Some(*group.get_or_insert(action));
-                }
+                ui.group_member(&mut group, action, selected);
             }
         };
         if connected {

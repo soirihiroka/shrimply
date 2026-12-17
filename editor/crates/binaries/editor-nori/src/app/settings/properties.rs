@@ -28,6 +28,7 @@ pub(crate) struct Properties {
     revision: (u64, u64),
     pub navigation: SettingsDocument,
     target: InspectorTarget,
+    file_path: Option<Box<str>>,
     #[cfg(not(target_arch = "wasm32"))]
     project: Rc<std::cell::RefCell<shrimply_project_document::project::Project>>,
     #[cfg(target_arch = "wasm32")]
@@ -176,8 +177,29 @@ impl Dialog {
         self.panel.as_ref()?.properties.as_deref()
     }
 
+    pub(crate) fn file_properties(editor: &Editor, path: Box<str>) -> Result<Self, String> {
+        let categories = editor.inspector.media_file_properties(&path)?;
+        Ok(Self::property_panel(
+            editor,
+            InspectorTarget::MediaBin,
+            Some(path),
+            categories,
+            false,
+        ))
+    }
+
     pub(crate) fn inspector_properties(editor: &Editor, target: InspectorTarget) -> Self {
         let (categories, dirty) = Properties::snapshot(editor, &target);
+        Self::property_panel(editor, target, None, categories, dirty)
+    }
+
+    fn property_panel(
+        editor: &Editor,
+        target: InspectorTarget,
+        file_path: Option<Box<str>>,
+        categories: Vec<InspectorCategory>,
+        dirty: bool,
+    ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let history = if target == InspectorTarget::Project {
             editor.session.project_location().1.map(History::new)
@@ -208,6 +230,7 @@ impl Dialog {
                 locked: false,
                 dirty,
                 target,
+                file_path,
                 #[cfg(not(target_arch = "wasm32"))]
                 project: editor.session.project.clone(),
                 #[cfg(target_arch = "wasm32")]
@@ -237,7 +260,14 @@ impl Dialog {
         if !state.target.available(&editor.session.project.borrow()) {
             return false;
         }
-        let (next, dirty) = Properties::snapshot(editor, &state.target);
+        let (next, dirty) = if let Some(path) = &state.file_path {
+            let Ok(categories) = editor.inspector.media_file_properties(path) else {
+                return false;
+            };
+            (categories, false)
+        } else {
+            Properties::snapshot(editor, &state.target)
+        };
         state.revision = revision;
         if state.categories == next && state.dirty == dirty {
             return true;

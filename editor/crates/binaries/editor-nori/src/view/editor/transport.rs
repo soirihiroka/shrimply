@@ -365,7 +365,10 @@ pub(super) enum Mode {
     Editor {
         fullscreen: bool,
     },
-    Inspect(Option<[panko_core::Time; 2]>),
+    Inspect {
+        range: Option<[panko_core::Time; 2]>,
+        info: bool,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     Revision,
 }
@@ -528,11 +531,11 @@ impl Playbar {
                 None,
                 Some((Action::Fullscreen, "Restore preview", toolbar::RESTORE_ICON)),
             ),
-            Mode::Inspect(range) => (Player::Inspect, range, Some(INFO)),
+            Mode::Inspect { range, info } => (Player::Inspect, range, info.then_some(INFO)),
             #[cfg(not(target_arch = "wasm32"))]
             Mode::Revision => (Player::Main, None, None),
         };
-        let disabled = matches!(mode, Mode::Inspect(None));
+        let disabled = matches!(mode, Mode::Inspect { range: None, .. });
         let overlay = matches!(mode, Mode::Editor { fullscreen: true });
         let stacked = crate::editor::layout::stacked_transport(bounds.width());
         let row = bounds.outset(if overlay {

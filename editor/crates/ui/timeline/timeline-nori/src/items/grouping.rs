@@ -420,14 +420,7 @@ pub(crate) fn sequence_target(
     Some((id, cursor))
 }
 
-struct FreezeTarget {
-    address: ItemAddress,
-    track: crate::project::TrackAddress,
-    freeze: VideoItem,
-    at_end: bool,
-}
-
-fn freeze_clip_duration(start: Time, default_duration: Time, step: Time) -> Time {
+pub(crate) fn snapped_clip_duration(start: Time, default_duration: Time, step: Time) -> Time {
     start
         .saturating_add(default_duration)
         .snapped(step)
@@ -435,8 +428,23 @@ fn freeze_clip_duration(start: Time, default_duration: Time, step: Time) -> Time
         .max(step)
 }
 
+pub(crate) fn is_freezable_video(item: &VideoItem) -> bool {
+    item.supports_playback_speed()
+        && !(matches!(item.content, VideoItemContent::Live(_)) && !item.has_recorded_live_media())
+}
+
+struct FreezeTarget {
+    address: ItemAddress,
+    track: crate::project::TrackAddress,
+    freeze: VideoItem,
+    at_end: bool,
+}
+
 enum FreezeOffset {
-    Animation(Time),
+    Animation {
+        offset: Time,
+        viewport: Time,
+    },
     Media {
         time_offset: Time,
         animation_offset: Time,
@@ -444,9 +452,7 @@ enum FreezeOffset {
 }
 
 fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<FreezeOffset> {
-    if !item.supports_playback_speed()
-        || (matches!(item.content, VideoItemContent::Live(_)) && !item.has_recorded_live_media())
-    {
+    if !is_freezable_video(item) {
         return None;
     }
     let sample_pos = item.playback_sample_time(if local_cut >= item.end {
@@ -459,21 +465,23 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
         VideoItemContent::Manim(_) | VideoItemContent::Ebi(_) | VideoItemContent::Blender(_)
     ) {
         let extent = (item.source_duration > Time::ZERO).then_some(item.source_duration);
-        let held = crate::project::generated_source_time_with_extent(item, sample_pos, extent)
-            .unwrap_or_else(|| {
-                crate::project::GeneratedEventTiming::from(item).elapsed(sample_pos)
-            });
-        Some(FreezeOffset::Animation(held))
+        let offset = crate::project::generated_source_time_with_extent(item, sample_pos, extent)?;
+        let viewport = item
+            .source_duration
+            .max(crate::project::generated_time_viewport(item));
+        Some(FreezeOffset::Animation { offset, viewport })
     } else {
-        let time_offset = if item.source_duration > Time::ZERO {
-            crate::project::video_source_time_at(item, sample_pos)?
-        } else {
+        let time_offset = if matches!(item.content, VideoItemContent::LayeredImage(_))
+            && item.source_duration == Time::ZERO
+        {
             shifted_media_source_offset(
                 item.time_offset,
                 item.start,
                 sample_pos,
                 item.playback_speed,
             )
+        } else {
+            crate::project::video_source_time_at(item, sample_pos)?
         };
         let animation_offset = item
             .animation_time_offset
@@ -486,6 +494,7 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
 }
 
 fn freeze_candidate<'a>(
+    context: &SequenceTimeline,
     project: &'a Project,
     address: &ItemAddress,
     position: Time,
@@ -498,7 +507,7 @@ fn freeze_candidate<'a>(
     bool,
     FreezeOffset,
 )> {
-    if address.kind() != ItemKind::Video {
+    if address.kind() != ItemKind::Video || !context.contains_item(project, address) {
         return None;
     }
     let track = address.track();
@@ -518,6 +527,7 @@ fn freeze_candidate<'a>(
 }
 
 fn freeze_targets(
+    context: &SequenceTimeline,
     project: &Project,
     candidates: &[ItemAddress],
     position: Time,
@@ -528,20 +538,23 @@ fn freeze_targets(
     let mut by_track: Vec<FreezeTarget> = Vec::new();
     for address in candidates {
         let Some((track, item, local_cut, at_end, offset)) =
-            freeze_candidate(project, address, position, step, allow_end)
+            freeze_candidate(context, project, address, position, step, allow_end)
         else {
             continue;
         };
-        if by_track
-            .iter()
-            .any(|t| t.track == track && !(t.at_end && !at_end))
-        {
+        let existing = by_track.iter().position(|t| t.track == track);
+        if existing.is_some_and(|i| !(by_track[i].at_end && !at_end)) {
             continue;
         }
-        let duration = freeze_clip_duration(local_cut, default_duration, step);
+        let duration = snapped_clip_duration(local_cut, default_duration, step);
         let mut freeze = item.clone();
         match offset {
-            FreezeOffset::Animation(held) => freeze.animation_time_offset = held,
+            FreezeOffset::Animation { offset, viewport } => {
+                freeze.animation_time_offset = offset;
+                if matches!(freeze.content, VideoItemContent::Ebi(_)) {
+                    freeze.source_duration = viewport;
+                }
+            }
             FreezeOffset::Media {
                 time_offset,
                 animation_offset,
@@ -566,8 +579,8 @@ fn freeze_targets(
             freeze,
             at_end,
         };
-        if let Some(existing) = by_track.iter_mut().find(|t| t.track == candidate.track) {
-            *existing = candidate;
+        if let Some(i) = existing {
+            by_track[i] = candidate;
         } else {
             by_track.push(candidate);
         }
@@ -576,15 +589,16 @@ fn freeze_targets(
 }
 
 pub fn can_freeze_frame(
+    context: &SequenceTimeline,
     project: &Project,
     candidates: &[ItemAddress],
     position: Time,
     allow_end: bool,
 ) -> bool {
     let step = project.frame_step();
-    candidates
-        .iter()
-        .any(|address| freeze_candidate(project, address, position, step, allow_end).is_some())
+    candidates.iter().any(|address| {
+        freeze_candidate(context, project, address, position, step, allow_end).is_some()
+    })
 }
 
 pub fn freeze_frame_addresses(
@@ -595,22 +609,46 @@ pub fn freeze_frame_addresses(
     default_duration: Time,
     allow_end: bool,
 ) -> Vec<ItemAddress> {
-    let targets = freeze_targets(project, candidates, position, default_duration, allow_end);
+    let targets = freeze_targets(
+        context,
+        project,
+        candidates,
+        position,
+        default_duration,
+        allow_end,
+    );
     if targets.is_empty() {
         return Vec::new();
     }
+    let step = project.frame_step();
     let target_addresses: Vec<_> = targets.iter().map(|t| t.address.clone()).collect();
     let grouped = expand_grouped_item_addresses(context, project, &target_addresses);
-    split_item_addresses(context, project, &target_addresses, position);
 
-    let mut affected_tracks = Vec::new();
+    let mut affected_tracks: Vec<_> = targets.iter().map(|t| t.track.clone()).collect();
     for address in &grouped {
         let track = address.track();
-        if !affected_tracks.contains(&track) {
+        if affected_tracks.contains(&track) {
+            continue;
+        }
+        let Some(local_cut) = project
+            .timeline_time_to_sequence(&track, position)
+            .map(|time| time.snapped(step))
+        else {
+            continue;
+        };
+        if project
+            .item(address)
+            .is_some_and(|item| item.times().1 > local_cut)
+        {
             affected_tracks.push(track);
         }
     }
-    let step = project.frame_step();
+
+    let split_position = project
+        .sequence_time_to_timeline(&targets[0].track, targets[0].freeze.start)
+        .unwrap_or(position);
+    split_item_addresses(context, project, &target_addresses, split_position);
+
     for track in affected_tracks {
         let Some(local_cut) = project
             .timeline_time_to_sequence(&track, position)
@@ -618,7 +656,7 @@ pub fn freeze_frame_addresses(
         else {
             continue;
         };
-        let duration = freeze_clip_duration(local_cut, default_duration, step);
+        let duration = snapped_clip_duration(local_cut, default_duration, step);
         if let Some(track_mut) = project.track_mut(&track) {
             dispatch_track_mut!(track_mut, |items| {
                 for item in items.iter_mut() {
@@ -638,18 +676,9 @@ pub fn freeze_frame_addresses(
         if let Some(crate::project::TrackMut::Video(track)) = project.track_mut(&target.track) {
             let item_id = target.freeze.id;
             insert_sorted(&mut track.items, target.freeze);
-            if let crate::project::TrackAddress::Video {
-                sequence_path,
-                track_id,
-            } = target.track
-            {
-                inserted.push(ItemAddress::Video {
-                    sequence_path,
-                    track_id,
-                    item_id,
-                });
-            }
+            inserted.push(target.track.item(item_id));
         }
     }
+    project.normalize_clip_transitions();
     inserted
 }

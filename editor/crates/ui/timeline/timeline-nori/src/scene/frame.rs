@@ -150,7 +150,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
         scene.controls.animating |= waveform_animating && scene.waveforms.loading();
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = waveform_animating;
+    {
+        scene.controls.animating |=
+            waveform_animating && !scene.waveform_demand.borrow().is_empty();
+    }
 }
 
 impl Scene {

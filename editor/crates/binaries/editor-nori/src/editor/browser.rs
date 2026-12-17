@@ -195,5 +195,6 @@ pub struct Media {
     output: Option<audio::Output>,
     mixed: Option<audio::Playback>,
     decoding: Option<audio::Soundtrack>,
+    sequence_wave: Option<Box<audio::SequenceWave>>,
     audio_state: Option<player_state::Snapshot>,
 }

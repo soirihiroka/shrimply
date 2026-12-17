@@ -47,7 +47,7 @@ impl CodeField {
 
     pub(crate) fn component(&mut self, id: CodeId) -> impl Component<Action, ResolvedTheme> + '_ {
         let label = match id {
-            CodeId::Script => "Ebi source",
+            CodeId::Script => "Ebi code",
             CodeId::Expression(_) => "Expression",
         };
         #[cfg(not(target_arch = "wasm32"))]

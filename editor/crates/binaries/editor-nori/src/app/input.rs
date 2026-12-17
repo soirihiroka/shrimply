@@ -1,13 +1,14 @@
 use super::shortcuts::register;
 use super::*;
 use crate::app::shortcuts::{self, Chord, Command, Scope};
+use crate::editor::Panel;
 use nori::input::shortcut::Handler::Sync;
 use nori::input::{
     Cursor, Event as InputEvent, Key, KeyState, KeyboardEvent, PointerButton, PointerEvent,
     PointerInput, ScrollUnit, SliderMove, TouchChange, TouchPhase as Phase, TransformGesture,
     scroll::ScrollEvent,
 };
-use nori::split::Axis;
+use nori::split::{Axis, Split};
 use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
 use shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK;
 use winit::{
@@ -229,15 +230,19 @@ impl App {
             return;
         }
         if self.ui.gesture.is_none() && self.text_motion(position) {
-            self.ui.text_cursor = true;
-            self.set_cursor(CursorIcon::Text);
+            self.set_text_cursor(true);
             return;
         }
-        let code = self
-            .ui
-            .controls
-            .captured()
-            .or_else(|| self.ui.controls.hit(position));
+        let on_divider = self.ui.controls.captured().is_none()
+            && self.on_divider(layout.as_ref(), position);
+        let code = (!on_divider)
+            .then(|| {
+                self.ui
+                    .controls
+                    .captured()
+                    .or_else(|| self.ui.controls.hit(position))
+            })
+            .flatten();
         if let Some(Action::Code(id)) = previous.and_then(|p| self.ui.controls.hit(p))
             && code != Some(Action::Code(id))
         {
@@ -247,22 +252,10 @@ impl App {
             && let Some(Action::Code(id)) = code
         {
             self.code_pointer(id, position, Phase::Move);
-            let text = if let Screen::Editor(editor) = &mut self.screen {
-                editor
-                    .field_mut(id)
-                    .is_some_and(|d| d.widget.text_cursor(position))
-            } else {
-                false
-            };
-            self.ui.text_cursor = text;
-            self.set_cursor(if text {
-                CursorIcon::Text
-            } else {
-                CursorIcon::Default
-            });
+            let text = self.code_text_cursor(id, position);
+            self.set_text_cursor(text);
             return;
         }
-        self.ui.text_cursor = false;
         let mut cursor = if self.ui.controls.hit(position).is_none() {
             self.window_host()
                 .resize_cursor(position)
@@ -324,11 +317,7 @@ impl App {
                 }
                 cursor = self.preview_cursor(cursor);
             }
-            if let Some((_, split)) = layout.handle_at(
-                position,
-                self.appearance().style == Style::LiquidGlass,
-                self.ui.touch_pointer.is_some(),
-            ) {
+            if let Some((_, split)) = self.divider_at(layout, position) {
                 cursor = match split.axis {
                     Axis::Horizontal => CursorIcon::EwResize,
                     Axis::Vertical => CursorIcon::NsResize,
@@ -336,6 +325,49 @@ impl App {
             }
         }
         self.set_cursor(cursor);
+    }
+
+    fn divider_at<'a>(&self, layout: &'a Layout, position: Vec2) -> Option<(Panel, &'a Split)> {
+        layout.handle_at(
+            position,
+            self.appearance().style == Style::LiquidGlass,
+            self.ui.touch_pointer.is_some(),
+        )
+    }
+
+    fn on_divider(&self, layout: Option<&Layout>, position: Vec2) -> bool {
+        self.ui.dialog.is_none() && layout.is_some_and(|l| self.divider_at(l, position).is_some())
+    }
+
+    pub(super) fn code_text_cursor(&mut self, id: CodeId, position: Vec2) -> bool {
+        let Screen::Editor(editor) = &mut self.screen else {
+            return false;
+        };
+        editor
+            .field_mut(id)
+            .is_some_and(|d| d.widget.text_cursor(position))
+    }
+
+    pub(super) fn text_cursor_at(&mut self, position: Vec2) -> bool {
+        if self.text_hit(position).is_some() {
+            return true;
+        }
+        let captured = self.ui.controls.captured();
+        let Some(Action::Code(id)) = captured.or_else(|| self.ui.controls.hit(position)) else {
+            return false;
+        };
+        if captured.is_none() && self.on_divider(self.layout().as_ref(), position) {
+            return false;
+        }
+        self.code_text_cursor(id, position)
+    }
+
+    pub(super) fn set_text_cursor(&mut self, text_cursor: bool) {
+        self.set_cursor(if text_cursor {
+            CursorIcon::Text
+        } else {
+            CursorIcon::Default
+        });
     }
 
     fn leave_code(&mut self, id: CodeId) {
@@ -672,7 +704,13 @@ impl App {
             self.code_context_menu(id, Some(position), false);
             return;
         }
+        let on_divider = press
+            && self.ui.dialog.is_none()
+            && self
+                .layout()
+                .is_some_and(|layout| self.divider_at(&layout, position).is_some());
         if primary
+            && !on_divider
             && let Some(Action::Code(id)) = (if press {
                 self.ui.controls.hit(position)
             } else {
@@ -714,7 +752,12 @@ impl App {
             && self.ui.dialog.is_none()
             && let Some(Action::MediaFile(index)) = self.ui.controls.hit(position)
         {
-            self.activate(Action::FileProperties(index), event_loop);
+            match self.media_file_choices(index) {
+                Ok(choices) => {
+                    self.context_menu(Action::MediaFile(index), position, choices, false)
+                }
+                Err(error) => self.report_err(Err(error)),
+            }
             return;
         }
         if press
@@ -728,13 +771,7 @@ impl App {
             {
                 self.finish_edit(true);
             }
-            if primary
-                && let Some((panel, split)) = layout.handle_at(
-                    position,
-                    self.appearance().style == Style::LiquidGlass,
-                    self.ui.touch_pointer.is_some(),
-                )
-            {
+            if primary && let Some((panel, split)) = self.divider_at(&layout, position) {
                 self.ui.gesture = Gesture::Divider(Divider {
                     panel,
                     split: split.begin_drag(position),

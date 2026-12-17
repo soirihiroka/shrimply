@@ -1,12 +1,15 @@
 use super::*;
-use crate::editor::{Player, inspect::Inspection, layout::GAP};
+use crate::editor::{
+    Player,
+    inspect::Inspection,
+    layout::{GAP, InspectionMetrics},
+};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_editor_state::preferences;
 use shrimply_inspector_core::{
     InspectorTarget,
-    preview::{self, WaveformClip, media_kind},
+    preview::{self, WaveformClip},
 };
-use shrimply_project_document::project::ItemKind;
 use shrimply_timeline_nori::{audio::waveform::Waveform, draw_state::WaveformState, scene::Scene};
 
 pub(super) struct Clip<'a> {
@@ -22,57 +25,56 @@ pub(super) struct Clip<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     pub scale: f32,
     pub player: player_state::Snapshot,
+    pub info: bool,
 }
 
 impl Clip<'_> {
-    pub fn draw(mut self, ui: &mut Ui<'_>, bounds: Rect, playbar: &mut transport::Playbar) -> f32 {
-        let kind = media_kind(&self.inspection.target);
-        let transport = matches!(kind, Some(ItemKind::Audio | ItemKind::Video));
-        let bar_height = if transport {
-            crate::editor::layout::transport_bounds(bounds).height()
-        } else {
-            BUTTON
-        };
-        let width = bounds.width();
-        let preferred = if kind == Some(ItemKind::Video) {
-            let size = self.inspection.project.borrow().canvas_size;
-            width * size.height.max(1) as f32 / size.width.max(1) as f32
-        } else if kind == Some(ItemKind::Audio) {
-            96.
-        } else {
-            BUTTON
-        };
-        let height = preferred.min((bounds.height() - bar_height - 2. * BUTTON).max(0.));
-        if height > 0. && width > 0. {
-            let w = if kind == Some(ItemKind::Video) {
-                width * (height / preferred)
+    pub fn draw(mut self, ui: &mut Ui<'_>, bounds: Rect, playbar: &mut transport::Playbar) {
+        let metrics = InspectionMetrics::for_bounds(self.inspection, bounds, self.info);
+        let bar_height = metrics.bar_height.min(bounds.height());
+        let stage = Rect::from_min_max(
+            bounds.min,
+            vec2(
+                bounds.right(),
+                (bounds.bottom() - bar_height).max(bounds.top()),
+            ),
+        );
+        if stage.width() > 0. && stage.height() > 0. {
+            let body = if let Some(size) = metrics.video_size {
+                let scale = (stage.width() / size.x).min(stage.height() / size.y);
+                Rect::from_center_size(stage.center(), size * scale)
             } else {
-                width
+                stage
             };
-            let body = Rect::from_xywh(bounds.center().x - w / 2., bounds.top(), w, height);
             ui.with_clip(body, |ui| self.body(ui, body));
         }
         #[cfg(target_arch = "wasm32")]
-        if (height <= 0. || width <= 0.)
+        if (stage.width() <= 0. || stage.height() <= 0.)
             && let Some(video) = &mut self.inspection.video
         {
             video.release_decoder();
         }
-        let bar = Rect::from_xywh(bounds.left(), bounds.top() + height, width, bar_height);
-        if transport {
-            playbar.draw(
-                ui,
-                bar,
-                self.player,
-                transport::Mode::Inspect(self.inspection.range),
-            );
-        } else {
-            playbar.info(
-                ui,
-                Rect::from_xywh(bar.right() - BUTTON - GAP, bar.top(), BUTTON, BUTTON),
-            );
+        if bar_height > 0. {
+            let bar = Rect::from_xywh(bounds.left(), stage.bottom(), bounds.width(), bar_height);
+            ui.with_clip(bounds, |ui| {
+                if metrics.transport {
+                    playbar.draw(
+                        ui,
+                        bar,
+                        self.player,
+                        transport::Mode::Inspect {
+                            range: self.inspection.range,
+                            info: self.info,
+                        },
+                    );
+                } else if self.info {
+                    playbar.info(
+                        ui,
+                        Rect::from_xywh(bar.right() - BUTTON - GAP, bar.top(), BUTTON, BUTTON),
+                    );
+                }
+            });
         }
-        bar.bottom().min(bounds.bottom())
     }
 
     fn body(&mut self, ui: &mut Ui<'_>, bounds: Rect) {

@@ -124,13 +124,12 @@ impl Inspection {
                     if inspection.audio.is_some() && inspection.output.is_some() {
                         let pending = Arc::new(std::sync::OnceLock::new());
                         let weak = Arc::downgrade(&pending);
-                        let audio = audio.clone();
-                        let density = waveform::chunks_per_second(project.fps);
+                        let clip = waveform::Clip::new(&project, audio);
                         std::thread::spawn(move || {
                             let cancel = weak.clone();
-                            let result =
-                                waveform::load(&audio, density, move || cancel.strong_count() == 0)
-                                    .map(waveform::Waveform::new);
+                            let result = clip
+                                .load(move || cancel.strong_count() == 0)
+                                .map(waveform::Waveform::new);
                             if let Some(slot) = weak.upgrade() {
                                 let _ = slot.set(result);
                             }
@@ -194,7 +193,7 @@ impl Inspection {
         let error = self.output.as_mut().and_then(|media| {
             let project = self.project.borrow();
             if self.waveform.is_none() && self.audio.is_some() {
-                self.waveform = main.source_waveform(&project).transpose();
+                self.waveform = main.source_waveform(&project, media).transpose();
                 redraw |= self.waveform.is_some();
             }
             media
