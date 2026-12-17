@@ -15,6 +15,7 @@ use crate::{audio_modifiers::audio_title, target::InspectorTarget};
 
 mod audio;
 pub(crate) use audio::ModifierOp;
+pub use audio::ParametricEqBandEdit;
 
 pub(crate) fn player_snapshot(player: &SharedPlayerState) -> player_state::Snapshot {
     player_state::snapshot(player)

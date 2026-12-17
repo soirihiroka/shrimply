@@ -59,7 +59,8 @@ pub use manim_parameters::{ManimParametersReset, ManimReset};
 pub use model::TransparentFillAnalysis;
 pub use model::{
     CameraAnalysis, InspectorAnalysisBackend, InspectorCommit, InspectorController,
-    InspectorDetail, InspectorExpressionOutput, InspectorRuntime, VisualCacheBake,
+    InspectorDetail, InspectorExpressionOutput, InspectorRuntime, ParametricEqBandEdit,
+    VisualCacheBake,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::MediaFileSync;

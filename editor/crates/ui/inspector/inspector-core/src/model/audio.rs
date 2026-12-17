@@ -247,15 +247,20 @@ pub(crate) enum ModifierOp<'a> {
     Remove(uuid::Uuid),
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ParametricEqBandEdit {
+    pub freq_hz: Option<f32>,
+    pub gain_db: Option<f32>,
+    pub q: Option<f32>,
+}
+
 impl crate::InspectorController {
     pub fn set_parametric_eq_band(
         &self,
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
         band: usize,
-        freq_hz: Option<f32>,
-        gain_db: Option<f32>,
-        q: Option<f32>,
+        values: ParametricEqBandEdit,
         commit: crate::InspectorCommit<'_>,
     ) -> Result<[f32; 14], String> {
         use shrimply_property_model::timeline_value::{
@@ -284,10 +289,10 @@ impl crate::InspectorController {
         let AudioModifierEffect::ParametricEq(eq) = &mut modifier.effect else {
             return Err("Selected modifier is not Parametric EQ".into());
         };
-        let mut edit = |tv: &mut shrimply_property_model::timeline_value::TimelineValue<f32>,
-                        val: Option<f32>,
-                        min: f32,
-                        max: f32| {
+        let edit = |tv: &mut shrimply_property_model::timeline_value::TimelineValue<f32>,
+                    val: Option<f32>,
+                    min: f32,
+                    max: f32| {
             if let Some(v) = val {
                 let clamped = v.clamp(min, max);
                 edit_curve_value(tv, t, clamped, |a, b| (a - b).abs() < 1e-4, policy);
@@ -295,28 +300,28 @@ impl crate::InspectorController {
         };
         match band {
             0 => {
-                edit(&mut eq.hp_freq_hz, freq_hz, 20.0, 2_000.0);
-                edit(&mut eq.hp_q, q, 0.5, 4.0);
+                edit(&mut eq.hp_freq_hz, values.freq_hz, 20.0, 2_000.0);
+                edit(&mut eq.hp_q, values.q, 0.5, 4.0);
             }
             1 => {
-                edit(&mut eq.low_freq_hz, freq_hz, 30.0, 500.0);
-                edit(&mut eq.low_gain_db, gain_db, -24.0, 24.0);
-                edit(&mut eq.low_q, q, 0.3, 4.0);
+                edit(&mut eq.low_freq_hz, values.freq_hz, 30.0, 500.0);
+                edit(&mut eq.low_gain_db, values.gain_db, -24.0, 24.0);
+                edit(&mut eq.low_q, values.q, 0.3, 4.0);
             }
             2 => {
-                edit(&mut eq.low_mid_freq_hz, freq_hz, 100.0, 3_000.0);
-                edit(&mut eq.low_mid_gain_db, gain_db, -24.0, 24.0);
-                edit(&mut eq.low_mid_q, q, 0.3, 10.0);
+                edit(&mut eq.low_mid_freq_hz, values.freq_hz, 100.0, 3_000.0);
+                edit(&mut eq.low_mid_gain_db, values.gain_db, -24.0, 24.0);
+                edit(&mut eq.low_mid_q, values.q, 0.3, 10.0);
             }
             3 => {
-                edit(&mut eq.high_mid_freq_hz, freq_hz, 500.0, 10_000.0);
-                edit(&mut eq.high_mid_gain_db, gain_db, -24.0, 24.0);
-                edit(&mut eq.high_mid_q, q, 0.3, 10.0);
+                edit(&mut eq.high_mid_freq_hz, values.freq_hz, 500.0, 10_000.0);
+                edit(&mut eq.high_mid_gain_db, values.gain_db, -24.0, 24.0);
+                edit(&mut eq.high_mid_q, values.q, 0.3, 10.0);
             }
             4 => {
-                edit(&mut eq.high_freq_hz, freq_hz, 2_000.0, 20_000.0);
-                edit(&mut eq.high_gain_db, gain_db, -24.0, 24.0);
-                edit(&mut eq.high_q, q, 0.3, 4.0);
+                edit(&mut eq.high_freq_hz, values.freq_hz, 2_000.0, 20_000.0);
+                edit(&mut eq.high_gain_db, values.gain_db, -24.0, 24.0);
+                edit(&mut eq.high_q, values.q, 0.3, 4.0);
             }
             _ => return Err("Invalid EQ band".into()),
         }
@@ -366,9 +371,11 @@ impl crate::InspectorController {
             target,
             modifier_id,
             band,
-            f,
-            g,
-            q,
+            ParametricEqBandEdit {
+                freq_hz: f,
+                gain_db: g,
+                q,
+            },
             crate::InspectorCommit::Immediate("reset-parametric-eq-band"),
         )?;
         Ok(())

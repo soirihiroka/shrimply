@@ -1483,7 +1483,7 @@ fn draw_parametric_eq_curve(
                 let freq_str = if f >= 1_000.0 {
                     format!("{:.2} kHz", f / 1_000.0)
                 } else {
-                    format!("{:.0} Hz", f)
+                    format!("{f:.0} Hz")
                 };
                 active_readout = Some(if band == 0 {
                     format!("{name}: {freq_str} · Q {q:.2}")

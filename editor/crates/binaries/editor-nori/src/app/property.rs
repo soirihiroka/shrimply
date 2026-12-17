@@ -350,9 +350,11 @@ impl EqBandDrag {
                 target,
                 modifier_id,
                 band,
-                freq_opt,
-                gain_opt,
-                q_opt,
+                shrimply_inspector_core::ParametricEqBandEdit {
+                    freq_hz: freq_opt,
+                    gain_db: gain_opt,
+                    q: q_opt,
+                },
                 shrimply_inspector_core::InspectorCommit::Deferred,
             )
         })?;
@@ -724,9 +726,10 @@ impl App {
                 &target,
                 modifier_id,
                 band,
-                None,
-                None,
-                Some(current * factor),
+                shrimply_inspector_core::ParametricEqBandEdit {
+                    q: Some(current * factor),
+                    ..Default::default()
+                },
                 shrimply_inspector_core::InspectorCommit::Coalesced("edit-parametric-eq"),
             )?;
             Ok(())

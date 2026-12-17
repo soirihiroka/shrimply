@@ -785,38 +785,18 @@ impl crate::InspectorController {
         commit_name: Option<&'static str>,
         edit: impl FnOnce(
             &mut Vec<shrimply_project_document::project::ClipMarker>,
-            shrimply_project_document::project::Time,
-            shrimply_project_document::project::Time,
-            shrimply_project_document::project::Time,
-            panko_core::Fraction,
-            shrimply_project_document::project::Time,
         ) -> Result<bool, String>,
     ) -> Result<(), String> {
         let InspectorTarget::Item(address) = target else {
             return Err("Select a video or audio clip".into());
         };
         let mut project = self.project.borrow_mut();
-        let step = project.frame_step();
-        let changed = match project.item_mut(address) {
-            Some(shrimply_project_document::project::ItemMut::Video(item)) => edit(
-                &mut item.markers,
-                item.start,
-                item.end,
-                item.time_offset,
-                item.playback_speed,
-                step,
-            )?,
-            Some(shrimply_project_document::project::ItemMut::Audio(item)) => edit(
-                &mut item.markers,
-                item.start,
-                item.end,
-                item.time_offset,
-                item.playback_speed,
-                step,
-            )?,
+        let markers = match project.item_mut(address) {
+            Some(shrimply_project_document::project::ItemMut::Video(item)) => &mut item.markers,
+            Some(shrimply_project_document::project::ItemMut::Audio(item)) => &mut item.markers,
             _ => return Err("Clip markers require a video or audio clip".into()),
         };
-        if !changed {
+        if !edit(markers)? {
             return Ok(());
         }
         if let Some(name) = commit_name {
@@ -826,7 +806,6 @@ impl crate::InspectorController {
         player_state::refresh_project(
             &self.player_state,
             player_state::ProjectChange {
-                timeline: true,
                 inspector: true,
                 ..Default::default()
             },
@@ -839,33 +818,36 @@ impl crate::InspectorController {
             return Err("Select a video or audio clip".into());
         };
         let playhead = player_state::current_time(&self.player_state);
-        let local = {
+        let at = {
             let project = self.project.borrow();
             let step = project.frame_step();
-            project
+            let local = project
                 .timeline_time_to_sequence(&address.track(), playhead)
                 .map(|t| t.snapped(step))
-                .ok_or("Playhead is outside this sequence")?
-        };
-        self.edit_clip_markers(
-            target,
-            Some("add-clip-marker"),
-            |markers, start, end, offset, speed, step| {
-                if shrimply_project_document::project::playback_speed_is_zero(speed) {
-                    return Err("Cannot add a clip marker to a frozen clip".into());
+                .ok_or("Playhead is outside this sequence")?;
+            let (start, end, offset, speed) = match project.item(address) {
+                Some(ItemRef::Video(item)) => {
+                    (item.start, item.end, item.time_offset, item.playback_speed)
                 }
-                let max_pos = end.saturating_sub(step).max(start);
-                let clamped = local.clamp(start, max_pos);
-                let at = shrimply_timeline_edit::edit::shifted_media_source_offset(
-                    offset, start, clamped, speed,
-                );
-                markers.push(shrimply_project_document::project::ClipMarker::new(
-                    at,
-                    String::new(),
-                ));
-                Ok(true)
-            },
-        )
+                Some(ItemRef::Audio(item)) => {
+                    (item.start, item.end, item.time_offset, item.playback_speed)
+                }
+                _ => return Err("Clip markers require a video or audio clip".into()),
+            };
+            if shrimply_project_document::project::playback_speed_is_zero(speed) {
+                return Err("Cannot add a clip marker to a frozen clip".into());
+            }
+            let max_pos = end.saturating_sub(step).max(start);
+            let clamped = local.clamp(start, max_pos);
+            shrimply_timeline_edit::edit::shifted_media_source_offset(offset, start, clamped, speed)
+        };
+        self.edit_clip_markers(target, Some("add-clip-marker"), |markers| {
+            markers.push(shrimply_project_document::project::ClipMarker::new(
+                at,
+                String::new(),
+            ));
+            Ok(true)
+        })
     }
 
     pub(crate) fn delete_clip_marker(
@@ -873,7 +855,7 @@ impl crate::InspectorController {
         target: &InspectorTarget,
         marker_id: uuid::Uuid,
     ) -> Result<(), String> {
-        self.edit_clip_markers(target, Some("delete-clip-marker"), |markers, ..| {
+        self.edit_clip_markers(target, Some("delete-clip-marker"), |markers| {
             let before = markers.len();
             markers.retain(|m| m.id != marker_id);
             Ok(markers.len() != before)
@@ -881,7 +863,7 @@ impl crate::InspectorController {
     }
 
     pub(crate) fn clear_clip_markers(&self, target: &InspectorTarget) -> Result<(), String> {
-        self.edit_clip_markers(target, Some("clear-clip-markers"), |markers, ..| {
+        self.edit_clip_markers(target, Some("clear-clip-markers"), |markers| {
             if markers.is_empty() {
                 return Ok(false);
             }
@@ -902,7 +884,7 @@ impl crate::InspectorController {
         let marker_id =
             uuid::Uuid::parse_str(id_str).map_err(|_| "Invalid clip marker identifier")?;
         let commit = (field == "color").then_some("edit-clip-marker");
-        self.edit_clip_markers(target, commit, |markers, ..| {
+        self.edit_clip_markers(target, commit, |markers| {
             let marker = markers
                 .iter_mut()
                 .find(|m| m.id == marker_id)
