@@ -8,7 +8,7 @@ use shrimply_inspector_core::InspectorTarget;
 use shrimply_inspector_core::preview;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
-use shrimply_project_document::project::{ItemRef, Project};
+use shrimply_project_document::project::{self, ItemRef, Project};
 
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_vulkan::worker::{spawn_inspection_worker, spawn_snapshot_worker};

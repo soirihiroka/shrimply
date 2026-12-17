@@ -27,9 +27,9 @@ pub enum PresetPayload {
         modifiers: Vec<AudioModifier>,
     },
     Transform {
-        transform: Transform,
+        transform: Box<Transform>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        compositing: Option<VisualCompositing>,
+        compositing: Option<Box<VisualCompositing>>,
     },
 }
 
@@ -89,8 +89,8 @@ impl EffectPreset {
             id: Uuid::new_v4(),
             name,
             payload: PresetPayload::Transform {
-                transform,
-                compositing,
+                transform: Box::new(transform),
+                compositing: compositing.map(Box::new),
             },
         }
     }
@@ -209,12 +209,12 @@ pub fn apply_preset(
                 let is_raster = item
                     .modifier_output_state()
                     .is_ok_and(|s| s.kind == VisualKind::Raster);
-                let mut tr = transform.clone();
+                let mut tr = (**transform).clone();
                 tr.shift_keyframes(shift);
                 freshen_ids(&mut tr, |v, seen| v.ensure_ids(seen));
                 item.transform = tr;
                 if let Some(comp) = compositing {
-                    let mut c = comp.clone();
+                    let mut c = (**comp).clone();
                     if !is_raster {
                         c.alpha_mask = None;
                     }
