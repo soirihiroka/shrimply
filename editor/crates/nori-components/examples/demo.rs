@@ -1426,6 +1426,7 @@ impl DemoState {
                 if style == Style::LiquidGlass
                     && (self.modal.is_active() || self.dropdown.is_some())
                     && !ui.controls.animating
+                    && ui.controls.next_redraw().is_none()
                 {
                     canvas.retain_background(&mut self.modal_background, theme.colors.window_bg, format);
                 } else {
@@ -3553,13 +3554,9 @@ impl ApplicationHandler<HostEvent> for App {
                 canvas.save();
                 canvas.translate(host.content_origin() * scale);
                 canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-                #[cfg(target_os = "android")]
-                let td0 = Instant::now();
                 let clear = self
                     .state
                     .draw(&canvas, logical, caption_inset, gpu.renderer.format());
-                #[cfg(target_os = "android")]
-                let draw_us = td0.elapsed().as_micros();
                 #[cfg(feature = "lsp")]
                 self.state.code.position_ime(host);
                 #[cfg(target_os = "macos")]
@@ -3572,29 +3569,10 @@ impl ApplicationHandler<HostEvent> for App {
                     self.request_redraw();
                 }
                 let Some(gpu) = &mut self.gpu else { return };
-                #[cfg(target_os = "android")]
-                let tp0 = Instant::now();
                 let presented = gpu
                     .presenter
                     .present_with(&mut gpu.renderer, &canvas, clear, || {})
                     .expect("present Nori demo");
-                #[cfg(target_os = "android")]
-                {
-                    static DCNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                    let n = DCNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if n % 10 == 0 {
-                        unsafe extern "C" {
-                            fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
-                        }
-                        let msg = format!(
-                            "frame f={} draw_us={} present_with_us={} total_frame_us={}",
-                            n, draw_us, tp0.elapsed().as_micros(), td0.elapsed().as_micros()
-                        );
-                        if let Ok(c) = std::ffi::CString::new(msg) {
-                            unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
-                        }
-                    }
-                }
 
                 if !presented {
                     self.request_redraw();

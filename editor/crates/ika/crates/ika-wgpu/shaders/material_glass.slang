@@ -514,10 +514,6 @@ float4 material(SurfaceInput input) {
         return float4(result.rgb / max(result.a, 1e-5), result.a);
     }
 
-    if (flags.x == 5.0) {
-        return tint;
-    }
-
     let half_size = 0.5 * size;
     let p = input.local - 0.5 * (input.bounds.xy + input.bounds.zw);
 

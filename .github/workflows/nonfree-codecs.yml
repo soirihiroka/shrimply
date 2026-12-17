@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             package: r3d
           - runner: macos-26
             package: r3d-macos-arm64
@@ -99,12 +99,12 @@ jobs:
       - name: Install CUDA compiler and GNOME SDK
         if: runner.os == 'Linux'
         run: |
-          curl --fail --silent --show-error --location \
-            https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb \
-            --output "$RUNNER_TEMP/cuda-keyring.deb"
-          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          printf '%s\n' \
+            'FROM nvidia/cuda:12.9.1-devel-ubuntu24.04' \
+            'RUN apt-get update && apt-get install --yes --no-install-recommends g++ && rm -rf /var/lib/apt/lists/*' \
+            | docker build -t shrimply-red-cuda -
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cuda-nvcc-12-9 flatpak
+          sudo apt-get install --yes --no-install-recommends flatpak
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --assumeyes --noninteractive flathub org.gnome.Sdk//51
 
@@ -152,7 +152,12 @@ jobs:
           }
           before_cache="$(cache_digest)"
           if [[ "$RUNNER_OS" == Linux ]]; then
-            export NVCC=/usr/local/cuda-12.9/bin/nvcc
+            printf '%s\n' \
+              '#!/usr/bin/env bash' \
+              'exec docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$CODEC_WORK:$CODEC_WORK" -w "$PWD" shrimply-red-cuda nvcc "$@"' \
+              > "$CODEC_WORK/nvcc"
+            chmod +x "$CODEC_WORK/nvcc"
+            export NVCC="$CODEC_WORK/nvcc"
           fi
           bash vendor/nonfree-codec/build-release.sh "$CODEC_WORK/shrimply-codecs"
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -188,7 +193,7 @@ jobs:
   release:
     needs: build
     if: needs.build.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:

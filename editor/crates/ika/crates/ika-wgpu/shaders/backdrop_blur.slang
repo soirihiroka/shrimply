@@ -24,22 +24,30 @@ BlurVertex vertex(uint index : SV_VertexID, uint axis : SV_InstanceID) {
     return result;
 }
 
+float4 active_uv_bounds() {
+    let uv_clip = blur_input.parameters_and_bounds[3];
+    return (blur_input.viewport.z > 1.5 && uv_clip.z > uv_clip.x && uv_clip.w > uv_clip.y)
+        ? uv_clip
+        : float4(0.0, 0.0, 1.0, 1.0);
+}
+
+float4 box_4x4(float2 uv, float2 d, float4 bounds) {
+    return 0.25 * (
+        source.SampleLevel(source_sampler, clamp(uv + float2(-d.x, -d.y), bounds.xy, bounds.zw), 0.0)
+        + source.SampleLevel(source_sampler, clamp(uv + float2( d.x, -d.y), bounds.xy, bounds.zw), 0.0)
+        + source.SampleLevel(source_sampler, clamp(uv + float2(-d.x,  d.y), bounds.xy, bounds.zw), 0.0)
+        + source.SampleLevel(source_sampler, clamp(uv + float2( d.x,  d.y), bounds.xy, bounds.zw), 0.0)
+    );
+}
+
 [shader("fragment")]
 float4 fragment(BlurVertex pixel) : SV_Target {
     let src_size = float2(texture_size(source));
+    let inv_src = 1.0 / src_size;
     if (pixel.axis == 4u || pixel.axis == 5u) {
-        let uv_clip = blur_input.parameters_and_bounds[3];
-        let uv_bounds = (blur_input.viewport.z > 1.5 && uv_clip.z > uv_clip.x && uv_clip.w > uv_clip.y)
-            ? uv_clip
-            : float4(0.0, 0.0, 1.0, 1.0);
+        let uv_bounds = active_uv_bounds();
         if (pixel.axis == 5u) {
-            let d = 1.0 / src_size;
-            return 0.25 * (
-                source.SampleLevel(source_sampler, clamp(pixel.uv + float2(-d.x, -d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
-                + source.SampleLevel(source_sampler, clamp(pixel.uv + float2( d.x, -d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
-                + source.SampleLevel(source_sampler, clamp(pixel.uv + float2(-d.x,  d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
-                + source.SampleLevel(source_sampler, clamp(pixel.uv + float2( d.x,  d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
-            );
+            return box_4x4(pixel.uv, inv_src, uv_bounds);
         }
         return source.SampleLevel(source_sampler, clamp(pixel.uv, uv_bounds.xy, uv_bounds.zw), 0.0);
     }
@@ -48,14 +56,7 @@ float4 fragment(BlurVertex pixel) : SV_Target {
     if (pixel.axis >= 2u) {
         let sidebar = blur_input.parameters_and_bounds[2].x == 6.0;
         if (pixel.axis == 2u) {
-            let base = pixel.position.xy * (4.0 / src_size);
-            let d = 1.0 / src_size;
-            let center = 0.25 * (
-                source.SampleLevel(source_sampler, base + float2(-d.x, -d.y), 0.0)
-                + source.SampleLevel(source_sampler, base + float2( d.x, -d.y), 0.0)
-                + source.SampleLevel(source_sampler, base + float2(-d.x,  d.y), 0.0)
-                + source.SampleLevel(source_sampler, base + float2( d.x,  d.y), 0.0)
-            );
+            let center = box_4x4(pixel.position.xy * (4.0 * inv_src), inv_src, float4(0.0, 0.0, 1.0, 1.0));
             // Resolve genuine source transparency over the window before
             // reusing alpha for the bounded pyramid's sample coverage.
             if (sidebar) {
@@ -84,10 +85,7 @@ float4 fragment(BlurVertex pixel) : SV_Target {
     let scale = pixel.axis == 1u
         ? src_size.y * blur_input.viewport.y
         : src_size.x * blur_input.viewport.x;
-    let uv_clip = blur_input.parameters_and_bounds[3];
-    let uv_bounds = (blur_input.viewport.z > 1.5 && uv_clip.z > uv_clip.x && uv_clip.w > uv_clip.y)
-        ? uv_clip
-        : float4(0.0, 0.0, 1.0, 1.0);
+    let uv_bounds = active_uv_bounds();
     float sigma = blur_input.viewport.w * scale;
     let pocket = blur_input.parameters_and_bounds[2];
     if (blur_input.viewport.z > 1.5 && pocket.y > 0.0) {

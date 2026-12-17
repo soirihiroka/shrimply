@@ -46,26 +46,17 @@ const _: () = assert!(
             == std::mem::offset_of!(SurfaceUniforms, viewport)
 );
 
-
-#[cfg(target_os = "android")]
-fn perf_log(msg: &str) {
-    unsafe extern "C" {
-        fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
-    }
-    if let Ok(c) = std::ffi::CString::new(msg) {
-        unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
-    }
-}
-
 struct BlurPlan {
     size: [u32; 2],
     sigma: f32,
     sigma_rem: f32,
     uv_bounds: [f32; 4],
     scissors: [[u32; 4]; 2],
+    shift: u32,
     downsample_steps: usize,
-    down_sizes: [[u32; 2]; 3],
-    down_scissors: [[u32; 4]; 3],
+    down_stages: [u32; 2],
+    down_sizes: [[u32; 2]; 2],
+    down_scissors: [[u32; 4]; 2],
 }
 
 impl BlurPlan {
@@ -82,6 +73,120 @@ pub(super) fn geometry_screen_rect(geometry: &Geometry, region: Region) -> [u32;
     let origin = gpu::u32_vec2(region.origin);
     let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
     screen_rect(points, 1., region.size)
+}
+
+/// Conservatively computes the screen-space interior rectangle guaranteed to be
+/// 100% opaquely covered by an axis-aligned solid quad (after all clips and
+/// corner rounding), or `[0; 4]` if smaller than 64x64 or rotated/excluded.
+pub(super) fn opaque_interior_rect(geometry: &Geometry, region: Region) -> [u32; 4] {
+    let &[[left, top], [right, y], [x, bottom], [u, v]] = geometry.mesh.vertices.as_slice() else {
+        return [0; 4];
+    };
+    if geometry.mesh.indices != gpu::QUAD_INDICES
+        || [right, top, left, bottom] != [x, y, u, v]
+        || left > geometry.bounds.min.x
+        || right < geometry.bounds.max.x
+        || top > geometry.bounds.min.y
+        || bottom < geometry.bounds.max.y
+    {
+        return [0; 4];
+    }
+    let m = geometry.transform.matrix2;
+    if m.x_axis.y != 0. || m.y_axis.x != 0. || m.x_axis.x <= 0. || m.y_axis.y <= 0. {
+        return [0; 4];
+    }
+    let origin = gpu::u32_vec2(region.origin);
+    let limit = gpu::u32_vec2(region.size);
+    let safe_lo = |v: Vec2| {
+        Vec2::new(
+            if v.x <= 0. { 0. } else { (v.x + 1.).ceil() },
+            if v.y <= 0. { 0. } else { (v.y + 1.).ceil() },
+        )
+    };
+    let safe_hi = |v: Vec2| {
+        Vec2::new(
+            if v.x >= limit.x {
+                limit.x
+            } else {
+                (v.x - 1.).floor()
+            },
+            if v.y >= limit.y {
+                limit.y
+            } else {
+                (v.y - 1.).floor()
+            },
+        )
+    };
+    let mut lo = safe_lo(
+        geometry
+            .transform
+            .transform_point2(Vec2::new(geometry.bounds.min.x, geometry.bounds.min.y))
+            - origin,
+    );
+    let mut hi = safe_hi(
+        geometry
+            .transform
+            .transform_point2(Vec2::new(geometry.bounds.max.x, geometry.bounds.max.y))
+            - origin,
+    );
+    for clip in geometry.clips.iter() {
+        if clip.exclude {
+            return [0; 4];
+        }
+        let cm = clip.inverse.matrix2;
+        if cm.x_axis.y != 0. || cm.y_axis.x != 0. || cm.x_axis.x <= 0. || cm.y_axis.y <= 0. {
+            return [0; 4];
+        }
+        let sx = cm.x_axis.x.recip();
+        let sy = cm.y_axis.y.recip();
+        let to_screen = |p: Vec2| {
+            Vec2::new(
+                (p.x - clip.inverse.translation.x) * sx,
+                (p.y - clip.inverse.translation.y) * sy,
+            ) - origin
+        };
+        let radius = clip.corners.fitted_radius(clip.bounds);
+        let full_lo = safe_lo(to_screen(Vec2::new(clip.bounds.min.x, clip.bounds.min.y)));
+        let full_hi = safe_hi(to_screen(Vec2::new(clip.bounds.max.x, clip.bounds.max.y)));
+        if radius > 0. {
+            // A rounded rectangle's exact opaque interior contains both its
+            // full-width middle band (inset only vertically by radius) and its
+            // full-height middle band (inset only horizontally by radius).
+            let r_lo = safe_lo(to_screen(Vec2::new(
+                clip.bounds.min.x + radius,
+                clip.bounds.min.y + radius,
+            )));
+            let r_hi = safe_hi(to_screen(Vec2::new(
+                clip.bounds.max.x - radius,
+                clip.bounds.max.y - radius,
+            )));
+            let h_lo = lo.max(Vec2::new(full_lo.x, r_lo.y));
+            let h_hi = hi.min(Vec2::new(full_hi.x, r_hi.y));
+            let v_lo = lo.max(Vec2::new(r_lo.x, full_lo.y));
+            let v_hi = hi.min(Vec2::new(r_hi.x, full_hi.y));
+            let h_area = (h_hi.x - h_lo.x).max(0.) * (h_hi.y - h_lo.y).max(0.);
+            let v_area = (v_hi.x - v_lo.x).max(0.) * (v_hi.y - v_lo.y).max(0.);
+            if h_area >= v_area {
+                lo = h_lo;
+                hi = h_hi;
+            } else {
+                lo = v_lo;
+                hi = v_hi;
+            }
+        } else {
+            lo = lo.max(full_lo);
+            hi = hi.min(full_hi);
+        }
+    }
+    let lo = lo.clamp(Vec2::ZERO, limit);
+    let hi = hi.clamp(Vec2::ZERO, limit);
+    let w = (hi.x - lo.x).max(0.) as u32;
+    let h = (hi.y - lo.y).max(0.) as u32;
+    if w >= 64 && h >= 64 {
+        [lo.x as u32, lo.y as u32, w, h]
+    } else {
+        [0; 4]
+    }
 }
 
 fn screen_rect(points: [Vec2; 4], pad: f32, region_size: [u32; 2]) -> [u32; 4] {
@@ -209,14 +314,14 @@ fn blur_plan(
     let factor = 1u32 << shift;
     let box_var = ((factor * factor - 1) as f32) / 12.;
     let sigma_rem = (sigma * sigma - box_var).max(0.).sqrt();
-    // Collapse 4x reduction (shift >= 2) into a single 4-tap 4x4 box pass.
-    let (downsample_steps, divs): (usize, [u32; 3]) = match shift {
-        0 => (0, [1, 1, 1]),
-        1 => (1, [2, 1, 1]),
-        2 => (1, [4, 1, 1]),
-        _ => (2, [4, 8, 1]),
+    // Collapse 4x reduction (shift >= 2) into a single 4-tap 4x4 box pass (stage 5).
+    let (downsample_steps, divs, down_stages): (usize, [u32; 2], [u32; 2]) = match shift {
+        0 => (0, [1, 1], [4, 4]),
+        1 => (1, [2, 1], [4, 4]),
+        2 => (1, [4, 1], [5, 4]),
+        _ => (2, [4, 8], [5, 4]),
     };
-    let mut down_sizes = [[0u32; 2]; 3];
+    let mut down_sizes = [[0u32; 2]; 2];
     for k in 0..downsample_steps {
         let div = divs[k];
         down_sizes[k] = [region_size[0].div_ceil(div), region_size[1].div_ceil(div)];
@@ -250,7 +355,7 @@ fn blur_plan(
     let support = (3. * sigma_rem).ceil();
     let pad_axis = support + (support / 24.).max(1.) + 4.;
     let horizontal = scissor_for(blur_size, Vec2::new(0., pad_axis), extra);
-    let mut down_scissors = [[0u32; 4]; 3];
+    let mut down_scissors = [[0u32; 4]; 2];
     for k in 0..downsample_steps {
         down_scissors[k] = scissor_for(down_sizes[k], Vec2::splat(pad_axis), Vec2::splat(2.));
     }
@@ -260,7 +365,9 @@ fn blur_plan(
         sigma_rem,
         uv_bounds,
         scissors: [horizontal, vertical],
+        shift: shift as u32,
         downsample_steps,
+        down_stages,
         down_sizes,
         down_scissors,
     })
@@ -325,8 +432,15 @@ fn get_builtin<'a>(
 ) -> &'a Arc<wgpu::RenderPipeline> {
     table[builtin_slot(index, output)].get_or_init(|| {
         Arc::new(
-            compile_pipeline(device, layout, format, *BUILTIN_SHADERS[index], output, true)
-                .expect("built-in Ika surface shader"),
+            compile_pipeline(
+                device,
+                layout,
+                format,
+                *BUILTIN_SHADERS[index],
+                output,
+                true,
+            )
+            .expect("built-in Ika surface shader"),
         )
     })
 }
@@ -680,11 +794,17 @@ impl Renderer {
                 } else {
                     0.
                 };
-                let radius = (if action { bleed } else { (6.4 * scale).max(bleed) }).max(2.);
-                pyramid_levels = 1 + (radius.log2() - 0.35).ceil().clamp(2., 7.) as u32;
-                // Exact geometric cascade for 9-tap reduction starting at 1/4 res
-                // is 2.5 * 2^levels - 6 (with +6..8px safety margin); only menu/action
-                // displace at high LOD.
+                let radius = (if action {
+                    bleed
+                } else {
+                    (6.4 * scale).max(bleed)
+                })
+                .max(2.);
+                pyramid_levels = 1 + (radius.log2() - 0.35).ceil().clamp(2., 4.) as u32;
+                // Exact geometric cascade for 9-tap bilinear reduction (±3.435 src
+                // texels per mip) starting at 1/4 res plus final trilinear reach is
+                // ~3.94 * 2^levels - 12; round up to 4.0 * 2^levels so LoadOp::DontCare
+                // never reads outside a padded mip scissor.
                 let high_lod_disp = if menu {
                     0.7 * displacement
                 } else if action {
@@ -695,8 +815,7 @@ impl Renderer {
                 let pad = if sidebar {
                     displacement * scale
                 } else {
-                    (2.5 * (1 << pyramid_levels) as f32 + high_lod_disp)
-                        .max(displacement + 4.)
+                    (4. * (1 << pyramid_levels) as f32 + high_lod_disp).max(displacement + 4.)
                 };
                 let mut copy = screen_rect(points, pad, region.size);
                 if sidebar {
@@ -724,7 +843,7 @@ impl Renderer {
                 let padded_disp = displacement * 1.15;
                 let plan = blur_plan(points, region.size, sigma, padded_disp, uv_bounds, variable);
                 let blur_sigma = plan.as_ref().map_or(sigma, |p| p.sigma_rem);
-                let shift = plan.as_ref().map_or(0, |p| p.downsample_steps);
+                let shift = plan.as_ref().map_or(0, |p| p.shift);
                 let support = (3. * blur_sigma).ceil();
                 let step = (support / 24.).max(1.);
                 let taps = (support / step).ceil();
@@ -734,7 +853,7 @@ impl Renderer {
                     Some(screen_rect(points, 2., region.size)),
                     screen_rect(
                         points,
-                        padded_disp + taps * step + (2u32 << shift) as f32 + 6.,
+                        padded_disp + taps * step + (3u32 << shift) as f32 + 6.,
                         region.size,
                     ),
                 )
@@ -781,9 +900,8 @@ impl Renderer {
         prepared.pyramid_levels = pyramid_levels;
         prepared.bounded_pyramid = sidebar;
         prepared.copy_bounds = copy_bounds;
-        prepared.sibling_batchable =
-            is_glass && !has_uv_clip && (interactive || (mode == 0. && inputs[3][0] != 0.));
-        if is_shadow && !(inputs[1][3] == 2. && inputs[1][2] < 0.) {
+        prepared.sibling_batchable = is_glass && !has_uv_clip && (interactive || action);
+        if is_shadow && inputs[1][2] >= 0. && inputs[1][3] != 3. && inputs[1][3] != 4. {
             let caster = ika_2d::rect(inputs[2]);
             let caster_pts =
                 gpu::transformed_corners(caster, geometry.transform).map(|p| p - origin);
@@ -1298,13 +1416,7 @@ impl<'a> FlatFrame<'a> {
         }
         let mut snapshot: Option<Arc<scratch::Target>> = None;
         let mut index = first_backdrop;
-        #[cfg(target_os = "android")]
-        let (mut dbg_batches, mut dbg_copies, mut dbg_copy_px) = (0u32, 0u32, 0u64);
-        #[cfg(target_os = "android")]
-        let mut dbg_reasons: Vec<String> = Vec::new();
         loop {
-            #[cfg(target_os = "android")]
-            { dbg_batches += 1; }
             let batch_end = backdrop_batch_end(&pass.draws, index);
             let next_backdrop = pass.draws[batch_end..]
                 .iter()
@@ -1334,8 +1446,6 @@ impl<'a> FlatFrame<'a> {
                 gpu.scratch_target(scratch::Kind::Backdrop, pass.size, slot)
             });
             for copy_rect in footprints(batch.iter().map(Draw::backdrop_copy_bounds)) {
-                #[cfg(target_os = "android")]
-                { dbg_copies += 1; dbg_copy_px += copy_rect[2] as u64 * copy_rect[3] as u64; }
                 let origin = wgpu::Origin3d {
                     x: copy_rect[0],
                     y: copy_rect[1],
@@ -1367,33 +1477,8 @@ impl<'a> FlatFrame<'a> {
                 self.draw_backdrop_batch(&mut rp, batch, &filtered, &snap.view, trailing);
             }
             match next_backdrop {
-                Some(next) => {
-                    #[cfg(target_os = "android")]
-                    if dbg_reasons.len() < 8 {
-                        let c = &pass.draws[next];
-                        let cb = c.backdrop_bounds().unwrap_or([0;4]);
-                        let cc = c.backdrop_copy_bounds();
-                        let sib = c.material().is_some_and(|m| m.sibling_batchable);
-                        let pyr = c.material().map_or(0, |m| m.pyramid_levels);
-                        let bl = c.material().and_then(|m| m.blur.as_ref()).map_or(0, |b| b.downsample_steps + 1);
-                        dbg_reasons.push(format!("b{}@{} sib={} pyr={} bl={} cb={:?} cc={:?}", dbg_batches, next, sib as u8, pyr, bl, cb, cc));
-                    }
-                    index = next;
-                }
+                Some(next) => index = next,
                 None => break,
-            }
-        }
-        #[cfg(target_os = "android")]
-        {
-            static CNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = CNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n % 10 == 0 && level == 0 {
-                let shadows = pass.draws.iter().filter(|d| d.material().is_some_and(|m| m.caster_bounds.is_some())).count();
-                let bdraws = pass.draws.iter().filter(|d| d.reads_backdrop()).count();
-                perf_log(&format!(
-                    "f={} draws={} bdraws={} shadows={} batches={} copies={} copy_mpx={:.2} direct={} nexts=[{}]",
-                    n, pass.draws.len(), bdraws, shadows, dbg_batches, dbg_copies, dbg_copy_px as f64 / 1e6, direct, dbg_reasons.join("; ")
-                ));
             }
         }
     }
@@ -1618,6 +1703,47 @@ impl<'a> FlatFrame<'a> {
     ) -> Option<Arc<scratch::Target>> {
         match &draw.kind {
             DrawKind::BackdropLayer { pass, seed, .. } => {
+                // Fast path: when a BackdropLayer starts directly with its single
+                // backdrop batch (e.g. an opacity-fading glass dropdown/alert),
+                // sample the parent backdrop directly without allocating a second
+                // full-screen scratch target or running an 18MB seed copy pass.
+                if FLAT_SAMPLES == 1 {
+                    let child = &self.passes[*pass];
+                    if child.filter.is_none()
+                        && child.draws.first().is_some_and(Draw::reads_backdrop)
+                    {
+                        let batch_end = backdrop_batch_end(&child.draws, 0);
+                        if !child.draws[batch_end..].iter().any(Draw::reads_backdrop) {
+                            let batch = &child.draws[..batch_end];
+                            let trailing = &child.draws[batch_end..];
+                            let filtered =
+                                self.prepare_backdrop_batch(encoder, level + 1, backdrop, batch);
+                            let mut rp = begin(
+                                encoder,
+                                &child.target,
+                                None,
+                                // SAFETY: `draw_backdrop_composite` only samples `draw.screen_bounds`,
+                                // which `blit_backdrop` fully overwrites with `blend: None`.
+                                wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
+                                wgpu::StoreOp::Store,
+                            );
+                            let [sx, sy, sw, sh] = draw.screen_bounds;
+                            if sw > 0 && sh > 0 {
+                                rp.set_scissor_rect(sx, sy, sw, sh);
+                                self.blit_backdrop(&mut rp, backdrop);
+                                rp.set_scissor_rect(0, 0, child.size[0], child.size[1]);
+                            }
+                            self.draw_backdrop_batch(
+                                &mut rp,
+                                batch,
+                                &filtered,
+                                &backdrop.view,
+                                trailing,
+                            );
+                            return None;
+                        }
+                    }
+                }
                 let gpu = self.renderer;
                 let seed = Draw {
                     indices: seed.clone(),
@@ -1628,6 +1754,7 @@ impl<'a> FlatFrame<'a> {
                         pipeline: GeometryPipeline::Standard,
                     },
                     screen_bounds: [0; 4],
+                    opaque_bounds: [0; 4],
                 };
                 self.render(
                     encoder,
@@ -1785,17 +1912,10 @@ impl<'a> FlatFrame<'a> {
         };
         let steps = group[0].2.downsample_steps;
         let mut down_target: Option<Arc<scratch::Target>> = None;
-        let mut prev_size = [backdrop.texture().width(), backdrop.texture().height()];
         for step_idx in 0..steps {
-            let source = down_target
-                .as_ref()
-                .map_or(backdrop, |target| &target.view);
+            let source = down_target.as_ref().map_or(backdrop, |target| &target.view);
             let next_size = group[0].2.down_sizes[step_idx];
-            let stage = if prev_size[0] >= next_size[0].saturating_mul(3) {
-                5u32
-            } else {
-                4u32
-            };
+            let stage = group[0].2.down_stages[step_idx];
             let next = gpu.scratch_target(scratch::Kind::BackdropDownsample, next_size, level);
             let bindings: Vec<_> = group
                 .iter()
@@ -1819,12 +1939,9 @@ impl<'a> FlatFrame<'a> {
                 }
             }
             drop(p);
-            prev_size = next_size;
             down_target = Some(next);
         }
-        let blur_source = down_target
-            .as_ref()
-            .map_or(backdrop, |target| &target.view);
+        let blur_source = down_target.as_ref().map_or(backdrop, |target| &target.view);
         for (axis, target, source, load) in [
             (0u32, &horizontal.view, blur_source, load_h),
             (1u32, &result.view, &horizontal.view, load_v),
@@ -1965,6 +2082,142 @@ impl<'a> FlatFrame<'a> {
     }
 }
 
+fn must_precede(earlier: &Draw, later: &Draw) -> bool {
+    if matches!(
+        (&earlier.kind, &later.kind),
+        (DrawKind::BackdropLayer { .. }, _) | (_, DrawKind::BackdropLayer { .. })
+    ) {
+        return true;
+    }
+    if (earlier.reads_backdrop() && earlier.backdrop_bounds().is_none())
+        || (later.reads_backdrop() && later.backdrop_bounds().is_none())
+    {
+        return true;
+    }
+    if rects_overlap(earlier.screen_bounds, later.screen_bounds) {
+        return true;
+    }
+    if earlier.reads_backdrop()
+        && rects_overlap(earlier.backdrop_copy_bounds(), later.screen_bounds)
+    {
+        return true;
+    }
+    if later.reads_backdrop() && rects_overlap(earlier.screen_bounds, later.backdrop_copy_bounds())
+    {
+        return true;
+    }
+    false
+}
+
+/// Drop draws completely hidden behind a later opaque rectangle (such as an
+/// opaque modal sheet or dialog) when no surviving intervening backdrop reader
+/// samples their pixels.
+pub(super) fn cull_occluded_draws(draws: &mut Vec<Draw>) {
+    if !draws.iter().any(|d| d.opaque_bounds[2] > 0) {
+        return;
+    }
+    let mut keep = vec![true; draws.len()];
+    // Each entry: (opaque_rect, backdrop copy_bounds of surviving draws drawn
+    // earlier than this occluder that could still sample inside opaque_rect).
+    let mut occluders: Vec<([u32; 4], Vec<[u32; 4]>)> = Vec::new();
+    for i in (0..draws.len()).rev() {
+        let sb = draws[i].screen_bounds;
+        let occluded = sb[2] > 0
+            && sb[3] > 0
+            && occluders.iter().any(|(occ, needed)| {
+                rect_contained_in(sb, *occ, 0) && !needed.iter().any(|&r| rects_overlap(sb, r))
+            });
+        if occluded {
+            keep[i] = false;
+            continue;
+        }
+        if draws[i].reads_backdrop() {
+            let need = if draws[i].backdrop_bounds().is_none() {
+                [0, 0, u32::MAX, u32::MAX]
+            } else {
+                draws[i].backdrop_copy_bounds()
+            };
+            for (_, needed) in &mut occluders {
+                needed.push(need);
+            }
+        }
+        if draws[i].opaque_bounds[2] > 0 {
+            occluders.push((draws[i].opaque_bounds, Vec::new()));
+        }
+    }
+    let mut idx = 0;
+    draws.retain(|_| {
+        let k = keep[idx];
+        idx += 1;
+        k
+    });
+}
+
+pub(super) fn reorder_backdrop_draws(draws: &mut [Draw]) {
+    let Some(first_backdrop) = draws.iter().position(Draw::reads_backdrop) else {
+        return;
+    };
+    // Hoist non-backdrop draws ahead of earlier non-overlapping backdrop readers
+    // so independent background geometry finishes in the initial clear pass.
+    for pos in first_backdrop + 1..draws.len() {
+        if draws[pos].reads_backdrop() {
+            continue;
+        }
+        let mut dst = pos;
+        let mut crossed_backdrop = false;
+        let mut best = pos;
+        while dst > 0 && !must_precede(&draws[dst - 1], &draws[pos]) {
+            dst -= 1;
+            if draws[dst].reads_backdrop() {
+                crossed_backdrop = true;
+                best = dst;
+            }
+        }
+        if crossed_backdrop {
+            draws[best..=pos].rotate_right(1);
+        }
+    }
+    // Hoist Gaussian blur backdrop draws (edge pockets) ahead of earlier
+    // non-overlapping glass controls only when every blur draw behind glass can
+    // clear all preceding non-blur backdrop readers (so top+bottom edge pockets
+    // are never split across separate passes, and relative order is preserved).
+    let is_non_blur_backdrop =
+        |d: &Draw| d.reads_backdrop() && d.material().is_none_or(|m| m.blur.is_none());
+    let blur_indices: Vec<usize> = (1..draws.len())
+        .filter(|&i| {
+            draws[i].material().is_some_and(|m| m.blur.is_some())
+                && draws[..i].iter().any(is_non_blur_backdrop)
+        })
+        .collect();
+    if !blur_indices.is_empty() {
+        let mut targets = Vec::with_capacity(blur_indices.len());
+        let mut all_clear = true;
+        for &pos in &blur_indices {
+            let mut dst = pos;
+            let mut best = pos;
+            while dst > 0 && !must_precede(&draws[dst - 1], &draws[pos]) {
+                dst -= 1;
+                if is_non_blur_backdrop(&draws[dst]) {
+                    best = dst;
+                }
+            }
+            if best == pos || draws[..best].iter().any(is_non_blur_backdrop) {
+                all_clear = false;
+                break;
+            }
+            targets.push((best, pos));
+        }
+        if all_clear {
+            let mut inserted = 0usize;
+            for (best, pos) in targets {
+                let dst = best + inserted;
+                draws[dst..=pos].rotate_right(1);
+                inserted += 1;
+            }
+        }
+    }
+}
+
 fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
     let Some(cand_bounds) = candidate.backdrop_bounds() else {
         return false;
@@ -1994,6 +2247,15 @@ fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
                 .material()
                 .and_then(|m| m.caster_bounds)
                 .unwrap_or(prev.screen_bounds);
+            // A sibling control's own exterior cutout shadow sits immediately before it
+            // and never paints inside `cand_bounds`, so it does not require a pass split.
+            if cand_sibling
+                && prev.material().is_some_and(|m| {
+                    m.caster_bounds.is_some() && rect_contained_in(tight, cand_bounds, 4)
+                })
+            {
+                continue;
+            }
             let attached_to_sibling = cand_sibling
                 && existing[..idx].iter().any(|prior| {
                     prior.reads_backdrop()

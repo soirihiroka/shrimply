@@ -66,20 +66,6 @@ impl Glass {
         )
     }
 
-    /// Composite a modal's background, adaptive tint and dimming scrim
-    /// using hardware alpha blending without reading the backdrop.
-    pub fn scrim(tints: [Color; 2], dim: Color, opacity: f32) -> Material<'static> {
-        material(
-            GLASS,
-            &[
-                Self::scrim_color(tints, dim, opacity).to_array(),
-                [0.; 4],
-                [5., 0., 0., 0.],
-            ],
-            None,
-        )
-    }
-
     /// Refract across a capsule with smoothly animated optical strength in `0..=1`
     /// and optional chromatic dispersion (`0..=1`; 0 for sliders, >0 for switches).
     pub fn lens_with_dispersion(self, strength: f32, dispersion: f32) -> Material<'static> {

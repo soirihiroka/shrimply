@@ -33,7 +33,7 @@ jobs:
     permissions:
       contents: write
     name: Zed
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: editor/crates/ebi/editors/zed
@@ -68,7 +68,7 @@ jobs:
 
   vscode:
     name: VS Code
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: editor/crates/ebi/editors/vscode

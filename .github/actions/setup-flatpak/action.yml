@@ -39,26 +39,10 @@ runs:
     - name: Install host build dependencies
       shell: bash
       run: |
-        bash packaging/flatpak/install-tools.sh ca-certificates clang curl flatpak-builder \
-          g++ git gnupg ostree libclang-dev librsvg2-common make pkg-config zstd
+        bash packaging/flatpak/install-tools.sh ca-certificates curl flatpak-builder \
+          git gnupg ostree librsvg2-common make zstd
 
         sudo install -d -o "${USER}" -g "$(id -gn)" "${RUSTUP_HOME}" "${CARGO_HOME}"
-        sudo install -d /usr/local/libclang-deps
-        for library in \
-          libbsd.so.0 \
-          libedit.so.2 \
-          libffi.so.8 \
-          libicudata.so.74 \
-          libicuuc.so.74 \
-          liblzma.so.5 \
-          libmd.so.0 \
-          libtinfo.so.6 \
-          libxml2.so.2 \
-          libz.so.1 \
-          libzstd.so.1
-        do
-          sudo ln -sf "/run/host/usr/lib/x86_64-linux-gnu/${library}" "/usr/local/libclang-deps/${library}"
-        done
 
     - name: Cache Rust toolchain
       uses: ./.github/actions/release-cache
@@ -68,7 +52,7 @@ runs:
         paths: |
           cargo/bin
           rustup
-        key: ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+        key: ubuntu-26.04-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
 
     - name: Install Rust toolchain
       shell: bash
@@ -90,7 +74,7 @@ runs:
       run: |
         refs="$(printf '%s\n' "$FLATPAK_PLATFORM" "$FLATPAK_SDK" "$FLATPAK_LLVM_SDK" |
           sha256sum | cut -d ' ' -f 1)"
-        prefix="ubuntu-24.04-$RUNNER_ARCH-v1-$refs-"
+        prefix="ubuntu-26.04-$RUNNER_ARCH-v1-$refs-"
         {
           echo "prefix=$prefix"
           echo "key=$prefix$(date -u +%Y-%m)"
@@ -178,15 +162,12 @@ runs:
       run: |
         sdk="$(flatpak info --user --show-commit "$FLATPAK_SDK")"
         sdk_llvm="$(flatpak info --user --show-commit "$FLATPAK_LLVM_SDK")"
-        host_cxx="$(/usr/bin/g++ --version)"
-        host_packages="$(dpkg-query -W 'libclang*18*' \
-          clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
         native=$(
           {
             sed -e '/^  - name: shrimply$/,$d' \
               -e '/^  - --env=SHRIMPLY_CODEC_\(WORKER\|PACKAGES\)=/d' dev.shrimply.Shrimply.yml
             git rev-parse :external/ffmpeg
-            printf '%s\n' "$RELEASE_CHANNEL" "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"
+            printf '%s\n' "$RELEASE_CHANNEL" "$NATIVE_INPUTS" "$sdk" "$sdk_llvm"
           } | sha256sum | cut -d ' ' -f 1
         )
         {

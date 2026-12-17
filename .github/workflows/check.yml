@@ -57,7 +57,7 @@ env:
 
 jobs:
   plan:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       run: ${{ steps.plan.outputs.run }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -162,7 +162,7 @@ jobs:
           echo "CARGO_TARGET_DIR=${GITHUB_WORKSPACE}/target" >> "${GITHUB_ENV}"
           echo "ffmpeg=$(git rev-parse :external/ffmpeg)" >> "${GITHUB_OUTPUT}"
       - if: matrix.platform == 'linux'
-        uses: cachix/install-nix-action@v30
+        uses: cachix/install-nix-action@v32
         with:
           install_url: https://releases.nixos.org/nix/nix-2.35.2/install
           extra_nix_config: |
@@ -230,7 +230,7 @@ jobs:
     name: All CI checks
     needs: [plan, check]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Verify required CI results
         env:

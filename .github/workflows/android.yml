@@ -55,7 +55,7 @@ jobs:
     concurrency:
       group: android-build-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7

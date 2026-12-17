@@ -589,7 +589,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   grid-row: span 3;
   row-gap: .85rem;
   min-width: 0;
-  padding: clamp(1.1rem, 2vw, 1.45rem);
+  --bento-padding: clamp(1.1rem, 2vw, 1.45rem);
+  padding: var(--bento-padding);
   border-radius: 1rem;
   background: color-mix(in srgb, var(--surface), var(--bento-accent) var(--bento-tint-weight));
 }
@@ -605,8 +606,15 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .bento-ai, .bento-raw, .bento-import { position: relative; overflow: hidden; }
 .bento-ai { grid-column: span 8; --bento-accent: light-dark(#1c71d8, #78e0dc); }
-.bento-more { grid-column: span 4; --bento-accent: light-dark(#c64600, #ffa348); }
-.bento-more .bento-pillars { grid-template-columns: minmax(0, 1fr); }
+.bento-more { grid-column: span 4; overflow: hidden; --bento-accent: light-dark(#c64600, #ffa348); }
+.bento-more-art {
+  align-self: center;
+  margin-inline: calc(-1 * var(--bento-padding));
+  aspect-ratio: 444 / 280;
+  background: var(--bento-accent);
+  mask: url("editing-tools.svg") center / contain no-repeat;
+}
+.bento-more-art:dir(rtl) { scale: -1 1; }
 .bento-bg {
   --bento-bg-alpha: var(--bento-bg-active, 6.5%);
   position: absolute;
@@ -1003,8 +1011,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 @media (width < 60rem) {
   .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .bento-pillars { grid-template-columns: minmax(0, 1fr); }
   .bento-card { grid-column: auto; }
+  .bento-ai, .bento-more { grid-column: 1 / -1; }
 }
 @media (width < 56rem) {
   .landing-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -1012,7 +1020,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   .landing-screenshot { height: auto; }
 }
 @media (width < 42rem) {
-  .bento-grid, .landing-links { grid-template-columns: minmax(0, 1fr); }
+  .bento-grid, .landing-links, .bento-pillars { grid-template-columns: minmax(0, 1fr); }
 }
 
 .action-icon { width: 1em; height: 1em; vertical-align: -.12em; }

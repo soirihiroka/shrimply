@@ -60,9 +60,10 @@ impl SurfacePresenter {
 
     /// Limit queued frames for interactive surfaces.
     pub fn with_low_latency(mut self) -> Self {
-        // With two Metal drawables, acquisition can block for an extra
-        // refresh after presentation. Keep FIFO's default queue on macOS.
-        if !cfg!(target_os = "macos") {
+        // With Metal/SurfaceFlinger FIFO queues, latency=1 serializes CPU and
+        // GPU and blocks acquisition for an extra refresh. Keep FIFO's default
+        // queue on macOS and Android.
+        if !cfg!(any(target_os = "macos", target_os = "android")) {
             self.configuration.desired_maximum_frame_latency = 1;
             self.configured = false;
         }
@@ -178,9 +179,7 @@ impl SurfacePresenter {
                 .configure(renderer.device(), &self.configuration);
             self.configured = true;
         }
-        #[cfg(target_os = "android")]
-        let start = Some(std::time::Instant::now());
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        #[cfg(not(target_arch = "wasm32"))]
         let start = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
         let mut retried = false;
         let surface_texture = loop {
@@ -242,26 +241,10 @@ impl SurfacePresenter {
         );
         std::mem::swap(&mut renderer.cache, &mut self.cache);
         result?;
-        #[cfg(target_os = "android")]
-        let t0 = std::time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
         let submitted = start.map(|t| t.elapsed()).unwrap_or_default();
         before_present();
         renderer.queue().present(surface_texture);
-        #[cfg(target_os = "android")]
-        {
-            static PCNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = PCNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n % 10 == 0 {
-                unsafe extern "C" {
-                    fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
-                }
-                let total_us = start.map(|t| t.elapsed().as_micros()).unwrap_or(0); let msg = format!("surface f={} acq_us={} enc_us={} pres_us={} tot_us={}", n, acquired.as_micros(), (submitted - acquired).as_micros(), t0.elapsed().as_micros(), total_us);
-                if let Ok(c) = std::ffi::CString::new(msg) {
-                    unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
-                }
-            }
-        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = start {
             // Host wall times, including any compositor backpressure. GPU

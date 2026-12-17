@@ -63,7 +63,6 @@ const [
   chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, translateIcon,
   openIcon, ebiIcon, integrationsIcon, importIcon, collabIcon, computeIcon, rawIcon, playIcon,
   camera3dIcon, sttIcon, ttsIcon, ocrIcon, videoGenIcon, audioGenIcon, cliIcon,
-  modifiersIcon, captionsIcon, effectsIcon, recordIcon,
 ] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
@@ -90,10 +89,6 @@ const [
   icon(iconDevelopmentKit + "clapper.svg"),
   icon(iconDevelopmentKit + "music-note.svg"),
   icon(adwaita + "legacy/utilities-terminal-symbolic.svg"),
-  icon(iconDevelopmentKit + "mixer-sliders.svg"),
-  icon(iconDevelopmentKit + "chat-bubble.svg"),
-  icon(iconDevelopmentKit + "layers.svg"),
-  icon(iconDevelopmentKit + "video-camera.svg"),
 ]);
 
 const fossVennArt = ssr(`<svg class="bento-open-art" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="88 0 184 184" preserveAspectRatio="xMidYMid meet"><defs><pattern id="foss-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#57e389"/><line x1="0" y1="0" x2="0" y2="5" stroke="#26a269" stroke-opacity=".35" stroke-width="2"/></pattern><pattern id="foss-dots" width="5.5" height="5.5" patternUnits="userSpaceOnUse"><rect width="5.5" height="5.5" fill="#f8e45c"/><circle cx="2.75" cy="2.75" r="1.2" fill="#e5a50a" fill-opacity=".55"/></pattern></defs><rect x="-600" y="-200" width="780" height="584" fill="url(#foss-hatch)"/><rect x="180" y="-200" width="780" height="584" fill="url(#foss-dots)"/><circle cx="180" cy="92" r="104" fill="#18181c"/><g fill="#ffffff" font-family="var(--font-mono)" font-size="17" font-weight="900"><text x="0" y="0" transform="translate(114.23 60.33) rotate(-64.29)" text-anchor="middle" dominant-baseline="central">F</text><text x="0" y="0" transform="translate(122.93 46.49) rotate(-51.43)" text-anchor="middle" dominant-baseline="central">R</text><text x="0" y="0" transform="translate(134.49 34.93) rotate(-38.57)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(148.33 26.23) rotate(-25.71)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(180.00 19.00) rotate(0.00)" text-anchor="middle" dominant-baseline="central">&amp;</text><text x="0" y="0" transform="translate(211.67 26.23) rotate(25.71)" text-anchor="middle" dominant-baseline="central">O</text><text x="0" y="0" transform="translate(225.51 34.93) rotate(38.57)" text-anchor="middle" dominant-baseline="central">P</text><text x="0" y="0" transform="translate(237.07 46.49) rotate(51.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(245.77 60.33) rotate(64.29)" text-anchor="middle" dominant-baseline="central">N</text><text x="0" y="0" fill-opacity=".45" transform="translate(253.00 92.00) rotate(90.00)" text-anchor="middle" dominant-baseline="central">·</text><text x="0" y="0" transform="translate(245.77 123.67) rotate(115.71)" text-anchor="middle" dominant-baseline="central">F</text><text x="0" y="0" transform="translate(237.07 137.51) rotate(128.57)" text-anchor="middle" dominant-baseline="central">R</text><text x="0" y="0" transform="translate(225.51 149.07) rotate(141.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(211.67 157.77) rotate(154.29)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(180.00 165.00) rotate(180.00)" text-anchor="middle" dominant-baseline="central">&amp;</text><text x="0" y="0" transform="translate(148.33 157.77) rotate(205.71)" text-anchor="middle" dominant-baseline="central">O</text><text x="0" y="0" transform="translate(134.49 149.07) rotate(218.57)" text-anchor="middle" dominant-baseline="central">P</text><text x="0" y="0" transform="translate(122.93 137.51) rotate(231.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(114.23 123.67) rotate(244.29)" text-anchor="middle" dominant-baseline="central">N</text><text x="0" y="0" fill-opacity=".45" transform="translate(107.00 92.00) rotate(270.00)" text-anchor="middle" dominant-baseline="central">·</text></g><g class="bento-open-shrimp"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z M38 34A4.5 4.5 0 1 0 29 34A4.5 4.5 0 1 0 38 34Z" fill="#ffa348" fill-rule="evenodd" transform="translate(180 92) scale(.54) translate(-64 -60)"/></g></svg>`);
@@ -299,6 +294,36 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
     { id: "android", name: "Android", steps: template`<p>${androidSteps}</p>` },
     { id: "ios", name: "iOS", steps: template`<p>${escape(t.landing.iosContribute)}</p>`, guide: docs("contributing.html"), guideLabel: t.landing.contributing },
   ];
+  const footer = [
+    { title: t.landing.documentation, links: [
+      [t.landing.overview, docs("")],
+      [t.installation, docs("editor/install.html")],
+      ["Ebi", docs("ebi/quickstart.html")],
+      [t.searchTitle, docs("search.html")],
+    ] },
+    { title: t.sections.editor, links: [
+      [t.landing.importLink, docs("editor/import.html")],
+      [t.landing.integrationsLink, docs("editor/integrations.html")],
+      [t.landing.rawLink, docs("editor/integrations/nonfree-codecs.html")],
+      [t.development, docs("editor/development.html")],
+    ] },
+    { title: t.sections.servers, links: [
+      [t.landing.overview, docs("servers/index.html")],
+      [t.sections.projectServer, docs("servers/project-server.html")],
+      [t.sections.computeServer, docs("servers/compute-server.html")],
+      [t.development, docs("servers/development.html")],
+    ] },
+    { title: t.landing.community, links: [
+      [t.landing.discussion, discussion],
+      [t.landing.contributing, docs("contributing.html")],
+      ["GitHub Issues", repository + "/issues"],
+    ] },
+    { title: t.landing.project, links: [
+      ["GitHub", repository],
+      ["GitHub Releases", repository + "/releases"],
+      [t.landing.licenses, docs("licenses.html")],
+    ] },
+  ];
   const bentoCards: BentoCardProps[] = [
     {
       id: "open",
@@ -430,12 +455,9 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       icon: docsIcon,
       title: t.landing.moreTitle,
       body: t.landing.moreBody,
-      visual: featureTiles([
-        { icon: modifiersIcon, name: t.landing.moreModifiers },
-        { icon: captionsIcon, name: t.landing.moreCaptions },
-        { icon: effectsIcon, name: t.landing.moreEffects },
-        { icon: recordIcon, name: t.landing.moreRecording },
-      ]),
+      visual: template`<div class="bento-more-art" role="img" aria-label="${attr(new Intl.ListFormat(locale).format([
+        t.landing.moreModifiers, t.landing.moreCaptions, t.landing.moreEffects, t.landing.moreRecording,
+      ]))}"></div>`,
       links: [{ href: docs(""), label: t.landing.documentation }],
     },
   ];
@@ -491,24 +513,10 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
   </main>
   <footer class="landing-footer">
     <nav aria-label="${attr(t.landing.footerNav)}">
-      <section>
-        <h2>${escape(t.landing.documentation)}</h2>
-        <ul>
-          <li><a href="${attr(docs(""))}">${escape(t.landing.overview)}</a></li>
-          <li><a href="${attr(docs("ebi/quickstart.html"))}">Ebi</a></li>
-        </ul>
-      </section>
-      <section>
-        <h2>${escape(t.landing.community)}</h2>
-        <ul><li><a href="${discussion}">${escape(t.landing.discussion)}</a></li></ul>
-      </section>
-      <section>
-        <h2>${escape(t.landing.project)}</h2>
-        <ul>
-          <li><a href="${repository}">GitHub</a></li>
-          <li><a href="${attr(docs("licenses.html"))}">${escape(t.landing.licenses)}</a></li>
-        </ul>
-      </section>
+      ${footer.map(({ title, links }) => template`<section>
+        <h2>${escape(title)}</h2>
+        <ul>${links.map(([label, href]) => template`<li><a href="${attr(href)}">${escape(label)}</a></li>`)}</ul>
+      </section>`)}
     </nav>
   </footer>`,
   });

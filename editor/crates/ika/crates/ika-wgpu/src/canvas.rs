@@ -361,7 +361,7 @@ impl Item {
             (DrawKind::Material(x, u), DrawKind::Material(y, v)) => {
                 x.inputs == y.inputs
                     && x.backdrop == y.backdrop
-                    && (std::ptr::eq(x.wgsl.as_ptr(), y.wgsl.as_ptr()) || x.wgsl == y.wgsl)
+                    && (std::ptr::eq(x.wgsl, y.wgsl) || x.wgsl == y.wgsl)
                     && u == v
             }
             _ => false,
@@ -1082,44 +1082,6 @@ impl Canvas {
                     .zip(previous)
                     .all(|(a, b)| a.same_draw(b))
         });
-        #[cfg(target_os = "android")]
-        {
-            static RCNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = RCNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n % 10 == 0 {
-                let reason = if let Some(tile) = cache.as_ref() {
-                    let prev = tile.list.items();
-                    if tile.list.size != self.size {
-                        "size".to_string()
-                    } else if items.len() + scene.items.len() != prev.len() {
-                        format!("len({}!={})", items.len() + scene.items.len(), prev.len())
-                    } else if hit {
-                        "HIT".to_string()
-                    } else if let Some((idx, (a, b))) = items.iter().chain(&scene.items).zip(prev).enumerate().find(|(_, (a, b))| !a.same_draw(b)) {
-                        match (a, b) {
-                            (Item::Draw(ga, ka), Item::Draw(gb, kb)) => {
-                                let k = match (ka, kb) {
-                                    (DrawKind::Solid, DrawKind::Solid) => "Solid",
-                                    (DrawKind::Image(x, _), DrawKind::Image(y, _)) => if x.revision != y.revision { "ImgRev" } else { "Img" },
-                                    (DrawKind::GlyphMask(x, _), DrawKind::GlyphMask(y, _)) => if x.revision != y.revision { "GlyphRev" } else { "Glyph" },
-                                    (DrawKind::Tile(x, _, _), DrawKind::Tile(y, _, _)) => if x != y { "TileId" } else { "Tile" },
-                                    (DrawKind::Material(x, _), DrawKind::Material(y, _)) => if x != y { "MatVal" } else { "Mat" },
-                                    _ => "KindDiff",
-                                };
-                                format!("diff@{} k={} tr={} b={} op={} br={} cl={} out={} m={}", idx, k, ga.transform==gb.transform, ga.bounds==gb.bounds, ga.opacity==gb.opacity, ga.brush==gb.brush, ga.clips==gb.clips, ga.outline==gb.outline, Arc::ptr_eq(&ga.mesh, &gb.mesh) || ga.mesh.vertices==gb.mesh.vertices)
-                            }
-                            _ => format!("layer@{}", idx),
-                        }
-                    } else { "?".to_string() }
-                } else { "cold".to_string() };
-                unsafe extern "C" {
-                    fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
-                }
-                if let Ok(c) = std::ffi::CString::new(format!("retain n={} items={} {}", n, scene.items.len(), reason)) {
-                    unsafe { __android_log_write(4, b"NoriPerf ".as_ptr(), c.as_ptr().cast()); }
-                }
-            }
-        }
         if !hit {
             // Check nested resources once per new tile before allowing reuse by identity.
             let mut remaining = limit - area;
@@ -1529,6 +1491,19 @@ impl Canvas {
         if outer.is_empty() {
             return;
         }
+        let hole = hole_bounds
+            .intersection(&outer)
+            .unwrap_or(draw::rect([0.; 4]));
+        self.push_hollow_material(outer, hole, hole_radius.max(0.), material);
+    }
+
+    fn push_hollow_material(
+        &self,
+        outer: Rect,
+        hole_bounds: Rect,
+        hole_radius: f32,
+        material: Material<'static>,
+    ) {
         let mut recording = self.recording.borrow_mut();
         let Some((_, mesh)) =
             charge_hollow_frame(&mut recording, outer, hole_bounds, hole_radius, false)
@@ -1583,30 +1558,24 @@ impl Canvas {
             self.material(bounds, None, material);
             return;
         }
-        let mut recording = self.recording.borrow_mut();
-        let (outer, mesh) = if sigma < 0. && shape[3] == 2. {
+        if sigma < 0. && shape[3] == 2. {
+            let mut recording = self.recording.borrow_mut();
             if !recording.charge(CAPSULE_INDICES.len()) {
                 return;
             }
             let Some(mesh) = capsule_mesh(recording.state.transform, bounds, &mut material) else {
                 return;
             };
-            (bounds, mesh)
-        } else {
-            let pad = Self::shadow_padding(offset, spread, 2. * sigma);
-            let outer = bounds.inflate(pad, pad);
-            let Some((_, mesh)) = charge_hollow_frame(&mut recording, outer, bounds, radius, false)
-            else {
-                return;
-            };
-            (outer, mesh)
-        };
-        let geometry = recording
-            .state
-            .geometry(mesh, outer, Brush::solid(Color::WHITE), None);
-        recording
-            .items
-            .push(Item::Draw(geometry, DrawKind::Material(material, None)));
+            let geometry = recording
+                .state
+                .geometry(mesh, bounds, Brush::solid(Color::WHITE), None);
+            recording
+                .items
+                .push(Item::Draw(geometry, DrawKind::Material(material, None)));
+            return;
+        }
+        let pad = Self::shadow_padding(offset, spread, 2. * sigma);
+        self.push_hollow_material(bounds.inflate(pad, pad), bounds, radius, material);
     }
 
     /// An inset stroke uses the same analytic edge coverage as filled shapes.

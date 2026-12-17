@@ -95,20 +95,23 @@ float4 material(SurfaceInput input) {
         return float4(ink.rgb, ink.a * (outer - inner));
     }
     let cutout = saturate(0.5 + edge / aa);
-    if (cutout <= 0.0) return float4(0.0);
     let offset = param(3u).xy;
     if (shape.w == 2.0 && shape.z > 0.0) {
+        if (cutout <= 0.0) return float4(0.0);
         let coverage = shape.y > 0.0
             ? ring_coverage(shadow_edge(input.local - offset) + shape.y, (4.0 / 3.0) * shape.z, shape.z)
             : capsule_shadow(input.local - offset, shape.z);
         return float4(ink.rgb, ink.a * coverage * cutout);
     }
+    if (shape.z > 0.0) {
+        if (cutout <= 0.0) return float4(0.0);
+        let d = any(offset != float2(0.0)) ? shadow_edge(input.local - offset) : edge;
+        let z = (d - shape.y) / max(shape.z, 0.001);
+        return float4(ink.rgb, ink.a * shadow_coverage(z) * cutout);
+    }
     let d = any(offset != float2(0.0)) ? shadow_edge(input.local - offset) : edge;
     let pixel = max(fwidth(d), 0.0001);
-    let z = (d - shape.y) / max(shape.z, 0.001);
-    let coverage = shape.z > 0.0
-        ? shadow_coverage(z)
-        : saturate(0.5 + (shape.y - d) / pixel);
+    let coverage = saturate(0.5 + (shape.y - d) / pixel);
     return float4(ink.rgb, ink.a * coverage * cutout);
 }
 

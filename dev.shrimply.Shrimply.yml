@@ -171,6 +171,7 @@ modules:
   - name: shrimply
     buildsystem: simple
     build-options:
+      append-ld-library-path: /usr/lib/sdk/llvm22/lib
       build-args:
         - --share=network
         - --filesystem=host-os:ro
@@ -191,8 +192,8 @@ modules:
         # Link the bundled FFmpeg before the SDK's incompatible version.
         RUSTFLAGS: "-L native=/app/lib -C link-arg=-fuse-ld=lld"
         PATH: /run/host/usr/local/cargo/bin:/usr/lib/sdk/llvm22/bin:/app/bin:/usr/bin
-        CLANG_PATH: /run/host/usr/bin/clang
-        LIBCLANG_PATH: /run/host/usr/lib/llvm-18/lib
+        CLANG_PATH: /usr/lib/sdk/llvm22/bin/clang
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
     build-commands:
       - |
         set -e

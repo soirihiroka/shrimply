@@ -5,7 +5,7 @@ use ika::{
     gpu::canvas::Canvas,
 };
 
-use super::canvas::{Affine2, Color, Rect, Vec2, ika_rect, vec2};
+use super::canvas::{Affine2, Color, Rect, Vec2, ika_rect};
 use crate::math::{SPOKES, radial_alpha, radial_phase};
 
 /// Indeterminate activity that only requests animation while mounted.

@@ -76,7 +76,7 @@ def main() -> int:
     specs = {
         "linux": {
             "platform": "linux",
-            "runner": "ubuntu-24.04",
+            "runner": "ubuntu-26.04",
             "timeout": 240,
             "command": linux_full if suite == "full" else linux_check,
         },
@@ -94,7 +94,7 @@ def main() -> int:
         },
         "android": {
             "platform": "android",
-            "runner": "ubuntu-24.04",
+            "runner": "ubuntu-26.04",
             "timeout": 180,
             "command": android_cmd,
         },
