@@ -269,7 +269,7 @@ pub(super) fn group_collides_with_project(
         project,
         placements,
         |p| existing_track_for(&group.new_tracks, p),
-        |k, t, i| drag_items_contain(&group.items, k, t, i),
+        |k, t, i| !group.duplicate && drag_items_contain(&group.items, k, t, i),
     )
 }
 

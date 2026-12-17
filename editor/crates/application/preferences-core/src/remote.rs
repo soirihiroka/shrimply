@@ -6,8 +6,8 @@ use shrimply_i18n::text;
 use shrimply_project_document::project::FontFamily;
 
 use super::{
-    GPU_MEMORY_SCALE, IntegerRange, PreferenceId as Id, PreferencePage, SharedPreferences,
-    VISUAL_DURATION_SCALE, snapshot,
+    AUDIO_TRANSITION_DURATION_SCALE, GPU_MEMORY_SCALE, IntegerRange, PreferenceId as Id,
+    PreferencePage, SharedPreferences, VISUAL_DURATION_SCALE, snapshot,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -607,6 +607,14 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
             VISUAL_DURATION_SCALE,
         )),
         Id::TimelineSnapRadius => number(i64::from(s.timeline_snap_radius_px)),
+        Id::TimelineSelectionFollowsPlayhead => toggle(s.timeline_selection_follows_playhead),
+        Id::TimelineScrubStopsPlayback => toggle(s.timeline_scrub_stops_playback),
+        Id::TimelinePlayheadFollow => choice(s.timeline_playhead_follow as usize),
+        Id::TimelineScrollSpeed => number(i64::from(s.timeline_scroll_speed_pct)),
+        Id::DefaultAudioTransitionDuration => number(fraction_scaled_integer(
+            s.default_audio_transition_duration.seconds,
+            AUDIO_TRANSITION_DURATION_SCALE,
+        )),
         Id::PreviewPadding => number(i64::from(s.preview_padding_px)),
         Id::PreviewShadowSize => number(i64::from(s.preview_shadow_size_px)),
         Id::WebGpuPower => choice(s.webgpu_power as usize),

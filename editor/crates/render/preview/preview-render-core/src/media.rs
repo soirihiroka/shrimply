@@ -462,7 +462,7 @@ impl Media {
         let rewound = self
             .playback_time
             .zip(playback_time)
-            .is_some_and(|(p, n)| n < p);
+            .is_some_and(|(p, n)| n < p && p.saturating_sub(n) > Time::from_seconds(2));
         self.playback_time = playback_time;
         let sources_changed = requests.len() != self.requested.len()
             || requests

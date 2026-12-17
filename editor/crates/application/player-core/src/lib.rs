@@ -219,10 +219,10 @@ pub fn toggle_playing(state: &SharedPlayerState) {
 
 pub fn step_playback_speed_forward(state: &SharedPlayerState) {
     let snap = snapshot(state);
-    let speed = if !snap.playing {
+    let n = shrimply_project_document::project::fraction_numerator(snap.playback_speed);
+    let speed = if !snap.playing || n <= 0 {
         default_playback_speed()
     } else {
-        let n = shrimply_project_document::project::fraction_numerator(snap.playback_speed);
         Fraction::new_raw(
             if n < 2 {
                 2
@@ -237,9 +237,42 @@ pub fn step_playback_speed_forward(state: &SharedPlayerState) {
     set_transport(state, true, Some(speed));
 }
 
+pub fn step_playback_speed_reverse(state: &SharedPlayerState) {
+    let snap = snapshot(state);
+    let n = shrimply_project_document::project::fraction_numerator(snap.playback_speed);
+    let mag: i64 = if !snap.playing || n >= 0 {
+        1
+    } else if -n < 2 {
+        2
+    } else if -n < 4 {
+        4
+    } else {
+        8
+    };
+    let speed = panko_core::fraction_new(-mag, 1);
+    set_transport(state, true, Some(speed));
+}
+
 pub fn tick(state: &SharedPlayerState) {
     update(state, |s| {
-        advance_to(s, Instant::now(), false).then_some(PlayerEvent::State(StateChange {
+        let moved = advance_to(s, Instant::now(), false);
+        let reverse_stopped = s.state.playing
+            && shrimply_project_document::project::playback_speed_is_negative(
+                s.state.playback_speed,
+            )
+            && s.state.position <= Time::ZERO;
+        if reverse_stopped {
+            s.state.playing = false;
+            s.state.playback_speed = default_playback_speed();
+            s.clock = None;
+            return Some(PlayerEvent::State(StateChange {
+                position: moved.then_some(PositionChange::Playback),
+                playing: true,
+                playback_speed: true,
+                ..Default::default()
+            }));
+        }
+        moved.then_some(PlayerEvent::State(StateChange {
             position: Some(PositionChange::Playback),
             ..Default::default()
         }))
@@ -256,7 +289,7 @@ pub fn next_update(state: &SharedPlayerState, minimum_interval: Duration) -> Opt
     let anchor = s.clock?;
     let now = Instant::now();
     let elapsed = Time::from_duration(now.saturating_duration_since(anchor.1));
-    let step = frame_step(s.state.frame_rate).seconds / s.state.playback_speed;
+    let step = frame_step(s.state.frame_rate).seconds / s.state.playback_speed.abs();
     let interval = Time::from_duration(minimum_interval);
     let delay = if step < interval.seconds {
         let rate = Fraction::from(1_u64) / interval.seconds;
@@ -287,7 +320,11 @@ pub fn next_update(state: &SharedPlayerState, minimum_interval: Duration) -> Opt
 
 fn set_transport(state: &SharedPlayerState, playing: bool, speed: Option<Fraction>) {
     if let Some(speed) = speed {
-        assert_positive(speed, "playback speed");
+        assert!(
+            panko_core::fraction_is_finite(speed)
+                && !shrimply_project_document::project::playback_speed_is_zero(speed),
+            "playback speed must be finite and non-zero, got {speed}"
+        );
     }
     update(state, |s| {
         let now = Instant::now();
@@ -360,9 +397,14 @@ fn seek(state: &SharedPlayerState, requested: Time, change: PositionChange) {
 
 fn advance_to(s: &mut PlayerState, now: Instant, stopping: bool) -> bool {
     let Some(anchor) = s.clock else { return false };
-    let pos = playback_time_at(s, anchor, now).snapped(frame_step(s.state.frame_rate));
+    let pos = playback_time_at(s, anchor, now)
+        .max(Time::ZERO)
+        .snapped(frame_step(s.state.frame_rate));
     let pos = if stopping {
         pos
+    } else if shrimply_project_document::project::playback_speed_is_negative(s.state.playback_speed)
+    {
+        pos.min(s.state.position)
     } else {
         pos.max(s.state.position)
     };
@@ -378,10 +420,12 @@ fn playback_time_at(s: &PlayerState, (origin, started_at): (Time, Instant), now:
     {
         return pos;
     }
-    origin.saturating_add(scaled_time_delta(
-        Time::from_duration(now.saturating_duration_since(started_at)),
-        s.state.playback_speed,
-    ))
+    origin
+        .saturating_add(scaled_time_delta(
+            Time::from_duration(now.saturating_duration_since(started_at)),
+            s.state.playback_speed,
+        ))
+        .max(Time::ZERO)
 }
 
 fn reset_clock(s: &mut PlayerState, now: Instant) {

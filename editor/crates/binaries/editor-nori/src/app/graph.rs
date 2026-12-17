@@ -42,6 +42,7 @@ pub(crate) struct Graph {
 #[derive(Clone)]
 pub(super) enum Menu {
     Key(Key),
+    ClearKeyframes,
     Interpolation(Uuid, Interpolation),
     Text(Uuid, usize),
 }
@@ -281,6 +282,11 @@ impl App {
             Menu::Key(key) => {
                 self.graph_input(index, |core| core.key(key));
             }
+            Menu::ClearKeyframes => {
+                editor
+                    .inspector
+                    .set_control_keyframes(target, control, false)?;
+            }
             Menu::Interpolation(owner, value) => {
                 let id = Interpolation::KEYFRAME
                     .iter()
@@ -332,16 +338,24 @@ impl App {
                 };
                 match action {
                     Event::ContextMenuRequested { point, touch } => {
-                        let items = [
+                        let mut items: Vec<_> = [
                             ("Copy keyframes", Key::Copy),
                             ("Paste keyframes", Key::Paste),
                             ("Delete keyframes", Key::Delete),
-                            ("Zoom In", Key::ZoomIn),
-                            ("Zoom Out", Key::ZoomOut),
                         ]
                         .into_iter()
                         .map(|(label, key)| menu_item(label, Menu::Key(key), false))
                         .collect();
+                        items.push(menu_item(
+                            "Clear all keyframes (keep value)",
+                            Menu::ClearKeyframes,
+                            false,
+                        ));
+                        items.extend(
+                            [("Zoom In", Key::ZoomIn), ("Zoom Out", Key::ZoomOut)]
+                                .into_iter()
+                                .map(|(label, key)| menu_item(label, Menu::Key(key), false)),
+                        );
                         popup = Some((point, items, touch));
                     }
                     Event::InterpolationRequested {

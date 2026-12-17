@@ -910,8 +910,9 @@ impl Media {
         if changed {
             self.mixed = None;
             let mut sources = self.sources.borrow_mut();
-            if state.playback_speed == project::default_playback_speed() {
-                self.mixed = Playback::new(project, &sources)?;
+            let reverse = project::playback_speed_is_negative(state.playback_speed);
+            if state.playback_speed == project::default_playback_speed() || reverse {
+                self.mixed = Playback::new(project, &sources, reverse)?;
             }
             if publish_analysis {
                 sources.prepared = self
@@ -1133,10 +1134,15 @@ impl Drop for Playback {
 }
 
 impl Playback {
-    fn new(project: &Project, sources: &SourceMap) -> Result<Option<Self>, String> {
+    fn new(
+        project: &Project,
+        sources: &SourceMap,
+        force_mix: bool,
+    ) -> Result<Option<Self>, String> {
         if !project.audio_items().any(|item| {
             item.enabled
-                && (item.transitions.to_next.is_some()
+                && (force_mix
+                    || item.transitions.to_next.is_some()
                     || item.modifiers.iter().any(|m| m.affects_audio())
                     || project::playback_speed_is_negative(item.playback_speed)
                     || item.repeat_strategy == project::RepeatStrategy::PingPong)
@@ -1254,12 +1260,17 @@ impl Playback {
         let rate = self.mix.rate;
         let current = state.position.as_sample_frame(rate);
         let end = state.duration.as_sample_frame(rate);
-        let block = u64::from(rate) / 20;
+        let reverse = project::playback_speed_is_negative(state.playback_speed);
+        let speed_abs = panko_core::fraction_as_f64(state.playback_speed.abs()).max(f64::EPSILON);
+        let block = ((f64::from(rate) / 20.0) * speed_abs).round().max(1.0) as u64;
         self.queued.retain(|(until, _)| *until > now);
-        let ahead = ((self.until - now).max(0.) * f64::from(rate)).round() as u64;
-        if self.queued.is_empty()
-            || self.next_frame.abs_diff(current.saturating_add(ahead)) > 2 * block
-        {
+        let ahead = ((self.until - now).max(0.) * f64::from(rate) * speed_abs).round() as u64;
+        let expected = if reverse {
+            current.saturating_sub(ahead)
+        } else {
+            current.saturating_add(ahead)
+        };
+        if self.queued.is_empty() || self.next_frame.abs_diff(expected) > 2 * block {
             self.stop();
             self.next_frame = current;
             self.until = now;
@@ -1267,9 +1278,26 @@ impl Playback {
                 watch_playback(context.resume().map_err(error)?, &self.failure);
             }
         }
-        while self.next_frame < end && self.until - now < 0.1 {
-            let count = block.min(end - self.next_frame) as usize;
-            let samples = self.mix.render(&self.decoded, self.next_frame, count)?;
+        while (if reverse {
+            self.next_frame > 0
+        } else {
+            self.next_frame < end
+        }) && self.until - now < 0.1
+        {
+            let count = if reverse {
+                block.min(self.next_frame) as usize
+            } else {
+                block.min(end - self.next_frame) as usize
+            };
+            let render_start = if reverse {
+                self.next_frame - count as u64
+            } else {
+                self.next_frame
+            };
+            let mut samples = self.mix.render(&self.decoded, render_start, count)?;
+            if reverse {
+                samples.as_chunks_mut::<2>().0.reverse();
+            }
             let buffer = context
                 .create_buffer(2, count as u32, rate as f32)
                 .map_err(error)?;
@@ -1284,17 +1312,24 @@ impl Playback {
             }
             let node = context.create_buffer_source().map_err(error)?;
             node.set_buffer(Some(&buffer));
+            if (speed_abs - 1.0).abs() > f64::EPSILON {
+                node.playback_rate().set_value(speed_abs as f32);
+            }
             connect(context, output, &node)?;
             let scheduled = self.until;
-            self.next_frame += count as u64;
-            self.until += buffer.duration();
+            self.next_frame = if reverse {
+                render_start
+            } else {
+                self.next_frame + count as u64
+            };
+            self.until += buffer.duration() / speed_abs;
             // A slow effect can miss the start of its block. Never replay
             // expired samples on top of the following scheduled block.
             let when = context.current_time().max(scheduled);
             if when >= self.until {
                 continue;
             }
-            node.start_with_when_and_grain_offset(when, when - scheduled)
+            node.start_with_when_and_grain_offset(when, (when - scheduled) * speed_abs)
                 .map_err(error)?;
             self.queued.push((self.until, node));
         }

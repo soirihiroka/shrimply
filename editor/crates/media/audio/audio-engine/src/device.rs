@@ -139,11 +139,18 @@ impl AudioRuntime {
 
     fn start_transport(&self, position: Time, speed: Option<Fraction>) {
         let duration = self.output.duration_frames.load(Ordering::SeqCst);
-        let frame = position.as_sample_frame(self.sample_rate).min(duration);
+        let reverse =
+            speed.is_some_and(shrimply_project_document::project::playback_speed_is_negative);
+        let frame = if reverse {
+            position.as_sample_frame(self.sample_rate)
+        } else {
+            position.as_sample_frame(self.sample_rate).min(duration)
+        };
         let (kind, end_frame) = match speed {
             Some(speed) => {
-                let remaining = time_from_sample_frame(duration - frame, self.sample_rate);
-                let output_frames = unscaled_time_delta(remaining, speed)
+                let remaining_frames = if reverse { frame } else { duration - frame };
+                let remaining = time_from_sample_frame(remaining_frames, self.sample_rate);
+                let output_frames = unscaled_time_delta(remaining, speed.abs())
                     .as_frame_ceil(Fraction::from(self.sample_rate));
                 (
                     TransportKind::Playback { position, speed },

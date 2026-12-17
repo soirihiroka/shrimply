@@ -12,8 +12,12 @@ use std::sync::LazyLock;
 
 pub(super) type Keymap = nori::input::shortcut::Keymap<Command, Scope>;
 // A cleared or rebound gesture must not fall through to the widget's built-in shortcut.
-pub(super) static DEFAULTS: LazyLock<Keymap> =
-    LazyLock::new(|| REGISTRY.keymap(ShortcutStyle::CURRENT, &Default::default()));
+pub(super) static DEFAULTS: LazyLock<Keymap> = LazyLock::new(|| {
+    REGISTRY.keymap(
+        ShortcutStyle::CURRENT,
+        &preferences::shortcuts::Shortcuts::default().overrides,
+    )
+});
 pub(super) type Entry = Registration<Command, Scope, App, ActiveEventLoop>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

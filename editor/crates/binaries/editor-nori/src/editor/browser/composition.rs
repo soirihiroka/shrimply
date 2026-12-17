@@ -546,7 +546,11 @@ impl Video {
             && !last.scrubbing
             && last.revision == state.revision
             && last.playback_speed == state.playback_speed
-            && state.position >= last.position
+            && if project::playback_speed_is_negative(state.playback_speed) {
+                state.position <= last.position
+            } else {
+                state.position >= last.position
+            }
         {
             // Finish one coherent picture even if a decoder falls behind the
             // clock. Only skip ahead between pictures, never between layers.
@@ -556,6 +560,11 @@ impl Video {
                 let next = last.position.saturating_add(project.frame_step());
                 if state.position.saturating_sub(next) <= Time::from_fraction(1, 20) {
                     state.position = state.position.min(next);
+                }
+            } else if state.playback_speed == panko_core::fraction_new(-1, 1) {
+                let next = last.position.saturating_sub(project.frame_step());
+                if next.saturating_sub(state.position) <= Time::from_fraction(1, 20) {
+                    state.position = state.position.max(next);
                 }
             }
         }
@@ -747,6 +756,8 @@ impl Video {
             project,
             sources,
             mode,
+            reverse_playback: state.playing
+                && project::playback_speed_is_negative(state.playback_speed),
             target: if let Pass::Scope(address) = pass {
                 Some(Selection::Item(address))
             } else {
@@ -782,7 +793,11 @@ impl Video {
         canvas.restore();
         // Warm the nearest cut on the worker after submitting visible frame
         // requests. Seek, Inspect and export must never advance that cursor.
-        if result.is_ok() && matches!(pass, Pass::Preview) && self.target.is_none() && state.playing
+        if result.is_ok()
+            && matches!(pass, Pass::Preview)
+            && self.target.is_none()
+            && state.playing
+            && !project::playback_speed_is_negative(state.playback_speed)
         {
             let until = now.saturating_add(project::scaled_time_delta(
                 Time::from_fraction(1, 4),
@@ -813,7 +828,7 @@ impl Video {
                         start,
                         start < item.start,
                     );
-                    let (target, next) = sample_times(&held, start, project.frame_step())?;
+                    let (target, next) = sample_times(&held, start, project.frame_step(), false)?;
                     Some((start, item.id, video, target, next))
                 })
                 .min_by_key(|(start, ..)| *start);
@@ -841,10 +856,18 @@ fn sample_times(
     item: &project::VideoItem,
     position: Time,
     step: Time,
+    reverse: bool,
 ) -> Option<(Time, Option<Time>)> {
+    let next_position = if reverse {
+        position.saturating_sub(step)
+    } else {
+        position.saturating_add(step)
+    };
     Some((
         project::video_source_time_at(item, position)?,
-        project::video_source_time_at(item, position.saturating_add(step)),
+        (next_position != position)
+            .then(|| project::video_source_time_at(item, next_position))
+            .flatten(),
     ))
 }
 
@@ -900,6 +923,7 @@ struct Composition<'a> {
     decoded_audio: Option<&'a js_sys::Map>,
     sources: &'a mut SourceMap,
     mode: video::Mode,
+    reverse_playback: bool,
     target: Option<Selection<'a>>,
     samples: Samples<'a>,
     scope_depth: Option<usize>,
@@ -1586,7 +1610,7 @@ impl Composition<'_> {
                         frame.clone()
                     } else if let Samples::Decode { decoder: slot, decoded, .. } = &mut self.samples {
                         let decoder = slot.get_or_insert_with(|| playback_decoder(self.gpu));
-                        let Some((target, next)) = sample_times(item, now, project.frame_step())
+                        let Some((target, next)) = sample_times(item, now, project.frame_step(), self.reverse_playback)
                         else {
                             return Ok(());
                         };

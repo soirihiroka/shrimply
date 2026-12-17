@@ -38,6 +38,18 @@ const MIN_CAPTION_FONT_SIZE: f32 = 8.0;
 const MAX_CAPTION_FONT_SIZE: f32 = 240.0;
 const MIN_TIMELINE_SNAP_RADIUS_PX: u32 = 1;
 const MAX_TIMELINE_SNAP_RADIUS_PX: u32 = 50;
+const MIN_TIMELINE_SCROLL_SPEED_PCT: u32 = 25;
+const MAX_TIMELINE_SCROLL_SPEED_PCT: u32 = 400;
+pub(crate) const AUDIO_TRANSITION_DURATION_SCALE: i64 = 100;
+pub const DEFAULT_AUDIO_TRANSITION_DURATION: Time = Time {
+    seconds: Fraction::new_raw(1, 10),
+};
+const MIN_AUDIO_TRANSITION_DURATION: Time = Time {
+    seconds: Fraction::new_raw(1, 100),
+};
+const MAX_AUDIO_TRANSITION_DURATION: Time = Time {
+    seconds: Fraction::new_raw(10, 1),
+};
 const MAX_PREVIEW_PADDING_PX: u32 = 200;
 const MAX_PREVIEW_SHADOW_SIZE_PX: u32 = 200;
 const MIN_TEMPORAL_DECODER_POOL_SIZE: u32 = 1;
@@ -77,6 +89,7 @@ macro_rules! string_enum {
 
 string_enum!(PreviewUpsampleMethod { Nearest => "nearest", Bilinear => "bilinear" });
 string_enum!(PreviewDownsampleMethod { Nearest => "nearest", Bilinear => "bilinear", Trilinear => "trilinear" });
+string_enum!(PlayheadFollowMode { Edge => "edge", Page => "page", Center => "center", Off => "off" });
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoriAppearance {
     Style,
@@ -202,9 +215,12 @@ define_preferences! {
         pub preview_guides_visible => "preview_guides_visible" = false, set_preview_guides_visible;
         pub preview_controls_visible => "preview_controls_visible" = true, set_preview_controls_visible;
         pub preview_ocr_enabled => "preview_ocr_enabled" = true, set_preview_ocr_enabled;
+        pub timeline_selection_follows_playhead => "timeline_selection_follows_playhead" = false, set_timeline_selection_follows_playhead;
+        pub timeline_scrub_stops_playback => "timeline_scrub_stops_playback" = false, set_timeline_scrub_stops_playback;
     }
     u32s {
         timeline_snap_radius_px => "timeline_snap_radius_px" = 10, MIN_TIMELINE_SNAP_RADIUS_PX => MAX_TIMELINE_SNAP_RADIUS_PX, set_timeline_snap_radius_px;
+        timeline_scroll_speed_pct => "timeline_scroll_speed_pct" = 100, MIN_TIMELINE_SCROLL_SPEED_PCT => MAX_TIMELINE_SCROLL_SPEED_PCT, set_timeline_scroll_speed_pct;
         preview_padding_px => "preview_padding_px" = 20, 0 => MAX_PREVIEW_PADDING_PX, set_preview_padding_px;
         preview_shadow_size_px => "preview_shadow_size_px" = 20, 0 => MAX_PREVIEW_SHADOW_SIZE_PX, set_preview_shadow_size_px;
         webgpu_power => "webgpu_power" = 0, 0 => 2, set_webgpu_power;
@@ -222,10 +238,12 @@ define_preferences! {
         pub google_ai_api_key => "google_ai_api_key" = "", set_google_ai_api_key;
         pub last_stt_model => "last_stt_model" = "", set_last_stt_model;
         pub last_tts_model => "last_tts_model" = "", set_last_tts_model;
+        pub effect_presets_json => "effect_presets" = "[]", set_effect_presets_json;
     }
     enums {
         preview_upsample_method: PreviewUpsampleMethod => "preview_upsample_method" = PreviewUpsampleMethod::Bilinear, set_preview_upsample_method;
         preview_downsample_method: PreviewDownsampleMethod => "preview_downsample_method" = PreviewDownsampleMethod::Trilinear, set_preview_downsample_method;
+        timeline_playhead_follow: PlayheadFollowMode => "timeline_playhead_follow" = PlayheadFollowMode::Edge, set_timeline_playhead_follow;
     }
     custom {
         pub(crate) caption_font_size: f32,
@@ -249,6 +267,15 @@ define_preferences! {
             ))))
             => "default_visual_duration_seconds", |v| v.as_secs_f64().to_string(),
             set_default_visual_duration(duration: Time) => Some(duration.clamp(MIN_VISUAL_DURATION, MAX_VISUAL_DURATION));
+        pub default_audio_transition_duration: Time,
+            |conn| conn.map_or(DEFAULT_AUDIO_TRANSITION_DURATION, |c| Time::from_seconds_f64(f64::from(read_f32(
+                Some(c), "default_audio_transition_duration_seconds",
+                DEFAULT_AUDIO_TRANSITION_DURATION.as_secs_f64() as f32,
+                MIN_AUDIO_TRANSITION_DURATION.as_secs_f64() as f32,
+                MAX_AUDIO_TRANSITION_DURATION.as_secs_f64() as f32,
+            ))))
+            => "default_audio_transition_duration_seconds", |v| v.as_secs_f64().to_string(),
+            set_default_audio_transition_duration(duration: Time) => Some(duration.clamp(MIN_AUDIO_TRANSITION_DURATION, MAX_AUDIO_TRANSITION_DURATION));
         pub(crate) default_text_font_family: FontFamily,
             |conn| read_parsed(conn, KEY_DEFAULT_TEXT_FONT_FAMILY, FontFamily::GoogleFonts { name: DEFAULT_TEXT_FONT_FAMILY.to_string() }, encode_font_family, decode_font_family)
             => KEY_DEFAULT_TEXT_FONT_FAMILY, |v| encode_font_family(v),
@@ -476,6 +503,11 @@ define_preference_ids! {
     DefaultTextFontFamily => ("default-text-font-family", Appearance, "Text", "Default Text Font", "", []),
     DefaultVisualDuration => ("default-visual-duration", Appearance, "Timeline", "Default Visual Duration", "", []),
     TimelineSnapRadius => ("timeline-snap-radius", Appearance, "Timeline", "Snap Attraction Radius", "Distance in pixels for timeline, beat, and preview snapping", []),
+    TimelineSelectionFollowsPlayhead => ("timeline-selection-follows-playhead", Appearance, "Timeline", "Selection Follows Playhead", "Automatically select clips under the playhead when scrubbing or stepping", []),
+    TimelineScrubStopsPlayback => ("timeline-scrub-stops-playback", Appearance, "Timeline", "Stop Playback on Scrub", "Pause playback when dragging the playhead", []),
+    TimelinePlayheadFollow => ("timeline-playhead-follow", Appearance, "Timeline", "Playhead Auto-Scroll", "How the timeline follows the playhead during playback", ["Edge", "Page", "Center", "Off"]),
+    TimelineScrollSpeed => ("timeline-scroll-speed", Appearance, "Timeline", "Horizontal Scroll Speed (%)", "Scale horizontal wheel scrolling speed on the timeline", []),
+    DefaultAudioTransitionDuration => ("default-audio-transition-duration", Appearance, "Timeline", "Default Audio Crossfade (s)", "Duration in seconds used when applying default audio crossfades", []),
     PreviewZoomPan => ("preview-zoom-pan", Appearance, "Preview", "Preview zoom and pan", "Scroll to zoom; middle-drag to pan; middle-click to fit.", []),
     PreviewControlsVisible => ("preview-controls-visible", Appearance, "Preview", "Show Preview Controls", "", []),
     TextSelectionColor => ("text-selection-color", Appearance, "Preview", "Text Selection Color", "", []),
@@ -505,6 +537,24 @@ impl PreferenceId {
             Self::TimelineSnapRadius => IntegerRange::unit(
                 i64::from(MIN_TIMELINE_SNAP_RADIUS_PX),
                 i64::from(MAX_TIMELINE_SNAP_RADIUS_PX),
+            ),
+            Self::TimelineScrollSpeed => IntegerRange::unit(
+                i64::from(MIN_TIMELINE_SCROLL_SPEED_PCT),
+                i64::from(MAX_TIMELINE_SCROLL_SPEED_PCT),
+            ),
+            Self::TimelinePlayheadFollow => {
+                IntegerRange::unit(0, PlayheadFollowMode::ALL.len() as i64 - 1)
+            }
+            Self::DefaultAudioTransitionDuration => IntegerRange::scaled(
+                s(
+                    MIN_AUDIO_TRANSITION_DURATION.seconds,
+                    AUDIO_TRANSITION_DURATION_SCALE,
+                ),
+                s(
+                    MAX_AUDIO_TRANSITION_DURATION.seconds,
+                    AUDIO_TRANSITION_DURATION_SCALE,
+                ),
+                AUDIO_TRANSITION_DURATION_SCALE,
             ),
             Self::PreviewPadding => IntegerRange::unit(0, i64::from(MAX_PREVIEW_PADDING_PX)),
             Self::PreviewShadowSize => IntegerRange::unit(0, i64::from(MAX_PREVIEW_SHADOW_SIZE_PX)),

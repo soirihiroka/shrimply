@@ -680,6 +680,7 @@ fn measure_control<'a>(
                 .ceil()
                 .max(BUTTON)
         }
+        ControlKind::ParametricEq => 148.,
         ControlKind::FontFamilies => {
             (BUTTON + 2.) * state.families[&i].len().max(1) as f32 + BUTTON
         }
@@ -1034,6 +1035,10 @@ fn draw_value(
         }
         return;
     }
+    if control.kind == ControlKind::ParametricEq {
+        draw_parametric_eq_curve(ui, row, control);
+        return;
+    }
     if control.kind == ControlKind::Action {
         use shrimply_inspector_core::tts::{self, Binding, Part};
         if let Some(Binding::Input {
@@ -1222,4 +1227,118 @@ fn draw_value(
             ui.label(field, &control.value, 13.0);
         }
     }
+}
+
+fn draw_parametric_eq_curve(ui: &mut Ui<'_>, bounds: Rect, control: &InspectorControl) {
+    use nori_ui::canvas::Stroke;
+    use panko_media::audio::{FilterResponse, svf_magnitude_db};
+    let vals: Vec<f32> = control
+        .components
+        .iter()
+        .filter_map(|s| s.parse::<f32>().ok())
+        .collect();
+    if vals.len() < 14 || bounds.width() < 24. || bounds.height() < 24. {
+        return;
+    }
+    let colors = ui.theme.colors;
+    let pad = 8.0_f32;
+    let plot = Rect::from_xywh(
+        bounds.left() + pad,
+        bounds.top() + pad,
+        (bounds.width() - pad * 2.).max(1.),
+        (bounds.height() - pad * 2.).max(1.),
+    );
+    let min_log = 20.0_f32.ln();
+    let max_log = 20_000.0_f32.ln();
+    let freq_x = |f: f32| {
+        let t = ((f.clamp(20., 20_000.).ln() - min_log) / (max_log - min_log)).clamp(0., 1.);
+        plot.left() + t * plot.width()
+    };
+    let db_y = |db: f32| {
+        let t = ((24.0 - db.clamp(-24., 24.)) / 48.0).clamp(0., 1.);
+        plot.top() + t * plot.height()
+    };
+    let sr = 48_000.0_f32;
+    let hp_active = vals[0] > 20.5;
+    let total_db = |f: f32| -> f32 {
+        let mut db = 0.0_f32;
+        if hp_active {
+            db += svf_magnitude_db(FilterResponse::HighPass, sr, vals[0], vals[1], 0.0, f);
+        }
+        db += svf_magnitude_db(FilterResponse::LowShelf, sr, vals[2], vals[4], vals[3], f);
+        db += svf_magnitude_db(FilterResponse::Bell, sr, vals[5], vals[7], vals[6], f);
+        db += svf_magnitude_db(FilterResponse::Bell, sr, vals[8], vals[10], vals[9], f);
+        db += svf_magnitude_db(
+            FilterResponse::HighShelf,
+            sr,
+            vals[11],
+            vals[13],
+            vals[12],
+            f,
+        );
+        db.clamp(-24., 24.)
+    };
+    ui.with_clip(bounds, |ui| {
+        ui.painter.rect_filled(bounds, 6.0, colors.view_bg);
+        ui.painter
+            .rect_stroke(bounds, 6.0, Stroke::new(1.0, colors.border));
+        let grid_color = colors.border.alpha_multiply(0.55);
+        let grid_segs: Vec<[panko::Vec2; 2]> =
+            [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0]
+                .into_iter()
+                .map(|f| {
+                    let x = freq_x(f);
+                    [panko::vec2(x, plot.top()), panko::vec2(x, plot.bottom())]
+                })
+                .chain([-12.0, 12.0].into_iter().map(|db| {
+                    let y = db_y(db);
+                    [panko::vec2(plot.left(), y), panko::vec2(plot.right(), y)]
+                }))
+                .collect();
+        ui.painter
+            .stroke_segments(grid_segs, Stroke::new(1.0, grid_color));
+        let zero_y = db_y(0.0);
+        ui.painter.stroke_segments(
+            [[
+                panko::vec2(plot.left(), zero_y),
+                panko::vec2(plot.right(), zero_y),
+            ]],
+            Stroke::new(1.0, colors.border),
+        );
+        let steps = 96_usize;
+        let pts: Vec<panko::Vec2> = (0..=steps)
+            .map(|s| {
+                let frac = s as f32 / steps as f32;
+                let f = (min_log + frac * (max_log - min_log)).exp();
+                panko::vec2(freq_x(f), db_y(total_db(f)))
+            })
+            .collect();
+        let fill_color = colors.accent_bg.alpha_multiply(0.16);
+        let step_w = (plot.width() / steps as f32).ceil().max(1.0);
+        for pt in &pts {
+            let top = pt.y.min(zero_y);
+            let h = (pt.y - zero_y).abs();
+            if h > 0.5 {
+                ui.painter
+                    .rect_filled(Rect::from_xywh(pt.x, top, step_w, h), 0.0, fill_color);
+            }
+        }
+        ui.painter.stroke_segments(
+            pts.windows(2).map(|w| [w[0], w[1]]),
+            Stroke::new(2.0, colors.accent_bg),
+        );
+        let nodes = [
+            (vals[0], 0.0, Color::RED2),
+            (vals[2], vals[3], Color::ORANGE2),
+            (vals[5], vals[6], Color::YELLOW2),
+            (vals[8], vals[9], Color::GREEN2),
+            (vals[11], vals[12], Color::BLUE2),
+        ];
+        for (f, g, color) in nodes {
+            let center = panko::vec2(freq_x(f), db_y(g));
+            ui.painter.circle_filled(center, 4.5, color);
+            ui.painter
+                .circle_stroke(center, 4.5, Stroke::new(1.5, colors.view_bg));
+        }
+    });
 }

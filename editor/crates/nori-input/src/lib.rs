@@ -99,6 +99,7 @@ pub enum KeyState {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct KeyboardEvent {
     pub key: Key,
+    pub physical_digit: Option<u8>,
     pub state: KeyState,
     pub repeat: bool,
     pub modifiers: Modifiers,

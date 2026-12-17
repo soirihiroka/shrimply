@@ -144,6 +144,29 @@ audio_modifiers! {
         number high_db = 0.0 => ("High", -24.0, 24.0, "dB"),
     }
 
+    pub struct ParametricEqModifier("Parametric EQ", ["parametric", "eq", "equalizer", "curve", "frequency", "shelf", "bell", "high pass"]) {
+        number hp_freq_hz = 20.0 => ("High-Pass Freq", 20.0, 2_000.0, "Hz"),
+        number hp_q = 0.707 => ("High-Pass Q", 0.5, 4.0, "Q"),
+        number low_freq_hz = 100.0 => ("Low Freq", 30.0, 500.0, "Hz"),
+        number low_gain_db = 0.0 => ("Low Gain", -24.0, 24.0, "dB"),
+        number low_q = 0.707 => ("Low Q", 0.3, 4.0, "Q"),
+        number low_mid_freq_hz = 500.0 => ("Low-Mid Freq", 100.0, 3_000.0, "Hz"),
+        number low_mid_gain_db = 0.0 => ("Low-Mid Gain", -24.0, 24.0, "dB"),
+        number low_mid_q = 1.0 => ("Low-Mid Q", 0.3, 10.0, "Q"),
+        number high_mid_freq_hz = 2_500.0 => ("High-Mid Freq", 500.0, 10_000.0, "Hz"),
+        number high_mid_gain_db = 0.0 => ("High-Mid Gain", -24.0, 24.0, "dB"),
+        number high_mid_q = 1.0 => ("High-Mid Q", 0.3, 10.0, "Q"),
+        number high_freq_hz = 10_000.0 => ("High Freq", 2_000.0, 20_000.0, "Hz"),
+        number high_gain_db = 0.0 => ("High Gain", -24.0, 24.0, "dB"),
+        number high_q = 0.707 => ("High Q", 0.3, 4.0, "Q"),
+    }
+
+    pub struct LoudnessNormalizeModifier("Loudness Normalize", ["lufs", "loudness", "normalize", "youtube", "r128", "-14"]) {
+        number target_lufs = -14.0 => ("Target", -36.0, 0.0, "LUFS"),
+        number measured_lufs = -14.0 => ("Measured", -70.0, 0.0, "LUFS"),
+        number ceiling_db = -1.0 => ("Ceiling", -12.0, 0.0, "dB"),
+    }
+
     pub struct FilterModifier("Filter", ["low pass", "high pass", "band pass", "cutoff", "EQ"]) {
         select mode: FilterMode = FilterMode::default() => "Mode",
         number cutoff_hz = 5_000.0 => ("Cutoff", 20.0, 20_000.0, "Hz"),

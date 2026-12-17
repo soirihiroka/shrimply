@@ -92,6 +92,13 @@ pub(super) fn begin_pointer_action(
     } else if x < tx || x > tx + viewport.timeline_width {
         DragMode::None
     } else if y < RULER_HEIGHT {
+        if runtime
+            .preferences
+            .snapshot
+            .with(|p| p.timeline_scrub_stops_playback)
+        {
+            runtime.pending.pause_playback = true;
+        }
         player_state::set_scrubbing(&runtime.player, true);
         DragMode::Seek
     } else if let Some(gesture) = crate::transitions::Gesture::begin(
@@ -116,12 +123,26 @@ pub(super) fn begin_pointer_action(
     } else if let Some((hit, edge)) =
         hit_resize_handle_at(project, view, x, y, ITEM_RESIZE_HANDLE_WIDTH)
     {
+        let ignore_grouping = runtime.pointer.modifiers.shift || runtime.pointer.modifiers.alt;
         let selected_items = selection_state::selected_items(&runtime.selection);
         if !selected_items.contains(&hit) {
-            set_selection(project, &runtime.selection, vec![hit], Some(hit), true);
+            set_selection(
+                project,
+                &runtime.selection,
+                vec![hit],
+                Some(hit),
+                !ignore_grouping,
+            );
         }
-        runtime.drags.resize_drag =
-            resize_drag_for_hit(project, &selected_items, hit, edge, tools.drag_collision);
+        runtime.drags.resize_drag = resize_drag_for_hit(
+            project,
+            &selected_items,
+            hit,
+            edge,
+            tools.drag_collision,
+            ignore_grouping,
+            runtime.pointer.modifiers.primary(),
+        );
         if runtime.drags.resize_drag.is_some() {
             runtime.pending.pause_playback = true;
             DragMode::ResizeItem
@@ -146,21 +167,30 @@ pub(super) fn begin_pointer_action(
     } else if let Some(hit) = hit_item_at(project, view, x, y) {
         let address = selection_state::item_address(project, hit)
             .expect("hit-tested root item must have an address");
-        if select_item_in_context(
-            &SequenceTimeline::root(),
-            project,
-            &runtime.selection,
-            address,
-            runtime.pointer.modifiers.primary(),
-            runtime.pointer.modifiers.shift,
-        ) && let Some(group) = dragged_group_for_hit(
-            project,
-            &selection_state::selected_items(&runtime.selection),
-            hit,
-            view,
-            x,
-            tools.drag_collision,
-        ) {
+        let already_selected = selection_state::selected_items(&runtime.selection).contains(&hit);
+        let ignore_grouping = runtime.pointer.modifiers.shift || runtime.pointer.modifiers.alt;
+        let keep_selection = !runtime.pointer.modifiers.primary()
+            && runtime.pointer.modifiers.alt
+            && already_selected;
+        if (keep_selection
+            || select_item_in_context(
+                &SequenceTimeline::root(),
+                project,
+                &runtime.selection,
+                address,
+                runtime.pointer.modifiers.primary(),
+                ignore_grouping,
+            ))
+            && let Some(mut group) = dragged_group_for_hit(
+                project,
+                &selection_state::selected_items(&runtime.selection),
+                hit,
+                view,
+                x,
+                tools.drag_collision,
+            )
+        {
+            group.duplicate = runtime.pointer.modifiers.alt;
             runtime.pending.pause_playback = true;
             runtime.drags.dragged_group = Some(group);
             DragMode::Item
@@ -177,7 +207,7 @@ pub(super) fn begin_pointer_action(
             start_y: cy,
             end_y: cy,
             add_to_selection: runtime.pointer.modifiers.primary(),
-            ignore_grouping: runtime.pointer.modifiers.shift,
+            ignore_grouping: runtime.pointer.modifiers.shift || runtime.pointer.modifiers.alt,
         });
         DragMode::Select
     };

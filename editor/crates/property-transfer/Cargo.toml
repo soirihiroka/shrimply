@@ -8,4 +8,7 @@ hashbrown.workspace = true
 shrimply-audio-modifiers = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-visual-modifiers.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+panko-core.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

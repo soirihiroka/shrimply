@@ -64,7 +64,7 @@ pub use audio_generator::{
 };
 pub use changes::{ChangeError, ProjectChanges};
 pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
-pub use comment::{CommentColor, CommentItem, CommentTrack};
+pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
@@ -411,6 +411,8 @@ default_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub video_generation: Option<Box<shrimply_video_generation::VideoGenerationSettings>>,
         pub track_id: u32,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub markers: Vec<ClipMarker>,
         pub file: Asset,
     }
 }
@@ -661,6 +663,8 @@ default_struct! {
         pub track_id: u32,
         pub modifiers: Vec<AudioModifier>,
         pub transitions: AudioTransitions,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub markers: Vec<ClipMarker>,
         pub file: Asset,
     }
 }

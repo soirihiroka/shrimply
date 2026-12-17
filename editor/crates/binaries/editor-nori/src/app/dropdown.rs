@@ -263,10 +263,19 @@ impl App {
         hint: String,
         results: impl Fn(&str) -> Vec<Choice> + 'static,
     ) {
+        self.searchable_menu_at(Anchor::Control(anchor), hint, results);
+    }
+
+    pub(super) fn searchable_menu_at(
+        &mut self,
+        anchor: Anchor,
+        hint: String,
+        results: impl Fn(&str) -> Vec<Choice> + 'static,
+    ) {
         let mut state = nori_ui::DropdownState::default();
         state.command_menu();
         self.open_dropdown(
-            Anchor::Control(anchor),
+            anchor,
             results(""),
             Some(Search {
                 hint,

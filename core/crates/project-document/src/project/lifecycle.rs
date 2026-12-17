@@ -499,21 +499,37 @@ impl Project {
         ensure_item_ids(
             self.all_tracks_mut::<VisualTrack>(),
             &mut seen_item_ids,
-            |item| item.ensure_ids(&mut seen_inspectable_ids),
+            |item| {
+                item.ensure_ids(&mut seen_inspectable_ids);
+                for marker in &mut item.markers {
+                    ensure_unique_id(&mut marker.id, &mut seen_inspectable_ids);
+                }
+            },
         );
         ensure_item_ids(
             self.all_tracks_mut::<AudioTrack>(),
             &mut seen_item_ids,
-            |item| item.ensure_ids(&mut seen_inspectable_ids),
+            |item| {
+                item.ensure_ids(&mut seen_inspectable_ids);
+                for marker in &mut item.markers {
+                    ensure_unique_id(&mut marker.id, &mut seen_inspectable_ids);
+                }
+            },
         );
     }
 
     pub fn regenerate_video_property_ids(item: &mut VideoItem) {
         regenerate_property_ids(item);
+        for marker in &mut item.markers {
+            marker.id = Uuid::new_v4();
+        }
     }
 
     pub fn regenerate_audio_property_ids(item: &mut AudioItem) {
         regenerate_property_ids(item);
+        for marker in &mut item.markers {
+            marker.id = Uuid::new_v4();
+        }
     }
 
     pub fn normalize_media_relative_transforms(&mut self) {

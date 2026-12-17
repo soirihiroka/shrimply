@@ -41,6 +41,7 @@ pub fn dragged_group_for_hit(
         blocked_indicators: Vec::new(),
         overwrite_indicators: Vec::new(),
         items,
+        duplicate: false,
         hover_track: None,
     })
 }
@@ -184,7 +185,7 @@ fn resolve_dragged_group(
             project,
             &placements,
             |p| existing_track_for(new_tracks, p),
-            |k, t, i| drag_items_contain(items, k, t, i),
+            |k, t, i| !group.duplicate && drag_items_contain(items, k, t, i),
             &mut group.overwrite_indicators,
         );
     }
@@ -367,5 +368,6 @@ pub fn move_dragged_group(project: &mut Project, group: &DraggedGroup) -> Option
         |kind| crate::rows::filtered_track_indices(&group.new_tracks, kind),
         overwrite,
         true,
+        group.duplicate,
     )
 }

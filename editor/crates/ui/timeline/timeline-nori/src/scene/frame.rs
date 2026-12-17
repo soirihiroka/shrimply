@@ -61,6 +61,18 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
                     drag.target_cut,
                 )
                 .then_some(preview)
+        })
+        .or_else(|| {
+            let resize = scene.drags.resize_drag.as_ref()?;
+            (resize.ripple && resize.valid).then(|| {
+                let mut preview = source_project.clone();
+                if crate::items::apply_resize_drag(&mut preview, resize.clone()).is_some() {
+                    preview.normalize_clip_transitions();
+                    Some(preview)
+                } else {
+                    None
+                }
+            })?
         });
     let project = preview_project.as_ref().unwrap_or(&source_project);
     let layout = scene
@@ -164,16 +176,101 @@ impl Scene {
             .last_playhead_position
             .replace(player.position)
             .is_some_and(|last| last != player.position);
-        if player.playing || matches!(self.view.drag_mode, DragMode::Seek) || (requested && moved) {
+        let (follow_mode, selection_follows) = self.preferences.snapshot.with(|p| {
+            (
+                p.timeline_playhead_follow,
+                p.timeline_selection_follows_playhead,
+            )
+        });
+        let selection_changed = if selection_follows
+            && (moved || requested)
+            && !player.playing
+            && matches!(self.view.drag_mode, DragMode::None | DragMode::Seek)
+        {
+            self.sync_selection_to_playhead(player.position)
+        } else {
+            false
+        };
+        let seeking = matches!(self.view.drag_mode, DragMode::Seek);
+        let should_scroll = match follow_mode {
+            preferences::PlayheadFollowMode::Off => seeking,
+            _ => player.playing || seeking || (requested && moved),
+        };
+        let mut scrolled = false;
+        if should_scroll {
             self.cancel_scrollbars();
             let previous = self.view.scroll_seconds;
-            self.view.keep_time_visible(
-                player.position,
-                timeline_width(f64::from(self.viewport.width()), self.view),
+            let width = timeline_width(f64::from(self.viewport.width()), self.view);
+            match follow_mode {
+                preferences::PlayheadFollowMode::Page if !seeking => {
+                    self.view.page_time_visible(player.position, width);
+                }
+                preferences::PlayheadFollowMode::Center if !seeking => {
+                    self.view.center_time(player.position, width);
+                }
+                _ => self.view.keep_time_visible(player.position, width),
+            }
+            let max_scroll = crate::math::max_horizontal_scroll_seconds(
+                self.project.borrow().duration().as_secs_f64(),
+                width,
+                self.view.seconds_per_pixel,
             );
-            return self.view.scroll_seconds != previous;
+            self.view.scroll_seconds = self.view.scroll_seconds.clamp(0.0, max_scroll);
+            scrolled = self.view.scroll_seconds != previous;
         }
-        false
+        scrolled || selection_changed
+    }
+
+    fn sync_selection_to_playhead(&self, position: Time) -> bool {
+        let project = self.project.borrow();
+        let scope = SequenceTimeline::root();
+        let hit = project
+            .video_tracks
+            .iter()
+            .rev()
+            .filter(|t| t.enabled)
+            .find_map(|t| {
+                t.items
+                    .iter()
+                    .find(|i| i.start <= position && position < i.end)
+                    .map(|i| project::ItemAddress::Video {
+                        sequence_path: Vec::new(),
+                        track_id: t.id,
+                        item_id: i.id,
+                    })
+            })
+            .or_else(|| {
+                project
+                    .audio_tracks
+                    .iter()
+                    .filter(|t| t.enabled)
+                    .find_map(|t| {
+                        t.items
+                            .iter()
+                            .find(|i| i.start <= position && position < i.end)
+                            .map(|i| project::ItemAddress::Audio {
+                                sequence_path: Vec::new(),
+                                track_id: t.id,
+                                item_id: i.id,
+                            })
+                    })
+            });
+        let next = match hit {
+            Some(address) => items::expand_grouped_item_addresses(
+                &scope,
+                &project,
+                std::slice::from_ref(&address),
+            ),
+            None => Vec::new(),
+        };
+        let current = selection_state::selected_item_addresses(&self.selection, &project);
+        if current != next {
+            let focus = next.first().cloned();
+            selection_state::set_selected_item_addresses(&self.selection, &project, next, focus);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn draw_overlay(

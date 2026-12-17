@@ -188,7 +188,10 @@ impl VideoCommandSender {
                 let mut previous = self.last_render.lock().expect("last render mutex");
                 let coalesces = previous.is_some_and(|(prev_pos, prev_acc)| {
                     prev_acc == accuracy
-                        && ((accuracy.continuous_playback() && position >= prev_pos)
+                        && ((accuracy.continuous_playback()
+                            && (position >= prev_pos
+                                || prev_pos.saturating_sub(position)
+                                    <= Time::from_seconds(LOCAL_SCRUB_WINDOW_SECONDS)))
                             || (prev_pos == position
                                 && accuracy == CompositeAccuracy::TIME_ACCURATE)
                             || (accuracy == CompositeAccuracy::LOCAL_TIME_ACCURATE

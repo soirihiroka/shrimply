@@ -16,6 +16,7 @@ pub enum TimelineCommand {
     SelectForward,
     ToggleEnabled,
     AddComment,
+    ApplyAudioTransition,
     PreviousEdit,
     NextEdit,
     ClipStart,
@@ -319,14 +320,139 @@ impl Scene {
                 )
             }
             TimelineCommand::AddComment => {
-                let key = crate::caption_creation::insert_comment_at(
-                    &mut edited,
-                    position,
-                    self.default_visual_duration(),
-                );
-                let address = selection_state::item_address(&edited, key)
-                    .expect("new comment item has an address");
-                ("add-timeline-comment", vec![address])
+                let step = edited.frame_step();
+                let mut added_clip_marker = false;
+                for address in &self.context.selected {
+                    let track = address.track();
+                    let Some(local_pos) = edited
+                        .timeline_time_to_sequence(&track, position)
+                        .map(|t| t.snapped(step))
+                    else {
+                        continue;
+                    };
+                    match edited.item_mut(address) {
+                        Some(project::ItemMut::Video(item))
+                            if item.start <= local_pos
+                                && local_pos < item.end
+                                && !project::playback_speed_is_zero(item.playback_speed) =>
+                        {
+                            let at = items::shifted_media_source_offset(
+                                item.time_offset,
+                                item.start,
+                                local_pos,
+                                item.playback_speed,
+                            );
+                            item.markers
+                                .push(project::ClipMarker::new(at, String::new()));
+                            added_clip_marker = true;
+                        }
+                        Some(project::ItemMut::Audio(item))
+                            if item.start <= local_pos
+                                && local_pos < item.end
+                                && !project::playback_speed_is_zero(item.playback_speed) =>
+                        {
+                            let at = items::shifted_media_source_offset(
+                                item.time_offset,
+                                item.start,
+                                local_pos,
+                                item.playback_speed,
+                            );
+                            item.markers
+                                .push(project::ClipMarker::new(at, String::new()));
+                            added_clip_marker = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if added_clip_marker {
+                    ("add-clip-marker", self.context.selected.clone())
+                } else {
+                    let key = crate::caption_creation::insert_comment_at(
+                        &mut edited,
+                        position,
+                        self.default_visual_duration(),
+                    );
+                    let address = selection_state::item_address(&edited, key)
+                        .expect("new comment item has an address");
+                    ("add-timeline-comment", vec![address])
+                }
+            }
+            TimelineCommand::ApplyAudioTransition => {
+                let target_dur = self
+                    .preferences
+                    .snapshot
+                    .with(|p| p.default_audio_transition_duration);
+                let step = edited.frame_step();
+                let selected_audio: Vec<_> = self
+                    .context
+                    .selected
+                    .iter()
+                    .filter(|a| a.kind() == project::ItemKind::Audio)
+                    .cloned()
+                    .collect();
+                let mut pairs = Vec::new();
+                for track_addr in scope.tracks(&edited) {
+                    if track_addr.kind() != project::ItemKind::Audio {
+                        continue;
+                    }
+                    let local_pos = edited
+                        .timeline_time_to_sequence(&track_addr, position)
+                        .map(|t| t.snapped(step));
+                    if selected_audio.is_empty() && local_pos.is_none() {
+                        continue;
+                    }
+                    let Some(project::TrackRef::Audio(track)) = edited.track(&track_addr) else {
+                        continue;
+                    };
+                    for pair in track.items.windows(2) {
+                        let (out_item, in_item) = (&pair[0], &pair[1]);
+                        if out_item.end != in_item.start
+                            || out_item.transitions.outro.is_some()
+                            || in_item.transitions.intro.is_some()
+                        {
+                            continue;
+                        }
+                        let out_addr = track_addr.item(out_item.id);
+                        let in_addr = track_addr.item(in_item.id);
+                        let include = if selected_audio.is_empty() {
+                            local_pos == Some(out_item.end)
+                        } else {
+                            selected_audio.contains(&out_addr) || selected_audio.contains(&in_addr)
+                        };
+                        if !include {
+                            continue;
+                        }
+                        let max_dur = panko_media::maximum_clip_transition_duration(
+                            out_item.end.saturating_sub(out_item.start),
+                            in_item.end.saturating_sub(in_item.start),
+                            out_item.transitions.intro.as_ref().map(|t| t.duration),
+                            in_item.transitions.outro.as_ref().map(|t| t.duration),
+                        );
+                        let dur = target_dur.min(max_dur).snapped(step).max(step).min(max_dur);
+                        let already_same =
+                            out_item.transitions.to_next.as_ref().is_some_and(|t| {
+                                t.target_item_id == in_item.id && t.duration == dur
+                            });
+                        if dur > Time::ZERO && !already_same {
+                            pairs.push((out_addr, in_addr, dur));
+                        }
+                    }
+                }
+                if pairs.is_empty() {
+                    return Ok(None);
+                }
+                let mut applied = false;
+                for (out_addr, in_addr, dur) in pairs {
+                    applied |=
+                        scope.apply_clip_transition(&mut edited, &out_addr, &in_addr, Some(dur));
+                }
+                if !applied {
+                    return Ok(None);
+                }
+                (
+                    "apply-default-audio-transition",
+                    self.context.selected.clone(),
+                )
             }
             _ => unreachable!("non-editing commands handled above"),
         };

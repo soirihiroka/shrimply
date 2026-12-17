@@ -349,6 +349,9 @@ pub(super) fn draw_virtual_track_ghosts(draw: &TimelineDraw<'_>, height: f64) {
 }
 
 pub(super) fn draw_resize_drag(draw: &TimelineDraw<'_>, resize: &ResizeDrag) {
+    if resize.ripple && resize.valid {
+        return;
+    }
     for item in &resize.items {
         let Some((start, end)) = resize_item_times(resize, item) else {
             continue;

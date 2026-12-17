@@ -720,12 +720,31 @@ impl InspectorController {
                             control,
                         );
                     }
-                    if control.kind == ControlKind::ModifierMenu
-                        && self.can_paste_modifiers(&target)
-                    {
-                        control.values.push("__paste__".into());
-                        control.labels.push("Paste modifiers".into());
-                        control.search_terms.push("Paste copied modifiers".into());
+                    if control.kind == ControlKind::ModifierMenu {
+                        if self.can_paste_modifiers(&target) {
+                            control.values.push("__paste__".into());
+                            control.labels.push("Paste modifiers".into());
+                            control.search_terms.push("Paste copied modifiers".into());
+                        }
+                        if let InspectorTarget::Item(address) = &target
+                            && let Some(store) = &self.preferences
+                        {
+                            let raw = shrimply_editor_state::preferences::snapshot(store)
+                                .effect_presets_json;
+                            let project = self.project.borrow();
+                            for preset in shrimply_property_transfer::load_presets(&raw) {
+                                let applies = match project.item(address) {
+                                    Some(ItemRef::Video(v)) => preset.applies_to_video(v),
+                                    Some(ItemRef::Audio(_)) => preset.applies_to_audio(),
+                                    _ => false,
+                                };
+                                if applies {
+                                    control.values.push(format!("__preset__:{}", preset.id));
+                                    control.labels.push(format!("Preset: {}", preset.name));
+                                    control.search_terms.push(format!("preset {}", preset.name));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1262,6 +1281,20 @@ pub(crate) fn modifier_item(
             },
         });
     item.actions = [
+        (
+            "document-save-symbolic",
+            "Save as preset",
+            true,
+            A::SaveModifierPreset { id },
+        ),
+        (
+            "edit-clear-symbolic",
+            "Clear keyframes (keep value)",
+            item.section.controls.iter().any(|c| c.layered.keyframes),
+            A::ClearKeyframes {
+                modifier_id: Some(id),
+            },
+        ),
         ("edit-copy-symbolic", "Copy", true, A::CopyModifier { id }),
         (
             "go-up-symbolic",

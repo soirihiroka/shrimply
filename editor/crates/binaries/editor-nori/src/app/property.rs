@@ -643,23 +643,10 @@ impl App {
                     return property.set_value(&editor.inspector, "__paste__");
                 }
                 let property = Rc::new(property);
-                self.searchable_menu(
-                    action,
-                    shrimply_i18n::text(&property.control.tooltip).into_owned(),
-                    move |query| {
-                        shrimply_inspector_core::control::modifier_choices(&property.control, query)
-                            .map(|(value, label)| {
-                                Choice::new(
-                                    shrimply_i18n::text(label),
-                                    Command::PropertyValue(
-                                        property.clone(),
-                                        Some(value.to_owned()),
-                                    ),
-                                )
-                            })
-                            .collect()
-                    },
-                );
+                let hint = shrimply_i18n::text(&property.control.tooltip).into_owned();
+                self.searchable_menu(action, hint, move |query| {
+                    modifier_menu_choices(&property, query)
+                });
             }
             _ if !control.value_editable() => return Err("The property is read-only".into()),
             ControlKind::Boolean | ControlKind::LayeredBoolean | ControlKind::BeatDetection => {
@@ -717,4 +704,15 @@ impl App {
         }
         Ok(())
     }
+}
+
+pub(super) fn modifier_menu_choices(property: &Rc<Property>, query: &str) -> Vec<Choice> {
+    shrimply_inspector_core::control::modifier_choices(&property.control, query)
+        .map(|(value, label)| {
+            Choice::new(
+                shrimply_i18n::text(label),
+                Command::PropertyValue(property.clone(), Some(value.to_owned())),
+            )
+        })
+        .collect()
 }

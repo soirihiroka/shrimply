@@ -506,7 +506,14 @@ impl Scene {
 
     fn update_snapping(&mut self, project: &Project, playhead: Time) {
         let tools = self.preferences.tools.get();
-        let invert_snap = self.view.drag_mode == DragMode::Seek && self.pointer.modifiers.shift;
+        let invert_snap = matches!(
+            self.view.drag_mode,
+            DragMode::Seek
+                | DragMode::Item
+                | DragMode::ResizeItem
+                | DragMode::Transition
+                | DragMode::Cut
+        ) && self.pointer.modifiers.shift;
         let snap_radius = match (tools.snap_radius_px, invert_snap) {
             (Some(_), true) => None,
             (None, true) => Some(

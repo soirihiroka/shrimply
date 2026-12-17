@@ -12,9 +12,9 @@ use shrimply_property_model::{
 use crate::{
     BitcrusherModifier, CacheModifier, ChorusModifier, CloseUpModifier, CompressorModifier,
     DenoiseModifier, DistortionModifier, EchoModifier, EqualizerModifier, FilterMode,
-    FilterModifier, GainModifier, LimiterModifier, NoiseGateModifier, PanModifier, PitchModifier,
-    ReverbMode, ReverbModifier, StereoWidthModifier, TremoloModifier, VoiceChangeModifier,
-    VoiceColorModifier,
+    FilterModifier, GainModifier, LimiterModifier, LoudnessNormalizeModifier, NoiseGateModifier,
+    PanModifier, ParametricEqModifier, PitchModifier, ReverbMode, ReverbModifier,
+    StereoWidthModifier, TremoloModifier, VoiceChangeModifier, VoiceColorModifier,
 };
 
 pub const CHANNELS: usize = 2;
@@ -956,5 +956,82 @@ impl ReverbState {
             absorption,
         );
         self.capture_key = (room_size, distance_m, absorption);
+    }
+}
+
+impl AudioDsp for ParametricEqModifier {
+    type State = [[StateVariableFilter; 5]; CHANNELS];
+    fn init_dsp(&self, sr: u32) -> Self::State {
+        std::array::from_fn(|_| {
+            [
+                StateVariableFilter::new(HighPass, sr, 20.0, 0.707, 1.0),
+                StateVariableFilter::new(LowShelf, sr, 100.0, 0.707, 1.0),
+                StateVariableFilter::new(Bell, sr, 500.0, 1.0, 1.0),
+                StateVariableFilter::new(Bell, sr, 2_500.0, 1.0, 1.0),
+                StateVariableFilter::new(HighShelf, sr, 10_000.0, 0.707, 1.0),
+            ]
+        })
+    }
+    fn process_dsp(&self, banks: &mut Self::State, samples: &mut [f32], start: Time, sr: u32) {
+        let max_cut = (sr as f32 * 0.45).clamp(20.0, 20_000.0);
+        for_each_frame(samples, start, sr, |clock, frame| {
+            let hp_f = clock.eval(&self.hp_freq_hz, 20.0, max_cut.min(2_000.0));
+            let hp_q = clock.eval(&self.hp_q, 0.5, 4.0);
+            let lo_f = clock.eval(&self.low_freq_hz, 30.0, max_cut.min(500.0));
+            let lo_g = db_gain(clock.eval(&self.low_gain_db, -24.0, 24.0));
+            let lo_q = clock.eval(&self.low_q, 0.3, 4.0);
+            let lm_f = clock.eval(&self.low_mid_freq_hz, 100.0, max_cut.min(3_000.0));
+            let lm_g = db_gain(clock.eval(&self.low_mid_gain_db, -24.0, 24.0));
+            let lm_q = clock.eval(&self.low_mid_q, 0.3, 10.0);
+            let hm_f = clock.eval(&self.high_mid_freq_hz, 500.0, max_cut.min(10_000.0));
+            let hm_g = db_gain(clock.eval(&self.high_mid_gain_db, -24.0, 24.0));
+            let hm_q = clock.eval(&self.high_mid_q, 0.3, 10.0);
+            let hi_f = clock.eval(&self.high_freq_hz, 2_000.0, max_cut);
+            let hi_g = db_gain(clock.eval(&self.high_gain_db, -24.0, 24.0));
+            let hi_q = clock.eval(&self.high_q, 0.3, 4.0);
+            let hp_active = hp_f > 20.5;
+            for (s, bank) in frame.iter_mut().zip(banks.iter_mut()) {
+                let mut v = *s;
+                if hp_active {
+                    bank[0].set_params(hp_f, hp_q, 1.0);
+                    v = bank[0].process(v);
+                } else {
+                    bank[0].reset();
+                }
+                bank[1].set_params(lo_f, lo_q, lo_g);
+                v = bank[1].process(v);
+                bank[2].set_params(lm_f, lm_q, lm_g);
+                v = bank[2].process(v);
+                bank[3].set_params(hm_f, hm_q, hm_g);
+                v = bank[3].process(v);
+                bank[4].set_params(hi_f, hi_q, hi_g);
+                *s = bank[4].process(v);
+            }
+        });
+    }
+}
+
+impl AudioDsp for LoudnessNormalizeModifier {
+    type State = StereoLimiter;
+    fn init_dsp(&self, sr: u32) -> Self::State {
+        StereoLimiter::new(sr, 0.005, 0.05)
+    }
+    fn warmup_frames(_state: &Self::State, sr: u32) -> usize {
+        sr as usize / 200
+    }
+    fn latency_frames(state: &Self::State) -> usize {
+        state.latency_frames()
+    }
+    fn process_dsp(&self, limiter: &mut Self::State, samples: &mut [f32], start: Time, sr: u32) {
+        for_each_frame(samples, start, sr, |clock, frame| {
+            let target = clock.eval(&self.target_lufs, -36.0, 0.0);
+            let measured = clock.eval(&self.measured_lufs, -70.0, 0.0);
+            let ceiling = db_gain(clock.eval(&self.ceiling_db, -12.0, 0.0));
+            let makeup = db_gain((target - measured).clamp(-48.0, 48.0));
+            let scaled = [frame[0] * makeup, frame[1] * makeup];
+            let limited = limiter.process([scaled[0] / ceiling, scaled[1] / ceiling]);
+            frame[0] = limited[0] * ceiling;
+            frame[1] = limited[1] * ceiling;
+        });
     }
 }

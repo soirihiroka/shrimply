@@ -34,29 +34,39 @@ struct FilterCoefficients {
     mix: [f32; 3],
 }
 
+fn svf_prototype(
+    response: FilterResponse,
+    sample_rate: f32,
+    cutoff: f32,
+    q: f32,
+    gain: f32,
+) -> (f32, f32, [f32; 3]) {
+    let frequency = libm::tanf(PI * cutoff / sample_rate);
+    let damping = 1.0 / q;
+    let a = libm::sqrtf(gain);
+    match response {
+        FilterResponse::LowPass => (frequency, damping, [0., 0., 1.]),
+        FilterResponse::HighPass => (frequency, damping, [1., -damping, -1.]),
+        FilterResponse::Bell => {
+            let k = 1.0 / (q * a);
+            (frequency, k, [1., k * (a * a - 1.), 0.])
+        }
+        FilterResponse::LowShelf => (
+            frequency / libm::sqrtf(a),
+            damping,
+            [1., damping * (a - 1.), a * a - 1.],
+        ),
+        FilterResponse::HighShelf => (
+            frequency * libm::sqrtf(a),
+            damping,
+            [a * a, damping * (1. - a) * a, 1. - a * a],
+        ),
+    }
+}
+
 impl FilterCoefficients {
     fn new(response: FilterResponse, sample_rate: f32, cutoff: f32, q: f32, gain: f32) -> Self {
-        let frequency = libm::tanf(PI * cutoff / sample_rate);
-        let damping = 1.0 / q;
-        let a = libm::sqrtf(gain);
-        let (g, k, mix) = match response {
-            FilterResponse::LowPass => (frequency, damping, [0., 0., 1.]),
-            FilterResponse::HighPass => (frequency, damping, [1., -damping, -1.]),
-            FilterResponse::Bell => {
-                let k = 1.0 / (q * a);
-                (frequency, k, [1., k * (a * a - 1.), 0.])
-            }
-            FilterResponse::LowShelf => (
-                frequency / libm::sqrtf(a),
-                damping,
-                [1., damping * (a - 1.), a * a - 1.],
-            ),
-            FilterResponse::HighShelf => (
-                frequency * libm::sqrtf(a),
-                damping,
-                [a * a, damping * (1. - a) * a, 1. - a * a],
-            ),
-        };
+        let (g, k, mix) = svf_prototype(response, sample_rate, cutoff, q, gain);
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         Self {
@@ -86,6 +96,18 @@ impl StateVariableFilter {
             self.coefficients =
                 FilterCoefficients::new(self.response, self.sample_rate, cutoff, q, self.gain);
         }
+    }
+
+    pub fn set_params(&mut self, cutoff: f32, q: f32, gain: f32) {
+        if self.cutoff != cutoff || self.q != q || self.gain != gain {
+            (self.cutoff, self.q, self.gain) = (cutoff, q, gain);
+            self.coefficients =
+                FilterCoefficients::new(self.response, self.sample_rate, cutoff, q, gain);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = [0.; 2];
     }
 
     #[inline]
@@ -178,4 +200,166 @@ fn halfway_coefficient(samples: f32) -> f32 {
     let sigmoid = 1.0 / (1.0 + libm::exp(-response));
     let fitted = sigmoid * 1.13228543863477 - 0.1322853859;
     (1.0 - 0.9999999_f64.min(fitted)) as f32
+}
+
+/// Analytical magnitude response in dB of a `StateVariableFilter` at `freq_hz`.
+pub fn svf_magnitude_db(
+    response: FilterResponse,
+    sample_rate: f32,
+    cutoff: f32,
+    q: f32,
+    gain_db: f32,
+    freq_hz: f32,
+) -> f32 {
+    let sr = sample_rate.max(1.0);
+    let cutoff = cutoff.clamp(1.0, sr * 0.49);
+    let q = q.max(0.05);
+    let w = libm::tanf(PI * freq_hz.clamp(1.0, sr * 0.49) / sr);
+    let (g, k, [m0, m1, m2]) =
+        svf_prototype(response, sr, cutoff, q, decibels_to_amplitude(gain_db));
+    // Continuous-time analog prototype evaluated at s = j * w / g.
+    let u = w / g.max(1e-6);
+    let u2 = u * u;
+    // H(s) = m0 + (m1*s + m2) / (s^2 + k*s + 1) = ((m0*(1-u^2)+m2) + j*(m0*k + m1)*u) / ((1-u^2) + j*k*u)
+    let dr = 1.0 - u2;
+    let di = k * u;
+    let nr = m0 * dr + m2;
+    let ni = (m0 * k + m1) * u;
+    let mag2 = (nr * nr + ni * ni) / (dr * dr + di * di).max(1e-12);
+    10.0 * libm::log10f(mag2.max(1e-12))
+}
+
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    fn new(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Self {
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+fn k_weighting_filters(sample_rate: u32) -> (Biquad, Biquad) {
+    let fs = f64::from(sample_rate.max(8_000));
+    // ITU-R BS.1770-4 Stage 1: high-shelf pre-filter (+3.999843853973347 dB at 1681.974450955533 Hz)
+    let db = 3.999_843_853_973_347_f64;
+    let f0 = 1_681.974_450_955_533_f64;
+    let q = 0.707_175_236_955_419_6_f64;
+    let k = libm::tan(std::f64::consts::PI * f0 / fs);
+    let vh = libm::pow(10.0, db / 20.0);
+    let vb = libm::pow(vh, 0.499_666_774_154_541_6);
+    let a0 = 1.0 + k / q + k * k;
+    let stage1 = Biquad::new(
+        vh + vb * k / q + k * k,
+        2.0 * (k * k - vh),
+        vh - vb * k / q + k * k,
+        a0,
+        2.0 * (k * k - 1.0),
+        1.0 - k / q + k * k,
+    );
+    // ITU-R BS.1770-4 Stage 2: RLB high-pass filter (38.13547087602444 Hz)
+    let f0_hp = 38.135_470_876_024_44_f64;
+    let q_hp = 0.500_327_037_323_877_3_f64;
+    let k_hp = libm::tan(std::f64::consts::PI * f0_hp / fs);
+    let a0_hp = 1.0 + k_hp / q_hp + k_hp * k_hp;
+    let stage2 = Biquad::new(
+        1.0,
+        -2.0,
+        1.0,
+        a0_hp,
+        2.0 * (k_hp * k_hp - 1.0),
+        1.0 - k_hp / q_hp + k_hp * k_hp,
+    );
+    (stage1, stage2)
+}
+
+/// ITU-R BS.1770-4 / EBU R128 integrated loudness (LUFS) for interleaved stereo audio.
+/// Returns `None` when the signal contains no blocks above the -70 LUFS absolute gate.
+pub fn integrated_loudness_lufs(interleaved_stereo: &[f32], sample_rate: u32) -> Option<f32> {
+    let frames = interleaved_stereo.len() / 2;
+    if frames == 0 || sample_rate == 0 {
+        return None;
+    }
+    let (s1, s2) = k_weighting_filters(sample_rate);
+    let mut f1 = [s1; 2];
+    let mut f2 = [s2; 2];
+
+    let hop = ((u64::from(sample_rate) / 10).max(1)) as usize; // 100 ms
+    let block_hops = 4_usize; // 400 ms gating block
+    let mut hop_energy = Vec::with_capacity(frames / hop + 1);
+    let mut acc = 0.0_f64;
+    let mut count = 0_usize;
+
+    for frame in interleaved_stereo.as_chunks::<2>().0 {
+        let l = f2[0].process(f1[0].process(f64::from(frame[0])));
+        let r = f2[1].process(f1[1].process(f64::from(frame[1])));
+        acc += l * l + r * r;
+        count += 1;
+        if count == hop {
+            hop_energy.push(acc / count as f64);
+            acc = 0.0;
+            count = 0;
+        }
+    }
+
+    let mut blocks = Vec::new();
+    if hop_energy.len() >= block_hops {
+        for window in hop_energy.windows(block_hops) {
+            let z: f64 = window.iter().sum::<f64>() / block_hops as f64;
+            if z > 0.0 {
+                let lufs = -0.691 + 10.0 * libm::log10(z);
+                if lufs > -70.0 {
+                    blocks.push((z, lufs));
+                }
+            }
+        }
+    } else if frames > 0 {
+        // Short clip (< 400 ms): measure the whole clip as a single block.
+        let total_energy = hop_energy.iter().sum::<f64>() * hop as f64 + acc;
+        let z = total_energy / frames as f64;
+        if z > 0.0 {
+            let lufs = -0.691 + 10.0 * libm::log10(z);
+            if lufs > -70.0 {
+                blocks.push((z, lufs));
+            }
+        }
+    }
+
+    if blocks.is_empty() {
+        return None;
+    }
+    let abs_mean = blocks.iter().map(|&(z, _)| z).sum::<f64>() / blocks.len() as f64;
+    let rel_threshold = -0.691 + 10.0 * libm::log10(abs_mean) - 10.0;
+    let (sum, n) = blocks
+        .iter()
+        .filter(|&&(_, lufs)| lufs > rel_threshold)
+        .fold((0.0_f64, 0_usize), |(s, c), &(z, _)| (s + z, c + 1));
+    if n == 0 {
+        return None;
+    }
+    let integrated = -0.691 + 10.0 * libm::log10(sum / n as f64);
+    integrated.is_finite().then_some(integrated as f32)
 }

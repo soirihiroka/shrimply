@@ -253,6 +253,7 @@ pub struct DraggedGroup {
     pub blocked_indicators: Vec<DragIndicator>,
     pub overwrite_indicators: Vec<DragIndicator>,
     pub items: Vec<DraggedGroupItem>,
+    pub duplicate: bool,
     pub(crate) hover_track: Option<(usize, DragTrackRow)>,
 }
 
@@ -337,6 +338,7 @@ pub struct ResizeDrag {
     pub target_start: Time,
     pub target_end: Time,
     collision_mode: DragCollisionMode,
+    pub ripple: bool,
     pub valid: bool,
     pub preview_status: DragPreviewStatus,
     pub blocked_indicators: Vec<DragIndicator>,

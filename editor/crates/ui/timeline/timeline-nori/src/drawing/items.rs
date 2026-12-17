@@ -146,6 +146,17 @@ pub fn draw_video_clip(
         draw_source_events(draw, item, &events, y);
         crate::cues::draw(draw, item.id, item.into(), &events.index.cues, y);
     }
+    if !item.markers.is_empty() {
+        draw_clip_markers(
+            draw,
+            item.start,
+            item.end,
+            item.time_offset,
+            item.playback_speed,
+            &item.markers,
+            y,
+        );
+    }
     if !matches!(
         item.content,
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
@@ -362,6 +373,55 @@ pub fn draw_audio_clip(
     };
     if let Some(icon) = icon {
         draw_item_icon(draw.painter, label, icon, accent);
+    }
+    if !item.markers.is_empty() {
+        draw_clip_markers(
+            draw,
+            range.0,
+            range.1,
+            time_offset,
+            item.playback_speed,
+            &item.markers,
+            y,
+        );
+    }
+}
+
+fn draw_clip_markers(
+    draw: &TimelineDraw<'_>,
+    start: Time,
+    end: Time,
+    time_offset: Time,
+    playback_speed: panko_core::Fraction,
+    markers: &[crate::project::ClipMarker],
+    y: f64,
+) {
+    let origin = draw.view.timeline_x();
+    for marker in markers {
+        let Some(at) = crate::project::clip_marker_timeline_time(
+            start,
+            end,
+            time_offset,
+            playback_speed,
+            marker.at,
+        ) else {
+            continue;
+        };
+        let x = time_to_x(at.as_secs_f64(), origin, draw.view) as f32;
+        if x < origin as f32 - 8.0 || x > (origin + draw.timeline_width) as f32 + 8.0 {
+            continue;
+        }
+        let (_, accent) = comment_colors(marker.color);
+        let top = (y + 3.0) as f32;
+        draw.painter
+            .rect_filled(Rect::from_xywh(x - 3.0, top, 6.0, 7.0), 1.5, accent);
+        draw.painter.stroke_segments(
+            [[
+                panko::vec2(x, top + 7.0),
+                panko::vec2(x, (y + TRACK_HEIGHT - 3.0) as f32),
+            ]],
+            nori_ui::canvas::Stroke::new(1.0, accent.alpha_multiply(0.55)),
+        );
     }
 }
 

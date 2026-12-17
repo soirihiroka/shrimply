@@ -39,10 +39,12 @@ pub fn playback_speed_label(speed: shrimply_timeline_value::Fraction) -> String 
         shrimply_timeline_value::fraction_numerator(speed),
         shrimply_timeline_value::fraction_denominator(speed),
     );
+    let sign = if num < 0 { "-" } else { "" };
+    let mag = num.unsigned_abs();
     if den == 1 {
-        format!("x{num}")
+        format!("{sign}x{mag}")
     } else {
-        format!("x{num}/{den}")
+        format!("{sign}x{mag}/{den}")
     }
 }
 

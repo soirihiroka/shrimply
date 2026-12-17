@@ -163,6 +163,9 @@ impl InspectorController {
             return Err("analysis action is unavailable".into());
         }
         match action {
+            crate::InspectorControlAction::MeasureLoudness { modifier_id } => {
+                self.measure_audio_loudness(target, modifier_id)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             crate::InspectorControlAction::ToggleSam2Analysis { modifier_id, .. } => {
                 self.toggle_sam2_analysis(target, modifier_id, servers)

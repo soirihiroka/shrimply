@@ -53,6 +53,81 @@ pub trait VisitTimelines {
         visitor.0
     }
 
+    fn has_keyframes(&self) -> bool {
+        struct Has(bool);
+        impl<'a> TimelineVisitor<'a> for Has {
+            fn visit<T: TimelineValueType + 'static>(&mut self, value: &'a TimelineValue<T>) {
+                if matches!(&value.base, TimelineBase::Keyframes(kfs) if !kfs.is_empty()) {
+                    self.0 = true;
+                }
+            }
+        }
+        let mut v = Has(false);
+        self.visit_timelines(&mut v);
+        v.0
+    }
+
+    fn earliest_keyframe(&self) -> Option<Time> {
+        struct Earliest(Option<Time>);
+        impl<'a> TimelineVisitor<'a> for Earliest {
+            fn visit<T: TimelineValueType + 'static>(&mut self, value: &'a TimelineValue<T>) {
+                if let TimelineBase::Keyframes(kfs) = &value.base {
+                    for kf in kfs {
+                        let t = kf.time();
+                        self.0 = Some(self.0.map_or(t, |cur| cur.min(t)));
+                    }
+                }
+            }
+        }
+        let mut v = Earliest(None);
+        self.visit_timelines(&mut v);
+        v.0
+    }
+
+    fn clear_keyframes_at(&mut self, time: Time) -> bool {
+        struct Clear {
+            time: Time,
+            changed: bool,
+        }
+        impl<'a> TimelineVisitorMut<'a> for Clear {
+            fn visit_mut<T: TimelineValueType + 'static>(
+                &mut self,
+                value: &'a mut TimelineValue<T>,
+            ) {
+                if matches!(value.base, TimelineBase::Keyframes(_)) {
+                    value.base = TimelineBase::Const(value.value_at(self.time));
+                    self.changed = true;
+                }
+            }
+        }
+        let mut visitor = Clear {
+            time,
+            changed: false,
+        };
+        self.visit_timelines_mut(&mut visitor);
+        visitor.changed
+    }
+
+    fn shift_keyframes(&mut self, delta: Time) {
+        if delta == Time::ZERO {
+            return;
+        }
+        struct Shift(Time);
+        impl<'a> TimelineVisitorMut<'a> for Shift {
+            fn visit_mut<T: TimelineValueType + 'static>(
+                &mut self,
+                value: &'a mut TimelineValue<T>,
+            ) {
+                if let TimelineBase::Keyframes(keyframes) = &mut value.base {
+                    for kf in keyframes.iter_mut() {
+                        *kf.time_mut() = kf.time().saturating_add(self.0).max(Time::ZERO);
+                    }
+                }
+            }
+        }
+        self.visit_timelines_mut(&mut Shift(delta));
+    }
+
     fn timeline<T: TimelineValueType + 'static>(&self, id: Uuid) -> Option<&TimelineValue<T>> {
         struct Find<'a, T: TimelineValueType + 'static> {
             id: Uuid,

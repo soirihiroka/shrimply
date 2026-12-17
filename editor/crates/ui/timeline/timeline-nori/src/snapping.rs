@@ -45,6 +45,25 @@ impl TLSnappable for TimelineSnappable<'_> {
                     .filter_map(|t| project.sequence_time_to_timeline(&track, t))
                     .collect();
                 targets.extend(item_natural_snap_targets_for_item(project, &track, &item));
+                let marker_source = match item {
+                    ItemRef::Video(v) => {
+                        Some((v.start, v.end, v.time_offset, v.playback_speed, &v.markers))
+                    }
+                    ItemRef::Audio(a) => {
+                        Some((a.start, a.end, a.time_offset, a.playback_speed, &a.markers))
+                    }
+                    _ => None,
+                };
+                if let Some((start, end, offset, speed, markers)) = marker_source {
+                    for m in markers {
+                        if let Some(at) = crate::project::clip_marker_timeline_time(
+                            start, end, offset, speed, m.at,
+                        ) && let Some(tl) = project.sequence_time_to_timeline(&track, at)
+                        {
+                            targets.push(tl);
+                        }
+                    }
+                }
                 targets
             }
         }
@@ -67,6 +86,7 @@ pub struct Request<'a> {
 struct DragCacheKey {
     revision: u64,
     mode: u8,
+    duplicate: bool,
     items: Vec<uuid::Uuid>,
 }
 
@@ -116,6 +136,7 @@ pub fn update(
             cache.drag_key = Some(DragCacheKey {
                 revision,
                 mode: 0,
+                duplicate: false,
                 items: Vec::new(),
             });
             drag_changed = true;
@@ -133,6 +154,7 @@ pub fn update(
                 })
                 .collect()
         };
+        let duplicate = request.dragged_group.is_some_and(|g| g.duplicate);
         let (mode, origin, is_move, is_end, items): (u8, Time, bool, bool, Vec<_>) =
             if let Some(group) = request.dragged_group {
                 (
@@ -159,6 +181,7 @@ pub fn update(
         let drag_key = DragCacheKey {
             revision,
             mode,
+            duplicate,
             items: ids,
         };
         if cache.drag_key.as_ref() != Some(&drag_key) {
@@ -205,12 +228,12 @@ pub fn update(
         }
     };
 
-    let ignored_changed = if let Some(key) = &cache.drag_key {
-        key.items.len() != cache.ignored.len()
-            || key.items.iter().any(|id| !cache.ignored.contains(id))
-    } else {
-        !cache.ignored.is_empty()
+    let ignored_items: &[uuid::Uuid] = match &cache.drag_key {
+        Some(key) if !key.duplicate => &key.items,
+        _ => &[],
     };
+    let ignored_changed = ignored_items.len() != cache.ignored.len()
+        || ignored_items.iter().any(|id| !cache.ignored.contains(id));
 
     let source_revision = shrimply_project_document::source_events::revision();
     let mut rebuilt = false;
@@ -223,9 +246,7 @@ pub fn update(
         cache.revision = Some(revision);
         cache.source_revision = source_revision;
         cache.ignored.clear();
-        if let Some(key) = &cache.drag_key {
-            cache.ignored.extend(key.items.iter().copied());
-        }
+        cache.ignored.extend(ignored_items.iter().copied());
         let mut snappables = vec![TimelineSnappable::Globals {
             duration: project.duration(),
             beats: cache.beats.clone(),

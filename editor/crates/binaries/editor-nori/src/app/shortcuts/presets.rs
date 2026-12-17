@@ -1,6 +1,7 @@
 use super::{overlay, settings::validate_overlay};
 use crate::app::{
-    Action, App, Choice, Command, Dialog, MenuAnchor, preferences::shortcuts::Shortcuts,
+    Action, App, Choice, Command, Dialog, MenuAnchor,
+    preferences::shortcuts::{ShortcutOverride, Shortcuts},
     settings::Page,
 };
 use shrimply_i18n::text;
@@ -20,7 +21,10 @@ static PRESETS: LazyLock<Box<[(&str, Shortcuts)]>> = LazyLock::new(|| {
 
 fn parse(source: &str) -> Result<Shortcuts, String> {
     let mut next = Shortcuts {
-        overrides: overlay::decode(source)?,
+        overrides: overlay::decode(source)?
+            .into_iter()
+            .map(|(id, chords)| (id, ShortcutOverride(chords)))
+            .collect(),
     };
     validate_overlay(&mut next)?;
     Ok(next)
@@ -74,7 +78,7 @@ impl App {
         let bindings = current
             .overrides
             .into_iter()
-            .map(|(id, chord)| (id, chord.unwrap_or_default()))
+            .map(|(id, chords)| (id, overlay::BindingValue::from(chords.0)))
             .collect();
         toml::to_string(&overlay::Overlay { bindings }).map_err(|e| e.to_string())
     }

@@ -217,37 +217,62 @@ fn step(state: &mut WorkerState, shared: &OutputState) -> Result<Option<Duration
             let fill_until = cursor.saturating_add(lookahead).min(playback_end);
             let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
             let chunk_frames = frames_for_ms(state.sample_rate, CHUNK_MS);
+            let reverse = shrimply_project_document::project::playback_speed_is_negative(*speed);
+            let abs_speed = speed.abs();
             let behind = cursor.saturating_sub(*next_output_frame);
             if behind >= chunk_frames as u64 || (behind > 0 && state.tempo.is_none()) {
                 let offset = cursor.saturating_sub(transport.start_frame) as usize;
-                *next_timeline_frame = transport
-                    .start_frame
-                    .saturating_add(scaled_frame_count(offset, *speed) as u64);
+                let scaled = scaled_frame_count(offset, abs_speed) as u64;
+                *next_timeline_frame = if reverse {
+                    transport.start_frame.saturating_sub(scaled)
+                } else {
+                    transport.start_frame.saturating_add(scaled)
+                };
                 *next_output_frame = cursor;
                 state.tempo = None;
             }
-            if *next_output_frame >= fill_until || *next_timeline_frame >= duration_frames {
+            let exhausted = if reverse {
+                *next_timeline_frame == 0
+            } else {
+                *next_timeline_frame >= duration_frames
+            };
+            if *next_output_frame >= fill_until || exhausted {
                 return Ok(Some(Duration::from_millis(IDLE_WAIT_MS)));
             }
 
             let frames = chunk_frames.min(fill_until.saturating_sub(*next_output_frame) as usize);
-            let timeline_frames = scaled_frame_count(frames, *speed)
-                .min(duration_frames.saturating_sub(*next_timeline_frame) as usize);
-            let next_timeline = next_timeline_frame.saturating_add(timeline_frames as u64);
-            let at_end = next_timeline == duration_frames;
-            let source = streaming::mix_project_range_result(
+            let (mix_start, timeline_frames, next_timeline, at_end) = if reverse {
+                let timeline_frames =
+                    scaled_frame_count(frames, abs_speed).min(*next_timeline_frame as usize);
+                let mix_start = next_timeline_frame.saturating_sub(timeline_frames as u64);
+                (mix_start, timeline_frames, mix_start, mix_start == 0)
+            } else {
+                let timeline_frames = scaled_frame_count(frames, abs_speed)
+                    .min(duration_frames.saturating_sub(*next_timeline_frame) as usize);
+                let next_timeline = next_timeline_frame.saturating_add(timeline_frames as u64);
+                (
+                    *next_timeline_frame,
+                    timeline_frames,
+                    next_timeline,
+                    next_timeline == duration_frames,
+                )
+            };
+            let mut source = streaming::mix_project_range_result(
                 &state.project,
                 &mut state.sessions,
-                *next_timeline_frame,
+                mix_start,
                 timeline_frames,
                 state.sample_rate,
                 &mut state.scratch,
             )?;
-            let mut samples = if *speed == default_playback_speed() {
+            if reverse {
+                streaming::reverse_stereo_frames(&mut source);
+            }
+            let mut samples = if abs_speed == default_playback_speed() {
                 source
             } else {
                 if state.tempo.is_none() {
-                    state.tempo = Some(streaming::TempoFilter::new(*speed, state.sample_rate)?);
+                    state.tempo = Some(streaming::TempoFilter::new(abs_speed, state.sample_rate)?);
                 }
                 state.tempo.as_mut().unwrap().process(&source, at_end)?
             };

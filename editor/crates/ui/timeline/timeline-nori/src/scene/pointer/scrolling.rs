@@ -11,6 +11,7 @@ pub(super) fn handle_scroll(
     unit: ScrollUnit,
     viewport: TrackViewport,
     frame_step_seconds: f64,
+    scroll_scale: f64,
 ) -> Option<(TimelineOverscrollEdge, f64)> {
     if delta.x.abs().max(delta.y.abs()) <= f32::EPSILON {
         return None;
@@ -37,7 +38,7 @@ pub(super) fn handle_scroll(
         return None;
     }
     let [dx, dy] = delta.to_array().map(f64::from);
-    let target = view.scroll_seconds + dx * view.seconds_per_pixel;
+    let target = view.scroll_seconds + dx * scroll_scale * view.seconds_per_pixel;
     let max_scroll = crate::math::max_horizontal_scroll_seconds(
         viewport.duration_seconds,
         viewport.timeline_width,

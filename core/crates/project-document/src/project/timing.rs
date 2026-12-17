@@ -582,3 +582,19 @@ fn repeat_span_time(
         RepeatStrategy::Empty => None,
     }
 }
+
+/// Project a source-time `ClipMarker` position onto the clip's timeline span `[start, end]`.
+pub fn clip_marker_timeline_time(
+    start: Time,
+    end: Time,
+    time_offset: Time,
+    playback_speed: Fraction,
+    marker_at: Time,
+) -> Option<Time> {
+    if playback_speed_is_zero(playback_speed) || start >= end {
+        return None;
+    }
+    let offset = unscaled_time_delta(marker_at.signed_sub(time_offset), playback_speed);
+    let at = start.saturating_add(offset);
+    (at >= start && at <= end).then_some(at)
+}

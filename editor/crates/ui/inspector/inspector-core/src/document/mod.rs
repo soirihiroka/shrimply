@@ -54,6 +54,14 @@ pub enum BasicInspectorAction {
     CopyModifier {
         id: uuid::Uuid,
     },
+    ClearKeyframes {
+        modifier_id: Option<uuid::Uuid>,
+    },
+    ResetTransformAtPlayhead,
+    SaveModifierPreset {
+        id: uuid::Uuid,
+    },
+    SaveTransformPreset,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +198,10 @@ impl crate::InspectorController {
         if value == "__paste__" {
             return self.paste_modifiers(target).map(|_| ());
         }
+        if let Some(id_str) = value.strip_prefix("__preset__:") {
+            let id = uuid::Uuid::parse_str(id_str).map_err(|_| "Invalid preset identifier")?;
+            return self.apply_effect_preset(target, id);
+        }
         self.edit_modifier(target, ModifierOp::Add(value))
     }
 
@@ -204,6 +216,29 @@ impl crate::InspectorController {
                 let name = self.copy_modifier(target, *id)?;
                 return Ok(Some(shrimply_i18n::text_args(
                     "%{name} copied",
+                    &[("name", name)],
+                )));
+            }
+            ClearKeyframes { modifier_id } => {
+                return Ok(self
+                    .clear_card_keyframes(target, *modifier_id)?
+                    .then(|| shrimply_i18n::text("Keyframes cleared").into_owned()));
+            }
+            ResetTransformAtPlayhead => {
+                self.reset_transform_at_playhead(target)?;
+                return Ok(None);
+            }
+            SaveModifierPreset { id } => {
+                let name = self.save_modifier_preset(target, *id)?;
+                return Ok(Some(shrimply_i18n::text_args(
+                    "Saved preset: %{name}",
+                    &[("name", name)],
+                )));
+            }
+            SaveTransformPreset => {
+                let name = self.save_transform_preset(target)?;
+                return Ok(Some(shrimply_i18n::text_args(
+                    "Saved preset: %{name}",
                     &[("name", name)],
                 )));
             }
@@ -714,5 +749,219 @@ fn control_commit(control: &InspectorControl) -> InspectorCommit<'_> {
         InspectorCommit::Deferred
     } else {
         InspectorCommit::Coalesced(&control.commit_name)
+    }
+}
+
+impl crate::InspectorController {
+    fn clear_card_keyframes(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: Option<uuid::Uuid>,
+    ) -> Result<bool, String> {
+        use shrimply_property_model::timeline_value::VisitTimelines;
+        let InspectorTarget::Item(address) = target else {
+            return Err("No clip is selected".into());
+        };
+        let playhead = player_state::current_time(&self.player_state);
+        let mut project = self.project.borrow_mut();
+        let local_time = project
+            .keyframe_time(address, playhead)
+            .unwrap_or(Time::ZERO);
+        let (changed, is_audio) = match address.kind() {
+            shrimply_project_document::project::ItemKind::Video => {
+                let item = project
+                    .video_item_mut(address)
+                    .ok_or("Video clip is no longer available")?;
+                let changed = match modifier_id {
+                    Some(id) => item
+                        .modifiers
+                        .iter_mut()
+                        .find(|m| m.id == id)
+                        .ok_or("Modifier is no longer available")?
+                        .clear_keyframes_at(local_time),
+                    None => item.transform.clear_keyframes_at(local_time),
+                };
+                (changed, false)
+            }
+            shrimply_project_document::project::ItemKind::Audio => {
+                let id = modifier_id.ok_or("Modifier is required for audio clips")?;
+                let item = project
+                    .audio_item_mut(address)
+                    .ok_or("Audio clip is no longer available")?;
+                let changed = item
+                    .modifiers
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .ok_or("Modifier is no longer available")?
+                    .clear_keyframes_at(local_time);
+                (changed, true)
+            }
+            _ => return Err("Keyframes are unavailable for this item".into()),
+        };
+        if !changed {
+            return Ok(false);
+        }
+        shrimply_project_document::project::commit_edit(&project, "clear-card-keyframes");
+        drop(project);
+        player_state::refresh_project(
+            &self.player_state,
+            player_state::ProjectChange {
+                video: !is_audio,
+                audio: is_audio,
+                audio_waveforms: is_audio,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(true)
+    }
+
+    fn unique_preset_name(
+        existing: &[shrimply_property_transfer::EffectPreset],
+        base: &str,
+    ) -> String {
+        if !existing.iter().any(|p| p.name == base) {
+            return base.to_owned();
+        }
+        for n in 2.. {
+            let candidate = format!("{base} {n}");
+            if !existing.iter().any(|p| p.name == candidate) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
+    fn save_preset_entry(
+        &self,
+        preset: shrimply_property_transfer::EffectPreset,
+    ) -> Result<String, String> {
+        let store = self
+            .preferences
+            .as_ref()
+            .ok_or("Preset storage is unavailable")?;
+        let raw = shrimply_editor_state::preferences::snapshot(store).effect_presets_json;
+        let mut presets = shrimply_property_transfer::load_presets(&raw);
+        let name = Self::unique_preset_name(&presets, &preset.name);
+        let mut preset = preset;
+        preset.name = name.clone();
+        presets.push(preset);
+        let encoded = shrimply_property_transfer::encode_presets(&presets);
+        shrimply_editor_state::preferences::set_effect_presets_json(store, &encoded);
+        player_state::refresh_project(
+            &self.player_state,
+            player_state::ProjectChange {
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(name)
+    }
+
+    fn save_modifier_preset(
+        &self,
+        target: &InspectorTarget,
+        id: uuid::Uuid,
+    ) -> Result<String, String> {
+        use shrimply_property_model::modifier_model::ModifierModel;
+        let InspectorTarget::Item(address) = target else {
+            return Err("No clip is selected".into());
+        };
+        let project = self.project.borrow();
+        let preset = match address.kind() {
+            shrimply_project_document::project::ItemKind::Video => {
+                let item = project
+                    .video_item(address)
+                    .ok_or("Video clip is no longer available")?;
+                let modifier = item
+                    .modifiers
+                    .iter()
+                    .find(|m| m.id == id)
+                    .ok_or("Modifier is no longer available")?;
+                shrimply_property_transfer::EffectPreset::from_visual_modifiers(
+                    modifier.effect.display_name().to_owned(),
+                    vec![modifier.clone()],
+                )
+            }
+            shrimply_project_document::project::ItemKind::Audio => {
+                let item = project
+                    .audio_item(address)
+                    .ok_or("Audio clip is no longer available")?;
+                let modifier = item
+                    .modifiers
+                    .iter()
+                    .find(|m| m.id == id)
+                    .ok_or("Modifier is no longer available")?;
+                shrimply_property_transfer::EffectPreset::from_audio_modifiers(
+                    modifier.effect.display_name().to_owned(),
+                    vec![modifier.clone()],
+                )
+            }
+            _ => return Err("Modifiers are unavailable for this item".into()),
+        };
+        drop(project);
+        self.save_preset_entry(preset)
+    }
+
+    fn save_transform_preset(&self, target: &InspectorTarget) -> Result<String, String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("No video clip is selected".into());
+        };
+        let project = self.project.borrow();
+        let item = project
+            .video_item(address)
+            .ok_or("Video clip is no longer available")?;
+        let preset = shrimply_property_transfer::EffectPreset::from_transform(
+            "Transform".to_owned(),
+            item.transform.clone(),
+            Some(item.compositing.clone()),
+        );
+        drop(project);
+        self.save_preset_entry(preset)
+    }
+
+    fn apply_effect_preset(
+        &self,
+        target: &InspectorTarget,
+        preset_id: uuid::Uuid,
+    ) -> Result<(), String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("No clip is selected".into());
+        };
+        let store = self
+            .preferences
+            .as_ref()
+            .ok_or("Preset storage is unavailable")?;
+        let raw = shrimply_editor_state::preferences::snapshot(store).effect_presets_json;
+        let preset = shrimply_property_transfer::load_presets(&raw)
+            .into_iter()
+            .find(|p| p.id == preset_id)
+            .ok_or("Preset is no longer available")?;
+        let playhead = player_state::current_time(&self.player_state);
+        let mut project = self.project.borrow_mut();
+        let anchor = project.keyframe_time(address, playhead);
+        let res = shrimply_property_transfer::apply_preset(
+            &mut project,
+            std::slice::from_ref(address),
+            &preset,
+            anchor,
+        );
+        if !res.changed {
+            return Err("Preset does not apply to this clip".into());
+        }
+        shrimply_project_document::project::commit_edit(&project, "apply-effect-preset");
+        drop(project);
+        player_state::refresh_project(
+            &self.player_state,
+            player_state::ProjectChange {
+                video: res.video,
+                audio: res.audio,
+                audio_waveforms: res.audio_waveforms,
+                audio_beats: res.audio_beats,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 }

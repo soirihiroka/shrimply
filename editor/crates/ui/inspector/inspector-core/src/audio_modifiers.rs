@@ -21,6 +21,53 @@ pub(crate) fn audio_modifier_section(
         #[cfg(target_arch = "wasm32")]
         AudioModifierEffect::Cache(_) => InspectorSection::default(),
         effect => {
+            let mut section = InspectorSection::default();
+            match effect {
+                AudioModifierEffect::ParametricEq(eq) => {
+                    let t = runtime.local_time;
+                    let vals = [
+                        eq.hp_freq_hz.value_at(t),
+                        eq.hp_q.value_at(t),
+                        eq.low_freq_hz.value_at(t),
+                        eq.low_gain_db.value_at(t),
+                        eq.low_q.value_at(t),
+                        eq.low_mid_freq_hz.value_at(t),
+                        eq.low_mid_gain_db.value_at(t),
+                        eq.low_mid_q.value_at(t),
+                        eq.high_mid_freq_hz.value_at(t),
+                        eq.high_mid_gain_db.value_at(t),
+                        eq.high_mid_q.value_at(t),
+                        eq.high_freq_hz.value_at(t),
+                        eq.high_gain_db.value_at(t),
+                        eq.high_q.value_at(t),
+                    ];
+                    section.add(
+                        crate::InspectorControl::new(
+                            crate::ControlKind::ParametricEq,
+                            format!("/modifiers/{index}/effect/config"),
+                            "Frequency Response",
+                        )
+                        .components(vals.into_iter().map(|v| v.to_string()).collect()),
+                    );
+                }
+                AudioModifierEffect::LoudnessNormalize(_) => {
+                    section.add(
+                        crate::InspectorControl::new(
+                            crate::ControlKind::Action,
+                            format!("/modifiers/{index}/effect/config/measure_loudness"),
+                            "Integrated loudness",
+                        )
+                        .subtitle("ITU-R BS.1770-4 / EBU R128")
+                        .value("Measure")
+                        .action(
+                            crate::InspectorControlAction::MeasureLoudness {
+                                modifier_id: modifier.id,
+                            },
+                        ),
+                    );
+                }
+                _ => {}
+            }
             let mut b = crate::present::SectionBuilder::new(
                 format!("/modifiers/{index}/effect/config"),
                 runtime,
@@ -28,7 +75,10 @@ pub(crate) fn audio_modifier_section(
             .commits("audio-modifier-value", "", "")
             .scalar_width(0);
             b.params(&effect.params());
-            b.finish(None)
+            for control in b.finish(None).controls {
+                section.add(control);
+            }
+            section
         }
     };
     section.set_target(modifier.id);

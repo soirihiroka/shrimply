@@ -317,6 +317,7 @@ impl Importer<'_> {
                     source_duration: Some(source_duration),
                     ..MediaClip::new(path, range)
                 };
+                let markers = parse_otio_markers(clip, reference_start)?;
                 Ok(Some(match kind {
                     MediaTrackKind::Video => {
                         let mut item = media.video(self.canvas_size);
@@ -324,9 +325,14 @@ impl Importer<'_> {
                             item.playback_fps =
                                 rational_rate(&reference["available_range"]["duration"]["rate"])?;
                         }
+                        item.markers = markers;
                         Item::Video(Box::new(item))
                     }
-                    MediaTrackKind::Audio => Item::Audio(Box::new(media.audio())),
+                    MediaTrackKind::Audio => {
+                        let mut item = media.audio();
+                        item.markers = markers;
+                        Item::Audio(Box::new(item))
+                    }
                 }))
             }
             Some("GeneratorReference.1") if kind == MediaTrackKind::Video => {
@@ -429,9 +435,10 @@ impl Importer<'_> {
                 item_name(node)
             ));
         }
-        if node["markers"]
-            .as_array()
-            .is_some_and(|marks| !marks.is_empty())
+        if !(external && node["OTIO_SCHEMA"].as_str() == Some("Clip.2"))
+            && node["markers"]
+                .as_array()
+                .is_some_and(|marks| !marks.is_empty())
         {
             self.warnings.insert(format!(
                 "{} contains OTIO markers that were omitted",
@@ -656,4 +663,48 @@ fn children(node: &Value) -> Result<&[Value], String> {
         .as_array()
         .map(Vec::as_slice)
         .ok_or_else(|| format!("{} is missing its children", item_name(node)))
+}
+
+fn parse_otio_markers(
+    clip: &Value,
+    reference_start: Time,
+) -> Result<Vec<shrimply_project_document::project::ClipMarker>, String> {
+    use shrimply_project_document::project::{ClipMarker, CommentColor};
+    let Some(list) = clip["markers"].as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for entry in list {
+        let Some(range) = range_field(entry, "marked_range")? else {
+            continue;
+        };
+        let at = range.start.signed_sub(reference_start).max(Time::ZERO);
+        let duration = range_duration(&range);
+        let name = entry["name"].as_str().unwrap_or("");
+        let comment = entry["comment"].as_str().unwrap_or("");
+        let text = match (name.is_empty(), comment.is_empty()) {
+            (false, false) => format!("{name}: {comment}"),
+            (false, true) => name.to_owned(),
+            (true, false) => comment.to_owned(),
+            (true, true) => String::new(),
+        };
+        let color = match entry["color"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "RED" | "PINK" => CommentColor::Red,
+            "ORANGE" => CommentColor::Orange,
+            "GREEN" => CommentColor::Green,
+            "BLUE" | "CYAN" => CommentColor::Blue,
+            "PURPLE" | "MAGENTA" => CommentColor::Purple,
+            _ => CommentColor::Yellow,
+        };
+        let mut marker = ClipMarker::new(at, text);
+        marker.duration = duration;
+        marker.color = color;
+        out.push(marker);
+    }
+    Ok(out)
 }

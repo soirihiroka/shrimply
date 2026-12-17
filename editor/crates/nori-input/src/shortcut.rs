@@ -54,7 +54,11 @@ impl Chord {
         if event.state == KeyState::Released {
             return None;
         }
-        Self::new(event.key, event.modifiers)
+        let key = match event.physical_digit {
+            Some(d @ 0..=9) if event.modifiers.shift => Key::Character((b'0' + d) as char),
+            _ => event.key,
+        };
+        Self::new(key, event.modifiers)
     }
 
     pub fn new(key: Key, mut modifiers: Modifiers) -> Option<Self> {
@@ -258,10 +262,10 @@ impl<C: Copy + AsRef<str>, S: Copy, A, W> Registry<C, S, A, W> {
         Some(self.0[i])
     }
 
-    pub fn keymap(
+    pub fn keymap<O: AsRef<[String]>>(
         &self,
         style: ShortcutStyle,
-        overrides: &std::collections::BTreeMap<String, Option<String>>,
+        overrides: &std::collections::BTreeMap<String, O>,
     ) -> Keymap<C, S> {
         self.0
             .iter()
@@ -271,8 +275,9 @@ impl<C: Copy + AsRef<str>, S: Copy, A, W> Registry<C, S, A, W> {
                 let keys = defaults.filter(|_| custom.is_none()).unwrap_or_default();
                 let assigned = defaults
                     .and(custom)
-                    .and_then(Option::as_deref)
-                    .and_then(|key| key.parse().ok());
+                    .into_iter()
+                    .flat_map(|list| list.as_ref().iter())
+                    .filter_map(|key| key.parse().ok());
                 keys.iter()
                     .map(|key| key.parse().expect("valid default shortcut"))
                     .chain(assigned)

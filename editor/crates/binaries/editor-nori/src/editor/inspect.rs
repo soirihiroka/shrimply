@@ -175,7 +175,9 @@ impl Inspection {
         if redraw {
             player_state::tick(&self.state);
             let state = player_state::snapshot(&self.state);
-            if state.position >= state.duration {
+            if !project::playback_speed_is_negative(state.playback_speed)
+                && state.position >= state.duration
+            {
                 player_state::set_playing(&self.state, false);
                 player_state::seek_step(&self.state, state.duration);
             }

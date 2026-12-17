@@ -603,7 +603,7 @@ mod desktop {
                     self.inner.displayed_position.get(),
                     scaled_time_delta(
                         self.inner.project.borrow().frame_step(),
-                        player.playback_speed,
+                        player.playback_speed.abs(),
                     ),
                 );
             if !update.running || !self.inner.visible.get() {

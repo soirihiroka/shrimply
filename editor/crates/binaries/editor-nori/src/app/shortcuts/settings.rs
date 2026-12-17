@@ -1,6 +1,9 @@
 use super::{Entry, REGISTRY, Scope, ShortcutStyle, presets};
 use nori::input::{Key, shortcut::Chord};
-use shrimply_editor_state::preferences::{self, shortcuts::Shortcuts};
+use shrimply_editor_state::preferences::{
+    self,
+    shortcuts::{ShortcutOverride, Shortcuts},
+};
 use shrimply_i18n::{text, text_args};
 
 pub(in crate::app) fn snapshot(
@@ -115,14 +118,16 @@ pub(in crate::app) fn apply_to_keymap(
             key,
             chord: Some(chord),
         } => {
-            next.overrides.insert(key.clone(), Some(chord.clone()));
+            next.overrides
+                .insert(key.clone(), ShortcutOverride::single(chord.clone()));
             key
         }
         S::Set { chord: None, .. } => {
             return Err(text("Press a supported key combination.").into_owned());
         }
         S::Clear(key) => {
-            next.overrides.insert(key.clone(), None);
+            next.overrides
+                .insert(key.clone(), ShortcutOverride::empty());
             key
         }
         S::Reset(key) => {
@@ -157,23 +162,27 @@ fn validate(next: &mut Shortcuts, entries: &[&Entry]) -> Result<(), String> {
         let Some(value) = next.overrides.get(cmd.command.0) else {
             continue;
         };
-        let chord = value
-            .as_deref()
-            .map(str::parse::<Chord>)
-            .transpose()
+        let chords: Vec<Chord> = value
+            .as_ref()
+            .iter()
+            .map(|k| k.parse::<Chord>())
+            .collect::<Result<_, _>>()
             .map_err(|_| text("Press a supported key combination.").into_owned())?;
         if ShortcutStyle::ALL
             .into_iter()
             .filter_map(cmd.defaults)
-            .all(|keys| match chord {
-                None => keys.is_empty(),
-                Some(c) => matches!(keys, [key] if key.parse() == Ok(c)),
+            .all(|keys| {
+                keys.len() == chords.len()
+                    && keys
+                        .iter()
+                        .zip(&chords)
+                        .all(|(default, &chord)| default.parse() == Ok(chord))
             })
         {
             next.overrides.remove(cmd.command.0);
             continue;
         }
-        if let Some(chord) = chord {
+        for chord in chords {
             validate_chord(cmd, chord)?;
         }
     }

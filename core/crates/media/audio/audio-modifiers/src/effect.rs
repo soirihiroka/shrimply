@@ -6,8 +6,9 @@ use crate::dsp::AudioDsp;
 use crate::{
     BitcrusherModifier, CacheModifier, ChorusModifier, CloseUpModifier, CompressorModifier,
     DenoiseModifier, DistortionModifier, EchoModifier, EqualizerModifier, FilterModifier,
-    GainModifier, LimiterModifier, NoiseGateModifier, PanModifier, PitchModifier, ReverbModifier,
-    StereoWidthModifier, TremoloModifier, VoiceChangeModifier, VoiceColorModifier,
+    GainModifier, LimiterModifier, LoudnessNormalizeModifier, NoiseGateModifier, PanModifier,
+    ParametricEqModifier, PitchModifier, ReverbModifier, StereoWidthModifier, TremoloModifier,
+    VoiceChangeModifier, VoiceColorModifier,
 };
 
 macro_rules! define_audio_effects {
@@ -95,6 +96,8 @@ define_audio_effects! {
     Pitch(Box<PitchModifier>) => "Audio effect / Pitch",
     Denoise(Box<DenoiseModifier>) => "Audio effect / Denoise",
     Equalizer(Box<EqualizerModifier>) => "Audio effect / Equalizer",
+    ParametricEq(Box<ParametricEqModifier>) => "Audio effect / Parametric EQ",
+    LoudnessNormalize(Box<LoudnessNormalizeModifier>) => "Audio effect / Loudness normalize",
     Filter(Box<FilterModifier>) => "Audio effect / Filter",
     NoiseGate(Box<NoiseGateModifier>) => "Audio effect / Noise gate",
     StereoWidth(StereoWidthModifier) => "Audio effect / Stereo width",

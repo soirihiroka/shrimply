@@ -7,9 +7,56 @@ use shrimply_i18n::{text, text_args};
 
 const SETTINGS_KEY: &str = "keyboard_shortcuts";
 
+/// Stored shortcut override: `null` (cleared), a single chord string, or multiple chords.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutOverride(pub Vec<String>);
+
+impl ShortcutOverride {
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn single(chord: String) -> Self {
+        Self(vec![chord])
+    }
+}
+
+impl AsRef<[String]> for ShortcutOverride {
+    fn as_ref(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl serde::Serialize for ShortcutOverride {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_slice() {
+            [] => serializer.serialize_none(),
+            [single] => serializer.serialize_str(single),
+            many => many.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ShortcutOverride {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Single(String),
+            Multiple(Vec<String>),
+        }
+        Ok(match Option::<Raw>::deserialize(deserializer)? {
+            None => Self::empty(),
+            Some(Raw::Single(chord)) if chord.is_empty() => Self::empty(),
+            Some(Raw::Single(chord)) => Self::single(chord),
+            Some(Raw::Multiple(chords)) => Self(chords),
+        })
+    }
+}
+
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Shortcuts {
-    pub overrides: BTreeMap<String, Option<String>>,
+    pub overrides: BTreeMap<String, ShortcutOverride>,
 }
 
 impl Shortcuts {
@@ -17,7 +64,7 @@ impl Shortcuts {
         let overrides = conn
             .and_then(|conn| {
                 let raw = read_string_or_default(conn, SETTINGS_KEY, "{}", |v| {
-                    serde_json::from_str::<BTreeMap<String, Option<String>>>(v).is_ok()
+                    serde_json::from_str::<BTreeMap<String, ShortcutOverride>>(v).is_ok()
                 });
                 serde_json::from_str(&raw).ok()
             })

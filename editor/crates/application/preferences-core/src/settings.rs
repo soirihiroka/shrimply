@@ -16,8 +16,9 @@ use shrimply_compute_client::{ServerStatus, set_compute_device as select_compute
 use shrimply_i18n::{text, text_args};
 
 use crate::{
-    self as preferences, GPU_MEMORY_SCALE, PreferenceId as Id, PreferencePage,
-    PreviewDownsampleMethod, PreviewUpsampleMethod, SharedPreferences, VISUAL_DURATION_SCALE,
+    self as preferences, AUDIO_TRANSITION_DURATION_SCALE, GPU_MEMORY_SCALE, PlayheadFollowMode,
+    PreferenceId as Id, PreferencePage, PreviewDownsampleMethod, PreviewUpsampleMethod,
+    SharedPreferences, VISUAL_DURATION_SCALE,
     remote::{
         ControlKind, FormField, FormSpec, FormSubmit, FormTarget, SearchResult, ServerCommand,
         ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
@@ -619,6 +620,12 @@ impl Preferences {
                     Id::PreviewVideoRecording => {
                         preferences::set_preview_video_recording(store, value)
                     }
+                    Id::TimelineSelectionFollowsPlayhead => {
+                        preferences::set_timeline_selection_follows_playhead(store, value)
+                    }
+                    Id::TimelineScrubStopsPlayback => {
+                        preferences::set_timeline_scrub_stops_playback(store, value)
+                    }
                     _ => return Err("Preference value has the wrong type".into()),
                 }
             }
@@ -777,6 +784,19 @@ fn apply_integer_pref(store: &SharedPreferences, id: Id, v: i64) -> Result<(), S
             },
         ),
         Id::TimelineSnapRadius => preferences::set_timeline_snap_radius_px(store, v.max(0) as u32),
+        Id::TimelineScrollSpeed => {
+            preferences::set_timeline_scroll_speed_pct(store, v.max(0) as u32)
+        }
+        Id::TimelinePlayheadFollow => preferences::set_timeline_playhead_follow(
+            store,
+            PlayheadFollowMode::from_index(v).ok_or("Unknown playhead follow mode")?,
+        ),
+        Id::DefaultAudioTransitionDuration => preferences::set_default_audio_transition_duration(
+            store,
+            Time {
+                seconds: Fraction::new_raw(v.max(1) as u64, AUDIO_TRANSITION_DURATION_SCALE as u64),
+            },
+        ),
         Id::PreviewPadding => preferences::set_preview_padding_px(store, v.max(0) as u32),
         Id::PreviewShadowSize => preferences::set_preview_shadow_size_px(store, v.max(0) as u32),
         Id::PreviewUpsampleMethod => preferences::set_preview_upsample_method(

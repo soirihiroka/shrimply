@@ -26,9 +26,9 @@ impl<'a> TrackDrawInput<'a> {
             key.kind,
             key.track_index,
             key.item_index,
-        ) || self
-            .resize_drag
-            .is_some_and(|resize| resize.items.iter().any(|item| item.key == key))
+        ) || self.resize_drag.is_some_and(|resize| {
+            !(resize.ripple && resize.valid) && resize.items.iter().any(|item| item.key == key)
+        })
     }
 
     pub(super) fn push_clip_transition(

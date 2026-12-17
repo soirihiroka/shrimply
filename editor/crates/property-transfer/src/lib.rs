@@ -1,3 +1,6 @@
+pub mod presets;
+pub use presets::{EffectPreset, PresetPayload, apply_preset, encode_presets, load_presets};
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -378,7 +381,7 @@ fn adapt_source_properties(source: &VideoItem, target: &mut VideoItem) {
     }
 }
 
-fn adapt_visual_modifiers(
+pub(crate) fn adapt_visual_modifiers(
     initial: ModifierState,
     source: &[VisualModifier],
 ) -> Vec<VisualModifier> {
@@ -401,7 +404,7 @@ fn adapt_visual_modifiers(
         .collect()
 }
 
-fn freshen_ids<T: Clone>(item: &mut T, ensure: impl Fn(&mut T, &mut HashSet<Uuid>)) {
+pub(crate) fn freshen_ids<T: Clone>(item: &mut T, ensure: impl Fn(&mut T, &mut HashSet<Uuid>)) {
     let mut seen = HashSet::new();
     ensure(&mut item.clone(), &mut seen);
     ensure(item, &mut seen);

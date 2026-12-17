@@ -172,11 +172,18 @@ pub(super) fn on_scroll(
         }
     }
     runtime.cancel_scrollbars();
+    let scroll_scale = f64::from(
+        runtime
+            .preferences
+            .snapshot
+            .with(|p| p.timeline_scroll_speed_pct),
+    ) / 100.0;
     if runtime.scroll.elastic() {
         if !is_zoom_scroll(input, unit) && !runtime.pointer.any_down() {
+            let scaled = Vec2::new(delta.x * scroll_scale as f32, delta.y);
             runtime
                 .scroll
-                .pan(&mut runtime.view, viewport, delta, source);
+                .pan(&mut runtime.view, viewport, scaled, source);
             return;
         }
         runtime.scroll.cancel_edges();
@@ -189,6 +196,7 @@ pub(super) fn on_scroll(
         unit,
         viewport,
         frame_step_seconds,
+        scroll_scale,
     );
     if !runtime.scroll.elastic() {
         TimelineOverscroll::update(&mut runtime.scroll.overscroll, edge);
@@ -338,4 +346,41 @@ fn insert_caption_on_double_click(runtime: &Scene, pos: Vec2) -> Option<(ItemKey
     let duration = project_state.duration();
     crate::project::commit_edit(&project_state, "create-text-item-on-double-click");
     Some((item_key, duration))
+}
+
+impl Scene {
+    pub fn set_modifiers(&mut self, modifiers: nori::input::Modifiers) {
+        if self.pointer.modifiers == modifiers {
+            return;
+        }
+        self.pointer.modifiers = modifiers;
+        if self.view.drag_mode == DragMode::None {
+            return;
+        }
+        let project_rc = self.project.clone();
+        let project = project_rc.borrow();
+        let playhead = player_state::current_time(&self.player);
+        if let Some(group) = self.drags.dragged_group.as_mut() {
+            group.duplicate = modifiers.alt;
+        }
+        if let Some(resize) = self.drags.resize_drag.as_mut() {
+            resize.ripple = modifiers.primary();
+        }
+        self.update_snapping(&project, playhead);
+        if let Some(position) = self.pointer.position {
+            if self.view.drag_mode == DragMode::Seek {
+                let view = self.presented_view();
+                let pos_time = crate::math::time_at_x(view, f64::from(position.x));
+                self.pending.seek = Some(
+                    self.snap_repository
+                        .snap_seek(pos_time)
+                        .unwrap_or(pos_time)
+                        .snapped(project.frame_step()),
+                );
+            } else if self.view.drag_moved || self.view.drag_mode == DragMode::ResizeItem {
+                dragging::update(self, &project, position.as_dvec2());
+            }
+        }
+        self.media_refresh.redraw.set(true);
+    }
 }

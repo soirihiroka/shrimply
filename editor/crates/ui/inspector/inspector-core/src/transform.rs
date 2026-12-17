@@ -127,18 +127,39 @@ pub(crate) fn card(
             shrimply_project_evaluation::resolve_item_base_transform(project, item, position)
         })
         .unwrap_or_else(|| item.transform.fallback());
-    Some(
-        InspectorItem::new(
-            "transform",
-            "Transform",
-            section(&item.transform, display, runtime),
-        )
-        .reset_video_field(
-            "/transform",
-            crate::present::json(&item.natural_transform(project.canvas_size)),
-            "reset-transform",
-        ),
+    let mut card = InspectorItem::new(
+        "transform",
+        "Transform",
+        section(&item.transform, display, runtime),
     )
+    .reset_video_field(
+        "/transform",
+        crate::present::json(&item.natural_transform(project.canvas_size)),
+        "reset-transform",
+    );
+    let keyframed =
+        shrimply_property_model::timeline_value::VisitTimelines::has_keyframes(&item.transform);
+    if keyframed {
+        card.actions.push(crate::item::HeaderAction {
+            icon: "view-refresh-symbolic",
+            tooltip: "Reset value at playhead",
+            sensitive: true,
+            activate: crate::BasicInspectorAction::ResetTransformAtPlayhead,
+        });
+        card.actions.push(crate::item::HeaderAction {
+            icon: "edit-clear-symbolic",
+            tooltip: "Clear keyframes (keep value)",
+            sensitive: true,
+            activate: crate::BasicInspectorAction::ClearKeyframes { modifier_id: None },
+        });
+    }
+    card.actions.push(crate::item::HeaderAction {
+        icon: "document-save-symbolic",
+        tooltip: "Save as preset",
+        sensitive: true,
+        activate: crate::BasicInspectorAction::SaveTransformPreset,
+    });
+    Some(card)
 }
 
 pub fn section(
@@ -234,6 +255,68 @@ impl InspectorController {
                 if changed && let Some((revision, next)) = revision {
                     *revision = next;
                 }
+                Ok(changed)
+            },
+        )
+    }
+
+    pub(crate) fn reset_transform_at_playhead(
+        &self,
+        target: &InspectorTarget,
+    ) -> Result<(), String> {
+        let address = crate::timeline::video_item_address(target)?;
+        let natural = {
+            let project = self.project.borrow();
+            let item = project
+                .video_item(address)
+                .ok_or("Video clip is no longer available")?;
+            item.natural_transform(project.canvas_size).fallback()
+        };
+        let policy = shrimply_property_model::timeline_value::CurveEditPolicy {
+            unchanged_keyframe_is_noop: true,
+            insert: shrimply_property_model::timeline_value::CurveKeyframeInsert::Default,
+        };
+        self.edit_transform(
+            target,
+            crate::InspectorCommit::Immediate("reset-transform-at-playhead"),
+            |transform, runtime| {
+                let t = runtime.local_time;
+                let mut changed = false;
+                changed |= shrimply_property_model::timeline_value::edit_curve_value(
+                    &mut transform.position,
+                    t,
+                    natural.position,
+                    |a, b| a == b,
+                    policy,
+                );
+                changed |= shrimply_property_model::timeline_value::edit_curve_value(
+                    &mut transform.anchor,
+                    t,
+                    natural.anchor,
+                    |a, b| a == b,
+                    policy,
+                );
+                changed |= shrimply_property_model::timeline_value::edit_curve_value(
+                    &mut transform.scale,
+                    t,
+                    natural.scale,
+                    |a, b| a == b,
+                    policy,
+                );
+                changed |= shrimply_property_model::timeline_value::edit_curve_value(
+                    &mut transform.rotation_degrees,
+                    t,
+                    natural.rotation_degrees,
+                    |a, b| a == b,
+                    policy,
+                );
+                changed |= shrimply_property_model::timeline_value::edit_curve_value(
+                    &mut transform.shear,
+                    t,
+                    natural.shear,
+                    |a, b| a == b,
+                    policy,
+                );
                 Ok(changed)
             },
         )

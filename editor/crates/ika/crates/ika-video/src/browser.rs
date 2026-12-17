@@ -857,9 +857,15 @@ impl BrowserDecoder {
                 slot.target = None;
             }
             slot.lookahead = None;
-        } else if (slot.playback_time.is_some_and(|previous| micros < previous)
-            || slot.playback_time.is_none()
-                && matches!(slot.target, Some((time, Mode::Scrub)) if time != micros))
+        } else if (slot.playback_time.is_some_and(|previous| {
+            let reverse = next.is_some_and(|n| n < micros);
+            if reverse {
+                micros > previous
+            } else {
+                micros < previous
+            }
+        }) || slot.playback_time.is_none()
+            && matches!(slot.target, Some((time, Mode::Scrub)) if time != micros))
             && slot.target != Some((micros, mode))
             && (slot.queued.take().is_some() || slot.ahead.is_some())
         {

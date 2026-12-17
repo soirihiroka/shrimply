@@ -2879,12 +2879,13 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                let keyboard = nori_winit::keyboard_event(
+                let mut keyboard = nori_winit::keyboard_event(
                     &event.logical_key,
                     event.state == ElementState::Pressed,
                     event.repeat,
                     self.ui.modifiers,
                 );
+                keyboard.physical_digit = nori_winit::physical_digit(event.physical_key);
                 if keyboard.state == nori::input::KeyState::Pressed {
                     self.key(event_loop, keyboard, event.text.as_deref());
                 } else if self.ui.presenter.is_some() || !self.preview_key(keyboard) {
@@ -2898,6 +2899,9 @@ impl App {
                     self.ui
                         .controls
                         .slider_modifiers(position, self.ui.modifiers.shift);
+                }
+                if let Screen::Editor(editor) = &mut self.screen {
+                    editor.timeline.set_modifiers(self.ui.modifiers);
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

@@ -194,6 +194,21 @@ impl TimelineViewState {
         }
     }
 
+    pub(super) fn page_time_visible(&mut self, time: Time, timeline_width: f64) {
+        let visible_seconds = timeline_width * self.seconds_per_pixel;
+        if !visible_seconds.is_finite() || visible_seconds <= 0.0 {
+            return;
+        }
+        let margin = PLAYHEAD_SCROLL_MARGIN_PX
+            .max(PLAYHEAD_HANDLE_WIDTH)
+            .min(timeline_width / 2.0)
+            * self.seconds_per_pixel;
+        let t = time.as_secs_f64().max(0.0);
+        if t < self.scroll_seconds + margin || t > self.scroll_seconds + visible_seconds - margin {
+            self.scroll_seconds = (t - margin).max(0.0);
+        }
+    }
+
     pub(super) fn center_time(&mut self, time: Time, timeline_width: f64) {
         let visible = timeline_width * self.seconds_per_pixel;
         if visible.is_finite() && visible > 0.0 {

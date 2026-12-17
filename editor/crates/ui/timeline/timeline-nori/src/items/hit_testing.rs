@@ -111,8 +111,9 @@ pub fn is_item_dragged(
     track_index: usize,
     item_index: usize,
 ) -> bool {
-    dragged_group
-        .is_some_and(|g| placement::drag_items_contain(&g.items, kind, track_index, item_index))
+    dragged_group.is_some_and(|g| {
+        !g.duplicate && placement::drag_items_contain(&g.items, kind, track_index, item_index)
+    })
 }
 
 pub fn hit_item_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -> Option<ItemKey> {

@@ -44,6 +44,7 @@ shrimply-preferences-core.workspace = true
 shrimply-project-service.workspace = true
 shrimply-preview-render-core.workspace = true
 panko-core.workspace = true
+panko-media.workspace = true
 panko-interpolation.workspace = true
 uuid.workspace = true
 shrimply-timeline-nori.workspace = true
@@ -104,7 +105,6 @@ shrimply-background.workspace = true
 ebi-core.workspace = true
 shrimply-visual-core.workspace = true
 shrimply-visual-modifiers.workspace = true
-panko-media.workspace = true
 js-sys="0.3"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }

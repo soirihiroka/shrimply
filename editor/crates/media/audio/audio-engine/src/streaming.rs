@@ -697,10 +697,7 @@ impl AudioDecoderSession {
         samples.resize(source_frames * CHANNELS, 0.0);
         self.decode_frames_into(decode_start, samples.as_chunks_mut::<CHANNELS>().0)?;
         if backwards {
-            samples.reverse();
-            for frame in samples.as_chunks_mut::<CHANNELS>().0 {
-                frame.swap(0, 1);
-            }
+            reverse_stereo_frames(samples);
         }
         let processing_speed = playback_speed.abs();
         if processing_speed == default_playback_speed() {
@@ -1191,4 +1188,8 @@ mod tempo_tests {
             }
         }
     }
+}
+
+pub(crate) fn reverse_stereo_frames(samples: &mut [f32]) {
+    samples.as_chunks_mut::<CHANNELS>().0.reverse();
 }

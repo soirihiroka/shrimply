@@ -68,3 +68,29 @@ default_struct! {
         pub items: TrackItems<CommentItem>,
     }
 }
+
+/// Marker anchored in a clip's source-media time so it follows moves, trims, splits, and speed changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipMarker {
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
+    pub at: Time,
+    #[serde(default)]
+    pub duration: Time,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub color: CommentColor,
+}
+
+impl ClipMarker {
+    pub fn new(at: Time, text: String) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            at,
+            duration: Time::ZERO,
+            text,
+            color: CommentColor::default(),
+        }
+    }
+}

@@ -3,7 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod accessibility;
 mod input;
-pub use input::{cursor_icon, keyboard_event, modifiers, pointer_button};
+pub use input::{cursor_icon, keyboard_event, modifiers, physical_digit, pointer_button};
 pub mod menu_bar;
 pub mod popup;
 mod resize;

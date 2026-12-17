@@ -26,6 +26,8 @@ register! { Editor {
     IMPORT Import: ["Primary+I"] => Sync(|app, _| app.open_path(PathAction::ImportBin));
     RENAME_PROJECT ("rename-project", "Rename project"): [] once => Sync(|app, el| app.activate(Action::Rename, el));
     FOCUS_INSPECTOR ("focus-inspector", "Focus inspector"): [] once => Sync(|app, el| app.focus_pane(Pane::Inspector, el));
+    FOCUS_TRANSFORM ("preview-focus-transform", "Focus transform controls"): ["Primary+T"] once => Sync(|app, el| app.focus_transform(el));
+    QUICK_ADD_MODIFIER ("inspector-add-modifier", "Quick search effects and presets"): ["Primary+Shift+P"] once => Sync(|app, _| app.open_quick_modifier_search());
     FOCUS_TIMELINE ("focus-timeline", "Focus timeline"): [] once => Sync(|app, el| app.focus_pane(Pane::Timeline, el));
     FOCUS_PREVIEW ("focus-preview", "Focus preview"): [] once => Sync(|app, el| app.focus_pane(Pane::Preview, el));
     PROJECT_SETTINGS ("project-settings", "Project Settings"): [] once => Sync(|app, el| app.activate(Action::ProjectSettings, el));
@@ -2146,6 +2148,7 @@ register! { Playback {
     FORWARD_SECOND ("forward-one-second", "Forward one second"): [] => Sync(|app, _| app.step_second(true));
     PROJECT_START ("project-start", "Go to project start"): ["Primary+Home"] => Sync(|app, _| app.seek_boundary(false));
     PROJECT_END ("project-end", "Go to project end"): ["Primary+End"] => Sync(|app, _| app.seek_boundary(true));
+    STEP_PLAYBACK_REVERSE ("step-playback-reverse", "Play reverse / increase reverse speed"): ["J"] => Sync(|app, _| { if let Some(transport) = app.transport(Player::Main) { player_state::step_playback_speed_reverse(transport.state); } });
     STEP_PLAYBACK ("step-playback", "Play forward / increase speed"): ["L"] => Sync(|app, _| { if let Some(transport) = app.transport(Player::Main) { player_state::step_playback_speed_forward(transport.state); } });
     PREVIOUS_FRAME ("previous-frame", "Previous Frame"): ["Left"] => Sync(|app, el| app.playback_shortcut(Graph::PreviousFrame, Action::Previous(Player::Main), el));
     NEXT_FRAME ("next-frame", "Next Frame"): ["Right"] => Sync(|app, el| app.playback_shortcut(Graph::NextFrame, Action::Next(Player::Main), el));
@@ -2218,6 +2221,11 @@ register! { Timeline {
     OPEN_SEQUENCE ("timeline-open-sequence", "Open sequence"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::OpenSequence)));
     TOGGLE_ENABLED ("timeline-toggle-enabled", "Enable / disable selection"): [] once => Sync(|app, _| app.timeline_command(Timeline::ToggleEnabled));
     ADD_COMMENT ("timeline-add-comment", "Add comment at playhead"): ["M"] once => Sync(|app, _| app.timeline_command(Timeline::AddComment));
+    APPLY_AUDIO_TRANSITION ("timeline-apply-audio-transition", "Apply default audio crossfade"): [] once => Sync(|app, _| app.timeline_command(Timeline::ApplyAudioTransition));
+    SELECTION_FOLLOWS_PLAYHEAD ("timeline-selection-follows-playhead", "Toggle selection follows playhead"): [] once => Sync(|app, _| {
+        let next = !preferences::snapshot(&app.preferences).timeline_selection_follows_playhead;
+        preferences::set_timeline_selection_follows_playhead(&app.preferences, next);
+    });
     DUPLICATE ("timeline-duplicate", "Duplicate selected clips"): ["Primary+D"] once => Sync(|app, _| app.timeline_command(Timeline::Duplicate));
     SELECT_ALL ("timeline-select-all", "Select all clips"): ["Primary+A"] => Sync(|app, _| app.timeline_command(Timeline::SelectAll));
     DESELECT ("timeline-deselect", "Deselect all clips"): ["Primary+Shift+A"] => Sync(|app, _| app.timeline_command(Timeline::Deselect));
@@ -2259,5 +2267,64 @@ impl App {
             let result = editor.timeline.key_action(command);
             self.timeline_result(result);
         }
+    }
+}
+
+impl App {
+    fn focus_transform(&mut self, event_loop: &ActiveEventLoop) {
+        self.finish_edit(true);
+        let Ok(editor) = self.active_editor() else {
+            return;
+        };
+        let Some(address) = shrimply_timeline_edit::selection_state::focused_video_address(
+            &editor.session.selection_state,
+            &editor.session.project.borrow(),
+        ) else {
+            return;
+        };
+        let target = shrimply_inspector_core::InspectorTarget::Item(address);
+        let focus_spec = shrimply_inspector_core::item::ControlPreviewFocus::new(
+            "transform",
+            shrimply_inspector_core::item::PreviewFocusTarget::facet(
+                shrimply_project_document::project::ITEM_PREVIEW_FACET,
+            ),
+        );
+        if let Some(focused) = editor.inspector.resolve_preview_focus(&target, &focus_spec) {
+            editor
+                .inspector_state
+                .list
+                .set_expanded(&target, "transform", true);
+            editor.set_preview_focus(Some(focused));
+            editor.layers.inspector.invalidate();
+        }
+        self.focus_pane(Pane::Preview, event_loop);
+    }
+
+    fn open_quick_modifier_search(&mut self) {
+        let Ok(editor) = self.active_editor() else {
+            return;
+        };
+        let doc = editor.document.clone();
+        let found = doc
+            .categories
+            .iter()
+            .find_map(|cat| cat.controls().find(|c| c.kind.is_modifier_menu()).cloned());
+        let Some(control) = found else {
+            return;
+        };
+        let property = Rc::new(Property {
+            target: doc.target.clone(),
+            control,
+        });
+        let size = self.logical_size();
+        let width = (size.x * 0.4).clamp(240.0, 420.0);
+        let anchor = Rect::from_min_size(
+            Vec2::new((size.x - width) * 0.5, 48.0),
+            Vec2::new(width, 0.0),
+        );
+        let hint = shrimply_i18n::text("Search modifiers and presets").into_owned();
+        self.searchable_menu_at(MenuAnchor::Bounds(anchor), hint, move |query| {
+            property::modifier_menu_choices(&property, query)
+        });
     }
 }

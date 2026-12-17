@@ -921,6 +921,12 @@ impl App {
                                 }
                                 Some(Action::Seek(player)) => {
                                     self.ui.controls.focus(Some(Action::Seek(player)));
+                                    if preferences::snapshot(&self.preferences)
+                                        .timeline_scrub_stops_playback
+                                        && let Some(transport) = self.transport(player)
+                                    {
+                                        player_state::set_playing(transport.state, false);
+                                    }
                                     if let Some(seek) = self
                                         .transport(player)
                                         .map(|transport| transport.begin_seek(player))

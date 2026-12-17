@@ -173,7 +173,11 @@ impl OutputState {
             .saturating_sub(Time::from_duration(
                 anchor.playback_at.saturating_duration_since(now),
             ));
-        Some(position.saturating_add(scaled_time_delta(elapsed, speed)))
+        Some(
+            position
+                .saturating_add(scaled_time_delta(elapsed, speed))
+                .max(Time::ZERO),
+        )
     }
 }
 

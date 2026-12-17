@@ -2,7 +2,7 @@ use super::*;
 use crate::project::TrackAddress;
 use shrimply_timeline_edit::edit::{ResizeMode, resize_audio, resize_video};
 
-pub trait TimelineItem: Clone + TimeSlice {
+pub trait TimelineItem: Clone + TimeSlice + 'static {
     fn id(&self) -> Uuid;
     fn set_id(&mut self, id: Uuid);
     fn set_times(&mut self, start: Time, end: Time);
@@ -220,15 +220,19 @@ pub fn overwrite_items<T: TimelineItem>(items: &mut Vec<T>, start: Time, end: Ti
     }
 }
 
-/// Shared commit pipeline for both root move and root resize operations across all track kinds.
+/// Shared commit pipeline for root move, duplicate, and resize operations across all track kinds.
 pub(super) fn commit_placements_all(
     project: &mut Project,
     placements: &[ItemPlacement],
     mut new_tracks_for: impl FnMut(TrackKind) -> Vec<usize>,
     overwrite: bool,
     apply_move: bool,
+    duplicate: bool,
 ) -> Option<Vec<ItemKey>> {
     let mut selection = Vec::with_capacity(placements.len());
+    let mut group_remap = HashMap::<u64, u64>::new();
+    let mut instance_remap = HashMap::<Uuid, Uuid>::new();
+    let mut next_group = duplicate.then(|| next_group_id(project));
     for kind in ALL_TRACK_KINDS {
         let new_tracks = new_tracks_for(kind);
         dispatch_track_kind!(kind, |T| {
@@ -242,7 +246,11 @@ pub(super) fn commit_placements_all(
                 placements,
                 &new_tracks,
                 overwrite,
+                duplicate,
                 apply,
+                &mut group_remap,
+                &mut instance_remap,
+                &mut next_group,
                 &mut selection,
             )?;
         });
@@ -250,12 +258,17 @@ pub(super) fn commit_placements_all(
     Some(selection)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn commit_placements<T: TimelineTrack>(
     project: &mut Project,
     placements: &[ItemPlacement],
     new_tracks: &[usize],
     overwrite: bool,
+    duplicate: bool,
     apply_times: fn(&mut T::Item, Time, Time),
+    group_remap: &mut HashMap<u64, u64>,
+    instance_remap: &mut HashMap<Uuid, Uuid>,
+    next_group: &mut Option<u64>,
     selection: &mut Vec<ItemKey>,
 ) -> Option<()> {
     let mut moved = Vec::new();
@@ -272,11 +285,13 @@ pub(super) fn commit_placements<T: TimelineTrack>(
     if moved.is_empty() && new_tracks.is_empty() {
         return Some(());
     }
-    remove_keys.sort_unstable();
-    for (track_index, item_index) in remove_keys.into_iter().rev() {
-        let items = T::tracks_mut(project).get_mut(track_index)?.items_mut();
-        items.get(item_index)?;
-        items.remove(item_index);
+    if !duplicate {
+        remove_keys.sort_unstable();
+        for (track_index, item_index) in remove_keys.into_iter().rev() {
+            let items = T::tracks_mut(project).get_mut(track_index)?.items_mut();
+            items.get(item_index)?;
+            items.remove(item_index);
+        }
     }
     if overwrite {
         for &(placement, _) in &moved {
@@ -295,8 +310,29 @@ pub(super) fn commit_placements<T: TimelineTrack>(
     if !new_tracks.is_empty() {
         insert_new_tracks(T::tracks_mut(project), new_tracks)?;
     }
+    let mut id_remap = HashMap::<Uuid, Uuid>::new();
+    if duplicate {
+        for (_, item) in &mut moved {
+            let old_id = item.id();
+            item.reset_id();
+            id_remap.insert(old_id, item.id());
+            if let Some(gid) = item.group_id()
+                && let Some(counter) = next_group.as_mut()
+            {
+                let fresh = *group_remap.entry(gid).or_insert_with(|| {
+                    let id = *counter;
+                    *counter = counter.saturating_add(1);
+                    id
+                });
+                item.set_group_id(Some(fresh));
+            }
+        }
+    }
     for (placement, mut item) in moved {
         apply_times(&mut item, placement.start, placement.end);
+        if duplicate && !id_remap.is_empty() {
+            remap_duplicated_item_links(&mut item, &id_remap, instance_remap);
+        }
         let target_items = T::tracks_mut(project)
             .get_mut(placement.target_track_index)?
             .items_mut();
@@ -311,4 +347,27 @@ pub(super) fn commit_placements<T: TimelineTrack>(
         );
     }
     Some(())
+}
+
+fn remap_duplicated_item_links<Item: 'static>(
+    item: &mut Item,
+    id_remap: &HashMap<Uuid, Uuid>,
+    instance_remap: &mut HashMap<Uuid, Uuid>,
+) {
+    let any: &mut dyn std::any::Any = item;
+    if let Some(video) = any.downcast_mut::<VideoItem>() {
+        VisualTrack::remap_to_next(video, id_remap);
+        if let Some((reference, _)) = VisualTrack::folded_reference_mut(video) {
+            reference.instance_id = *instance_remap
+                .entry(reference.instance_id)
+                .or_insert_with(Uuid::new_v4);
+        }
+    } else if let Some(audio) = any.downcast_mut::<AudioItem>() {
+        AudioTrack::remap_to_next(audio, id_remap);
+        if let Some((reference, _)) = AudioTrack::folded_reference_mut(audio) {
+            reference.instance_id = *instance_remap
+                .entry(reference.instance_id)
+                .or_insert_with(Uuid::new_v4);
+        }
+    }
 }

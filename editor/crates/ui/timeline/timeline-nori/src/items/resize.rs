@@ -7,6 +7,8 @@ pub fn resize_drag_for_hit(
     key: ItemKey,
     edge: ItemEdge,
     collision_mode: DragCollisionMode,
+    ignore_grouping: bool,
+    ripple: bool,
 ) -> Option<ResizeDrag> {
     let (start, end) = item_times(project, key)?;
     let seed = if selected_items.contains(&key) {
@@ -14,7 +16,11 @@ pub fn resize_drag_for_hit(
     } else {
         std::slice::from_ref(&key)
     };
-    let mut members = expand_grouped_selection(project, seed);
+    let mut members = if ignore_grouping {
+        seed.to_vec()
+    } else {
+        expand_grouped_selection(project, seed)
+    };
     if !members.contains(&key) {
         members.push(key);
     }
@@ -37,6 +43,7 @@ pub fn resize_drag_for_hit(
         target_start: start,
         target_end: end,
         collision_mode,
+        ripple,
         valid: true,
         preview_status: DragPreviewStatus::Clear,
         blocked_indicators: Vec::new(),
@@ -106,7 +113,150 @@ pub fn resize_item_times(drag: &ResizeDrag, item: &ResizeDragItem) -> Option<(Ti
     (start < end).then_some((start, end))
 }
 
+fn ripple_shift_for_drag(project: &Project, drag: &ResizeDrag) -> (Time, Time) {
+    let raw = match drag.edge {
+        ItemEdge::End => drag.target_end.signed_sub(drag.end),
+        ItemEdge::Start => drag.start.signed_sub(drag.target_start),
+    };
+    let cut = drag.end;
+    (cut, clamp_ripple_shift(project, drag, cut, raw))
+}
+
+fn clamp_ripple_shift(project: &Project, drag: &ResizeDrag, cut: Time, raw: Time) -> Time {
+    if raw >= Time::ZERO {
+        return raw;
+    }
+    let wanted = Time::ZERO.signed_sub(raw);
+    let mut max_left = wanted.min(cut);
+    for kind in ALL_TRACK_KINDS {
+        dispatch_track_kind!(kind, |T| {
+            for (track_index, track) in T::tracks(project).iter().enumerate() {
+                let mut prev_end = Time::ZERO;
+                for (item_index, item) in track.items().iter().enumerate() {
+                    let is_dragged =
+                        placement::drag_items_contain(&drag.items, kind, track_index, item_index);
+                    if is_dragged {
+                        prev_end =
+                            prev_end.max(item.end().saturating_sub(wanted).max(item.start()));
+                        continue;
+                    }
+                    if item.start() >= cut {
+                        let gap = item.start().saturating_sub(prev_end);
+                        max_left = max_left.min(gap);
+                        break;
+                    }
+                    prev_end = prev_end.max(item.end());
+                }
+            }
+        });
+    }
+    Time::ZERO.signed_sub(max_left)
+}
+
+fn shift_downstream_items(
+    project: &mut Project,
+    dragged: &[ResizeDragItem],
+    cut: Time,
+    shift: Time,
+) {
+    if shift == Time::ZERO {
+        return;
+    }
+    for kind in ALL_TRACK_KINDS {
+        dispatch_track_kind!(kind, |T| {
+            for (track_index, track) in T::tracks_mut(project).iter_mut().enumerate() {
+                for (item_index, item) in track.items_mut().iter_mut().enumerate() {
+                    if !placement::drag_items_contain(dragged, kind, track_index, item_index)
+                        && item.start() >= cut
+                    {
+                        let s = item.start().saturating_add(shift);
+                        let e = item.end().saturating_add(shift);
+                        item.set_times(s, e);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn ripple_resize_valid(project: &Project, drag: &ResizeDrag, cut: Time, shift: Time) -> bool {
+    let min_dur = project.frame_step();
+    let trim = Time::ZERO.signed_sub(shift);
+    for item in &drag.items {
+        let new_end = item.end.saturating_add(shift);
+        let fits = match drag.edge {
+            ItemEdge::End => new_end >= item.start.saturating_add(min_dur),
+            ItemEdge::Start => {
+                let trimmed = item.start.saturating_add(trim);
+                trimmed < item.end
+                    && item.end.signed_sub(trimmed) >= min_dur
+                    && new_end >= item.start.saturating_add(min_dur)
+            }
+        };
+        if !fits {
+            return false;
+        }
+        if shift > Time::ZERO {
+            let blocked = dispatch_track_kind!(item.key.kind, |T| {
+                T::tracks(project)
+                    .get(item.key.track_index)
+                    .is_none_or(|track| {
+                        track.items().iter().enumerate().any(|(idx, other)| {
+                            !placement::drag_items_contain(
+                                &drag.items,
+                                item.key.kind,
+                                item.key.track_index,
+                                idx,
+                            ) && other.start() < cut
+                                && other.start() >= item.end
+                                && other.start() < new_end
+                        })
+                    })
+            });
+            if blocked {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn apply_resize_drag(project: &mut Project, drag: ResizeDrag) -> Option<Vec<ItemKey>> {
+    if drag.ripple {
+        if !drag.valid {
+            return None;
+        }
+        let (cut, shift) = ripple_shift_for_drag(project, &drag);
+        if !ripple_resize_valid(project, &drag, cut, shift) {
+            return None;
+        }
+        let mut selection = Vec::with_capacity(drag.items.len());
+        let trim = Time::ZERO.signed_sub(shift);
+        for item in &drag.items {
+            dispatch_track_kind!(item.key.kind, |T| {
+                let entry = T::tracks_mut(project)
+                    .get_mut(item.key.track_index)?
+                    .items_mut()
+                    .get_mut(item.key.item_index)?;
+                match drag.edge {
+                    ItemEdge::End => {
+                        entry.resize_preserving_transitions(
+                            item.start,
+                            item.end.saturating_add(shift),
+                        );
+                    }
+                    ItemEdge::Start => {
+                        let trimmed_start = item.start.saturating_add(trim);
+                        entry.resize_preserving_transitions(trimmed_start, item.end);
+                        entry.set_times(item.start, item.end.saturating_add(shift));
+                    }
+                }
+            });
+            selection.push(item.key);
+        }
+        shift_downstream_items(project, &drag.items, cut, shift);
+        return Some(selection);
+    }
     let placements = resize_placements(&drag)?;
     let overwrite = drag.collision_mode == DragCollisionMode::Overwrite;
     if !drag.valid
@@ -121,7 +271,14 @@ pub fn apply_resize_drag(project: &mut Project, drag: ResizeDrag) -> Option<Vec<
     {
         return None;
     }
-    commit_placements_all(project, &placements, |_| Vec::new(), overwrite, false)
+    commit_placements_all(
+        project,
+        &placements,
+        |_| Vec::new(),
+        overwrite,
+        false,
+        false,
+    )
 }
 
 pub fn cut_time_for_address(
@@ -156,6 +313,17 @@ pub fn item_times(project: &Project, key: ItemKey) -> Option<(Time, Time)> {
 pub fn resolve_resize_drag(project: &Project, drag: &mut ResizeDrag) {
     drag.blocked_indicators.clear();
     drag.overwrite_indicators.clear();
+    if drag.ripple {
+        let (cut, shift) = ripple_shift_for_drag(project, drag);
+        let valid = ripple_resize_valid(project, drag, cut, shift);
+        drag.valid = valid;
+        drag.preview_status = if valid {
+            DragPreviewStatus::Clear
+        } else {
+            DragPreviewStatus::Blocked
+        };
+        return;
+    }
     let Some(placements) = resize_placements(drag) else {
         drag.valid = false;
         drag.preview_status = DragPreviewStatus::Blocked;

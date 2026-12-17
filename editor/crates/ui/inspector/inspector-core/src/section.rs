@@ -43,6 +43,7 @@ pub enum ControlKind {
     FileLocation,
     InfoLoading,
     Action,
+    ParametricEq,
 }
 
 impl ControlKind {
@@ -238,6 +239,9 @@ pub enum InspectorControlAction {
         items: u64,
     },
     RebuildVideoStabilization,
+    MeasureLoudness {
+        modifier_id: uuid::Uuid,
+    },
     ClearMaskSource {
         modifier_id: uuid::Uuid,
     },
