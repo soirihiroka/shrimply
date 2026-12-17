@@ -538,6 +538,12 @@ impl Scene {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn finish_sequence_waveform(&mut self, id: uuid::Uuid, wave: Option<waveform::Waveform>) {
+        self.waveforms.insert(id, wave);
+        self.media_refresh.redraw.set(true);
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn pending_sequence_waveform(&self, current: Option<uuid::Uuid>) -> Option<uuid::Uuid> {
         let visible = self.waveform_demand.borrow();
         current.filter(|id| visible.contains(id)).or_else(|| {
@@ -598,7 +604,8 @@ impl Scene {
     #[cfg(not(target_arch = "wasm32"))]
     fn sync_waveforms(&mut self) -> bool {
         if self.media_refresh.waveforms.replace(false) {
-            self.waveforms.refresh(&self.project.borrow());
+            self.waveforms
+                .refresh(&self.project.borrow(), &self.waveform_demand.borrow());
         }
         self.waveforms.poll()
     }

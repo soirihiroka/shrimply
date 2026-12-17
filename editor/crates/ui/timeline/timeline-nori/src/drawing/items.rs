@@ -303,14 +303,14 @@ pub fn draw_audio_clip(
     detailed: bool,
 ) {
     let waveform = if waveform::supports(item) {
-        let state = if matches!(item.source, AudioSource::FoldedSequence(_))
-            && !draw.waveforms.contains_key(&item.id)
-        {
+        let sequence = matches!(item.source, AudioSource::FoldedSequence(_));
+        let state = if sequence && !draw.waveforms.contains_key(&item.id) {
             WaveformState::Loading
         } else {
             WaveformState::lookup(draw.waveforms, item.id)
         };
-        if matches!(state, WaveformState::Loading)
+        if (matches!(state, WaveformState::Loading)
+            || (sequence && cfg!(not(target_arch = "wasm32"))))
             && let Some(visible) = draw.waveform_demand
         {
             visible.borrow_mut().insert(item.id);

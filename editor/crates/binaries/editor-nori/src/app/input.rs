@@ -233,8 +233,8 @@ impl App {
             self.set_text_cursor(true);
             return;
         }
-        let on_divider = self.ui.controls.captured().is_none()
-            && self.on_divider(layout.as_ref(), position);
+        let on_divider =
+            self.ui.controls.captured().is_none() && self.on_divider(layout.as_ref(), position);
         let code = (!on_divider)
             .then(|| {
                 self.ui
@@ -695,7 +695,12 @@ impl App {
             }
             return;
         }
+        let layout = (press && self.ui.dialog.is_none())
+            .then(|| self.layout())
+            .flatten();
+        let on_divider = self.on_divider(layout.as_ref(), position);
         if press
+            && !on_divider
             && (button == MouseButton::Right
                 || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
             && let Some(Action::Code(id)) = self.ui.controls.hit(position)
@@ -704,11 +709,6 @@ impl App {
             self.code_context_menu(id, Some(position), false);
             return;
         }
-        let on_divider = press
-            && self.ui.dialog.is_none()
-            && self
-                .layout()
-                .is_some_and(|layout| self.divider_at(&layout, position).is_some());
         if primary
             && !on_divider
             && let Some(Action::Code(id)) = (if press {
@@ -760,10 +760,7 @@ impl App {
             }
             return;
         }
-        if press
-            && self.ui.dialog.is_none()
-            && let Some(layout) = self.layout()
-        {
+        if let Some(layout) = layout {
             if !on_toolbar
                 && self
                     .text_hit(position)

@@ -379,10 +379,8 @@ impl Drop for Voice {
 // per poll so a long sequence never needs a full PCM copy on the UI thread.
 pub(super) struct SequenceWave {
     id: uuid::Uuid,
-    mix: AudioMix,
-    decoded: js_sys::Map,
+    playback: Playback,
     peaks: Vec<u8>,
-    next: u64,
     end: u64,
 }
 
@@ -398,47 +396,37 @@ impl Media {
             Some(job) => job,
             None => {
                 let snapshot = waveform::sequence_project(project, item);
-                if let Some(ready) = prepare_model(&snapshot) {
-                    let Some(result) = ready.now_or_never() else {
-                        return Ok(None);
-                    };
-                    result?;
-                }
-                let decoded = js_sys::Map::new();
-                let sources = self.sources.borrow();
-                for clip in AudioClip::inputs(&snapshot)? {
-                    let input = clip.item;
-                    if input.uses_file_asset() && !input.file.as_os_str().is_empty() {
-                        let buffer = sources
-                            .sound(input)
-                            .and_then(|s| s.audio.as_ref())
-                            .ok_or("No decoded sequence audio available")?;
-                        decoded.set(&input.id.to_string().into(), buffer);
-                    }
+                let playback = Playback::prepare(
+                    AudioMix::from_snapshot(snapshot, rate),
+                    &self.sources.borrow(),
+                )?;
+                if !playback.streamed.is_empty() {
+                    return Err("No decoded sequence audio available".into());
                 }
                 Box::new(SequenceWave {
                     id: item.id,
-                    end: snapshot.duration().as_sample_frame(rate),
-                    mix: AudioMix::from_snapshot(snapshot, rate),
-                    decoded,
+                    end: playback.mix.project.duration().as_sample_frame(rate),
+                    playback,
                     peaks: vec![0; waveform::bin_count(item, density)?],
-                    next: 0,
                 })
             }
         };
-        let count = (job.end - job.next).min(u64::from(rate) / 4) as usize;
-        if count > 0 {
-            let samples = job.mix.render(&job.decoded, job.next, count)?;
+        let playback = &mut job.playback;
+        let count = (job.end - playback.next_frame).min(u64::from(rate) / 4) as usize;
+        if count > 0 && playback.ready()? {
+            let samples = playback
+                .mix
+                .render(&playback.decoded, playback.next_frame, count)?;
             waveform::accumulate_peaks(
                 &mut job.peaks,
                 waveform::stereo_peaks(&samples),
-                job.next,
+                playback.next_frame,
                 rate,
                 density,
             );
-            job.next += count as u64;
+            playback.next_frame += count as u64;
         }
-        if job.next == job.end {
+        if playback.next_frame == job.end {
             Ok(Some(waveform::Waveform::new(job.peaks)))
         } else {
             self.sequence_wave = Some(job);
@@ -476,7 +464,7 @@ impl Editor {
                     None
                 }
             };
-            self.timeline.waveforms.insert(id, wave);
+            self.timeline.finish_sequence_waveform(id, wave);
             return Ok(true);
         };
         self.media.sequence_wave = None;
@@ -850,18 +838,11 @@ impl Media {
         let Some(mixed) = &mut self.mixed else {
             return Ok(true);
         };
-        let Some(loading) = &mixed.loading else {
-            return Ok(true);
-        };
-        let Some(result) = loading.clone().now_or_never() else {
-            return Ok(false);
-        };
-        if let Err(e) = result {
+        let ready = mixed.ready();
+        if ready.is_err() {
             self.stop_audio();
-            return Err(e);
         }
-        mixed.loading = None;
-        Ok(true)
+        ready
     }
 
     pub fn stop_audio(&mut self) {
@@ -1162,14 +1143,17 @@ impl Playback {
         }) {
             return Ok(None);
         }
+        Self::prepare(AudioMix::new(project, spectrogram::SAMPLE_RATE), sources).map(Some)
+    }
+
+    fn prepare(mut mix: AudioMix, sources: &SourceMap) -> Result<Self, String> {
         let decoded = js_sys::Map::new();
         let mut streamed = std::collections::HashSet::new();
-        let mut mix = AudioMix::new(project, spectrogram::SAMPLE_RATE);
         let mut available = PCM_BUDGET;
         let tracks = js_sys::Array::new();
-        for clip in AudioClip::inputs(project)? {
+        for clip in AudioClip::inputs(&mix.project)? {
             let item = clip.item;
-            if !item.uses_file_asset() {
+            if !item.uses_file_asset() || item.file.as_os_str().is_empty() {
                 continue;
             }
             let Some(buffer) = sources
@@ -1226,7 +1210,7 @@ impl Playback {
                 .shared(),
             );
         }
-        Ok(Some(Self {
+        Ok(Self {
             loading,
             cancel,
             mix,
@@ -1236,8 +1220,21 @@ impl Playback {
             next_frame: 0,
             until: 0.,
             failure: Default::default(),
-        }))
+        })
     }
+
+    fn ready(&mut self) -> Result<bool, String> {
+        let Some(loading) = &self.loading else {
+            return Ok(true);
+        };
+        let Some(result) = loading.clone().now_or_never() else {
+            return Ok(false);
+        };
+        result?;
+        self.loading = None;
+        Ok(true)
+    }
+
     fn stop(&mut self) {
         for (_, node) in self.queued.drain(..) {
             let _ = web_sys::AudioScheduledSourceNode::stop(&node);

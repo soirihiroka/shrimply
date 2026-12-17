@@ -44,7 +44,7 @@ impl Drop for Job {
 }
 
 impl Waveforms {
-    pub(super) fn refresh(&mut self, project: &Project) {
+    pub(super) fn refresh(&mut self, project: &Project, visible: &HashSet<Uuid>) {
         let inspected = self.inspected.take();
         self.inputs = project
             .audio_items()
@@ -57,6 +57,12 @@ impl Waveforms {
             .filter_map(|item| {
                 let input = self.inputs.get(&item.id)?;
                 if self.values.get(&item.id).is_some_and(Option::is_none) {
+                    return None;
+                }
+                if matches!(item.source, project::AudioSource::FoldedSequence(_))
+                    && inspected != Some(item.id)
+                    && !visible.contains(&item.id)
+                {
                     return None;
                 }
                 let clip = waveform::Clip::new(project, item);

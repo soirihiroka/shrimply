@@ -232,11 +232,10 @@ pub(super) fn draw(
         let (lead, rest) = if let Some(split) = inspection_split {
             (split.leading, split.trailing)
         } else {
-            let height = crate::editor::layout::InspectionMetrics::for_bounds(
-                inspection, rows, !ebi,
-            )
-            .preferred
-            .min(rows.height());
+            let height =
+                crate::editor::layout::InspectionMetrics::for_bounds(inspection, rows, !ebi)
+                    .preferred
+                    .min(rows.height());
             let lead = Rect::from_xywh(rows.left(), rows.top(), rows.width(), height);
             let rest = Rect::from_min_max(vec2(rows.left(), lead.bottom()), rows.max);
             (lead, rest)
