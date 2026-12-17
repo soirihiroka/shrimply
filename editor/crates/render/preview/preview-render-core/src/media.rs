@@ -1383,7 +1383,7 @@ mod playback_tests {
         let shared = Arc::new(Shared::default());
         let mut media = media_without_worker(shared.clone());
         let mut request = request("first.mp4");
-        let later = Time::from_fraction(30, 60);
+        let later = Time::from_seconds(5);
         request.time = later;
         assert!(!media.request(vec![request.clone()], Some(later)).unwrap());
         let old_generation = shared.generation.load(Ordering::Relaxed);

@@ -922,7 +922,7 @@ mod cancellation_tests {
 
         commands
             .send(VideoCommand::Render {
-                position: Time::from_seconds(1),
+                position: Time::from_seconds(5),
                 accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
             })
             .unwrap();

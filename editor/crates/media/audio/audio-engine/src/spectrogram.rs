@@ -48,18 +48,18 @@ mod native {
     };
 
     pub enum Source {
-        Clip(AudioItem),
-        Master(Project),
+        Clip(Box<AudioItem>),
+        Master(Box<Project>),
     }
 
     enum Sampler<F> {
         Clip {
-            item: AudioItem,
-            renderer: OfflineAudioRenderer,
+            item: Box<AudioItem>,
+            renderer: Box<OfflineAudioRenderer>,
             source: Option<AssetSnapshot>,
         },
         Master {
-            project: Project,
+            project: Box<Project>,
             sessions: InterruptibleSessions<F>,
             scratch: MixScratch,
         },
@@ -104,6 +104,7 @@ mod native {
                     renderer,
                     source,
                 } => {
+                    let item = item.as_ref();
                     let [start, end] = [window.start, window.end]
                         .map(|t| item.start.saturating_add(t).as_sample_frame(SAMPLE_RATE));
                     render_cached(
@@ -127,6 +128,7 @@ mod native {
                     sessions,
                     scratch,
                 } => {
+                    let project = project.as_ref();
                     let [start, end] =
                         [window.start, window.end].map(|t| t.as_sample_frame(SAMPLE_RATE));
                     render_cached(
@@ -173,11 +175,11 @@ mod native {
                         .uses_file_asset()
                         .then(|| item.file.snapshot())
                         .transpose()?;
-                    let renderer = OfflineAudioRenderer::new_with_interrupt(
+                    let renderer = Box::new(OfflineAudioRenderer::new_with_interrupt(
                         &item,
                         SAMPLE_RATE,
                         cancelled.clone(),
-                    )?;
+                    )?);
                     Ok(Some(Sampler::Clip {
                         item,
                         renderer,

@@ -24,7 +24,7 @@ pub(crate) fn audio_modifier_section(
             let mut section = InspectorSection::default();
             match effect {
                 AudioModifierEffect::ParametricEq(eq) => {
-                    let t = runtime.local_time;
+                    let t = crate::present::eval_time(runtime);
                     let vals = [
                         eq.hp_freq_hz.value_at(t),
                         eq.hp_q.value_at(t),

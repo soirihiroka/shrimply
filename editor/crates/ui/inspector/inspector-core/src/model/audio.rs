@@ -256,11 +256,10 @@ impl crate::InspectorController {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (target, modifier_id);
-            return Err("Integrated loudness measurement requires desktop audio decoding".into());
+            Err("Integrated loudness measurement requires desktop audio decoding".into())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use shrimply_audio_modifiers::AudioModifierEffect;
             use shrimply_project_document::project::{AudioTrack, Time};
             use shrimply_property_model::timeline_value::TimelineBase;
 

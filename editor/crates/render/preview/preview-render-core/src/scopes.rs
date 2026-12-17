@@ -14,8 +14,10 @@ use shrimply_components_nori::{
 };
 use shrimply_editor_state::player_state::Snapshot;
 use shrimply_i18n::text;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::AudioTrack;
 use shrimply_project_document::{
-    project::{AudioItem, AudioSource, AudioTrack, ItemAddress, Project, VideoItemContent},
+    project::{AudioItem, AudioSource, ItemAddress, Project, VideoItemContent},
     time_format::playback_time,
 };
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
@@ -238,6 +240,7 @@ impl Pane {
                 )
             };
             changed |= self.audio.update(
+                #[cfg(not(target_arch = "wasm32"))]
                 project,
                 audio,
                 source_key,
@@ -535,7 +538,6 @@ impl Audio {
     #[cfg(target_arch = "wasm32")]
     fn update(
         &mut self,
-        _project: &Project,
         item: Option<&AudioItem>,
         source_key: Option<uuid::Uuid>,
         window: Window,
@@ -582,17 +584,17 @@ impl Audio {
                         items: vec![item.clone()].into(),
                         ..Default::default()
                     }];
-                    Some(spectrogram::Source::Master(isolated))
+                    Some(spectrogram::Source::Master(Box::new(isolated)))
                 }
-                Some(item) => Some(spectrogram::Source::Clip(item.clone())),
+                Some(item) => Some(spectrogram::Source::Clip(Box::new(item.clone()))),
                 None => {
                     let has_audio = project
                         .audio_tracks
                         .iter()
                         .any(|track| track.enabled && track.items.iter().any(|item| item.enabled));
                     has_audio.then(|| {
-                        spectrogram::Source::Master(shrimply_audio_engine::mixer::audio_snapshot(
-                            project,
+                        spectrogram::Source::Master(Box::new(
+                            shrimply_audio_engine::mixer::audio_snapshot(project),
                         ))
                     })
                 }

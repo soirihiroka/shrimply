@@ -280,7 +280,7 @@ impl InspectorController {
             target,
             crate::InspectorCommit::Immediate("reset-transform-at-playhead"),
             |transform, runtime| {
-                let t = runtime.local_time;
+                let t = crate::present::eval_time(runtime);
                 let mut changed = false;
                 changed |= shrimply_property_model::timeline_value::edit_curve_value(
                     &mut transform.position,

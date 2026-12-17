@@ -9341,6 +9341,9 @@ name = "shrimply-property-transfer"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
+ "panko-core",
+ "serde",
+ "serde_json",
  "shrimply-audio-modifiers",
  "shrimply-project-document",
  "shrimply-visual-modifiers",

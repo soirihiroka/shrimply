@@ -66,10 +66,11 @@ impl TreeRowSlot {
         frame: &mut Frame<'_, A, T>,
         row: TreeRow<'_, A>,
     ) -> RowState {
+        let label = row.label;
         self.draw_with(frame, row, |frame, area, state| {
             frame.painter.text_ellipsized(
                 area,
-                row.label,
+                label,
                 FontId::proportional(12.0),
                 state.foreground,
             );
@@ -88,6 +89,7 @@ impl TreeRowSlot {
         let mut focused = false;
         let mut foreground = frame.colors().on_surface;
         let mut effects = None;
+        let mut row_icon = None;
         if let Some(action) = row.select {
             let state = frame.control_state(action, rect, row.selected, false);
             hovered |= state.hovered;
@@ -147,15 +149,17 @@ impl TreeRowSlot {
                     .radius(radius)
                     .selected(open);
                 let (_, fg, fx) = frame.paint_button(button, target);
-                frame.with_button_effects(fx, |frame| {
-                    icon(&frame.painter, symbol, icon_rect, fg);
-                });
-                if row.select.is_none() {
+                if row.select.is_some() {
+                    frame.with_button_effects(fx, |frame| {
+                        icon(&frame.painter, symbol, icon_rect, fg);
+                    });
+                } else {
                     foreground = fg;
                     effects = Some(fx);
+                    row_icon = Some((symbol, icon_rect));
                 }
             } else {
-                icon(&frame.painter, symbol, icon_rect, foreground);
+                row_icon = Some((symbol, icon_rect));
             }
         }
         let area = Rect::from_xywh(
@@ -170,10 +174,16 @@ impl TreeRowSlot {
             selected: row.selected,
             foreground,
         };
-        if let Some(fx) = effects {
-            frame.with_button_effects(fx, |frame| paint(frame, area, state));
-        } else {
+        let draw_content = |frame: &mut Frame<'_, A, T>| {
+            if let Some((symbol, icon_rect)) = row_icon {
+                icon(&frame.painter, symbol, icon_rect, state.foreground);
+            }
             paint(frame, area, state);
+        };
+        if let Some(fx) = effects {
+            frame.with_button_effects(fx, draw_content);
+        } else {
+            draw_content(frame);
         }
         state
     }
@@ -228,7 +238,9 @@ impl TreeView {
             }
             return;
         }
-        let draw_rows = |frame: &mut Frame<'_, A, T>, content: Rect| {
+        let mut draw_rows = |frame: &mut Frame<'_, A, T>,
+                             scroll: &mut VirtualList,
+                             content: Rect| {
             for (index, rect) in scroll.cells(content, count, self.row_height, self.row_gap, 0.0) {
                 render(
                     frame,
@@ -243,10 +255,10 @@ impl TreeView {
         if self.scroll_container {
             ScrollView::new(bounds)
                 .scrolled(scroll)
-                .clip(frame, draw_rows);
+                .clip(frame, |frame, content| draw_rows(frame, scroll, content));
             ScrollView::new(bounds).overlay(frame, scroll);
         } else {
-            frame.with_clip(bounds, |frame| draw_rows(frame, bounds));
+            frame.with_clip(bounds, |frame| draw_rows(frame, scroll, bounds));
         }
     }
 }
