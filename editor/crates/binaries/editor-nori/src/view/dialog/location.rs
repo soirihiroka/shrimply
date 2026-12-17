@@ -52,13 +52,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             AsyncState::Ready(entries) => entries.as_ref(),
             _ => &[],
         };
-        dialog
-            .scroll
-            .set_extent(entries.len() as f32 * height, viewport.height());
-        let scroll_offset = super::super::scroll_offset(ui, &mut dialog.scroll);
-        let visible = dialog
-            .scroll
-            .visible(entries.len(), height, viewport.height());
         let key = (entries.len(), height, parent, enabled);
         if browser.focus_key != Some(key) {
             browser.focus_key = Some(key);
@@ -81,8 +74,9 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             }
             crate::app::push_focus(&mut dialog.focus_order, Action::Dismiss, None);
         }
-        let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
-        view.clip(ui, |ui, _| {
+        nori_ui::ScrollView::new(viewport).show_with(ui, &mut dialog.scroll, |ui, _, list| {
+            let visible = list.visible(entries.len(), height, viewport.height());
+            let scroll_offset = list.visual_offset();
             match &listing {
                 AsyncState::Pending(_) => {
                     ui.draw(
@@ -141,6 +135,5 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                     });
             }
         });
-        nori_ui::ScrollView::new(viewport).paint_overlay(ui, &mut dialog.scroll);
     });
 }

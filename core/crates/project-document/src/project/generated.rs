@@ -185,6 +185,8 @@ pub struct LayerVisibility {
     pub path: String,
     #[serde(default)]
     pub visibility: Option<TimelineValue<TimelineBool>>,
+    #[serde(default)]
+    pub transform: Option<Transform>,
 }
 
 timeline_struct! {
@@ -250,7 +252,7 @@ timeline_struct! {
 }
 
 impl_visit_timelines!(LayeredImageItem, fields: [layers]);
-impl_visit_timelines!(LayerVisibility, ids: [id], fields: [visibility]);
+impl_visit_timelines!(LayerVisibility, ids: [id], fields: [visibility, transform]);
 
 macro_rules! dispatch_visual_source_timelines {
     ($self:expr, $method:ident, $v:expr) => {

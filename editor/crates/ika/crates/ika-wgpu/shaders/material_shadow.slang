@@ -30,12 +30,26 @@ float capsule_shadow(float2 local, float sigma) {
     let lo = max(-half_size.x, p.x - 3.5 * sigma);
     let hi = min( half_size.x, p.x + 3.5 * sigma);
     if (lo >= hi || abs(p.y) >= r + 3.5 * sigma) return 0.0;
-    let step_x = (hi - lo) / 8.0;
+    let inv_sigma = 1.0 / sigma;
+    // Across the straight middle of a capsule, the vertical half-height is
+    // identically r, so the separable 2D Gaussian integrates analytically.
+    let flat = half_size.x - CORNER_SPAN * r;
+    if (flat > 0.0 && lo >= -flat && hi <= flat) {
+        let span = shadow_coverage((p.y - r) * inv_sigma) - shadow_coverage((p.y + r) * inv_sigma);
+        return span * (shadow_coverage((p.x - hi) * inv_sigma) - shadow_coverage((p.x - lo) * inv_sigma));
+    }
+    static const float GL5_U[5] = {
+        0.046910077, 0.230765345, 0.5, 0.769234655, 0.953089923
+    };
+    static const float GL5_W[5] = {
+        0.1184634425, 0.2393143352, 0.2844444444, 0.2393143352, 0.1184634425
+    };
+    let span_x = hi - lo;
     let shoulder = (CORNER_SPAN - 1.0) * r;
     let blend = saturate((half_size.x - r) / shoulder);
     float mass = 0.0;
-    [unroll] for (int i = 0; i < 8; ++i) {
-        let x = lo + (float(i) + 0.5) * step_x;
+    [unroll] for (int i = 0; i < 5; ++i) {
+        let x = lo + GL5_U[i] * span_x;
         let dx = abs(x) - half_size.x + r;
         let arc = max(0.0, dx);
         let h = sqrt(max(0.0, r * r - arc * arc));
@@ -44,30 +58,20 @@ float capsule_shadow(float2 local, float sigma) {
         let t = min(1.0, uv.x / uv.y);
         let distance = length(uv) - CORNER_SPAN * r * capsule_radius(t);
         let height = dx < h ? h - blend * distance : h;
-        let z = (p.x - x) / sigma;
-        let span = shadow_coverage((p.y - height) / sigma) - shadow_coverage((p.y + height) / sigma);
-        mass += span * exp(-0.5 * z * z);
+        let z = (p.x - x) * inv_sigma;
+        let span = shadow_coverage((p.y - height) * inv_sigma) - shadow_coverage((p.y + height) * inv_sigma);
+        mass += GL5_W[i] * span * exp(-0.5 * z * z);
     }
-    return mass * step_x * 0.39894228 / sigma;
-}
-
-// Only filled capsules use the backdrop pipeline. Core Animation rounds
-// premultiplied color, coverage and the source-over result to half precision.
-// The render target blends alpha separately.
-float4 capsule_color(Vertex input, float opacity) {
-    let ink = param(0u);
-    let coverage = capsule_coverage(input.uv, param(1u).xy);
-    let original = image.Load(int3(int2(input.position.xy), 0)).rgb;
-    let tint = half_rgba(float4(ink.rgb * ink.a, ink.a));
-    let src = half_rgba(tint * coverage);
-    if (src.a * opacity <= 0.0) discard;
-    let result = half_channels(src.rgb + half_channels(original) * half_value(1.0 - src.a));
-    return float4(lerp(original, result, opacity), src.a * opacity);
+    return mass * span_x * 0.39894228 * inv_sigma;
 }
 
 float4 material(SurfaceInput input) {
     let ink = param(0u);
     let shape = param(1u);
+    if (shape.w == 2.0 && shape.z < 0.0) {
+        let coverage = capsule_coverage(input.uv, shape.xy);
+        return float4(ink.rgb, ink.a * coverage);
+    }
     if (shape.w == 3.0) {
         let bounds = param(2u);
         let extent = (bounds.zw - bounds.xy) * 0.5;
@@ -90,12 +94,14 @@ float4 material(SurfaceInput input) {
         let inner = shape.y > 0.0 ? saturate(0.5 - (edge + shape.y) / aa) : 0.0;
         return float4(ink.rgb, ink.a * (outer - inner));
     }
+    let cutout = saturate(0.5 + edge / aa);
+    if (cutout <= 0.0) return float4(0.0);
     let offset = param(3u).xy;
     if (shape.w == 2.0 && shape.z > 0.0) {
         let coverage = shape.y > 0.0
             ? ring_coverage(shadow_edge(input.local - offset) + shape.y, (4.0 / 3.0) * shape.z, shape.z)
             : capsule_shadow(input.local - offset, shape.z);
-        return float4(ink.rgb, ink.a * coverage * saturate(0.5 + edge / aa));
+        return float4(ink.rgb, ink.a * coverage * cutout);
     }
     let d = any(offset != float2(0.0)) ? shadow_edge(input.local - offset) : edge;
     let pixel = max(fwidth(d), 0.0001);
@@ -103,7 +109,7 @@ float4 material(SurfaceInput input) {
     let coverage = shape.z > 0.0
         ? shadow_coverage(z)
         : saturate(0.5 + (shape.y - d) / pixel);
-    return float4(ink.rgb, ink.a * coverage * saturate(0.5 + edge / aa));
+    return float4(ink.rgb, ink.a * coverage * cutout);
 }
 
 #include "surface_entry.slang"

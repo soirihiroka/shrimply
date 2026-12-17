@@ -12,7 +12,8 @@ use super::*;
 use crate::gpu;
 use crate::shaders::backdrop_blur as blur_bindings;
 use crate::shaders::builtin_materials::{
-    ALL as BUILTIN_SHADERS, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER, RIPPLE, STRETCH,
+    ALL as BUILTIN_SHADERS, COUNT as BUILTIN_COUNT, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER,
+    RIPPLE, STRETCH,
 };
 pub(crate) use crate::shaders::builtin_materials::{SHADOW, WAVEFORM};
 use crate::shaders::material_layer::{self as bindings, SurfaceUniforms};
@@ -45,11 +46,36 @@ const _: () = assert!(
             == std::mem::offset_of!(SurfaceUniforms, viewport)
 );
 
+
+#[cfg(target_os = "android")]
+fn perf_log(msg: &str) {
+    unsafe extern "C" {
+        fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+    }
+    if let Ok(c) = std::ffi::CString::new(msg) {
+        unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
+    }
+}
+
 struct BlurPlan {
     size: [u32; 2],
     sigma: f32,
+    sigma_rem: f32,
     uv_bounds: [f32; 4],
     scissors: [[u32; 4]; 2],
+    downsample_steps: usize,
+    down_sizes: [[u32; 2]; 3],
+    down_scissors: [[u32; 4]; 3],
+}
+
+impl BlurPlan {
+    fn overlap_scissor(&self) -> [u32; 4] {
+        if self.downsample_steps > 0 {
+            self.down_scissors[self.downsample_steps - 1]
+        } else {
+            self.scissors[0]
+        }
+    }
 }
 
 pub(super) fn geometry_screen_rect(geometry: &Geometry, region: Region) -> [u32; 4] {
@@ -120,19 +146,36 @@ pub(super) fn rect_union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
-// Nearby controls can share work. Keep disjoint regions separate so
-// controls at opposite window edges don't filter everything between them.
-fn footprints(
-    rects: impl Iterator<Item = [u32; 4]> + Clone,
-) -> impl Iterator<Item = [u32; 4]> + Clone {
-    let mut rects = rects.filter(|r| r[2] > 0 && r[3] > 0).peekable();
-    std::iter::from_fn(move || {
-        let mut bounds = rects.next()?;
-        while let Some(next) = rects.next_if(|r| rects_overlap(bounds, *r)) {
-            bounds = rect_union(bounds, next);
+fn rect_contained_in(inner: [u32; 4], outer: [u32; 4], margin: u32) -> bool {
+    inner[2] > 0
+        && inner[3] > 0
+        && outer[2] > 0
+        && outer[3] > 0
+        && inner[0].saturating_add(margin) >= outer[0]
+        && inner[1].saturating_add(margin) >= outer[1]
+        && inner[0].saturating_add(inner[2])
+            <= outer[0].saturating_add(outer[2]).saturating_add(margin)
+        && inner[1].saturating_add(inner[3])
+            <= outer[1].saturating_add(outer[3]).saturating_add(margin)
+}
+
+// Merge overlapping footprints while keeping disjoint regions (such as top and
+// bottom bars) separate so untouched middle tiles are neither copied nor blurred.
+fn footprints(rects: impl Iterator<Item = [u32; 4]>) -> Vec<[u32; 4]> {
+    let mut merged: Vec<[u32; 4]> = Vec::new();
+    for mut rect in rects.filter(|r| r[2] > 0 && r[3] > 0) {
+        let mut i = 0;
+        while i < merged.len() {
+            if rects_overlap(merged[i], rect) {
+                rect = rect_union(merged.swap_remove(i), rect);
+                i = 0;
+            } else {
+                i += 1;
+            }
         }
-        Some(bounds)
-    })
+        merged.push(rect);
+    }
+    merged
 }
 
 fn blur_plan(
@@ -147,24 +190,51 @@ fn blur_plan(
     let pad = Vec2::splat(displacement.max(0.) + 2.);
     let min = points.into_iter().reduce(Vec2::min)? - pad;
     let max = points.into_iter().reduce(Vec2::max)? + pad;
-    // At sigma >= 4 full-res pixels, half-res has sigma >= 2 texels (alias-free
-    // under Nyquist while cutting blur pixel count 4x and vertical taps 2x).
-    let downsample = !variable && sigma >= 4. && region_size[0] >= 2 && region_size[1] >= 2;
-    let blur_size = if downsample {
-        [region_size[0].div_ceil(2), region_size[1].div_ceil(2)]
+    // Halve working resolution per axis while keeping working sigma >= 2 texels
+    // (Nyquist alias-free, Skia SkBlurEngine rule), up to 1/8 resolution.
+    let mut shift = 0usize;
+    if !variable {
+        while shift < 3 {
+            let next_factor = 1u32 << (shift + 1);
+            if sigma >= 2. * next_factor as f32
+                && region_size[0] >= next_factor
+                && region_size[1] >= next_factor
+            {
+                shift += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let factor = 1u32 << shift;
+    let box_var = ((factor * factor - 1) as f32) / 12.;
+    let sigma_rem = (sigma * sigma - box_var).max(0.).sqrt();
+    // Collapse 4x reduction (shift >= 2) into a single 4-tap 4x4 box pass.
+    let (downsample_steps, divs): (usize, [u32; 3]) = match shift {
+        0 => (0, [1, 1, 1]),
+        1 => (1, [2, 1, 1]),
+        2 => (1, [4, 1, 1]),
+        _ => (2, [4, 8, 1]),
+    };
+    let mut down_sizes = [[0u32; 2]; 3];
+    for k in 0..downsample_steps {
+        let div = divs[k];
+        down_sizes[k] = [region_size[0].div_ceil(div), region_size[1].div_ceil(div)];
+    }
+    let blur_size = if downsample_steps > 0 {
+        down_sizes[downsample_steps - 1]
     } else {
         region_size
     };
-    let blur_bounds = gpu::u32_vec2(blur_size);
-    let scale = blur_bounds / size;
-    let extra = if downsample { Vec2::ONE } else { Vec2::ZERO };
-    let scissor = |pad: Vec2| {
+    let scissor_for = |target_size: [u32; 2], pad: Vec2, extra: Vec2| {
+        let bounds = gpu::u32_vec2(target_size);
+        let scale = bounds / size;
         let lo = ((min - pad) * scale - extra)
             .floor()
-            .clamp(Vec2::ZERO, blur_bounds);
+            .clamp(Vec2::ZERO, bounds);
         let hi = ((max + pad) * scale + extra)
             .ceil()
-            .clamp(Vec2::ZERO, blur_bounds);
+            .clamp(Vec2::ZERO, bounds);
         [
             lo.x as u32,
             lo.y as u32,
@@ -172,17 +242,27 @@ fn blur_plan(
             (hi.y - lo.y) as u32,
         ]
     };
-    let vertical = scissor(Vec2::ZERO);
+    let extra = if shift > 0 { Vec2::ONE } else { Vec2::ZERO };
+    let vertical = scissor_for(blur_size, Vec2::ZERO, extra);
     if vertical[2] == 0 || vertical[3] == 0 {
         return None;
     }
-    let support = (3. * sigma).ceil();
-    let horizontal = scissor(Vec2::new(0., support + (support / 24.).max(1.) + 4.));
+    let support = (3. * sigma_rem).ceil();
+    let pad_axis = support + (support / 24.).max(1.) + 4.;
+    let horizontal = scissor_for(blur_size, Vec2::new(0., pad_axis), extra);
+    let mut down_scissors = [[0u32; 4]; 3];
+    for k in 0..downsample_steps {
+        down_scissors[k] = scissor_for(down_sizes[k], Vec2::splat(pad_axis), Vec2::splat(2.));
+    }
     Some(BlurPlan {
         size: blur_size,
         sigma,
+        sigma_rem,
         uv_bounds,
         scissors: [horizontal, vertical],
+        downsample_steps,
+        down_sizes,
+        down_scissors,
     })
 }
 
@@ -223,10 +303,10 @@ impl Output {
     }
 }
 
-type BuiltinTable = [OnceLock<Arc<wgpu::RenderPipeline>>; BUILTIN_SHADERS.len() * Output::COUNT];
+type BuiltinTable = [OnceLock<Arc<wgpu::RenderPipeline>>; BUILTIN_COUNT * Output::COUNT];
 
 fn builtin_index(source: &str) -> Option<usize> {
-    BUILTIN_SHADERS.iter().rposition(|&b| {
+    BUILTIN_SHADERS.iter().rposition(|&&b| {
         source.len() == b.len() && (std::ptr::eq(source.as_ptr(), b.as_ptr()) || source == b)
     })
 }
@@ -245,7 +325,7 @@ fn get_builtin<'a>(
 ) -> &'a Arc<wgpu::RenderPipeline> {
     table[builtin_slot(index, output)].get_or_init(|| {
         Arc::new(
-            compile_pipeline(device, layout, format, BUILTIN_SHADERS[index], output, true)
+            compile_pipeline(device, layout, format, *BUILTIN_SHADERS[index], output, true)
                 .expect("built-in Ika surface shader"),
         )
     })
@@ -257,6 +337,8 @@ pub(super) struct Prepared {
     pub(super) backdrop: bool,
     pub(super) bounds: Option<[u32; 4]>,
     pub(super) copy_bounds: [u32; 4],
+    caster_bounds: Option<[u32; 4]>,
+    sibling_batchable: bool,
     blur: Option<BlurPlan>,
     pyramid_levels: u32,
     bounded_pyramid: bool,
@@ -280,7 +362,6 @@ impl GpuRenderer {
             for (shader, output) in [
                 (LAYER, Output::Over),
                 (SHADOW, Output::Over),
-                (SHADOW, Output::Replace),
                 (GLASS, Output::Replace),
             ] {
                 let index = builtin_index(shader).expect("built-in material");
@@ -301,7 +382,6 @@ fn compile_pipeline(
     output: Output,
     builtin: bool,
 ) -> Result<wgpu::RenderPipeline, String> {
-    let shadow = output == Output::Replace && source == SHADOW;
     let adapter = SURFACE_ADAPTER;
     #[cfg(ika_webgl)]
     let (source, adapter) = if device.as_webgpu().is_none() {
@@ -329,14 +409,7 @@ fn compile_pipeline(
     } else {
         bindings::SURFACE_OVERLAY_ENTRY
     };
-    let blend = if shadow {
-        Some(wgpu::BlendState {
-            color: wgpu::BlendComponent::REPLACE,
-            alpha: wgpu::BlendComponent::OVER,
-        })
-    } else {
-        output.blend()
-    };
+    let blend = output.blend();
     let module = gpu::wgsl_module(device, "Ika surface shader", source);
     Ok(geometry_pipeline(
         device,
@@ -373,6 +446,7 @@ pub(super) struct Renderer {
     pipelines: Cache<([u8; 32], Output), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
+    max_buffer_size: u64,
     input_buffer: upload::Upload,
     common_binding: std::cell::OnceCell<Arc<wgpu::BindGroup>>,
     binding_cache: std::cell::RefCell<BindingCache>,
@@ -446,6 +520,7 @@ impl Renderer {
             input_bytes: Vec::new(),
             input_stride: UNIFORM_BYTES
                 .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize),
+            max_buffer_size: device.limits().max_buffer_size,
             input_buffer: upload::Upload::default(),
             common_binding: Default::default(),
             binding_cache: std::cell::RefCell::new(BindingCache::default()),
@@ -534,8 +609,11 @@ impl Renderer {
             gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
         let mut inputs =
             std::array::from_fn(|row| material.inputs.get(row).copied().unwrap_or_default());
-        let is_glass = material.wgsl.len() == GLASS.len()
-            && (std::ptr::eq(material.wgsl.as_ptr(), GLASS.as_ptr()) || material.wgsl == GLASS);
+        let builtin = builtin_index(material.wgsl);
+        let is_glass =
+            builtin.is_some_and(|i| std::ptr::eq(BUILTIN_SHADERS[i].as_ptr(), GLASS.as_ptr()));
+        let is_shadow =
+            builtin.is_some_and(|i| std::ptr::eq(BUILTIN_SHADERS[i].as_ptr(), SHADOW.as_ptr()));
         let mut uv_bounds = [0., 0., 1., 1.];
         let mut has_uv_clip = false;
         if is_glass && inputs[2][3].abs() > 0.5 {
@@ -573,6 +651,7 @@ impl Renderer {
             0.
         };
         let interactive = mode < 0.;
+        let action = is_glass && !has_uv_clip && mode == 0. && inputs[3][0] != 0.;
         let menu = mode == 3.;
         let alert = mode == 4.;
         let sidebar = mode == 6.;
@@ -588,32 +667,44 @@ impl Renderer {
             Some(Backdrop::Gaussian {
                 sigma,
                 displacement,
-            }) if sigma > 0. && (interactive || menu || alert || sidebar) => {
-                // Half-resolution glass samples a 6.4pt fill. Menus also sample
-                // the wider color bleed, at 40% of the 70% bleed distance.
+            }) if sigma > 0. && (interactive || action || menu || alert || sidebar) => {
+                // Quarter-resolution glass pyramid covers diffuse fills, menus,
+                // alerts, sidebars, and floating action pills in one shared pass.
                 let displacement = displacement.max(lens_displacement);
                 let bleed = if sidebar {
                     sigma * scale
                 } else if menu {
                     0.28 * displacement
+                } else if action {
+                    0.45 * sigma
                 } else {
                     0.
                 };
-                let radius = (6.4 * scale).max(bleed);
-                pyramid_levels = 1 + radius.log2().ceil().clamp(1., 7.) as u32;
-                // Two texels per side at each reduction, plus bilinear sampling.
+                let radius = (if action { bleed } else { (6.4 * scale).max(bleed) }).max(2.);
+                pyramid_levels = 1 + (radius.log2() - 0.35).ceil().clamp(2., 7.) as u32;
+                // Exact geometric cascade for 9-tap reduction starting at 1/4 res
+                // is 2.5 * 2^levels - 6 (with +6..8px safety margin); only menu/action
+                // displace at high LOD.
+                let high_lod_disp = if menu {
+                    0.7 * displacement
+                } else if action {
+                    displacement
+                } else {
+                    0.
+                };
                 let pad = if sidebar {
                     displacement * scale
                 } else {
-                    5.5 * (1 << pyramid_levels) as f32 + displacement
+                    (2.5 * (1 << pyramid_levels) as f32 + high_lod_disp)
+                        .max(displacement + 4.)
                 };
                 let mut copy = screen_rect(points, pad, region.size);
                 if sidebar {
-                    // The first 2x2 reduction must never read an uncopied
-                    // texel beyond the edge of a reused snapshot.
+                    // The 4x4 reduction must never read an uncopied texel
+                    // beyond the edge of a reused snapshot.
                     for axis in 0..2 {
-                        let end = (copy[axis] + copy[axis + 2]).next_multiple_of(2);
-                        copy[axis] &= !1;
+                        let end = (copy[axis] + copy[axis + 2]).next_multiple_of(4);
+                        copy[axis] &= !3;
                         copy[axis + 2] = end.min(region.size[axis]) - copy[axis];
                     }
                 }
@@ -632,20 +723,21 @@ impl Renderer {
                 let displacement = displacement.max(0.);
                 let padded_disp = displacement * 1.15;
                 let plan = blur_plan(points, region.size, sigma, padded_disp, uv_bounds, variable);
-                let support = (3. * sigma).ceil();
+                let blur_sigma = plan.as_ref().map_or(sigma, |p| p.sigma_rem);
+                let shift = plan.as_ref().map_or(0, |p| p.downsample_steps);
+                let support = (3. * blur_sigma).ceil();
                 let step = (support / 24.).max(1.);
                 let taps = (support / step).ceil();
                 (
-                    sigma,
+                    blur_sigma,
                     plan,
                     Some(screen_rect(points, 2., region.size)),
-                    screen_rect(points, padded_disp + taps * step + 6., region.size),
+                    screen_rect(
+                        points,
+                        padded_disp + taps * step + (2u32 << shift) as f32 + 6.,
+                        region.size,
+                    ),
                 )
-            }
-            Some(_) if material.wgsl == SHADOW => {
-                // A capsule reads only the destination texel beneath its coverage.
-                let rect = screen_rect(points, 2., region.size);
-                (0., None, Some(rect), rect)
             }
             Some(_) => {
                 if is_glass {
@@ -676,6 +768,7 @@ impl Renderer {
             geometry.bounds,
             region.size,
             material.wgsl,
+            builtin,
             Output::for_surface(material),
             inputs,
             blur_sigma,
@@ -688,6 +781,14 @@ impl Renderer {
         prepared.pyramid_levels = pyramid_levels;
         prepared.bounded_pyramid = sidebar;
         prepared.copy_bounds = copy_bounds;
+        prepared.sibling_batchable =
+            is_glass && !has_uv_clip && (interactive || (mode == 0. && inputs[3][0] != 0.));
+        if is_shadow && !(inputs[1][3] == 2. && inputs[1][2] < 0.) {
+            let caster = ika_2d::rect(inputs[2]);
+            let caster_pts =
+                gpu::transformed_corners(caster, geometry.transform).map(|p| p - origin);
+            prepared.caster_bounds = Some(screen_rect(caster_pts, 2., region.size));
+        }
         Ok(prepared)
     }
 
@@ -898,6 +999,7 @@ impl Renderer {
             ika_2d::rect([0., 0., 1., 1.]),
             size,
             shader,
+            builtin_index(shader),
             output,
             inputs,
             0.,
@@ -951,6 +1053,7 @@ impl Renderer {
         bounds: ika_2d::Rect,
         size: [u32; 2],
         source: &str,
+        builtin: Option<usize>,
         output: Output,
         inputs: [[f32; 4]; 6],
         blur_sigma: f32,
@@ -958,7 +1061,6 @@ impl Renderer {
         layer: Option<wgpu::TextureView>,
         values: Option<wgpu::Buffer>,
     ) -> Result<Prepared, String> {
-        let builtin = builtin_index(source);
         if (builtin.is_none() && source.len() > SHADER_LIMIT)
             || !blur_sigma.is_finite()
             || inputs.iter().flatten().any(|v| !v.is_finite())
@@ -1002,7 +1104,7 @@ impl Renderer {
         let start = self.input_bytes.len();
         let offset =
             u32::try_from(start).map_err(|_| "Ika material offset exceeds WebGPU limits")?;
-        if start as u64 + self.input_stride as u64 > device.limits().max_buffer_size {
+        if start as u64 + self.input_stride as u64 > self.max_buffer_size {
             return Err("Ika material inputs exceed the WebGPU buffer limit".into());
         }
         self.input_bytes.resize(start + self.input_stride, 0);
@@ -1013,6 +1115,8 @@ impl Renderer {
             backdrop,
             bounds: None,
             copy_bounds: [0; 4],
+            caster_bounds: None,
+            sibling_batchable: false,
             blur: None,
             pyramid_levels: 0,
             bounded_pyramid: false,
@@ -1194,7 +1298,13 @@ impl<'a> FlatFrame<'a> {
         }
         let mut snapshot: Option<Arc<scratch::Target>> = None;
         let mut index = first_backdrop;
+        #[cfg(target_os = "android")]
+        let (mut dbg_batches, mut dbg_copies, mut dbg_copy_px) = (0u32, 0u32, 0u64);
+        #[cfg(target_os = "android")]
+        let mut dbg_reasons: Vec<String> = Vec::new();
         loop {
+            #[cfg(target_os = "android")]
+            { dbg_batches += 1; }
             let batch_end = backdrop_batch_end(&pass.draws, index);
             let next_backdrop = pass.draws[batch_end..]
                 .iter()
@@ -1224,6 +1334,8 @@ impl<'a> FlatFrame<'a> {
                 gpu.scratch_target(scratch::Kind::Backdrop, pass.size, slot)
             });
             for copy_rect in footprints(batch.iter().map(Draw::backdrop_copy_bounds)) {
+                #[cfg(target_os = "android")]
+                { dbg_copies += 1; dbg_copy_px += copy_rect[2] as u64 * copy_rect[3] as u64; }
                 let origin = wgpu::Origin3d {
                     x: copy_rect[0],
                     y: copy_rect[1],
@@ -1255,8 +1367,33 @@ impl<'a> FlatFrame<'a> {
                 self.draw_backdrop_batch(&mut rp, batch, &filtered, &snap.view, trailing);
             }
             match next_backdrop {
-                Some(next) => index = next,
+                Some(next) => {
+                    #[cfg(target_os = "android")]
+                    if dbg_reasons.len() < 8 {
+                        let c = &pass.draws[next];
+                        let cb = c.backdrop_bounds().unwrap_or([0;4]);
+                        let cc = c.backdrop_copy_bounds();
+                        let sib = c.material().is_some_and(|m| m.sibling_batchable);
+                        let pyr = c.material().map_or(0, |m| m.pyramid_levels);
+                        let bl = c.material().and_then(|m| m.blur.as_ref()).map_or(0, |b| b.downsample_steps + 1);
+                        dbg_reasons.push(format!("b{}@{} sib={} pyr={} bl={} cb={:?} cc={:?}", dbg_batches, next, sib as u8, pyr, bl, cb, cc));
+                    }
+                    index = next;
+                }
                 None => break,
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            static CNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = CNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 10 == 0 && level == 0 {
+                let shadows = pass.draws.iter().filter(|d| d.material().is_some_and(|m| m.caster_bounds.is_some())).count();
+                let bdraws = pass.draws.iter().filter(|d| d.reads_backdrop()).count();
+                perf_log(&format!(
+                    "f={} draws={} bdraws={} shadows={} batches={} copies={} copy_mpx={:.2} direct={} nexts=[{}]",
+                    n, pass.draws.len(), bdraws, shadows, dbg_batches, dbg_copies, dbg_copy_px as f64 / 1e6, direct, dbg_reasons.join("; ")
+                ));
             }
         }
     }
@@ -1358,7 +1495,7 @@ impl<'a> FlatFrame<'a> {
             .filter(|m| m.pyramid_levels > 0);
         if let Some(material) = glass.clone().max_by_key(|m| m.pyramid_levels) {
             let bounds = footprints(glass.map(|m| m.copy_bounds));
-            let pyramid = self.glass_pyramid(encoder, level, backdrop, material, bounds);
+            let pyramid = self.glass_pyramid(encoder, level, backdrop, material, &bounds);
             for (draw, target) in batch.iter().zip(&mut filtered) {
                 if draw.material().is_some_and(|m| m.pyramid_levels > 0) {
                     *target = Some(pyramid.clone());
@@ -1408,7 +1545,7 @@ impl<'a> FlatFrame<'a> {
                     let compatible = group_size == Some(plan.size)
                         && group.iter().all(|(_, _, prev)| {
                             (prev.sigma == plan.sigma && prev.uv_bounds == plan.uv_bounds)
-                                || !rects_overlap(prev.scissors[0], plan.scissors[0])
+                                || !rects_overlap(prev.overlap_scissor(), plan.overlap_scissor())
                         });
                     if !compatible {
                         flush_group(
@@ -1566,7 +1703,7 @@ impl<'a> FlatFrame<'a> {
         level: usize,
         backdrop: &scratch::Target,
         material: &Prepared,
-        bounds: impl Iterator<Item = [u32; 4]> + Clone,
+        bounds: &[[u32; 4]],
     ) -> Arc<scratch::Target> {
         let gpu = self.renderer;
         let size = [backdrop.texture.width(), backdrop.texture.height()];
@@ -1574,14 +1711,15 @@ impl<'a> FlatFrame<'a> {
         // pixel. Round out to the last mip block and extend the edge texels.
         let block = 1 << material.pyramid_levels;
         let padded = size.map(|n| n.next_multiple_of(block));
+        let mips = material.pyramid_levels.saturating_sub(1).max(1);
         let pyramid = gpu.scratch_target(
-            scratch::Kind::BackdropPyramid(material.pyramid_levels),
-            padded.map(|n| n / 2),
+            scratch::Kind::BackdropPyramid(mips),
+            padded.map(|n| (n / 4).max(1)),
             level,
         );
         let mut source = &backdrop.view;
         for (mip, target) in pyramid.mips.iter().enumerate() {
-            let step = 2 << mip;
+            let step = 4 << mip;
             let span = |start: u32, length: u32, axis: usize| {
                 let end = start + length;
                 let end = if end == size[axis] { padded[axis] } else { end };
@@ -1590,19 +1728,15 @@ impl<'a> FlatFrame<'a> {
             let binding = gpu
                 .materials
                 .bind(&gpu.device, Some(source), None, material);
-            let mut pass = begin(
-                encoder,
-                target,
-                None,
-                // Outside the panel's sampling range, transparent texels
-                // contribute no color. Other lenses share a padded footprint.
-                if material.bounded_pyramid {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                } else {
-                    wgpu::LoadOp::Load
-                },
-                wgpu::StoreOp::Store,
-            );
+            let load = if material.bounded_pyramid {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                // SAFETY: The pyramid pipeline uses `blend: None` and overwrites every
+                // texel inside each padded footprint; glass shaders only sample inside
+                // those padded footprints for this batch.
+                wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() })
+            };
+            let mut pass = begin(encoder, target, None, load, wgpu::StoreOp::Store);
             pass.set_pipeline(self.blur_pipeline());
             pass.set_bind_group(
                 blur_bindings::SOURCE_GROUP,
@@ -1610,7 +1744,7 @@ impl<'a> FlatFrame<'a> {
                 &[material.offset],
             );
             let stage = if mip == 0 { 2 } else { 3 };
-            for [x, y, width, height] in bounds.clone() {
+            for &[x, y, width, height] in bounds {
                 let (left, w) = span(x, width, 0);
                 let (top, h) = span(y, height, 1);
                 pass.set_scissor_rect(left, top, w, h);
@@ -1649,8 +1783,50 @@ impl<'a> FlatFrame<'a> {
         } else {
             wgpu::LoadOp::Load
         };
+        let steps = group[0].2.downsample_steps;
+        let mut down_target: Option<Arc<scratch::Target>> = None;
+        let mut prev_size = [backdrop.texture().width(), backdrop.texture().height()];
+        for step_idx in 0..steps {
+            let source = down_target
+                .as_ref()
+                .map_or(backdrop, |target| &target.view);
+            let next_size = group[0].2.down_sizes[step_idx];
+            let stage = if prev_size[0] >= next_size[0].saturating_mul(3) {
+                5u32
+            } else {
+                4u32
+            };
+            let next = gpu.scratch_target(scratch::Kind::BackdropDownsample, next_size, level);
+            let bindings: Vec<_> = group
+                .iter()
+                .map(|(_, material, _)| {
+                    gpu.materials
+                        .bind(&gpu.device, Some(source), None, material)
+                })
+                .collect();
+            let mut p = begin(encoder, &next.view, None, dont_care(), wgpu::StoreOp::Store);
+            p.set_pipeline(blur);
+            for ((_, material, plan), binding) in group.iter().zip(&bindings) {
+                let [x, y, w, h] = plan.down_scissors[step_idx];
+                if w > 0 && h > 0 {
+                    p.set_scissor_rect(x, y, w, h);
+                    p.set_bind_group(
+                        blur_bindings::SOURCE_GROUP,
+                        binding.as_ref(),
+                        &[material.offset],
+                    );
+                    p.draw(0..3, stage..stage + 1);
+                }
+            }
+            drop(p);
+            prev_size = next_size;
+            down_target = Some(next);
+        }
+        let blur_source = down_target
+            .as_ref()
+            .map_or(backdrop, |target| &target.view);
         for (axis, target, source, load) in [
-            (0u32, &horizontal.view, backdrop, load_h),
+            (0u32, &horizontal.view, blur_source, load_h),
             (1u32, &result.view, &horizontal.view, load_v),
         ] {
             let bindings: Vec<_> = group
@@ -1790,19 +1966,51 @@ impl<'a> FlatFrame<'a> {
 }
 
 fn can_batch_backdrop(existing: &[Draw], candidate: &Draw) -> bool {
-    if candidate.backdrop_bounds().is_none() {
+    let Some(cand_bounds) = candidate.backdrop_bounds() else {
         return false;
-    }
+    };
     let cand_copy = candidate.backdrop_copy_bounds();
-    let cand_blur = candidate.material().and_then(|m| m.blur.as_ref());
-    for prev in existing {
-        // A nearby material can refract a preceding draw even when their
-        // visible edges are disjoint. Only share snapshots outside its input.
-        if rects_overlap(prev.screen_bounds, cand_copy) {
-            return false;
+    let cand_mat = candidate.material();
+    let cand_blur = cand_mat.and_then(|m| m.blur.as_ref());
+    let cand_sibling = cand_mat.is_some_and(|m| m.sibling_batchable);
+    for (idx, prev) in existing.iter().enumerate() {
+        if prev.reads_backdrop() {
+            let prev_sibling = prev.material().is_some_and(|m| m.sibling_batchable);
+            // Keep sibling chrome separate from preceding edge-pocket blur batches
+            // so top/bottom floating bars stay together in one shared pyramid.
+            if cand_sibling && prev.material().is_some_and(|m| m.blur.is_some()) {
+                return false;
+            }
+            let test_rect = if cand_sibling && prev_sibling {
+                cand_bounds
+            } else {
+                cand_copy
+            };
+            if rects_overlap(prev.screen_bounds, test_rect) {
+                return false;
+            }
+        } else {
+            let tight = prev
+                .material()
+                .and_then(|m| m.caster_bounds)
+                .unwrap_or(prev.screen_bounds);
+            let attached_to_sibling = cand_sibling
+                && existing[..idx].iter().any(|prior| {
+                    prior.reads_backdrop()
+                        && prior.material().is_some_and(|m| m.sibling_batchable)
+                        && rect_contained_in(tight, prior.screen_bounds, 4)
+                });
+            let (prev_rect, test_rect) = if attached_to_sibling {
+                (tight, cand_bounds)
+            } else {
+                (prev.screen_bounds, cand_copy)
+            };
+            if rects_overlap(prev_rect, test_rect) {
+                return false;
+            }
         }
         // A clipped pyramid must be reduced independently of other lenses.
-        if let (Some(a), Some(b)) = (prev.material(), candidate.material())
+        if let (Some(a), Some(b)) = (prev.material(), cand_mat)
             && a.pyramid_levels > 0
             && b.pyramid_levels > 0
             && (a.bounded_pyramid || b.bounded_pyramid)

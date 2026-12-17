@@ -66,9 +66,9 @@ pub use model::{
 pub use project::MediaFileSync;
 pub use project::MediaSyncAction;
 pub use section::{
-    ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, InspectorControl,
-    InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint, NumberMapping,
-    NumberSpec, ProgressButtonPresentation, ScalarStorage,
+    ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlTree,
+    InspectorControl, InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint,
+    NumberMapping, NumberSpec, ProgressButtonPresentation, ScalarStorage,
 };
 pub use target::InspectorTarget;
 pub use ui::{

@@ -337,6 +337,7 @@ fn adapt_source_properties(source: &VideoItem, target: &mut VideoItem) {
                 if let Some(source_layer) = src.layers.iter().find(|l| l.path == target_layer.path)
                 {
                     target_layer.visibility = source_layer.visibility.clone();
+                    target_layer.transform = source_layer.transform.clone();
                 }
             }
         }

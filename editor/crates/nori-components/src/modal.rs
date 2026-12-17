@@ -287,17 +287,13 @@ impl Modal {
             .map_or(1.0, |b| 1.0 - 0.15 * b.interpolated());
         let dim = scrim_opacity * back_scrim;
         if dim > 0. {
-            if let Some(tints) = style.scrim_tints {
-                let scrim = ika::gpu::scene::materials::Glass::scrim(tints, style.scrim, dim);
-                frame
-                    .painter
-                    .canvas()
-                    .material(ika_rect(backdrop), None, scrim);
-            } else {
-                frame
-                    .painter
-                    .rect_filled(backdrop, 0., style.scrim.alpha_multiply(dim));
-            }
+            let color = match style.scrim_tints {
+                Some(tints) => {
+                    ika::gpu::scene::materials::Glass::scrim_color(tints, style.scrim, dim)
+                }
+                None => style.scrim.alpha_multiply(dim),
+            };
+            frame.painter.rect_filled(backdrop, 0., color);
         }
         let palette = frame.colors();
         let radius = self.alert.map_or(palette.dialog_radius, |a| a.0);

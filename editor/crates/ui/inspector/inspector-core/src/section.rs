@@ -413,6 +413,14 @@ pub struct KeyframeCommits {
     pub text_interpolation: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ControlTree {
+    pub depth: usize,
+    pub key: String,
+    pub has_children: bool,
+    pub default_expanded: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InspectorControl {
     pub path: String,
@@ -467,6 +475,7 @@ pub struct InspectorControl {
     pub mask_source: Option<uuid::Uuid>,
     pub busy: bool,
     pub preview_focus: Option<crate::item::ControlPreviewFocus>,
+    pub tree: Option<ControlTree>,
 }
 
 macro_rules! control_setters {
@@ -551,6 +560,7 @@ impl InspectorControl {
         number_mapping(number_mapping: NumberMapping => std::convert::identity),
         target(target_id: uuid::Uuid => Some),
         graph(scalar_graph: Option<ScalarGraph> => std::convert::identity),
+        tree(tree: ControlTree => Some),
     }
 
     control_flags! {

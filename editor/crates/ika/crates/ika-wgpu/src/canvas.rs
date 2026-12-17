@@ -335,6 +335,18 @@ impl Item {
     }
 
     fn same_draw(&self, other: &Self) -> bool {
+        if let (
+            Self::Layer(a_items, a_opacity, a_region, LayerEffect::Normal),
+            Self::Layer(b_items, b_opacity, b_region, LayerEffect::Normal),
+        ) = (self, other)
+        {
+            let a_slice: &[Item] = a_items.as_ref().borrow();
+            let b_slice: &[Item] = b_items.as_ref().borrow();
+            return a_opacity == b_opacity
+                && a_region == b_region
+                && a_slice.len() == b_slice.len()
+                && a_slice.iter().zip(b_slice).all(|(x, y)| x.same_draw(y));
+        }
         let (Self::Draw(a, lhs), Self::Draw(b, rhs)) = (self, other) else {
             return false;
         };
@@ -346,7 +358,12 @@ impl Item {
                 x.revision == y.revision && u == v
             }
             (DrawKind::Tile(x, u, r), DrawKind::Tile(y, v, s)) => x == y && u == v && r == s,
-            (DrawKind::Material(x, u), DrawKind::Material(y, v)) => x == y && u == v,
+            (DrawKind::Material(x, u), DrawKind::Material(y, v)) => {
+                x.inputs == y.inputs
+                    && x.backdrop == y.backdrop
+                    && (std::ptr::eq(x.wgsl.as_ptr(), y.wgsl.as_ptr()) || x.wgsl == y.wgsl)
+                    && u == v
+            }
             _ => false,
         };
         same_content
@@ -1065,15 +1082,53 @@ impl Canvas {
                     .zip(previous)
                     .all(|(a, b)| a.same_draw(b))
         });
+        #[cfg(target_os = "android")]
+        {
+            static RCNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = RCNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 10 == 0 {
+                let reason = if let Some(tile) = cache.as_ref() {
+                    let prev = tile.list.items();
+                    if tile.list.size != self.size {
+                        "size".to_string()
+                    } else if items.len() + scene.items.len() != prev.len() {
+                        format!("len({}!={})", items.len() + scene.items.len(), prev.len())
+                    } else if hit {
+                        "HIT".to_string()
+                    } else if let Some((idx, (a, b))) = items.iter().chain(&scene.items).zip(prev).enumerate().find(|(_, (a, b))| !a.same_draw(b)) {
+                        match (a, b) {
+                            (Item::Draw(ga, ka), Item::Draw(gb, kb)) => {
+                                let k = match (ka, kb) {
+                                    (DrawKind::Solid, DrawKind::Solid) => "Solid",
+                                    (DrawKind::Image(x, _), DrawKind::Image(y, _)) => if x.revision != y.revision { "ImgRev" } else { "Img" },
+                                    (DrawKind::GlyphMask(x, _), DrawKind::GlyphMask(y, _)) => if x.revision != y.revision { "GlyphRev" } else { "Glyph" },
+                                    (DrawKind::Tile(x, _, _), DrawKind::Tile(y, _, _)) => if x != y { "TileId" } else { "Tile" },
+                                    (DrawKind::Material(x, _), DrawKind::Material(y, _)) => if x != y { "MatVal" } else { "Mat" },
+                                    _ => "KindDiff",
+                                };
+                                format!("diff@{} k={} tr={} b={} op={} br={} cl={} out={} m={}", idx, k, ga.transform==gb.transform, ga.bounds==gb.bounds, ga.opacity==gb.opacity, ga.brush==gb.brush, ga.clips==gb.clips, ga.outline==gb.outline, Arc::ptr_eq(&ga.mesh, &gb.mesh) || ga.mesh.vertices==gb.mesh.vertices)
+                            }
+                            _ => format!("layer@{}", idx),
+                        }
+                    } else { "?".to_string() }
+                } else { "cold".to_string() };
+                unsafe extern "C" {
+                    fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+                }
+                if let Ok(c) = std::ffi::CString::new(format!("retain n={} items={} {}", n, scene.items.len(), reason)) {
+                    unsafe { __android_log_write(4, b"NoriPerf ".as_ptr(), c.as_ptr().cast()); }
+                }
+            }
+        }
         if !hit {
-            // Only root draws have a content comparison. Check nested resources
-            // once per new tile, before allowing reuse by identity.
+            // Check nested resources once per new tile before allowing reuse by identity.
             let mut remaining = limit - area;
-            if !scene
-                .items
-                .iter()
-                .all(|item| matches!(item, Item::Draw(..)) && item.cacheable(&mut remaining))
-            {
+            if !scene.items.iter().all(|item| {
+                matches!(
+                    item,
+                    Item::Draw(..) | Item::Layer(_, _, _, LayerEffect::Normal)
+                ) && item.cacheable(&mut remaining)
+            }) {
                 *cache = None;
                 return;
             }
@@ -1461,6 +1516,31 @@ impl Canvas {
         let padding = Self::shadow_padding(Vec2::new(0., 8.), 0., 6.) * handle.inputs[3][0];
         handle.inputs[3][2] = padding;
         self.material(bounds.inflate(padding, padding), None, handle);
+    }
+
+    /// Exterior popover shadow with its opaque/glass interior punched out.
+    pub fn popover_shadow(
+        &self,
+        outer: Rect,
+        hole_bounds: Rect,
+        hole_radius: f32,
+        material: Material<'static>,
+    ) {
+        if outer.is_empty() {
+            return;
+        }
+        let mut recording = self.recording.borrow_mut();
+        let Some((_, mesh)) =
+            charge_hollow_frame(&mut recording, outer, hole_bounds, hole_radius, false)
+        else {
+            return;
+        };
+        let geometry = recording
+            .state
+            .geometry(mesh, outer, Brush::solid(Color::WHITE), None);
+        recording
+            .items
+            .push(Item::Draw(geometry, DrawKind::Material(material, None)));
     }
 
     /// Integrate a Gaussian over a finite capsule, including its opposite
@@ -2067,7 +2147,6 @@ fn capsule_mesh(
     };
     let (x, [left, u, right, bx]) = axis(bounds.min.x, bounds.max.x, pad.x);
     let (y, [top, v, bottom, by]) = axis(bounds.min.y, bounds.max.y, pad.y);
-    material.backdrop = Some(crate::scene::Backdrop::Raw);
     material.inputs[1][0] = bx;
     material.inputs[1][1] = by;
     material.inputs[2] = [left, top, right, bottom];

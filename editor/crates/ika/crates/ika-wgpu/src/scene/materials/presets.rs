@@ -36,18 +36,47 @@ pub struct Glass {
 }
 
 impl Glass {
+    /// Pre-composite a modal's background, adaptive tint and dimming scrim
+    /// into a single straight RGBA color for hardware alpha blending.
+    pub fn scrim_color(tints: [Color; 2], dim: Color, opacity: f32) -> Color {
+        let mut dst = [0.0f32; 4];
+        for ink in [tints[0], tints[1], dim] {
+            let [r, g, b, a] = ink.to_array();
+            let a = (a * 255.0).round() / 255.0;
+            if a > 0.0 {
+                let inv = 1.0 - a;
+                dst = [
+                    r * a + dst[0] * inv,
+                    g * a + dst[1] * inv,
+                    b * a + dst[2] * inv,
+                    a + dst[3] * inv,
+                ];
+            }
+        }
+        let opacity = (opacity.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+        let a = (dst[3] * opacity).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        Color::new(
+            (dst[0] * opacity / a).clamp(0.0, 1.0),
+            (dst[1] * opacity / a).clamp(0.0, 1.0),
+            (dst[2] * opacity / a).clamp(0.0, 1.0),
+            a,
+        )
+    }
+
     /// Composite a modal's background, adaptive tint and dimming scrim
-    /// over the same backdrop snapshot.
+    /// using hardware alpha blending without reading the backdrop.
     pub fn scrim(tints: [Color; 2], dim: Color, opacity: f32) -> Material<'static> {
         material(
             GLASS,
             &[
-                tints[0].to_array(),
-                tints[1].to_array(),
-                [5., opacity, 0., 0.],
-                dim.to_array(),
+                Self::scrim_color(tints, dim, opacity).to_array(),
+                [0.; 4],
+                [5., 0., 0., 0.],
             ],
-            Some(Backdrop::Raw),
+            None,
         )
     }
 

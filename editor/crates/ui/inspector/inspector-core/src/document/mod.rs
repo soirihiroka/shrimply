@@ -1181,6 +1181,7 @@ impl crate::InspectorController {
         let InspectorTarget::Item(address) = target else {
             return Err("Select a clip to reset a property".into());
         };
+        self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         let default_const = {
             let project = self.project.borrow();
@@ -1215,6 +1216,13 @@ impl crate::InspectorController {
                         VideoItemContent::Gaussian(g) => **g = Default::default(),
                         VideoItemContent::Paint(p) => **p = Default::default(),
                         VideoItemContent::LayeredImage(l) => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let default_transform = self.default_image_layer_transform(item);
+                            #[cfg(target_arch = "wasm32")]
+                            let default_transform =
+                                shrimply_project_document::project::Transform::from_resolved(
+                                    shrimply_project_document::project::ResolvedTransform::IDENTITY,
+                                );
                             for layer in &mut l.layers {
                                 if layer.visibility.is_some() {
                                     layer.visibility = Some(
@@ -1222,6 +1230,9 @@ impl crate::InspectorController {
                                             true.into(),
                                         ),
                                     );
+                                }
+                                if layer.transform.is_some() {
+                                    layer.transform = Some(default_transform.clone());
                                 }
                             }
                         }

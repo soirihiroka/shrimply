@@ -29,13 +29,13 @@ type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     preview_error: Option<String>,
     scope_error: Option<String>,
-    console: Layer<Action, (u64, f32, f32)>,
+    console: Layer<Action, (u64, f32)>,
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
     pub(crate) meter: Layer<Action, ()>,
     tracks: Layer<Action, f64>,
     inspector_header: Layer<Action, inspector::Header>,
-    pub(crate) inspector: Layer<Action, (usize, [f32; 2], Option<u64>)>,
+    pub(crate) inspector: Layer<Action, ((usize, Option<u64>), f32)>,
     pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
     pub(crate) playback: PlaybackControls,
 }

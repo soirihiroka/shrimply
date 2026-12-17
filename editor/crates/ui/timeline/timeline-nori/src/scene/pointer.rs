@@ -198,7 +198,7 @@ pub(super) fn on_scroll(
         frame_step_seconds,
         scroll_scale,
     );
-    if !runtime.scroll.elastic() {
+    if runtime.scroll.uses_edge_overshoot() {
         TimelineOverscroll::update(&mut runtime.scroll.overscroll, edge);
     }
     if runtime.view.seconds_per_pixel != previous_zoom {

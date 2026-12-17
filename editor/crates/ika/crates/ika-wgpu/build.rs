@@ -87,16 +87,16 @@ fn compile() {
     modules.push_str("pub mod builtin_materials {\n");
     for (name, file, _) in &builtins {
         modules.push_str(&format!(
-            "    pub const {name}: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n"
+            "    pub static {name}: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n"
         ));
     }
     let list = builtins
         .iter()
-        .map(|(n, _, _)| n.as_str())
+        .map(|(n, _, _)| format!("&{n}"))
         .collect::<Vec<_>>()
         .join(", ");
     modules.push_str(&format!(
-        "    pub const ALL: [&str; {}] = [{list}];\n}}\n",
+        "    pub const COUNT: usize = {};\n    pub static ALL: [&'static &'static str; COUNT] = [{list}];\n}}\n",
         builtins.len()
     ));
     shader_adapter::write(&output);

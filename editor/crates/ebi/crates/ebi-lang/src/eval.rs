@@ -1065,6 +1065,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         };
                         result.and_then(|value| {
                             let value = self.typed_value(&value, &ty, statement.span)?;
+                            self.record_element_binding_name(&value, name, statement.span)?;
                             self.retain_binding_value(&value, statement.span)?;
                             Ok(Binding::Value(value))
                         })
@@ -1706,6 +1707,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 markup,
                 ..
             } => {
+                let authored_args = args;
                 let args = self.call_arguments(&self.module, expr, args);
                 if let Some(value) = self.measure_animation_call(callee, args, env, expr.span)? {
                     return Ok(value);
@@ -1755,6 +1757,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         ExprKind::Member(base, _) if receiver.is_some() => Some(base.as_ref()),
                         _ => None,
                     };
+                    let has_receiver = receiver.is_some();
                     let mut evaluated = vec![];
                     if let Some(receiver) = receiver {
                         evaluated.push((None, receiver));
@@ -1782,9 +1785,24 @@ impl<'a, 's> Runtime<'a, 's> {
                         evaluated.push((label.clone(), value));
                     }
                     self.infer_constructor_id(&name, args, &mut evaluated, expr.span);
+                    let metadata = (retaining && !background).then(|| {
+                        let binding_name = self
+                            .named_constructor
+                            .as_ref()
+                            .filter(|(offset, _)| *offset == expr.span.start)
+                            .map(|(_, binding)| binding.as_str());
+                        Self::extract_element_metadata(
+                            &name,
+                            authored_args,
+                            &evaluated,
+                            has_receiver,
+                            markup.as_deref(),
+                            binding_name,
+                        )
+                    });
                     let (value, chart) = self.native(&name, evaluated, expr.span)?;
-                    if let Some(attributes) = markup {
-                        self.record_element_utilities(&value, attributes, expr.span)?;
+                    if let Some(metadata) = metadata {
+                        self.record_element_metadata(&value, metadata, expr.span)?;
                     }
                     if background {
                         self.retain_background_signal(&args[0].1, &observed[0], env)?;

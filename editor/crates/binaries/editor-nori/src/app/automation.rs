@@ -382,8 +382,14 @@ impl App {
             Action::ClearConsole => "scopes.console.clear".into(),
             Action::ScopeMenu => "scopes.mode".into(),
             Action::PickElement => "scopes.pick".into(),
-            Action::SelectElement(i) => format!("scopes.element.{i}"),
+            Action::SelectElement(i, nori_ui::tree_view::RowPart::Open) => {
+                format!("scopes.element.{i}")
+            }
+            Action::SelectElement(i, nori_ui::tree_view::RowPart::Close) => {
+                format!("scopes.element.{i}.close")
+            }
             Action::FoldElement(i) => format!("scopes.fold.{i}"),
+            Action::ToggleControlTree(i) => format!("inspector.control_tree.{i}"),
             Action::InspectNode(i) => format!("inspector.tree.{i}"),
             Action::SelectInspectNode(i) => format!("inspector.tree.select.{i}"),
             Action::ExpandSection(i) => format!("inspector.section.{i}"),

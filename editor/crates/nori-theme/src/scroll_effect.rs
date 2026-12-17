@@ -2,6 +2,14 @@ use crate::Timing;
 use panko::Color;
 use std::time::Duration;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverscrollMode {
+    None,
+    Edge,
+    Displace,
+    Stretch,
+}
+
 #[derive(Clone, Copy)]
 pub struct ScrollBehavior {
     pub overshoot_limit: Option<f32>,
@@ -23,6 +31,25 @@ pub struct SwipeRefresh {
 }
 
 impl ScrollBehavior {
+    pub const fn overscroll_mode(self) -> OverscrollMode {
+        if self.overshoot_limit.is_none() {
+            OverscrollMode::None
+        } else if self.displace_content {
+            OverscrollMode::Displace
+        } else if self.stretch_content {
+            OverscrollMode::Stretch
+        } else {
+            OverscrollMode::Edge
+        }
+    }
+
+    pub const fn is_elastic(self) -> bool {
+        matches!(
+            self.overscroll_mode(),
+            OverscrollMode::Displace | OverscrollMode::Stretch
+        )
+    }
+
     pub(crate) const DEFAULT: Self = Self {
         overshoot_limit: None,
         refresh_threshold: 64.0,
@@ -89,10 +116,9 @@ pub(crate) fn resolve(
     override_metrics: Option<(f32, f32)>,
 ) -> ScrollVisual {
     let pulling_top = effect.overscroll > 0.0 && (effect.pull_progress > 0.0 || effect.refreshing);
-    let edge = (override_metrics.is_none()
+    let edge = (behavior.overscroll_mode() == OverscrollMode::Edge
         && effect.overscroll != 0.0
-        && !pulling_top
-        && (surface.is_transparent() || effect.overscroll < 0.0))
+        && !pulling_top)
         .then_some((effect.overscroll, foreground));
     let indicator = (effect.pull_progress > 0.0 || effect.refreshing).then(|| {
         let progress = if effect.refreshing {

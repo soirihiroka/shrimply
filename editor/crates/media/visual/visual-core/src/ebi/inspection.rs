@@ -90,8 +90,25 @@ impl FrameSources {
 }
 
 impl FrameSource {
+    fn owned_source(&self, id: &str) -> Option<&ebi_runtime::ebi_lang::ElementSource> {
+        self.prepared
+            .element_sources
+            .get(id)
+            .map(Arc::as_ref)
+            .filter(|source| source.owner.as_ref() == id)
+    }
+
+    pub fn element_name(&self, id: &str) -> Option<&str> {
+        self.owned_source(id)?.name.as_deref()
+    }
+
     pub fn element_utilities(&self, id: &str) -> Option<&str> {
-        self.prepared.element_sources.get(id)?.utilities.as_deref()
+        self.owned_source(id)?.utilities.as_deref()
+    }
+
+    pub fn element_attributes(&self, id: &str) -> &[(Arc<str>, Arc<str>)] {
+        self.owned_source(id)
+            .map_or(&[], |source| source.attributes.as_ref())
     }
 
     pub fn element_location(&self, id: &str) -> Option<(&str, usize, usize)> {

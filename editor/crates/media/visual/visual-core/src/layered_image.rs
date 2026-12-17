@@ -4,7 +4,9 @@ use hashbrown::HashMap;
 use panko::Mat3;
 use shrimply_layered_image_loader::LayeredImage;
 use shrimply_project_document::project::{CanvasSize, LayeredImageItem};
-use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_bool};
+use shrimply_project_evaluation::{
+    TransformExpressionCache, VisualEvaluation, resolve_bool, resolve_transform,
+};
 
 pub use shrimply_layered_image_loader::{Cel, DecodedLayer, LayerEntry, LayerLayout};
 
@@ -44,9 +46,13 @@ pub fn svg_layer(svg: Option<Arc<ika::svg::Svg>>, size: CanvasSize) -> Generated
 /// Portable source hierarchy used by the inspector without a renderer dependency.
 pub fn entries(
     snapshot: &shrimply_asset::AssetSnapshot,
-) -> Result<(Vec<LayerEntry>, Option<panko_core::Time>), String> {
+) -> Result<(Vec<LayerEntry>, Option<panko_core::Time>, [u32; 2]), String> {
     let document = shrimply_layered_image_loader::load(snapshot)?;
-    Ok((document.entries, document.animation.map(|a| a.duration())))
+    Ok((
+        document.entries,
+        document.animation.map(|a| a.duration()),
+        [document.width, document.height],
+    ))
 }
 
 pub struct Prepared {
@@ -72,7 +78,7 @@ pub fn prepare(
     let overrides: HashMap<&str, _> = item
         .layers
         .iter()
-        .filter_map(|e| Some((e.path.as_str(), e.visibility.as_ref()?)))
+        .map(|entry| (entry.path.as_str(), entry))
         .collect();
     let group_idx: HashMap<u32, usize> = document
         .groups
@@ -101,11 +107,15 @@ pub fn prepare(
             }
             for &(id, idx) in chain.iter().rev() {
                 let g = &document.groups[idx];
+                let entry = overrides.get(g.path.as_str()).copied();
                 vis = vis
-                    && overrides
-                        .get(g.path.as_str())
+                    && entry
+                        .and_then(|o| o.visibility.as_ref())
                         .map_or(g.visible, |v| resolve_bool(v, evaluation, expressions));
                 op *= f32::from(g.opacity.at(frame)) / f32::from(u8::MAX);
+                if let Some(t) = entry.and_then(|o| o.transform.as_ref()) {
+                    matrix *= resolve_transform(t, evaluation, expressions).matrix();
+                }
                 matrix = g.transforms.at(frame, matrix);
                 group_cache.insert(id, (vis, op, matrix));
             }
@@ -115,8 +125,9 @@ pub fn prepare(
     let mut layers = Vec::with_capacity(document.layers.len());
     let mut clipping_base = None::<(Option<u32>, usize)>;
     for (index, layer) in document.layers.iter().enumerate().rev() {
-        let self_vis = overrides
-            .get(layer.path.as_str())
+        let entry = overrides.get(layer.path.as_str()).copied();
+        let self_vis = entry
+            .and_then(|o| o.visibility.as_ref())
             .map_or(layer.visible, |v| resolve_bool(v, evaluation, expressions));
         let (parents_vis, parent_op, parent_matrix) = if self_vis {
             resolve_group(layer.parent, expressions)
@@ -139,7 +150,12 @@ pub fn prepare(
         let Some(cel) = layer.cel_at(frame) else {
             continue;
         };
-        let transform = layer.transforms.at(frame, parent_matrix);
+        let layer_parent = if let Some(t) = entry.and_then(|o| o.transform.as_ref()) {
+            parent_matrix * resolve_transform(t, evaluation, expressions).matrix()
+        } else {
+            parent_matrix
+        };
+        let transform = layer.transforms.at(frame, layer_parent);
         let inverse = if transform == Mat3::IDENTITY {
             transform
         } else {
@@ -161,9 +177,9 @@ pub fn prepare(
             layer.blend_mode,
             shrimply_render_core::VideoSampleMethod::Bilinear,
         );
-        // A paint device extends its default pixel indefinitely. A group
-        // transform instead moves the finite group projection.
-        if matches!(cel, Cel::Paint(_)) && parent_matrix == Mat3::IDENTITY {
+        // A paint device extends its default pixel indefinitely. A group or
+        // layer transform instead moves the finite projection.
+        if matches!(cel, Cel::Paint(_)) && layer_parent == Mat3::IDENTITY {
             params.address_mode = shrimply_render_core::TextureAddressMode::DefaultPixel;
         }
         params.noise_seed = (index as u32).wrapping_mul(LAYER_NOISE_MULTIPLIER);

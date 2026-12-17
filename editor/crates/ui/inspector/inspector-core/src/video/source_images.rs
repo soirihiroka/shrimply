@@ -5,7 +5,10 @@ mod svg;
 use std::{path::PathBuf, sync::Arc};
 
 use shrimply_project_document::{
-    project::{AssetSnapshot, KritaMode, LayerVisibility, VideoItem, VideoItemContent},
+    project::{
+        AssetSnapshot, KritaMode, LayerVisibility, ResolvedTransform, Transform, VideoItem,
+        VideoItemContent,
+    },
     svg_color::SvgPaintColor,
 };
 use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
@@ -30,7 +33,16 @@ pub(super) const KRITA_MODE: &str = "/content/krita_mode";
 
 enum Data {
     Svg(Vec<SvgPaintColor>),
-    Layered(Vec<Layer>, Option<panko_core::Time>),
+    Layered(Vec<Layer>, Option<panko_core::Time>, [u32; 2]),
+}
+
+pub(crate) fn default_layer_transform(size: [u32; 2]) -> Transform {
+    let center = panko::Vec2::new(size[0] as f32 * 0.5, size[1] as f32 * 0.5);
+    Transform::from_resolved(ResolvedTransform {
+        position: center,
+        anchor: center,
+        ..ResolvedTransform::IDENTITY
+    })
 }
 
 enum State {
@@ -82,7 +94,7 @@ impl Sources {
                     &loader.read_to_string()?,
                 )),
                 Kind::Layered => {
-                    let (entries, duration) =
+                    let (entries, duration, size) =
                         shrimply_rpc::block_on(shrimply_dependency_queue::evaluate(|| {
                             shrimply_visual_core::layered_image::entries(&loader)
                         }))
@@ -97,11 +109,13 @@ impl Sources {
                                     visibility: Some(TimelineValue::<TimelineBool>::new_const(
                                         entry.visible.into(),
                                     )),
+                                    transform: Some(default_layer_transform(size)),
                                 };
                                 Layer { entry, default }
                             })
                             .collect(),
                         duration,
+                        size,
                     )
                 }
             };
@@ -151,7 +165,7 @@ impl InspectorController {
             }
             State::Ready(snapshot, data) => match &*data {
                 Data::Svg(colors) => svg::controls(item, &snapshot, colors),
-                Data::Layered(layers, duration) => {
+                Data::Layered(layers, duration, _) => {
                     if duration.is_some()
                         && let VideoItemContent::LayeredImage(image) = &item.content
                     {
@@ -202,7 +216,7 @@ impl InspectorController {
     ) -> Result<(), String> {
         self.edit_video_item(target, commit, true, |item| {
             let data = self.visual_sources.borrow_mut().layered(item)?;
-            let (Data::Layered(_, Some(duration)), VideoItemContent::LayeredImage(image)) =
+            let (Data::Layered(_, Some(duration), _), VideoItemContent::LayeredImage(image)) =
                 (&*data, &mut item.content)
             else {
                 return Err("The source has no Krita animation".into());
@@ -222,5 +236,15 @@ impl InspectorController {
         control: &InspectorControl,
     ) -> Result<(), String> {
         layered::ensure(self, target, control)
+    }
+
+    pub(crate) fn default_image_layer_transform(&self, item: &VideoItem) -> Transform {
+        if let Ok(data) = self.visual_sources.borrow_mut().layered(item)
+            && let Data::Layered(_, _, size) = &*data
+        {
+            default_layer_transform(*size)
+        } else {
+            Transform::from_resolved(ResolvedTransform::IDENTITY)
+        }
     }
 }

@@ -10,10 +10,10 @@ use super::{
     color_grading, dithering, mask, object_3d, sam2, shape_3d, text_3d, transparent_fill, vectorize,
 };
 use crate::{
-    InspectorRuntime, InspectorSection, NumberSpec,
+    InspectorRuntime, InspectorSection,
     present::{
-        DEF_MAX, DEG, DEG_SYM, PX_F32, PX_INT, SectionBuilder, UNIT, UNIT_X, eval_time, fields,
-        int_range, range,
+        DEF_MAX, DEG, PX_F32, PX_INT, SectionBuilder, UNIT, UNIT_X, eval_time, fields, int_range,
+        range,
     },
 };
 
@@ -22,36 +22,12 @@ fn transform_section(
     index: usize,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
-    let mut b = SectionBuilder::new(
+    crate::present::transform_section(
         format!("/modifiers/{index}/effect/effect/config/transform"),
+        &value.transform,
         runtime,
-    );
-    b.vec2(
-        "position",
-        "Position",
-        &value.transform.position,
-        PX_INT,
-        false,
+        None,
     )
-    .vec2("anchor", "Anchor", &value.transform.anchor, PX_INT, false)
-    .vec2(
-        "scale",
-        "Scale",
-        &value.transform.scale,
-        NumberSpec {
-            unit: "x",
-            ..PX_F32
-        },
-        true,
-    )
-    .vec2("shear", "Shear", &value.transform.shear, PX_INT, false)
-    .f32(
-        "rotation_degrees",
-        "Rotation",
-        &value.transform.rotation_degrees,
-        DEG_SYM,
-    );
-    b.finish(None)
 }
 
 pub(super) fn effect_body(

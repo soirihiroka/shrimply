@@ -9,6 +9,70 @@ use std::hash::Hash;
 
 pub const ROW_HEIGHT: f32 = 26.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RowPart {
+    #[default]
+    Open,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VisibleRow {
+    pub index: usize,
+    pub depth: usize,
+    pub part: RowPart,
+}
+
+/// Flatten a pre-order tree into visible rows, optionally emitting a closing row
+/// (`RowPart::Close`) after every expanded branch for XML/HTML-style tree views.
+pub fn flatten_visible(
+    count: usize,
+    depth_of: impl Fn(usize) -> usize,
+    expanded_of: impl Fn(usize) -> Option<bool>,
+    closing_rows: bool,
+    out: &mut Vec<VisibleRow>,
+) {
+    out.clear();
+    let mut hidden_below = usize::MAX;
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    for index in 0..count {
+        let depth = depth_of(index);
+        if depth > hidden_below {
+            continue;
+        }
+        hidden_below = usize::MAX;
+        if closing_rows {
+            while open.last().is_some_and(|&(_, d)| d >= depth) {
+                let (owner, owner_depth) = open.pop().expect("open ancestor");
+                out.push(VisibleRow {
+                    index: owner,
+                    depth: owner_depth,
+                    part: RowPart::Close,
+                });
+            }
+        }
+        out.push(VisibleRow {
+            index,
+            depth,
+            part: RowPart::Open,
+        });
+        match expanded_of(index) {
+            Some(false) => hidden_below = depth,
+            Some(true) if closing_rows => open.push((index, depth)),
+            _ => {}
+        }
+    }
+    if closing_rows {
+        while let Some((owner, owner_depth)) = open.pop() {
+            out.push(VisibleRow {
+                index: owner,
+                depth: owner_depth,
+                part: RowPart::Close,
+            });
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct RowState {
     pub hovered: bool,
@@ -21,6 +85,7 @@ pub struct RowState {
 pub struct TreeRow<'a, A> {
     pub label: &'a str,
     pub depth: usize,
+    pub part: RowPart,
     pub expanded: Option<bool>,
     pub selected: bool,
     pub highlighted: bool,
@@ -33,6 +98,7 @@ impl<'a, A> TreeRow<'a, A> {
         Self {
             label,
             depth,
+            part: RowPart::Open,
             expanded: None,
             selected: false,
             highlighted: false,
@@ -41,7 +107,12 @@ impl<'a, A> TreeRow<'a, A> {
         }
     }
 
+    pub fn closing(label: &'a str, depth: usize) -> Self {
+        Self::new(label, depth).part(RowPart::Close)
+    }
+
     crate::setters!(
+        part: RowPart,
         expanded: Option<bool>,
         selected: bool,
         highlighted: bool,
@@ -58,6 +129,7 @@ impl<'a, A> TreeRow<'a, A> {
 pub struct TreeRowSlot {
     pub rect: Rect,
     radius: Radius,
+    guides: bool,
 }
 
 impl TreeRowSlot {
@@ -117,7 +189,38 @@ impl TreeRowSlot {
                 .painter
                 .rect_filled(rect, radius, foreground.alpha_multiply(0.08));
         }
-        if let Some(open) = row.expanded {
+        if self.guides {
+            let guide = frame.colors().on_surface.alpha_multiply(0.14);
+            for depth in 0..row.depth {
+                let x = (TreeRow::<A>::label_left(depth, rect) - 10.0).floor();
+                if x >= rect.left() && x < rect.right() {
+                    frame.painter.rect_filled(
+                        Rect::from_xywh(x, rect.top(), 1.0, rect.height()),
+                        0.0,
+                        guide,
+                    );
+                }
+            }
+            if row.part == RowPart::Close {
+                let x = (label_left - 10.0).floor();
+                let cy = rect.center().y.floor();
+                if x >= rect.left() && x < rect.right() {
+                    frame.painter.rect_filled(
+                        Rect::from_xywh(x, rect.top(), 1.0, (cy - rect.top()).max(0.0)),
+                        0.0,
+                        guide,
+                    );
+                    frame.painter.rect_filled(
+                        Rect::from_xywh(x, cy, ((label_left - 3.0) - x).max(0.0), 1.0),
+                        0.0,
+                        guide,
+                    );
+                }
+            }
+        }
+        if row.part == RowPart::Open
+            && let Some(open) = row.expanded
+        {
             let symbol = if open {
                 "pan-down-symbolic"
             } else {
@@ -196,6 +299,7 @@ pub struct TreeView {
     row_gap: f32,
     radius: Radius,
     scroll_container: bool,
+    guides: bool,
 }
 
 impl Default for TreeView {
@@ -211,15 +315,25 @@ impl TreeView {
             row_gap: 0.0,
             radius: Radius::Style,
             scroll_container: true,
+            guides: false,
         }
     }
 
-    crate::setters!(row_height: f32, row_gap: f32, radius: Radius);
+    crate::setters!(row_height: f32, row_gap: f32, radius: Radius, guides: bool);
 
     /// Draw rows without wrapping in a new `ScrollView`, for trees embedded in an outer scroll view.
     pub fn embedded(mut self) -> Self {
         self.scroll_container = false;
         self
+    }
+
+    /// Create a single row slot for trees laid out inside a variable-height container.
+    pub fn slot(self, rect: Rect) -> TreeRowSlot {
+        TreeRowSlot {
+            rect,
+            radius: self.radius,
+            guides: self.guides,
+        }
     }
 
     pub fn show<A: Copy + Eq + Hash, T: Theme>(
@@ -248,15 +362,15 @@ impl TreeView {
                     TreeRowSlot {
                         rect,
                         radius: self.radius,
+                        guides: self.guides,
                     },
                 );
             }
         };
         if self.scroll_container {
-            ScrollView::new(bounds)
-                .scrolled(scroll)
-                .clip(frame, |frame, content| draw_rows(frame, scroll, content));
-            ScrollView::new(bounds).overlay(frame, scroll);
+            ScrollView::new(bounds).show_with(frame, scroll, |frame, content, scroll| {
+                draw_rows(frame, scroll, content);
+            });
         } else {
             frame.with_clip(bounds, |frame| draw_rows(frame, scroll, bounds));
         }

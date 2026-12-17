@@ -10,6 +10,14 @@ use std::{
 };
 use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp};
 
+#[cfg(target_os = "android")]
+static IMG_MISSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(target_os = "android")]
+static DBG_MAT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "android")]
+static DBG_AREA_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "android")]
+static DBG_TILE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const FLAT_SAMPLES: u32 = 1;
 const SPATIAL_SAMPLES: u32 = 4;
 const IMAGE_CACHE_ENTRIES: usize = 256;
@@ -623,11 +631,30 @@ impl GpuRenderer {
             wgpu::Extent3d,
         )>,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        #[cfg(target_os = "android")]
+        let t0 = std::time::Instant::now();
         let mut encoder = self.encode(Region::full(size), commands, target, clear)?;
         if let Some((source, destination, extent)) = copy {
             encoder.copy_texture_to_texture(source, destination, extent);
         }
-        self.submit(encoder)
+        #[cfg(target_os = "android")]
+        let t1 = std::time::Instant::now();
+        let res = self.submit(encoder);
+        #[cfg(target_os = "android")]
+        {
+            static RCNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = RCNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 10 == 0 {
+                unsafe extern "C" {
+                    fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+                }
+                let msg = format!("rwc f={} encode_us={} submit_us={}", n, (t1 - t0).as_micros(), t1.elapsed().as_micros());
+                if let Ok(c) = std::ffi::CString::new(msg) {
+                    unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
+                }
+            }
+        }
+        res
     }
 
     pub(crate) fn render_region(
@@ -770,8 +797,17 @@ impl GpuRenderer {
         self.meshes.begin_frame();
         // Child render passes resolve before the parent draws their textures.
         let mut root = Vec::with_capacity(commands.len());
+        #[cfg(target_os = "android")]
+        let te0 = {
+            DBG_MAT_US.store(0, std::sync::atomic::Ordering::Relaxed);
+            DBG_AREA_US.store(0, std::sync::atomic::Ordering::Relaxed);
+            DBG_TILE_US.store(0, std::sync::atomic::Ordering::Relaxed);
+            std::time::Instant::now()
+        };
         let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
         self.collect(commands, region, uses_backdrop, frame, &mut root, encoder)?;
+        #[cfg(target_os = "android")]
+        let te1 = std::time::Instant::now();
         check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
             depth: None,
@@ -868,6 +904,8 @@ impl GpuRenderer {
         };
         let pass_count = frame.passes.len();
         let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);
+        #[cfg(target_os = "android")]
+        let te2 = std::time::Instant::now();
         for (index_pass, pass) in frame.passes.iter().enumerate() {
             if pass.inherited {
                 continue;
@@ -1005,6 +1043,28 @@ impl GpuRenderer {
             }
             self.apply_filter(encoder, pass);
         }
+        #[cfg(target_os = "android")]
+        {
+            static ECNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = ECNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 10 == 0 {
+                unsafe extern "C" {
+                    fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+                }
+                let msg = format!(
+                    "enc f={} collect_us={} mat_us={} area_us={} tile_us={} upload_us={} passes_us={} n_passes={} verts={} idx={} img_miss={}",
+                    n, (te1 - te0).as_micros(),
+                    DBG_MAT_US.swap(0, std::sync::atomic::Ordering::Relaxed),
+                    DBG_AREA_US.swap(0, std::sync::atomic::Ordering::Relaxed),
+                    DBG_TILE_US.swap(0, std::sync::atomic::Ordering::Relaxed),
+                    (te2 - te1).as_micros(), te2.elapsed().as_micros(),
+                    frame.passes.len(), frame.vertices.len(), frame.indices.len(), IMG_MISSES.swap(0, std::sync::atomic::Ordering::Relaxed)
+                );
+                if let Ok(c) = std::ffi::CString::new(msg) {
+                    unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1115,7 +1175,11 @@ impl GpuRenderer {
                     image,
                 } => {
                     if let Some(outline) = &geometry.outline {
+                        #[cfg(target_os = "android")]
+                        let ta0 = std::time::Instant::now();
                         let indices = frame.area_fill(geometry, outline, region)?;
+                        #[cfg(target_os = "android")]
+                        DBG_AREA_US.fetch_add(ta0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
                         let coverage = if geometry.depth.is_none() {
                             Coverage::Opaque
                         } else if geometry.opacity >= 1.
@@ -1473,6 +1537,8 @@ impl GpuRenderer {
                                 let texture = layer.view.texture();
                                 [texture.width(), texture.height()] == size
                             });
+                        #[cfg(target_os = "android")]
+                        let tt0 = std::time::Instant::now();
                         let (_, view, _) = self.collect_layer(
                             commands,
                             tile,
@@ -1484,6 +1550,8 @@ impl GpuRenderer {
                             frame,
                             encoder,
                         )?;
+                        #[cfg(target_os = "android")]
+                        DBG_TILE_US.fetch_add(tt0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
                         let binding = || {
                             let sampler = match sampling {
                                 TileSampling::Retained | TileSampling::RetainedMask => {
@@ -1562,6 +1630,8 @@ impl GpuRenderer {
                     } else {
                         frame.push(geometry, None, region, 1, None)?
                     };
+                    #[cfg(target_os = "android")]
+                    let tm0 = std::time::Instant::now();
                     let prepared = self.materials.prepare(
                         &self.device,
                         self.format,
@@ -1570,6 +1640,8 @@ impl GpuRenderer {
                         geometry,
                         region,
                     )?;
+                    #[cfg(target_os = "android")]
+                    DBG_MAT_US.fetch_add(tm0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
                     if !indices.is_empty() {
                         let screen_bounds = prepared
                             .bounds
@@ -1951,6 +2023,8 @@ impl GpuRenderer {
                 bindings: Default::default(),
             })
         };
+        #[cfg(target_os = "android")]
+        IMG_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.images.insert(key, image.clone(), pixels.len());
         Ok(image)
     }

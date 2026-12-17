@@ -87,6 +87,7 @@ pub struct ScrollView {
     pub(crate) edge_insets: [f32; 2],
     pub(crate) bar_insets: [f32; 2],
     pub(crate) sidebar: bool,
+    pub(crate) bounce_when_short: bool,
     pub(crate) edge_styles: [crate::ScrollEdgeStyle; 2],
     pub(crate) wheel_axis: Axis,
     stretch: f32,
@@ -107,6 +108,7 @@ impl ScrollView {
             edge_insets: [0., 0.],
             bar_insets: [0., 0.],
             sidebar: false,
+            bounce_when_short: false,
             edge_styles: [crate::ScrollEdgeStyle::Hard; 2],
             wheel_axis: Axis::Vertical,
             stretch: 0.,
@@ -116,6 +118,12 @@ impl ScrollView {
     /// Choose the default wheel direction for a two-axis view. Shift selects the other axis.
     pub fn wheel_axis(mut self, axis: Axis) -> Self {
         self.wheel_axis = axis;
+        self
+    }
+
+    /// Allow elastic overscroll even when content fits inside the viewport.
+    pub fn bounce_when_short(mut self, enabled: bool) -> Self {
+        self.bounce_when_short = enabled;
         self
     }
 
@@ -142,7 +150,9 @@ impl ScrollView {
 
     /// Sidebar rows scroll behind the window controls and pinned footer.
     pub fn sidebar(viewport: Rect, top: f32, bottom: f32) -> Self {
-        let mut view = Self::new(viewport).edge_insets(top, bottom);
+        let mut view = Self::new(viewport)
+            .edge_insets(top, bottom)
+            .bounce_when_short(true);
         view.sidebar = true;
         view.edge_styles = [crate::ScrollEdgeStyle::Soft {
             overlap: 10.,

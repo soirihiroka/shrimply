@@ -108,12 +108,11 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
     let viewport = sheet.content;
     let width = panel.width() - 24.;
     let left = panel.left() + 12.;
-    let origin = viewport.top() - super::super::scroll_offset(ui, &mut dialog.scroll);
-    let mut y = origin + if main { TOP } else { GROUP_SPACING };
     let group = RowGroup::new(&ui.theme);
     let row_height = ui.theme.about_style().row_height;
-    let view = nori_ui::ScrollView::new(viewport).scrolled(&dialog.scroll);
-    view.clip(ui, |ui, _| {
+    nori_ui::ScrollView::new(viewport).show_with(ui, &mut dialog.scroll, |ui, _, list| {
+        let origin = viewport.top() - list.visual_offset();
+        let mut y = origin + if main { TOP } else { GROUP_SPACING };
         if main {
             let center = panel.center().x;
             launcher::logo(
@@ -231,10 +230,9 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             );
             y += height + GROUP_SPACING;
         }
+        let height = y - origin;
+        let previous = list.offset();
+        list.set_extent(height, viewport.height());
+        ui.controls.animating |= list.offset() != previous;
     });
-    let height = y - origin;
-    let previous = dialog.scroll.offset();
-    dialog.scroll.set_extent(height, viewport.height());
-    ui.controls.animating |= dialog.scroll.offset() != previous;
-    nori_ui::ScrollView::new(viewport).paint_overlay(ui, &mut dialog.scroll);
 }

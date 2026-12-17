@@ -41,7 +41,8 @@ pub use button::{
 pub use ika_fonts::typography::Typography;
 pub use presets::{MATERIAL_DESKTOP, SurfaceShapes};
 pub use scroll_effect::{
-    RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollVisual, SwipeRefresh,
+    OverscrollMode, RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollVisual,
+    SwipeRefresh,
 };
 pub use switch::{SwitchShadow, SwitchStyle};
 

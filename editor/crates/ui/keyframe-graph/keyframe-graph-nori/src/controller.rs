@@ -286,7 +286,14 @@ impl FrameGraphState {
         let plot = self.plot(width, content_height);
         let base_sb = self.scrollbar(width, height);
         let frame = self.scrollbar.frame(base_sb, self.pointer);
-        let overscroll = GraphOverscroll::sample(&mut self.overscroll);
+        let overscroll = if theme.style.scroll_behavior().overscroll_mode()
+            == nori_theme::OverscrollMode::Edge
+        {
+            GraphOverscroll::sample(&mut self.overscroll)
+        } else {
+            self.overscroll = None;
+            None
+        };
         draw_state(self, painter, plot, height, frame, overscroll, theme);
         if let Some(ActiveDrag::SelectBox { bounds, .. }) = &self.active_drag {
             let mut bounds = *bounds;

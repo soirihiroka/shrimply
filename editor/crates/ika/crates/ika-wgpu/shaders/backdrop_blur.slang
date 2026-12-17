@@ -27,13 +27,35 @@ BlurVertex vertex(uint index : SV_VertexID, uint axis : SV_InstanceID) {
 [shader("fragment")]
 float4 fragment(BlurVertex pixel) : SV_Target {
     let src_size = float2(texture_size(source));
-    // Glass reads a trilinear pyramid. Each reduction averages the source
-    // 2x2 block and filters across the two nearest rings of reduced texels.
+    if (pixel.axis == 4u || pixel.axis == 5u) {
+        let uv_clip = blur_input.parameters_and_bounds[3];
+        let uv_bounds = (blur_input.viewport.z > 1.5 && uv_clip.z > uv_clip.x && uv_clip.w > uv_clip.y)
+            ? uv_clip
+            : float4(0.0, 0.0, 1.0, 1.0);
+        if (pixel.axis == 5u) {
+            let d = 1.0 / src_size;
+            return 0.25 * (
+                source.SampleLevel(source_sampler, clamp(pixel.uv + float2(-d.x, -d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
+                + source.SampleLevel(source_sampler, clamp(pixel.uv + float2( d.x, -d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
+                + source.SampleLevel(source_sampler, clamp(pixel.uv + float2(-d.x,  d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
+                + source.SampleLevel(source_sampler, clamp(pixel.uv + float2( d.x,  d.y), uv_bounds.xy, uv_bounds.zw), 0.0)
+            );
+        }
+        return source.SampleLevel(source_sampler, clamp(pixel.uv, uv_bounds.xy, uv_bounds.zw), 0.0);
+    }
+    // Glass reads a trilinear pyramid starting at 1/4 resolution (4x4 box mip 0),
+    // with each subsequent level applying a variance-matched 9-tap bilinear filter.
     if (pixel.axis >= 2u) {
-        let step = 2.0 / src_size;
-        let center = source.SampleLevel(source_sampler, pixel.position.xy * step, 0.0);
         let sidebar = blur_input.parameters_and_bounds[2].x == 6.0;
         if (pixel.axis == 2u) {
+            let base = pixel.position.xy * (4.0 / src_size);
+            let d = 1.0 / src_size;
+            let center = 0.25 * (
+                source.SampleLevel(source_sampler, base + float2(-d.x, -d.y), 0.0)
+                + source.SampleLevel(source_sampler, base + float2( d.x, -d.y), 0.0)
+                + source.SampleLevel(source_sampler, base + float2(-d.x,  d.y), 0.0)
+                + source.SampleLevel(source_sampler, base + float2( d.x,  d.y), 0.0)
+            );
             // Resolve genuine source transparency over the window before
             // reusing alpha for the bounded pyramid's sample coverage.
             if (sidebar) {
@@ -42,14 +64,15 @@ float4 fragment(BlurVertex pixel) : SV_Target {
             }
             return center;
         }
+        let step = 2.0 / src_size;
+        let center = source.SampleLevel(source_sampler, pixel.position.xy * step, 0.0);
         float4 sum = 0.105469 * center;
-        for (int i = 0; i < 4; ++i) {
+        [unroll] for (int i = 0; i < 4; ++i) {
             let x = (i & 1) == 0 ? 1.0 : -1.0;
             let y = (i & 2) == 0 ? 1.0 : -1.0;
-            let axis = i < 2 ? float2(x, 0.0) : float2(0.0, x);
-            sum += 0.09020996 * source.SampleLevel(source_sampler, (pixel.position.xy + axis) * step, 0.0);
+            let axis = i < 2 ? float2(x * 1.467402, 0.0) : float2(0.0, x * 1.467402);
+            sum += 0.14654541 * source.SampleLevel(source_sampler, (pixel.position.xy + axis) * step, 0.0);
             sum += 0.0770874 * source.SampleLevel(source_sampler, (pixel.position.xy + float2(x, y)) * step, 0.0);
-            sum += 0.05633545 * source.SampleLevel(source_sampler, (pixel.position.xy + 2.0 * axis) * step, 0.0);
         }
         // The bounded sidebar pyramid is cleared beyond the capture.
         // Renormalize before storing each mip so a uniform backdrop stays

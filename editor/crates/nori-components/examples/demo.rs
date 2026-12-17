@@ -1423,7 +1423,10 @@ impl DemoState {
                     }
                 });
 
-                if style == Style::LiquidGlass && self.modal.is_active() && !ui.controls.animating {
+                if style == Style::LiquidGlass
+                    && (self.modal.is_active() || self.dropdown.is_some())
+                    && !ui.controls.animating
+                {
                     canvas.retain_background(&mut self.modal_background, theme.colors.window_bg, format);
                 } else {
                     self.modal_background = None;
@@ -1807,7 +1810,6 @@ fn draw_sidebar(
     let list_top = header_y + 28.;
     let footer_h = 48.0;
     let glass = ui.theme.header_style().glass_actions;
-    scroll.bounce_when_short = glass;
     let view = if glass {
         let caption = if caption_inset > 0. { top_bar_h } else { 0. };
         ScrollView::sidebar(bounds, caption, footer_h)
@@ -2173,7 +2175,6 @@ fn draw_scroll_content(
     );
     let expander_h = expander.header_height() + (96.0 * reveal).round();
 
-    ui.controls.animating |= scroll.advance_overscroll();
     if section == Section::Layouts && !card_indices.is_empty() {
         card_list.show_uniform(
             ui,
@@ -2251,9 +2252,8 @@ fn draw_scroll_content(
         total_height += 64.0;
     }
 
-    let behavior = ui.theme.scroll_behavior();
     scroll.set_extent(total_height, view.content.height());
-    let offset = scroll.displaced_offset(behavior);
+    let offset = scroll.visual_offset();
     let muted_fg = ui
         .colors()
         .foreground
@@ -3553,9 +3553,13 @@ impl ApplicationHandler<HostEvent> for App {
                 canvas.save();
                 canvas.translate(host.content_origin() * scale);
                 canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
+                #[cfg(target_os = "android")]
+                let td0 = Instant::now();
                 let clear = self
                     .state
                     .draw(&canvas, logical, caption_inset, gpu.renderer.format());
+                #[cfg(target_os = "android")]
+                let draw_us = td0.elapsed().as_micros();
                 #[cfg(feature = "lsp")]
                 self.state.code.position_ime(host);
                 #[cfg(target_os = "macos")]
@@ -3568,10 +3572,29 @@ impl ApplicationHandler<HostEvent> for App {
                     self.request_redraw();
                 }
                 let Some(gpu) = &mut self.gpu else { return };
+                #[cfg(target_os = "android")]
+                let tp0 = Instant::now();
                 let presented = gpu
                     .presenter
                     .present_with(&mut gpu.renderer, &canvas, clear, || {})
                     .expect("present Nori demo");
+                #[cfg(target_os = "android")]
+                {
+                    static DCNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let n = DCNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n % 10 == 0 {
+                        unsafe extern "C" {
+                            fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+                        }
+                        let msg = format!(
+                            "frame f={} draw_us={} present_with_us={} total_frame_us={}",
+                            n, draw_us, tp0.elapsed().as_micros(), td0.elapsed().as_micros()
+                        );
+                        if let Ok(c) = std::ffi::CString::new(msg) {
+                            unsafe { __android_log_write(4, b"NoriPerf\0".as_ptr(), c.as_ptr().cast()); }
+                        }
+                    }
+                }
 
                 if !presented {
                     self.request_redraw();

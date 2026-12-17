@@ -73,11 +73,25 @@ pub fn is_source_extension(extension: &str) -> bool {
         || extension.eq_ignore_ascii_case(LEGACY_SOURCE_EXTENSION)
 }
 
+fn is_empty_attributes(attributes: &Arc<[(Arc<str>, Arc<str>)]>) -> bool {
+    attributes.is_empty()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ElementSource {
     pub creation: SourceLocation,
+    /// Element id that directly owns `name`, `utilities`, and `attributes`
+    /// (generated descendants share this `Arc<ElementSource>` for provenance).
+    #[serde(skip)]
+    pub owner: Arc<str>,
+    /// Authored element name (explicit `id` argument or variable binding name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<Arc<str>>,
     /// Authored markup shorthand, retained separately from evaluated geometry.
     pub utilities: Option<Arc<str>>,
+    /// Concise authored constructor/markup attributes, retained separately from geometry.
+    #[serde(skip_serializing_if = "is_empty_attributes")]
+    pub attributes: Arc<[(Arc<str>, Arc<str>)]>,
     /// Outer caller first, immediate caller last. Generated children share this metadata.
     pub call_sites: imbl::Vector<SourceLocation>,
 }
@@ -87,7 +101,14 @@ impl ElementSource {
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.creation.source.len()
+            + self.owner.len()
+            + self.name.as_deref().map_or(0, str::len)
             + self.utilities.as_deref().map_or(0, str::len)
+            + self
+                .attributes
+                .iter()
+                .map(|(k, v)| k.len() + v.len() + 2 * std::mem::size_of::<Arc<str>>())
+                .sum::<usize>()
             + self.call_sites.len() * std::mem::size_of::<SourceLocation>()
             + self
                 .call_sites

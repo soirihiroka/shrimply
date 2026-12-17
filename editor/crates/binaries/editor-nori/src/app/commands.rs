@@ -455,8 +455,33 @@ impl App {
                 let tree = &mut self.active_editor()?.scope.tree;
                 tree.picking = !tree.picking;
             }
-            Action::SelectElement(index) => self.active_editor()?.scope.tree.select(index),
+            Action::SelectElement(index, part) => {
+                self.active_editor()?.scope.tree.select_part(index, part)
+            }
             Action::FoldElement(index) => self.active_editor()?.scope.tree.toggle(index),
+            Action::ToggleControlTree(index) => {
+                let tab = self.inspector_tab;
+                let editor = self.active_editor()?;
+                let Some(tree) = editor
+                    .inspector_control(tab, index)
+                    .and_then(|control| control.tree.as_ref())
+                    .filter(|tree| tree.has_children)
+                else {
+                    return Ok(());
+                };
+                let key = tree.key.clone();
+                let default = tree.default_expanded;
+                let target = &editor.document.target;
+                let expanded = editor
+                    .inspector_state
+                    .list
+                    .expanded_or(target, &key, default);
+                editor
+                    .inspector_state
+                    .list
+                    .set_expanded(target, &key, !expanded);
+                editor.layers.inspector.invalidate();
+            }
             Action::Scopes => {
                 let editor = self.active_editor()?;
                 editor.scopes_visible = !editor.scopes_visible;

@@ -18,8 +18,13 @@ impl InspectorController {
         control: &InspectorControl,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if control.kind == ControlKind::LayeredBoolean
-            && control.path.starts_with("/content/layers/")
+        if control.path.starts_with("/content/layers/")
+            && matches!(
+                control.kind,
+                ControlKind::LayeredBoolean
+                    | ControlKind::LayeredVector2
+                    | ControlKind::LayeredNumber
+            )
         {
             return self.ensure_image_layer_control(target, control);
         }

@@ -671,6 +671,7 @@ pub fn inspect_asset(
                     id: uuid::Uuid::new_v4(),
                     path: entry.path,
                     visibility: None,
+                    transform: None,
                 })
                 .collect();
             Ok(info)

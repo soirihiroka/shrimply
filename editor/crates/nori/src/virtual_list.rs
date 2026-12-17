@@ -272,7 +272,7 @@ impl VirtualList {
             self.detach();
             return None;
         }
-        let overscroll = if self.behavior.displace_content {
+        let overscroll = if theme.scroll_behavior().displace_content {
             self.overscroll()
         } else {
             0.
@@ -386,7 +386,18 @@ impl VirtualList {
             }
     }
 
+    /// Effective scroll offset using the active scroll behavior set for this frame.
+    pub fn visual_offset(&self) -> f32 {
+        self.displaced_offset(self.behavior)
+    }
+
     pub fn set_scroll_behavior(&mut self, behavior: ScrollBehavior) {
+        if self.behavior.overscroll_mode() != behavior.overscroll_mode() {
+            self.pull = 0.0;
+            self.bounce = None;
+            self.rebound = Transition::new(f64::from(self.refresh_rest));
+            self.momentum_absorbed = false;
+        }
         self.behavior = behavior;
     }
 

@@ -618,7 +618,6 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                 .show_search(frame, field, action, clear, hint);
             viewport.min.y = (viewport.top() + header).min(viewport.bottom());
         }
-        state.list.bounce_when_short = self.search.is_some() && self.count > 0;
         let offset = crate::scrollbar::scroll_offset(frame, &mut state.list);
         let view = ScrollView::new(viewport).scrolled(&state.list);
         view.clip(frame, |frame, _| {
@@ -681,6 +680,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let bottom_inset = (style.radius * 0.65 - (panel.bottom() - viewport.bottom())).max(0.);
         ScrollView::new(viewport)
             .scrollbar_insets(top_inset, bottom_inset)
+            .bounce_when_short(self.search.is_some() && self.count > 0)
             .paint_overlay(frame, &mut state.list);
     }
 

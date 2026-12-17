@@ -3,7 +3,7 @@ use crate::editor::layout::{GAP, scope_body};
 use nori_ui::{
     Paragraph, ScrollView,
     canvas::Stroke,
-    tree_view::{ROW_HEIGHT, TreeRow, TreeView},
+    tree_view::{ROW_HEIGHT, RowPart, TreeRow, TreeView},
 };
 use shrimply_components_nori::color::color_hex;
 use shrimply_i18n::text;
@@ -146,11 +146,12 @@ fn console(editor: &mut Editor, ui: &mut Ui<'_>, mut bounds: Rect) {
         );
         return;
     }
-    let props = (editor.console.revision, list.offset(), list.stretch());
-    editor
-        .layers
-        .console
-        .draw(ui, bounds, &props, |ui, bounds| {
+    ScrollView::new(bounds).show_layer(
+        ui,
+        &mut editor.layers.console,
+        list,
+        &editor.console.revision,
+        |ui, content, list| {
             let font = FontId::monospace();
             let line = font.line_height().ceil();
             let mut height = 0.;
@@ -158,58 +159,67 @@ fn console(editor: &mut Editor, ui: &mut Ui<'_>, mut bounds: Rect) {
                 .iter()
                 .map(|(level, message)| {
                     let paragraph =
-                        Paragraph::new(message, font, bounds.width() - 2. * GAP, line, false);
+                        Paragraph::new(message, font, content.width() - 2. * GAP, line, false);
                     let y = height;
                     height += paragraph.extent() + GAP;
                     (level, paragraph, y)
                 })
                 .collect::<Vec<_>>();
             let following = list.offset() >= list.limit() && !list.dragging();
-            list.set_extent(height, bounds.height());
+            list.set_extent(height, content.height());
             if following {
                 list.reveal(height..height);
             }
-            let offset = list.displaced_offset(ui.theme.scroll_behavior());
-            ScrollView::new(bounds)
-                .scrolled(list)
-                .clip(ui, |ui, content| {
-                    for (level, paragraph, y) in rows {
-                        let top = content.top() + y - offset;
-                        if top >= content.bottom() {
-                            break;
-                        }
-                        if top + paragraph.extent() + GAP <= content.top() {
-                            continue;
-                        }
-                        let color = match *level {
-                            tracing::Level::ERROR => colors.error,
-                            tracing::Level::WARN => colors.warning,
-                            tracing::Level::DEBUG | tracing::Level::TRACE => {
-                                colors.accent_slate_standalone
-                            }
-                            _ => colors.view_fg,
-                        };
-                        ui.painter.rect_filled(
-                            Rect::from_xywh(content.left(), top, content.width(), 1.),
-                            0.,
-                            colors.border,
-                        );
-                        paragraph.draw(
-                            &ui.painter,
-                            vec2(content.left() + GAP, top + GAP / 2.),
-                            color,
-                        );
-                    }
-                });
-        });
-    ScrollView::new(bounds).overlay(ui, list);
+            let offset = list.visual_offset();
+            for (level, paragraph, y) in rows {
+                let top = content.top() + y - offset;
+                if top >= content.bottom() {
+                    break;
+                }
+                if top + paragraph.extent() + GAP <= content.top() {
+                    continue;
+                }
+                let color = match *level {
+                    tracing::Level::ERROR => colors.error,
+                    tracing::Level::WARN => colors.warning,
+                    tracing::Level::DEBUG | tracing::Level::TRACE => colors.accent_slate_standalone,
+                    _ => colors.view_fg,
+                };
+                ui.painter.rect_filled(
+                    Rect::from_xywh(content.left(), top, content.width(), 1.),
+                    0.,
+                    colors.border,
+                );
+                paragraph.draw(
+                    &ui.painter,
+                    vec2(content.left() + GAP, top + GAP / 2.),
+                    color,
+                );
+            }
+        },
+    );
+}
+
+fn draw_spans(
+    painter: &nori_ui::canvas::Painter<'_>,
+    mut area: Rect,
+    font: FontId,
+    spans: &[(String, Color)],
+) {
+    for (part, color) in spans {
+        if area.width() <= 0. {
+            break;
+        }
+        painter.text_ellipsized(area, part, font, *color);
+        area.min.x += font.width(part);
+    }
 }
 
 fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
-    if !tree.picking {
-        tree.hover = None;
-    }
     if tree.visible.is_empty() {
+        if !tree.picking {
+            tree.hover = None;
+        }
         tree.list.detach();
         ui.label(
             bounds.outset(vec2(-GAP, 0.)),
@@ -222,6 +232,7 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
     let picking = tree.picking;
     let current_hover = tree.hover;
     let selected_index = tree.selected;
+    let selected_part = tree.selected_part;
     let mut hovered = None;
     let Tree {
         source,
@@ -230,67 +241,93 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         list,
         ..
     } = tree;
-    TreeView::new().show(ui, bounds, list, count, |ui, row, slot| {
-        let index = visible[row];
-        let element = &elements[index];
-        let is_text = element.text.is_some();
-        let label = if let Some(text) = &element.text {
-            let preview = text.replace(['\r', '\n'], " ");
-            format!("\"{preview}\"")
-        } else {
-            let kind = element.kind.unwrap_or("Group");
-            let class = source
-                .as_ref()
-                .and_then(|s| s.element_utilities(&element.id));
-            match class {
-                Some(class) => format!("<{kind} class=\"{class}\">"),
-                None => format!("<{kind}>"),
-            }
-        };
-        let has_children = elements
-            .get(index + 1)
-            .is_some_and(|next| next.depth > element.depth);
-        let expanded = has_children.then(|| {
-            visible
-                .get(row + 1)
-                .is_some_and(|&next| elements[next].depth > element.depth)
-        });
-        let selected = selected_index == Some(index);
-        let mut item = TreeRow::new(&label, element.depth)
-            .expanded(expanded)
-            .selected(selected)
-            .highlighted(current_hover == Some(index))
-            .select(Action::SelectElement(index));
-        if expanded.is_some() {
-            item = item.toggle(Action::FoldElement(index));
-        }
-        let state = slot.draw_with(ui, item, |ui, mut area, _| {
+    TreeView::new()
+        .guides(true)
+        .show(ui, bounds, list, count, |ui, row, slot| {
+            let entry = visible[row];
+            let index = entry.index;
+            let element = &elements[index];
             let colors = ui.theme.colors;
-            let font = FontId::monospace();
-            if is_text {
-                ui.painter
-                    .text_ellipsized(area, &label, font, colors.accent_green_standalone);
-            } else if let Some((tag, value)) = label.split_once(" class=") {
-                for (part, color) in [
-                    (tag, colors.accent_blue_standalone),
-                    (" class=", colors.accent_teal_standalone),
-                    (value, colors.accent_green_standalone),
-                ] {
-                    ui.painter.text_ellipsized(area, part, font, color);
-                    area.min.x += font.width(part);
-                    if area.width() <= 0. {
-                        break;
-                    }
+            let punctuation = colors.sidebar_fg;
+            let tag_color = colors.accent_blue_standalone;
+            let attr_name_color = colors.accent_teal_standalone;
+            let attr_val_color = colors.accent_green_standalone;
+            let kind = element.kind.unwrap_or("Group");
+            let selected = selected_index == Some(index) && selected_part == entry.part;
+            let paired = (selected_index == Some(index) && selected_part != entry.part)
+                || current_hover == Some(index);
+
+            let mut spans: Vec<(String, Color)> = Vec::new();
+            let mut push_attr = |name: &str, value: &str| {
+                spans.push((format!(" {name}"), attr_name_color));
+                spans.push(("=".into(), punctuation));
+                spans.push((format!("\"{value}\""), attr_val_color));
+            };
+            let expanded = match entry.part {
+                RowPart::Close => {
+                    spans.push(("</".into(), punctuation));
+                    spans.push((kind.into(), tag_color));
+                    spans.push((">".into(), punctuation));
+                    None
                 }
-            } else {
-                ui.painter
-                    .text_ellipsized(area, &label, font, colors.accent_blue_standalone);
+                RowPart::Open => {
+                    let has_children = elements
+                        .get(index + 1)
+                        .is_some_and(|next| next.depth > element.depth);
+                    let expanded = has_children.then(|| {
+                        visible
+                            .get(row + 1)
+                            .is_some_and(|next| next.depth > entry.depth)
+                    });
+                    if let Some(text) = &element.text {
+                        let preview = text.replace(['\r', '\n'], " ");
+                        spans.push((format!("\"{preview}\""), attr_val_color));
+                    } else {
+                        spans.push(("<".into(), punctuation));
+                        spans.push((kind.into(), tag_color));
+                        if let Some(src) = source.as_ref() {
+                            if let Some(name) = src.element_name(&element.id) {
+                                push_attr("name", name);
+                            }
+                            if let Some(class) = src.element_utilities(&element.id) {
+                                push_attr("class", class);
+                            }
+                            for (key, value) in src.element_attributes(&element.id) {
+                                push_attr(key, value);
+                            }
+                        }
+                        match expanded {
+                            None => spans.push((" />".into(), punctuation)),
+                            Some(true) => spans.push((">".into(), punctuation)),
+                            Some(false) => {
+                                spans.push((">".into(), punctuation));
+                                spans.push(("…".into(), colors.accent_slate_standalone));
+                                spans.push(("</".into(), punctuation));
+                                spans.push((kind.into(), tag_color));
+                                spans.push((">".into(), punctuation));
+                            }
+                        }
+                    }
+                    expanded
+                }
+            };
+            let accessible: String = spans.iter().map(|(s, _)| s.as_str()).collect();
+            let mut item = TreeRow::new(&accessible, entry.depth)
+                .part(entry.part)
+                .expanded(expanded)
+                .selected(selected)
+                .highlighted(paired)
+                .select(Action::SelectElement(index, entry.part));
+            if expanded.is_some() {
+                item = item.toggle(Action::FoldElement(index));
+            }
+            let state = slot.draw_with(ui, item, |ui, area, _| {
+                draw_spans(&ui.painter, area, FontId::monospace(), &spans);
+            });
+            if (state.hovered || state.focused) && !picking {
+                hovered = Some(index);
             }
         });
-        if (state.hovered || state.focused) && !picking {
-            hovered = Some(index);
-        }
-    });
     if !tree.picking {
         tree.hover = hovered;
     }
@@ -327,9 +364,14 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
             colors.sidebar_fg,
         );
     }
-    let mut rows = Vec::new();
+    let mut rows: Vec<(String, String, Option<Color>)> = Vec::new();
+    if let Some(source) = &tree.source
+        && let Some(name) = source.element_name(&element.id)
+    {
+        rows.push(("name".into(), name.to_owned(), None));
+    }
     if let Some(text) = &element.text {
-        rows.push(("text", text.to_string(), None));
+        rows.push(("text".into(), text.to_string(), None));
     }
     for (key, stops) in [("fill", &element.fill), ("stroke", &element.stroke)] {
         for &[r, g, b, a, offset] in stops.iter() {
@@ -338,11 +380,11 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
             if stops.len() > 1 {
                 value.push_str(&format!("  {:.1}%", offset * 100.));
             }
-            rows.push((key, value, Some(Color::from(color))));
+            rows.push((key.into(), value, Some(Color::from(color))));
         }
     }
     if let Some(opacity) = element.opacity {
-        rows.push(("opacity", format!("{opacity:.2}"), None));
+        rows.push(("opacity".into(), format!("{opacity:.2}"), None));
     }
     let [origin, right, _, bottom] = element.quad.map(Vec2::from_array);
     for (key, value) in [
@@ -351,46 +393,55 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         ("width", origin.distance(right)),
         ("height", origin.distance(bottom)),
     ] {
-        rows.push((key, format!("{value:.1}px"), None));
+        rows.push((key.into(), format!("{value:.1}px"), None));
     }
     if let Some(source) = &tree.source {
         if let Some(class) = source.element_utilities(&element.id) {
-            rows.push(("class", class.to_owned(), None));
+            rows.push(("class".into(), class.to_owned(), None));
+        }
+        for (key, value) in source.element_attributes(&element.id) {
+            if !rows.iter().any(|(existing, _, _)| existing == key.as_ref()) {
+                rows.push((key.to_string(), value.to_string(), None));
+            }
         }
         let source_id = element.id.strip_suffix("/text").unwrap_or(&element.id);
         if let Some((path, line, column)) = source.element_location(source_id) {
-            rows.push(("source", format!("{path}:{line}:{column}"), None));
+            rows.push(("source".into(), format!("{path}:{line}:{column}"), None));
         }
     }
     let viewport = Rect::from_min_max(vec2(bounds.left(), header.bottom()), bounds.max);
-    let width = font.width("opacity: ").min(viewport.width() * 0.45);
-    let cells = tree
-        .properties
-        .cells(viewport, rows.len(), font.line_height().ceil() + 4., 0., 0.);
-    let painter = ui.painter.with_clip_rect(viewport);
-    for (index, rect) in cells {
-        let (key, value, swatch) = &rows[index];
-        let mut rect = rect.outset(vec2(-GAP, 0.));
-        painter.text_ellipsized(rect, format!("{key}:"), font, colors.accent_teal_standalone);
-        rect.min.x += width;
-        if let Some(color) = swatch {
-            let chip =
-                Rect::from_center_size(vec2(rect.left() + 6., rect.center().y), Vec2::splat(12.));
-            painter.rect_filled(chip, 2., *color);
-            painter.rect_stroke(chip, 2., Stroke::new(1., colors.border));
-            rect.min.x += ICON_SIZE;
-        }
-        if *key == "source" {
-            painter.text_ellipsized_start(rect, value, font, colors.accent_slate_standalone);
-        } else {
-            let color = if matches!(*key, "class" | "text") {
-                colors.accent_green_standalone
+    let width = rows
+        .iter()
+        .map(|(k, _, _)| font.width(k) + font.width(": "))
+        .fold(font.width("opacity: "), f32::max)
+        .min(viewport.width() * 0.45);
+    ScrollView::new(viewport).show_with(ui, &mut tree.properties, |ui, content, list| {
+        let painter = &ui.painter;
+        for (index, rect) in list.cells(content, rows.len(), font.line_height().ceil() + 4., 0., 0.)
+        {
+            let (key, value, swatch) = &rows[index];
+            let mut rect = rect.outset(vec2(-GAP, 0.));
+            painter.text_ellipsized(rect, format!("{key}:"), font, colors.accent_teal_standalone);
+            rect.min.x += width;
+            if let Some(color) = swatch {
+                let chip = Rect::from_center_size(
+                    vec2(rect.left() + 6., rect.center().y),
+                    Vec2::splat(12.),
+                );
+                painter.rect_filled(chip, 2., *color);
+                painter.rect_stroke(chip, 2., Stroke::new(1., colors.border));
+                rect.min.x += ICON_SIZE;
+            }
+            if key == "source" {
+                painter.text_ellipsized_start(rect, value, font, colors.accent_slate_standalone);
             } else {
-                colors.accent_orange_standalone
-            };
-            painter.text_ellipsized(rect, value, font, color);
+                let color = if matches!(key.as_str(), "name" | "class" | "text") {
+                    colors.accent_green_standalone
+                } else {
+                    colors.accent_orange_standalone
+                };
+                painter.text_ellipsized(rect, value, font, color);
+            }
         }
-    }
-    drop(painter);
-    ScrollView::new(viewport).overlay(ui, &mut tree.properties);
+    });
 }

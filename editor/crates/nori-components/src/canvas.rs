@@ -710,9 +710,10 @@ impl<'a> Painter<'a> {
     ) {
         for &(y, spread, blur, alpha) in layers {
             let pad = Canvas::shadow_padding(vec2(0., y), spread, blur);
-            self.canvas.material(
+            self.canvas.popover_shadow(
                 body.inflate(pad, pad),
-                Corners::Round(0.),
+                shape.panel,
+                shape.radius,
                 shape.shadow(Color::<f32>::BLACK.alpha_multiply(alpha), y, spread, blur),
             );
         }

@@ -10,7 +10,7 @@ use shrimply_audio_engine::spectrogram::{self, Window};
 use shrimply_components_nori::{
     VirtualList,
     canvas::{FontId, Painter, Rect, ika_rect, vec2},
-    tree::ROW_HEIGHT,
+    tree::{ROW_HEIGHT, RowPart, VisibleRow, flatten_visible},
 };
 use shrimply_editor_state::player_state::Snapshot;
 use shrimply_i18n::text;
@@ -330,9 +330,10 @@ pub struct Tree {
     pub source: Option<Arc<FrameSource>>,
     frame: Option<ElementTree>,
     pub elements: Arc<[RenderedElement]>,
-    pub visible: Vec<usize>,
+    pub visible: Vec<VisibleRow>,
     expanded: HashMap<Box<str>, bool>,
     pub selected: Option<usize>,
+    pub selected_part: RowPart,
     pub hover: Option<usize>,
     pub picking: bool,
     pub list: VirtualList,
@@ -376,34 +377,48 @@ impl Tree {
             if changed {
                 self.rebuild();
                 if self.selected.is_none() {
-                    self.selected = self.visible.first().copied();
+                    self.selected = self.visible.first().map(|row| row.index);
+                    self.selected_part = RowPart::Open;
                 }
             }
         }
     }
 
-    pub fn expanded(&self, index: usize) -> Option<bool> {
-        let element = self.elements.get(index)?;
-        (self.elements.get(index + 1)?.depth > element.depth).then(|| {
-            self.expanded
+    fn is_expanded(
+        elements: &[RenderedElement],
+        expanded: &HashMap<Box<str>, bool>,
+        index: usize,
+    ) -> Option<bool> {
+        let element = elements.get(index)?;
+        (elements.get(index + 1)?.depth > element.depth).then(|| {
+            expanded
                 .get(element.id.as_str())
                 .copied()
                 .unwrap_or(element.depth == 0)
         })
     }
 
+    pub fn expanded(&self, index: usize) -> Option<bool> {
+        Self::is_expanded(&self.elements, &self.expanded, index)
+    }
+
     fn rebuild(&mut self) {
-        self.visible.clear();
-        let mut hidden_below = usize::MAX;
-        for (index, element) in self.elements.iter().enumerate() {
-            if element.depth <= hidden_below {
-                self.visible.push(index);
-                hidden_below = if self.expanded(index) == Some(false) {
-                    element.depth
-                } else {
-                    usize::MAX
-                };
-            }
+        let elements = &self.elements;
+        let expanded = &self.expanded;
+        flatten_visible(
+            elements.len(),
+            |i| elements[i].depth,
+            |i| Self::is_expanded(elements, expanded, i),
+            true,
+            &mut self.visible,
+        );
+        if self.selected_part == RowPart::Close
+            && !self
+                .visible
+                .iter()
+                .any(|row| Some(row.index) == self.selected && row.part == RowPart::Close)
+        {
+            self.selected_part = RowPart::Open;
         }
     }
 
@@ -414,7 +429,7 @@ impl Tree {
             self.rebuild();
             if self
                 .selected
-                .is_some_and(|i| self.visible.binary_search(&i).is_err())
+                .is_some_and(|i| !self.visible.iter().any(|row| row.index == i))
             {
                 self.select(index);
             }
@@ -422,10 +437,14 @@ impl Tree {
     }
 
     pub fn select(&mut self, index: usize) {
+        self.select_part(index, RowPart::Open);
+    }
+
+    pub fn select_part(&mut self, index: usize, part: RowPart) {
         let Some(element) = self.elements.get(index) else {
             return;
         };
-        if self.visible.binary_search(&index).is_err() {
+        if !self.visible.iter().any(|row| row.index == index) {
             let mut depth = element.depth;
             for ancestor in self.elements[..index].iter().rev() {
                 if ancestor.depth < depth {
@@ -444,7 +463,19 @@ impl Tree {
             self.selected = Some(index);
             self.properties.reset();
         }
-        if let Ok(row) = self.visible.binary_search(&index) {
+        let target_row = self
+            .visible
+            .iter()
+            .position(|row| row.index == index && row.part == part)
+            .or_else(|| {
+                self.visible
+                    .iter()
+                    .position(|row| row.index == index && row.part == RowPart::Open)
+            });
+        self.selected_part = target_row
+            .map(|r| self.visible[r].part)
+            .unwrap_or(RowPart::Open);
+        if let Some(row) = target_row {
             let y = row as f32 * ROW_HEIGHT;
             let height = self.list.bounds().map_or(0., |r| r.height());
             self.list

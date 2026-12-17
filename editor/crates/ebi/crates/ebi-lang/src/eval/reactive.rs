@@ -350,6 +350,7 @@ impl Runtime<'_, '_> {
                     &format!("signal '{}'", signal.name),
                     signal.span,
                 )?;
+                self.record_element_binding_name(&value, &signal.name, signal.span)?;
                 frame.dependencies = frame
                     .dependencies
                     .into_iter()
@@ -397,6 +398,7 @@ impl Runtime<'_, '_> {
             let value = self.expression(expr, env)?;
             let value =
                 self.validated_value(value, &ty, &format!("mutable binding '{name}'"), span)?;
+            self.record_element_binding_name(&value, name, span)?;
             self.insert_cell(name, &ty, value, span)?
         } else {
             let scope = signals::capture_scope(expr, env);

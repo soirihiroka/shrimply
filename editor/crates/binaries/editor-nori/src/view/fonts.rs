@@ -85,9 +85,10 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             let columns = font_grid::columns(area.width());
             fonts.columns = columns;
             let row_count = families.len().div_ceil(columns);
-            let height = font_grid::content_height(area.width(), families.len());
-            dialog.scroll.set_extent(height, area.height());
-            let scroll = dialog.scroll.offset();
+            let view = nori_ui::ScrollView::new(area).padding(vec2(0., font_grid::OUTER_PADDING));
+            let total = (row_count as f32 * font_grid::CELL_HEIGHT - font_grid::CELL_GAP).max(0.0);
+            dialog.scroll.set_extent(total, view.content.height());
+            let scroll = super::scroll_offset(ui, &mut dialog.scroll);
             let dark = ui.theme.colors.dark;
             let key = |i: usize| {
                 let font = &families[i];
@@ -121,12 +122,12 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             let grid_width = area.width();
             fonts.rows.show_uniform(
                 ui,
-                area,
+                view,
                 &mut dialog.scroll,
                 row_count,
                 font_grid::CELL_HEIGHT,
                 font_grid::CELL_GAP,
-                font_grid::OUTER_PADDING,
+                0.0,
                 |row| {
                     let first = row * columns;
                     let end = (first + columns).min(families.len());
@@ -199,8 +200,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                     }
                 },
             );
-            dialog.scroll.set_extent(height, area.height());
             ui.controls.animating |= loading;
-            nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
+            view.paint_overlay(ui, &mut dialog.scroll);
         });
 }

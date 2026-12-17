@@ -7,7 +7,11 @@ use nori::{
 
 impl ScrollState {
     pub(super) fn elastic(&self) -> bool {
-        self.behavior.displace_content || self.behavior.stretch_content
+        self.behavior.is_elastic()
+    }
+
+    pub(super) fn uses_edge_overshoot(&self) -> bool {
+        self.behavior.overscroll_mode() == nori_theme::OverscrollMode::Edge
     }
 
     pub(super) fn cancel_edges(&mut self) {
@@ -20,9 +24,7 @@ impl ScrollState {
     }
 
     pub(super) fn advance(&mut self, behavior: nori_theme::ScrollBehavior) -> bool {
-        if self.behavior.displace_content != behavior.displace_content
-            || self.behavior.stretch_content != behavior.stretch_content
-        {
+        if self.behavior.overscroll_mode() != behavior.overscroll_mode() {
             self.cancel_edges();
         }
         self.behavior = behavior;

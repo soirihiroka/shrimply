@@ -180,7 +180,6 @@ impl Settings {
             ScrollView::new(Rect::from_min_max(vec2(bounds.left(), top), bounds.max))
         }
         .padding(vec2(inset, 0.));
-        scroll.bounce_when_short = glass;
         let (row, gap) = Sheet::sidebar_row(&ui.theme);
         let group = if sheet.grouped_sidebar {
             RowGroup::new(&ui.theme)

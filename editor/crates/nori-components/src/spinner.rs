@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ika::{
-    draw::{FillRule, LineCap, LoadingCircle, Path, StrokeOptions},
+    draw::{FillRule, LineCap, LoadingCircle, StrokeOptions},
     gpu::canvas::Canvas,
 };
 
@@ -222,23 +222,26 @@ fn draw_spokes(
     let cap = width * 0.5;
     let inner = (radius - length + cap).min(radius);
     let outer = (radius - cap).max(inner);
-    let stroke = StrokeOptions::default()
-        .with_line_width(width)
-        .with_line_cap(LineCap::Round);
+    let spoke_rect = ika_rect(Rect::from_xywh(
+        offset - cap,
+        -(outer + cap),
+        width,
+        (outer - inner) + width,
+    ));
+    let corners = ika::draw::Corners::Round(cap);
     for index in 0..SPOKES as usize {
         let opacity = alpha(index as f32);
         if opacity <= 0. {
             continue;
         }
         let angle = rotation + std::f32::consts::TAU * index as f32 / SPOKES;
-        let dir = vec2(angle.sin(), -angle.cos());
-        let center = center + vec2(-dir.y, dir.x) * offset;
-        let start = center + dir * inner;
-        let end = center + dir * outer;
-        let mut builder = Path::builder();
-        builder.begin(lyon_path::math::point(start.x, start.y));
-        builder.line_to(lyon_path::math::point(end.x, end.y));
-        builder.end(false);
-        canvas.stroke(&builder.build(), color.alpha_multiply(opacity), stroke);
+        canvas.save();
+        canvas.transform(Affine2::from_scale_angle_translation(
+            Vec2::ONE,
+            angle,
+            center,
+        ));
+        canvas.rect(spoke_rect, corners, color.alpha_multiply(opacity));
+        canvas.restore();
     }
 }

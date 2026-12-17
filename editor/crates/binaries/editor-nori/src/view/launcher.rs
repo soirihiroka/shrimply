@@ -34,9 +34,7 @@ pub(super) fn draw(
         projects_rev,
         ..
     } = screen;
-    let behavior = ui.theme.scroll_behavior();
     let glass_sidebar = ui.theme.header_style().glass_actions && !layout.compact;
-    sources.bounce_when_short = glass_sidebar;
     let source_view = if glass_sidebar {
         nori_ui::ScrollView::sidebar(
             layout.sidebar,
@@ -66,9 +64,8 @@ pub(super) fn draw(
             .child(Icon::new("applications-system-symbolic")),
         layout.settings,
     );
-    projects.set_scroll_behavior(behavior);
+    projects.set_scroll_behavior(ui.theme.scroll_behavior());
     projects.set_refreshing(refreshing, nori_ui::theme::RefreshIndicator::RADIAL_INSET);
-    ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
     let rev = *projects_rev;
     let full_pane = Rect::from_min_max(
@@ -197,7 +194,7 @@ fn sidebar(
             lead + sources.len() as f32 * stride - gap,
             view.content.height(),
         );
-        let offset = source_scroll.displaced_offset(ui.theme.scroll_behavior());
+        let offset = source_scroll.visual_offset();
         let mut rows = layout.sources;
         let mut shift = Vec2::ZERO;
         if ui.theme.header_style().glass_actions {
@@ -321,6 +318,6 @@ fn project_list(
     }
     ui.draw(
         nori_ui::ScrollViewEffects::refresh(scroll, refreshing),
-        list,
+        view.safe_viewport(),
     );
 }

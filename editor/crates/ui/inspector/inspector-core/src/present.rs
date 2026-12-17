@@ -912,3 +912,39 @@ fn decimal_digits(step: f64) -> i32 {
         .split_once('.')
         .map_or(0, |(_, f)| f.len() as i32)
 }
+
+pub(crate) fn transform_section(
+    prefix: String,
+    transform: &shrimply_project_document::project::Transform,
+    runtime: InspectorRuntime,
+    target: Option<Uuid>,
+) -> InspectorSection {
+    let mut b = SectionBuilder::new(prefix, runtime);
+    b.vec2("position", "Position", &transform.position, PX_INT, false)
+        .vec2("anchor", "Anchor", &transform.anchor, PX_INT, false)
+        .vec2(
+            "scale",
+            "Scale",
+            &transform.scale,
+            NumberSpec {
+                minimum: 0.0,
+                unit: "x",
+                ..PX_F32
+            },
+            true,
+        )
+        .vec2(
+            "shear",
+            "Shear",
+            &transform.shear,
+            NumberSpec { unit: "", ..PX_F32 },
+            false,
+        )
+        .f32(
+            "rotation_degrees",
+            "Rotation",
+            &transform.rotation_degrees,
+            DEG_SYM,
+        );
+    b.finish(target)
+}

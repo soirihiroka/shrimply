@@ -582,8 +582,6 @@ fn draw_sidebar(
     let grouped = grouped && !searching;
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
-    search_scroll.set_extent(extent, nav.height());
-    let search_offset = super::scroll_offset(ui, search_scroll);
     let view = if pinned.is_some() {
         nori_ui::ScrollView::sidebar(
             navigation,
@@ -604,18 +602,17 @@ fn draw_sidebar(
         nav.width(),
         view.viewport().height(),
     );
-    let cells = nori_ui::VirtualList::cells_at(
-        rows,
-        count,
-        stride,
-        gap,
-        search_offset - (nav.top() - rows.top()),
-    );
     if ui.is_interactive() {
         header_focus(&mut dialog.focus_order, ui, 0);
     }
-    let list = Rect::from_xywh(nav.left(), nav.top() - search_offset, nav.width(), extent);
-    view.scrolled(search_scroll).clip(ui, |ui, _| {
+    view.show(ui, search_scroll, extent, |ui, _, search_offset| {
+        let cells = nori_ui::VirtualList::cells_at(
+            rows,
+            count,
+            stride,
+            gap,
+            search_offset - (nav.top() - rows.top()),
+        );
         if searching {
             if results.is_empty() {
                 ui.draw(Label::new("No results found"), nav);
@@ -641,6 +638,7 @@ fn draw_sidebar(
             return;
         }
         if grouped {
+            let list = Rect::from_xywh(nav.left(), nav.top() - search_offset, nav.width(), extent);
             let mut indices = ui.scratch.vec();
             indices.extend(0..count);
             nori_ui::RowGroup::new(&theme).show(
@@ -656,7 +654,6 @@ fn draw_sidebar(
             }
         }
     });
-    view.paint_overlay(ui, search_scroll);
     if let Some((entry, field)) = pinned {
         // Paint the field over the soft edge and keep it before rows in tab order.
         let first = ui.controls.targets().iter().count();

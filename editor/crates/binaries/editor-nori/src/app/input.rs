@@ -440,7 +440,10 @@ impl App {
 
     pub(super) fn cancel_touch_scroll(&mut self) {
         if self.ui.touch_scroll.owner().is_some() {
-            self.end_pull(true);
+            self.end_pull(true, 0.0);
+        }
+        if self.ui.touch_scroll.animating() {
+            self.end_scroll_momentum();
         }
         if let Some(popup) = &mut self.ui.dropdown {
             popup.state.swipe.end(true, 0.);
@@ -1167,6 +1170,9 @@ impl App {
                 return false;
             }
             self.pan(origin, delta, nori_ui::ScrollInput::Momentum);
+            if !self.ui.touch_scroll.animating() {
+                self.end_scroll_momentum();
+            }
             return true;
         }
         let Some(origin) = self
@@ -1621,7 +1627,7 @@ impl App {
                     if dismiss == Some(true) {
                         self.close_dropdown();
                     }
-                    self.end_pull(cancelled);
+                    self.end_pull(cancelled || dismiss.is_some(), velocity.y);
                     if let Some(origin) = tap {
                         // Scroll arbitration deferred this contact until release.
                         // Preserve its source during the whole activation; Press keeps
@@ -1750,12 +1756,18 @@ impl App {
         true
     }
 
-    fn end_pull(&mut self, cancelled: bool) {
+    fn end_scroll_momentum(&mut self) {
+        for (_, list) in self.scroll_lists() {
+            list.end_momentum();
+        }
+    }
+
+    fn end_pull(&mut self, cancelled: bool, velocity: f32) {
         if let Screen::Launcher(launcher) = &mut self.screen {
             // A menu can cover the browser between the last delta and release.
             let covered = !self.ui.no_overlay();
-            launcher.sources.end_gesture(true);
-            if launcher.projects.end_gesture(cancelled || covered) {
+            launcher.sources.release(cancelled || covered, velocity);
+            if launcher.projects.release(cancelled || covered, velocity) {
                 self.start_pull_refresh();
             }
             if !covered {
@@ -1763,7 +1775,7 @@ impl App {
             }
         }
         for (_, list) in self.scroll_lists() {
-            list.end_gesture(true);
+            list.release(cancelled, velocity);
         }
     }
 
@@ -1815,13 +1827,9 @@ impl App {
             }
             ScrollEvent::End { cancelled } => {
                 self.ui.trackpad = None;
-                self.end_pull(cancelled || self.ui.dialog.is_some());
+                self.end_pull(cancelled, 0.0);
             }
-            ScrollEvent::EndMomentum => {
-                for (_, list) in self.scroll_lists() {
-                    list.end_momentum();
-                }
-            }
+            ScrollEvent::EndMomentum => self.end_scroll_momentum(),
         }
     }
 
@@ -2606,6 +2614,7 @@ impl App {
             && !list.can_fling()
             && self.ui.touch_scroll.animating()
         {
+            list.end_momentum();
             self.ui.touch_scroll = Default::default();
         }
         true

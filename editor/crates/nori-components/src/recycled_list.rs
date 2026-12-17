@@ -95,11 +95,9 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         render: impl FnMut(&mut Frame<'_, A, T>, usize, Rect),
     ) {
         let view = view.into();
-        let behavior = ui.theme.scroll_behavior();
-        scroll.set_scroll_behavior(behavior);
         let total = (count as f32 * row_height - gap).max(0.0);
         scroll.set_extent(total, view.content.height());
-        let offset = scroll.displaced_offset(behavior) - leading_space;
+        let offset = crate::scrollbar::scroll_offset(ui, scroll) - leading_space;
         let (top_margin, bottom_margin) = edge_margins(view);
         let visible = if count == 0 || row_height <= 0.0 || view.viewport.height() <= 0.0 {
             0..0
@@ -144,8 +142,6 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
         render: impl FnMut(&mut Frame<'_, A, T>, usize, Rect),
     ) {
         let view = view.into();
-        let behavior = ui.theme.scroll_behavior();
-        scroll.set_scroll_behavior(behavior);
         let (top_margin, bottom_margin) = edge_margins(view);
         let visual_window = |off: f32| {
             let start = (off - top_margin).max(0.0);
@@ -168,7 +164,7 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
             scroll.offset = (scroll.offset + anchor_delta).max(0.0);
         }
         scroll.set_extent(heights.total(), view.content.height());
-        let offset = scroll.displaced_offset(behavior);
+        let offset = crate::scrollbar::scroll_offset(ui, scroll);
         let (start, span) = visual_window(offset);
         let visible = heights.visible_range(start, span, self.overscan);
         self.render_slots(

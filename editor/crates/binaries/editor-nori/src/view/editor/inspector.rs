@@ -27,10 +27,6 @@ pub(super) fn draw(
     let doc = &editor.document;
     let category = (*ctx.inspector_tab).min(doc.categories.len().saturating_sub(1));
     *ctx.inspector_tab = category;
-    let scroll = [
-        ctx.inspector_scroll.offset(),
-        ctx.inspector_scroll.stretch(),
-    ];
     let media_bin = doc.media_bin();
     let inset = if media_bin.is_some() { 12_f32 } else { 16_f32 };
     let margin = vec2(-inset.min(bounds.width() / 2.0), 0.0);
@@ -137,18 +133,7 @@ pub(super) fn draw(
                                 });
                         },
                     );
-                    scroll.set_scroll_behavior(ui.theme.scroll_behavior());
-                    ui.controls.animating |= scroll.advance_overscroll();
-                    if scroll.overscroll() != 0. {
-                        ui.draw(
-                            nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
-                                overscroll: scroll.overscroll(),
-                                pull_progress: 0.,
-                                refreshing: false,
-                            }),
-                            view.safe_viewport(),
-                        );
-                    }
+                    view.paint_overscroll(ui, nori_ui::scrollbar::Axis::Vertical, scroll);
                 },
             );
         return;
@@ -303,48 +288,82 @@ pub(super) fn draw(
                 .inspector_field(ui.controls.focused()?)
                 .map(crate::app::TextField::revision)
         });
-    let mut list = List {
-        state: &mut editor.inspector_state,
-        edit: editor.property_edit.as_mut(),
-        inspector_scroll: ctx.inspector_scroll,
-    };
-    editor
-        .layers
-        .inspector
-        .draw(ui, rows, &(category, scroll, revision), |ui, bounds| {
-            let ctx = &mut list;
-            editor.document_revision.get();
-            ctx.state.focus_regions.clear();
-            ctx.state.eq_plots.clear();
-
-            if code {
-                ctx.inspector_scroll.set_extent(0., 0.);
-                ctx.state.tree_hovered = None;
+    if code {
+        ctx.inspector_scroll.detach();
+        editor
+            .layers
+            .inspector
+            .draw(ui, rows, &((category, revision), 0.0), |ui, bounds| {
+                editor.document_revision.get();
+                editor.inspector_state.focus_regions.clear();
+                editor.inspector_state.eq_plots.clear();
+                editor.inspector_state.tree_hovered = None;
                 editor.code.draw(ui, bounds);
-            } else if ebi && let Some(data) = &doc.ebi {
-                let padding = vec2(inset, 4.);
-                inspect(ui, ctx, &doc.target, data, bounds, padding);
-            } else {
-                ctx.state.tree_hovered = None;
-                let focus =
-                    shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus);
-                let padding = vec2(inset, 4.);
-                nori_ui::ScrollView::new(bounds)
-                    .padding(padding)
-                    .scrolled(ctx.inspector_scroll)
-                    .clip(ui, |ui, content| {
-                        document(
+            });
+    } else if ebi && let Some(data) = &doc.ebi {
+        let padding = vec2(inset, 4.);
+        let tree_bounds = inspect_header(ui, data, rows, padding);
+        if let Some(tree) = &data.tree {
+            nori_ui::ScrollView::new(tree_bounds)
+                .padding(vec2(padding.x, 0.0))
+                .show_layer(
+                    ui,
+                    &mut editor.layers.inspector,
+                    ctx.inspector_scroll,
+                    &(category, revision),
+                    |ui, content, scroll| {
+                        editor.document_revision.get();
+                        editor.inspector_state.focus_regions.clear();
+                        editor.inspector_state.eq_plots.clear();
+                        inspect_tree(
                             ui,
-                            ctx,
-                            doc,
-                            category,
+                            &mut editor.inspector_state,
+                            &doc.target,
+                            data,
+                            tree,
                             content,
-                            focus.as_ref().map(|f| f.card_key.as_str()),
-                        )
-                    });
-            }
-        });
-    nori_ui::ScrollView::new(rows).overlay(ui, ctx.inspector_scroll);
+                            scroll,
+                        );
+                    },
+                );
+        } else {
+            ctx.inspector_scroll.detach();
+            editor.inspector_state.focus_regions.clear();
+            editor.inspector_state.eq_plots.clear();
+            editor.inspector_state.tree_hovered = None;
+        }
+    } else {
+        nori_ui::ScrollView::new(rows)
+            .padding(vec2(inset, 4.))
+            .show_layer(
+                ui,
+                &mut editor.layers.inspector,
+                ctx.inspector_scroll,
+                &(category, revision),
+                |ui, content, scroll| {
+                    let mut list = List {
+                        state: &mut editor.inspector_state,
+                        edit: editor.property_edit.as_mut(),
+                        inspector_scroll: scroll,
+                    };
+                    editor.document_revision.get();
+                    list.state.focus_regions.clear();
+                    list.state.eq_plots.clear();
+                    list.state.tree_hovered = None;
+                    let focus = shrimply_editor_state::preview_focus::snapshot(
+                        &editor.session.preview_focus,
+                    );
+                    document(
+                        ui,
+                        &mut list,
+                        doc,
+                        category,
+                        content,
+                        focus.as_ref().map(|f| f.card_key.as_str()),
+                    );
+                },
+            );
+    }
 }
 
 struct List<'a> {
@@ -387,15 +406,13 @@ fn sync_ebi_tree(
     }
 }
 
-fn inspect(
+fn inspect_header(
     ui: &mut Ui<'_>,
-    ctx: &mut List<'_>,
-    target: &shrimply_inspector_core::InspectorTarget,
     data: &shrimply_inspector_core::video::ebi_inspection::Inspection,
     mut bounds: Rect,
     padding: Vec2,
-) {
-    use nori_ui::tree_view::{ROW_HEIGHT, TreeRow, TreeView};
+) -> Rect {
+    use nori_ui::tree_view::ROW_HEIGHT;
     let path = data.source.path().to_string_lossy();
     let message = data
         .diagnostic
@@ -414,80 +431,79 @@ fn inspect(
         header_y += ROW_HEIGHT;
     }
     bounds.min.y = header_y.min(bounds.bottom());
-    let Some(tree) = &data.tree else {
-        ctx.inspector_scroll.set_extent(0., 0.);
-        ctx.state.tree_hovered = None;
-        return;
-    };
-    let duration = if ctx.state.tree_duration > panko_core::Time::ZERO {
-        ctx.state.tree_duration
+    bounds
+}
+
+fn inspect_tree(
+    ui: &mut Ui<'_>,
+    state: &mut property::State,
+    target: &shrimply_inspector_core::InspectorTarget,
+    data: &shrimply_inspector_core::video::ebi_inspection::Inspection,
+    tree: &Arc<shrimply_inspector_core::video::ebi_inspection::Node>,
+    content: Rect,
+    scroll: &mut nori::virtual_list::VirtualList,
+) {
+    use nori_ui::tree_view::{TreeRow, TreeView};
+    let duration = if state.tree_duration > panko_core::Time::ZERO {
+        state.tree_duration
     } else {
         data.duration.unwrap_or(panko_core::Time::ZERO)
     };
-    sync_ebi_tree(ctx.state, target, tree, duration);
+    sync_ebi_tree(state, target, tree, duration);
     let mut hovered = None;
-    let selected_key = ctx.state.tree_selected.clone();
-    let count = ctx.state.tree.len();
-    nori_ui::ScrollView::new(bounds)
-        .padding(vec2(padding.x, 0.0))
-        .scrolled(ctx.inspector_scroll)
-        .clip(ui, |ui, content| {
-            TreeView::new().row_gap(2.0).embedded().show(
-                ui,
-                content,
-                ctx.inspector_scroll,
-                count,
-                |ui, index, slot| {
-                    let entry = &ctx.state.tree[index];
-                    let title = entry.title();
-                    let range = entry.node.range_label();
-                    let accessible = match &range {
-                        Some(range) => format!("{title}  {range}"),
-                        None => title.clone(),
-                    };
-                    let expanded = (!entry.node.children.is_empty()).then_some(entry.expanded);
-                    let selected = selected_key.as_deref() == Some(entry.key());
-                    let mut row = TreeRow::new(&accessible, entry.depth)
-                        .expanded(expanded)
-                        .selected(selected)
-                        .select(Action::SelectInspectNode(index));
-                    if expanded.is_some() {
-                        row = row.toggle(Action::InspectNode(index));
+    let selected_key = state.tree_selected.clone();
+    let count = state.tree.len();
+    TreeView::new()
+        .row_gap(2.0)
+        .embedded()
+        .show(ui, content, scroll, count, |ui, index, slot| {
+            let entry = &state.tree[index];
+            let title = entry.title();
+            let range = entry.node.range_label();
+            let accessible = match &range {
+                Some(range) => format!("{title}  {range}"),
+                None => title.clone(),
+            };
+            let expanded = (!entry.node.children.is_empty()).then_some(entry.expanded);
+            let selected = selected_key.as_deref() == Some(entry.key());
+            let mut row = TreeRow::new(&accessible, entry.depth)
+                .expanded(expanded)
+                .selected(selected)
+                .select(Action::SelectInspectNode(index));
+            if expanded.is_some() {
+                row = row.toggle(Action::InspectNode(index));
+            }
+            let row_state = slot.draw_with(ui, row, |ui, mut area, state| {
+                let colors = ui.theme.colors;
+                let font = FontId::proportional(12.0);
+                if let Some(range) = &range {
+                    let badge_font = FontId::monospace();
+                    let badge_w = badge_font.width(range).min((area.width() * 0.48).max(0.0));
+                    if badge_w > 0.0 {
+                        let badge = Rect::from_xywh(
+                            area.right() - badge_w,
+                            area.top(),
+                            badge_w,
+                            area.height(),
+                        );
+                        ui.painter.text_ellipsized(
+                            badge,
+                            range,
+                            badge_font,
+                            colors.accent_slate_standalone,
+                        );
+                        area.max.x = (badge.left() - 6.0).max(area.left());
                     }
-                    let state = slot.draw_with(ui, row, |ui, mut area, state| {
-                        let colors = ui.theme.colors;
-                        let font = FontId::proportional(12.0);
-                        if let Some(range) = &range {
-                            let badge_font = FontId::monospace();
-                            let badge_w =
-                                badge_font.width(range).min((area.width() * 0.48).max(0.0));
-                            if badge_w > 0.0 {
-                                let badge = Rect::from_xywh(
-                                    area.right() - badge_w,
-                                    area.top(),
-                                    badge_w,
-                                    area.height(),
-                                );
-                                ui.painter.text_ellipsized(
-                                    badge,
-                                    range,
-                                    badge_font,
-                                    colors.accent_slate_standalone,
-                                );
-                                area.max.x = (badge.left() - 6.0).max(area.left());
-                            }
-                        }
-                        ui.painter
-                            .text_ellipsized(area, &title, font, state.foreground);
-                    });
-                    if state.hovered || state.focused {
-                        hovered = Some(index);
-                    }
-                },
-            );
+                }
+                ui.painter
+                    .text_ellipsized(area, &title, font, state.foreground);
+            });
+            if row_state.hovered || row_state.focused {
+                hovered = Some(index);
+            }
         });
-    if ctx.state.tree_hovered != hovered {
-        ctx.state.tree_hovered = hovered;
+    if state.tree_hovered != hovered {
+        state.tree_hovered = hovered;
         ui.controls.animating = true;
     }
 }
@@ -506,7 +522,7 @@ fn performance(ui: &mut Ui<'_>, ctx: &mut List<'_>, bounds: Rect) {
     let header = BUTTON + 8.;
     ctx.inspector_scroll
         .set_extent(header + extent, bounds.height());
-    let top = bounds.top() - ctx.inspector_scroll.offset();
+    let top = bounds.top() - ctx.inspector_scroll.visual_offset();
     let mut x = bounds.left();
     for (label, icon, action) in [
         ("Clear", "edit-clear-symbolic", Action::ClearPerformance),
@@ -600,8 +616,32 @@ fn document(
             } else {
                 bounds.width()
             };
+            let mut hidden_below = usize::MAX;
             for (offset, control) in section.controls.iter().enumerate() {
-                let layout = measure_control(ui.scratch, ctx.state, control, index + offset, width);
+                let tree_expanded = if let Some(tree) = &control.tree {
+                    if tree.depth > hidden_below {
+                        layouts.push(ControlLayout::default());
+                        continue;
+                    }
+                    let open = tree.has_children
+                        && ctx.state.list.expanded_or(
+                            &doc.target,
+                            &tree.key,
+                            tree.default_expanded,
+                        );
+                    hidden_below = if tree.has_children && !open {
+                        tree.depth
+                    } else {
+                        usize::MAX
+                    };
+                    tree.has_children.then_some(open)
+                } else {
+                    hidden_below = usize::MAX;
+                    None
+                };
+                let mut layout =
+                    measure_control(ui.scratch, ctx.state, control, index + offset, width);
+                layout.tree_expanded = tree_expanded;
                 body += layout.height;
                 layouts.push(layout);
             }
@@ -615,10 +655,11 @@ fn document(
         index += section.controls.len();
     }
     ctx.inspector_scroll.set_extent(total, bounds.height());
+    let offset = ctx.inspector_scroll.visual_offset();
     // Keep one more row mounted in either direction for focus traversal.
     let mounted = bounds.outset(vec2(0., BUTTON + ROW_GAP));
     for &(id, base, section, card, expanded, top, height, body, first) in &sections {
-        let top = bounds.top() + top - ctx.inspector_scroll.offset();
+        let top = bounds.top() + top - offset;
         if top >= mounted.bottom() {
             break;
         }
@@ -759,6 +800,7 @@ struct ControlLayout<'a> {
     height: f32,
     editor_height: f32,
     wrapped: bool,
+    tree_expanded: Option<bool>,
 }
 
 fn measure_control<'a>(
@@ -776,8 +818,21 @@ fn measure_control<'a>(
     } else {
         scratch.text(&shrimply_i18n::text(&control.label))
     };
+    let indent = indented_tree_depth(control).map_or(0., |depth| {
+        nori_ui::tree_view::TreeRow::<Action>::label_left(
+            depth,
+            Rect::from_xywh(0., 0., width, BUTTON),
+        )
+    });
+    let width = (width - indent).max(1.);
     let mut wrapped = false;
     let editor_height = match control.kind {
+        ControlKind::ReadOnly
+            if control.value.is_empty()
+                && control.tree.as_ref().is_some_and(|tree| tree.has_children) =>
+        {
+            BUTTON
+        }
         ControlKind::ReadOnly if control.value.is_empty() => {
             let width = if control.busy { width - BUTTON } else { width };
             FontId::body()
@@ -830,7 +885,19 @@ fn measure_control<'a>(
         height,
         editor_height,
         wrapped,
+        tree_expanded: None,
     }
+}
+
+fn indented_tree_depth(control: &InspectorControl) -> Option<usize> {
+    let tree = control.tree.as_ref()?;
+    (!tree.has_children
+        && tree.depth > 0
+        && !matches!(
+            control.kind,
+            ControlKind::Boolean | ControlKind::LayeredBoolean | ControlKind::BeatDetection
+        ))
+    .then_some(tree.depth)
 }
 
 fn draw_control(
@@ -838,10 +905,22 @@ fn draw_control(
     ctx: &mut List<'_>,
     control: &InspectorControl,
     i: usize,
-    row: Rect,
+    mut row: Rect,
     layout: ControlLayout<'_>,
 ) {
     let label = layout.label;
+    if let Some(depth) = indented_tree_depth(control) {
+        let mut inner = row;
+        nori_ui::tree_view::TreeView::new()
+            .guides(true)
+            .slot(row)
+            .draw_with(
+                ui,
+                nori_ui::tree_view::TreeRow::new("", depth),
+                |_, area, _| inner = area,
+            );
+        row.min.x = inner.left();
+    }
     let mut edit = row;
     edit.max.y = edit.top() + layout.editor_height;
     draw_value(ui, ctx, control, i, edit, layout);
@@ -1064,6 +1143,23 @@ fn draw_value(
     row = header;
     let action = Action::Property(i, 0);
     let editable = control.value_editable();
+    if control.kind == ControlKind::ReadOnly
+        && control.value.is_empty()
+        && let Some(tree) = &control.tree
+        && tree.has_children
+    {
+        use nori_ui::tree_view::{TreeRow, TreeView};
+        let tree_row = TreeRow::new(label, tree.depth)
+            .expanded(layout.tree_expanded)
+            .toggle(Action::ToggleControlTree(i));
+        TreeView::new()
+            .guides(true)
+            .slot(row)
+            .draw_with(ui, tree_row, |ui, area, state| {
+                ui.draw(nori_ui::Label::new(label).color(state.foreground), area);
+            });
+        return;
+    }
     if control.kind == ControlKind::ReadOnly && control.value.is_empty() {
         if matches!(
             control.speech.as_deref(),
@@ -1095,6 +1191,38 @@ fn draw_value(
         control.kind,
         ControlKind::Boolean | ControlKind::LayeredBoolean | ControlKind::BeatDetection
     ) {
+        if let Some(tree) = &control.tree {
+            use nori_ui::tree_view::{TreeRow, TreeView};
+            let switch = Switch::new(label, action)
+                .checked(control.value == "true")
+                .disabled(!editable)
+                .busy(control.busy);
+            let size = Switch::<Action>::preferred_size(&ui.theme).min(row.size());
+            let track =
+                Rect::from_center_size(vec2(row.right() - size.x / 2., row.center().y), size);
+            let mut label_rect = row;
+            label_rect.max.x = (track.left() - 6.).max(row.left());
+            if !tree.has_children {
+                ui.row_feedback(action, label, row, !editable);
+            }
+            let mut tree_row = TreeRow::new(label, tree.depth).expanded(layout.tree_expanded);
+            if tree.has_children {
+                tree_row = tree_row.toggle(Action::ToggleControlTree(i));
+            }
+            TreeView::new().guides(true).slot(label_rect).draw_with(
+                ui,
+                tree_row,
+                |ui, area, state| {
+                    ui.draw(nori_ui::Label::new(label).color(state.foreground), area);
+                },
+            );
+            if tree.has_children {
+                ui.draw(switch, track);
+            } else {
+                ui.with_activation_area(action, row, |ui| ui.draw(switch, track));
+            }
+            return;
+        }
         let subtitle = if control.subtitle.is_empty() {
             std::borrow::Cow::Borrowed("")
         } else {

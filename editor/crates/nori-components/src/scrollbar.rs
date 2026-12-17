@@ -117,6 +117,20 @@ pub(crate) fn paint_edge_blur(
 }
 
 impl ScrollView {
+    /// Advance overscroll, clip and stretch content, then paint edge effects,
+    /// overscroll glow, and the theme scrollbar.
+    pub fn show_with<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        list: &mut VirtualList,
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, &mut VirtualList),
+    ) {
+        scroll_offset(ui, list);
+        self.scrolled(list)
+            .clip(ui, |ui, content| draw(ui, content, list));
+        self.paint_overlay(ui, list);
+    }
+
     /// Lay out a vertical viewport with automatic overflow, keyboard reveal
     /// and a draggable theme scrollbar. Height excludes the view's padding.
     pub fn show<A: Copy + Eq + Hash, T: Theme>(
@@ -127,10 +141,25 @@ impl ScrollView {
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, f32),
     ) {
         list.set_extent(height, self.content.height());
-        let offset = scroll_offset(ui, list);
-        self.scrolled(list)
-            .clip(ui, |ui, content| draw(ui, content, offset));
-        self.paint_overlay(ui, list);
+        self.show_with(ui, list, |ui, content, list| {
+            draw(ui, content, list.visual_offset());
+        });
+    }
+
+    /// Retain scrollable content in a GPU layer keyed by `(props, visual_offset)`,
+    /// applying elastic stretch outside the cached tile and painting the overlay.
+    pub fn show_layer<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        layer: &mut crate::Layer<A, (K, f32), T>,
+        list: &mut VirtualList,
+        props: &K,
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, &mut VirtualList),
+    ) {
+        self.show_with(ui, list, |ui, content, list| {
+            let key = (props.clone(), list.visual_offset());
+            layer.draw(ui, self.viewport, &key, |ui, _| draw(ui, content, list));
+        });
     }
 
     /// Lay out optional top and bottom chrome bars together with scrollable content.
@@ -144,6 +173,7 @@ impl ScrollView {
         bottom: (f32, impl FnOnce(&mut Frame<'_, A, T>, Rect)),
         content: impl FnOnce(&mut Frame<'_, A, T>, ScrollView, &mut VirtualList),
     ) {
+        scroll_offset(ui, list);
         let top_h = top.0.max(0.);
         let bottom_h = bottom.0.max(0.);
         let top_bar = crate::math::hbar(self.viewport, self.viewport.top(), top_h);
@@ -172,7 +202,8 @@ impl ScrollView {
             let view = ScrollView::new(inner)
                 .wheel_axis(self.wheel_axis)
                 .padding(self.padding)
-                .scrollbar_insets(self.bar_insets[0], self.bar_insets[1]);
+                .scrollbar_insets(self.bar_insets[0], self.bar_insets[1])
+                .bounce_when_short(self.bounce_when_short);
             if top_h > 0. {
                 (top.1)(ui, top_bar);
             }
@@ -344,22 +375,13 @@ impl ScrollView {
         painter.divider(theme, divider, false);
     }
 
-    /// Advance the rebound and paint the overlay for retained content.
-    pub fn overlay<A: Copy + Eq + Hash, T: Theme>(
-        self,
-        ui: &mut Frame<'_, A, T>,
-        list: &mut VirtualList,
-    ) {
-        scroll_offset(ui, list);
-        self.paint_overlay(ui, list);
-    }
-
     /// Pull-to-refresh views render their own effects over the scrolling rows.
     pub fn indicator<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
         list: &mut VirtualList,
     ) {
+        list.bounce_when_short = self.bounce_when_short;
         let insets = [
             self.edge_insets[0] + self.bar_insets[0],
             self.edge_insets[1] + self.bar_insets[1],
