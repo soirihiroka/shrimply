@@ -242,6 +242,9 @@ pub enum InspectorControlAction {
     MeasureLoudness {
         modifier_id: uuid::Uuid,
     },
+    DeleteClipMarker {
+        marker_id: uuid::Uuid,
+    },
     ClearMaskSource {
         modifier_id: uuid::Uuid,
     },

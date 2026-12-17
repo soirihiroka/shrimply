@@ -260,7 +260,9 @@ impl App {
             | Action::PaintSize
             | Action::Seek(_)
             | Action::Code(_)
-            | Action::Graph(_) => self.ui.controls.focus(Some(action)),
+            | Action::Graph(_)
+            | Action::EqPlot(_)
+            | Action::EqBand(..) => self.ui.controls.focus(Some(action)),
             Action::Picker(action) => {
                 if let Some(dialog) = &mut self.ui.dialog
                     && !matches!(action, PickerAction::Adjust(_))
@@ -1330,6 +1332,59 @@ impl App {
             | Command::About(_) => {
                 unreachable!("in-place panel action")
             }
+            Command::InspectorBasic(action) => {
+                let editor = self.active_editor()?;
+                let target = editor.document.target.clone();
+                if let Some(message) = editor.inspector.apply_basic_action(&target, &action)? {
+                    self.ui.toasts.push(message);
+                }
+            }
+            Command::ApplyPreset(id) => {
+                let editor = self.active_editor()?;
+                let target = editor.document.target.clone();
+                editor.inspector.apply_effect_preset(&target, id)?;
+            }
+            Command::PromptRenamePreset(id, current) => {
+                let mut dialog =
+                    Dialog::single("Rename preset", "Rename", Command::RenamePreset(id))
+                        .input(current);
+                if let Some(field) = &mut dialog.input {
+                    field.select_all();
+                }
+                self.ui.dialog = Some(dialog);
+            }
+            Command::RenamePreset(id) => {
+                let name = input.unwrap_or_default();
+                let saved = self
+                    .active_editor()?
+                    .inspector
+                    .rename_effect_preset(id, &name)?;
+                self.ui.toasts.push(shrimply_i18n::text_args(
+                    "Renamed preset: %{name}",
+                    &[("name", saved)],
+                ));
+            }
+            Command::DeletePreset(id) => {
+                let removed = self.active_editor()?.inspector.delete_effect_preset(id)?;
+                self.ui.toasts.push(shrimply_i18n::text_args(
+                    "Removed preset: %{name}",
+                    &[("name", removed)],
+                ));
+            }
+            Command::ResetPropertyAtPlayhead(property) => {
+                let editor = self.active_editor()?;
+                editor
+                    .inspector
+                    .reset_control_at_playhead(&property.target, &property.control)?;
+            }
+            Command::ClearPropertyKeyframes(property) => {
+                let editor = self.active_editor()?;
+                editor.inspector.set_control_keyframes(
+                    &property.target,
+                    &property.control,
+                    false,
+                )?;
+            }
             #[cfg(target_arch = "wasm32")]
             Command::Relink(path) => self.open_path(PathAction::Relink(path)),
             #[cfg(target_arch = "wasm32")]
@@ -1701,6 +1756,151 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn preset_action_choices(&self, id: uuid::Uuid, name: String) -> Vec<Choice> {
+        vec![
+            Choice::new(
+                shrimply_i18n::text("Apply preset"),
+                Command::ApplyPreset(id),
+            ),
+            Choice::new(
+                shrimply_i18n::text("Rename preset…"),
+                Command::PromptRenamePreset(id, name),
+            ),
+            Choice::new(
+                shrimply_i18n::text("Remove preset"),
+                Command::DeletePreset(id),
+            ),
+        ]
+    }
+
+    pub(super) fn manage_presets_submenu(&self) -> Option<Choice> {
+        let Screen::Editor(editor) = &self.screen else {
+            return None;
+        };
+        let presets = editor.inspector.list_effect_presets();
+        if presets.is_empty() {
+            return None;
+        }
+        let title = shrimply_i18n::text("Manage Presets");
+        let mut children = vec![Choice::new(title.clone(), Command::MenuBack).selector("back")];
+        for preset in presets {
+            let label = preset.name.clone();
+            let mut sub = vec![Choice::new(label.clone(), Command::MenuBack).selector("back")];
+            sub.extend(self.preset_action_choices(preset.id, label.clone()));
+            children.push(Choice::new(label, Command::Submenu(sub)));
+        }
+        Some(Choice::new(title, Command::Submenu(children)))
+    }
+
+    pub(super) fn section_context_choices(&self, section_index: usize) -> Vec<Choice> {
+        use shrimply_inspector_core::{BasicInspectorAction as A, InspectorListItem};
+        let Screen::Editor(editor) = &self.screen else {
+            return Vec::new();
+        };
+        let Some(InspectorListItem::Item(item)) = editor
+            .document
+            .categories
+            .get(self.inspector_tab)
+            .and_then(|c| c.items.get(section_index))
+        else {
+            return Vec::new();
+        };
+        let key = item.presentation.key.as_str();
+        let keyframed = item.section.controls.iter().any(|c| c.layered.keyframes);
+        let mut choices = Vec::new();
+        if key == "transform" {
+            choices.push(Choice::new(
+                shrimply_i18n::text("Save transform as preset"),
+                Command::InspectorBasic(A::SaveTransformPreset),
+            ));
+            choices.push(Choice::new(
+                shrimply_i18n::text("Reset transform at playhead (keep keyframes)"),
+                Command::InspectorBasic(A::ResetTransformAtPlayhead),
+            ));
+            if keyframed {
+                choices.push(Choice::new(
+                    shrimply_i18n::text("Clear keyframes (keep value)"),
+                    Command::InspectorBasic(A::ClearKeyframes { modifier_id: None }),
+                ));
+            }
+        } else if let Some(id_str) = key
+            .strip_prefix("modifier:")
+            .or_else(|| key.strip_prefix("audio-modifier:"))
+            && let Ok(id) = uuid::Uuid::parse_str(id_str)
+        {
+            choices.push(Choice::new(
+                shrimply_i18n::text("Save modifier as preset"),
+                Command::InspectorBasic(A::SaveModifierPreset { id }),
+            ));
+            choices.push(Choice::new(
+                shrimply_i18n::text("Save all modifiers as preset"),
+                Command::InspectorBasic(A::SaveAllModifiersPreset),
+            ));
+            if keyframed {
+                choices.push(Choice::new(
+                    shrimply_i18n::text("Clear keyframes (keep value)"),
+                    Command::InspectorBasic(A::ClearKeyframes {
+                        modifier_id: Some(id),
+                    }),
+                ));
+            }
+        }
+        if !choices.is_empty()
+            && let Some(manage) = self.manage_presets_submenu()
+        {
+            choices.push(manage);
+        }
+        choices
+    }
+
+    pub(super) fn property_context_choices(&self, index: usize) -> Vec<Choice> {
+        use shrimply_inspector_core::{BasicInspectorAction as A, ControlKind};
+        let Screen::Editor(editor) = &self.screen else {
+            return Vec::new();
+        };
+        let Some(control) = editor.inspector_control(self.inspector_tab, index) else {
+            return Vec::new();
+        };
+        if control.kind.is_modifier_menu() {
+            let mut choices = vec![Choice::new(
+                shrimply_i18n::text("Save all modifiers as preset"),
+                Command::InspectorBasic(A::SaveAllModifiersPreset),
+            )];
+            if let Some(manage) = self.manage_presets_submenu() {
+                choices.push(manage);
+            }
+            return choices;
+        }
+        let layered = matches!(
+            control.kind,
+            ControlKind::LayeredNumber
+                | ControlKind::LayeredVector2
+                | ControlKind::LayeredVector3
+                | ControlKind::LayeredColor
+                | ControlKind::LayeredSelector
+                | ControlKind::LayeredBoolean
+                | ControlKind::LayeredText
+        );
+        if !layered {
+            return Vec::new();
+        }
+        let property = Rc::new(Property {
+            target: editor.document.target.clone(),
+            control: control.clone(),
+        });
+        let mut choices = vec![Choice::new(
+            shrimply_i18n::text("Reset at playhead (keep keyframes)"),
+            Command::ResetPropertyAtPlayhead(property.clone()),
+        )];
+        if control.layered.keyframes {
+            choices.push(Choice::new(
+                shrimply_i18n::text("Clear all keyframes (keep value)"),
+                Command::ClearPropertyKeyframes(property),
+            ));
+        }
+        choices
     }
 
     fn prompt_sequence(&mut self, from_selection: bool) {

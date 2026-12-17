@@ -248,6 +248,207 @@ pub(crate) enum ModifierOp<'a> {
 }
 
 impl crate::InspectorController {
+    pub fn set_parametric_eq_band(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: uuid::Uuid,
+        band: usize,
+        freq_hz: Option<f32>,
+        gain_db: Option<f32>,
+        q: Option<f32>,
+        commit: crate::InspectorCommit<'_>,
+    ) -> Result<[f32; 14], String> {
+        use shrimply_property_model::timeline_value::{
+            CurveEditPolicy, CurveKeyframeInsert, edit_curve_value,
+        };
+        let InspectorTarget::Item(address) = target else {
+            return Err("Select an audio clip to edit EQ".into());
+        };
+        let playhead = shrimply_editor_state::player_state::current_time(&self.player_state);
+        let policy = CurveEditPolicy {
+            unchanged_keyframe_is_noop: true,
+            insert: CurveKeyframeInsert::Default,
+        };
+        let mut project = self.project.borrow_mut();
+        let t = project
+            .keyframe_time(address, playhead)
+            .unwrap_or(shrimply_project_document::project::Time::ZERO);
+        let item = project
+            .audio_item_mut(address)
+            .ok_or("Audio clip is no longer available")?;
+        let modifier = item
+            .modifiers
+            .iter_mut()
+            .find(|m| m.id == modifier_id)
+            .ok_or("Parametric EQ modifier is no longer available")?;
+        let AudioModifierEffect::ParametricEq(eq) = &mut modifier.effect else {
+            return Err("Selected modifier is not Parametric EQ".into());
+        };
+        let mut edit = |tv: &mut shrimply_property_model::timeline_value::TimelineValue<f32>,
+                        val: Option<f32>,
+                        min: f32,
+                        max: f32| {
+            if let Some(v) = val {
+                let clamped = v.clamp(min, max);
+                edit_curve_value(tv, t, clamped, |a, b| (a - b).abs() < 1e-4, policy);
+            }
+        };
+        match band {
+            0 => {
+                edit(&mut eq.hp_freq_hz, freq_hz, 20.0, 2_000.0);
+                edit(&mut eq.hp_q, q, 0.5, 4.0);
+            }
+            1 => {
+                edit(&mut eq.low_freq_hz, freq_hz, 30.0, 500.0);
+                edit(&mut eq.low_gain_db, gain_db, -24.0, 24.0);
+                edit(&mut eq.low_q, q, 0.3, 4.0);
+            }
+            2 => {
+                edit(&mut eq.low_mid_freq_hz, freq_hz, 100.0, 3_000.0);
+                edit(&mut eq.low_mid_gain_db, gain_db, -24.0, 24.0);
+                edit(&mut eq.low_mid_q, q, 0.3, 10.0);
+            }
+            3 => {
+                edit(&mut eq.high_mid_freq_hz, freq_hz, 500.0, 10_000.0);
+                edit(&mut eq.high_mid_gain_db, gain_db, -24.0, 24.0);
+                edit(&mut eq.high_mid_q, q, 0.3, 10.0);
+            }
+            4 => {
+                edit(&mut eq.high_freq_hz, freq_hz, 2_000.0, 20_000.0);
+                edit(&mut eq.high_gain_db, gain_db, -24.0, 24.0);
+                edit(&mut eq.high_q, q, 0.3, 4.0);
+            }
+            _ => return Err("Invalid EQ band".into()),
+        }
+        let snapshot = [
+            eq.hp_freq_hz.value_at(t),
+            eq.hp_q.value_at(t),
+            eq.low_freq_hz.value_at(t),
+            eq.low_gain_db.value_at(t),
+            eq.low_q.value_at(t),
+            eq.low_mid_freq_hz.value_at(t),
+            eq.low_mid_gain_db.value_at(t),
+            eq.low_mid_q.value_at(t),
+            eq.high_mid_freq_hz.value_at(t),
+            eq.high_mid_gain_db.value_at(t),
+            eq.high_mid_q.value_at(t),
+            eq.high_freq_hz.value_at(t),
+            eq.high_gain_db.value_at(t),
+            eq.high_q.value_at(t),
+        ];
+        let deferred = matches!(commit, crate::InspectorCommit::Deferred);
+        crate::model::commit_project(&project, commit);
+        drop(project);
+        self.refresh(ProjectChange {
+            audio: true,
+            audio_waveforms: !deferred,
+            inspector: !deferred,
+            ..Default::default()
+        });
+        Ok(snapshot)
+    }
+
+    pub fn reset_parametric_eq_band(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: uuid::Uuid,
+        band: usize,
+    ) -> Result<(), String> {
+        let (f, g, q) = match band {
+            0 => (Some(20.0), None, Some(0.707)),
+            1 => (Some(100.0), Some(0.0), Some(0.707)),
+            2 => (Some(500.0), Some(0.0), Some(1.0)),
+            3 => (Some(2_500.0), Some(0.0), Some(1.0)),
+            4 => (Some(10_000.0), Some(0.0), Some(0.707)),
+            _ => return Err("Invalid EQ band".into()),
+        };
+        self.set_parametric_eq_band(
+            target,
+            modifier_id,
+            band,
+            f,
+            g,
+            q,
+            crate::InspectorCommit::Immediate("reset-parametric-eq-band"),
+        )?;
+        Ok(())
+    }
+
+    pub fn prepare_loudness_snapshot(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: uuid::Uuid,
+    ) -> Result<(shrimply_project_document::project::Project, usize), String> {
+        use shrimply_project_document::project::{AudioTrack, Time};
+        let InspectorTarget::Item(address) = target else {
+            return Err("Select an audio clip to measure loudness".into());
+        };
+        let project = self.project.borrow();
+        let item = project
+            .audio_item(address)
+            .ok_or("Audio clip is no longer available")?;
+        let index = item
+            .modifiers
+            .iter()
+            .position(|m| m.id == modifier_id)
+            .ok_or("Loudness modifier is no longer available")?;
+        let duration = item.end.saturating_sub(item.start);
+        if duration == Time::ZERO {
+            return Err("Cannot measure loudness of an empty clip".into());
+        }
+        let mut isolated = project.clone();
+        let mut clip = item.clone();
+        clip.enabled = true;
+        clip.start = Time::ZERO;
+        clip.end = duration;
+        clip.modifiers.truncate(index);
+        clip.transitions = Default::default();
+        isolated.caption_tracks.clear();
+        isolated.video_tracks.clear();
+        isolated.audio_tracks = vec![AudioTrack {
+            items: vec![clip].into(),
+            ..Default::default()
+        }];
+        Ok((isolated, index))
+    }
+
+    pub fn apply_measured_loudness(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: uuid::Uuid,
+        index: usize,
+        lufs: f32,
+    ) -> Result<(), String> {
+        use shrimply_property_model::timeline_value::TimelineBase;
+        let InspectorTarget::Item(address) = target else {
+            return Err("Select an audio clip to measure loudness".into());
+        };
+        let clamped = ((lufs * 10.0).round() / 10.0).clamp(-70.0, 0.0);
+        let mut project = self.project.borrow_mut();
+        let item = project
+            .audio_item_mut(address)
+            .ok_or("Audio clip is no longer available")?;
+        let modifier = item
+            .modifiers
+            .get_mut(index)
+            .filter(|m| m.id == modifier_id)
+            .ok_or("Loudness modifier is no longer available")?;
+        let AudioModifierEffect::LoudnessNormalize(norm) = &mut modifier.effect else {
+            return Err("Selected modifier is not Loudness Normalize".into());
+        };
+        norm.measured_lufs.base = TimelineBase::Const(clamped);
+        norm.measured_lufs.expression = None;
+        shrimply_project_document::project::commit_edit(&project, "measure-audio-loudness");
+        drop(project);
+        self.refresh(ProjectChange {
+            audio: true,
+            audio_waveforms: true,
+            inspector: true,
+            ..Default::default()
+        });
+        Ok(())
+    }
+
     pub(crate) fn measure_audio_loudness(
         &self,
         target: &InspectorTarget,
@@ -256,45 +457,11 @@ impl crate::InspectorController {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (target, modifier_id);
-            Err("Integrated loudness measurement requires desktop audio decoding".into())
+            Err("Use the browser loudness measurement task on web".into())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use shrimply_project_document::project::{AudioTrack, Time};
-            use shrimply_property_model::timeline_value::TimelineBase;
-
-            let InspectorTarget::Item(address) = target else {
-                return Err("Select an audio clip to measure loudness".into());
-            };
-            let (snapshot, index) = {
-                let project = self.project.borrow();
-                let item = project
-                    .audio_item(address)
-                    .ok_or("Audio clip is no longer available")?;
-                let index = item
-                    .modifiers
-                    .iter()
-                    .position(|m| m.id == modifier_id)
-                    .ok_or("Loudness modifier is no longer available")?;
-                let duration = item.end.saturating_sub(item.start);
-                if duration == Time::ZERO {
-                    return Err("Cannot measure loudness of an empty clip".into());
-                }
-                let mut isolated = project.clone();
-                let mut clip = item.clone();
-                clip.enabled = true;
-                clip.start = Time::ZERO;
-                clip.end = duration;
-                clip.modifiers.truncate(index);
-                clip.transitions = Default::default();
-                isolated.caption_tracks.clear();
-                isolated.video_tracks.clear();
-                isolated.audio_tracks = vec![AudioTrack {
-                    items: vec![clip].into(),
-                    ..Default::default()
-                }];
-                (isolated, index)
-            };
+            let (snapshot, index) = self.prepare_loudness_snapshot(target, modifier_id)?;
             const SAMPLE_RATE: u32 = 48_000;
             let samples = shrimply_audio_engine::streaming::mix_project_offline(
                 &snapshot,
@@ -303,30 +470,7 @@ impl crate::InspectorController {
             )?;
             let lufs = panko_media::audio::integrated_loudness_lufs(&samples, SAMPLE_RATE)
                 .ok_or("Clip is silent (below -70 LUFS)")?;
-            let clamped = (lufs * 10.0).round() / 10.0;
-            let mut project = self.project.borrow_mut();
-            let item = project
-                .audio_item_mut(address)
-                .ok_or("Audio clip is no longer available")?;
-            let modifier = item
-                .modifiers
-                .get_mut(index)
-                .filter(|m| m.id == modifier_id)
-                .ok_or("Loudness modifier is no longer available")?;
-            let AudioModifierEffect::LoudnessNormalize(norm) = &mut modifier.effect else {
-                return Err("Selected modifier is not Loudness Normalize".into());
-            };
-            norm.measured_lufs.base = TimelineBase::Const(clamped.clamp(-70.0, 0.0));
-            norm.measured_lufs.expression = None;
-            shrimply_project_document::project::commit_edit(&project, "measure-audio-loudness");
-            drop(project);
-            self.refresh(ProjectChange {
-                audio: true,
-                audio_waveforms: true,
-                inspector: true,
-                ..Default::default()
-            });
-            Ok(())
+            self.apply_measured_loudness(target, modifier_id, index, lufs)
         }
     }
 }

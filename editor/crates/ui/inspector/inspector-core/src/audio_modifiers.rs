@@ -47,6 +47,7 @@ pub(crate) fn audio_modifier_section(
                             format!("/modifiers/{index}/effect/config"),
                             "Frequency Response",
                         )
+                        .target(modifier.id)
                         .components(vals.into_iter().map(|v| v.to_string()).collect()),
                     );
                 }

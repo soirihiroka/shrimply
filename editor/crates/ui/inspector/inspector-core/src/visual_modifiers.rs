@@ -144,7 +144,7 @@ pub(super) fn split_modifier_path<'a>(path: &'a str, prefix: &str) -> Option<(us
     Some((index.parse::<usize>().ok()?, field))
 }
 
-fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
+pub(crate) fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
     match effect {
         ModifierEffect::Scene3d(e) => ModifierEffect::scene_3d(e.default_same_kind()),
         ModifierEffect::Vectorize(_) => ModifierEffect::Vectorize(Default::default()),

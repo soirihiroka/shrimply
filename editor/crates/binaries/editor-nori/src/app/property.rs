@@ -7,6 +7,8 @@ use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController
 pub(crate) struct State {
     pub performance: Option<shrimply_components_nori::live_performance::LivePerformance>,
     pub scrubbing: Option<(usize, [panko_core::Fraction; 3])>,
+    pub eq_drag: Option<(usize, usize, [f32; 14])>,
+    pub eq_plots: std::collections::HashMap<usize, Rect>,
     pub focus_regions: Vec<(Rect, shrimply_inspector_core::item::ControlPreviewFocus)>,
     pub focused: Option<Action>,
     pub graphs: graph::Graphs,
@@ -241,6 +243,131 @@ impl Scrub {
         };
         editor.inspector_state.scrubbing = None;
         let result = if commit {
+            edit.finish(&editor.inspector)
+        } else {
+            edit.cancel(&editor.inspector)
+        };
+        editor.reload_document();
+        result
+    }
+}
+
+pub(crate) struct EqBandDrag {
+    target: shrimply_inspector_core::InspectorTarget,
+    modifier_id: uuid::Uuid,
+    index: usize,
+    band: usize,
+    plot: Rect,
+    start_q: f32,
+    origin_y: f32,
+    transaction: Option<Box<shrimply_inspector_core::InspectorEditTransaction>>,
+    moved: bool,
+}
+
+impl EqBandDrag {
+    pub(super) fn begin(
+        editor: &Editor,
+        category: usize,
+        index: usize,
+        band: usize,
+        plot: Rect,
+        origin_y: f32,
+    ) -> Option<Self> {
+        let control = editor.inspector_control(category, index)?;
+        if control.kind != ControlKind::ParametricEq {
+            return None;
+        }
+        let modifier_id = control.target_id?;
+        let q_idx = match band {
+            0 => 1,
+            1 => 4,
+            2 => 7,
+            3 => 10,
+            4 => 13,
+            _ => return None,
+        };
+        let start_q = control
+            .components
+            .get(q_idx)
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(1.0);
+        Some(Self {
+            target: editor.document.target.clone(),
+            modifier_id,
+            index,
+            band,
+            plot,
+            start_q,
+            origin_y,
+            transaction: None,
+            moved: false,
+        })
+    }
+
+    pub(super) fn update(
+        &mut self,
+        editor: &mut Editor,
+        point: Vec2,
+        adjust_q: bool,
+    ) -> Result<(), String> {
+        let min_log = 20.0_f32.ln();
+        let max_log = 20_000.0_f32.ln();
+        let tx = ((point.x - self.plot.left()) / self.plot.width().max(1.0)).clamp(0.0, 1.0);
+        let freq = (min_log + tx * (max_log - min_log)).exp();
+        let ty = ((point.y - self.plot.top()) / self.plot.height().max(1.0)).clamp(0.0, 1.0);
+        let gain = 24.0 - ty * 48.0;
+        let (freq_opt, gain_opt, q_opt) = if self.band == 0 {
+            if adjust_q {
+                let q =
+                    (self.start_q * 2.0_f32.powf((self.origin_y - point.y) / 40.0)).clamp(0.5, 4.0);
+                (None, None, Some(q))
+            } else {
+                (Some(freq), None, None)
+            }
+        } else if adjust_q {
+            let max_q = if self.band == 1 || self.band == 4 {
+                4.0
+            } else {
+                10.0
+            };
+            let q =
+                (self.start_q * 2.0_f32.powf((self.origin_y - point.y) / 40.0)).clamp(0.3, max_q);
+            (None, None, Some(q))
+        } else {
+            (Some(freq), Some(gain), None)
+        };
+        let transaction = match &mut self.transaction {
+            Some(t) => t,
+            None => self
+                .transaction
+                .insert(Box::new(editor.inspector.begin_control_edit(&self.target)?)),
+        };
+        let target = &self.target;
+        let modifier_id = self.modifier_id;
+        let band = self.band;
+        let vals = transaction.apply(&editor.inspector, |inspector| {
+            inspector.set_parametric_eq_band(
+                target,
+                modifier_id,
+                band,
+                freq_opt,
+                gain_opt,
+                q_opt,
+                shrimply_inspector_core::InspectorCommit::Deferred,
+            )
+        })?;
+        self.moved = true;
+        editor.inspector_state.eq_drag = Some((self.index, self.band, vals));
+        editor.layers.inspector.invalidate();
+        Ok(())
+    }
+
+    pub(super) fn finish(self, editor: &mut Editor, commit: bool) -> Result<(), String> {
+        editor.inspector_state.eq_drag = None;
+        let Some(edit) = self.transaction else {
+            return Ok(());
+        };
+        let result = if commit && self.moved {
             edit.finish(&editor.inspector)
         } else {
             edit.cancel(&editor.inspector)
@@ -505,6 +632,109 @@ impl App {
         editor.inspector_control(self.inspector_tab, index)
     }
 
+    pub(super) fn begin_eq_drag(&mut self, index: usize, band: usize, point: Vec2) -> bool {
+        let Screen::Editor(editor) = &mut self.screen else {
+            return false;
+        };
+        let Some(&plot) = editor.inspector_state.eq_plots.get(&index) else {
+            return false;
+        };
+        let Some(drag) =
+            property::EqBandDrag::begin(editor, self.inspector_tab, index, band, plot, point.y)
+        else {
+            return false;
+        };
+        self.ui.gesture = Gesture::EqBand(Box::new(drag));
+        true
+    }
+
+    pub(super) fn drag_eq_band(&mut self, point: Vec2) -> bool {
+        let shift = self.ui.modifiers.shift;
+        let (Gesture::EqBand(drag), Screen::Editor(editor)) =
+            (&mut self.ui.gesture, &mut self.screen)
+        else {
+            return false;
+        };
+        if let Err(error) = drag.update(editor, point, shift) {
+            self.finish_eq_band(false);
+            self.report(error);
+        }
+        true
+    }
+
+    pub(super) fn finish_eq_band(&mut self, commit: bool) -> bool {
+        if !matches!(self.ui.gesture, Gesture::EqBand(_)) {
+            return false;
+        }
+        let Gesture::EqBand(drag) = std::mem::take(&mut self.ui.gesture) else {
+            unreachable!()
+        };
+        self.ui.cancel_controls();
+        if let Screen::Editor(editor) = &mut self.screen {
+            let res = drag.finish(editor, commit);
+            self.report_err(res);
+        }
+        true
+    }
+
+    pub(super) fn reset_eq_band(&mut self, index: usize, band: usize) {
+        let tab = self.inspector_tab;
+        let res = (|| -> Result<(), String> {
+            let editor = self.active_editor()?;
+            let control = editor
+                .inspector_control(tab, index)
+                .ok_or("Parametric EQ is no longer visible")?;
+            let modifier_id = control
+                .target_id
+                .ok_or("Parametric EQ modifier is unavailable")?;
+            let target = editor.document.target.clone();
+            editor
+                .inspector
+                .reset_parametric_eq_band(&target, modifier_id, band)
+        })();
+        self.report_err(res);
+    }
+
+    pub(super) fn adjust_eq_band_q(&mut self, index: usize, band: usize, delta_y: f32) -> bool {
+        let tab = self.inspector_tab;
+        let res = (|| -> Result<(), String> {
+            let editor = self.active_editor()?;
+            let control = editor
+                .inspector_control(tab, index)
+                .ok_or("Parametric EQ is no longer visible")?;
+            let modifier_id = control
+                .target_id
+                .ok_or("Parametric EQ modifier is unavailable")?;
+            let q_idx = match band {
+                0 => 1,
+                1 => 4,
+                2 => 7,
+                3 => 10,
+                4 => 13,
+                _ => return Ok(()),
+            };
+            let current = control
+                .components
+                .get(q_idx)
+                .and_then(|s| s.parse::<f32>().ok())
+                .unwrap_or(1.0);
+            let factor = 2.0_f32.powf((delta_y / 120.0).clamp(-1.0, 1.0) * 0.25);
+            let target = editor.document.target.clone();
+            editor.inspector.set_parametric_eq_band(
+                &target,
+                modifier_id,
+                band,
+                None,
+                None,
+                Some(current * factor),
+                shrimply_inspector_core::InspectorCommit::Coalesced("edit-parametric-eq"),
+            )?;
+            Ok(())
+        })();
+        self.report_err(res);
+        true
+    }
+
     pub(super) fn scrub_property(&mut self, x: f32) -> bool {
         let (Gesture::Scrub { scrub, lock }, Screen::Editor(editor)) =
             (&mut self.ui.gesture, &mut self.screen)
@@ -615,6 +845,26 @@ impl App {
             | ControlKind::AudioCache
             | ControlKind::VisualCache
             | ControlKind::Analysis => {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(shrimply_inspector_core::InspectorControlAction::MeasureLoudness {
+                    modifier_id,
+                }) = control.action
+                {
+                    let target = property.target.clone();
+                    let (snapshot, index) = editor
+                        .inspector
+                        .prepare_loudness_snapshot(&target, modifier_id)?;
+                    let task = editor.media.measure_loudness(snapshot)?;
+                    self.file_task(task, move |app, lufs| {
+                        app.active_editor()?.inspector.apply_measured_loudness(
+                            &target,
+                            modifier_id,
+                            index,
+                            lufs,
+                        )
+                    });
+                    return Ok(());
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(
                     shrimply_inspector_core::InspectorControlAction::SelectVideoGenerationMedia {

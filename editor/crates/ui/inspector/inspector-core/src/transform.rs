@@ -153,12 +153,6 @@ pub(crate) fn card(
             activate: crate::BasicInspectorAction::ClearKeyframes { modifier_id: None },
         });
     }
-    card.actions.push(crate::item::HeaderAction {
-        icon: "document-save-symbolic",
-        tooltip: "Save as preset",
-        sensitive: true,
-        activate: crate::BasicInspectorAction::SaveTransformPreset,
-    });
     Some(card)
 }
 

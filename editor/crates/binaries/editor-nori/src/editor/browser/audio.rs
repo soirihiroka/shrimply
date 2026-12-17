@@ -885,6 +885,55 @@ impl Media {
         Ok(tracks)
     }
 
+    pub fn measure_loudness(
+        &self,
+        snapshot: Project,
+    ) -> Result<LocalBoxFuture<'static, Result<f32, String>>, String> {
+        const SAMPLE_RATE: u32 = 48_000;
+        let total_frames = snapshot.duration().as_sample_frame(SAMPLE_RATE);
+        if total_frames == 0 {
+            return Err("Cannot measure loudness of an empty clip".into());
+        }
+        let mut mix = AudioMix::new(&snapshot, SAMPLE_RATE);
+        let tracks = self.export_audio(&mut mix)?;
+        let model = prepare_model(&mix.project);
+        let controller = web_sys::AbortController::new().map_err(error)?;
+        let decoded = js_sys::Map::new();
+        let ready = if tracks.length() > 0 {
+            Some(JsFuture::from(
+                decode_tracks(&tracks, &decoded, SAMPLE_RATE, &controller.signal())
+                    .map_err(error)?,
+            ))
+        } else {
+            None
+        };
+        Ok(async move {
+            let _keep_controller = controller;
+            if let Some(model) = model {
+                model.await?;
+            }
+            if let Some(ready) = ready {
+                ready.await.map_err(error)?;
+            }
+            let total_samples = usize::try_from(total_frames)
+                .ok()
+                .and_then(|f| f.checked_mul(2))
+                .ok_or("Audio clip is too long to measure loudness")?;
+            let mut all_samples = Vec::with_capacity(total_samples);
+            let mut pos = 0_u64;
+            const CHUNK: u64 = 48_000;
+            while pos < total_frames {
+                let count = CHUNK.min(total_frames - pos) as usize;
+                let block = mix.render(&decoded, pos, count)?;
+                all_samples.extend_from_slice(&block);
+                pos += count as u64;
+            }
+            panko_media::audio::integrated_loudness_lufs(&all_samples, SAMPLE_RATE)
+                .ok_or_else(|| "Clip is silent (below -70 LUFS)".into())
+        }
+        .boxed_local())
+    }
+
     pub fn audio(
         &mut self,
         project: &Project,

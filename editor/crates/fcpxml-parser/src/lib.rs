@@ -15,8 +15,8 @@ use shrimply_media_import::interchange::{
 };
 use shrimply_media_import::{FileKind, file_kind};
 use shrimply_project_document::{
-    AudioItem, AudioTrack, CanvasSize, CaptionTrack, CommentItem, CommentTrack, Project, VideoItem,
-    VisualSource, VisualTrack, caption::CaptionItem,
+    AudioItem, AudioTrack, CanvasSize, CaptionTrack, ClipMarker, CommentItem, CommentTrack,
+    Project, VideoItem, VisualSource, VisualTrack, caption::CaptionItem,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 
@@ -388,12 +388,12 @@ impl<'a> Importer<'a> {
             depth: parent.depth + 1,
         };
         self.warn_adjustments(node, tag);
-        self.markers(node, &scope)?;
+        let mut attached_markers = false;
 
         match tag {
             "asset-clip" | "audio" | "video" => {
                 if let Some(asset) = asset {
-                    self.media(
+                    attached_markers = self.media(
                         node,
                         asset,
                         &scope,
@@ -428,6 +428,9 @@ impl<'a> Importer<'a> {
             "title" => self.title(node, &scope),
             "clip" | "sync-clip" | "gap" => {}
             _ => unreachable!("only story elements enter the timeline walk"),
+        }
+        if !attached_markers {
+            self.markers(node, &scope)?;
         }
 
         // Anchored clips can extend outside their immediate anchor. Contained clips
@@ -485,9 +488,9 @@ impl<'a> Importer<'a> {
         scope: &Scope,
         asset_start: Time,
         duration: Option<Time>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let Some((path, proxy)) = self.path(asset) else {
-            return Ok(());
+            return Ok(false);
         };
         if proxy {
             self.warn(format!("Using proxy media for {}", path.display()));
@@ -528,6 +531,12 @@ impl<'a> Importer<'a> {
             self.group_count += 1;
             self.group_count
         });
+        let emitted = video.is_some() || audio.is_some();
+        let clip_markers = if emitted {
+            parse_clip_markers(node, asset_start)?
+        } else {
+            Vec::new()
+        };
         if let Some(clip) = video {
             let (size, frame_duration) =
                 self.format(asset.attribute("format").or(node.attribute("format")))?;
@@ -537,6 +546,7 @@ impl<'a> Importer<'a> {
             }
             item.group_id = group_id;
             item.visibility = TimelineValue::new_const(scope.enabled.into());
+            item.markers = clip_markers.clone();
             adjustments::visual(node, self.canvas, size, &mut item);
             self.video
                 .entry(scope.layer.track())
@@ -547,6 +557,7 @@ impl<'a> Importer<'a> {
             let mut item = clip.audio();
             item.group_id = group_id;
             item.enabled = scope.enabled;
+            item.markers = clip_markers;
             item.gain_mut_or_insert().decibels = TimelineValue::new_const(scope.gain);
             let role = node
                 .attribute("audioRole")
@@ -557,7 +568,7 @@ impl<'a> Importer<'a> {
                 .or_default()
                 .push((clip.range, item));
         }
-        Ok(())
+        Ok(emitted)
     }
 
     fn path(&mut self, asset: Element<'a>) -> Option<(PathBuf, bool)> {
@@ -725,4 +736,25 @@ fn story_text(node: Element<'_>) -> Option<String> {
         .collect::<Vec<_>>()
         .join("\n");
     (!texts.trim().is_empty()).then_some(texts)
+}
+
+fn parse_clip_markers(node: Element<'_>, asset_start: Time) -> Result<Vec<ClipMarker>, String> {
+    let mut out = Vec::new();
+    for marker in node
+        .children()
+        .filter(|node| matches!(node.tag_name().name(), "marker" | "chapter-marker"))
+    {
+        let Some(text) = marker.attribute("value").filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        let start = time_attribute(marker, "start")?.unwrap_or(Time::ZERO);
+        if start < asset_start {
+            continue;
+        }
+        let at = start.saturating_sub(asset_start);
+        let mut entry = ClipMarker::new(at, text.to_owned());
+        entry.duration = time_attribute(marker, "duration")?.unwrap_or(Time::ZERO);
+        out.push(entry);
+    }
+    Ok(out)
 }

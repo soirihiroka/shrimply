@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_project_document::{CommentColor, CommentItem, CommentTrack};
+use shrimply_project_document::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 
 // Kdenlive's MarkerListModel::toJson stores pos and duration in project frames.
 // Categories are stored separately as {index, comment, color} in the main bin.
@@ -15,51 +15,89 @@ const LEGACY_COLORS: [CommentColor; 9] = [
     CommentColor::Red,
 ];
 
+pub(super) fn marker_colors(
+    main_bin: Element<'_>,
+) -> Result<HashMap<i64, CommentColor>, ImportError> {
+    let mut colors = HashMap::new();
+    if let Some(data) = main_bin
+        .property("kdenlive:docproperties.guidesCategories")
+        .filter(|data| !data.trim().is_empty())
+    {
+        for category in serde_json::from_str::<Vec<Value>>(data)? {
+            let index = category
+                .get("index")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid("marker category has no integer index"))?;
+            let hex = category
+                .get("color")
+                .and_then(Value::as_str)
+                .and_then(|color| color.strip_prefix('#'))
+                .filter(|hex| hex.len() == 6)
+                .ok_or_else(|| invalid("marker category color must be #RRGGBB"))?;
+            let rgb = Color::<u8>::from_rgb_u32(u32::from_str_radix(hex, 16)?);
+            colors.insert(index, math::comment_color(rgb));
+        }
+    }
+    Ok(colors)
+}
+
+pub(super) fn bin_markers<'a>(
+    index: &HashMap<&'a str, Element<'a>>,
+    main_bin: Element<'a>,
+) -> HashMap<&'a str, &'a str> {
+    // Timeline producers (including timewarp and audio clones) share a bin ID.
+    xml::children(main_bin, "entry")
+        .filter_map(|entry| {
+            entry
+                .attribute("producer")
+                .and_then(|id| index.get(id).copied())
+        })
+        .filter_map(|producer| {
+            Some((
+                producer.property("kdenlive:id")?,
+                producer.property("kdenlive:markers")?,
+            ))
+        })
+        .collect()
+}
+
 impl<'a> Converter<'a> {
+    pub(super) fn producer_clip_markers(
+        &self,
+        producer: Element<'a>,
+    ) -> Result<Vec<ClipMarker>, ImportError> {
+        if producer.has_tag_name("tractor") {
+            return Ok(Vec::new());
+        }
+        let data = producer
+            .property("kdenlive:id")
+            .and_then(|id| self.bin_markers.get(id).copied())
+            .or_else(|| producer.property("kdenlive:markers"));
+        let items = markers(data, &self.marker_colors, self.fps)?;
+        Ok(items
+            .into_iter()
+            .map(|item| {
+                let mut marker = ClipMarker::new(item.start, item.text);
+                marker.duration = item.end.saturating_sub(item.start);
+                marker.color = item.color;
+                marker
+            })
+            .collect())
+    }
+
     pub(super) fn comment_tracks(
         &mut self,
         active: Element<'a>,
         main_bin: Element<'a>,
     ) -> Result<Vec<CommentTrack>, ImportError> {
-        let mut colors = HashMap::new();
-        if let Some(data) = main_bin
-            .property("kdenlive:docproperties.guidesCategories")
-            .filter(|data| !data.trim().is_empty())
-        {
-            for category in serde_json::from_str::<Vec<Value>>(data)? {
-                let index = category
-                    .get("index")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| invalid("marker category has no integer index"))?;
-                let hex = category
-                    .get("color")
-                    .and_then(Value::as_str)
-                    .and_then(|color| color.strip_prefix('#'))
-                    .filter(|hex| hex.len() == 6)
-                    .ok_or_else(|| invalid("marker category color must be #RRGGBB"))?;
-                let rgb = Color::<u8>::from_rgb_u32(u32::from_str_radix(hex, 16)?);
-                colors.insert(index, math::comment_color(rgb));
-            }
-        }
-        // Timeline producers (including timewarp and audio clones) share a bin ID.
-        let bin_markers = xml::children(main_bin, "entry")
-            .filter_map(|entry| self.producer(entry))
-            .filter_map(|producer| {
-                Some((
-                    producer.property("kdenlive:id")?,
-                    producer.property("kdenlive:markers")?,
-                ))
-            })
-            .collect::<HashMap<_, _>>();
-        let mut items =
-            self.sequence_comments(active, &colors, &bin_markers, &mut HashSet::new())?;
+        let mut items = self.sequence_comments(active, &mut HashSet::new())?;
         if active
             .property("kdenlive:sequenceproperties.guides")
             .is_none()
         {
             items.extend(markers(
                 main_bin.property("kdenlive:docproperties.guides"),
-                &colors,
+                &self.marker_colors,
                 self.fps,
             )?);
         }
@@ -96,7 +134,7 @@ impl<'a> Converter<'a> {
         })
         .collect::<Vec<_>>();
         if !tracks.is_empty() {
-            self.warn("Kdenlive markers were imported as independent comment items. Point markers use one frame; category colors use Shrimply's named palette. Clip and nested-sequence markers no longer follow their source clips.");
+            self.warn("Kdenlive sequence guides were imported as comment items. Point guides use one frame; category colors use Shrimply's named palette.");
         }
         Ok(tracks)
     }
@@ -104,8 +142,6 @@ impl<'a> Converter<'a> {
     fn sequence_comments(
         &mut self,
         tractor: Element<'a>,
-        colors: &HashMap<i64, CommentColor>,
-        bin_markers: &HashMap<&str, &str>,
         visiting: &mut HashSet<Uuid>,
     ) -> Result<Vec<CommentItem>, ImportError> {
         let id = parse_uuid(
@@ -118,7 +154,7 @@ impl<'a> Converter<'a> {
         }
         let mut result = markers(
             tractor.property("kdenlive:sequenceproperties.guides"),
-            colors,
+            &self.marker_colors,
             self.fps,
         )?;
         for lane in self.sequence_lanes(tractor, true) {
@@ -133,18 +169,14 @@ impl<'a> Converter<'a> {
                     .ok_or_else(|| invalid("marker timeline position overflowed"))?;
                 if node.has_tag_name("entry") {
                     let producer = self.entry_producer(node)?;
-                    let data = producer
-                        .property("kdenlive:id")
-                        .and_then(|id| bin_markers.get(id).copied())
-                        .or_else(|| producer.property("kdenlive:markers"));
-                    let mut comments = markers(data, colors, self.fps)?;
+                    let mut comments = Vec::new();
                     if producer.has_tag_name("tractor") {
-                        comments.extend(self.sequence_comments(
-                            producer,
-                            colors,
-                            bin_markers,
-                            visiting,
-                        )?);
+                        let data = producer
+                            .property("kdenlive:id")
+                            .and_then(|id| self.bin_markers.get(id).copied())
+                            .or_else(|| producer.property("kdenlive:markers"));
+                        comments.extend(markers(data, &self.marker_colors, self.fps)?);
+                        comments.extend(self.sequence_comments(producer, visiting)?);
                     }
                     if !comments.is_empty() {
                         let source = self.source(producer)?;

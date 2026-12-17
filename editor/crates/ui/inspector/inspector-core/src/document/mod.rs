@@ -61,7 +61,10 @@ pub enum BasicInspectorAction {
     SaveModifierPreset {
         id: uuid::Uuid,
     },
+    SaveAllModifiersPreset,
     SaveTransformPreset,
+    AddClipMarker,
+    ClearClipMarkers,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,12 +238,27 @@ impl crate::InspectorController {
                     &[("name", name)],
                 )));
             }
+            SaveAllModifiersPreset => {
+                let name = self.save_all_modifiers_preset(target)?;
+                return Ok(Some(shrimply_i18n::text_args(
+                    "Saved preset: %{name}",
+                    &[("name", name)],
+                )));
+            }
             SaveTransformPreset => {
                 let name = self.save_transform_preset(target)?;
                 return Ok(Some(shrimply_i18n::text_args(
                     "Saved preset: %{name}",
                     &[("name", name)],
                 )));
+            }
+            AddClipMarker => {
+                self.add_clip_marker(target)?;
+                return Ok(None);
+            }
+            ClearClipMarkers => {
+                self.clear_clip_markers(target)?;
+                return Ok(None);
             }
             SetModifierEnabled { id, enabled } => self.edit_modifier(
                 target,
@@ -346,6 +364,9 @@ impl crate::InspectorController {
                 );
             }
             _ => {}
+        }
+        if let Some(rest) = control.path.strip_prefix("/clip_markers/") {
+            return self.set_clip_marker_field(target, rest, value);
         }
         if control.kind == ControlKind::CacheFormat
             && let Some(id) = control.target_id
@@ -624,6 +645,11 @@ impl crate::InspectorController {
         target: &InspectorTarget,
         control: &InspectorControl,
     ) -> Result<(), String> {
+        if control.path.starts_with("/clip_markers/") {
+            let project = self.project.borrow();
+            shrimply_project_document::project::commit_edit(&project, "edit-clip-marker");
+            return Ok(());
+        }
         if control.speech.is_some() {
             return if matches!(control.kind, ControlKind::Text | ControlKind::MultilineText) {
                 self.finish_live_inspector_edit(target)
@@ -753,6 +779,158 @@ fn control_commit(control: &InspectorControl) -> InspectorCommit<'_> {
 }
 
 impl crate::InspectorController {
+    fn edit_clip_markers(
+        &self,
+        target: &InspectorTarget,
+        commit_name: Option<&'static str>,
+        edit: impl FnOnce(
+            &mut Vec<shrimply_project_document::project::ClipMarker>,
+            shrimply_project_document::project::Time,
+            shrimply_project_document::project::Time,
+            shrimply_project_document::project::Time,
+            panko_core::Fraction,
+            shrimply_project_document::project::Time,
+        ) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("Select a video or audio clip".into());
+        };
+        let mut project = self.project.borrow_mut();
+        let step = project.frame_step();
+        let changed = match project.item_mut(address) {
+            Some(shrimply_project_document::project::ItemMut::Video(item)) => edit(
+                &mut item.markers,
+                item.start,
+                item.end,
+                item.time_offset,
+                item.playback_speed,
+                step,
+            )?,
+            Some(shrimply_project_document::project::ItemMut::Audio(item)) => edit(
+                &mut item.markers,
+                item.start,
+                item.end,
+                item.time_offset,
+                item.playback_speed,
+                step,
+            )?,
+            _ => return Err("Clip markers require a video or audio clip".into()),
+        };
+        if !changed {
+            return Ok(());
+        }
+        if let Some(name) = commit_name {
+            shrimply_project_document::project::commit_edit(&project, name);
+        }
+        drop(project);
+        player_state::refresh_project(
+            &self.player_state,
+            player_state::ProjectChange {
+                timeline: true,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn add_clip_marker(&self, target: &InspectorTarget) -> Result<(), String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("Select a video or audio clip".into());
+        };
+        let playhead = player_state::current_time(&self.player_state);
+        let local = {
+            let project = self.project.borrow();
+            let step = project.frame_step();
+            project
+                .timeline_time_to_sequence(&address.track(), playhead)
+                .map(|t| t.snapped(step))
+                .ok_or("Playhead is outside this sequence")?
+        };
+        self.edit_clip_markers(
+            target,
+            Some("add-clip-marker"),
+            |markers, start, end, offset, speed, step| {
+                if shrimply_project_document::project::playback_speed_is_zero(speed) {
+                    return Err("Cannot add a clip marker to a frozen clip".into());
+                }
+                let max_pos = end.saturating_sub(step).max(start);
+                let clamped = local.clamp(start, max_pos);
+                let at = shrimply_timeline_edit::edit::shifted_media_source_offset(
+                    offset, start, clamped, speed,
+                );
+                markers.push(shrimply_project_document::project::ClipMarker::new(
+                    at,
+                    String::new(),
+                ));
+                Ok(true)
+            },
+        )
+    }
+
+    pub(crate) fn delete_clip_marker(
+        &self,
+        target: &InspectorTarget,
+        marker_id: uuid::Uuid,
+    ) -> Result<(), String> {
+        self.edit_clip_markers(target, Some("delete-clip-marker"), |markers, ..| {
+            let before = markers.len();
+            markers.retain(|m| m.id != marker_id);
+            Ok(markers.len() != before)
+        })
+    }
+
+    pub(crate) fn clear_clip_markers(&self, target: &InspectorTarget) -> Result<(), String> {
+        self.edit_clip_markers(target, Some("clear-clip-markers"), |markers, ..| {
+            if markers.is_empty() {
+                return Ok(false);
+            }
+            markers.clear();
+            Ok(true)
+        })
+    }
+
+    fn set_clip_marker_field(
+        &self,
+        target: &InspectorTarget,
+        rest: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let (id_str, field) = rest
+            .split_once('/')
+            .ok_or("Invalid clip marker field path")?;
+        let marker_id =
+            uuid::Uuid::parse_str(id_str).map_err(|_| "Invalid clip marker identifier")?;
+        let commit = (field == "color").then_some("edit-clip-marker");
+        self.edit_clip_markers(target, commit, |markers, ..| {
+            let marker = markers
+                .iter_mut()
+                .find(|m| m.id == marker_id)
+                .ok_or("Clip marker is no longer available")?;
+            match field {
+                "text" => {
+                    if marker.text == value {
+                        return Ok(false);
+                    }
+                    marker.text = value.to_owned();
+                    Ok(true)
+                }
+                "color" => {
+                    let color = shrimply_project_document::project::CommentColor::ALL
+                        .into_iter()
+                        .find(|c| c.label().eq_ignore_ascii_case(value))
+                        .ok_or("Unknown marker color")?;
+                    if marker.color == color {
+                        return Ok(false);
+                    }
+                    marker.color = color;
+                    Ok(true)
+                }
+                _ => Err("Unknown clip marker field".into()),
+            }
+        })
+    }
+
     fn clear_card_keyframes(
         &self,
         target: &InspectorTarget,
@@ -832,9 +1010,9 @@ impl crate::InspectorController {
         unreachable!()
     }
 
-    fn save_preset_entry(
+    fn edit_effect_presets(
         &self,
-        preset: shrimply_property_transfer::EffectPreset,
+        edit: impl FnOnce(&mut Vec<shrimply_property_transfer::EffectPreset>) -> Result<String, String>,
     ) -> Result<String, String> {
         let store = self
             .preferences
@@ -842,10 +1020,7 @@ impl crate::InspectorController {
             .ok_or("Preset storage is unavailable")?;
         let raw = shrimply_editor_state::preferences::snapshot(store).effect_presets_json;
         let mut presets = shrimply_property_transfer::load_presets(&raw);
-        let name = Self::unique_preset_name(&presets, &preset.name);
-        let mut preset = preset;
-        preset.name = name.clone();
-        presets.push(preset);
+        let label = edit(&mut presets)?;
         let encoded = shrimply_property_transfer::encode_presets(&presets);
         shrimply_editor_state::preferences::set_effect_presets_json(store, &encoded);
         player_state::refresh_project(
@@ -855,7 +1030,19 @@ impl crate::InspectorController {
                 ..Default::default()
             },
         );
-        Ok(name)
+        Ok(label)
+    }
+
+    fn save_preset_entry(
+        &self,
+        mut preset: shrimply_property_transfer::EffectPreset,
+    ) -> Result<String, String> {
+        self.edit_effect_presets(|presets| {
+            let name = Self::unique_preset_name(presets, &preset.name);
+            preset.name = name.clone();
+            presets.push(preset);
+            Ok(name)
+        })
     }
 
     fn save_modifier_preset(
@@ -920,7 +1107,262 @@ impl crate::InspectorController {
         self.save_preset_entry(preset)
     }
 
-    fn apply_effect_preset(
+    fn save_all_modifiers_preset(&self, target: &InspectorTarget) -> Result<String, String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("No clip is selected".into());
+        };
+        let project = self.project.borrow();
+        let preset = match address.kind() {
+            shrimply_project_document::project::ItemKind::Video => {
+                let item = project
+                    .video_item(address)
+                    .ok_or("Video clip is no longer available")?;
+                if item.modifiers.is_empty() {
+                    return Err("Clip has no visual modifiers to save".into());
+                }
+                shrimply_property_transfer::EffectPreset::from_visual_modifiers(
+                    "Visual Chain".to_owned(),
+                    item.modifiers.clone(),
+                )
+            }
+            shrimply_project_document::project::ItemKind::Audio => {
+                let item = project
+                    .audio_item(address)
+                    .ok_or("Audio clip is no longer available")?;
+                if item.modifiers.is_empty() {
+                    return Err("Clip has no audio modifiers to save".into());
+                }
+                shrimply_property_transfer::EffectPreset::from_audio_modifiers(
+                    "Audio Chain".to_owned(),
+                    item.modifiers.clone(),
+                )
+            }
+            _ => return Err("Modifiers are unavailable for this item".into()),
+        };
+        drop(project);
+        self.save_preset_entry(preset)
+    }
+
+    pub fn list_effect_presets(&self) -> Vec<shrimply_property_transfer::EffectPreset> {
+        let Some(store) = &self.preferences else {
+            return Vec::new();
+        };
+        let raw = shrimply_editor_state::preferences::snapshot(store).effect_presets_json;
+        shrimply_property_transfer::load_presets(&raw)
+    }
+
+    pub fn rename_effect_preset(
+        &self,
+        preset_id: uuid::Uuid,
+        new_name: &str,
+    ) -> Result<String, String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err("Preset name cannot be empty".into());
+        }
+        self.edit_effect_presets(|presets| {
+            let idx = presets
+                .iter()
+                .position(|p| p.id == preset_id)
+                .ok_or("Preset is no longer available")?;
+            let others: Vec<_> = presets
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != idx)
+                .map(|(_, p)| p.clone())
+                .collect();
+            let name = Self::unique_preset_name(&others, trimmed);
+            presets[idx].name = name.clone();
+            Ok(name)
+        })
+    }
+
+    pub fn delete_effect_preset(&self, preset_id: uuid::Uuid) -> Result<String, String> {
+        self.edit_effect_presets(|presets| {
+            let idx = presets
+                .iter()
+                .position(|p| p.id == preset_id)
+                .ok_or("Preset is no longer available")?;
+            Ok(presets.remove(idx).name)
+        })
+    }
+
+    pub fn reset_control_at_playhead(
+        &self,
+        target: &InspectorTarget,
+        control: &InspectorControl,
+    ) -> Result<(), String> {
+        use shrimply_project_document::project::{
+            AudioGenerator, AudioSource, ItemRef, ShapeItem, TextItem, VideoItemContent,
+            VisualCompositing,
+        };
+        let InspectorTarget::Item(address) = target else {
+            return Err("Select a clip to reset a property".into());
+        };
+        let path = control.timeline_path.as_deref().unwrap_or(&control.path);
+        let default_const = {
+            let project = self.project.borrow();
+            let default_json = match project.item(address) {
+                Some(ItemRef::Video(item)) => {
+                    let mut clone = item.clone();
+                    clone.transform = item.natural_transform(project.canvas_size);
+                    let had_comp_mask = clone.compositing.alpha_mask.is_some();
+                    clone.compositing = VisualCompositing::default();
+                    if had_comp_mask {
+                        clone.compositing.alpha_mask = Some(Default::default());
+                    }
+                    clone.sample_method = Default::default();
+                    clone.visibility =
+                        shrimply_property_model::timeline_value::TimelineValue::new_const(
+                            true.into(),
+                        );
+                    for m in &mut clone.modifiers {
+                        m.effect =
+                            crate::visual_modifiers::default_visual_modifier_effect(&m.effect);
+                        if m.alpha_mask.is_some() {
+                            m.alpha_mask = Some(Default::default());
+                        }
+                    }
+                    match &mut clone.content {
+                        VideoItemContent::Text(t) => **t = TextItem::default(),
+                        VideoItemContent::Shape(s) => **s = ShapeItem::default(),
+                        VideoItemContent::Background(b) => {
+                            b.generator = b.generator.kind().generator()
+                        }
+                        VideoItemContent::Obj(o) => **o = Default::default(),
+                        VideoItemContent::Gaussian(g) => **g = Default::default(),
+                        VideoItemContent::Paint(p) => **p = Default::default(),
+                        VideoItemContent::LayeredImage(l) => {
+                            for layer in &mut l.layers {
+                                if layer.visibility.is_some() {
+                                    layer.visibility = Some(
+                                        shrimply_property_model::timeline_value::TimelineValue::new_const(
+                                            true.into(),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    serde_json::to_value(&clone)
+                        .map_err(|e| format!("failed to serialize default clip: {e}"))?
+                }
+                Some(ItemRef::Audio(item)) => {
+                    let mut clone = item.clone();
+                    for m in &mut clone.modifiers {
+                        m.effect = m.effect.default_same_kind();
+                    }
+                    if let AudioSource::Generator(g) = &mut clone.source {
+                        **g = AudioGenerator::default();
+                    }
+                    serde_json::to_value(&clone)
+                        .map_err(|e| format!("failed to serialize default audio clip: {e}"))?
+                }
+                _ => return Err("Reset at playhead is unavailable for this item".into()),
+            };
+            default_json
+                .pointer(path)
+                .and_then(|v| v.get("base"))
+                .and_then(|b| b.get("const"))
+                .cloned()
+                .ok_or("Default value is unavailable for this property")?
+        };
+        let commit = InspectorCommit::Immediate("reset-property-at-playhead");
+        match control.kind {
+            ControlKind::LayeredNumber | ControlKind::LayeredSelector => {
+                self.set_timeline_base_with_commit(target, path, default_const, commit)
+            }
+            ControlKind::LayeredVector2 => {
+                let x = default_const
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .ok_or("Invalid default vector2")?;
+                let y = default_const
+                    .get("y")
+                    .and_then(Value::as_f64)
+                    .ok_or("Invalid default vector2")?;
+                self.set_vector2_value(target, path, x, y, commit)
+            }
+            ControlKind::LayeredVector3 => {
+                let x = default_const
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .ok_or("Invalid default vector3")?;
+                let y = default_const
+                    .get("y")
+                    .and_then(Value::as_f64)
+                    .ok_or("Invalid default vector3")?;
+                let z = default_const
+                    .get("z")
+                    .and_then(Value::as_f64)
+                    .ok_or("Invalid default vector3")?;
+                self.set_vector3_value(target, path, x, y, z, commit)
+            }
+            ControlKind::LayeredColor => {
+                let color: shrimply_property_model::Color<u8> =
+                    serde_json::from_value(default_const)
+                        .map_err(|e| format!("Invalid default color: {e}"))?;
+                let policy = CurveEditPolicy {
+                    unchanged_keyframe_is_noop: true,
+                    insert: CurveKeyframeInsert::Default,
+                };
+                self.edit_json_timeline::<shrimply_property_model::Color<u8>>(
+                    target,
+                    path,
+                    EditKind::Live,
+                    commit,
+                    |v, rt| {
+                        let time = rt
+                            .keyframe_playhead
+                            .ok_or("color keyframe time is no longer available")?;
+                        Ok(edit_curve_value(v, time, color, |a, b| a == b, policy))
+                    },
+                )
+            }
+            ControlKind::LayeredBoolean => {
+                let next: TimelineBool = serde_json::from_value(default_const)
+                    .map_err(|e| format!("Invalid default boolean: {e}"))?;
+                self.edit_json_timeline::<TimelineBool>(
+                    target,
+                    path,
+                    EditKind::Live,
+                    commit,
+                    |v, rt| {
+                        let time = rt
+                            .keyframe_playhead
+                            .ok_or("boolean keyframe time is no longer available")?;
+                        Ok(crate::keyframe_model::set_discrete_value(
+                            v,
+                            time,
+                            next,
+                            rt.frame_step,
+                        ))
+                    },
+                )
+            }
+            ControlKind::LayeredText => {
+                let text = default_const
+                    .as_str()
+                    .ok_or("Invalid default text")?
+                    .to_owned();
+                self.edit_json_timeline::<String>(target, path, EditKind::Live, commit, |v, rt| {
+                    let time = rt
+                        .keyframe_playhead
+                        .ok_or("text keyframe time is no longer available")?;
+                    Ok(crate::timeline::edit_text_value(
+                        v,
+                        time,
+                        text,
+                        rt.frame_step,
+                    ))
+                })
+            }
+            _ => Err("Reset at playhead requires a keyframeable property".into()),
+        }
+    }
+
+    pub fn apply_effect_preset(
         &self,
         target: &InspectorTarget,
         preset_id: uuid::Uuid,

@@ -166,6 +166,9 @@ impl InspectorController {
             crate::InspectorControlAction::MeasureLoudness { modifier_id } => {
                 self.measure_audio_loudness(target, modifier_id)
             }
+            crate::InspectorControlAction::DeleteClipMarker { marker_id } => {
+                self.delete_clip_marker(target, marker_id)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             crate::InspectorControlAction::ToggleSam2Analysis { modifier_id, .. } => {
                 self.toggle_sam2_analysis(target, modifier_id, servers)

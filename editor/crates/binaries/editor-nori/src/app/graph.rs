@@ -42,6 +42,7 @@ pub(crate) struct Graph {
 #[derive(Clone)]
 pub(super) enum Menu {
     Key(Key),
+    ResetAtPlayhead,
     ClearKeyframes,
     Interpolation(Uuid, Interpolation),
     Text(Uuid, usize),
@@ -282,6 +283,11 @@ impl App {
             Menu::Key(key) => {
                 self.graph_input(index, |core| core.key(key));
             }
+            Menu::ResetAtPlayhead => {
+                editor
+                    .inspector
+                    .reset_control_at_playhead(target, control)?;
+            }
             Menu::ClearKeyframes => {
                 editor
                     .inspector
@@ -346,6 +352,11 @@ impl App {
                         .into_iter()
                         .map(|(label, key)| menu_item(label, Menu::Key(key), false))
                         .collect();
+                        items.push(menu_item(
+                            "Reset at playhead (keep keyframes)",
+                            Menu::ResetAtPlayhead,
+                            false,
+                        ));
                         items.push(menu_item(
                             "Clear all keyframes (keep value)",
                             Menu::ClearKeyframes,

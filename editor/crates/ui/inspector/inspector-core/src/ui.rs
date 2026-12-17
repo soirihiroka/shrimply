@@ -673,7 +673,7 @@ impl InspectorController {
                 let runtime = crate::model::target_runtime(&project, &self.player_state, &target);
                 (
                     crate::audio_modifiers::audio_title(audio).into(),
-                    audio_categories(address, audio, runtime, tts, audio_gen),
+                    audio_categories(address, audio, project.fps, runtime, tts, audio_gen),
                 )
             }
             InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
@@ -870,6 +870,9 @@ impl InspectorController {
         items.extend(crate::visual_modifiers::visual_modifier_items(
             &project, address, item, runtime,
         ));
+        if let Some(card) = clip_markers_item(&item.markers, project.fps) {
+            items.push(card.boxed());
+        }
         items.push(modifier_menu(
             crate::visual_modifiers::visual_modifier_catalog(item)
                 .into_iter()
@@ -1103,6 +1106,7 @@ fn caption_categories(caption: &CaptionItem) -> Vec<InspectorCategory> {
 fn audio_categories(
     address: &ItemAddress,
     audio: &AudioItem,
+    fps: panko_core::Fraction,
     runtime: InspectorRuntime,
     tts: Option<Vec<InspectorControl>>,
     audio_gen: Option<InspectorItem>,
@@ -1145,6 +1149,9 @@ fn audio_categories(
         )
         .boxed()
     }));
+    if let Some(card) = clip_markers_item(&audio.markers, fps) {
+        items.push(card.boxed());
+    }
     items.push(modifier_menu(
         crate::audio_modifiers::audio_modifier_catalog()
             .into_iter()
@@ -1282,12 +1289,6 @@ pub(crate) fn modifier_item(
         });
     item.actions = [
         (
-            "document-save-symbolic",
-            "Save as preset",
-            true,
-            A::SaveModifierPreset { id },
-        ),
-        (
             "edit-clear-symbolic",
             "Clear keyframes (keep value)",
             item.section.controls.iter().any(|c| c.layered.keyframes),
@@ -1324,6 +1325,92 @@ pub(crate) fn modifier_item(
     })
     .collect();
     item
+}
+
+fn clip_markers_item(
+    markers: &[shrimply_project_document::project::ClipMarker],
+    fps: panko_core::Fraction,
+) -> Option<InspectorItem> {
+    use shrimply_project_document::project::CommentColor;
+    if markers.is_empty() {
+        return None;
+    }
+    let mut ordered: Vec<_> = markers.iter().collect();
+    ordered.sort_by_key(|m| m.at);
+    let mut section = InspectorSection::default();
+    let color_values: Vec<String> = CommentColor::ALL
+        .iter()
+        .map(|c| c.label().to_lowercase())
+        .collect();
+    let color_labels: Vec<String> = CommentColor::ALL
+        .iter()
+        .map(|c| c.label().to_string())
+        .collect();
+    for m in ordered {
+        let secs = m.at.as_secs_f64();
+        let mins = (secs / 60.0).floor() as u64;
+        let rem = secs - (mins as f64) * 60.0;
+        let tc = if let Some(smpte) =
+            panko_core::smpte_timecode(m.at.as_frame(fps) as i64, fps, false)
+        {
+            if smpte.hours > 0 {
+                format!(
+                    "{:02}:{:02}:{:02}:{:02}",
+                    smpte.hours, smpte.minutes, smpte.seconds, smpte.frames
+                )
+            } else {
+                format!(
+                    "{:02}:{:02}:{:02}",
+                    smpte.minutes, smpte.seconds, smpte.frames
+                )
+            }
+        } else {
+            format!("{mins:02}:{rem:05.2}")
+        };
+        section.add(
+            InspectorControl::new(
+                ControlKind::Text,
+                format!("/clip_markers/{}/text", m.id),
+                tc.clone(),
+            )
+            .value(&m.text),
+        );
+        section.add(
+            InspectorControl::new(
+                ControlKind::Selector,
+                format!("/clip_markers/{}/color", m.id),
+                "Color",
+            )
+            .value(m.color.label().to_lowercase())
+            .choices(color_values.clone(), color_labels.clone()),
+        );
+        section.add(
+            InspectorControl::new(
+                ControlKind::Action,
+                format!("/clip_markers/{}/delete", m.id),
+                format!("Delete {tc}"),
+            )
+            .value("Remove marker")
+            .action_style(crate::ActionButtonStyle::Flat)
+            .action(InspectorControlAction::DeleteClipMarker { marker_id: m.id }),
+        );
+    }
+    let mut item = InspectorItem::new("clip-markers", "Markers", section);
+    item.actions = vec![
+        HeaderAction {
+            icon: "list-add-symbolic",
+            tooltip: "Add marker at playhead",
+            sensitive: true,
+            activate: BasicInspectorAction::AddClipMarker,
+        },
+        HeaderAction {
+            icon: "user-trash-symbolic",
+            tooltip: "Clear all markers",
+            sensitive: true,
+            activate: BasicInspectorAction::ClearClipMarkers,
+        },
+    ];
+    Some(item)
 }
 
 fn modifier_menu(choices: impl Iterator<Item = (String, String, String)>) -> InspectorListItem {

@@ -87,11 +87,15 @@ pub fn from_file(path: impl AsRef<Path>) -> Result<ImportResult, ImportError> {
     let active = sequence_by_uuid(root, active_uuid)
         .ok_or_else(|| invalid("active Kdenlive sequence does not exist"))?;
 
+    let marker_colors = comments::marker_colors(main_bin)?;
+    let bin_markers = comments::bin_markers(&index, main_bin);
     let mut converter = Converter {
         root_dir,
         fps,
         canvas_size,
         index,
+        marker_colors,
+        bin_markers,
         warnings: BTreeSet::new(),
         stream_catalogs: HashMap::new(),
     };
@@ -139,6 +143,8 @@ struct Converter<'a> {
     fps: Fraction,
     canvas_size: CanvasSize,
     index: HashMap<&'a str, Element<'a>>,
+    marker_colors: HashMap<i64, shrimply_project_document::CommentColor>,
+    bin_markers: HashMap<&'a str, &'a str>,
     warnings: BTreeSet<String>,
 }
 
@@ -321,6 +327,7 @@ impl<'a> Converter<'a> {
             oriented,
         )));
         item.default_transform = Some(item.transform.clone());
+        item.markers = self.producer_clip_markers(producer)?;
         self.apply_visual_effects(entry, entry_in, &mut item)?;
         Ok(item)
     }
@@ -335,13 +342,15 @@ impl<'a> Converter<'a> {
         let source = self.source(producer)?;
         let entry_in = entry_in(entry, self.fps)?;
         if let Some(counter) = source.counter {
-            return self.counter_audio_items(
-                entry,
-                counter,
-                start_frame,
-                entry_in,
-                duration_frames,
-            );
+            let mut items =
+                self.counter_audio_items(entry, counter, start_frame, entry_in, duration_frames)?;
+            let clip_markers = self.producer_clip_markers(producer)?;
+            if !clip_markers.is_empty() {
+                for item in &mut items {
+                    item.markers = clip_markers.clone();
+                }
+            }
+            return Ok(items);
         }
         let (start, end, time_offset, source_duration) =
             source.clip_timing(start_frame, duration_frames, entry_in, self.fps)?;
@@ -358,7 +367,9 @@ impl<'a> Converter<'a> {
             .file(source.path)
             .source(source.audio)
             .build();
-        Ok(vec![self.apply_audio_effects(entry, entry_in, item)?])
+        let mut item = self.apply_audio_effects(entry, entry_in, item)?;
+        item.markers = self.producer_clip_markers(producer)?;
+        Ok(vec![item])
     }
 
     fn counter_audio_items(

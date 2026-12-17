@@ -214,6 +214,9 @@ impl App {
         if self.drag_picker(position) {
             return;
         }
+        if self.drag_eq_band(position) {
+            return;
+        }
         if self.scrub_property(position.x) {
             return;
         }
@@ -459,6 +462,7 @@ impl App {
             self.code_pointer(id, Vec2::ZERO, Phase::Cancel);
         }
         self.finish_scrub(false);
+        self.finish_eq_band(false);
         self.ime(winit::event::Ime::Disabled);
         self.cancel_drag();
         self.ui.cancel_controls();
@@ -552,7 +556,12 @@ impl App {
             }
             return;
         };
-        if primary && !press && (self.finish_scrub(true) || self.drag_inspector(position, true)) {
+        if primary
+            && !press
+            && (self.finish_eq_band(true)
+                || self.finish_scrub(true)
+                || self.drag_inspector(position, true))
+        {
             return;
         }
         if button == MouseButton::Middle
@@ -682,6 +691,28 @@ impl App {
                 if press {
                     self.drag_paint_size(position);
                 }
+            } else if press
+                && (button == MouseButton::Right
+                    || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
+                && let Some(Action::DropdownOption(index)) = self.ui.controls.hit(position)
+                && let Some(choice) = popup.choices.get(index)
+                && let Command::PropertyValue(_, Some(val)) = &choice.action
+                && let Some(id_str) = val.strip_prefix("__preset__:")
+                && let Ok(id) = uuid::Uuid::parse_str(id_str)
+            {
+                let name = choice
+                    .label
+                    .strip_prefix("Preset: ")
+                    .unwrap_or(&choice.label)
+                    .to_owned();
+                let owner = popup
+                    .anchor
+                    .owner()
+                    .unwrap_or(Action::DropdownOption(index));
+                let choices = self.preset_action_choices(id, name);
+                self.close_dropdown();
+                self.context_menu(owner, position, choices, false);
+                return;
             } else if !on_toolbar && primary && press && self.text_press(position) {
                 return;
             } else if primary
@@ -748,17 +779,35 @@ impl App {
             }
         }
         if press
-            && button == MouseButton::Right
+            && (button == MouseButton::Right
+                || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
             && self.ui.dialog.is_none()
-            && let Some(Action::MediaFile(index)) = self.ui.controls.hit(position)
+            && let Some(hit) = self.ui.controls.hit(position)
         {
-            match self.media_file_choices(index) {
-                Ok(choices) => {
-                    self.context_menu(Action::MediaFile(index), position, choices, false)
+            match hit {
+                Action::MediaFile(index) => {
+                    match self.media_file_choices(index) {
+                        Ok(choices) => self.context_menu(hit, position, choices, false),
+                        Err(error) => self.report_err(Err(error)),
+                    }
+                    return;
                 }
-                Err(error) => self.report_err(Err(error)),
+                Action::ExpandSection(section_index) => {
+                    let choices = self.section_context_choices(section_index);
+                    if !choices.is_empty() {
+                        self.context_menu(hit, position, choices, false);
+                        return;
+                    }
+                }
+                Action::Property(index, _) => {
+                    let choices = self.property_context_choices(index);
+                    if !choices.is_empty() {
+                        self.context_menu(hit, position, choices, false);
+                        return;
+                    }
+                }
+                _ => {}
             }
-            return;
         }
         if let Some(layout) = layout {
             if !on_toolbar
@@ -896,6 +945,37 @@ impl App {
                                 return;
                             }
                             match self.ui.controls.captured() {
+                                Some(Action::EqBand(index, band)) => {
+                                    let clicks = self.click_settings().click_count(
+                                        &mut self.ui.last_press,
+                                        position,
+                                        2,
+                                    );
+                                    if clicks >= 2 {
+                                        self.reset_eq_band(index, band);
+                                    } else {
+                                        self.begin_eq_drag(index, band, position);
+                                    }
+                                }
+                                Some(Action::EqPlot(index)) => {
+                                    let nearest = (0..5)
+                                        .filter_map(|band| {
+                                            let b = self
+                                                .ui
+                                                .controls
+                                                .targets()
+                                                .iter()
+                                                .find(|t| t.action == Action::EqBand(index, band))?
+                                                .bounds;
+                                            let dist = b.center().distance(position);
+                                            (dist <= 28.0).then_some((dist, band))
+                                        })
+                                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                                        .map(|(_, band)| band);
+                                    if let Some(band) = nearest {
+                                        self.begin_eq_drag(index, band, position);
+                                    }
+                                }
                                 Some(Action::Property(index, axis))
                                     if let Screen::Editor(editor) = &mut self.screen =>
                                 {
@@ -1186,6 +1266,12 @@ impl App {
         }
         if self.popup_active() || self.ui.dialog.is_some() {
             self.scroll_panel(position, -delta.y, source, false);
+            return;
+        }
+        if let Some(Action::EqBand(i, band)) = self.ui.controls.hit(position)
+            && delta.y.abs() > 0.0
+            && self.adjust_eq_band_q(i, band, delta.y)
+        {
             return;
         }
         if let Some(Action::InspectorText(i)) = self.ui.controls.hit(position)
@@ -1816,6 +1902,12 @@ impl App {
         if self.ui.gesture.is_scrub() {
             if key == Key::Escape {
                 self.finish_scrub(false);
+            }
+            return;
+        }
+        if matches!(self.ui.gesture, Gesture::EqBand(_)) {
+            if key == Key::Escape {
+                self.finish_eq_band(false);
             }
             return;
         }

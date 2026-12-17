@@ -69,6 +69,7 @@ pub(super) fn draw(
     {
         let doc_rev = editor.document_revision.get();
         editor.inspector_state.focus_regions.clear();
+        editor.inspector_state.eq_plots.clear();
         let header_h = 4. + BUTTON + 8.;
         let count = editor.file_rows.indices(files.len()).len();
         nori_ui::ScrollView::new(bounds)
@@ -314,6 +315,7 @@ pub(super) fn draw(
             let ctx = &mut list;
             editor.document_revision.get();
             ctx.state.focus_regions.clear();
+            ctx.state.eq_plots.clear();
 
             if code {
                 ctx.inspector_scroll.set_extent(0., 0.);
@@ -1139,7 +1141,7 @@ fn draw_value(
         return;
     }
     if control.kind == ControlKind::ParametricEq {
-        draw_parametric_eq_curve(ui, row, control);
+        draw_parametric_eq_curve(ui, ctx, i, row, control);
         return;
     }
     if control.kind == ControlKind::Action {
@@ -1332,15 +1334,31 @@ fn draw_value(
     }
 }
 
-fn draw_parametric_eq_curve(ui: &mut Ui<'_>, bounds: Rect, control: &InspectorControl) {
-    use nori_ui::canvas::Stroke;
+fn draw_parametric_eq_curve(
+    ui: &mut Ui<'_>,
+    ctx: &mut List<'_>,
+    index: usize,
+    bounds: Rect,
+    control: &InspectorControl,
+) {
+    use nori_ui::{ButtonState, Role, canvas::Stroke};
     use panko_media::audio::{FilterResponse, svf_magnitude_db};
-    let vals: Vec<f32> = control
-        .components
-        .iter()
-        .filter_map(|s| s.parse::<f32>().ok())
-        .collect();
-    if vals.len() < 14 || bounds.width() < 24. || bounds.height() < 24. {
+    let vals: [f32; 14] = if let Some((drag_idx, _, live)) = ctx.state.eq_drag
+        && drag_idx == index
+    {
+        live
+    } else {
+        let parsed: Vec<f32> = control
+            .components
+            .iter()
+            .filter_map(|s| s.parse::<f32>().ok())
+            .collect();
+        let Ok(arr) = <[f32; 14]>::try_from(parsed) else {
+            return;
+        };
+        arr
+    };
+    if bounds.width() < 24. || bounds.height() < 24. {
         return;
     }
     let colors = ui.theme.colors;
@@ -1430,18 +1448,64 @@ fn draw_parametric_eq_curve(ui: &mut Ui<'_>, bounds: Rect, control: &InspectorCo
             pts.windows(2).map(|w| [w[0], w[1]]),
             Stroke::new(2.0, colors.accent_bg),
         );
+        ctx.state.eq_plots.insert(index, ui.surface_bounds(plot));
+        ui.register_control(
+            Action::EqPlot(index),
+            "Parametric EQ Frequency Response",
+            plot,
+            ButtonState::default(),
+            Role::Slider,
+        );
         let nodes = [
-            (vals[0], 0.0, Color::RED2),
-            (vals[2], vals[3], Color::ORANGE2),
-            (vals[5], vals[6], Color::YELLOW2),
-            (vals[8], vals[9], Color::GREEN2),
-            (vals[11], vals[12], Color::BLUE2),
+            ("HPF", vals[0], 0.0, vals[1], Color::RED2),
+            ("Low", vals[2], vals[3], vals[4], Color::ORANGE2),
+            ("Low Mid", vals[5], vals[6], vals[7], Color::YELLOW2),
+            ("High Mid", vals[8], vals[9], vals[10], Color::GREEN2),
+            ("High", vals[11], vals[12], vals[13], Color::BLUE2),
         ];
-        for (f, g, color) in nodes {
+        let dragged_band = ctx
+            .state
+            .eq_drag
+            .filter(|(idx, _, _)| *idx == index)
+            .map(|(_, b, _)| b);
+        let mut active_readout = None;
+        for (band, (name, f, g, q, color)) in nodes.into_iter().enumerate() {
             let center = panko::vec2(freq_x(f), db_y(g));
-            ui.painter.circle_filled(center, 4.5, color);
+            let hit = Rect::from_xywh(center.x - 9.0, center.y - 9.0, 18.0, 18.0);
+            let action = Action::EqBand(index, band);
+            let state = ui.control_state(action, hit, dragged_band == Some(band), false);
+            ui.register_control(action, name, hit, state, Role::Slider);
+            let active = dragged_band == Some(band) || state.hovered || state.pressed;
+            let radius = if active { 6.0 } else { 4.5 };
+            if active {
+                ui.painter
+                    .circle_filled(center, 9.0, color.alpha_multiply(0.25));
+                let freq_str = if f >= 1_000.0 {
+                    format!("{:.2} kHz", f / 1_000.0)
+                } else {
+                    format!("{:.0} Hz", f)
+                };
+                active_readout = Some(if band == 0 {
+                    format!("{name}: {freq_str} · Q {q:.2}")
+                } else {
+                    format!("{name}: {freq_str} · {g:+.1} dB · Q {q:.2}")
+                });
+            }
+            ui.painter.circle_filled(center, radius, color);
             ui.painter
-                .circle_stroke(center, 4.5, Stroke::new(1.5, colors.view_bg));
+                .circle_stroke(center, radius, Stroke::new(1.5, colors.view_bg));
+        }
+        if let Some(readout) = active_readout {
+            ui.label(
+                Rect::from_xywh(
+                    plot.left() + 4.0,
+                    plot.top() + 2.0,
+                    plot.width() - 8.0,
+                    16.0,
+                ),
+                &readout,
+                11.0,
+            );
         }
     });
 }

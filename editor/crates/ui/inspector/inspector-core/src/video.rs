@@ -358,8 +358,8 @@ impl InspectorController {
             A::AddBinFile | A::CreateEbiBinFile => {
                 return Err("Open the Media Bin to use this action".into());
             }
-            A::MeasureLoudness { .. } => {
-                return Err("Loudness measurement requires an audio clip".into());
+            A::MeasureLoudness { .. } | A::DeleteClipMarker { .. } => {
+                unreachable!("handled in activate_control")
             }
             #[cfg(not(target_arch = "wasm32"))]
             A::GenerateVideo { .. }
