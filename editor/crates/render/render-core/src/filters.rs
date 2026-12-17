@@ -207,6 +207,8 @@ pub fn spatial(size: [u32; 2], input_size: [u32; 2], p: crate::Nv12LayerParams) 
             0,
             0,
             0,
+            p.clipping_base,
+            p.noise_seed,
             p.opacity.to_bits(),
             0,
             p.sample_method as u32,

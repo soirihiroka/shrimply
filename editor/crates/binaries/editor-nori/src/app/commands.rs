@@ -1358,7 +1358,7 @@ impl App {
                 let saved = self
                     .active_editor()?
                     .inspector
-                    .rename_effect_preset(id, &name)?;
+                    .rename_effect_preset(id, name)?;
                 self.ui.toasts.push(shrimply_i18n::text_args(
                     "Renamed preset: %{name}",
                     &[("name", saved)],
