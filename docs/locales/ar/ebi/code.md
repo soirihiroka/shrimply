@@ -58,56 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-تتبع المعاينة تسلسل تحرير بأسلوب Vim. يبدأ `v` تحديدًا على مستوى المحارف،
-ويمدّده `l`، ويستبدل `:%s` مطابقة التعبير النمطي، بينما يغلق `zc` ويفتح `zo` طيّ
-`summarize`. غيّر `replacement` أو جرّب `effect = "morph"` في المصدر.
 
-امنح المصدر المضمّن السمة `lang` ومرّره بصيغة `code={source}` أو كمحتوى XML
-حرفي. استخدم `src="file.py"` لتحميل ملف نسبته إلى مصدر المشهد.
-تتيح لك الأبعاد الثابتة [التمرير](elements/box.md#scrolling) أو [التفاف الأسطر الطويلة](elements/text.md).
+مرّر الشيفرة المضمّنة كمحتوى XML حرفي أو عبر `code={source}` مع `lang="..."`، أو حمّل ملفًا نسبيًا إلى المشهد عبر `src="file.py"`. تتيح لك الأبعاد الثابتة [التمرير](layout.md#overflow-and-scrolling) أو [التفاف الأسطر الطويلة](layout/text.md#wrapping-and-whitespace)؛ وراجع [النص والخطوط](layout/text.md#text-editing-and-cursors) لخيارات `TextCursor`.
 
-يستخدم العنصر `Code` خطًا أحادي العرض افتراضيًا، بينما يستخدم العنصر `Text` خطًا غير مذنّب (sans-serif) افتراضيًا.
-
-يقبل كلاهما قائمة من المؤشرات. يبدأ ترقيم الأسطر والأعمدة من 1. يحدّد المؤشر `"bar"`
-نقطة الإدراج، بينما يغطي المؤشر `"block"` المحرف التالي
-افتراضيًا. اضبط `color` أو `width` أو `radius` لتخصيص أيّ من الشكلين.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+اللغات المضمّنة: Ebi وPython وRust وJavaScript وTypeScript وTSX وC/C++ وJSON وBash وTOML وYAML وSQL والنص العادي.
 
 ## الترقيع والتحرير
 
-تسمّي `CodeStyle` و`CodeTheme` و`CodeSpan` السجلات التي تُرجعها الدوال البانية
-ذات الأسماء نفسها. تكون المدة الافتراضية لـ `Text.edit` و`Code.edit` هي `0s`،
-وللطيّ والفتح `100ms`، ولبقية التوابع المؤقّتة `300ms`.
-اضبط `ease` لتغيير إيقاع
-التحرير المؤقّت؛ وقيمتها الافتراضية هي `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-استخدم `edit(text, font=...)` على عنصر `Text` أو `Code` لاستبدال
-محتواه على الخط الزمني. واستخدم `edit(font=...)` لتغيير الخط مع الإبقاء على
-النص الحالي. أما النص الموجّه بإشارة، فاربط الخط بإشارة لتغييره
-بمرور الوقت. يبرز عنصر `Code` النص البديل بلُغته
-الحالية. استخدم `selection.edit(code=...)` لاستبدال نطاق في المصدر، أو مرّر
-سلسلة فروقات موحّدة (unified diff) إلى `code.patch(patch=...)`. يقبل كلا التابعين
-ملف استبدال أو ملف ترقيع عبر `src=...` بدلًا من المحتوى المضمّن.
-حدّد `file` عندما يتضمن ملف الفروقات تغييرات لعدة ملفات.
-
-* `type` يحتفظ بالبادئة المشتركة للمقطع المتغيّر، ثم يحذف للخلف حتى أول اختلاف، ثم يكتب النص البديل.
-* `morph` يحرّك النص الباقي ويُلاشي المحارف الداخلة أو الخارجة تدريجيًا.
-
-النوع `EditAnimation` هو `"type" | "morph"`. وتأخذ التوابع المؤقّتة قيمة `Easing` مثل `"linear"` أو `"smooth"`.
+- استبدل الكتلة بأكملها (`code.edit`) أو نطاقًا محددًا (`selection.edit`) أو طبّق فرقًا موحدًا (`code.patch` مع تمرير `src="..."` للقراءة من القرص و`file="..."` لفروق متعددة الملفات).
+- يمسح `"type"` للخلف حتى أول اختلاف ثم يكتب البديل؛ بينما يحرّك `"morph"` الرموز الباقية ويجري انتقالًا متلاشيًا للنص المضاف أو المحذوف.
+- المدة الافتراضية لـ `edit` هي `0s`، والمدة الافتراضية لـ `patch` هي `300ms` مع `ease="spring"`.
 
 ## تحديد نطاق
 
@@ -120,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-يتطلب `range` محدّدًا ومطابقة فريدة. أما `ranges` فيُرجع جميع المطابقات،
-وقد تكون فارغة؛ ويتوفر `occurrence` في `range` فقط.
+يتطلب `range` مطابقة فريدة (يزيل `occurrence` اللبس)، بينما يُرجع `ranges` جميع المطابقات. تبدأ الأسطر والأعمدة والمحارف ومرات الظهور من 1 (`end_line` شامل). أعد الاستعلام عن النطاقات بعد تطبيق `patch`.
 
-| المحدّد | المعنى |
+| المحدّد | المطابقات |
 | --- | --- |
-| `name="WorkQueue.push"` | اسم التصريح المؤهّل؛ ويعمل الاسم المجرد الفريد أيضًا. |
-| `level=2` | العمق النحوي. |
-| `line=24, end_line=28` | مجال أسطر المصدر. |
-| `line=24, column=8, length=5` | نص داخل سطر من المصدر. |
-| `character=120, length=8` | نص عند إزاحة محارف عامة. |
-| `regex="return [0-9]+", occurrence=2` | مطابقة تعبير نمطي؛ استخدم السلاسل الخام لأقواس التعبير النمطي المعقوفة. |
-| `within=code.range(name="WorkQueue")` | قصر محدّد آخر على هذا المجال. |
-
-يبدأ ترقيم الأسطر والأعمدة والمحارف والتكرارات من 1. يشمل المحدّد `end_line`
-ذلك السطر نفسه؛ بينما تكون نقاط نهاية `CodeRange` المُرجعة غير شاملة (exclusive).
-تنتمي النطاقات المقيّدة إلى عرض/مراجعة واحدة. أعد الاستعلام بعد تطبيق الترقيع؛ إذ تُحسم
-السلاسل المضمّنة عند وضع حركتها.
+| `name="WorkQueue.push"` | تصريح بالاسم المؤهل أو باسم بسيط فريد. |
+| `level=2` | عمق شجرة البنية النحوية. |
+| `line=24, end_line=28` | مجال أسطر شامل للطرفين. |
+| `line=24, column=8, length=5` | مقطع داخل سطر. |
+| `character=120, length=8` | إزاحة المحارف العامة والطول. |
+| `regex=r"return [0-9]+", occurrence=2` | مطابقة تعبير نمطي. |
+| `within=code.range(name="WorkQueue")` | يقيّد محدّدًا آخر ضمن نطاق خارجي. |
 
 ## الطيّ والتنسيق
 
@@ -164,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-يستخدم الطيّ والفتح الأولان `"collapse"` و`"expand"` افتراضيًا، حيث يتغير
-الارتفاع المرئي للمتن مع تحرك الأسطر أدناه. ويستخدم الزوج الثاني `"fade"`
-للتلاشي المتقاطع بين التخطيطات. جرّب `alternate = "morph"` لتحريك النص الباقي
-وملاشاة الأجزاء المتغيّرة.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-تؤثر عمليات الطيّ في نطاق واحد على نحو مستقل. ويختار التحديد بالسطر أو بالتعبير النمطي
-أعمق نطاق حاوٍ له. وتعمل خيارات الحركة نفسها مع
-`code.fold(range=selection)` و`code.unfold(range=selection)`.
-
-يقبل `CodeStyle` التعبئة، والخلفية، والعتامة، والخط العريض، والمائل، والتسطير،
-والشطب؛ بينما يطبّق `CodeTheme` قواعد الالتقاط المسماة، ويتجاوز `CodeSpan`
-نطاقات المصدر الصريحة. وتكون الأولوية للمقاطع اللاحقة. يمسح `code.select()` التحديد؛
-ويمسح `code.style(spans=[])` تجاوزات المقاطع.
-
-اضبط `selection` في `CodeTheme` للتحكم في لون التمييز وشفافيته (alpha)،
-و`selection_radius` للتحكم في نصف قطر زواياه. استخدم
-`code.style(theme=..., duration=...)` لتحريك أيّ من التغييرين أثناء تحديد
-نطاق. واضبط `inactive_opacity=1` لإبقاء الشيفرة المحيطة بعتامة كاملة.
-
-تكون أرقام الأسطر ومؤشرات النطاق مخفية افتراضيًا. حرّك ظهورها باستخدام
-`code.style(line_numbers=true, scope_indicators=true)`. تدور أسهم النطاق
-عند الطيّ. يجب تغيير الخاصية المملوكة لإشارة عبر مُدخلها،
-بدلًا من كاتب تنسيق أو ترقيع ثانٍ.
-
-اللغات المضمّنة: Ebi وPython وRust وJavaScript وTypeScript وTSX وC/C++ وJSON
-وBash وTOML وYAML وSQL والنص العادي. تبقى الشيفرة غير الصالحة المعروضة مرئية
-مع تشخيصات الأخطاء النحوية.
+- المدة الافتراضية لـ `fold` و`unfold` هي `100ms` (تستهدف النطاق الداخلي الأقرب الذي يحتوي على `selection`).
+- يضبط `CodeStyle` الخصائص `fill` و`background` و`opacity` و`bold` و`italic` و`underline` و`strike`؛ ويضبط `CodeTheme` قواعد الالتقاط ولون `selection` و`selection_radius` و`inactive_opacity`؛ ويتجاوز `CodeSpan` نطاقات صريحة.
+- يمسح `code.select()` التمييزات؛ ويمسح `code.style(spans=[])` تجاوزات المقاطع.

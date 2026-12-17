@@ -1223,7 +1223,7 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
         VideoItemContent::LayeredImage(_) => "Layered Image",
         VideoItemContent::Obj(_) => "OBJ",
         VideoItemContent::Gaussian(_) => "3D Gaussian Splat",
-        VideoItemContent::FoldedSequence(_) => "Folded Sequence",
+        VideoItemContent::FoldedSequence(_) => "Sequence",
         VideoItemContent::Live(_) => "Live Video",
     }
 }

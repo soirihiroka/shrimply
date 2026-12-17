@@ -7,11 +7,10 @@ Typy wbudowane obejmują `Number`, `Bool`, `String`, `Color`, jednostki liczbowe
 
 Szczegółowe interfejsy API dla typów złożonych i domenowych:
 
-- [Kolekcje](types/collections.md) — `List<T, N>`, wycinki, `Array<T>`, `Dict`, `Counter`, `ChainMap` i `OrderedDict`
-- [DataFrame i SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` i typowane zapytania SQL `query<T>`
-- [Kolory](types/colors.md) — przestrzenie barw, mieszanie, korekty percepcyjne i konwersje
-- [Krzywe](types/curves.md) — krzywe klatek kluczowych i ścieżki geometryczne
-- [Tekstury](types/textures.md) — tworzenie `Texture`, filtry, maski i komponowanie
+- [Kolekcje](types/collections.md): `List<T, N>`, wycinki, `Array<T>`, `Dict`, `Counter`, `ChainMap` i `OrderedDict`
+- [DataFrame i SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` i typowane zapytania SQL `query<T>`
+- [Krzywe](types/curves.md): krzywe klatek kluczowych i ścieżki geometryczne
+- [Kolory i gradienty](graphics.md) oraz [Tekstury](graphics/textures.md): przestrzenie barw, gradienty i dwuwymiarowe bufory pikseli
 
 ## Liczby, jednostki i dokładna matematyka
 

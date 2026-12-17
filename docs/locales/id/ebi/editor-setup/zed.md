@@ -1,8 +1,21 @@
 # Zed
 
-Ekstensi Zed (`editor/crates/ebi/editors/zed`) terhubung langsung ke
-`shrimply ebi lsp` melalui stdio. Untuk mengarahkan ke biner atau proyek kustom, tambahkan
-ke `settings.json` milik Zed:
+Ekstensi Zed (`editor/crates/ebi/editors/zed`) terhubung ke `shrimply ebi lsp` melalui stdio.
+
+## Penyiapan
+
+Bangun dan pasang ekstensi dari direktori akar repositori:
+
+```console
+$ make -C editor/crates/ebi/editors/zed target
+$ make -C editor/crates/ebi/editors/zed install
+```
+
+Pasang [Shrimply CLI](../../editor/cli.md) atau letakkan `ebi-lsp` mandiri di `PATH`; lihat [Server Bahasa](language-server.md).
+
+## Konfigurasi
+
+Untuk mengarah ke file eksekusi kustom atau menyematkan konteks proyek `.shrimp`, tambahkan ke `settings.json` Zed:
 
 ```json
 {
@@ -22,11 +35,4 @@ ke `settings.json` milik Zed:
     }
   }
 }
-```
-
-Bangun dan pasang secara lokal dari akar repositori:
-
-```console
-$ make -C editor/crates/ebi/editors/zed target
-$ make -C editor/crates/ebi/editors/zed install
 ```

@@ -2,7 +2,7 @@
 
 Ebi cho phép bạn biến đổi các danh sách bản ghi có định kiểu bằng các thao tác theo cột của `DataFrame`
 hoặc SQL nhúng thông qua `query<T>`. Cả hai đều tạo ra dữ liệu có định kiểu sẵn sàng dùng cho
-[Biểu đồ](../elements/charts.md).
+[Biểu đồ và đồ thị](../charts.md).
 
 ## DataFrame
 
@@ -19,7 +19,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Thay đổi **Minimum Frames** để điều chỉnh ngưỡng lọc. Gọi `.to_list()` khi bạn cần lấy lại
+Gọi `.to_list()` khi bạn cần lấy lại
 các hàng hoặc một cột dưới dạng `List` có định kiểu.
 
 ### Thao tác theo hàng và cột
@@ -60,7 +60,7 @@ query<Caption>(
 )
 ```
 
-Thay đổi **Minimum Words** để lọc các hàng kết quả. Dùng `{value}` bên trong
+Dùng `{value}` bên trong
 chuỗi SQL để gắn tham số an toàn, hoặc `SqlIdent(name)` để đặt dấu trích dẫn cho một định danh
 động. `query<Caption>` kiểm tra để đảm bảo các cột trả về khớp với
 `Caption`. Dùng `Option<T>` cho các cột có thể rỗng và dùng `ORDER BY` bất cứ khi nào thứ tự

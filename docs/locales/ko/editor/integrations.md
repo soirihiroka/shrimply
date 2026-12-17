@@ -1,22 +1,21 @@
 # 연동
 
-Shrimply는 **설정 → 연동**에서 구성할 수 있는 외부 애플리케이션, 코덱 및 개발자 도구와 연동됩니다.
+**설정 → 연동**에서 외부 애플리케이션, AI 백엔드, 카메라 RAW 디코더 및 코드 자동 완성을 구성할 수 있습니다(`shrimply` 및 `ebi`를 `PATH`에 설치하려면 [CLI](cli.md)를 참조하세요):
 
-- **[Blender](integrations/blender.md)** — 타임라인에서 `.blend` 씬을 직접 렌더링합니다.
-- **[Manim](integrations/manim.md)** — ManimGL Python 씬을 실행하고 인스펙터에 매개변수를 노출합니다.
-- **[비자유 코덱](integrations/nonfree-codecs.md)** — Blackmagic RAW(`.braw`) 및 RED(`.r3d`) 클립을 디코딩합니다.
-- **[GitHub Copilot](integrations/copilot.md)** — 코드 탭에서 속성 표현식 및 독립형 Ebi 파일에 대한 인라인 제안을 제공합니다.
-- **[CLI](cli.md)** — `shrimply` 및 `ebi` 명령어를 `PATH`에 설치합니다.
+- [Blender](integrations/blender.md): 비디오 트랙에서 `.blend` 씬을 직접 렌더링하고 인스펙터에서 씬, 뷰 레이어 및 카메라를 선택합니다.
+- [Manim](integrations/manim.md): 타임라인에서 ManimGL Python 씬을 실행하고 매개변수를 인스펙터 컨트롤로 노출합니다.
+- [비자유 코덱](integrations/nonfree-codecs.md): 데스크톱에서 RED R3D(`.r3d`) 및 Blackmagic RAW(`.braw`) 클립을 디코딩합니다.
+- [로컬 AI](integrations/local-ai.md): 자체 호스팅 [추론 서버](../servers/compute-server.md)를 통해 음성 받아쓰기 및 합성, 음성 변환, 비디오 및 오디오 생성, SAM 2 세그멘테이션, 3D 카메라 추적, 미리보기 OCR을 수행합니다.
+- [Google AI](integrations/google-ai.md): Google AI API 키를 사용한 클라우드 비디오 및 오디오 생성을 지원합니다.
+- [GitHub Copilot](integrations/copilot.md): 소스 편집기에서 [속성 표현식](../ebi/expressions.md) 및 `.ebi` 파일에 대한 인라인 자동 완성을 제공합니다.
 
 ## 소스 신뢰
 
-Blender 및 Manim 파일은 사용자 계정의 권한으로 임의의 코드를 실행할 수 있습니다. Shrimply는 아직 승인되지 않은 파일을 검사하거나 렌더링하기 전에 확인 메시지를 표시합니다. 선택 항목은 **취소**, **N개 파일 신뢰**, **N개 폴더 신뢰**입니다.
+Blender 및 Manim 파일은 사용자 계정의 권한으로 코드를 실행하므로, Shrimply는 신뢰할 수 없는 경로를 검사하거나 렌더링하기 전에 승인을 요청합니다.
 
-- **N개 파일 신뢰**는 해당 정확한 경로에서 이후에 수행되는 편집까지 포함합니다.
-- **N개 폴더 신뢰**는 새 파일을 포함하여 해당 폴더 아래의 모든 항목을 포함합니다.
+- **N개 파일 신뢰**는 이후 편집에서도 해당 정확한 파일 경로를 승인합니다.
+- **N개 폴더 신뢰**는 새로 생성된 파일을 포함하여 해당 폴더 아래의 모든 항목을 승인합니다.
 
-승인 내역은 프로젝트 파일이 아니라 **설정 → 신뢰할 수 있는 소스**에 저장됩니다. 신뢰된 경로 밖으로 파일을 이동하면 확인 메시지가 다시 표시됩니다.
+승인 내역은 `.shrimp` 프로젝트 파일이 아니라 **설정 → 신뢰**(신뢰할 수 있는 소스)에 저장되며, 신뢰된 경로 밖으로 파일을 이동하면 다시 확인 메시지가 표시됩니다. 신뢰는 해당 파일이 가져오거나 실행하는 모든 항목에 적용됩니다. 샌드박스가 아니므로 직접 관리하거나 신뢰할 수 있는 파일만 승인하세요.
 
-신뢰 범위는 해당 파일이 가져오거나 실행하는 모든 항목에 적용되며, 이는 샌드박스가 아닙니다. 본인이 직접 관리하거나 작성자를 신뢰할 수 있는 파일만 승인하세요.
-
-[Ebi](../ebi/quickstart.md)(`.ebi`) 씬은 Ebi의 제한된 컴파일러 내부에서 실행되며 임의의 외부 프로그램을 실행하지 않습니다.
+[Ebi](../ebi/quickstart.md)(`.ebi`) 씬은 외부 프로그램을 실행하지 않고 Ebi의 제한된 인터프리터 내부에서 실행됩니다.

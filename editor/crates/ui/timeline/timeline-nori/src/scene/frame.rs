@@ -98,7 +98,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
         active_video_recording_key,
     };
     let selected_items = selection_state::selected_items(&scene.selection);
-    let selected_nested_items = selection_state::selected_nested_items(&scene.selection);
     let selected_tracks = selection_state::selected_track_addresses(&scene.selection, project);
     let selected_gap = selection_state::selected_gap(&scene.selection);
     let focused_transition = selection_state::focused_transition_address(&scene.selection, project);
@@ -123,7 +122,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
                     beats: &scene.beats.map,
                     tools: scene.preferences.tools.get(),
                     selected_items: &selected_items,
-                    selected_nested_items: &selected_nested_items,
                     selected_tracks: &selected_tracks,
                     selected_gap,
                     track_control_draw: &mut track_control_draw,

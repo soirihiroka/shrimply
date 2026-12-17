@@ -2,34 +2,31 @@
 
 ## Edytor
 
-<span id="run-shrimply"></span>
-[Zainstaluj Shrimply](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[Edytuj, animuj i eksportuj na osi czasu](editor/index.md),
-<span id="save-and-export"></span>[importuj istniejące osie czasu](editor/import.md)
-lub skonfiguruj [zewnętrzne integracje i narzędzia CLI](editor/integrations.md).
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [Instalacja](editor/install.md): zainstaluj przez Flatpak w systemie [Linux](editor/linux.md), Homebrew w [macOS](editor/macos.md), WinGet w [Windows](editor/windows.md), Obtainium na [Androidzie](editor/android.md) albo uruchom wersję [Web](editor/web.md) pod adresem [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Obszar roboczy](editor/index.md): podgląd, Inspektor, Zasobnik mediów, kontekstowe wskaźniki pomiarowe i monitorowanie poziomów dźwięku.
+- [Media](editor/media.md): obsługiwane formaty, remuksowanie MKV/WebM, klipy Krita, Ebi i 3D oraz napisy.
+- <span id="build-a-timeline"></span>[Oś czasu](editor/timeline.md): ścieżki, pasek narzędzi, tryby przeciągania, przyciąganie do rytmu, nagrywanie i zestawy skrótów.
+- [Przejścia](editor/transitions.md): górne uchwyty paska, miejsca cięć, rozłączone cięcia ruchu i podglądy źródła A/B.
+- [Modyfikatory](editor/effects.md): etapy wektorowe i rastrowe, maskowanie, wypiekanie pamięci podręcznej, klatki kluczowe i narzędzia malowania.
+- <span id="save-and-export"></span>[Eksport](editor/export.md), [Import](editor/import.md), [Integracje](editor/integrations.md) (w tym [Lokalna AI](editor/integrations/local-ai.md) i [Google AI](editor/integrations/google-ai.md)) oraz [CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter**) to język Shrimply do proceduralnej
-grafiki ruchomej i wyrażeń właściwości. Zacznij od
-[szybkiego startu](ebi/quickstart.md), poznaj [składnię](ebi/syntax.md),
-[zmienne](ebi/variables.md), [funkcje](ebi/functions.md) i
-[typy danych](ebi/types.md) albo twórz sceny przy użyciu [elementów](ebi/elements.md)
-oraz [animacji](ebi/animation.md).
+Ebi (Expression-based Interpreter) to język Shrimply do proceduralnej grafiki
+ruchomej i wyrażeń właściwości.
 
-## Serwer obliczeniowy
+- [Szybki start](ebi/quickstart.md) i [Składnia](ebi/syntax.md): [Zmienne](ebi/variables.md), [Funkcje](ebi/functions.md) i [Typy danych](ebi/types.md).
+- [Układ](ebi/layout.md): kontenery flex, narzędzia stylów, przewijanie, [Tekst](ebi/layout/text.md), [Kod](ebi/code.md) i [Matematyka](ebi/layout/tex.md).
+- [Kolory i gradienty](ebi/graphics.md): percepcyjne mieszanie kolorów, gradienty liniowe, [Materiały i efekty](ebi/graphics/materials-and-effects.md), [Tekstury](ebi/graphics/textures.md) i [Shadery](ebi/graphics/shaders.md).
+- [Elementy](ebi/elements.md) i [Wykresy](ebi/charts.md): ścieżki, ikony, obrazy, wideo, kamery 2D i 3D oraz wykresy.
+- [Animacja](ebi/animation.md), [Wyrażenia właściwości](ebi/expressions.md), [Ebi CLI](ebi/cli.md) i [Konfiguracja edytora](ebi/editor-setup.md).
 
-[Zainstaluj serwer obliczeniowy](compute-server/install.md) i sprawdź,
-[jak działa](compute-server/index.md) w zadaniach mowy, OCR, segmentacji,
-śledzenia kamery oraz generowania wideo.
+## Serwery
 
-## Serwer projektów
-
-[Zainstaluj serwer projektów](project-server/install.md) i sprawdź,
-[jak działa](project-server/index.md) w przypadku projektów współdzielonych,
-historii wersji, synchronizacji mediów i współpracy na żywo.
+- [Serwery](servers/index.md): kiedy uruchomić serwer współpracy lub wnioskowania.
+- [Serwer projektów](servers/project-server.md): projekty współdzielone, historia wersji, zsynchronizowane media i przekaźnik przechwytywania na żywo.
+- [Serwer obliczeniowy](servers/compute-server.md): mowa, OCR, segmentacja SAM 2, śledzenie kamery 3D i generowanie wideo.
 
 ## Projekt
 

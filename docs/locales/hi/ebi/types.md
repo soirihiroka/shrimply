@@ -7,11 +7,10 @@
 
 संयुक्त और डोमेन प्रकारों के विस्तृत API:
 
-- [संग्रह](types/collections.md) — `List<T, N>`, स्लाइसिंग, `Array<T>`, `Dict`, `Counter`, `ChainMap` और `OrderedDict`
-- [DataFrame और SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` और टाइप-सुरक्षित `query<T>` SQL क्वेरी
-- [रंग](types/colors.md) — रंग स्थान (color spaces), मिश्रण, अनुभवात्मक (perceptual) समायोजन और रूपांतरण
-- [वक्र](types/curves.md) — कीफ़्रेम किए गए वक्र और ज्यामितीय पथ
-- [टेक्सचर](types/textures.md) — `Texture` निर्माण, फ़िल्टर, मास्क और कम्पोज़िटिंग
+- [संग्रह](types/collections.md): `List<T, N>`, स्लाइसिंग, `Array<T>`, `Dict`, `Counter`, `ChainMap` और `OrderedDict`
+- [DataFrame और SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` और टाइप-सुरक्षित `query<T>` SQL क्वेरी
+- [वक्र](types/curves.md): कीफ़्रेम किए गए वक्र और ज्यामितीय पथ
+- [रंग और ग्रेडिएंट](graphics.md) और [टेक्सचर](graphics/textures.md): रंग स्थान (color spaces), ग्रेडिएंट और 2D पिक्सेल बफ़र
 
 ## संख्याएँ, इकाइयाँ और सटीक गणित
 

@@ -4,11 +4,10 @@
 
 複合型別與領域專用型別的詳細 API：
 
-- [集合](types/collections.md) — `List<T, N>`、切片、`Array<T>`、`Dict`、`Counter`、`ChainMap` 與 `OrderedDict`
-- [DataFrame 與 SQL](types/dataframes-and-sql.md) — `DataFrame`、`Series` 與強型別 `query<T>` SQL 查詢
-- [顏色](types/colors.md) — 色彩空間、混色、感知調整與轉換
-- [曲線](types/curves.md) — 關鍵影格曲線與幾何路徑
-- [紋理](types/textures.md) — `Texture` 建立、濾鏡、遮罩與合成
+- [集合](types/collections.md)：`List<T, N>`、切片、`Array<T>`、`Dict`、`Counter`、`ChainMap` 與 `OrderedDict`
+- [DataFrame 與 SQL](types/dataframes-and-sql.md)：`DataFrame`、`Series` 與強型別 `query<T>` SQL 查詢
+- [曲線](types/curves.md)：關鍵影格曲線與幾何路徑
+- [顏色與漸層](graphics.md)與[紋理](graphics/textures.md)：色彩空間、漸層與 2D 像素緩衝區
 
 ## 數字、單位與精確數學運算
 

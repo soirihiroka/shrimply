@@ -73,15 +73,21 @@ pub fn change_history(
     use player_state::{ProjectChange, refresh_project};
     use shrimply_project_document::project::{redo as redo_edit, undo};
     use shrimply_timeline_edit::selection_state::EditorSelection;
+    let active = project.borrow().active_sequence();
     let captured = EditorSelection::capture(selection, &project.borrow());
     let change = if redo { redo_edit } else { undo };
     if !change(&mut project.borrow_mut()) {
         return;
     }
-    let (duration, frame_rate) = {
+    let (duration, frame_rate, cursor) = {
         let project = project.borrow();
         captured.reconcile(&project).restore(selection, &project);
-        (project.duration(), project.fps)
+        (
+            project.duration(),
+            project.fps,
+            (active != project.active_sequence())
+                .then(|| project.cursor_position.unwrap_or_default()),
+        )
     };
     refresh_project(
         player,
@@ -97,4 +103,7 @@ pub fn change_history(
             ..Default::default()
         },
     );
+    if let Some(cursor) = cursor {
+        player_state::seek_time(player, cursor);
+    }
 }

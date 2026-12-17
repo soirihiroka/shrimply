@@ -1,28 +1,21 @@
 # Intégrations
 
-Shrimply s’intègre avec des applications externes, des codecs et des outils de développement
-configurés sous **Paramètres → Intégrations** :
+Configurez les applications externes, les moteurs d’IA, les décodeurs RAW de caméra et la complétion de code sous **Paramètres → Intégrations** (pour installer `shrimply` et `ebi` dans votre `PATH`, consultez [CLI](cli.md)) :
 
-- **[Blender](integrations/blender.md)** — effectuez le rendu de scènes `.blend` directement sur la timeline.
-- **[Manim](integrations/manim.md)** — exécutez des scènes Python ManimGL et exposez leurs paramètres dans l’inspecteur.
-- **[Codecs non libres](integrations/nonfree-codecs.md)** — décodez des plans Blackmagic RAW (`.braw`) et RED (`.r3d`).
-- **[GitHub Copilot](integrations/copilot.md)** — obtenez des suggestions en ligne pour les expressions de propriété et les fichiers Ebi autonomes dans l’onglet Code.
-- **[CLI](cli.md)** — installez les commandes `shrimply` et `ebi` dans votre `PATH`.
+- [Blender](integrations/blender.md) : effectuez le rendu de scènes `.blend` directement sur les pistes vidéo et choisissez les scènes, calques de vue et caméras dans l’Inspecteur.
+- [Manim](integrations/manim.md) : exécutez des scènes Python ManimGL sur la timeline et exposez leurs paramètres sous forme de contrôles dans l’Inspecteur.
+- [Codecs non libres](integrations/nonfree-codecs.md) : décodez des plans RED R3D (`.r3d`) et Blackmagic RAW (`.braw`) sur ordinateur.
+- [IA locale](integrations/local-ai.md) : transcription et synthèse vocale, conversion de voix, génération vidéo et audio, segmentation SAM 2, suivi de caméra 3D et OCR dans l’aperçu via un [serveur d’inférence](../servers/compute-server.md) auto-hébergé.
+- [Google AI](integrations/google-ai.md) : génération vidéo et audio dans le cloud à l’aide d’une clé API Google AI.
+- [GitHub Copilot](integrations/copilot.md) : complétions en ligne pour les [expressions de propriétés](../ebi/expressions.md) et les fichiers `.ebi` dans l’éditeur Source.
 
 ## Confiance des sources
 
-Les fichiers Blender et Manim peuvent exécuter du code arbitraire sous votre compte utilisateur.
-Shrimply vous demande confirmation avant d’inspecter ou de rendre un fichier que vous n’avez pas approuvé.
-Les choix sont **Annuler**, **Faire confiance à N fichiers** et **Faire confiance à N dossiers**.
+Les fichiers Blender et Manim exécutent du code sous votre compte utilisateur ; Shrimply demande donc une approbation avant d’inspecter ou d’effectuer le rendu d’un chemin non approuvé :
 
-- **Faire confiance à N fichiers** couvre les modifications ultérieures à ces emplacements exacts.
-- **Faire confiance à N dossiers** couvre tout ce qui se trouve dans ces dossiers, y compris les nouveaux fichiers.
+- **Faire confiance à N fichiers** approuve ces chemins de fichiers exacts lors des modifications futures.
+- **Faire confiance à N dossiers** approuve tout ce qui se trouve dans ces dossiers, y compris les fichiers nouvellement créés.
 
-Les approbations sont enregistrées dans **Paramètres → Sources de confiance**, et non dans le fichier
-du projet. Déplacer un fichier hors d’un chemin approuvé déclenche de nouveau l’invite de confirmation.
+Les approbations sont enregistrées dans **Paramètres → Confiance** (Sources de confiance), et non dans les fichiers de projet `.shrimp` ; déplacer un fichier hors d’un chemin approuvé déclenche de nouveau la demande. La confiance s’applique à tout ce que ce fichier importe ou exécute. Il ne s’agit pas d’un bac à sable : n’approuvez que des fichiers que vous contrôlez ou auxquels vous faites confiance.
 
-La confiance s’étend à tout ce que ce fichier importe ou exécute — il ne s’agit pas d’un bac à sable.
-N’approuvez que des fichiers que vous contrôlez ou dont vous faites confiance aux auteurs.
-
-Les scènes [Ebi](../ebi/quickstart.md) (`.ebi`) s’exécutent dans le compilateur borné d’Ebi
-et n’exécutent pas de programmes externes arbitraires.
+Les scènes [Ebi](../ebi/quickstart.md) (`.ebi`) s’exécutent dans l’interpréteur borné d’Ebi sans exécuter de programmes externes.

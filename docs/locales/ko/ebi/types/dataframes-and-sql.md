@@ -1,6 +1,6 @@
 # DataFrame 및 SQL
 
-Ebi에서는 `DataFrame` 열 연산이나 `query<T>`를 통한 내장 SQL을 사용하여 타입이 지정된 레코드 리스트를 변환할 수 있습니다. 두 방법 모두 [차트](../elements/charts.md)에 바로 사용할 수 있는 타입이 지정된 데이터를 생성합니다.
+Ebi에서는 `DataFrame` 열 연산이나 `query<T>`를 통한 내장 SQL을 사용하여 타입이 지정된 레코드 리스트를 변환할 수 있습니다. 두 방법 모두 [차트 및 플롯](../charts.md)에 바로 사용할 수 있는 타입이 지정된 데이터를 생성합니다.
 
 ## DataFrame
 
@@ -17,7 +17,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-기준값을 조정하려면 **Minimum Frames**를 변경하세요. 행이나 열을 다시 타입이 지정된 `List`로 가져와야 할 때는 `.to_list()`를 호출하세요.
+행이나 열을 다시 타입이 지정된 `List`로 가져와야 할 때는 `.to_list()`를 호출하세요.
 
 ### 행과 열 연산
 
@@ -55,4 +55,4 @@ query<Caption>(
 )
 ```
 
-결과 행을 필터링하려면 **Minimum Words**를 변경하세요. SQL 문자열 내부에서 매개변수를 안전하게 바인딩하려면 `{value}`를 사용하고, 동적 식별자를 인용하려면 `SqlIdent(name)`을 사용하세요. `query<Caption>`은 반환된 열이 `Caption`과 일치하는지 검증합니다. null이 될 수 있는 열에는 `Option<T>`를 사용하고, 행 순서가 중요한 경우에는 항상 `ORDER BY`를 사용하세요.
+SQL 문자열 내부에서 매개변수를 안전하게 바인딩하려면 `{value}`를 사용하고, 동적 식별자를 인용하려면 `SqlIdent(name)`을 사용하세요. `query<Caption>`은 반환된 열이 `Caption`과 일치하는지 검증합니다. null이 될 수 있는 열에는 `Option<T>`를 사용하고, 행 순서가 중요한 경우에는 항상 `ORDER BY`를 사용하세요.

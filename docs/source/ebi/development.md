@@ -14,6 +14,6 @@ To build the WebAssembly browser player into `editor/crates/ebi/target/web`, ins
 
 Ebi bundles third-party icon catalogs and math fonts under their respective open-source licenses:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Fluent UI System Icons license](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Material Symbols license](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) and **KaTeX math fonts** (SIL Open Font License 1.1) — see [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [Fluent UI System Icons license](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Material Symbols license](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) and **KaTeX math fonts** (SIL Open Font License 1.1): see [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

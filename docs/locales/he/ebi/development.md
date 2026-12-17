@@ -14,6 +14,6 @@ $ make ebi-check
 
 Ebi מאגד קטלוגים של סמלים וגופנים מתמטיים מצד שלישי תחת רישיונות הקוד הפתוח שלהם:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [רישיון Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [רישיון Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) ו-**KaTeX math fonts** (SIL Open Font License 1.1) — ראו [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [רישיון Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [רישיון Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) ו-**KaTeX math fonts** (SIL Open Font License 1.1): ראו [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

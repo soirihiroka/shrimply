@@ -569,7 +569,7 @@ impl Editor {
             && let Some((_, files)) = self.document.media_bin()
         {
             self.file_rows
-                .filter(files, |f| media_bin_matches(&f.path, query));
+                .filter(files, |f| media_bin_matches(&f.label, query));
         } else {
             self.file_rows.reset();
         }

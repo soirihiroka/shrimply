@@ -58,56 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-A pré-visualização segue uma sequência de edição do Vim. `v` inicia uma seleção por caractere,
-`l` a estende, `:%s` substitui a correspondência da expressão regular e `zc` e `zo` fecham e abrem a
-dobra `summarize`. Altere `replacement` ou experimente `effect = "morph"` no código-fonte.
 
-Dê ao código-fonte embutido um atributo `lang` e passe-o como `code={source}` ou como um corpo XML
-literal. Use `src="file.py"` para carregar um arquivo relativo à origem da cena.
-Dimensões fixas permitem [rolar](elements/box.md#scrolling) ou [quebrar linhas longas](elements/text.md).
+Passe código em linha como corpo XML literal ou `code={source}` com `lang="..."`, ou carregue um arquivo relativo à cena com `src="file.py"`. Dimensões fixas permitem [rolar](layout.md#overflow-and-scrolling) ou [quebrar linhas longas](layout/text.md#wrapping-and-whitespace); consulte [Texto e fontes](layout/text.md#text-editing-and-cursors) para as opções de `TextCursor`.
 
-Um `Code` usa fonte monoespaçada por padrão. `Text` usa sans-serif por padrão.
-
-Ambos aceitam uma lista de cursores. Linhas e colunas começam em 1. Um cursor `"bar"`
-marca um ponto de inserção. Um cursor `"block"` cobre o próximo caractere por
-padrão. Defina `color`, `width` ou `radius` para personalizar qualquer uma das formas.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+Linguagens incluídas: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL e texto simples.
 
 ## Aplicar patches e editar
 
-`CodeStyle`, `CodeTheme` e `CodeSpan` nomeiam os registros retornados por seus
-construtores de mesmo nome. `Text.edit` e `Code.edit` têm `0s` como padrão.
-Dobrar e desdobrar têm `100ms` como padrão. Outros métodos temporizados têm `300ms` como padrão.
-Defina `ease` para alterar o ritmo de uma
-edição temporizada. O padrão é `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-Use `edit(text, font=...)` em um `Text` ou `Code` para substituir seu
-conteúdo na linha do tempo. Use `edit(font=...)` para alterar a fonte e manter o
-texto atual. Para texto controlado por um sinal, vincule a fonte a um sinal para alterá-la
-ao longo do tempo. Um `Code` destaca a substituição em sua linguagem
-atual. Use `selection.edit(code=...)` para substituir um intervalo de código-fonte ou passe uma
-string de diff unificado para `code.patch(patch=...)`. Qualquer um dos métodos aceita um
-arquivo de substituição ou de patch por meio de `src=...` no lugar do conteúdo embutido.
-Especifique `file` quando o diff contiver alterações para vários arquivos.
-
-* `type` mantém o prefixo compartilhado de um trecho alterado, apaga com backspace até a primeira diferença e então digita a substituição.
-* `morph` move o texto sobrevivente e aplica fade aos caracteres que entram ou saem.
-
-`EditAnimation` é `"type" | "morph"`. Métodos temporizados aceitam um `Easing` como `"linear"` ou `"smooth"`.
+- Substitua o bloco inteiro (`code.edit`), um intervalo selecionado (`selection.edit`), ou aplique um diff unificado (`code.patch`, passando `src="..."` para ler do disco e `file="..."` para diffs de vários arquivos).
+- `"type"` apaga com backspace até a primeira diferença e digita a substituição; `"morph"` move os tokens sobreviventes e faz transição cruzada do texto adicionado ou removido.
+- `edit` tem duração padrão de `0s`; `patch` tem duração padrão de `300ms` com `ease="spring"`.
 
 ## Selecionar um intervalo
 
@@ -120,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` precisa de um seletor e de uma correspondência única. `ranges` retorna todas as correspondências,
-possivelmente vazio; `occurrence` só está disponível em `range`.
+`range` exige uma correspondência única (`occurrence` desambigua); `ranges` retorna todas as correspondências. Linhas, colunas, caracteres e ocorrências começam em 1 (`end_line` é inclusivo). Consulte os intervalos novamente após aplicar um `patch`.
 
-| Seletor | Significado |
+| Seletor | Correspondências |
 | --- | --- |
-| `name="WorkQueue.push"` | Nome de declaração qualificado; um nome simples único também funciona. |
-| `level=2` | Profundidade sintática. |
-| `line=24, end_line=28` | Intervalo de linhas do código-fonte. |
-| `line=24, column=8, length=5` | Texto dentro de uma linha do código-fonte. |
-| `character=120, length=8` | Texto em um deslocamento global de caracteres. |
-| `regex="return [0-9]+", occurrence=2` | Uma correspondência de regex; use strings raw para chaves em regex. |
-| `within=code.range(name="WorkQueue")` | Restringe outro seletor a este intervalo. |
-
-Linhas, colunas, caracteres e ocorrências começam em 1. O seletor `end_line`
-inclui essa linha; os pontos finais de `CodeRange` retornados são exclusivos.
-Intervalos vinculados pertencem a uma visualização/revisão. Consulte novamente após um patch; cadeias
-embutidas são resolvidas quando sua animação é posicionada.
+| `name="WorkQueue.push"` | Declaração por nome qualificado ou nome simples único. |
+| `level=2` | Profundidade na árvore sintática. |
+| `line=24, end_line=28` | Intervalo inclusivo de linhas. |
+| `line=24, column=8, length=5` | Trecho dentro de uma linha. |
+| `character=120, length=8` | Deslocamento global de caracteres e comprimento. |
+| `regex=r"return [0-9]+", occurrence=2` | Correspondência de expressão regular. |
+| `within=code.range(name="WorkQueue")` | Restringe outro seletor a um intervalo externo. |
 
 ## Dobrar e estilizar
 
@@ -164,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-A primeira dobra e desdobra usam `"collapse"` e `"expand"` por padrão. A altura
-visível do corpo muda à medida que as linhas abaixo se movem. O segundo par usa `"fade"`
-para fazer transição cruzada entre os layouts. Experimente `alternate = "morph"` para mover o texto sobrevivente e
-aplicar fade às partes alteradas.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-As dobras afetam um escopo de forma independente. Uma seleção por linha ou regex escolhe seu
-escopo continente mais interno. As mesmas opções de animação funcionam com
-`code.fold(range=selection)` e `code.unfold(range=selection)`.
-
-`CodeStyle` aceita fill, background, opacity, bold, italic, underline e
-strike; `CodeTheme` aplica regras de captura nomeadas e `CodeSpan` sobrescreve
-intervalos explícitos de código-fonte. Spans posteriores prevalecem. `code.select()` limpa a seleção;
-`code.style(spans=[])` limpa as sobrescritas de span.
-
-Defina `selection` em `CodeTheme` para controlar a cor e o alfa do destaque,
-e `selection_radius` para controlar o raio dos cantos. Use
-`code.style(theme=..., duration=...)` para animar qualquer uma das alterações enquanto um intervalo
-estiver selecionado. Defina `inactive_opacity=1` para manter o código ao redor com opacidade total.
-
-Números de linha e indicadores de escopo ficam ocultos por padrão. Anime-os com
-`code.style(line_numbers=true, scope_indicators=true)`. As setas de escopo giram
-com a dobra. Uma propriedade controlada por sinal deve ser alterada por meio de sua entrada,
-em vez de um segundo gravador de estilo/patch.
-
-Linguagens incluídas: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
-Bash, TOML, YAML, SQL e texto simples. Código exibido inválido permanece visível
-com diagnósticos de sintaxe.
+- `fold` e `unfold` têm duração padrão de `100ms` (atuando no escopo mais interno que contém `selection`).
+- `CodeStyle` define `fill`, `background`, `opacity`, `bold`, `italic`, `underline` e `strike`; `CodeTheme` configura regras de captura, cor `selection`, `selection_radius` e `inactive_opacity`; `CodeSpan` sobrescreve intervalos explícitos.
+- `code.select()` limpa os destaques; `code.style(spans=[])` limpa as sobrescritas de span.

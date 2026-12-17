@@ -75,7 +75,7 @@ let values = [1, 2, 3].map(operations.shift)
 values
 ```
 
-تُؤخذ عيّنة من الوسائط العادية المربوطة عند إنشاء الدالة الجزئية، بينما تبقى معاملات `sig` المربوطة حية. يمكن تمرير الدوال الجزئية كوسائط، أو إرجاعها، أو تخزينها في السجلات أو القوائم، أو تمريرها إلى [دوال GPU](#gpu-functions).
+تُؤخذ عيّنة من الوسائط العادية المربوطة عند إنشاء الدالة الجزئية، بينما تبقى معاملات `sig` المربوطة حية. يمكن تمرير الدوال الجزئية كوسائط، أو إرجاعها، أو تخزينها في السجلات أو القوائم، أو تمريرها إلى [مظلّلات GPU](graphics/shaders.md).
 
 ## بنود الدوال المحروسة
 
@@ -105,81 +105,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 اكتب تعليقات توثيقية منفصلة فوق بنود التحميل الزائد لوصف كل بند.
-
-## دوال GPU
-
-يمكن لأي دالة Ebi تأخذ `ctx: ShaderContext` وتُرجع `Color` أن تعمل على GPU لكل وحدة نسيج (Texel) عبر `ShaderTexture` أو `Material.shader`. استخدم [التطبيق الجزئي](#partial-application) لربط المتغيرات الموحّدة (Uniforms) ومعاملات `sig` الحية بالاسم:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` والمجموعة الفرعية المدعومة
-
-- توفّر `ctx.u` و`ctx.v` و`ctx.uv` إحداثيات مُطبَّعة تبدأ من الزاوية العلوية اليسرى.
-- توفّر `ctx.resolution` حجم الخامة بالبكسل، وتمثّل `ctx.aspect` نسبة العرض إلى الارتفاع، وتوفّر `ctx.dpi` قيمة DPI لمنفذ العرض.
-- تبقى الوسائط المربوطة خاضعة للتحقق من الأنواع؛ وتُؤخذ عيّنة من معاملات `sig` المربوطة في كل إطار لتحديث خامة GPU تلقائيًا.
-- احذف `size` في `ShaderTexture` لمطابقة أبعاد البكسل لإطار `Image`، أو مرّر `size` لإنشاء [خامة (Texture)](types/textures.md) بدقة ثابتة.
-- أنواع المدخلات المربوطة المدعومة: `Number` بدون وحدة، و`Bool`، و`Color`، والقوائم العددية ذات الحجم الثابت.
-- تراكيب الجسم المدعومة: العمليات الحسابية، والمقارنات، و`let`، و`if`، و`return`، وفهرسة القوائم الثابتة، و`Rgb`، وقيم `Color` الحرفية، وقراءة قنوات RGB، والدوال الرياضية المدعومة، والاستدعاءات المباشرة للدوال المساعدة النقية. يستخدم التقييم على GPU أعدادًا عشرية بدقة 32 بت؛ أرجِع قنوات لون مُطبَّعة ومحدودة.
-
-### العمليات الحسابية على CPU وGPU
-
-تتشارك شيفرات Ebi العادية ومظلّلات الخامات والمواد والرؤوس والأجزاء (Fragment) العمليات القياسية والمتجهة. تشمل العمليات القياسية `fract` و`lerp` و`smoothstep` و`clamp` والدوال المثلثية. وتشمل العمليات المتجهة `dot` و`norm` و`normalize` و`cross`. استخدم قوائم ثابتة الطول من رقمين إلى أربعة أرقام لمتجهات المظلّل، وثلاثة أرقام للدالة `cross`. يؤدي تطبيع متجه صفري إلى إرجاع الصفر.
-
-تأخذ كلتا دالتي ضجيج التدرج قائمة ثنائية العناصر `List<Number, 2>` وتُرجعان `[value, dx, dy]`، حيث `dx` و`dy` هما المشتقتان الجزئيتان التحليليتان بالنسبة إلى إحداثيات الإدخال. استخدمهما في شيفرة Ebi العادية وفي مظلّلات الرؤوس والأجزاء للشبكات.
-
-| الدالة | الشبكة والاستيفاء |
-| --- | --- |
-| `perlin_noise([x, y])` | ضجيج Perlin المحسّن مع استيفاء خماسي على شبكة مربعة. |
-| `simplex_noise([x, y])` | ضجيج التدرج Simplex مع تضاؤل شعاعي على شبكة مثلثية. |
-
-### تصدير WGSL
-
-تُرجع الدالة `shader_wgsl(shader = ripple_shader)` شيفرة الحوسبة WGSL المولّدة دون تشغيل تمريرة GPU. يربط مضيف WebGPU خامة تخزين RGBA8 عند المجموعة 0 والارتباط 0 ويرسلها في مجموعات عمل 8×8. أما الارتباط 1 فهو مخزن مؤقت للقراءة فقط من أعداد عشرية 32 بت مكدّسة يبدأ بقيمة DPI متبوعة بالوسائط المربوطة عند الإزاحات المسماة في الشيفرة المولّدة (يستخدم `Bool` القيمتين 0/1؛ ويستخدم `Color` قنوات sRGBA مستقيمة).

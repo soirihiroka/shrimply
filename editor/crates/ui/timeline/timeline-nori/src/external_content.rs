@@ -214,7 +214,7 @@ impl crate::scene::Scene {
             ClipboardContent::Files { paths, owned } => {
                 let placement = self.check_paste(paste)?;
                 let destination =
-                    crate::import_queue::destination(&self.project.borrow(), placement)?;
+                    crate::import_queue::destination(&self.project.borrow(), placement);
                 self.enqueue_files(paths, owned, destination).map(Some)
             }
         }
@@ -233,7 +233,10 @@ impl crate::scene::Scene {
         if point.is_some_and(|point| !self.drop_surface_target(point)) {
             return Err("files cannot be inserted at this timeline position".into());
         }
-        crate::import_queue::destination(&self.project.borrow(), self.external_placement(point))
+        Ok(crate::import_queue::destination(
+            &self.project.borrow(),
+            self.external_placement(point),
+        ))
     }
 
     fn enqueue_files(

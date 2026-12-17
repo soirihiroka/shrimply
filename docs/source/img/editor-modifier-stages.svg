@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="252" viewBox="0 0 1200 252" role="img" aria-labelledby="title desc" font-family="Adwaita Sans, Inter, Arial, sans-serif">
+  <title id="title">Making a soft background from a sunset</title>
+  <desc id="desc">Color correction warms the original shot. Crop frames the sun in a square. Gaussian blur softens the mountain ridges.</desc>
+  <style>
+    svg { color-scheme: light dark; }
+    #raw { filter: saturate(35%) contrast(72%); }
+    #arrow { stroke: light-dark(#1a5fb4, #99c1f1); }
+    .frames { filter: drop-shadow(0 4px 6px rgb(0 0 6 / 18%)); }
+  </style>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#51488e"/>
+      <stop offset=".62" stop-color="#fa9275"/>
+      <stop offset="1" stop-color="#ffda89"/>
+    </linearGradient>
+    <g id="landscape">
+      <rect width="288" height="162" fill="url(#sky)"/>
+      <circle cx="180" cy="61" r="28" fill="#ffe6a1"/>
+      <path fill="#a55770" d="M0 75 26 60 44 46 57 51 76 68 90 71 119 90 150 97 194 105H0Z"/>
+      <path fill="#633e72" d="M0 85Q44 103 91 104L132 96 158 86 190 82 230 61 242 59 263 46 288 60V162H0Z"/>
+      <path fill="#352e59" d="M0 62 34 77 46 79 72 95Q93 100 121 112L171 123 288 92V162H0Z"/>
+      <path fill="#181c39" d="M0 145Q42 141 85 127L137 119Q180 120 222 103L250 98 288 80V162H0Z"/>
+    </g>
+    <clipPath id="square"><rect width="162" height="162"/></clipPath>
+    <g id="crop" clip-path="url(#square)">
+      <use xlink:href="#landscape" x="-99"/>
+    </g>
+    <filter id="blur" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="5" edgeMode="duplicate"/>
+    </filter>
+    <path id="arrow" d="M0 81H40m-10-10 10 10-10 10" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  <g class="frames" transform="translate(0 26)">
+    <use id="raw" xlink:href="#landscape" x="30"/>
+    <use xlink:href="#arrow" x="338"/>
+    <use xlink:href="#landscape" x="398"/>
+    <use xlink:href="#arrow" x="706"/>
+    <use xlink:href="#crop" x="766"/>
+    <use xlink:href="#arrow" x="948"/>
+    <g transform="translate(1008)" clip-path="url(#square)">
+      <use xlink:href="#crop" filter="url(#blur)"/>
+    </g>
+  </g>
+  <g fill="CanvasText" font-size="27" font-weight="600" text-anchor="middle">
+    <text x="174" y="229">Raw</text>
+    <text x="542" y="229">Color correction</text>
+    <text x="847" y="229">Crop</text>
+    <text x="1089" y="229">Gaussian blur</text>
+  </g>
+</svg>

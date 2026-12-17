@@ -1,156 +1,66 @@
-# Modifica
+# Area di lavoro
 
-Crea un progetto, impostane le dimensioni dell'area di disegno e la frequenza fotogrammi,
-quindi aggiungi i media nella sequenza.
+Crea un progetto, impostane le dimensioni dell'area di disegno e la frequenza
+fotogrammi, e lavora su quattro pannelli: l'Ispettore a sinistra, l'Anteprima al
+centro, gli Strumenti di misura (Scopes) a destra e la Sequenza in basso.
 
-## Area di lavoro
+![Area di lavoro di Shrimply con il menu Sequenza a sinistra del righello temporale e il Monitor audio a destra](../img/editor-workspace-scopes.svg)
 
-L'**anteprima** mostra il montaggio. La **sequenza** dispone le clip. Seleziona una clip
-per modificarne le impostazioni nell'**ispettore**.
+## Controlli della barra superiore
 
-## Tracce
+- Mostra o nascondi l'Ispettore a sinistra (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>),
+  la Sequenza in basso (<kbd>Ctrl+2</kbd> / <kbd>⌘2</kbd>) e il pannello Scopes
+  a destra dai tre pulsanti dei pannelli nella barra superiore.
+- Fai clic sul nome del progetto per rinominarlo, sull'icona dei cursori per le
+  Impostazioni progetto (Impostazioni, Info e Cronologia), su **Esporta**
+  (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) per eseguire il rendering, oppure
+  sull'icona del menu per le **Impostazioni** dell'applicazione
+  (<kbd>Ctrl+,</kbd> / <kbd>⌘,</kbd>) e le **Scorciatoie** (<kbd>Ctrl+?</kbd> /
+  <kbd>⌘?</kbd>).
 
-| Traccia | Contenuto |
-| --- | --- |
-| Video | Filmati, immagini, testo ed elementi visivi generati. Le tracce superiori vengono disegnate sopra quelle inferiori. |
-| Audio | Suoni, registrazioni e parlato generato. |
-| Sottotitoli | Sottotitoli temporizzati che puoi renderizzare o [esportare separatamente](#captions-and-plain-text). |
-| Commenti | Note della sequenza escluse dall'anteprima e dall'esportazione. |
+## Ispettore, Raccolta media e Sorgente
 
-## Modifica nella sequenza
+Il pannello sinistro cambia le schede in base alla selezione corrente:
 
-- Trascina una clip per spostarla. Trascina un bordo per rifilarla.
-- Premi <kbd>S</kbd> per dividere alla testina di riproduzione o <kbd>Q</kbd> per eseguire una rifilatura a cascata.
-- Usa **Raggruppa** per spostare insieme clip correlate o **Comprimi sequenza** per
-  nidificarle nella sequenza.
-
-## Media e formati supportati
-
-Sposta la testina di riproduzione sull'istante di inizio desiderato, seleziona la traccia
-di destinazione e fai clic su <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/value-increase-symbolic.svg" alt="Aggiungi"> **Aggiungi**
-nei controlli di quella traccia per scegliere
-<img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/document-open-symbolic.svg" alt="Importa"> **Importa media…**
-o **Importa sottotitoli…**, oppure trascina i file direttamente nella sequenza. Se sono
-selezionate più tracce di quel tipo, il file viene inserito su tutte.
-
-I file video e audio possono essere importati solo su tracce video o audio. I file WebVTT
-possono essere importati solo su tracce di sottotitoli. Le importazioni MKV e WebM richiedono
-conferma prima di effettuare il remuxing senza perdita in MP4 nella directory del file sorgente.
-Un file MP4 esistente non viene mai sovrascritto. La sequenza utilizza il nuovo MP4 e, dopo
-un'importazione riuscita, una finestra di dialogo offre la possibilità di mantenere o eliminare
-l'originale (il mantenimento è l'impostazione predefinita; l'annullamento o il fallimento non
-lo elimina mai).
-
-### Formati supportati
-
-| Tipo | Formati |
-| --- | --- |
-| Contenitori video per la sequenza | MP4 e MOV |
-| Input video che richiedono remuxing | MKV e WebM. Shrimply copia i flussi compressi in un MP4 e inserisce quel file. L'importazione fallisce in caso di codec incompatibili, allegati o dati supplementari dei pacchetti come la trasparenza VP9 WebM. |
-| Codec video | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 e altri codec supportati dal decodificatore hardware FFmpeg del backend GPU attivo |
-| Camera RAW (componente aggiuntivo opzionale) | Blackmagic RAW (`.braw`) e RED (`.r3d`) tramite [Codec non liberi](integrations/nonfree-codecs.md) |
-| Immagini e documenti | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG e PDF |
-| Audio | AAC, AIFF, ALAC, FLAC, M4A, MP3, Ogg, Opus e WAV |
-| Sottotitoli | WebVTT |
-| Immagini a livelli | PSD e Krita |
-| Contenuti 3D | OBJ, GLB e PLY |
-| Scene esterne e procedurali | [Blender](integrations/blender.md), [Manim](integrations/manim.md) ed [Ebi](#ebi-clips) |
-
-La riproduzione e la decodifica video richiedono una GPU supportata. Consulta i
-[requisiti di piattaforma](install.md). Per convertire sequenze esistenti da altri
-editor, consulta [Importa](import.md).
-
-### Clip Ebi
-
-Trascina un file `.ebi` su una traccia video (è accettata anche la vecchia estensione `.sanim`).
-Il salvataggio dello script, di un modulo importato o di un file di dati aggiorna la clip.
-Estendi la clip se l'animazione diventa più lunga. I valori esposti con
-[`reflect(...)`](../ebi/variables.md#reflected-inputs) compaiono nell'ispettore.
-
-Nella CLI, usa `shrimply ebi get --help` e
-`shrimply ebi set --help` per ispezionare o modificare i parametri riflessi.
-
-### Crea e registra media
-
-- **Crea media:** usa **Aggiungi** in un punto vuoto di una traccia. I nuovi elementi si fermano
-  prima della clip successiva. La sintesi vocale e la generazione video richiedono un
-  [server di calcolo](../compute-server/install.md).
-- **Registrazione schermo:** su una traccia video, apre il selettore di acquisizione del sistema
-  e si ferma prima della clip successiva su quella traccia.
-- **Microfono:** su una traccia audio, registra dall'ingresso predefinito.
-
-La riproduzione avanza durante la registrazione e la clip registrata inizia dalla posizione
-originale della testina di riproduzione.
-
-## Modificatori, fotogrammi chiave e transizioni
-
-I modificatori vengono eseguiti dall'alto verso il basso. Seleziona una clip per vedere i
-modificatori disponibili nell'ispettore. Usa **Incolla modificatori** per riutilizzare uno
-stack copiato su un'altra clip.
-
-- **Fotogrammi chiave e animazione:** aggiungi un fotogramma chiave alla testina di riproduzione,
-  quindi usa il grafico dei fotogrammi chiave per regolare tempistiche e interpolazione. Usa le
-  [espressioni delle proprietà](../ebi/expressions.md) per l'animazione procedurale.
-- **Riproduzione:** usa **Opzioni → Riproduzione → Frequenza fotogrammi** per limitare la
-  frequenza di aggiornamento di una clip visiva e delle relative proprietà animate con fotogrammi
-  chiave. Scegli **Nativa** per la cadenza abituale della sorgente. Il limite si applica in
-  anteprima ed esportazione e il grafico dei fotogrammi chiave mantiene la propria temporizzazione
-  nella sequenza. Il pannello Riproduzione offre anche velocità e ripetizione dove supportate.
-- **Modificatori video:** i modificatori vettoriali operano sui tracciati e i modificatori raster
-  operano sui pixel. Un modificatore che converte tra i due tipi modifica quali modificatori
-  possono seguirlo.
-- **Transizioni:** trascina verso l'interno dall'angolo **in alto a sinistra** o **in alto a destra**
-  di una clip video o audio per aggiungere una dissolvenza in entrata o in uscita e trascina la
-  maniglia interna per ridimensionarla. Per aggiungere una transizione tra due clip, fai clic
-  sulla **parte superiore del taglio** dove due clip si toccano sulla stessa traccia (rimuovi
-  prima le dissolvenze sui singoli bordi), trascina una delle maniglie esterne per ridimensionarla
-  oppure fai clic su di essa per modificarne le impostazioni nell'ispettore.
-
-## Esporta
-
-<span id="export-types"></span>
-
-### Video e animazione
-
-| Codec video | Tipi di file | Codificatori hardware | Trasparenza |
-| --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), VA-API (AMD e Intel su Linux), VideoToolbox (macOS), MediaCodec (Android) | No |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows) | No |
-| VP8 | MKV, WebM, AVI | Solo CPU | MKV e WebM |
-| VP9 | MP4, MKV, WebM, AVI | Solo CPU | MKV e WebM |
-| ProRes | MOV, MKV, AVI | Solo CPU | Profili 4444 e 4444 XQ |
-| PNG | MOV, MKV, AVI | Solo CPU | Sì |
-| QuickTime Animation | MOV | Solo CPU | Sì |
-| FFV1 | MP4, MOV, MKV, AVI | Solo CPU | Sì |
-| Animated PNG | APNG | Solo CPU | Sì |
-| GIF | GIF | Solo CPU | Alfa dello sfondo inferiore a 128 |
-
-La disponibilità dei codificatori dipende dalla build e dal dispositivo. H.264, H.265 e AV1
-dispongono anche di codificatori software. Android può usare i codificatori software MediaCodec
-per H.264 e H.265 quando il dispositivo li fornisce.
-
-### Audio
-
-| Codec audio | File audio autonomi | Contenitori video |
+| Selezione | Schede mostrate | Scopo |
 | --- | --- | --- |
-| Shrimply AAC, AAC (FFmpeg) | Nessuno | MP4, MOV, MKV, AVI |
-| AudioToolbox AAC (macOS) | Nessuno | MP4, MOV, MKV |
-| Opus | Opus, Ogg | MP4, MKV, WebM |
-| PCM (16 bit) | WAV | MP4, MOV, MKV, AVI |
-| FLAC | FLAC, Ogg | MKV, AVI |
-| MP3 | MP3 | MKV, AVI |
-| Vorbis | Ogg | MKV, WebM |
+| Nessuna selezione | Raccolta media | Cerca file di progetto, fai clic su **+** (Importa file… o Nuovo file Ebi), trascina risorse sulle tracce e gestisci la sincronizzazione con il [Server di progetto](../servers/project-server.md). |
+| Clip video o audio | Effetto, Sorgente | Regola riproduzione, trasformazioni e [modificatori](effects.md) in Effetto, oppure scorri il file sorgente non rifilato sul proprio orologio in Sorgente senza spostare la testina di riproduzione della sequenza. Fai clic su Info (ⓘ) per i dettagli dei flussi. |
+| [Clip Ebi](media.md#ebi-clips) | Effetto, Sorgente (Sorgente / Anteprima) | Effetto mostra gli ingressi [`reflect(...)`](../ebi/variables.md#reflected-inputs) e le connessioni Signals; Sorgente alterna tra l'editor di codice Ebi integrato e un'anteprima isolata della scena. |
+| [Clip sottotitoli](media.md#captions) | Testo, Effetto, Sorgente | Modifica testo e direzione di scrittura in Testo, oppure abilita le sovrascritture di Layout e Aspetto in Effetto. |
+| [Transizione](transitions.md) | Effetto, Sorgente | Scegli tipo di transizione e curva in Effetto, oppure riproduci una dimostrazione A/B in Sorgente. |
+| Traccia o Commento | Traccia / Ispeziona, o Commento | Attiva o disattiva tracce, imposta la lingua della traccia sottotitoli o modifica note sulla sequenza. |
 
-### Sottotitoli e testo semplice
+## Barra degli strumenti di anteprima
 
-| Formato o opzione | Output |
-| --- | --- |
-| **YTT** | Stile YouTube, posizionamento, testo ruby e intervalli temporizzati. |
-| **ASS** | Stile, posizionamento, rotazione e apparizioni temporizzate. Il testo verticale diventa orizzontale. |
-| **WebVTT** | Enfasi, testo ruby, temporizzazione interna al cue, CSS supportato e posizionamento. Il testo ruotato diventa orizzontale. |
-| **SRT** | Testo ed enfasi. Il testo ruby diventa `base (annotation)`. |
-| **TXT** | Testo dei sottotitoli con interruzioni di riga e righe vuote tra un sottotitolo e l'altro. |
-| **Tracce** | Unisci le tracce abilitate oppure esporta un file per traccia come `name-track-N.extension`. I sottotitoli vuoti vengono saltati. |
+Lungo il bordo sinistro dell'area di Anteprima:
 
-<span id="command-line-rendering"></span>
-Per il rendering headless da terminale, consulta [CLI](cli.md#render-a-project).
+- Fai clic sul numero di FPS in tempo reale per aprire l'ispettore delle
+  prestazioni (tempi dei fotogrammi, Pulisci e Copia JSON).
+- Attiva o disattiva le guide dell'area sicura e di allineamento (scorri per
+  eseguire lo zoom dell'area di disegno, trascina con il tasto centrale per
+  spostare la vista, clic centrale per adattare).
+- Quando un [Server di inferenza](../servers/compute-server.md) fornisce OCR,
+  metti in pausa la riproduzione e fai clic su Selezione testo per evidenziare e
+  copiare testo direttamente dal fotogramma video renderizzato.
+- La selezione di una [clip di disegno](effects.md#paint-clips-and-tools)
+  aggiunge gli strumenti di disegno vettoriale e onion-skin alla stessa barra.
+
+## Scopes e Monitor audio
+
+Scopes è il pannello di analisi a destra, separato dall'Ispettore. Mettere a
+fuoco una clip passa automaticamente Scopes alla vista predefinita per quel tipo
+di clip, e il menu in alto consente di scegliere un'altra modalità in qualsiasi
+momento:
+
+| Clip selezionata | Modalità predefinita | Modalità disponibili nel menu a discesa |
+| --- | --- | --- |
+| Clip video o nessuna selezione | Forma d'onda | Forma d'onda e RGB Parade (strumenti colore GPU in tempo reale del fotogramma composito). |
+| Clip audio | Spettrogramma | Spettrogramma, Spettro di frequenza, Forma d'onda stereo (Sinistra e Destra), Forma d'onda e RGB Parade. |
+| Clip Ebi | Albero degli elementi Ebi | Albero degli elementi in tempo reale sopra e proprietà di stile/layout calcolate sotto, con pulsante di selezione elementi sull'area di disegno (oltre a Forma d'onda e RGB Parade). |
+
+### Misuratore di livello audio in tempo reale
+
+Fai clic destro sull'intestazione a sinistra del righello temporale per aprire il
+menu Sequenza. Attiva **Mostra monitor audio** per visualizzare i livelli di
+picco stereo in dB sul bordo destro della sequenza.

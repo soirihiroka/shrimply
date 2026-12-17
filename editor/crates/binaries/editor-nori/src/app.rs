@@ -140,6 +140,7 @@ pub enum Action {
     Seek(Player),
     FileProperties(usize),
     ProjectSettings,
+    SequenceBack,
     MediaFile(usize),
     Property(usize, usize),
     Animation(usize, shrimply_inspector_core::control::TimelineToggle),
@@ -332,8 +333,13 @@ enum Command {
     Download(web_sys::File),
     ShowFolder(PathBuf),
     ClearSpeechAudio(Rc<Property>),
+    NewSequence,
+    CreateSequence {
+        from_selection: bool,
+    },
+    OpenSequence(uuid::Uuid),
+    RemoveBin(shrimply_project_document::project::BinItem, Option<u64>),
     DeleteTracks,
-    DeleteFoldedTrack,
     ChooseExport,
     CancelExport,
     DeleteProject(crate::cross_ui::launcher::ProjectEntry),
@@ -412,8 +418,8 @@ impl Choice {
             self.action,
             Command::ConfirmDeleteProject(_)
                 | Command::ReplaceFile(..)
+                | Command::RemoveBin(..)
                 | Command::DeleteTracks
-                | Command::DeleteFoldedTrack
         )
     }
 

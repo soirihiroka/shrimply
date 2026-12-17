@@ -1,6 +1,6 @@
 # DataFrame dan SQL
 
-Ebi memungkinkan Anda mengubah daftar rekaman bertipe dengan operasi kolom `DataFrame` maupun SQL tertanam melalui `query<T>`. Keduanya menghasilkan data bertipe yang siap untuk [Bagan](../elements/charts.md).
+Ebi memungkinkan Anda mengubah daftar rekaman bertipe dengan operasi kolom `DataFrame` maupun SQL tertanam melalui `query<T>`. Keduanya menghasilkan data bertipe yang siap untuk [Bagan dan Plot](../charts.md).
 
 ## DataFrame
 
@@ -17,7 +17,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Ubah **Minimum Frame** untuk menyesuaikan batasannya. Panggil `.to_list()` saat Anda memerlukan baris atau kolom kembali sebagai `List` bertipe.
+Panggil `.to_list()` saat Anda memerlukan baris atau kolom kembali sebagai `List` bertipe.
 
 ### Operasi baris dan kolom
 
@@ -55,4 +55,4 @@ query<Caption>(
 )
 ```
 
-Ubah **Minimum Kata** untuk menyaring baris hasil. Gunakan `{value}` di dalam string SQL untuk mengikat parameter secara aman, atau `SqlIdent(name)` untuk mengutip pengidentifikasi dinamis. `query<Caption>` memvalidasi bahwa kolom yang dikembalikan cocok dengan `Caption`. Gunakan `Option<T>` untuk kolom yang dapat bernilai null (*nullable*) dan `ORDER BY` kapan pun urutan baris penting.
+Gunakan `{value}` di dalam string SQL untuk mengikat parameter secara aman, atau `SqlIdent(name)` untuk mengutip pengidentifikasi dinamis. `query<Caption>` memvalidasi bahwa kolom yang dikembalikan cocok dengan `Caption`. Gunakan `Option<T>` untuk kolom yang dapat bernilai null (*nullable*) dan `ORDER BY` kapan pun urutan baris penting.

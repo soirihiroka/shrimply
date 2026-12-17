@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{TrackAddress, TrackMut};
+use crate::project::TrackAddress;
 use shrimply_timeline_edit::edit::{ResizeMode, resize_audio, resize_video};
 
 pub trait TimelineItem: Clone + TimeSlice {
@@ -33,17 +33,12 @@ pub trait TimelineTrack: Default {
 pub(crate) trait MediaTrack: TimelineTrack {
     const PREFER_SOURCE_TRACK: bool;
 
-    fn wrap_item(item: Self::Item) -> ProjectItem;
-    fn to_next_duration(item: &Self::Item) -> Option<Time>;
     fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]>;
-    fn folded_tracks(sequence: &FoldedSequence) -> &[Self];
-    fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self>;
     fn folded_reference(item: &Self::Item) -> Option<SequenceReference>;
-    fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference>;
+    fn folded_reference_mut(item: &mut Self::Item) -> Option<(&mut SequenceReference, &mut Time)>;
     fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>);
     fn is_obscured(tracks: &[Self], track_index: usize, start: Time, end: Time) -> bool;
     fn make_track_address(sequence_path: Vec<Uuid>, track_id: Uuid) -> TrackAddress;
-    fn make_item_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress;
 }
 
 macro_rules! impl_timeline_item {
@@ -116,7 +111,6 @@ macro_rules! impl_media_track {
         prefer_source: $prefer:expr,
         variant: $Variant:ident,
         tracks_for_path: $path_fn:ident,
-        folded_field: $folded:ident,
         ref_field: $ref_field:ident,
         ref_variant: $RefEnum:ident,
         obscured: $obscured:expr
@@ -124,20 +118,8 @@ macro_rules! impl_media_track {
         impl MediaTrack for $Track {
             const PREFER_SOURCE_TRACK: bool = $prefer;
 
-            fn wrap_item(item: Self::Item) -> ProjectItem {
-                ProjectItem::$Variant(Box::new(item))
-            }
-            fn to_next_duration(item: &Self::Item) -> Option<Time> {
-                item.transitions.to_next.as_ref().map(|t| t.duration)
-            }
             fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]> {
                 project.$path_fn(path)
-            }
-            fn folded_tracks(sequence: &FoldedSequence) -> &[Self] {
-                &sequence.$folded
-            }
-            fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
-                &mut sequence.$folded
             }
             fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
                 match item.$ref_field {
@@ -145,9 +127,11 @@ macro_rules! impl_media_track {
                     _ => None,
                 }
             }
-            fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference> {
+            fn folded_reference_mut(
+                item: &mut Self::Item,
+            ) -> Option<(&mut SequenceReference, &mut Time)> {
                 match &mut item.$ref_field {
-                    $RefEnum::FoldedSequence(r) => Some(r),
+                    $RefEnum::FoldedSequence(r) => Some((r, &mut item.source_duration)),
                     _ => None,
                 }
             }
@@ -166,17 +150,6 @@ macro_rules! impl_media_track {
                 TrackAddress::$Variant {
                     sequence_path,
                     track_id,
-                }
-            }
-            fn make_item_address(
-                sequence_path: Vec<Uuid>,
-                track_id: Uuid,
-                item_id: Uuid,
-            ) -> ItemAddress {
-                ItemAddress::$Variant {
-                    sequence_path,
-                    track_id,
-                    item_id,
                 }
             }
         }
@@ -206,7 +179,6 @@ impl_media_track!(
     prefer_source: false,
     variant: Video,
     tracks_for_path: video_tracks_for_path,
-    folded_field: video_tracks,
     ref_field: content,
     ref_variant: VideoItemContent,
     obscured: visual_track_is_obscured
@@ -216,34 +188,10 @@ impl_media_track!(
     prefer_source: true,
     variant: Audio,
     tracks_for_path: audio_tracks_for_path,
-    folded_field: audio_tracks,
     ref_field: source,
     ref_variant: AudioSource,
     obscured: |_: &[AudioTrack], _, _, _| false
 );
-
-/// Convert a timeline `[start, end]` range to frame-snapped, sorted sequence coordinates.
-pub(crate) fn sequence_range(
-    project: &Project,
-    kind: ItemKind,
-    path: &[Uuid],
-    start: Time,
-    end: Time,
-) -> Option<(Time, Time)> {
-    let step = project.frame_step();
-    let a = project
-        .timeline_time_to_sequence_path(kind, path, start)?
-        .snapped(step);
-    let b = project
-        .timeline_time_to_sequence_path(kind, path, end)?
-        .snapped(step);
-    let (lo, hi) = (a.min(b), a.max(b));
-    (lo < hi).then_some((lo, hi))
-}
-
-pub(crate) fn overwrite_track_mut(track: TrackMut<'_>, start: Time, end: Time) {
-    dispatch_track_mut!(track, |items| overwrite_items(items, start, end));
-}
 
 pub fn overwrite_items<T: TimelineItem>(items: &mut Vec<T>, start: Time, end: Time) {
     let mut index = 0;

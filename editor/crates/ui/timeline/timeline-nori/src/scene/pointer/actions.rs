@@ -68,9 +68,16 @@ pub(super) fn begin_pointer_action(
     {
         DragMode::SliderMove
     } else if double_click
-        && let Some(path) = crate::folded_sequence::hit_folded_item(project, view, x, y)
+        && tools.cursor == CursorTool::Pointer
+        && let Some(key) = hit_item_at(project, view, x, y)
+        && let Some(address) = selection_state::item_address(project, key)
+        && let Some(target) = items::sequence_target(
+            project,
+            &address,
+            player_state::current_time(&runtime.player),
+        )
     {
-        runtime.pending.sequence_toggle = Some(path);
+        runtime.pending.open_sequence = Some(target);
         DragMode::None
     } else if let Some(id) = runtime.controls.hovered {
         let response = runtime
@@ -97,42 +104,6 @@ pub(super) fn begin_pointer_action(
         if runtime.drags.transition.is_active() {
             runtime.pending.pause_playback = true;
             DragMode::Transition
-        } else {
-            DragMode::None
-        }
-    } else if let Some(hit) = crate::folded_sequence::hit_projected_item(project, view, x, y) {
-        let drag_kind = match projected_resize_edge(view, hit.start, hit.end, x) {
-            Some(ItemEdge::Start) => crate::folded_sequence::FoldedDragKind::ResizeStart,
-            Some(ItemEdge::End) => crate::folded_sequence::FoldedDragKind::ResizeEnd,
-            None => crate::folded_sequence::FoldedDragKind::Move,
-        };
-        let context = SequenceTimeline::for_item(project, &hit.key)
-            .expect("projected item must have a valid operation scope");
-        if select_item_in_context(
-            &context,
-            project,
-            &runtime.selection,
-            hit.key.clone(),
-            runtime.pointer.modifiers.primary(),
-            runtime.pointer.modifiers.shift,
-        ) {
-            if tools.cursor == CursorTool::Cut {
-                begin_cut(runtime, project, hit.key, x)
-            } else {
-                runtime.drags.folded_drag = crate::folded_sequence::begin_drag(
-                    project,
-                    hit,
-                    drag_kind,
-                    x_to_time(x, view),
-                    &selection_state::selected_item_addresses(&runtime.selection, project),
-                );
-                runtime.pending.pause_playback = true;
-                if drag_kind == crate::folded_sequence::FoldedDragKind::Move {
-                    DragMode::Item
-                } else {
-                    DragMode::ResizeItem
-                }
-            }
         } else {
             DragMode::None
         }
@@ -311,7 +282,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
     if matches!(
         runtime.view.drag_mode,
         DragMode::Item | DragMode::ResizeItem
-    ) && dragging::finish(runtime, panko::DVec2::new(x, y))
+    ) && dragging::finish(runtime)
     {
         runtime.view.drag_mode = DragMode::None;
     }
@@ -320,11 +291,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
             if let Some(selection) = runtime.view.selection {
                 let project = runtime.project.borrow();
                 if runtime.view.drag_moved {
-                    let context = crate::math::track_row_at_y(selection.start_y)
-                        .and_then(|row| crate::rows::rows(&project).into_iter().nth(row))
-                        .filter(|r| r.root_key.is_none())
-                        .and_then(|r| SequenceTimeline::for_track(&project, &r.address))
-                        .unwrap_or_else(SequenceTimeline::root);
+                    let context = SequenceTimeline::root();
                     commit_rectangle_selection(&context, &project, &runtime.selection, selection);
                 } else if !selection.add_to_selection {
                     if !selection.ignore_grouping

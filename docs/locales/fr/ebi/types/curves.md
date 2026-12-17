@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Changez l’interpolation de la première clé en `"hold"`. Le point reste à sa première position jusqu’à la clé suivante. `"linear"` se déplace à vitesse constante, tandis que `"bezier"` effectue un lissage entre les clés.
 
 ## Valeurs à images clés
 
@@ -49,10 +48,7 @@ de `List` identiques.
 | `tangents` | `"auto_clamped"` (par défaut), `"auto"`, `"manual"` | Poignées automatiques avec ou sans limitation de dépassement, ou poignées manuelles. |
 | `handle_in` / `handle_out` | `{time: Duration, value: T}` optionnel | Décalages par rapport à cette clé ; le temps entrant est négatif ou nul, le temps sortant est positif ou nul. |
 
-Reflétez la `List` de clés pour l’éditer dans Shrimply. Les courbes autorisent
-de 2 à 4 096 clés, jusqu’à 256 canaux et 65 536 composantes clé/canal ; une durée
-finie est d’au plus deux heures. Les poignées doivent rester ordonnées dans
-chaque segment.
+Reflétez la `List` de clés pour modifier les images clés dans Shrimply. Les poignées tangentes doivent rester ordonnées dans chaque segment.
 
 ## Trajectoires géométriques
 

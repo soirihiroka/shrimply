@@ -1,8 +1,6 @@
 # Imagem e Vídeo
 
-Use `<Image>` para exibir bitmaps, SVGs ou
-[texturas](../types/textures.md) procedurais, e `<Video>` para sobrepor clipes de vídeo em uma
-cena. Ambos oferecem suporte a recorte arredondado, modos `fit` e `Effect`s de GPU por camada.
+Use `<Image>` para exibir bitmaps, SVGs, [texturas](../graphics/textures.md) procedurais ou [shaders de pixel 2D](../graphics/shaders.md#2d-pixel-shaders), e `<Video>` para sobrepor clipes de vídeo dentro de uma cena. Ambos oferecem suporte a recorte arredondado, modos `fit` e [efeitos `Effect` de pixel na GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) por camada.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -39,59 +37,47 @@ animate(outro, to=1.0, duration=650ms, ease="smootherstep")
 wait(300ms)
 ```
 
-[Clipe de flor do MDN](https://github.com/mdn/shared-assets/tree/main/videos) e [clipe de mamangava por Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
+[Clipe de flor da MDN](https://github.com/mdn/shared-assets/tree/main/videos) e [clipe de mamangaba por Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
 
 ## Imagem
 
-Passe uma `Texture`, um caminho de imagem local ou uma URL HTTPS para `src`. `<Image>`
-oferece suporte a todos os [formatos de bitmap decodificados por `Texture`](../types/textures.md#creating-and-loading-textures),
-bem como a caminhos e URLs de SVG.
+Passe uma `Texture`, `ShaderTexture(...)`, um caminho relativo ao arquivo `.ebi` ou uma URL HTTPS para `src`. `<Image>` aceita todos os [formatos de bitmap decodificados por `Texture`](../graphics/textures.md#creating-and-loading-textures), além de arquivos e URLs SVG.
 
-- Defina uma dimensão (`width` ou `height`) para preservar a proporção ou defina ambas
-  com `fit="cover"` para um recorte centralizado.
-- O arredondamento (`radius`, `rounded-lg`, `rounded-full`) recorta a própria imagem,
-  incluindo texturas e SVGs.
+- Defina `width` ou `height` para preservar a proporção, ou defina ambos com `fit="cover"` para um corte centralizado.
+- O arredondamento de cantos (`radius`, `rounded-lg`, `rounded-full`) recorta igualmente texturas, bitmaps e SVGs.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-Para processar pixels diretamente antes da exibição, carregue ou crie uma
-[Texture](../types/textures.md) ou renderize texturas procedurais com uma
-[função de GPU](../functions.md#gpu-functions).
+### Animar parte de um SVG
+
+Selecione o `id` de um elemento ou grupo SVG desenhável (sem `#`) usando `part="needle"` para renderizar apenas essa subárvore e `exclude="needle"` para renderizar todo o restante. Ambas as camadas preservam o viewBox do SVG, as transformações ancestrais, máscaras e recortes, e giram em torno do centro do quadro da imagem (como neste [SVG de mostrador](../../img/ebi-dial.svg)):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+Cada `<Image>` seleciona no máximo um `id` único na árvore principal de desenho (IDs dentro de `<defs>` ou IDs ausentes/duplicados falham no momento da preparação).
 
 ## Vídeo
 
-Um clipe `<Video>` começa a ser reproduzido quando sua camada aparece.
+Uma camada `<Video>` começa a reproduzir quando é montada na linha do tempo:
 
-- `offset` seleciona o instante inicial na fonte.
-- `rate` escala a velocidade de reprodução (`1` é a velocidade normal, `0.5` é metade da velocidade).
-- `loop=true` repete o clipe; com o loop desativado, o último quadro permanece congelado pelo
-  restante da camada.
-- `Video` renderiza apenas quadros de vídeo — adicione áudio separadamente no Shrimply.
-- Use um caminho relativo ao arquivo `.ebi` para clipes locais. Clipes remotos no
-  navegador exigem uma URL HTTPS com suporte a busca (seekable), CORS habilitado e `Content-Range`
-  exposto.
+- `offset` escolhe o carimbo de tempo inicial na mídia de origem.
+- `rate` ajusta a velocidade de reprodução (`1` é a velocidade normal, `0.5` é metade da velocidade).
+- `loop=true` repete continuamente; quando `false`, o último quadro permanece fixo.
+- `<Video>` renderiza apenas quadros visuais; coloque a trilha sonora em uma faixa de áudio no Shrimply.
+- Clipes remotos no navegador exigem uma URL HTTPS com suporte a busca (seekable), CORS habilitado e `Content-Range` exposto.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## Efeitos de GPU
-
-`effects` executa uma lista de efeitos de pixel de GPU em ordem após renderizar uma `Image`,
-um `Video` ou uma `Box` com suporte a `Material`. Aplique efeitos de pixel a uma camada inteira de
-[`Scene3D`](scene-3d.md) para preservar a ordenação de profundidade.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-Os efeitos disponíveis incluem `Effect.color_correction` (`exposure` em stops, `hue`
-como um ângulo, `gamma`/`saturation`/`value` com padrão `1`), `invert`,
-`posterize`, `duotone`, `threshold` e `channel_mixer`.

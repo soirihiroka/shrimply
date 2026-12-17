@@ -1,6 +1,6 @@
 # Animation
 
-Ebi ordnet Animationen zeitlich genauso an, wie eine [Box](elements/box.md) Elemente räumlich anordnet. Eine `Animation` plant ihre Kindelemente zeitlich ein. Ihre Attribute `gap`, `padding` und `margin` akzeptieren Zeitdauern wie `250ms`, während Formen für ihre Positionen weiterhin Punkte oder Prozentwerte verwenden.
+Ebi ordnet Animationen zeitlich genauso an, wie eine [Box](layout.md) Elemente räumlich anordnet. Eine `Animation` plant ihre Kindelemente zeitlich ein. Ihre Attribute `gap`, `padding` und `margin` akzeptieren Zeitdauern wie `250ms`, während Formen für ihre Positionen weiterhin Punkte oder Prozentwerte verwenden.
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-Das blaue und das violette Quadrat haben getrennte Bewegungs- und Rotationsaktionen. Das blaue Quadrat wippt und rotiert gleichzeitig. Das violette Quadrat steigt auf, pausiert für den `gap` plus den vorlaufenden `margin` der Drehung, dreht sich auf der Stelle und bewegt sich dann wieder nach unten. Das orangefarbene Quadrat startet bei `750ms` und das grüne Quadrat durchläuft vier kurze Zyklen. Versuche einmal, den `gap` des violetten Quadrats auf `0ms` oder den `offset` des orangefarbenen Quadrats auf `1s` zu ändern.
 
 ## Ablauf und Abstände
 
@@ -64,11 +63,22 @@ Das blaue und das violette Quadrat haben getrennte Bewegungs- und Rotationsaktio
 | `flow="parallel"` | Kindelemente laufen standardmäßig gleichzeitig. Jedes hat seine eigene Dauer. Eine automatisch bemessene Gruppe übernimmt die längste Zeitspanne im Ablauf plus ihr eigenes Padding. |
 | `flow="sequence"` | Kindelemente werden nacheinander abgespielt. Animationsanweisungen auf oberster Ebene werden ebenfalls der Reihe nach abgespielt. |
 | `gap` | Fügt Zeit zwischen benachbarten Kindelementen in einer Sequenz ein. |
+| `stagger={150ms}` | Fügt im parallelen Ablauf jedem nachfolgenden Kindelement 150ms Startverzögerung hinzu. Absolute Kindelemente behalten ihr eigenes Timing und zählen nicht zur Verzögerung. |
 | `padding`, `padding_start`, `padding_end` | Reservieren Zeit am Anfang und Ende einer Gruppe. `padding` setzt beide Seiten, und die seitenspezifischen Attribute können diesen Wert überschreiben. |
 | `margin`, `margin_start`, `margin_end` | Reservieren Zeit um ein Kindelement herum im Ablauf seines Elternelements. `margin` setzt beide Seiten. |
 | `wait(500ms)` | Fügt eine explizite Pause als Kindelement oder als Anweisung auf oberster Ebene hinzu. |
+| `wait_until("reveal", at=2s)` | Hält die aktuelle Szene bis zwei Sekunden ab dem Beginn der Ebi-Quelle an. |
 
-Verschachtle die beiden Abläufe, um unabhängige Sequenzen innerhalb einer parallelen Gruppe aufzubauen. In der Demo bilden die Auf- und Abwärtsbewegung des blauen Quadrats eine Sequenz, während seine Rotation parallel dazu läuft.
+
+### Mit Sprechertext synchronisieren
+
+Verwende `wait_until` direkt im Einstiegsskript, einmal pro eindeutigem Literalnamen. Ein Cue muss frühestens am Ende der vorhergehenden Animation liegen. Die nächste Aktion beginnt beim Cue, sodass das Bearbeiten einer früheren Pause spätere Cues an ihren festgelegten Zeitpunkten belässt.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+Ziehe in Shrimply einen Namen am unteren Rand des Ebi-Clips entlang, um seinen Zeitpunkt für diesen Clip zu ändern. Die Markierung rastet an einem Projektframe ein und bleibt innerhalb der verfügbaren Pausen. Lasse los, um eine Bearbeitung zu speichern, oder mache sie rückgängig, um den alten Zeitpunkt wiederherzustellen. Clip-Trimmgriffe haben an den Rändern Vorrang. Beschriftungen erscheinen beim ursprünglichen Durchlauf auf der obersten Ebene. Du kannst den Zeitpunkt auch im Inspektor bearbeiten, auch wenn Beschriftungen zu dicht beieinander liegen, um angezeigt zu werden. Die CLI akzeptiert eine Dauer-Überschreibung wie `--set cue.reveal='"3/2s"'`.
 
 ## Abläufe in einer festen Dauer ausrichten
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | Der Standardwert. Schneidet Kindaktionen am Zeitfenster der Gruppe ab. Eine abgeschnittene Bewegung behält den Wert bei, den sie an der Grenze erreicht hat. |
 | `overflow="visible"` | Lässt Kindelemente über das Zeitfenster der Gruppe hinaus weiterlaufen, sofern keine umschließenden Zeitgrenzen dies einschränken. |
 
-Das blaue Quadrat benötigt das gesamte Zeitfenster inklusive Padding für die Auf- und Abwärtsbewegung. Der Aufstieg des violetten Quadrats beginnt in seiner Sequenz `250ms` früher, während seine Rückkehr ihren ursprünglichen Startzeitpunkt beibehält. Das orangefarbene Quadrat friert auf halbem Weg nach unten ein, sobald seine Gruppe endet. Das grüne Quadrat führt dieselbe Bewegung vollständig aus, weil seine Gruppe Überlauf zulässt.
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ Rufe diese Methoden auf einem Element oder einer Liste von Elementen auf. Eine A
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Setzt eine Position oder fügt einen Versatz hinzu. Verwende Längenangaben oder Prozentwerte. |
 | `rotate_to(angle)`, `scale_to(number)` | Rotiert oder skaliert. Eine `Box` rotiert um den Mittelpunkt ihres aufgelösten Layout-Rechtecks. |
+| `transform_to(to)` | Verwandelt eine Form in eine Zielform, wobei die Identität des Empfängers erhalten bleibt. |
+| `transform_from_copy(from)` | Animiert den Empfänger aus einer Kopie der Quelle und lässt die Quelle an Ort und Stelle. |
 | `fill_to(color)` | Ändert die Füllung. |
 | `fade_in()`, `fade_out()` | Animiert die Deckkraft. |
 | `create()`, `uncreate()` | Zeichnet oder löscht eine Vektor-Kontur. |
 | `write()`, `unwrite()` | Zeichnet eine Kontur nach und füllt sie oder löscht sie wieder. |
 | `grow_from_center()`, `shrink_to_center()` | Skaliert ein zentriertes, unrotiertes Element mit fester Größe. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Deckt ausgehend von einem Ursprung horizontal auf oder skaliert horizontal. |
-| `ripple()` | Spielt einen [Druck-Wellen-Effekt](elements/box.md#ripple-effects) auf einer Box ab. Die Standarddauer beträgt `825ms`. |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | Spielt eine vorübergehende Druckwelle über eine `Box` ab (`[0, 0]` oben links bis `[1, 1]` unten rechts; Standarddauer `825ms`). |
 
 Verwende `animate(input, to=value, duration=1s)`, um eine [veränderliche Variable](variables.md) zu ändern. Übergib `curve=`, um über [Keyframes](types/curves.md) zu animieren.
+
+### XML-Animationstags
+
+Jede Element-Animationsmethode hat außerdem ein entsprechendes großgeschriebenes Tag (wie `<MoveTo>`, `<Shift>`, `<RotateTo>`, `<ScaleTo>`, `<FadeIn>`, `<FadeOut>`, `<FillTo>`, `<Create>`, `<Write>`, `<TransformTo>` und `<Ripple>`), das `target={element}` von einer umschließenden `<Animation target={...}>`-Gruppe erbt (wie im Beispiel `duration="match_parent"` oben).
+
+### Formen transformieren
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+Übergib gleich große Listen, um mehrere Formen gemeinsam zu transformieren. Die Zuordnung folgt der Listenreihenfolge. Mit `match_shapes=true` werden zunächst identische lokale Geometrien unabhängig von Position, Drehung, Skalierung und Farbe gepaart; die übrigen Formen werden der Reihe nach gepaart.
+
+Verwende statische `Path`-Elemente oder leere `Box`-Elemente mit festen Längen und einfarbigen Füllungen. Paare offene Konturen mit offenen Konturen, geschlossene Konturen mit geschlossenen Konturen und gefüllte Formen mit gefüllten Formen. Verwende für jedes Paar dieselben Elternkoordinaten, Ausrichtung, Konturart, Umrandung, Effekte, Streckung und Einblendung. Für einen zentrierten Pfad setze beide Box-Ausrichtungen auf `Align.Center`. Belasse Padding, Clipping und Materialien auf einer umschließenden Box. Die Transformation steuert Form, Position, Drehung, Skalierung, Füllung und Deckkraft gemeinsam.
 
 ## Visuelle Prüfungen
 

@@ -1,6 +1,6 @@
 # DataFrame と SQL
 
-Ebi では、`DataFrame` の列操作または `query<T>` による埋め込み SQL を使用して、レコードの型付きリストを変換できます。どちらも[チャート](../elements/charts.md)でそのまま使用できる型付きデータを生成します。
+Ebi では、`DataFrame` の列操作または `query<T>` による埋め込み SQL を使用して、レコードの型付きリストを変換できます。どちらも[チャートとプロット](../charts.md)でそのまま使用できる型付きデータを生成します。
 
 ## DataFrame
 
@@ -17,7 +17,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-カットオフを調整するには **最小フレーム数**（Minimum Frames）を変更してください。行または列を型付きの `List` として戻す必要がある場合は、`.to_list()` を呼び出します。
+行または列を型付きの `List` として戻す必要がある場合は、`.to_list()` を呼び出します。
 
 ### 行と列の操作
 
@@ -55,4 +55,4 @@ query<Caption>(
 )
 ```
 
-結果行をフィルタリングするには **最小単語数**（Minimum Words）を変更してください。SQL 文字列内で `{value}` を使用するとパラメータを安全にバインドでき、`SqlIdent(name)` を使用すると動的な識別子をクォートできます。`query<Caption>` は返された列が `Caption` と一致することを検証します。NULL 許容列には `Option<T>` を使用し、行の順序が重要な場合は必ず `ORDER BY` を使用してください。
+SQL 文字列内で `{value}` を使用するとパラメータを安全にバインドでき、`SqlIdent(name)` を使用すると動的な識別子をクォートできます。`query<Caption>` は返された列が `Caption` と一致することを検証します。NULL 許容列には `Option<T>` を使用し、行の順序が重要な場合は必ず `ORDER BY` を使用してください。

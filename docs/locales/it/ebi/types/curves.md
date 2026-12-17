@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Cambia l'interpolazione del primo keyframe in `"hold"`. Il punto rimane nella sua prima posizione fino al keyframe successivo. `"linear"` si sposta a velocità costante, mentre `"bezier"` applica una transizione morbida attraverso i keyframe.
 
 ## Valori con keyframe
 
@@ -47,9 +46,7 @@ la durata predefinita corrisponde al suo ultimo timestamp; una durata esplicita 
 | `tangents` | `"auto_clamped"` (predefinito), `"auto"`, `"manual"` | Maniglie automatiche con/senza limitazione dell'overshoot, oppure maniglie manuali. |
 | `handle_in` / `handle_out` | Opzionale `{time: Duration, value: T}` | Scostamenti rispetto a questo keyframe; il tempo in ingresso è non positivo, quello in uscita è non negativo. |
 
-Rifletti la lista dei keyframe per modificarla in Shrimply. Le curve consentono da 2 a 4096 keyframe, fino a
-256 canali e 65.536 componenti keyframe/canale; la durata finita è al massimo di due
-ore. Le maniglie devono rimanere ordinate all'interno di ciascun segmento.
+Rifletti la `List` dei keyframe per modificare i keyframe in Shrimply. Le maniglie tangenti devono rimanere ordinate all'interno di ciascun segmento.
 
 ## Percorsi geometrici
 

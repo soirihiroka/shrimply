@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Altere o nível de destino para ver o círculo dar zoom, o retângulo girar e o
-medidor de progresso serem atualizados juntos.
 
 ## Vinculações e reatividade
 
@@ -66,8 +64,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Altere o título, a cor de destaque ou a opacidade acima para ver o registro ser
-atualizado. **Redefinir** restaura os padrões.
 
 ### Tipos numéricos e de unidade limitados
 
@@ -89,11 +85,13 @@ mínimo. Limites e incrementos omitidos usam as configurações do tipo base.
   campos aninhados como `style.fill`). Defina uma `key="..."` explícita para
   manter as substituições salvas estáveis entre renomeações de variáveis; chaves
   duplicadas falham.
-- `reflect` é executado uma vez no nível do módulo. Em uma declaração `sig`, deve ocupar todo o inicializador. Use outro sinal para os cálculos.
+- `reflect` deve ser executado uma única vez no escopo do módulo, fora de funções auxiliares, laços e desvios. Em uma declaração `sig`, ele deve ser todo o inicializador; coloque os cálculos em um sinal separado.
 
 ### Compartilhar valores entre clipes
 
-Com `let`, `reflect` cria uma constante editável. Com `sig`, você também pode conectar uma fonte. Adicione `export` a uma declaração de nível superior para compartilhar o valor.
+No Shrimply, `let gain = reflect(100)` fornece ao clipe uma constante editável. Use `sig level = reflect(0.25)` quando a entrada também precisar aceitar uma conexão. O padrão fornece o valor local até que você o substitua ou conecte uma fonte.
+
+Prefixe um `let` ou `sig` de nível superior com `export` para oferecer seu valor a outros clipes. Por exemplo, esta cena exporta um número variável e uma cor editável.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -103,4 +101,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-Em **Signals**, escolha uma fonte compatível da mesma sequência. A lista exclui conexões que criariam ciclos. **Local** restaura o valor local.
+No inspetor **Signals** do clipe receptor, selecione uma exportação compatível no menu **source** da entrada. O menu lista cenas e [expressões de propriedades](expressions.md) na mesma sequência e exclui conexões que criariam um ciclo. O Shrimply amostra a fonte no tempo atual da sequência usando o próprio relógio do clipe de origem. Escolha **Local** para desconectar e recuperar o valor local. Uma exportação ausente aparece como **Unavailable** até que você desconecte ou escolha uma substituição.

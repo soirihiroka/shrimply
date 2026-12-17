@@ -1,12 +1,14 @@
 # 元素
 
-元素（`Element`）是 Ebi 场景中的可视化构建块。你可以使用 [XML 标签语法](syntax.md#xml-tag-syntax)或常规函数调用来实例化它们，在 `Box` 中进行组合，将属性绑定到[变量与信号](variables.md)，并使用[动画](animation.md)来编排运动。
+视觉元素可以作为函数或 [XML 标签](syntax.md#xml-tag-syntax)调用，
+绑定到[信号](variables.md)，并使用[动画](animation.md)进行编排。
 
-- [Box 与布局](elements/box.md) — 弹性容器、尺寸、对齐方式、表面材质与滚动
-- [文本](elements/text.md) — 样式化文本、换行规则、字体与字重
-- [形状与图标](elements/shapes.md) — `Path` 与内置矢量 `Icon` 图标集
-- [图像与视频](elements/media.md) — `<Image>`、`<Video>` 以及逐图层 GPU `Effect`
-- [代码](code.md) — 支持差异对比、选区和作用域折叠的语法高亮代码块
-- [Tex](elements/tex.md) — RaTeX/KaTeX 数学公式排版与片段动画
-- [图表](elements/charts.md) — 2D/3D 坐标轴、曲线、散点图、分布图与流场/矢量场
-- [Scene3D](elements/scene-3d.md) — 3D 几何体、网格、变换与摄像机
+- [形状与图标](elements/shapes.md)：`Path` 直线与圆弧、局部描边轨迹、`TracedPath` 运动轨迹以及内置 `Icon` 图标目录。
+- [图像与视频](elements/media.md)：`<Image>` 位图、SVG 与纹理，SVG 的 `part`/`exclude` 选择性图层，以及 `<Video>` 视频片段。
+- [2D 与 3D 场景](elements/scenes.md)：`Scene2D` / `Camera2D` 与 `Scene3D` / `Camera3D`、3D 几何体与网格，以及屏幕空间标签投影。
+
+相关指南：
+
+- [Box 与布局](layout.md)：弹性容器、样式工具、滚动、附着关系、[文本与字体](layout/text.md)、[代码](code.md)以及[数学公式（TeX）](layout/tex.md)。
+- [颜色与渐变](graphics.md)：色彩空间、渐变、[材质与效果](graphics/materials-and-effects.md)、[纹理](graphics/textures.md)以及 [GPU 着色器](graphics/shaders.md)。
+- [图表与绘图](charts.md)：2D 与 3D 坐标轴、函数绘图、分布图、热力图以及矢量场或流线场。

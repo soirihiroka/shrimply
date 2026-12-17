@@ -12,7 +12,7 @@ export type Locale = {
   dir: "ltr" | "rtl";
 };
 
-export type SectionKey = "editor" | "ebi" | "computeServer" | "projectServer" | "project";
+export type SectionKey = "editor" | "ebi" | "servers" | "computeServer" | "projectServer" | "project";
 
 export type UiMessages = {
   docsTitle: string;
@@ -84,6 +84,7 @@ export type UiMessages = {
     aiAudio: string;
     aiAutocomplete: string;
     aiCli: string;
+    localAi: string;
     rawTitle: string;
     rawBody: string;
     rawLink: string;
@@ -104,7 +105,7 @@ const requiredTopKeys = [
 ] as const;
 
 const requiredSectionKeys = [
-  "editor", "ebi", "computeServer", "projectServer", "project",
+  "editor", "ebi", "servers", "computeServer", "projectServer", "project",
 ] as const;
 
 const requiredLandingKeys = [
@@ -116,7 +117,7 @@ const requiredLandingKeys = [
   "integrationsTitle", "integrationsBody", "integrationsLink",
   "importTitle", "importBody", "importLink",
   "collabTitle", "collabBody",
-  "aiTitle", "aiBody", "aiCamera", "aiStt", "aiTts", "aiOcr", "aiVideo", "aiAudio", "aiAutocomplete", "aiCli",
+  "aiTitle", "aiBody", "aiCamera", "aiStt", "aiTts", "aiOcr", "aiVideo", "aiAudio", "aiAutocomplete", "aiCli", "localAi",
   "rawTitle", "rawBody", "rawLink", "moreTitle", "moreBody", "moreModifiers", "moreCaptions", "moreEffects", "moreRecording",
 ] as const;
 

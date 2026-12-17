@@ -30,46 +30,22 @@ impl Destination {
     }
 }
 
-pub fn destination(project: &Project, placement: Placement) -> Result<Destination, String> {
+pub fn destination(project: &Project, placement: Placement) -> Destination {
     let track = match placement.target {
         NewItemTarget::Automatic => None,
         NewItemTarget::AtY(y) => {
-            let layout = crate::rows::TrackLayout::build(project, &[]);
-            timeline_drop_row(&layout, y)?.map(|(_, row)| row.address.clone())
+            crate::rows::track_at_y(project, y).and_then(|(kind, track_index, _)| {
+                selection_state::track_address(project, crate::TrackKey { kind, track_index })
+            })
         }
     };
-    Ok(Destination {
+    Destination {
         target: Target::Timeline(track),
         start: placement.start,
         collision: placement.collision,
         #[cfg(not(target_arch = "wasm32"))]
         sync_sources: true,
-    })
-}
-
-pub(crate) fn timeline_drop_row(
-    layout: &crate::rows::TrackLayout,
-    y: f64,
-) -> Result<Option<(usize, &crate::items::TrackRow)>, &'static str> {
-    use crate::rows::LayoutRow;
-    let Some(index) = crate::math::track_row_at_y(y) else {
-        return Ok(None);
-    };
-    // Provisional rows belong to the last preview, not the project being edited.
-    let row = layout
-        .entries
-        .iter()
-        .filter_map(|entry| match entry {
-            LayoutRow::Real(row) => Some(row),
-            LayoutRow::Virtual(_) => None,
-        })
-        .nth(index);
-    if row.is_some_and(|row| row.root_key.is_none()) {
-        return Err(
-            "Import into an expanded nested track is not supported yet. Drop onto a top-level track.",
-        );
     }
-    Ok(row.map(|row| (index, row)))
 }
 
 #[derive(Clone)]
@@ -246,7 +222,7 @@ impl crate::scene::Scene {
                 collision: DragCollisionMode::NewTrack,
             }
         } else {
-            destination(&project, placement.ok_or("Missing import placement")?)?
+            destination(&project, placement.ok_or("Missing import placement")?)
         };
         let (candidate, imported) =
             apply_ready(project, destination, files, |_, info| Ok((true, info)))?;

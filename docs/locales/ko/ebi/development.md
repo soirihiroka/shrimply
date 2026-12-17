@@ -14,6 +14,6 @@ $ make ebi-check
 
 Ebi는 각 오픈 소스 라이선스에 따라 서드파티 아이콘 카탈로그와 수식 글꼴을 번들로 제공합니다:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Fluent UI System Icons 라이선스](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Material Symbols 라이선스](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) 및 **KaTeX 수식 글꼴** (SIL Open Font License 1.1) — [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)를 참고하세요
+- **Microsoft Fluent UI System Icons** (MIT): [Fluent UI System Icons 라이선스](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Material Symbols 라이선스](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) 및 **KaTeX 수식 글꼴** (SIL Open Font License 1.1): [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)를 참고하세요

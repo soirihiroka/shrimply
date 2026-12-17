@@ -58,58 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-L’aperçu suit une séquence d’édition Vim. `v` démarre une sélection par caractère,
-`l` l’étend, `:%s` remplace la correspondance d’expression régulière, et `zc` et `zo`
-ferment et ouvrent le repli `summarize`. Modifiez `replacement` ou essayez
-`effect = "morph"` dans le code source.
 
-Indiquez un attribut `lang` pour du code en ligne et passez-le via `code={source}`
-ou sous forme de corps XML littéral. Utilisez `src="file.py"` pour charger un fichier
-relativement au source de la scène.
-Des dimensions fixes permettent de [faire défiler](elements/box.md#scrolling) ou de [passer à la ligne automatiquement](elements/text.md).
+Passez du code en ligne comme corps XML littéral ou via `code={source}` avec `lang="..."`, ou chargez un fichier relatif à la scène avec `src="file.py"`. Des dimensions fixes permettent de [faire défiler](layout.md#overflow-and-scrolling) ou de [passer les longues lignes à la ligne](layout/text.md#wrapping-and-whitespace) ; consultez [Texte et polices](layout/text.md#text-editing-and-cursors) pour les options de `TextCursor`.
 
-Un élément `Code` utilise une police à chasse fixe par défaut. `Text` utilise une police sans empattement par défaut.
-
-Les deux acceptent une liste de curseurs. Les lignes et colonnes commencent à 1. Un curseur `"bar"`
-marque un point d’insertion. Un curseur `"block"` couvre le caractère suivant par
-défaut. Définissez `color`, `width` ou `radius` pour personnaliser l’une ou l’autre forme.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+Langages inclus : Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL et texte brut.
 
 ## Correctifs et modifications
 
-`CodeStyle`, `CodeTheme` et `CodeSpan` désignent les enregistrements renvoyés par les
-constructeurs du même nom. `Text.edit` et `Code.edit` ont une durée par défaut de `0s`.
-Le pliage et le dépliage durent `100ms` par défaut. Les autres méthodes temporisées durent `300ms` par défaut.
-Définissez `ease` pour modifier le rythme d’une
-modification temporisée. La valeur par défaut est `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-Utilisez `edit(text, font=...)` sur un élément `Text` ou `Code` pour remplacer son
-contenu sur la timeline. Utilisez `edit(font=...)` pour changer la police tout en conservant le
-texte actuel. Pour un texte piloté par un signal, liez la police à un signal afin de la modifier
-dans le temps. Un élément `Code` applique la coloration syntaxique au texte de remplacement dans son langage
-actuel. Utilisez `selection.edit(code=...)` pour remplacer une plage du code source, ou passez une
-chaîne de diff unifié à `code.patch(patch=...)`. Les deux méthodes acceptent un
-fichier de remplacement ou de correctif via `src=...` à la place du contenu en ligne.
-Spécifiez `file` lorsque le diff contient des modifications pour plusieurs fichiers.
-
-* `type` conserve le préfixe commun d’une séquence modifiée, efface jusqu’à la première différence, puis saisit le texte de remplacement.
-* `morph` déplace le texte conservé et applique un fondu aux caractères qui apparaissent ou disparaissent.
-
-`EditAnimation` vaut `"type" | "morph"`. Les méthodes temporisées acceptent un `Easing` tel que `"linear"` ou `"smooth"`.
+- Remplacez tout le bloc (`code.edit`), une plage sélectionnée (`selection.edit`), ou appliquez un diff unifié (`code.patch`, en passant `src="..."` pour lire depuis le disque et `file="..."` pour les diffs multi-fichiers).
+- `"type"` efface jusqu’à la première différence puis saisit le remplacement ; `"morph"` déplace les jetons conservés et effectue un fondu enchaîné pour le texte ajouté ou supprimé.
+- `edit` a une durée par défaut de `0s` ; `patch` a une durée par défaut de `300ms` avec `ease="spring"`.
 
 ## Sélectionner une plage
 
@@ -122,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` attend un sélecteur et une correspondance unique. `ranges` renvoie toutes les correspondances,
-éventuellement une liste vide ; `occurrence` n’est disponible que sur `range`.
+`range` exige une correspondance unique (`occurrence` lève l’ambiguïté) ; `ranges` retourne toutes les correspondances. Les lignes, colonnes, caractères et occurrences sont indexés à partir de 1 (`end_line` est inclus). Interrogez à nouveau les plages après l’application d’un `patch`.
 
-| Sélecteur | Signification |
+| Sélecteur | Correspondances |
 | --- | --- |
-| `name="WorkQueue.push"` | Nom qualifié de déclaration ; un nom simple unique fonctionne également. |
-| `level=2` | Profondeur syntaxique. |
-| `line=24, end_line=28` | Intervalle de lignes dans le code source. |
-| `line=24, column=8, length=5` | Texte à l’intérieur d’une ligne du code source. |
-| `character=120, length=8` | Texte à un décalage de caractères global. |
-| `regex="return [0-9]+", occurrence=2` | Une correspondance d’expression régulière ; utilisez des chaînes brutes pour les accolades d’expressions régulières. |
-| `within=code.range(name="WorkQueue")` | Restreint un autre sélecteur à cet intervalle. |
-
-Les lignes, colonnes, caractères et occurrences commencent à 1. Le sélecteur `end_line`
-inclut cette ligne ; les bornes de fin des objets `CodeRange` renvoyés sont exclusives.
-Les plages liées appartiennent à une seule vue ou révision. Effectuez une nouvelle requête après un correctif ; les chaînes
-en ligne sont résolues au moment où leur animation est placée.
+| `name="WorkQueue.push"` | Déclaration par nom qualifié ou nom simple unique. |
+| `level=2` | Profondeur dans l’arbre syntaxique. |
+| `line=24, end_line=28` | Intervalle de lignes inclusif. |
+| `line=24, column=8, length=5` | Segment au sein d’une ligne. |
+| `character=120, length=8` | Décalage global en caractères et longueur. |
+| `regex=r"return [0-9]+", occurrence=2` | Correspondance d’expression régulière. |
+| `within=code.range(name="WorkQueue")` | Restreint un autre sélecteur à une plage englobante. |
 
 ## Pliage et style
 
@@ -166,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-Les premiers pliage et dépliage utilisent `"collapse"` et `"expand"` par défaut. La hauteur
-visible du corps varie à mesure que les lignes inférieures se déplacent. La seconde paire utilise `"fade"`
-pour effectuer un fondu enchaîné entre les dispositions. Essayez `alternate = "morph"` pour déplacer le texte conservé et
-appliquer un fondu aux parties modifiées.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -182,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-Les replis affectent chaque portée indépendamment. Une sélection par ligne ou expression régulière cible la
-portée englobante la plus interne. Les mêmes options d’animation fonctionnent avec
-`code.fold(range=selection)` et `code.unfold(range=selection)`.
-
-`CodeStyle` accepte le remplissage, l’arrière-plan, l’opacité, le gras, l’italique, le soulignement et
-le barré ; `CodeTheme` applique des règles de capture nommées, et `CodeSpan` remplace
-explicitement des plages du code source. Les dernières plages déclarées l’emportent. `code.select()` efface la sélection ;
-`code.style(spans=[])` supprime les surcharges de plages.
-
-Définissez `selection` sur `CodeTheme` pour contrôler la couleur et la transparence de la mise en surbrillance,
-et `selection_radius` pour contrôler l’arrondi de ses coins. Utilisez
-`code.style(theme=..., duration=...)` pour animer l’un ou l’autre changement pendant qu’une plage
-est sélectionnée. Définissez `inactive_opacity=1` pour conserver le code environnant à pleine opacité.
-
-Les numéros de ligne et les indicateurs de portée sont masqués par défaut. Animez-les avec
-`code.style(line_numbers=true, scope_indicators=true)`. Les chevrons de portée pivotent
-lors du pliage. Une propriété pilotée par un signal doit être modifiée via son entrée,
-plutôt que par un second appel de style ou de correctif.
-
-Langages inclus : Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
-Bash, TOML, YAML, SQL et texte brut. Le code invalide affiché reste visible
-avec des diagnostics syntaxiques.
+- `fold` et `unfold` ont une durée par défaut de `100ms` (en ciblant la portée la plus interne contenant `selection`).
+- `CodeStyle` définit `fill`, `background`, `opacity`, `bold`, `italic`, `underline` et `strike` ; `CodeTheme` configure les règles de capture, la couleur `selection`, `selection_radius` et `inactive_opacity` ; `CodeSpan` remplace des plages explicites.
+- `code.select()` efface les mises en évidence ; `code.style(spans=[])` efface les remplacements de plages.

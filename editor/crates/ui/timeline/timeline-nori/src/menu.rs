@@ -21,10 +21,8 @@ pub enum ContextMenuAction {
     ReplaceProperties,
     PasteModifiers,
     ShowInFolder,
+    OpenSequence,
     FoldSequence,
-    UnlinkFolder,
-    AddFolderTrackTop,
-    AddFolderTrackBottom,
     CopyFrame,
     SaveFrame,
     EnableBeatDetection,
@@ -37,10 +35,8 @@ pub enum ContextMenuAction {
     AddCaptionTrack,
     AddVideoTrack,
     AddAudioTrack,
-    MoveOutOfSequence,
     Group,
     Ungroup,
-    DeleteFoldedTrack,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +47,7 @@ pub enum VideoFrameSelection {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContextMenuRequest {
+    CreateSequence,
     SetTimelineClipboardMarker,
     PasteFromClipboard,
     AdjustClipSpeed,
@@ -61,7 +58,6 @@ pub enum ContextMenuRequest {
     Transcribe,
     RemoveSilences,
     GenerateSpeech,
-    DeleteFoldedTrack { clip_count: usize },
     DeleteTracks { clip_count: usize },
 }
 
@@ -100,10 +96,8 @@ impl ContextMenuAction {
             Self::ReplaceProperties => ("replace-properties", "Replace Properties"),
             Self::PasteModifiers => ("paste-modifiers", "Paste Modifiers"),
             Self::ShowInFolder => ("show-folder", "Show in Folder"),
-            Self::FoldSequence => ("fold-sequence", "Fold Sequence"),
-            Self::UnlinkFolder => ("unlink-folder", "Unlink Folder"),
-            Self::AddFolderTrackTop => ("add-folder-track-top", "Add Track at Top"),
-            Self::AddFolderTrackBottom => ("add-folder-track-bottom", "Add Track at Bottom"),
+            Self::OpenSequence => ("open-sequence", "Open Sequence"),
+            Self::FoldSequence => ("fold-sequence", "Create Sequence…"),
             Self::CopyFrame => ("copy-frame", "Copy Frame"),
             Self::SaveFrame => ("save-frame", "Save Frame…"),
             Self::EnableBeatDetection => ("beat-detection", "Enable Beat Detection"),
@@ -116,10 +110,8 @@ impl ContextMenuAction {
             Self::AddCaptionTrack => ("add-caption-track", "Add Caption Track"),
             Self::AddVideoTrack => ("add-video-track", "Add Video Track"),
             Self::AddAudioTrack => ("add-audio-track", "Add Audio Track"),
-            Self::MoveOutOfSequence => ("move-out-of-sequence", "Move Out"),
             Self::Group => ("group", "Group"),
             Self::Ungroup => ("ungroup", "Ungroup"),
-            Self::DeleteFoldedTrack => ("delete-folded-track", "Delete Track"),
         }
     }
 

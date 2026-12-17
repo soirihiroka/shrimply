@@ -142,10 +142,18 @@ pub fn video_source_time_with_duration(
 }
 
 pub fn audio_source_time_at(item: &AudioItem, position: Time) -> Option<Time> {
+    audio_source_time_with_duration(item, position, item.source_duration)
+}
+
+pub fn audio_source_time_with_duration(
+    item: &AudioItem,
+    position: Time,
+    duration: Time,
+) -> Option<Time> {
     media_source_time_at(
         item.start,
         item.time_offset,
-        item.source_duration,
+        duration,
         item.playback_speed,
         item.repeat_strategy,
         position,

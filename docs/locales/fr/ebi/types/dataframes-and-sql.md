@@ -3,7 +3,7 @@
 Ebi vous permet de transformer des listes typées d’enregistrements soit avec les
 opérations sur les colonnes de `DataFrame`, soit avec du SQL intégré via
 `query<T>`. Les deux produisent des données typées prêtes pour les
-[Graphiques](../elements/charts.md).
+[Graphiques et tracés](../charts.md).
 
 ## DataFrames
 
@@ -20,7 +20,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Modifiez **Nombre minimal d’images** pour ajuster le seuil. Appelez `.to_list()`
+Appelez `.to_list()`
 lorsque vous avez besoin de récupérer des lignes ou une colonne sous forme
 d’une `List` typée.
 
@@ -63,7 +63,7 @@ query<Caption>(
 )
 ```
 
-Modifiez **Nombre minimal de mots** pour filtrer les lignes de résultat. Utilisez
+Utilisez
 `{value}` dans la chaîne SQL pour lier des paramètres en toute sécurité, ou
 `SqlIdent(name)` pour mettre entre guillemets un identifiant dynamique.
 `query<Caption>` vérifie que les colonnes renvoyées correspondent à `Caption`.

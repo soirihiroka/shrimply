@@ -310,6 +310,7 @@ impl<'a> Importer<'a> {
             })
             .ok_or("The Resolve archive is missing the timeline's track data")?;
         let mut result = FoldedSequence {
+            name: sequence.name.unwrap_or_default().into(),
             id: Uuid::new_v4(),
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),

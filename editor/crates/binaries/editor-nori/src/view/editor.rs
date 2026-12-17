@@ -167,6 +167,27 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
             canvas.transform(Affine2::from_translation(tracks.min));
             timeline.draw_overlay(&ui.painter, &ui.theme, ctx.drop_clip);
             canvas.restore();
+            let project = editor.session.project.borrow();
+            if let Some(id) = project.active_sequence() {
+                let height = shrimply_timeline_nori::metrics::RULER_HEIGHT as f32;
+                let bounds = Rect::from_xywh(tracks.left(), tracks.top(), height, height);
+                ui.draw(
+                    Button::new("Back to parent sequence", Action::SequenceBack)
+                        .style(ButtonStyle::TEXT)
+                        .child(Icon::new("go-previous-symbolic")),
+                    bounds,
+                );
+                let width = timeline.track_label_width() - height;
+                if width > 0.
+                    && let Some(name) = project.sequence_name(id)
+                {
+                    ui.label(
+                        Rect::from_xywh(bounds.right(), bounds.top(), width, height),
+                        &name,
+                        12.,
+                    );
+                }
+            }
             if let Some(at) = timeline.next_redraw() {
                 ui.controls.redraw_at(at);
             }

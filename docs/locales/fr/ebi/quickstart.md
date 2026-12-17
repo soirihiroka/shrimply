@@ -124,35 +124,6 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## L’essayer dans le playground
-
-- Utilisez le contrôle **Greeting** pour modifier le texte d’ouverture, ou modifiez la
-  chaîne de remplacement dans `title.edit("Hello Ebi!", ...)`.
-- Activez **Remote font** pour télécharger des polices web et les faire défiler sur le
-  titre.
-- Modifiez `seed` pour générer un autre ensemble reproductible de directions de lancement,
-  d’arcs et de rotations.
-- Ajustez le canal alpha sur `Color("blue1").alpha(32%)` dans `glass` pour modifier l’intensité
-  avec laquelle la lentille bleue teinte les formes qui passent derrière elle.
-
-## Ce que cette scène utilise
-
-- **Entrées réfléchies et variables animées :** `reflect(...)` expose
-  **Remote font** (avec un `label` explicite) et **Greeting** (libellé
-  automatiquement à partir du nom de variable `greeting`) au playground et à
-  l’inspecteur de Shrimply, tandis que `mut tonal_radius` pilote le rayon des coins
-  de la forme orange en plein vol. Voir [Variables](variables.md).
-- **Aléatoire déterministe :** `Random(seed)` produit des positions,
-  des durées et des rotations reproductibles d’un rendu à l’autre. Voir [Valeurs aléatoires](types.md#random-values).
-- **Éléments et matériaux de surface :** les éléments `<Text>` et `<Box>` combinent
-  la syntaxe par balises XML avec `Material.glass`, `Material.hatches`, `Material.paper`,
-  `Material.eggshell` et `Material.marble`. Voir
-  [Matériaux de surface](elements/box.md#surface-materials).
-- **Courbes et composition temporelle :** `toss(...)` construit une `Curve` à tangentes manuelles
-  composée de `Keyframe`s et retourne un groupe `<Animation>` réutilisable décalé
-  en parallèle sur une fenêtre fixe. Voir [Courbes](types/curves.md) et
-  [Animation](animation.md).
-
 ## Utilisation dans Shrimply
 
 Enregistrez le script sous le nom `hello.ebi` et faites-le glisser sur une piste vidéo. L’enregistrement du fichier
@@ -161,8 +132,8 @@ Pour vérifier ou effectuer le rendu de scènes depuis le terminal, consultez la
 
 ## Pour aller plus loin
 
-1. [Syntaxe](syntax.md) — instructions, conditionnelles, `match`, boucles, modules et appels par balises XML.
-2. [Variables](variables.md) — `let`, `mut`, `sig` et entrées `reflect(...)`.
-3. [Fonctions](functions.md) — capacités, application partielle, clauses gardées et fonctions GPU.
-4. [Types de données](types.md) — unités, collections, DataFrames, SQL, couleurs, courbes et textures.
-5. [Éléments](elements.md) et [Animation](animation.md) — mise en page, médias, graphiques, scènes 3D et composition temporelle.
+1. [Syntaxe](syntax.md), [Variables](variables.md), [Fonctions](functions.md) et [Types de données](types.md) : bases du langage, signaux réactifs, capacités, collections, DataFrames, SQL et courbes.
+2. [Boîte et mise en page](layout.md) : mise en page flex, utilitaires de style, défilement, [Texte et polices](layout/text.md), [Code](code.md) et [Mathématiques (TeX)](layout/tex.md).
+3. [Couleurs et dégradés](graphics.md) : espaces colorimétriques perceptuels, dégradés linéaires, [Matériaux et effets](graphics/materials-and-effects.md), [Textures](graphics/textures.md) et [Shaders GPU](graphics/shaders.md).
+4. [Formes, médias et scènes](elements.md) et [Graphiques et tracés](charts.md) : tracés vectoriels, icônes, images, vidéo, caméras 2D/3D et graphiques scientifiques et statistiques.
+5. [Animation](animation.md) et [Expressions de propriété](expressions.md) : mise en page temporelle, repères de narration, métamorphoses de formes et pilotage des propriétés de clips Shrimply.

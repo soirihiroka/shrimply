@@ -2,35 +2,32 @@
 
 ## עורך
 
-<span id="run-shrimply"></span>
-[התקנת Shrimply](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[עריכה, הנפשה וייצוא על ציר הזמן](editor/index.md),
-<span id="save-and-export"></span>[ייבוא צירי זמן קיימים](editor/import.md),
-או הגדרת [אינטגרציות חיצוניות וכלי CLI](editor/integrations.md).
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [התקנה](editor/install.md): התקנה עם Flatpak ב-[Linux](editor/linux.md), Homebrew ב-[macOS](editor/macos.md), WinGet ב-[Windows](editor/windows.md), Obtainium ב-[Android](editor/android.md), או הפעלת גרסת ה-[Web](editor/web.md) בכתובת [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [סביבת העבודה](editor/index.md): תצוגה מקדימה, מפקח (Inspector), סל המדיה, מוניטורי סקופ תלויי-הקשר וניטור עוצמות שמע.
+- [מדיה](editor/media.md): פורמטים נתמכים, רימוקס MKV/WebM, קליפים של Krita, Ebi ותלת-ממד, וכתוביות.
+- <span id="build-a-timeline"></span>[ציר זמן](editor/timeline.md): רצועות, סרגל כלים, מצבי גרירה, הצמדה לקצב, הקלטה וקבוצות קיצורי דרך.
+- [מעברים](editor/transitions.md): ידיות סרגל עליון, תפרי חיתוך, חיתוכי תנועה לא מקושרים ותצוגות מקדימות של מקור A/B.
+- [משנים (Modifiers)](editor/effects.md): שלבי וקטור ורסטר, מיסוך, אפיית מטמון (Cache baking), פריימי מפתח וכלי ציור.
+- <span id="save-and-export"></span>[ייצוא](editor/export.md), [ייבוא](editor/import.md), [אינטגרציות](editor/integrations.md) (כולל [בינה מלאכותית מקומית](editor/integrations/local-ai.md) ו-[Google AI](editor/integrations/google-ai.md)) ו-[CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter**) היא שפת השליטה של Shrimply ליצירת
-גרפיקה בתנועה פרוצדורלית וביטויי מאפיינים. התחילו עם
-[המדריך המהיר](ebi/quickstart.md), למדו את [התחביר](ebi/syntax.md),
-[המשתנים](ebi/variables.md), [הפונקציות](ebi/functions.md)
-ו[טיפוסי הנתונים](ebi/types.md), או בנו סצנות עם [אלמנטים](ebi/elements.md)
-ו[אנימציה](ebi/animation.md).
+Ebi (Expression-based Interpreter) היא השפה של Shrimply לגרפיקה בתנועה
+פרוצדורלית וביטויי מאפיינים.
 
-## שרת החישוב
+- [מדריך מהיר](ebi/quickstart.md) ו[תחביר](ebi/syntax.md): [משתנים](ebi/variables.md), [פונקציות](ebi/functions.md) ו[טיפוסי נתונים](ebi/types.md).
+- [פריסה](ebi/layout.md): מכולות Flex, כלי עיצוב, גלילה, [טקסט](ebi/layout/text.md), [קוד](ebi/code.md) ו[מתמטיקה](ebi/layout/tex.md).
+- [צבעים ומעברי צבע](ebi/graphics.md): ערבוב צבעים תפיסתי, מעברי צבע ליניאריים, [חומרים ואפקטים](ebi/graphics/materials-and-effects.md), [טקסטורות](ebi/graphics/textures.md) ו[שיידרים](ebi/graphics/shaders.md).
+- [אלמנטים](ebi/elements.md) ו[תרשימים](ebi/charts.md): מסלולים, אייקונים, תמונות, וידאו, מצלמות דו-ממד ותלת-ממד וגרפים.
+- [אנימציה](ebi/animation.md), [ביטויי מאפיינים](ebi/expressions.md), [Ebi CLI](ebi/cli.md) ו[הגדרת עורך](ebi/editor-setup.md).
 
-[התקינו את שרת החישוב](compute-server/install.md) ולמדו
-[כיצד הוא עובד](compute-server/index.md) עבור דיבור, OCR, סגמנטציה,
-מעקב מצלמה ויצירת וידאו.
+## שרתים
 
-## שרת הפרויקטים
+- [שרתים](servers/index.md): מתי להריץ שרת שיתוף פעולה או שרת הסקה.
+- [שרת פרויקטים](servers/project-server.md): פרויקטים משותפים, היסטוריית גרסאות, מדיה מסונכרנת וממסר לכידה בזמן אמת.
+- [שרת חישוב](servers/compute-server.md): דיבור, OCR, סגמנטציית SAM 2, מעקב מצלמה בתלת-ממד ויצירת וידאו.
 
-[התקינו את שרת הפרויקטים](project-server/install.md) ולמדו
-[כיצד הוא עובד](project-server/index.md) עבור פרויקטים משותפים, היסטוריית גרסאות,
-סנכרון מדיה ושיתוף פעולה בזמן אמת.
-
-## הפרויקט
+## פרויקט
 
 [תרומה לפרויקט](contributing.md) · [רישיונות](licenses.md)

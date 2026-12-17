@@ -1,30 +1,33 @@
 # Windows
 
-Windows est actuellement pris en charge par la communauté.
+Les versions Windows sont prises en charge par la communauté.
 
 ## Configuration requise
 
-* **Système d’exploitation** : Windows 10 ou ultérieur (x86_64).
-* **GPU** : un GPU NVIDIA compatible (de Turing à Blackwell ; les GTX 900+ peuvent fonctionner) avec des pilotes NVIDIA à jour.
+- **Système d’exploitation :** Windows 10 ou ultérieur (x86-64).
+- **GPU :** GPU NVIDIA (de Turing à Blackwell ; les GTX 900+ peuvent fonctionner) avec des pilotes NVIDIA à jour.
+- **Gestionnaire de paquets :** [WinGet](https://aka.ms/getwinget) (inclus avec le Programme d’installation d’application Windows).
 
-## Installation
+## Installer avec WinGet
 
-### WinGet
-
-Exécutez ceci dans PowerShell avec [WinGet](https://aka.ms/getwinget) installé.
+Exécutez le script d’installation dans PowerShell pour enregistrer la source
+WinGet de Shrimply et installer Shrimply Dev :
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-Lors de la première utilisation, approuvez l’invite d’administrateur avec le même compte Windows. Le [script d’installation](https://shrimply.pages.dev/install.ps1) vérifie le SHA-256 du certificat du catalogue avant de lui faire confiance sur cet ordinateur et d’enregistrer la source Shrimply. WinGet installe ensuite Shrimply Dev pour votre compte. Ouvrez un nouveau terminal pour exécuter `shrimply`.
+Approuvez l’invite d’administrateur lors de la première installation avec le même
+compte Windows, puis ouvrez un nouveau terminal pour utiliser `shrimply`.
 
-Pour mettre à jour Shrimply Dev, exécutez
+Pour mettre à jour vers la dernière version :
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
-### ZIP portable
+### Archive portable
 
-Téléchargez l’archive ZIP Windows depuis [GitHub Releases](https://github.com/soirihiroka/shrimply/releases), extrayez-la et exécutez `shrimply.exe`.
+Vous pouvez également télécharger l’archive `.zip` Windows depuis
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), l’extraire
+et exécuter `shrimply.exe`.

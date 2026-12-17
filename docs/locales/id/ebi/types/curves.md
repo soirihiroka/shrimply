@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Ubah interpolasi key pertama menjadi `"hold"`. Titik tersebut tetap berada di posisi pertamanya hingga key berikutnya. `"linear"` bergerak dengan laju tetap, sedangkan `"bezier"` melengkung mulus (*ease*) melewati setiap key.
 
 ## Nilai dengan keyframe
 
@@ -43,7 +42,7 @@ curve.duration(): Duration
 | `tangents` | `"auto_clamped"` (bawaan), `"auto"`, `"manual"` | Pegangan (*handle*) otomatis dengan/tanpa pembatasan *overshoot*, atau pegangan manual. |
 | `handle_in` / `handle_out` | Opsional `{time: Duration, value: T}` | Ofset dari key ini; waktu masuk bernilai non-positif, waktu keluar non-negatif. |
 
-Refleksikan List key untuk menyuntingnya di Shrimply. Kurva mengizinkan 2–4096 key, hingga 256 kanal dan 65.536 komponen key/kanal; durasi terbatas paling lama dua jam. Pegangan harus tetap berurutan di dalam setiap segmen.
+Refleksikan `List` key untuk menyunting keyframe di Shrimply. Pegangan tangen harus tetap berurutan di dalam setiap segmen.
 
 ## Jalur geometris
 

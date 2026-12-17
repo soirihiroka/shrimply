@@ -124,35 +124,6 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## Coba di playground
-
-- Gunakan kontrol **Greeting** untuk mengubah teks pembuka, atau sunting
-  string pengganti pada `title.edit("Hello Ebi!", ...)`.
-- Alihkan **Remote font** untuk mengunduh dan berganti-ganti font web pada
-  judul.
-- Ubah `seed` untuk menghasilkan himpunan arah peluncuran, busur,
-  dan putaran berulang yang berbeda.
-- Sesuaikan alfa pada `Color("blue1").alpha(32%)` di `glass` untuk mengubah seberapa
-  kuat lensa biru mewarnai bentuk-bentuk yang melintas di belakangnya.
-
-## Apa yang digunakan adegan ini
-
-- **Input terefleksi dan variabel beranimasi:** `reflect(...)` mengekspos
-  **Remote font** (dengan `label` eksplisit) dan **Greeting** (diberi label
-  secara otomatis dari nama variabel `greeting`) ke playground dan
-  inspektor Shrimply, sementara `mut tonal_radius` menggerakkan radius sudut
-  bentuk oranye di tengah lintasan. Lihat [Variabel](variables.md).
-- **Keacakan deterministik:** `Random(seed)` menghasilkan posisi, durasi,
-  dan rotasi yang dapat diulang di setiap render. Lihat [Nilai acak](types.md#random-values).
-- **Elemen dan material permukaan:** Elemen `<Text>` dan `<Box>` menggabungkan
-  sintaks tag XML dengan `Material.glass`, `Material.hatches`, `Material.paper`,
-  `Material.eggshell`, dan `Material.marble`. Lihat
-  [Material permukaan](elements/box.md#surface-materials).
-- **Kurva dan komposisi linimasa:** `toss(...)` membangun `Curve`
-  tangen-manual dari `Keyframe` dan mengembalikan grup `<Animation>` yang dapat digunakan ulang,
-  disusun bertahap secara paralel dalam jendela waktu tetap. Lihat [Kurva](types/curves.md) dan
-  [Animasi](animation.md).
-
 ## Gunakan di Shrimply
 
 Simpan skrip sebagai `hello.ebi` lalu seret ke trek video. Menyimpan berkas
@@ -161,8 +132,8 @@ Untuk memeriksa atau merender adegan dari terminal, lihat [Ebi CLI](cli.md).
 
 ## Langkah selanjutnya
 
-1. [Sintaks](syntax.md) — pernyataan, kondisional, `match`, perulangan, modul, dan pemanggilan tag XML.
-2. [Variabel](variables.md) — input `let`, `mut`, `sig`, dan `reflect(...)`.
-3. [Fungsi](functions.md) — kapabilitas, aplikasi parsial, klausa berpenjaga, dan fungsi GPU.
-4. [Tipe Data](types.md) — satuan, koleksi, DataFrame, SQL, warna, kurva, dan tekstur.
-5. [Elemen](elements.md) dan [Animasi](animation.md) — tata letak, media, bagan, adegan 3D, dan komposisi linimasa.
+1. [Sintaks](syntax.md), [Variabel](variables.md), [Fungsi](functions.md), dan [Tipe Data](types.md): dasar-dasar bahasa, sinyal reaktif, kapabilitas, koleksi, DataFrame, SQL, dan kurva.
+2. [Box dan Tata Letak](layout.md): tata letak flex, utilitas gaya, pengguliran, [Teks dan Font](layout/text.md), [Kode](code.md), dan [Matematika (TeX)](layout/tex.md).
+3. [Warna dan Gradien](graphics.md): ruang warna perseptual, gradien linear, [Material dan Efek](graphics/materials-and-effects.md), [Tekstur](graphics/textures.md), dan [Shader GPU](graphics/shaders.md).
+4. [Bentuk, Media, dan Adegan](elements.md) dan [Bagan dan Plot](charts.md): jalur vektor, ikon, gambar, video, kamera 2D/3D, serta plot ilmiah dan statistik.
+5. [Animasi](animation.md) dan [Ekspresi Properti](expressions.md): tata letak temporal, penanda narasi, transformasi bentuk, dan pengendalian properti klip Shrimply.

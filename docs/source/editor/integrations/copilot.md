@@ -29,6 +29,6 @@ file's source, with GitHub Copilot.
 
 Suggestions appear at the end of a line:
 
-- **Tab** — accept suggestion
-- **Esc** — dismiss suggestion
-- **Ctrl+Shift+Space** — request a suggestion manually
+- <kbd>Tab</kbd>: accept suggestion
+- <kbd>Esc</kbd>: dismiss suggestion
+- <kbd>Ctrl+Shift+Space</kbd>: request a suggestion manually

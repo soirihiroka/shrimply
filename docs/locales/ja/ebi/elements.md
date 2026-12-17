@@ -1,12 +1,14 @@
 # 要素
 
-要素（`Element`）は Ebi シーンを構成する視覚的な基本単位です。[XML タグ構文](syntax.md#xml-tag-syntax)または通常の関数呼び出しでインスタンス化し、`Box` の内部に配置して合成したり、属性を[変数とシグナル](variables.md)にバインドしたり、[アニメーション](animation.md)で動きをスケジュールしたりできます。
+視覚要素は関数呼び出しまたは [XML タグ](syntax.md#xml-tag-syntax)として呼び出すことができ、
+[シグナル](variables.md)にバインドし、[アニメーション](animation.md)でスケジュールできます。
 
-- [Box とレイアウト](elements/box.md) — フレックスコンテナ、サイズ指定、配置、サーフェスマテリアル、スクロール
-- [テキスト](elements/text.md) — スタイル付きテキスト、折り返しルール、フォント、ウェイト
-- [図形とアイコン](elements/shapes.md) — `Path` と同梱のベクター `Icon` セット
-- [画像とビデオ](elements/media.md) — `<Image>`、`<Video>`、レイヤーごとの GPU `Effect`
-- [コード](code.md) — 差分表示、範囲選択、スコープ折りたたみに対応した構文ハイライト付きソースブロック
-- [Tex](elements/tex.md) — RaTeX/KaTeX による数式組版とフラグメントアニメーション
-- [チャート](elements/charts.md) — 2D/3D 座標軸、曲線、散布図、分布、フロー／ベクトル場
-- [Scene3D](elements/scene-3d.md) — 3D ソリッド、メッシュ、変換、カメラ
+- [図形とアイコン](elements/shapes.md): `Path` の直線・円弧、部分ストロークの軌跡、`TracedPath` による運動軌跡、同梱の `Icon` カタログ。
+- [画像とビデオ](elements/media.md): `<Image>` によるビットマップ・SVG・テクスチャ、SVG の選択的 `part`/`exclude` レイヤー、`<Video>` クリップ。
+- [2D・3D シーン](elements/scenes.md): `Scene2D` / `Camera2D` と `Scene3D` / `Camera3D`、3D ソリッドとメッシュ、スクリーンスペースへのラベル投影。
+
+関連ガイド:
+
+- [Boxとレイアウト](layout.md): フレックスコンテナ、スタイルユーティリティ、スクロール、アタッチメント、[テキストとフォント](layout/text.md)、[コード](code.md)、[数式（TeX）](layout/tex.md)。
+- [色とグラデーション](graphics.md): 色空間、グラデーション、[マテリアルとエフェクト](graphics/materials-and-effects.md)、[テクスチャ](graphics/textures.md)、[GPU シェーダー](graphics/shaders.md)。
+- [チャートとプロット](charts.md): 2D・3D 座標軸、関数プロット、分布、ヒートマップ、ベクトル場・流線場。

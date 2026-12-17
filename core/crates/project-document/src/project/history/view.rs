@@ -6,7 +6,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::atomic_file;
@@ -16,22 +15,17 @@ use super::{Project, Time};
 pub(super) struct View {
     cursor: Option<Time>,
     zoom: Option<Time>,
-    expanded: Vec<Vec<Uuid>>,
 }
 
 impl View {
     pub(super) fn capture(project: &Project) -> Self {
-        Self {
-            cursor: project.cursor_position,
-            zoom: project.timeline_zoom,
-            expanded: project.expanded_sequence_paths.clone(),
-        }
+        let (cursor, zoom) = project.main_position();
+        Self { cursor, zoom }
     }
 
     pub(super) fn apply(self, project: &mut Project) {
         project.cursor_position = self.cursor;
         project.timeline_zoom = self.zoom;
-        project.expanded_sequence_paths = self.expanded;
     }
 
     #[cfg(not(target_arch = "wasm32"))]

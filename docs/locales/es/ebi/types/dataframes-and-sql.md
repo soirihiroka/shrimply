@@ -2,7 +2,7 @@
 
 Ebi te permite transformar listas tipadas de registros mediante operaciones de columna de `DataFrame`
 o SQL integrado a través de `query<T>`. Ambos producen datos tipados listos para
-[Gráficos](../elements/charts.md).
+[Gráficos y diagramas](../charts.md).
 
 ## DataFrames
 
@@ -19,7 +19,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Cambia **Fotogramas mínimos** para ajustar el umbral. Llama a `.to_list()` cuando necesites
+Llama a `.to_list()` cuando necesites
 recuperar las filas o una columna como una `List` tipada.
 
 ### Operaciones de filas y columnas
@@ -60,7 +60,7 @@ query<Caption>(
 )
 ```
 
-Cambia **Palabras mínimas** para filtrar las filas de resultado. Usa `{value}` dentro de la
+Usa `{value}` dentro de la
 cadena SQL para vincular parámetros de forma segura, o `SqlIdent(name)` para entrecomillar un
 identificador dinámico. `query<Caption>` valida que las columnas devueltas coincidan con
 `Caption`. Usa `Option<T>` para columnas que admiten nulos y `ORDER BY` siempre que

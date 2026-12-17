@@ -93,7 +93,7 @@ values
 
 ארגומנטים קשורים רגילים נדגמים בעת יצירת הפונקציה החלקית, בעוד פרמטרי `sig`
 קשורים נשארים חיים. פונקציות חלקיות יכולות לעבור כארגומנטים, לחזור מפונקציה,
-להישמר ברשומות או ברשימות, או לעבור אל [פונקציות GPU](#gpu-functions).
+להישמר ברשומות או ברשימות, או לעבור אל [הצללות GPU](graphics/shaders.md).
 
 ## פסוקיות פונקציה מותנות
 
@@ -128,103 +128,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 כתבו הערות תיעוד נפרדות מעל פסוקיות עומס־יתר (overload) כדי לתאר כל פסוקית.
-
-## פונקציות GPU
-
-פונקציית Ebi המקבלת `ctx: ShaderContext` ומחזירה `Color` יכולה לרוץ על
-ה־GPU לכל טקסל דרך `ShaderTexture` או `Material.shader`. השתמשו
-ב[החלה חלקית](#partial-application) כדי לקשור uniforms ופרמטרי `sig` חיים
-לפי שם:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` ותת־הקבוצה הנתמכת
-
-- `ctx.u`, `ctx.v` ו־`ctx.uv` מחזירים קואורדינטות מנורמלות מהפינה השמאלית העליונה.
-- `ctx.resolution` מחזיר את גודל הטקסטורה בפיקסלים, `ctx.aspect` הוא הרוחב
-  חלקי הגובה, ו־`ctx.dpi` מחזיר את ה־DPI של שדה התצוגה.
-- ארגומנטים קשורים נשארים מבוקרי־טיפוסים; פרמטרי `sig` קשורים נדגמים בכל
-  פריים ומעדכנים את טקסטורת ה־GPU אוטומטית.
-- השמיטו את `size` ב־`ShaderTexture` כדי להתאים לממדי הפיקסלים של מסגרת
-  ה־`Image`, או העבירו `size` עבור [טקסטורה](types/textures.md) ברזולוציה קבועה.
-- טיפוסי קלט קשורים נתמכים: `Number` חסר יחידות, `Bool`, `Color` ורשימות
-  מספריות בגודל קבוע.
-- מבני גוף נתמכים: אריתמטיקה, השוואות, `let`, `if`, `return`, אינדוקס קבוע
-  ברשימה, `Rgb`, ליטרל `Color`, קריאת ערוצי RGB, פונקציות מתמטיות נתמכות
-  וקריאות ישירות לפונקציות עזר טהורות. הערכת GPU משתמשת במספרים עשרוניים
-  של 32 ביט; החזירו ערוצי צבע מנורמלים וסופיים.
-
-### מתמטיקה ב־CPU וב־GPU
-
-קוד Ebi רגיל ושיידרים של טקסטורות, חומרים, קודקודים ופרגמנטים חולקים פעולות
-סקלריות ווקטוריות. פעולות סקלריות כוללות `fract`, `lerp`, `smoothstep`,
-`clamp` וטריגונומטריה. פעולות וקטוריות כוללות `dot`, `norm`, `normalize`
-ו־`cross`. השתמשו ברשימות באורך קבוע של שניים עד ארבעה מספרים עבור וקטורי
-שיידר ובשלושה מספרים עבור `cross`. נרמול של וקטור אפס מחזיר אפס.
-
-שתי פונקציות רעש הגרדיאנט מקבלות `List<Number, 2>` דו־איברית ומחזירות
-`[value, dx, dy]`, כאשר `dx` ו־`dy` הן הנגזרות החלקיות האנליטיות ביחס
-לקואורדינטות הקלט. השתמשו בהן בקוד Ebi רגיל ובשיידרים של קודקודים ופרגמנטים
-ב־mesh.
-
-| פונקציה | סריג ואינטרפולציה |
-| --- | --- |
-| `perlin_noise([x, y])` | רעש Perlin משופר עם אינטרפולציה ממעלה חמישית (quintic) על סריג ריבועי. |
-| `simplex_noise([x, y])` | רעש גרדיאנט Simplex עם דעיכה רדיאלית על סריג משולשי. |
-
-### ייצוא WGSL
-
-`shader_wgsl(shader = ripple_shader)` מחזירה את קוד המקור של שיידר החישוב
-WGSL שנוצר, מבלי להריץ מעבר GPU. מארח WebGPU קושר טקסטורת אחסון RGBA8
-ב־group 0 binding 0 ומשגר בקבוצות עבודה של 8×8. Binding 1 הוא חוצץ קריאה־בלבד
-ארוז של מספרי 32 ביט נקודה צפה המתחיל ב־DPI ואחריו הארגומנטים הקשורים
-בהיסטים הנקובים בקוד המקור שנוצר (`Bool` משתמש ב־0/1; `Color` משתמש בערוצי
-sRGBA ישרים).

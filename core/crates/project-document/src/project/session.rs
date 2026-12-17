@@ -124,15 +124,12 @@ impl ProjectSession {
 
 impl Project {
     pub fn clear_view_state(&mut self) {
+        self.return_to_main();
         self.cursor_position = None;
         self.timeline_zoom = None;
-        self.expanded_sequence_paths.clear();
     }
 
     pub fn copy_view_state_from(&mut self, source: &Self) {
-        self.cursor_position = source.cursor_position;
-        self.timeline_zoom = source.timeline_zoom;
-        self.expanded_sequence_paths
-            .clone_from(&source.expanded_sequence_paths);
+        self.restore_sequence_view(source);
     }
 }

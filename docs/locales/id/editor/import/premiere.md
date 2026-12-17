@@ -4,8 +4,8 @@ Buka proyek Premiere Pro (`.prproj`) atau ekspor XML Final Cut Pro 7 lawas
 (`.xml`, root `xmeml`). Untuk XML, pilih sekuens di Premiere Pro lalu pilih
 **File → Export → Final Cut Pro XML** (lihat
 [panduan ekspor XML Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)).
-Ekspor `xmeml` lawas dari editor lain, termasuk DaVinci Resolve, menggunakan
-pengimpor yang sama. Lihat [Impor](../import.md#media-handling-on-import) untuk
+Ekspor `xmeml` lawas dari editor lain, termasuk DaVinci Resolve, mengikuti
+aturan konversi yang sama. Lihat [Impor](../import.md#media-handling-on-import) untuk
 penanganan MKV dan WebM.
 
 Hanya baris **Didukung** dan **Perkiraan** di bawah ini yang dikonversi;

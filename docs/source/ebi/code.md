@@ -58,56 +58,33 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-The preview follows a Vim editing sequence. `v` starts a characterwise selection,
-`l` extends it, `:%s` replaces the regex match, and `zc` and `zo` close and open the
-`summarize` fold. Change `replacement` or try `effect = "morph"` in the source.
 
-Give inline source a `lang` and pass it as `code={source}` or as a literal XML
-body. Use `src="file.py"` to load a file relative to the scene source.
-Fixed dimensions let you [scroll](elements/box.md#scrolling) or [wrap long lines](elements/text.md).
+Pass inline code as a literal XML body or `code={source}` with `lang="..."`, or
+load a file relative to the scene with `src="file.py"`. Fixed dimensions let you
+[scroll](layout.md#overflow-and-scrolling) or
+[wrap long lines](layout/text.md#wrapping-and-whitespace); see
+[Text and Fonts](layout/text.md#text-editing-and-cursors) for `TextCursor`
+options.
 
-A `Code` defaults to monospace. `Text` defaults to sans-serif.
-
-Both accept a list of cursors. Lines and columns start at 1. A `"bar"` cursor
-marks an insertion point. A `"block"` cursor covers the next character by
-default. Set `color`, `width`, or `radius` to customize either shape.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+Bundled languages: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
+Bash, TOML, YAML, SQL, and plain text.
 
 ## Patch and edit
 
-`CodeStyle`, `CodeTheme` and `CodeSpan` name the records returned by their
-same-named constructors. `Text.edit` and `Code.edit` default to `0s`.
-Folding and unfolding default to `100ms`. Other timed methods default to `300ms`.
-Set `ease` to change the pacing of a
-timed edit. It defaults to `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-Use `edit(text, font=...)` on a `Text` or `Code` to replace its
-content on the timeline. Use `edit(font=...)` to change the font and keep the
-current text. For text driven by a signal, bind the font to a signal to change
-it over time. A `Code` highlights the replacement in its current
-language. Use `selection.edit(code=...)` to replace a source range, or pass a
-unified diff string to `code.patch(patch=...)`. Either method accepts a
-replacement or patch file through `src=...` in place of inline content.
-Specify `file` when the diff contains changes for multiple files.
-
-* `type` keeps the shared prefix of a changed run, backspaces to the first difference, then types the replacement.
-* `morph` moves surviving text and fades the characters that enter or leave.
-
-`EditAnimation` is `"type" | "morph"`. Timed methods take an `Easing` such as `"linear"` or `"smooth"`.
+- Replace the whole block (`code.edit`), a selected range (`selection.edit`), or
+  apply a unified diff (`code.patch`, passing `src="..."` to read from disk and
+  `file="..."` for multi-file diffs).
+- `"type"` backspaces to the first difference and types the replacement;
+  `"morph"` moves surviving tokens and crossfades added or removed text.
+- `edit` defaults to `0s`; `patch` defaults to `300ms` with `ease="spring"`.
 
 ## Select a range
 
@@ -120,23 +97,19 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` needs a selector and a unique match. `ranges` returns all matches,
-possibly empty; `occurrence` is only available on `range`.
+`range` requires a unique match (`occurrence` disambiguates); `ranges` returns
+all matches. Lines, columns, characters, and occurrences are 1-based
+(`end_line` is inclusive). Re-query ranges after applying a `patch`.
 
-| Selector | Meaning |
+| Selector | Matches |
 | --- | --- |
-| `name="WorkQueue.push"` | Qualified declaration name; a unique bare name also works. |
-| `level=2` | Syntax depth. |
-| `line=24, end_line=28` | Source line interval. |
-| `line=24, column=8, length=5` | Text within a source line. |
-| `character=120, length=8` | Text at a global character offset. |
-| `regex="return [0-9]+", occurrence=2` | A regex match; use raw strings for regex braces. |
-| `within=code.range(name="WorkQueue")` | Restrict another selector to this interval. |
-
-Lines, columns, characters and occurrences start at 1. The `end_line` selector
-includes that line; returned `CodeRange` endpoints are exclusive.
-Bound ranges belong to one view/revision. Query again after a patch; inline
-chains resolve when their animation is placed.
+| `name="WorkQueue.push"` | Declaration by qualified or unique bare name. |
+| `level=2` | Syntax tree depth. |
+| `line=24, end_line=28` | Inclusive line interval. |
+| `line=24, column=8, length=5` | Span within a line. |
+| `character=120, length=8` | Global character offset and length. |
+| `regex=r"return [0-9]+", occurrence=2` | Regular expression match. |
+| `within=code.range(name="WorkQueue")` | Restricts another selector to an outer range. |
 
 ## Fold and style
 
@@ -164,11 +137,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-The first fold and unfold use `"collapse"` and `"expand"` by default. The body’s
-visible height changes as the lines below move. The second pair uses `"fade"`
-to crossfade the layouts. Try `alternate = "morph"` to move surviving text and
-fade the changed pieces.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +148,11 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-Folds affect one scope independently. A line or regex selection chooses its
-innermost containing scope. The same animation options work with
-`code.fold(range=selection)` and `code.unfold(range=selection)`.
-
-`CodeStyle` accepts fill, background, opacity, bold, italic, underline and
-strike; `CodeTheme` applies named capture rules, and `CodeSpan` overrides
-explicit source ranges. Later spans win. `code.select()` clears selection;
-`code.style(spans=[])` clears span overrides.
-
-Set `selection` on `CodeTheme` to control the highlight color and alpha,
-and `selection_radius` to control its corner radius. Use
-`code.style(theme=..., duration=...)` to animate either change while a range
-is selected. Set `inactive_opacity=1` to keep the surrounding code at full opacity.
-
-Line numbers and scope indicators default to hidden. Animate them with
-`code.style(line_numbers=true, scope_indicators=true)`. Scope chevrons rotate
-with folding. A signal-owned property must be changed through its input,
-instead of a second style/patch writer.
-
-Bundled languages: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
-Bash, TOML, YAML, SQL and plain text. Invalid displayed code remains visible
-with syntax diagnostics.
+- `fold` and `unfold` default to `100ms` (targeting the innermost scope
+  containing `selection`).
+- `CodeStyle` sets `fill`, `background`, `opacity`, `bold`, `italic`,
+  `underline`, and `strike`; `CodeTheme` configures capture rules, `selection`
+  color, `selection_radius`, and `inactive_opacity`; `CodeSpan` overrides
+  explicit ranges.
+- `code.select()` clears highlights; `code.style(spans=[])` clears span
+  overrides.

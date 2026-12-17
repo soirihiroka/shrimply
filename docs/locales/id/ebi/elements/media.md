@@ -1,8 +1,6 @@
 # Gambar dan Video
 
-Gunakan `<Image>` untuk menampilkan bitmap, SVG, atau
-[Tekstur](../types/textures.md) prosedural, dan `<Video>` untuk melapisi klip video
-dalam sebuah adegan. Keduanya mendukung pemotongan membulat, mode `fit`, dan `Effect` GPU per lapisan.
+Gunakan `<Image>` untuk menampilkan bitmap, SVG, [Tekstur](../graphics/textures.md) prosedural, atau [shader piksel 2D](../graphics/shaders.md#2d-pixel-shaders), dan `<Video>` untuk melapiskan klip video di dalam adegan. Keduanya mendukung pemotongan sudut membulat, mode `fit`, serta [`Effect` piksel GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) per lapisan.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -43,55 +41,43 @@ wait(300ms)
 
 ## Gambar
 
-Teruskan `Texture`, jalur gambar lokal, atau URL HTTPS ke `src`. `<Image>`
-mendukung semua [format bitmap yang didekode oleh `Texture`](../types/textures.md#creating-and-loading-textures)
-serta jalur dan URL SVG.
+Berikan `Texture`, `ShaderTexture(...)`, jalur relatif terhadap berkas `.ebi`, atau URL HTTPS ke `src`. `<Image>` menerima semua [format bitmap yang didekode oleh `Texture`](../graphics/textures.md#creating-and-loading-textures) serta berkas dan URL SVG.
 
-- Atur satu dimensi (`width` atau `height`) untuk mempertahankan rasio aspek, atau atur keduanya
-  dengan `fit="cover"` untuk pemotongan di tengah.
-- Pembulatan (`radius`, `rounded-lg`, `rounded-full`) memotong gambar itu sendiri,
-  termasuk tekstur dan SVG.
+- Atur salah satu dari `width` atau `height` untuk mempertahankan rasio aspek, atau atur keduanya dengan `fit="cover"` untuk pemotongan terpusat.
+- Pembulatan sudut (`radius`, `rounded-lg`, `rounded-full`) memotong tekstur, bitmap, dan SVG secara seragam.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-Untuk memproses piksel secara langsung sebelum ditampilkan, muat atau buat
-[Tekstur](../types/textures.md), atau render tekstur prosedural dengan
-[fungsi GPU](../functions.md#gpu-functions).
+### Menganimasikan bagian dari SVG
+
+Targetkan `id` elemen atau grup SVG yang dapat digambar (tanpa `#`) menggunakan `part="needle"` untuk merender subpohon tersebut saja, dan `exclude="needle"` untuk merender sisanya. Kedua lapisan mempertahankan viewBox SVG, transformasi leluhur, masker, dan klip, serta berputar mengelilingi pusat bingkai gambar (seperti pada [SVG dial ini](../../img/ebi-dial.svg)):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+Setiap `<Image>` memilih paling banyak satu `id` unik di pohon gambar utama (ID di dalam `<defs>` atau ID yang hilang/duplikat akan gagal saat tahap persiapan).
 
 ## Video
 
-Klip `<Video>` mulai diputar saat lapisannya muncul.
+Lapisan `<Video>` mulai diputar saat dipasang pada lini masa:
 
-- `offset` memilih stempel waktu awal pada sumber.
-- `rate` menskalakan kecepatan pemutaran (`1` adalah kecepatan normal, `0.5` adalah setengah kecepatan).
-- `loop=true` mengulang klip; saat pengulangan dimatikan, bingkai terakhir ditahan untuk
-  sisa durasi lapisan.
-- `Video` hanya merender bingkai video—tambahkan audio secara terpisah di Shrimply.
-- Gunakan jalur relatif terhadap berkas `.ebi` untuk klip lokal. Klip jarak jauh di
-  peramban memerlukan URL HTTPS yang dapat digeser (*seekable*) dengan CORS diaktifkan dan `Content-Range`
-  diekspos.
+- `offset` memilih stempel waktu awal di media sumber.
+- `rate` mengatur skala kecepatan pemutaran (`1` adalah kecepatan normal, `0.5` adalah setengah kecepatan).
+- `loop=true` mengulang secara terus-menerus; jika `false`, bingkai terakhir akan ditahan.
+- `<Video>` hanya merender bingkai visual; tempatkan audio latar pada trek audio di Shrimply.
+- Klip jarak jauh di peramban memerlukan URL HTTPS yang dapat dicari (seekable) dengan CORS diaktifkan dan `Content-Range` terekspos.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## Efek GPU
-
-`effects` menjalankan daftar efek piksel GPU secara berurutan setelah merender `Image`,
-`Video`, atau `Box` yang didukung `Material`. Terapkan efek piksel ke seluruh lapisan
-[`Scene3D`](scene-3d.md) untuk menjaga urutan kedalaman.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-Efek yang tersedia meliputi `Effect.color_correction` (`exposure` dalam satuan *stop*, `hue`
-sebagai sudut, `gamma`/`saturation`/`value` dengan nilai bawaan `1`), `invert`,
-`posterize`, `duotone`, `threshold`, dan `channel_mixer`.

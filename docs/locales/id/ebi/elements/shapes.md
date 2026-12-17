@@ -1,26 +1,48 @@
 # Bentuk dan Ikon
 
-Gunakan `Path` untuk menggambar garis, busur, lingkaran, dan bentuk tertutup. Setiap segmen dimulai dari titik akhir sebelumnya. Garis menamai titik akhirnya dengan `to`. Busur menamai `center` dan `sweep`-nya. Jarak dari titik saat ini ke pusat menentukan jari-jari. Sudut positif menyapu searah jarum jam, sudut negatif menyapu berlawanan arah jarum jam, dan 360 derajat membentuk lingkaran penuh.
+## Path vektor
+
+Gunakan `Path` untuk menggambar poligaris, busur lingkaran, dan bentuk vektor tertutup. Setiap segmen dimulai dari titik akhir segmen sebelumnya: `{to = [x, y]}` menggambar garis lurus, dan `{center = [cx, cy], sweep = angle}` menyapu busur mengelilingi `center` (sudut positif bergerak searah jarum jam; `360deg` menggambar lingkaran penuh).
 
 ```ebi-demo-open
-Path(start = [-52pt, -24pt], segments = [
-    {to = [0pt, -24pt]},
-    {center = [0pt, 0pt], sweep = 90deg},
-    {to = [24pt, 32pt]},
-], width = 6pt, cap = "round", fill = Color("blue2"))
+mut head = 0.25
 
-Path(position = [95pt, 0pt], start = [24pt, 0pt],
-    segments = [{center = [0pt, 0pt], sweep = 360deg}],
-    closed = true, fill = Color("purple3"))
+Path(start=[-110pt, -24pt], segments=[
+    {to=[-58pt, -24pt]},
+    {center=[-58pt, 0pt], sweep=90deg},
+    {to=[-34pt, 32pt]},
+], width=6pt, cap="round", fill=Color("blue2"))
+
+Path(position=[18pt, 0pt], start=[26pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, fill=Color("purple3"))
+
+Path(position=[102pt, 0pt], start=[28pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, width=5pt, cap="round", progress=head, span=0.35, fill=Color("orange3"))
+
+animate(head, to=1, duration=1.8s, ease="linear")
 ```
 
-Jalur terbuka menggunakan goresan 1pt secara bawaan. Atur `width` untuk mengubahnya. Jalur tertutup menyambungkan titik pertama dan terakhirnya serta mengisi area tertutup kecuali Anda mengatur lebar goresan. `cap` menerima `"butt"` (bawaan), `"round"`, atau `"square"`. `join` menerima `"round"` (bawaan), `"bevel"`, atau `"miter"`.
+- Path terbuka secara bawaan menggunakan goresan `1pt` (`width=1pt`). Path tertutup (`closed=true`) menghubungkan titik akhir kembali ke `start` dan mengisi bagian dalamnya kecuali Anda menetapkan `width` goresan secara eksplisit.
+- `cap` menerima `"butt"` (bawaan), `"round"`, atau `"square"`; `join` menerima `"round"` (bawaan), `"bevel"`, atau `"miter"`.
+- Pada `Path` bergoresan mana pun, `progress` (`0..1`, bawaan `1`) memosisikan ujung terdepan sebagai pecahan dari panjang path dan `span` (`0..1`, bawaan `1`) membatasi jejak yang terlihat di belakangnya.
+- Beri gaya path dengan [warna atau gradien linier](../graphics.md) dan animasikan dengan [metode animasi](../animation.md#animation-methods) seperti `create()`, `write()`, dan `transform_to(...)`. Untuk melengkungkan kisi koordinat dan poligaris dengan fungsi pemetaan 2D, lihat [Kisi dan path yang dapat dideformasi](../charts/functions-and-data.md#deformable-grids-and-paths).
 
-Gunakan [warna dan gradien](../types/colors.md) untuk isian dan [metode animasi](../animation.md#animation-methods) untuk memindahkan atau memunculkan jalur. Gunakan `Box` untuk elemen persegi panjang yang juga memerlukan tata letak atau sudut membulat.
+## Jejak gerak
+
+`TracedPath(marker, window=850ms)` menggambar jejak yang dapat dicari waktunya mengikuti rentang `window` terakhir dari `marker.position` (bawaan `1s`). Pasang `marker` setelah jejak agar digambar di atasnya:
+
+```ebi-scene
+../scenes/traced_path.ebi
+```
+
+- Pusatkan penanda (`x_align={Align.Center}`, `y_align={Align.Center}`), gunakan koordinat poin untuk `position`, dan tempatkan kedua elemen di tingkat teratas atau di dalam satu `Box` berukuran tetap dengan `absolute` pada penanda (jauhkan keduanya dari daftar `sig` langsung).
+- Tingkatkan `samples` (bawaan `64`) untuk tikungan yang lebih tajam, dan atur gaya goresan dengan `width`, `fill`, `opacity`, `cap`, dan `join`.
 
 ## Ikon
 
-Gunakan `Icon` untuk menggambar dari kumpulan ikon bawaan. Gunakan `fill` atau utilitas gradien untuk mewarnai karya grafis, termasuk goresannya. Ikon berupa jalur vektor dan ikut diskalakan bersama adegan.
+Gunakan `Icon` untuk merender karya seni vektor yang dapat diskalakan dari katalog ikon bawaan Ebi, diwarnai dengan `fill` atau [utilitas gradien](../graphics.md#linear-gradients):
 
 ```ebi-demo-open
 <Box w-240 h-100 rounded-xl bg-dark4 flex-row items-center justify-center gap-20
@@ -32,12 +54,10 @@ Gunakan `Icon` untuk menggambar dari kumpulan ikon bawaan. Gunakan `fill` atau u
 </Box>
 ```
 
-| `set` | Karya grafis | `variant` |
+| `set` | Katalog | `variant` |
 | --- | --- | --- |
-| `adw` (bawaan) | Adwaita dan GNOME Icon Development Kit | `symbolic` |
-| `fluent` | Microsoft Fluent UI System Icons | `regular` (bawaan), `filled`, `light` |
-| `material` | Google Material Symbols | `outlined` (bawaan), `rounded`, `sharp`, `outlined-filled`, `rounded-filled`, `sharp-filled` |
+| `"adw"` (bawaan) | Adwaita dan GNOME Icon Development Kit | `"symbolic"` (akhiran `-symbolic` opsional pada `name`) |
+| `"fluent"` | Microsoft Fluent UI System Icons | `"regular"` (bawaan), `"filled"`, `"light"` |
+| `"material"` | Google Material Symbols | `"outlined"` (bawaan), `"rounded"`, `"sharp"`, `"outlined-filled"`, `"rounded-filled"`, `"sharp-filled"` |
 
-Nama Adwaita menerima akhiran opsional `-symbolic`. Fluent dan Material menggunakan nama seperti `mail`, `arrow_left`, dan `calendar_month`. Ketersediaan bervariasi menurut ikon dan varian. API mendukung karya grafis berbasis jalur, dan melaporkan galat untuk ikon yang memerlukan gambar tertanam atau efek SVG.
-
-Secara bawaan, ikon menggunakan ukuran sumbernya. Atur `width` atau `height` untuk mengubah ukurannya secara proporsional. Jika keduanya diatur, karya grafis dipusatkan di dalam bingkai dan mempertahankan rasio aspeknya. Ikon menerima properti tata letak dan animasi elemen seperti biasa, termasuk opasitas, rotasi, dan skala. Anda juga dapat memanggil `Icon("search", set = "material", width = 24pt, fill = Color("blue2"))`.
+Atur satu dimensi (`width` atau `height`) untuk menskalakan secara proporsional, atau atur keduanya untuk memusatkan ikon di dalam kotak tersebut sambil mempertahankan rasio aspek. Anda juga dapat memanggil `Icon("search", set="material", width=24pt, fill=Color("blue2"))`.

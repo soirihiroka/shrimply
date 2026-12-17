@@ -2,9 +2,7 @@ use super::*;
 use crate::drawing::decoration::{
     Icon, draw_icon_with_stylesheet, draw_track_divider, draw_track_toggle_icon,
 };
-use crate::rows::{
-    LayoutRow, TrackLayout, color, projected_track_index, track_at_y, track_kind_label_color,
-};
+use crate::rows::{LayoutRow, TrackLayout, color, projected_track_index, track_at_y};
 use nori_theme::{ButtonInput, ButtonStyle, Radius, Theme};
 use renderer::TextAnchor;
 
@@ -83,18 +81,7 @@ pub(crate) fn draw_track_label_pane(
             }
             LayoutRow::Real(row) => row,
         };
-        let Some(key) = track_row.root_key else {
-            draw_folded_track_label(
-                &row_painter,
-                y,
-                track_row.address.kind(),
-                track_row.address.sequence_path().len(),
-                label_width,
-                theme,
-            );
-            continue;
-        };
-
+        let key = track_row.key;
         let index = projected_track_index(key, &layout.virtual_tracks);
         let label = crate::math::fmt_stack(
             &mut text_buf,
@@ -201,36 +188,6 @@ fn draw_track_label(
         FontId::proportional(LABEL_FONT_SIZE),
         Color::ACCENT_FG,
     );
-}
-
-fn draw_folded_track_label(
-    painter: &Painter,
-    y: f64,
-    kind: TrackKind,
-    depth: usize,
-    label_width: f64,
-    theme: &nori_theme::Colors,
-) {
-    const INDENT: f32 = 8.0;
-    const BRANCH_LENGTH: f32 = 12.0;
-    let branch_x = TRACK_INDEX_PADDING as f32 + depth as f32 * INDENT;
-    let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
-    painter.rect_filled(
-        rect(0.0, y, label_width, TRACK_HEIGHT - 1.0),
-        0.,
-        theme.sidebar_shade.alpha_multiply(0.22),
-    );
-    painter.stroke_segments(
-        [
-            [vec2(branch_x, y as f32), vec2(branch_x, center_y)],
-            [
-                vec2(branch_x, center_y),
-                vec2(branch_x + BRANCH_LENGTH, center_y),
-            ],
-        ],
-        Stroke::new(1.0, track_kind_label_color(kind)),
-    );
-    draw_track_divider(painter, 0.0, y, label_width, theme.sidebar_shade);
 }
 
 pub fn track_enabled(project: &Project, key: TrackKey) -> bool {

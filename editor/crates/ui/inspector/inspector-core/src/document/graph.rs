@@ -436,13 +436,11 @@ impl InspectorController {
                 owner_id,
                 interpolation,
                 ..
-            } => {
-                let index = shrimply_property_model::timeline_value::Interpolation::KEYFRAME
-                    .iter()
-                    .position(|i| *i == interpolation)
-                    .ok_or("unsupported interpolation")?;
-                self.set_control_interpolation(target, control, owner_id, index)
-            }
+            } => self.set_control_interpolations(target, control, &[owner_id], interpolation),
+            FrameGraphAction::InterpolationChanged {
+                owners,
+                interpolation,
+            } => self.set_control_interpolations(target, control, &owners, interpolation),
             FrameGraphAction::ContextMenuRequested { .. } => {
                 Err("frame graph context menus are presented by the native host".into())
             }
@@ -722,6 +720,17 @@ impl InspectorController {
         owner_id: uuid::Uuid,
         index: usize,
     ) -> Result<(), String> {
+        let interp = crate::keyframe_model::interpolation(index)?;
+        self.set_control_interpolations(target, control, &[owner_id], interp)
+    }
+
+    fn set_control_interpolations(
+        &self,
+        target: &InspectorTarget,
+        control: &InspectorControl,
+        owners: &[uuid::Uuid],
+        interp: shrimply_property_model::timeline_value::Interpolation,
+    ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
         let path = control_path(control);
         let commit = kf_commit(
@@ -731,13 +740,14 @@ impl InspectorController {
             "inspector-keyframe-interpolation",
             false,
         )?;
-        let interp = crate::keyframe_model::interpolation(index)?;
         crate::timeline::dispatch_layered!(
             curve: self,
             control,
             T,
             self.edit_json_timeline::<T>(target, path, EditKind::Structural, commit, |v, _| {
-                Ok(crate::keyframe_model::set_interpolation(v, owner_id, interp))
+                Ok(owners.iter().fold(false, |changed, &owner_id| {
+                    crate::keyframe_model::set_interpolation(v, owner_id, interp) || changed
+                }))
             }),
             "control does not support this keyframe operation"
         )

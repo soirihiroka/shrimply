@@ -1,0 +1,153 @@
+# Serwer projektów
+
+Hostuj współdzielone projekty Shrimply, historię rewizji, synchronizowane
+multimedia oraz sesje przechwytywania na żywo na lokalnej lub zdalnej maszynie
+(domyślny port `27486`).
+
+## Uruchamianie za pomocą Docker Compose
+
+Utwórz plik `project-server.env` z danymi logowania (to konto ma dostęp do
+wszystkich projektów na serwerze):
+
+```dotenv
+SHRIMPLY_PROJECT_SERVER_USERNAME=editor
+SHRIMPLY_PROJECT_SERVER_PASSWORD=replace-with-a-strong-password
+```
+
+Zapisz `compose.yaml` obok `project-server.env` i uruchom kontener poleceniem
+`docker compose up -d`:
+
+```docker-compose
+services:
+  shrimply-project-server:
+    image: ghcr.io/soirihiroka/shrimply-project:dev
+    restart: unless-stopped
+    env_file:
+      - project-server.env
+    ports:
+      - "127.0.0.1:27486:27486"
+    volumes:
+      - shrimply-projects:/data
+
+volumes:
+  shrimply-projects:
+```
+
+Taka konfiguracja wiąże serwer z `127.0.0.1:27486` na potrzeby dostępu
+lokalnego lub przez reverse proxy. Aby uzyskać bezpośredni dostęp w sieci LAN z
+automatycznym wykrywaniem DNS-SD, zastąp `ports` opcją `network_mode: host` i
+ustaw `SHRIMPLY_PROJECT_SERVER_NAME`, aby Docker nie rozgłaszał identyfikatora
+kontenera.
+
+## Łączenie z Shrimply
+
+1. Otwórz **Ustawienia → Serwery → Serwery projektów**, dodaj adres URL serwera
+   (np. `http://127.0.0.1:27486`) i zaloguj się, albo uruchom
+   `shrimply project login` z [CLI](../editor/cli.md). Same nazwy hostów
+   najpierw próbują HTTPS, a następnie HTTP na porcie `27486`.
+2. Wybierz serwer w polu **Lokalizacja** podczas tworzenia nowego projektu lub
+   otwórz istniejący projekt współdzielony z ekranu startowego.
+
+Za reverse proxy zakończ szyfrowanie HTTPS i przekazuj `GET /v1`,
+`/shrimply.project.v4.ProjectSignIn/*` oraz
+`/shrimply.project.v4.ProjectService/*` po nieszyfrowanym HTTP/2, usuwając
+ewentualny prefiks ścieżki URL.
+
+## Projekty współdzielone i historia wersji
+
+Współpracownicy zachowują niezależne głowice odtwarzania i zaznaczenia.
+Nienakładające się zmiany scalają się automatycznie z najnowszą rewizją;
+aktywna edycja wymaga połączenia z serwerem.
+
+- Użyj opcji **Zapisz jako**, aby wyeksportować samodzielny plik `.shrimp` wraz
+  z sąsiadującym folderem `.media` (przenoś je zawsze razem).
+- Renderuj sceny z [Blender](../editor/integrations/blender.md) i
+  [Manim](../editor/integrations/manim.md) do plików multimedialnych przed
+  dodaniem ich do współdzielonego projektu.
+- **Ustawienia → Pamięć podręczna → Wyczyść** usuwa pobrane lokalnie multimedia
+  oraz przypięte zdalne zasoby Ebi bez wpływu na pamięć serwera.
+
+### Historia wersji w CLI
+
+Aktualizuj Shrimply i serwer projektów razem. Wskazuj współdzielony projekt w
+CLI za pomocą `SERVER_URL#PROJECT_UUID`:
+
+```sh
+shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
+shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history diff --from 8 --to 12
+shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
+```
+
+Pomiń `--dry-run`, aby opublikować przywróconą rewizję jako nową głowę
+(`--expected-head` przerywa operację, jeśli w międzyczasie pojawiły się nowsze
+zmiany).
+
+### Osadzone pliki tekstowe projektu
+
+Projekty mogą osadzać skrypty i dane tekstowe w ścieżkach rozróżniających
+wielkość liter:
+
+```sh
+shrimply --project "$shared_project" project files write --path scenes/title.ebi --text 'wait(2s)'
+shrimply --project "$shared_project" ebi check-file --path scenes/title.ebi
+shrimply --project "$shared_project" ebi insert --path scenes/title.ebi --frame 0
+shrimply --project "$shared_project" project files read --path scenes/title.ebi
+```
+
+Osadzone skrypty Ebi rozwiązują importy względne wewnątrz drzewa plików
+projektu, a zdalne zasoby HTTP pobierane przez współdzielony skrypt Ebi są
+przypinane na serwerze dla wszystkich współpracowników.
+
+## Przechowywanie danych, konfiguracja i aktualizacje
+
+Kontener przechowuje `/data/projects.sqlite` obok `/data/projects.sqlite.blobs/`.
+Aby użyć montowania bind katalogów hosta zamiast nazwanego woluminu, nadaj im
+uprawnienia do zapisu dla UID/GID `10001` (na przykład
+`sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) i zamontuj je w
+`/data`. Zatrzymaj serwer przed utworzeniem kopii zapasowej lub przeniesieniem
+obu ścieżek razem.
+
+### Zmienne środowiskowe i CLI
+
+```text
+shrimply-project-server [LISTEN_ADDRESS] DATABASE_PATH
+```
+
+`LISTEN_ADDRESS` ma wartość domyślną `0.0.0.0:27486`; `DATABASE_PATH` w Dockerze
+ma wartość domyślną `/data/projects.sqlite` (`--version` i `--build-info`
+wypisują metadane wersji i kończą działanie).
+
+| Zmienna | Wymagana | Domyślnie | Opis |
+| --- | --- | --- | --- |
+| `SHRIMPLY_PROJECT_SERVER_USERNAME` | Tak | Brak | Nazwa użytkownika do logowania (niepusta, bez `:`). |
+| `SHRIMPLY_PROJECT_SERVER_PASSWORD` | Tak | Brak | Hasło do logowania (niepuste). |
+| `SHRIMPLY_PROJECT_SERVER_NAME` | Nie | Nazwa hosta | Nazwa wyświetlana w katalogu i wykrywaniu LAN (maks. 80 znaków). |
+| `SHRIMPLY_PROJECT_SERVER_DISCOVERY` | Nie | Włączone (poza loopback) | Ustaw `0`, aby wyłączyć LAN DNS-SD (`_shrimply._tcp.local.`). |
+| `SHRIMPLY_PROJECT_SERVER_MAINTENANCE_SOCKET` | Nie | Wyłączone | Ścieżka gniazda Unix z `packaging/project-server-maintenance.py` do zdalnego restartu/aktualizacji. |
+| `SHRIMPLY_BUILD_GIT_HASH` | Nie | Brak | 40-znakowy SHA commita wymagany do weryfikacji zdalnej konserwacji. |
+
+### Zdalny restart i aktualizacja
+
+Na hoście Linux z Docker Compose uruchom menedżera konserwacji obok Compose:
+
+```console
+$ mkdir -p ./project-server-maintenance
+$ python3 packaging/project-server-maintenance.py --compose-file ./compose.yaml \
+    --socket ./project-server-maintenance/manager.sock --pull
+```
+
+Zamontuj przez bind `./project-server-maintenance:/maintenance` w kontenerze
+(zamontuj katalog, nie sam plik gniazda), ustaw
+`SHRIMPLY_PROJECT_SERVER_MAINTENANCE_SOCKET=/maintenance/manager.sock` i
+przekazuj `/shrimply.project.maintenance.v1.ProjectMaintenance/*`, jeśli
+korzystasz z reverse proxy.
+
+| Opcja | Domyślnie | Opis |
+| --- | --- | --- |
+| `--compose-file` | Wymagana | Ścieżka do `compose.yaml`. |
+| `--socket` | Wymagana | Ścieżka na hoście dla gniazda Unix. |
+| `--service` | `shrimply-project-server` | Nazwa usługi Compose. |
+| `--server-uid` | `10001` | UID hosta uprawniony do łączenia się z gniazdem. |
+| `--pull` | Wyłączone | Odpytuje rejestr co 5 min o aktualizacje (w przeciwnym razie co 15 s sprawdza lokalny obraz pod kątem restartów). |

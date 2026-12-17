@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-将第一个关键帧的插值更改为 `"hold"`。圆点会停留在第一个位置，直到下一个关键帧。`"linear"` 以恒定速率移动，而 `"bezier"` 则会平滑缓动地经过各关键帧。
 
 ## 关键帧值
 
@@ -43,7 +42,7 @@ curve.duration(): Duration
 | `tangents` | `"auto_clamped"`（默认）、`"auto"`、`"manual"` | 带或不带过冲限制的自动手柄，或手动手柄。 |
 | `handle_in` / `handle_out` | 可选 `{time: Duration, value: T}` | 相对于该关键帧的偏移量；入点时间为非正值，出点时间为非负值。 |
 
-反射该关键帧列表即可在 Shrimply 中编辑。曲线允许 2–4096 个关键帧、最多 256 个通道以及 65,536 个关键帧/通道分量；有限持续时间最长为两小时。在每一段内，手柄必须保持有序。
+反射关键帧 `List` 即可在 Shrimply 中编辑关键帧。在每一段内，切线手柄必须保持有序。
 
 ## 几何路径
 

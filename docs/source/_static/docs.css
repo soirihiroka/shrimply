@@ -43,6 +43,7 @@ main :where(p, li, td) a:visited { color: light-dark(#613583, #dc8add); }
 :target { scroll-margin-top: max(4.5rem, calc(var(--header-height, 0px) + .5rem)); }
 ::selection { background: var(--selection); }
 img { max-width: 100%; height: auto; }
+main p > img:only-child:not(.action-icon) { display: block; margin-block: 1.15rem; border-radius: 12px; }
 button, input { font: inherit; }
 
 button { border: 0; cursor: pointer; }

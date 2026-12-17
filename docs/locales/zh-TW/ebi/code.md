@@ -58,39 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-預覽會依循 Vim 編輯序列進行。`v` 開始字元選取，`l` 延伸選取範圍，`%s`（即 `:%s`）取代正規表示式比對結果，而 `zc` 與 `zo` 則分別收合與展開 `summarize` 摺疊區段。請試著在原始碼中修改 `replacement`，或嘗試設定 `effect = "morph"`。
 
-為行內原始碼指定 `lang`，並以 `code={source}` 或字面 XML 內容傳入。使用 `src="file.py"` 可載入相對於場景原始碼的檔案。固定尺寸可讓您[捲動](elements/box.md#scrolling)或[將長行換行](elements/text.md)。
+以字面 XML 內容或搭配 `lang="..."` 的 `code={source}` 傳入行內程式碼，或透過 `src="file.py"` 載入相對於場景的檔案。固定尺寸可讓您[捲動](layout.md#overflow-and-scrolling)或[將長行換行](layout/text.md#wrapping-and-whitespace)；關於 `TextCursor` 選項，請參閱[文字與字型](layout/text.md#text-editing-and-cursors)。
 
-`Code` 預設使用等寬字型；`Text` 預設使用無襯線字型。
-
-兩者皆可接收游標清單。行號與欄號均從 1 開始。`"bar"` 游標標示插入點，`"block"` 游標預設覆蓋下一個字元。設定 `color`、`width` 或 `radius` 即可自訂任一種游標形狀。
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+內建語言：Ebi、Python、Rust、JavaScript、TypeScript、TSX、C/C++、JSON、Bash、TOML、YAML、SQL 與純文字。
 
 ## 修補與編輯
 
-`CodeStyle`、`CodeTheme` 與 `CodeSpan` 為其同名建構子所回傳的記錄型別名稱。`Text.edit` 與 `Code.edit` 預設持續時間為 `0s`。摺疊與展開預設為 `100ms`，其他計時方法預設為 `300ms`。設定 `ease` 可變更計時編輯的節奏，其預設值為 `"spring"`。
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-在 `Text` 或 `Code` 上使用 `edit(text, font=...)` 可在時間軸上替換其內容；使用 `edit(font=...)` 則可變更字型並保留目前文字。若文字由訊號驅動，請將字型繫結至訊號以隨時間變更。`Code` 會以目前的程式語言對替換內容進行語法突顯。使用 `selection.edit(code=...)` 可替換原始碼範圍，或將 unified diff 字串傳入 `code.patch(patch=...)`。這兩種方法都支援透過 `src=...` 傳入替換檔或修補檔以取代行內內容。當 diff 包含多個檔案的變更時，請指定 `file`。
-
-* `type` 會保留變更區段的共同前綴，退格刪除至第一個差異處，再輸入替換內容。
-* `morph` 會移動保留下來的文字，並淡入或淡出進入或離開的字元。
-
-`EditAnimation` 的值為 `"type" | "morph"`。計時方法可接收如 `"linear"` 或 `"smooth"` 等 `Easing`。
+- 取代整個區塊（`code.edit`）、選取範圍（`selection.edit`），或套用統一格式 diff（`code.patch`，傳入 `src="..."` 以從磁碟讀取，傳入 `file="..."` 以處理多檔案 diff）。
+- `"type"` 會退格至第一處差異再鍵入取代內容；`"morph"` 會移動保留的語彙單元並對新增或移除的文字執行交叉淡入淡出。
+- `edit` 預設為 `0s`；`patch` 預設為 `300ms` 並搭配 `ease="spring"`。
 
 ## 選取範圍
 
@@ -103,19 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` 需要一個選擇器且必須有唯一比對結果。`ranges` 會回傳所有比對結果（可能為空）；`occurrence` 僅可用於 `range`。
+`range` 需要唯一相符項目（可使用 `occurrence` 消除歧義）；`ranges` 會回傳所有相符項目。行、欄、字元與出現次數皆從 1 開始（`end_line` 為包含端點）。套用 `patch` 後請重新查詢範圍。
 
-| 選擇器 | 意義 |
+| 選取器 | 比對對象 |
 | --- | --- |
-| `name="WorkQueue.push"` | 完整限定的宣告名稱；若簡短名稱本身唯一亦可適用。 |
-| `level=2` | 語法深度。 |
-| `line=24, end_line=28` | 原始碼行區間。 |
-| `line=24, column=8, length=5` | 單一原始碼行內的文字。 |
-| `character=120, length=8` | 全域字元位移處的文字。 |
-| `regex="return [0-9]+", occurrence=2` | 正規表示式比對結果；若正規表示式包含大括號請使用原始字串。 |
-| `within=code.range(name="WorkQueue")` | 將另一個選擇器限制在此區間內。 |
-
-行號、欄號、字元與出現次數皆從 1 開始。`end_line` 選擇器包含該行；回傳的 `CodeRange` 端點則為左閉右開（不含結束端點）。繫結的範圍屬於單一檢視／修訂版本。執行修補後請重新查詢；行內鏈式呼叫會在放置動畫時解析。
+| `name="WorkQueue.push"` | 依完整限定名稱或唯一簡稱比對宣告。 |
+| `level=2` | 語法樹深度。 |
+| `line=24, end_line=28` | 包含起訖行的行區間。 |
+| `line=24, column=8, length=5` | 單行內的片段。 |
+| `character=120, length=8` | 全域字元偏移與長度。 |
+| `regex=r"return [0-9]+", occurrence=2` | 正規表示式比對。 |
+| `within=code.range(name="WorkQueue")` | 將另一個選取器限制在外層範圍內。 |
 
 ## 摺疊與樣式
 
@@ -143,8 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-第一組摺疊與展開預設使用 `"collapse"` 與 `"expand"`。隨著下方程式碼行移動，主體的可見高度會隨之改變。第二組則使用 `"fade"` 對版面配置進行交叉淡入淡出。您也可以嘗試設定 `alternate = "morph"`，以移動保留下來的文字並淡化變更的片段。
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -156,12 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-摺疊會獨立作用於單一作用域。行或正規表示式選取範圍會選擇包含該選取的最內層作用域。相同的動畫選項也適用於 `code.fold(range=selection)` 與 `code.unfold(range=selection)`。
-
-`CodeStyle` 支援填充色、背景、不透明度、粗體、斜體、底線與刪除線；`CodeTheme` 套用具名擷取規則；`CodeSpan` 則覆寫明確指定的原始碼範圍，較後套用的區間會覆蓋前者。`code.select()` 可清除選取範圍；`code.style(spans=[])` 可清除區間樣式覆寫。
-
-在 `CodeTheme` 上設定 `selection` 可控制選取突顯的顏色與透明度，設定 `selection_radius` 則可控制其圓角半徑。使用 `code.style(theme=..., duration=...)` 可在範圍處於選取狀態時為任一變更製作動畫。設定 `inactive_opacity=1` 可讓周圍程式碼維持完全不透明。
-
-行號與作用域指示器預設為隱藏，可使用 `code.style(line_numbers=true, scope_indicators=true)` 透過動畫顯示。作用域的摺疊箭頭會隨摺疊狀態旋轉。由訊號擁有的屬性必須透過其輸入變更，而非透過第二個樣式或修補寫入器修改。
-
-內建支援語言：Ebi、Python、Rust、JavaScript、TypeScript、TSX、C/C++、JSON、Bash、TOML、YAML、SQL 與純文字。顯示無效的程式碼時仍會保持可見，並附上語法診斷訊息。
+- `fold` 與 `unfold` 預設為 `100ms`（作用於包含 `selection` 的最內層作用域）。
+- `CodeStyle` 設定 `fill`、`background`、`opacity`、`bold`、`italic`、`underline` 與 `strike`；`CodeTheme` 設定擷取規則、`selection` 色彩、`selection_radius` 與 `inactive_opacity`；`CodeSpan` 會覆寫明確範圍。
+- `code.select()` 會清除醒目提示；`code.style(spans=[])` 會清除片段覆寫。

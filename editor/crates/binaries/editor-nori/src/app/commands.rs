@@ -10,6 +10,7 @@ use project_menu::Action as Project;
 use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_keyframe_graph_nori::FrameGraphKey as Graph;
+use shrimply_project_document::project::BinItem;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
 use shrimply_timeline_nori::{
@@ -45,7 +46,15 @@ register! { Editor {
     INSPECTOR ("toggle-inspector", "Toggle Inspector"): ["Primary+1"] => Sync(|app, el| app.activate(Action::Inspector, el));
     TIMELINE ("toggle-timeline", "Toggle Timeline"): ["Primary+2"] => Sync(|app, el| app.activate(Action::Timeline, el));
     FULLSCREEN ("fullscreen-preview", "Fullscreen Preview"): { Apple: ["Primary+Secondary+F"], Standard: ["F11"] } => Sync(|app, el| app.activate(Action::Fullscreen, el));
-    CLOSE ("close", "Close Window"): ["Primary+W"] => Sync(|app, el| app.activate(Action::Window(window::Command::Close), el));
+    CLOSE ("close", "Close Window"): ["Primary+W"] once => Sync(|app, el| {
+        if let Screen::Editor(editor) = &app.screen
+            && editor.session.project.borrow().active_sequence().is_some()
+        {
+            app.activate(Action::SequenceBack, el);
+        } else {
+            app.activate(Action::Window(window::Command::Close), el);
+        }
+    });
     QUIT ("quit", "Quit Shrimply"): ["Primary+Q"] => Sync(|app, el| app.activate(Action::Window(window::Command::Close), el));
 }}
 
@@ -208,6 +217,10 @@ impl App {
                 }
             }
             Action::ClearSearch => self.clear_search(),
+            Action::SequenceBack => {
+                self.active_editor()?.timeline.navigate_sequence(None)?;
+                self.pane_focus = Some(Pane::Timeline);
+            }
             Action::MediaFile(index) => {
                 let shift = self.ui.modifiers.shift;
                 let additive = self.ui.modifiers.ctrl || self.ui.modifiers.meta;
@@ -217,13 +230,25 @@ impl App {
             }
             Action::FileProperties(index) => {
                 let editor = self.active_editor()?;
-                let path = editor
+                let file = editor
                     .document
                     .media_bin()
                     .and_then(|(_, files)| files.get(index))
-                    .ok_or("The media file no longer exists")?
-                    .path
-                    .clone();
+                    .ok_or("The media item no longer exists")?;
+                if let Some(id) = file.target_id {
+                    self.ui.dialog = Some(Dialog::new(
+                        &file.label,
+                        vec![
+                            Choice::new("Open Sequence", Command::OpenSequence(id)),
+                            Choice::new(
+                                "Delete Sequence…",
+                                Command::RemoveBin(BinItem::Sequence(id), None),
+                            ),
+                        ],
+                    ));
+                    return Ok(());
+                }
+                let path = file.path.clone();
                 let properties = editor.inspector.media_file_properties(&path)?;
                 #[cfg(not(target_arch = "wasm32"))]
                 let choices = properties.sync.map_or_else(Vec::new, |sync| {
@@ -242,6 +267,11 @@ impl App {
                     } else {
                         Vec::new()
                     };
+                let mut choices: Vec<Choice> = choices;
+                choices.push(Choice::new(
+                    "Remove from Media Bin…",
+                    Command::RemoveBin(BinItem::File(path.as_str().into()), None),
+                ));
                 let details = properties
                     .fields
                     .into_iter()
@@ -332,6 +362,7 @@ impl App {
                         )
                         .enabled(model.enabled)
                     })
+                    .chain([Choice::new("New Sequence…", Command::NewSequence)])
                     .collect();
                 self.command_menu(MenuAnchor::Control(action), choices, Default::default());
             }
@@ -1283,6 +1314,62 @@ impl App {
             Command::CopyLog(path) => self.submit_clipboard(Request::Write(CopyText::Log(path))),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Command::ShowDump(path) => open_external(path)?,
+            Command::NewSequence => self.prompt_sequence(false),
+            Command::CreateSequence { from_selection } => {
+                self.active_editor()?
+                    .timeline
+                    .create_sequence(input.unwrap_or_default(), from_selection)?;
+            }
+            Command::OpenSequence(id) => {
+                self.active_editor()?.timeline.navigate_sequence(Some(id))?;
+                self.pane_focus = Some(Pane::Timeline);
+            }
+            Command::RemoveBin(item, confirmed) => {
+                let revision = shrimply_project_document::project::history_revision();
+                let editor = self.active_editor()?;
+                let name = match &item {
+                    BinItem::Sequence(id) => editor
+                        .session
+                        .project
+                        .borrow()
+                        .sequence_name(*id)
+                        .ok_or("Sequence not found")?
+                        .into_owned(),
+                    BinItem::File(path) => path.to_string(),
+                };
+                if let Some(count) = editor
+                    .timeline
+                    .remove_bin_item(&item, confirmed == Some(revision))?
+                {
+                    let message = if count == 0 {
+                        format!("Remove “{name}” from the project?")
+                    } else {
+                        let clips = if count == 1 {
+                            "1 timeline clip".to_owned()
+                        } else {
+                            format!("{count} timeline clips")
+                        };
+                        let mut message = format!(
+                            "Removing “{name}” will also delete {clips} across the project."
+                        );
+                        if matches!(&item, BinItem::File(_)) {
+                            message.push_str(
+                                " This includes clips that use the file as an input or texture.",
+                            );
+                        }
+                        message
+                    };
+                    self.ui.dialog = Some(
+                        Dialog::single(
+                            "Remove from Media Bin?",
+                            "Remove",
+                            Command::RemoveBin(item, Some(revision)),
+                        )
+                        .warning()
+                        .message(message),
+                    );
+                }
+            }
             Command::Speed => {
                 let percentage = input
                     .unwrap_or_default()
@@ -1404,10 +1491,6 @@ impl App {
                     .timeline
                     .confirm_delete_selected_tracks(deletion)?;
             }
-            Command::DeleteFoldedTrack => self
-                .active_editor()?
-                .timeline
-                .delete_context_folded_track()?,
             #[cfg(target_arch = "wasm32")]
             Command::CancelExport => self.cancel_export(),
             #[cfg(target_arch = "wasm32")]
@@ -1539,6 +1622,36 @@ impl App {
         Ok(())
     }
 
+    fn prompt_sequence(&mut self, from_selection: bool) {
+        let name = if let Screen::Editor(editor) = &self.screen {
+            let project = editor.session.project.borrow();
+            let mut index = project.folded_sequences.len() + 1;
+            loop {
+                let candidate = format!("Sequence {index}");
+                if !project
+                    .folded_sequences
+                    .iter()
+                    .any(|s| s.name.as_ref() == candidate)
+                {
+                    break candidate;
+                }
+                index += 1;
+            }
+        } else {
+            "Sequence 1".into()
+        };
+        let mut dialog = Dialog::single(
+            "Sequence name",
+            "Create",
+            Command::CreateSequence { from_selection },
+        )
+        .input(name);
+        if let Some(field) = &mut dialog.input {
+            field.select_all();
+        }
+        self.ui.dialog = Some(dialog);
+    }
+
     pub(super) fn timeline_result(&mut self, result: Result<Option<ContextMenuRequest>, String>) {
         let request = match result {
             Ok(Some(request)) => request,
@@ -1557,20 +1670,14 @@ impl App {
                     self.submit_clipboard(Request::Paste(editor.timeline.clipboard_paste()));
                 }
             }
-            ContextMenuRequest::DeleteTracks { clip_count }
-            | ContextMenuRequest::DeleteFoldedTrack { clip_count } => {
-                let (title, command) = if matches!(request, ContextMenuRequest::DeleteTracks { .. })
-                {
-                    let Screen::Editor(editor) = &self.screen else {
-                        return;
-                    };
-                    self.pending_delete = Some(editor.timeline.track_deletion());
-                    ("Delete selected tracks?", Command::DeleteTracks)
-                } else {
-                    ("Delete folded track?", Command::DeleteFoldedTrack)
+            ContextMenuRequest::CreateSequence => self.prompt_sequence(true),
+            ContextMenuRequest::DeleteTracks { clip_count } => {
+                let Screen::Editor(editor) = &self.screen else {
+                    return;
                 };
+                self.pending_delete = Some(editor.timeline.track_deletion());
                 self.ui.dialog = Some(
-                    Dialog::single(title, "Delete", command)
+                    Dialog::single("Delete selected tracks?", "Delete", Command::DeleteTracks)
                         .warning()
                         .message(format!("{clip_count} clips will be removed.")),
                 );
@@ -1976,6 +2083,13 @@ register! { Playback {
     STEP_PLAYBACK ("step-playback", "Play forward / increase speed"): ["L"] => Sync(|app, _| { if let Some(transport) = app.transport(Player::Main) { player_state::step_playback_speed_forward(transport.state); } });
     PREVIOUS_FRAME ("previous-frame", "Previous Frame"): ["Left"] => Sync(|app, el| app.playback_shortcut(Graph::PreviousFrame, Action::Previous(Player::Main), el));
     NEXT_FRAME ("next-frame", "Next Frame"): ["Right"] => Sync(|app, el| app.playback_shortcut(Graph::NextFrame, Action::Next(Player::Main), el));
+    TOGGLE_GUIDES ("toggle-preview-guides", "Toggle preview guides"): [] once => Sync(|app, _| {
+        if matches!(app.screen, Screen::Editor(_)) {
+            let visible = !preferences::snapshot(&app.preferences).preview_guides_visible;
+            preferences::set_preview_guides_visible(&app.preferences, visible);
+        }
+    });
+    LEAVE_SEQUENCE ("timeline-leave-sequence", "Leave sequence"): [] once => Sync(|app, el| app.activate(Action::SequenceBack, el));
 }}
 
 impl App {
@@ -2034,9 +2148,13 @@ register! { Timeline {
     REPLACE_PROPERTIES ("timeline-replace-properties", "Replace selected item properties"): ["Primary+Shift+V"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::ReplaceProperties)));
     GROUP ("timeline-group", "Group selection"): ["Primary+G"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Group)));
     UNGROUP ("timeline-ungroup", "Ungroup selection"): ["Primary+Shift+G"] => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::Ungroup)));
+    FOLD_SEQUENCE ("timeline-fold-sequence", "Create sequence"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::FoldSequence)));
+    OPEN_SEQUENCE ("timeline-open-sequence", "Open sequence"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::OpenSequence)));
+    TOGGLE_ENABLED ("timeline-toggle-enabled", "Enable / disable selection"): [] once => Sync(|app, _| app.timeline_command(Timeline::ToggleEnabled));
     DUPLICATE ("timeline-duplicate", "Duplicate selected clips"): ["Primary+D"] once => Sync(|app, _| app.timeline_command(Timeline::Duplicate));
     SELECT_ALL ("timeline-select-all", "Select all clips"): ["Primary+A"] => Sync(|app, _| app.timeline_command(Timeline::SelectAll));
     DESELECT ("timeline-deselect", "Deselect all clips"): ["Primary+Shift+A"] => Sync(|app, _| app.timeline_command(Timeline::Deselect));
+    SELECT_FORWARD ("timeline-select-forward", "Select clips forward from playhead"): [] once => Sync(|app, _| app.timeline_command(Timeline::SelectForward));
     SPLIT_AT_CURSOR ("timeline-split-at-cursor", "Split selection or all clips at playhead"): [] once => Sync(|app, _| app.timeline_command(Timeline::SplitAtCursor));
     SPLIT_SELECTED ("timeline-split-selected", "Split selected clips at playhead"): ["Primary+K"] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::SplitSelected)));
     SPEED ("timeline-speed", "Adjust clip speed"): ["Primary+R"] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::AdjustClipSpeed)));

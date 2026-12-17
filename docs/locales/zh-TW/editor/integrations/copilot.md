@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-在剪輯片段檢查器的 **程式碼** 分頁中編輯[屬性運算式](../../ebi/expressions.md)與 `.ebi` 檔案時，Shrimply 可以顯示 GitHub Copilot 的行內建議。
+在剪輯片段檢查器的 **原始碼** 分頁中編輯[屬性運算式](../../ebi/expressions.md)與 `.ebi` 檔案時，Shrimply 可以顯示 GitHub Copilot 的行內建議。選擇 **預覽** 可觀看動畫，選擇 **原始碼** 則可返回程式碼。
 
 ## 設定
 
@@ -19,6 +19,6 @@ Shrimply 會在之後啟動時自動還原已儲存的登入狀態。
 
 建議會顯示在行尾：
 
-- **Tab** — 接受建議
-- **Esc** — 忽略建議
-- **Ctrl+Shift+Space** — 手動請求建議
+- <kbd>Tab</kbd>：接受建議
+- <kbd>Esc</kbd>：忽略建議
+- <kbd>Ctrl+Shift+Space</kbd>：手動請求建議

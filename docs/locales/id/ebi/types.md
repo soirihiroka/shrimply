@@ -7,11 +7,10 @@ union.
 
 API terperinci untuk tipe majemuk dan tipe domain:
 
-- [Koleksi](types/collections.md) — `List<T, N>`, pengirisan (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap`, dan `OrderedDict`
-- [DataFrame dan SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series`, dan kueri SQL bertipe `query<T>`
-- [Warna](types/colors.md) — ruang warna, pencampuran, penyesuaian perseptual, dan konversi
-- [Kurva](types/curves.md) — kurva keyframe dan jalur geometris
-- [Tekstur](types/textures.md) — pembuatan `Texture`, filter, masker, dan pengomposisian
+- [Koleksi](types/collections.md): `List<T, N>`, pengirisan (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap`, dan `OrderedDict`
+- [DataFrame dan SQL](types/dataframes-and-sql.md): `DataFrame`, `Series`, dan kueri SQL bertipe `query<T>`
+- [Kurva](types/curves.md): kurva keyframe dan jalur geometris
+- [Warna dan Gradien](graphics.md) dan [Tekstur](graphics/textures.md): ruang warna, gradien, dan buffer piksel 2D
 
 ## Angka, satuan, dan matematika eksak
 

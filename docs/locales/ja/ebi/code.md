@@ -58,56 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-プレビューでは Vim の編集操作シーケンスが再現されます。`v` で文字単位の選択を開始し、
-`l` で選択範囲を拡張し、`:%s` で正規表現の一致箇所を置換し、`zc` と `zo` で
-`summarize` の折りたたみを閉じたり開いたりします。ソース内の `replacement` を変更したり、`effect = "morph"` を試したりしてみてください。
 
-インラインソースには `lang` を指定し、`code={source}` またはリテラル XML ボディとして
-渡します。シーンソースからの相対パスでファイルを読み込むには `src="file.py"` を使用します。
-固定サイズを指定すると、[スクロール](elements/box.md#scrolling)や[長い行の折り返し](elements/text.md)ができます。
+インラインコードはリテラル XML ボディまたは `lang="..."` を添えた `code={source}` として渡すか、`src="file.py"` でシーンからの相対ファイルを読み込みます。固定サイズを設定すると[スクロール](layout.md#overflow-and-scrolling)や[長い行の折り返し](layout/text.md#wrapping-and-whitespace)が行えます。`TextCursor` のオプションについては[テキストとフォント](layout/text.md#text-editing-and-cursors)を参照してください。
 
-`Code` のデフォルトは等幅フォント（monospace）、`Text` のデフォルトはサンセリフ（sans-serif）です。
-
-どちらもカーソルのリストを受け取ります。行番号と列番号は 1 から始まります。`"bar"` カーソルは
-挿入位置を示します。`"block"` カーソルはデフォルトで次の文字を覆います。
-どちらの形状も `color`、`width`、または `radius` を設定してカスタマイズできます。
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+同梱言語：Ebi、Python、Rust、JavaScript、TypeScript、TSX、C/C++、JSON、Bash、TOML、YAML、SQL、およびプレーンテキスト。
 
 ## パッチと編集
 
-`CodeStyle`、`CodeTheme`、`CodeSpan` は、同名のコンストラクタが返すレコード型です。
-`Text.edit` と `Code.edit` のデフォルトの所要時間は `0s` です。
-折りたたみと展開のデフォルトは `100ms`、その他の時間付きメソッドのデフォルトは `300ms` です。
-時間付き編集の緩急を変更するには `ease` を設定します。
-デフォルトは `"spring"` です。
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-`Text` または `Code` に対して `edit(text, font=...)` を使用すると、
-タイムライン上で内容を置換できます。現在のテキストを保持したままフォントだけを変更するには `edit(font=...)` を
-使用します。シグナルで駆動されるテキストを時間経過で変化させるには、フォントをシグナルに
-バインドします。`Code` は置換後のコードを現在の言語で構文ハイライトします。
-ソース範囲を置換するには `selection.edit(code=...)` を使用し、unified diff 文字列を適用するには
-`code.patch(patch=...)` に渡します。どちらのメソッドも、インラインの文字列の代わりに
-`src=...` で置換用ファイルやパッチファイルを指定できます。
-diff に複数ファイルの変更が含まれる場合は `file` を指定してください。
-
-* `type` は変更区間の共通接頭辞を保持し、最初の相違箇所までバックスペースで削除してから置換後のテキストを入力します。
-* `morph` は残るテキストを移動させ、追加または削除される文字をフェードさせます。
-
-`EditAnimation` は `"type" | "morph"` です。時間付きメソッドは `"linear"` や `"smooth"` などの `Easing` を受け取ります。
+- ブロック全体（`code.edit`）または選択範囲（`selection.edit`）を置換するか、ユニファイド diff を適用します（`code.patch`。ディスクから読み込む場合は `src="..."`、複数ファイル diff の場合は `file="..."` を指定）。
+- `"type"` は最初の相違点までバックスペースで消去してから置換文字列を入力し、`"morph"` は残るトークンを移動させて追加・削除されたテキストをクロスフェードします。
+- `edit` のデフォルト所要時間は `0s`、`patch` のデフォルトは `ease="spring"` 付きで `300ms` です。
 
 ## 範囲の選択
 
@@ -120,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` にはセレクタと一意な一致が必要です。`ranges` はすべての一致を返します
-（空の場合もあります）。`occurrence` は `range` でのみ使用できます。
+`range` は一意の一致を必要とし（`occurrence` で曖昧さを解消）、`ranges` はすべての一致を返します。行・列・文字位置・出現回数は 1 始まりです（`end_line` は両端を含む）。`patch` 適用後は範囲を再クエリしてください。
 
-| セレクタ | 意味 |
+| セレクタ | 一致対象 |
 | --- | --- |
-| `name="WorkQueue.push"` | 修飾された宣言名。一意な単純名も指定できます。 |
-| `level=2` | 構文の深さ。 |
-| `line=24, end_line=28` | ソース行の範囲。 |
-| `line=24, column=8, length=5` | ソース行内のテキスト。 |
-| `character=120, length=8` | ファイル先頭からの文字オフセット位置のテキスト。 |
-| `regex="return [0-9]+", occurrence=2` | 正規表現による一致。正規表現の中括弧には raw 文字列を使用します。 |
-| `within=code.range(name="WorkQueue")` | 別のセレクタの検索対象をこの範囲内に制限します。 |
-
-行番号、列番号、文字位置、出現回数（`occurrence`）はいずれも 1 から始まります。`end_line` セレクタは
-その行を含みますが、返される `CodeRange` の終端は排他的（exclusive）です。
-バインドされた範囲は特定のビュー／リビジョンに紐づきます。パッチ適用後は再度クエリしてください。インラインチェーンは
-アニメーション配置時に解決されます。
+| `name="WorkQueue.push"` | 修飾名または一意の単純名による宣言。 |
+| `level=2` | 構文木の深さ。 |
+| `line=24, end_line=28` | 両端を含む行範囲。 |
+| `line=24, column=8, length=5` | 行内の区間。 |
+| `character=120, length=8` | 全体の文字オフセットと長さ。 |
+| `regex=r"return [0-9]+", occurrence=2` | 正規表現の一致箇所。 |
+| `within=code.range(name="WorkQueue")` | 別のセレクタを外側の範囲内に制限。 |
 
 ## 折りたたみとスタイル
 
@@ -164,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-最初の折りたたみと展開では、デフォルトで `"collapse"` と `"expand"` が使用されます。下の行が
-移動するのに合わせて本体の表示高さが変化します。2 つ目のペアでは `"fade"` を使用して
-レイアウトをクロスフェードします。`alternate = "morph"` に変更して、残るテキストを移動させつつ
-変化する部分だけをフェードさせる動作も試してみてください。
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-折りたたみは 1 つのスコープに対して独立して作用します。行指定または正規表現による選択では、
-それを含む最も内側のスコープが対象になります。`code.fold(range=selection)` および
-`code.unfold(range=selection)` でも同じアニメーションオプションを使用できます。
-
-`CodeStyle` には塗りつぶし（fill）、背景、不透明度、太字、斜体、下線、取り消し線を
-指定できます。`CodeTheme` は名前付きキャプチャルールを適用し、`CodeSpan` は明示的な
-ソース範囲を上書きします。後から指定したスパンが優先されます。`code.select()` で選択を解除し、
-`code.style(spans=[])` でスパンの上書きを解除します。
-
-`CodeTheme` の `selection` を設定すると選択ハイライトの色と不透明度を制御でき、
-`selection_radius` を設定すると角丸の半径を制御できます。範囲選択中に
-`code.style(theme=..., duration=...)` を使用すると、これらの変更をアニメーション化できます。
-周囲のコードを完全な不透明のまま保つには `inactive_opacity=1` を設定します。
-
-行番号とスコープインジケーターはデフォルトで非表示です。`code.style(line_numbers=true, scope_indicators=true)` で
-これらをアニメーション表示できます。スコープのシェブロン（矢印）は折りたたみに合わせて回転します。
-シグナルが所有するプロパティは、別のスタイル変更やパッチ適用ではなく、
-そのシグナルの入力を通じて変更する必要があります。
-
-同梱されている言語は、Ebi、Python、Rust、JavaScript、TypeScript、TSX、C/C++、JSON、
-Bash、TOML、YAML、SQL、およびプレーンテキストです。構文エラーのあるコードも、
-構文診断付きでそのまま表示されます。
+- `fold` と `unfold` のデフォルト所要時間は `100ms` です（`selection` を含む最も内側のスコープを対象とします）。
+- `CodeStyle` は `fill`、`background`、`opacity`、`bold`、`italic`、`underline`、`strike` を設定します。`CodeTheme` はキャプチャルール、`selection` 色、`selection_radius`、`inactive_opacity` を設定します。`CodeSpan` は明示的な範囲を上書きします。
+- `code.select()` はハイライトを解除し、`code.style(spans=[])` はスパンの上書きをクリアします。

@@ -18,6 +18,6 @@ $ make ebi-check
 Ebi अपने संबंधित ओपन-सोर्स लाइसेंस के तहत थर्ड-पार्टी आइकन कैटलॉग और गणित फ़ॉन्ट
 बंडल करता है:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Fluent UI System Icons लाइसेंस](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Material Symbols लाइसेंस](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) और **KaTeX गणित फ़ॉन्ट** (SIL Open Font License 1.1) — देखें [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [Fluent UI System Icons लाइसेंस](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Material Symbols लाइसेंस](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) और **KaTeX गणित फ़ॉन्ट** (SIL Open Font License 1.1): देखें [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

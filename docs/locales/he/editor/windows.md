@@ -1,36 +1,33 @@
 # Windows
 
-Windows נתמכת כרגע על ידי הקהילה.
+גרסאות בנייה ל-Windows נתמכות על ידי הקהילה.
 
 ## דרישות
 
-* **מערכת הפעלה**: Windows 10 ומעלה (x86_64).
-* **GPU**: כרטיס NVIDIA GPU תואם (Turing עד Blackwell; ייתכן שגם GTX 900+
-  יעבוד) עם מנהלי התקן עדכניים של NVIDIA.
+- **מערכת הפעלה:** Windows 10 ומעלה (x86-64).
+- **GPU:** כרטיס NVIDIA GPU (Turing עד Blackwell; ייתכן שגם GTX 900+ יעבוד) עם מנהלי התקן עדכניים של NVIDIA.
+- **מנהל חבילות:** [WinGet](https://aka.ms/getwinget) (כלול ב-Windows App Installer).
 
-## התקנה
+## התקנה באמצעות WinGet
 
-### WinGet
-
-הריצו זאת ב-PowerShell כאשר [WinGet](https://aka.ms/getwinget) מותקן.
+הריצו את סקריפט ההגדרה ב-PowerShell כדי לרשום את מקור ה-WinGet של Shrimply
+ולהתקין את Shrimply Dev:
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-בשימוש הראשון, אשרו את בקשת המנהל עם אותו חשבון Windows.
-[סקריפט ההתקנה](https://shrimply.pages.dev/install.ps1)
-בודק את ערך ה-SHA-256 של אישור הקטלוג לפני שהוא נותן בו אמון במחשב זה
-ורושם את המקור של Shrimply. לאחר מכן WinGet מתקין את Shrimply Dev עבור
-החשבון שלכם. פתחו מסוף חדש כדי להריץ את `shrimply`.
+אשרו את בקשת המנהל בהתקנה הראשונה עם אותו חשבון Windows, ולאחר מכן פתחו מסוף
+חדש כדי להשתמש ב-`shrimply`.
 
-כדי לעדכן את Shrimply Dev, הריצו
+לעדכון לגרסת הבנייה האחרונה:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
-### ארכיון ZIP נייד
+### ארכיון נייד
 
-הורידו את קובץ ה-ZIP ל-Windows מתוך [GitHub Releases](https://github.com/soirihiroka/shrimply/releases),
-חלצו אותו והריצו את `shrimply.exe`.
+לחלופין, הורידו את ארכיון ה-`.zip` ל-Windows מתוך
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), חלצו אותו
+והריצו את `shrimply.exe`.

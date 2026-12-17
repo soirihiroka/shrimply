@@ -124,35 +124,6 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## Deneme alanında deneyin
-
-- Açılış metnini değiştirmek için **Greeting** denetimini kullanın veya
-  `title.edit("Hello Ebi!", ...)` içindeki değiştirme dizesini düzenleyin.
-- Başlık üzerinde web yazı tiplerini indirmek ve aralarında geçiş yapmak için
-  **Remote font** seçeneğini açıp kapatın.
-- Tekrarlanabilir farklı bir fırlatma yönleri, yaylar ve dönüşler kümesi oluşturmak
-  için `seed` değerini değiştirin.
-- Mavi merceğin arkasından geçen şekilleri ne kadar güçlü renklendirdiğini değiştirmek
-  için `glass` içindeki `Color("blue1").alpha(32%)` alfa değerini ayarlayın.
-
-## Bu sahne neler kullanır
-
-- **Yansıtılan girişler ve animasyonlu değişkenler:** `reflect(...)`, deneme alanına
-  ve Shrimply'nin denetçisine **Remote font** (açık bir `label` ile) ve
-  **Greeting** (`greeting` değişken adından otomatik olarak etiketlenir) girişlerini
-  sunar; `mut tonal_radius` ise turuncu şeklin köşe yarıçapını havadayken yönetir.
-  Bkz. [Değişkenler](variables.md).
-- **Belirlenimci rastgelelik:** `Random(seed)` oluşturmalar arasında tekrarlanabilir
-  konumlar, süreler ve döndürmeler üretir. Bkz. [Rastgele değerler](types.md#random-values).
-- **Öğeler ve yüzey materyalleri:** `<Text>` ve `<Box>` öğeleri XML etiketi
-  sözdizimini `Material.glass`, `Material.hatches`, `Material.paper`,
-  `Material.eggshell` ve `Material.marble` ile birleştirir. Bkz.
-  [Yüzey materyalleri](elements/box.md#surface-materials).
-- **Eğriler ve zaman çizelgesi bileşimi:** `toss(...)`, `Keyframe` öğelerinden oluşan
-  el ile teğetli bir `Curve` oluşturur ve sabit bir pencere üzerinde paralel olarak
-  kademelendirilen yeniden kullanılabilir bir `<Animation>` grubu döndürür. Bkz.
-  [Eğriler](types/curves.md) ve [Animasyon](animation.md).
-
 ## Shrimply'de kullanma
 
 Betiği `hello.ebi` olarak kaydedin ve bir video izinin üzerine sürükleyin. Dosyayı
@@ -161,8 +132,8 @@ görünür. Sahneleri terminalden denetlemek veya işlemek için bkz. [Ebi CLI](
 
 ## Sonraki adımlar
 
-1. [Sözdizimi](syntax.md) — deyimler, koşullular, `match`, döngüler, modüller ve XML etiketi çağrıları.
-2. [Değişkenler](variables.md) — `let`, `mut`, `sig` ve `reflect(...)` girişleri.
-3. [Fonksiyonlar](functions.md) — yetenekler, kısmi uygulama, korumalı tümceler ve GPU fonksiyonları.
-4. [Veri Türleri](types.md) — birimler, koleksiyonlar, DataFrame'ler, SQL, renkler, eğriler ve dokular.
-5. [Öğeler](elements.md) ve [Animasyon](animation.md) — düzen, medya, grafikler, 3B sahneler ve zaman çizelgesi bileşimi.
+1. [Sözdizimi](syntax.md), [Değişkenler](variables.md), [İşlevler](functions.md) ve [Veri Türleri](types.md): dil temelleri, tepkisel sinyaller, yetenekler, koleksiyonlar, DataFrame'ler, SQL ve eğriler.
+2. [Box ve Yerleşim](layout.md): esnek yerleşim, stil yardımcıları, kaydırma, [Metin ve Yazı Tipleri](layout/text.md), [Kod](code.md) ve [Matematik (TeX)](layout/tex.md).
+3. [Renkler ve Gradyanlar](graphics.md): algısal renk uzayları, doğrusal gradyanlar, [Materyaller ve Efektler](graphics/materials-and-effects.md), [Dokular](graphics/textures.md) ve [GPU Gölgelendiricileri](graphics/shaders.md).
+4. [Şekiller, Medya ve Sahneler](elements.md) ve [Grafikler ve Çizimler](charts.md): vektör yolları, simgeler, görseller, video, 2B/3B kameralar ve bilimsel/istatistiksel çizimler.
+5. [Animasyon](animation.md) ve [Özellik İfadeleri](expressions.md): zamansal yerleşim, anlatım işaretleri, şekil dönüşümleri ve Shrimply klip özelliklerini yönlendirme.

@@ -4,8 +4,8 @@ Mở dự án Premiere Pro (`.prproj`) hoặc tệp xuất Final Cut Pro 7 XML c
 (`.xml`, gốc `xmeml`). Với XML, chọn một chuỗi trong Premiere Pro và chọn
 **File → Export → Final Cut Pro XML** (xem
 [hướng dẫn xuất XML của Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)).
-Các tệp xuất `xmeml` cũ từ các trình dựng khác, bao gồm DaVinci Resolve, dùng
-chung trình nhập này. Xem [Nhập dự án](../import.md#media-handling-on-import) để biết
+Các tệp xuất `xmeml` cũ từ các trình dựng khác, bao gồm DaVinci Resolve, áp
+dụng cùng các quy tắc chuyển đổi này. Xem [Nhập dự án](../import.md#media-handling-on-import) để biết
 cách xử lý MKV và WebM.
 
 Chỉ các hàng **Hỗ trợ** và **Gần đúng** bên dưới được chuyển đổi; mọi thứ khác

@@ -124,33 +124,6 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## 플레이그라운드에서 체험하기
-
-- **Greeting** 컨트롤을 사용하여 시작 텍스트를 변경하거나
-  `title.edit("Hello Ebi!", ...)`의 대체 문자열을 수정하세요.
-- **Remote font**를 전환하여 제목의 웹 글꼴을 다운로드하고 순환 변경해 보세요.
-- `seed`를 변경하여 재현 가능한 다른 발사 방향, 호, 회전 세트를 생성해 보세요.
-- `glass`에서 `Color("blue1").alpha(32%)`의 알파 값을 조정하여 파란색 렌즈가
-  뒤로 지나가는 도형에 색조를 입히는 강도를 바꿔 보세요.
-
-## 이 장면에서 사용하는 기능
-
-- **리플렉트된 입력과 애니메이션 변수:** `reflect(...)`는
-  **Remote font**(명시적 `label` 포함)와 **Greeting**(변수 이름 `greeting`에서
-  자동으로 레이블 지정)을 플레이그라운드와 Shrimply의 인스펙터에 노출하며,
-  `mut tonal_radius`는 비행 도중 주황색 도형의 모서리 반경을 제어합니다.
-  [변수](variables.md)를 참고하세요.
-- **결정론적 무작위성:** `Random(seed)`는 렌더링 전반에 걸쳐 재현 가능한 위치,
-  지속 시간, 회전을 생성합니다. [무작위 값](types.md#random-values)을 참고하세요.
-- **요소와 표면 재질:** `<Text>` 및 `<Box>` 요소는 XML 태그 구문과
-  `Material.glass`, `Material.hatches`, `Material.paper`, `Material.eggshell`,
-  `Material.marble`을 결합합니다. [표면 재질](elements/box.md#surface-materials)을
-  참고하세요.
-- **커브와 타임라인 구성:** `toss(...)`는 `Keyframe`으로 구성된 수동 탄젠트
-  `Curve`를 만들고 고정된 구간에 걸쳐 병렬로 시차를 두어 배치된 재사용 가능한
-  `<Animation>` 그룹을 반환합니다. [커브](types/curves.md)와
-  [애니메이션](animation.md)을 참고하세요.
-
 ## Shrimply에서 사용하기
 
 스크립트를 `hello.ebi`로 저장하고 비디오 트랙으로 드래그하세요. 파일을 저장하면
@@ -159,8 +132,8 @@ wait(200ms)
 
 ## 다음 단계
 
-1. [구문](syntax.md) — 문, 조건문, `match`, 반복문, 모듈, XML 태그 호출.
-2. [변수](variables.md) — `let`, `mut`, `sig` 및 `reflect(...)` 입력.
-3. [함수](functions.md) — 권한, 부분 적용, 가드가 있는 절, GPU 함수.
-4. [데이터 타입](types.md) — 단위, 컬렉션, DataFrame, SQL, 색상, 커브, 텍스처.
-5. [요소](elements.md) 및 [애니메이션](animation.md) — 레이아웃, 미디어, 차트, 3D 장면, 타임라인 구성.
+1. [구문](syntax.md), [변수](variables.md), [함수](functions.md) 및 [데이터 타입](types.md): 언어 기초, 반응형 시그널, 기능(capabilities), 컬렉션, DataFrame, SQL 및 곡선.
+2. [Box와 레이아웃](layout.md): 플렉스 레이아웃, 스타일 유틸리티, 스크롤, [텍스트와 글꼴](layout/text.md), [코드](code.md) 및 [수식(TeX)](layout/tex.md).
+3. [색상 및 그라디언트](graphics.md): 지각적 색 공간, 선형 그라디언트, [재질 및 효과](graphics/materials-and-effects.md), [텍스처](graphics/textures.md) 및 [GPU 셰이더](graphics/shaders.md).
+4. [도형, 미디어 및 장면](elements.md)과 [차트 및 플롯](charts.md): 벡터 경로, 아이콘, 이미지, 비디오, 2D/3D 카메라, 과학 및 통계 플롯.
+5. [애니메이션](animation.md) 및 [속성 표현식](expressions.md): 시간 레이아웃, 내레이션 큐, 도형 모핑, Shrimply 클립 속성 제어.

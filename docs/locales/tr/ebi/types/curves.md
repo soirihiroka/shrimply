@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-İlk anahtarın enterpolasyonunu `"hold"` olarak değiştirin. Nokta bir sonraki anahtara kadar ilk konumunda kalır. `"linear"` sabit bir hızda hareket ederken `"bezier"` anahtarlar arasında yumuşak geçiş yapar.
 
 ## Anahtar kareli değerler
 
@@ -43,7 +42,7 @@ curve.duration(): Duration
 | `tangents` | `"auto_clamped"` (varsayılan), `"auto"`, `"manual"` | Aşma sınırlamalı/sınırlamasız otomatik tutamaçlar veya manuel tutamaçlar. |
 | `handle_in` / `handle_out` | İsteğe bağlı `{time: Duration, value: T}` | Bu anahtardan uzaklıklar; gelen zaman pozitif olmayan, giden zaman negatif olmayan değerdir. |
 
-Shrimply içinde düzenlemek için anahtar Listesini yansıtın. Eğriler 2–4096 anahtara, en fazla 256 kanala ve 65.536 anahtar/kanal bileşenine izin verir; sonlu süre en fazla iki saattir. Tutamaçlar her segment içinde sıralı kalmalıdır.
+Shrimply'de anahtar kareleri düzenlemek için anahtar `List` değerini yansıtın. Teğet tutamaçları her segment içinde sıralı kalmalıdır.
 
 ## Geometrik yollar
 

@@ -178,6 +178,8 @@ impl App {
                     Item::ShowBeats => Some(Shortcut::BEATS),
                     Item::Group => Some(Shortcut::GROUP),
                     Item::Ungroup => Some(Shortcut::UNGROUP),
+                    Item::FoldSequence => Some(Shortcut::FOLD_SEQUENCE),
+                    Item::OpenSequence => Some(Shortcut::OPEN_SEQUENCE),
                     _ => None,
                 },
                 _ => None,

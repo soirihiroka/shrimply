@@ -99,7 +99,7 @@ values
 Các đối số thông thường được gắn sẽ được lấy mẫu tại thời điểm tạo hàm từng
 phần, trong khi các tham số `sig` được gắn vẫn giữ trạng thái động. Hàm áp dụng
 từng phần có thể được truyền như đối số, trả về, lưu trong bản ghi hay danh sách,
-hoặc truyền vào [hàm GPU](#gpu-functions).
+hoặc truyền vào [Shader GPU](graphics/shaders.md).
 
 ## Mệnh đề hàm có điều kiện bảo vệ
 
@@ -137,105 +137,3 @@ fn inset(position: Length): Length { return position + 8pt }
 
 Viết chú thích tài liệu riêng phía trên từng mệnh đề nạp chồng để mô tả mỗi mệnh
 đề.
-
-## Hàm GPU
-
-Một hàm Ebi nhận `ctx: ShaderContext` và trả về `Color` có thể chạy trên GPU
-trên từng texel thông qua `ShaderTexture` hoặc `Material.shader`. Sử dụng
-[áp dụng từng phần](#partial-application) để gắn các uniform và tham số `sig`
-động theo tên:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` và tập con được hỗ trợ
-
-- `ctx.u`, `ctx.v` và `ctx.uv` cung cấp tọa độ chuẩn hóa tính từ góc trên bên trái.
-- `ctx.resolution` cung cấp kích thước kết cấu theo pixel, `ctx.aspect` là tỷ lệ
-  chiều rộng chia chiều cao, và `ctx.dpi` là DPI của khung nhìn.
-- Các đối số đã gắn vẫn được kiểm tra kiểu; các tham số `sig` được gắn sẽ được
-  lấy mẫu ở mỗi khung hình và tự động cập nhật kết cấu GPU.
-- Bỏ qua `size` trên `ShaderTexture` để khớp kích thước pixel của khung `Image`,
-  hoặc truyền `size` cho một [Kết cấu](types/textures.md) có độ phân giải cố định.
-- Các kiểu đầu vào gắn kèm được hỗ trợ: `Number` không đơn vị, `Bool`, `Color`
-  và danh sách số có kích thước cố định.
-- Các cấu trúc thân hàm được hỗ trợ: phép toán số học, phép so sánh, `let`,
-  `if`, `return`, truy cập chỉ mục hằng trên danh sách, `Rgb`, hằng `Color`, đọc
-  kênh màu RGB, các hàm toán học được hỗ trợ và lời gọi trực tiếp đến hàm trợ
-  giúp thuần túy. Đánh giá trên GPU dùng số thực dấu phẩy động 32-bit; hãy trả
-  về các kênh màu hữu hạn đã chuẩn hóa.
-
-### Toán học trên CPU và GPU
-
-Mã Ebi thông thường cùng các shader kết cấu, vật liệu, đỉnh (vertex) và mảnh
-(fragment) dùng chung các phép toán vô hướng và vectơ. Phép toán vô hướng bao
-gồm `fract`, `lerp`, `smoothstep`, `clamp` và lượng giác. Phép toán vectơ bao
-gồm `dot`, `norm`, `normalize` và `cross`. Dùng danh sách có độ dài cố định từ
-hai đến bốn số cho vectơ trong shader và ba số cho `cross`. Chuẩn hóa vectơ
-không sẽ trả về không.
-
-Cả hai hàm nhiễu gradient đều nhận một `List<Number, 2>` gồm hai phần tử và trả
-về `[value, dx, dy]`, trong đó `dx` và `dy` là các đạo hàm riêng giải tích theo
-tọa độ đầu vào. Bạn có thể dùng chúng trong mã Ebi thông thường cũng như trong
-vertex shader và fragment shader của lưới 3D.
-
-| Hàm | Lưới và phép nội suy |
-| --- | --- |
-| `perlin_noise([x, y])` | Nhiễu Perlin cải tiến với nội suy bậc năm trên lưới vuông. |
-| `simplex_noise([x, y])` | Nhiễu gradient Simplex với suy giảm xuyên tâm trên lưới tam giác. |
-
-### Xuất WGSL
-
-`shader_wgsl(shader = ripple_shader)` trả về mã nguồn compute shader WGSL được
-sinh ra mà không cần chạy lượt GPU. Máy chủ WebGPU gắn một kết cấu lưu trữ RGBA8
-tại group 0 binding 0 và điều phối theo nhóm làm việc (workgroup) 8×8. Binding 1
-là bộ đệm chỉ đọc chứa các số thực 32-bit đóng gói liên tiếp, bắt đầu bằng DPI
-và tiếp theo là các đối số đã gắn tại các độ lệch được ghi rõ trong mã nguồn
-sinh ra (`Bool` dùng 0/1; `Color` dùng các kênh sRGBA không nhân sẵn alpha).

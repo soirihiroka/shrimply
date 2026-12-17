@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{ItemAddress, SequenceScopeId};
+use crate::project::ItemAddress;
 use crate::timeline_operation::SequenceTimeline;
 
 pub fn selected_item_addresses(
@@ -67,7 +67,6 @@ pub fn copy_items(project: &Project, selected_items: &[ItemAddress]) -> Option<T
 pub fn paste_items(
     project: &mut Project,
     clipboard: &TimelineClipboard,
-    sequence_scope: &SequenceScopeId,
     timeline_start: Time,
 ) -> Vec<ItemAddress> {
     let mut selection = Vec::new();
@@ -77,26 +76,38 @@ pub fn paste_items(
         sequence_instance_map: HashMap::new(),
         item_map: HashMap::new(),
     };
-    if sequence_scope.is_root() {
-        paste_root_kind::<CommentTrack>(
-            project,
-            clipboard,
-            timeline_start,
-            &mut selection,
-            &mut remapping,
-        );
-        paste_root_kind::<CaptionTrack>(
-            project,
-            clipboard,
-            timeline_start,
-            &mut selection,
-            &mut remapping,
-        );
+    for copied in &clipboard.items {
+        let reference = match &copied.item {
+            ProjectItem::Comment(_) | ProjectItem::Caption(_) => {
+                if project.active_sequence().is_some() {
+                    return Vec::new();
+                }
+                continue;
+            }
+            ProjectItem::Video(item) => VisualTrack::folded_reference(item),
+            ProjectItem::Audio(item) => AudioTrack::folded_reference(item),
+        };
+        if reference.is_some_and(|r| !project.can_place_sequence(r.sequence_id)) {
+            return Vec::new();
+        }
     }
+    paste_text_kind::<CommentTrack>(
+        project,
+        clipboard,
+        timeline_start,
+        &mut selection,
+        &mut remapping,
+    );
+    paste_text_kind::<CaptionTrack>(
+        project,
+        clipboard,
+        timeline_start,
+        &mut selection,
+        &mut remapping,
+    );
     paste_media_kind::<VisualTrack>(
         project,
         clipboard,
-        sequence_scope,
         timeline_start,
         &mut selection,
         &mut remapping,
@@ -104,7 +115,6 @@ pub fn paste_items(
     paste_media_kind::<AudioTrack>(
         project,
         clipboard,
-        sequence_scope,
         timeline_start,
         &mut selection,
         &mut remapping,
@@ -136,7 +146,6 @@ fn place_pasted_into_tracks<T: TimelineTrack>(
     items: Vec<(usize, Time, Time, T::Item)>,
     prefer_source: bool,
     obscured: impl Fn(&[T], usize, Time, Time) -> bool,
-    make_address: impl Fn(Uuid, Uuid) -> ItemAddress,
     selection: &mut Vec<ItemAddress>,
 ) {
     if items.is_empty() {
@@ -170,11 +179,11 @@ fn place_pasted_into_tracks<T: TimelineTrack>(
         };
         let item_id = item.id();
         insert_sorted(track.items_mut(), item);
-        selection.push(make_address(track.id(), item_id));
+        selection.push(T::root_item_address(track.id(), item_id));
     }
 }
 
-fn paste_root_kind<T: TimelineTrack>(
+fn paste_text_kind<T: TimelineTrack>(
     project: &mut Project,
     clipboard: &TimelineClipboard,
     start: Time,
@@ -202,7 +211,6 @@ fn paste_root_kind<T: TimelineTrack>(
         items,
         true,
         |_, _, _, _| false,
-        T::root_item_address,
         selection,
     );
 }
@@ -210,14 +218,11 @@ fn paste_root_kind<T: TimelineTrack>(
 fn paste_media_kind<T: MediaTrack>(
     project: &mut Project,
     clipboard: &TimelineClipboard,
-    sequence_scope: &SequenceScopeId,
     timeline_start: Time,
     selection: &mut Vec<ItemAddress>,
     remapping: &mut PasteRemapping,
 ) {
-    let Some(sequence_path) = project.sequence_path_for_scope(T::KIND, sequence_scope) else {
-        return;
-    };
+    let step = project.frame_step();
     let mut items: Vec<_> = clipboard
         .items
         .iter()
@@ -227,7 +232,8 @@ fn paste_media_kind<T: MediaTrack>(
             item.set_id(Uuid::new_v4());
             remapping.item_map.insert(source_id, item.id());
             item.set_group_id(remapping.group(item.group_id()));
-            if let Some(reference) = T::folded_reference_mut(&mut item) {
+            if let Some((reference, duration)) = T::folded_reference_mut(&mut item) {
+                *duration = project.folded_sequence(reference.sequence_id)?.duration();
                 reference.instance_id = *remapping
                     .sequence_instance_map
                     .entry(reference.instance_id)
@@ -235,42 +241,21 @@ fn paste_media_kind<T: MediaTrack>(
             }
             let tl_start = timeline_start.saturating_add(copied.start_offset);
             let tl_end = tl_start.saturating_add(copied.duration);
-            let (start, end) = sequence_range(project, T::KIND, &sequence_path, tl_start, tl_end)?;
-            Some((copied.track_index, start, end, item))
+            let start = tl_start.snapped(step);
+            let end = tl_end.snapped(step);
+            (start < end).then_some((copied.track_index, start, end, item))
         })
         .collect();
     for (_, _, _, item) in &mut items {
         T::remap_to_next(item, &remapping.item_map);
     }
-    let Some(tracks) = tracks_mut_for_path::<T>(project, &sequence_path) else {
-        return;
-    };
     place_pasted_into_tracks(
-        tracks,
+        T::tracks_mut(project),
         items,
         T::PREFER_SOURCE_TRACK,
         T::is_obscured,
-        |track_id, item_id| T::make_item_address(sequence_path.clone(), track_id, item_id),
         selection,
     );
-}
-
-fn tracks_mut_for_path<'a, T: MediaTrack>(
-    project: &'a mut Project,
-    sequence_path: &[Uuid],
-) -> Option<&'a mut Vec<T>> {
-    let Some((host_id, parent_path)) = sequence_path.split_last() else {
-        return Some(T::tracks_mut(project));
-    };
-    let sequence_id = T::tracks_for_path(project, parent_path)?
-        .iter()
-        .flat_map(|track| track.items())
-        .find(|item| item.id() == *host_id)
-        .and_then(T::folded_reference)?
-        .sequence_id;
-    Some(T::folded_tracks_mut(
-        project.folded_sequence_mut(sequence_id)?,
-    ))
 }
 
 pub fn push_moved_selection(selection: &mut Vec<ItemKey>, key: ItemKey) {

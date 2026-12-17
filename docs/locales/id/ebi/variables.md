@@ -25,7 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Ubah level target untuk melihat lingkaran membesar, persegi panjang berputar, dan meteran progres diperbarui bersamaan.
 
 ## Binding dan reaktivitas
 
@@ -54,7 +53,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Ubah judul, warna aksen, atau opasitas di atas untuk melihat rekaman diperbarui. **Atur ulang** mengembalikan nilai bawaan.
 
 ### Tipe numerik dan satuan terbatas
 
@@ -65,11 +63,13 @@ Sebutkan nama argumen mana pun untuk mengaturnya secara independen. Misalnya, `L
 ### Aturan refleksi
 
 - Kunci bawaan berbentuk `relative/file.ebi::variable_name` (ditambah jalur bidang bersarang seperti `style.fill`). Tetapkan `key="..."` secara eksplisit agar penimpaan yang tersimpan tetap stabil saat nama variabel diubah; kunci duplikat akan gagal.
-- `reflect` dijalankan sekali di tingkat modul. Dalam deklarasi `sig`, hanya panggilan ini yang boleh berada di sebelah kanan tanda sama dengan. Gunakan sinyal lain untuk perhitungan.
+- `reflect` harus dijalankan satu kali pada cakupan modul, di luar fungsi pembantu, perulangan, dan percabangan. Dalam deklarasi `sig`, `reflect` harus menjadi seluruh penginisialisasi; tempatkan perhitungan pada sinyal terpisah.
 
 ### Berbagi nilai antarklip
 
-Dengan `let`, `reflect` membuat konstanta yang bisa diedit. Dengan `sig`, Anda juga bisa menghubungkan sumber. Tambahkan `export` di awal deklarasi tingkat modul untuk berbagi nilai.
+Di Shrimply, `let gain = reflect(100)` memberi klip sebuah konstanta yang dapat disunting. Gunakan `sig level = reflect(0.25)` saat input juga harus menerima koneksi. Nilai bawaan menyediakan nilai lokal hingga Anda menimpanya atau menghubungkan sumber.
+
+Awali `let` atau `sig` tingkat atas dengan `export` untuk menawarkan nilainya ke klip lain. Misalnya, adegan ini mengekspor angka yang berubah dan warna yang dapat disunting.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -79,4 +79,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-Di **Signals**, pilih sumber yang kompatibel dari sekuens yang sama. Daftar ini mengecualikan koneksi yang akan membentuk siklus. Pilih **Local** untuk memulihkan nilai lokal.
+Di inspektor **Signals** pada klip penerima, pilih ekspor yang kompatibel dari menu **source** milik input. Menu ini menampilkan adegan dan [ekspresi properti](expressions.md) dalam sekuens yang sama serta mengecualikan koneksi yang akan membentuk siklus. Shrimply mengambil sampel sumber pada waktu sekuens saat ini menggunakan jam milik klip sumber sendiri. Pilih **Local** untuk memutuskan koneksi dan mengembalikan nilai lokal Anda. Ekspor yang hilang akan tampil sebagai **Unavailable** hingga Anda memutuskan koneksi atau memilih penggantinya.

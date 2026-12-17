@@ -128,6 +128,18 @@ pub use placement::{
 pub use resize::*;
 pub use ripple::*;
 
+pub(crate) fn video_item_enabled(item: &VideoItem) -> bool {
+    use shrimply_property_model::timeline_value::{TimelineBase, TimelineBool};
+    item.visibility
+        .expression
+        .as_ref()
+        .is_some_and(|e| e.enabled)
+        || !matches!(
+            item.visibility.base,
+            TimelineBase::Const(TimelineBool::False)
+        )
+}
+
 pub fn item_key_sort_key(key: &ItemKey) -> (u8, usize, usize) {
     (kind_order(key.kind) as u8, key.track_index, key.item_index)
 }
@@ -241,7 +253,6 @@ pub struct DraggedGroup {
     pub blocked_indicators: Vec<DragIndicator>,
     pub overwrite_indicators: Vec<DragIndicator>,
     pub items: Vec<DraggedGroupItem>,
-    pub cross_scope_preview_row: Option<usize>,
     pub(crate) hover_track: Option<(usize, DragTrackRow)>,
 }
 
@@ -251,19 +262,6 @@ pub enum DragPreviewStatus {
     Overwrite,
     Blocked,
     NewTrack,
-}
-
-impl DragPreviewStatus {
-    pub(crate) fn for_collision(valid: bool, mode: DragCollisionMode) -> Self {
-        if !valid {
-            return Self::Blocked;
-        }
-        match mode {
-            DragCollisionMode::Overwrite => Self::Overwrite,
-            DragCollisionMode::Block => Self::Clear,
-            DragCollisionMode::NewTrack => Self::NewTrack,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]

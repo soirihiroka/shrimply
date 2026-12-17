@@ -3,6 +3,12 @@ use std::path::PathBuf;
 use super::item_address::{SequenceTrack, TimelineItem, TimelineTrack};
 use super::*;
 
+#[derive(Clone, Debug)]
+pub enum BinItem {
+    Sequence(Uuid),
+    File(Box<str>),
+}
+
 /// Parsed foreign timeline, before frame-grid validation and media conversion.
 pub struct InterchangeDocument {
     pub project: serde_json::Value,
@@ -122,15 +128,18 @@ fn ensure_item_ids<'a, T: TimelineTrack + 'a>(
 
 impl Project {
     fn all_tracks<'a, T: SequenceTrack + 'a>(&'a self) -> impl Iterator<Item = &'a T> {
-        T::root_tracks(self)
-            .iter()
-            .chain(self.folded_sequences.iter().flat_map(T::folded_tracks))
+        T::root_tracks(self).iter().chain(
+            self.folded_sequences
+                .iter()
+                .chain(self.sequence_view.iter().map(|v| &v.main))
+                .flat_map(T::folded_tracks),
+        )
     }
 
     fn all_tracks_mut<'a, T: SequenceTrack + 'a>(&'a mut self) -> impl Iterator<Item = &'a mut T> {
-        let (root, folded) = T::split_tracks_mut(self);
+        let (root, folded, main) = T::split_tracks_mut(self);
         root.iter_mut()
-            .chain(folded.iter_mut().flat_map(T::folded_tracks_mut))
+            .chain(folded.iter_mut().chain(main).flat_map(T::folded_tracks_mut))
     }
 
     #[cfg(feature = "editor")]
@@ -187,6 +196,23 @@ impl Project {
             .for_each(normalize_clip_transitions);
     }
 
+    // A sequence edit changes the available source, never an instance's trim.
+    pub(super) fn update_sequence_duration(&mut self, id: Uuid, duration: Time) {
+        fn update<T: SequenceTrack>(project: &mut Project, id: Uuid, duration: Time) {
+            let uses =
+                |item: &T::Item| T::sequence_reference(item).is_some_and(|r| r.sequence_id == id);
+            for track in project.all_tracks_mut::<T>() {
+                if track.items().iter().any(uses) {
+                    for item in track.items_mut().iter_mut().filter(|i| uses(i)) {
+                        *T::source_duration_mut(item) = duration;
+                    }
+                }
+            }
+        }
+        update::<VisualTrack>(self, id, duration);
+        update::<AudioTrack>(self, id, duration);
+    }
+
     pub fn folded_sequence(&self, id: Uuid) -> Option<&FoldedSequence> {
         self.folded_sequences.iter().find(|s| s.id == id)
     }
@@ -223,26 +249,105 @@ impl Project {
         true
     }
 
+    /// Prepare a single undoable edit. Only the project manifest and clips
+    /// change. A file's backing on disk is never removed.
+    pub fn without_bin_item(&self, item: &BinItem) -> Result<(Self, usize), String> {
+        let mut edited = self.main_snapshot();
+        let mut removed = HashSet::new();
+        match item {
+            BinItem::Sequence(id) => {
+                let index = edited
+                    .folded_sequences
+                    .iter()
+                    .position(|s| s.id == *id)
+                    .ok_or("Sequence no longer exists")?;
+                edited.folded_sequences.remove(index);
+                removed.extend(edited.video_items().filter_map(|clip| {
+                    VisualTrack::sequence_reference(clip)
+                        .filter(|r| r.sequence_id == *id)
+                        .map(|_| clip.id)
+                }));
+                removed.extend(edited.audio_items().filter_map(|clip| {
+                    AudioTrack::sequence_reference(clip)
+                        .filter(|r| r.sequence_id == *id)
+                        .map(|_| clip.id)
+                }));
+            }
+            BinItem::File(path) => {
+                let path = path.as_ref();
+                edited.index_assets()?;
+                if let Some(text) = edited.text_files.get(path) {
+                    let digest = text_digest(text);
+                    edited.text_files.remove(path, &digest)?;
+                } else {
+                    let id = edited.asset_id(path);
+                    std::sync::Arc::make_mut(&mut edited.asset_files)
+                        .remove(path)
+                        .ok_or("Media file no longer exists")?;
+                    std::sync::Arc::make_mut(&mut edited.asset_origins).remove(path);
+                    std::sync::Arc::make_mut(&mut edited.asset_ids).remove(path);
+                    std::sync::Arc::make_mut(&mut edited.asset_originals).remove(path);
+                    edited.asset_import_sources.remove(&id);
+                    edited.asset_source_revision = edited.asset_source_revision.wrapping_add(1);
+                }
+                for clip in edited.video_items() {
+                    let mut used = clip.project_text_path() == Some(path);
+                    clip.visit_assets(&mut |asset| used |= asset.project_path() == Some(path));
+                    if used {
+                        removed.insert(clip.id);
+                    }
+                }
+                for clip in edited.audio_items() {
+                    let mut used = false;
+                    clip.visit_assets(&mut |asset| used |= asset.project_path() == Some(path));
+                    if used {
+                        removed.insert(clip.id);
+                    }
+                }
+            }
+        }
+        fn remove_clips<T: TimelineTrack>(track: &mut T, removed: &HashSet<Uuid>) {
+            if track.items().iter().any(|i| removed.contains(&i.id())) {
+                track.items_mut().retain(|i| !removed.contains(&i.id()));
+            }
+        }
+        let durations: Vec<_> = edited
+            .folded_sequences
+            .iter()
+            .map(FoldedSequence::duration)
+            .collect();
+        for track in edited.all_tracks_mut::<VisualTrack>() {
+            remove_clips(track, &removed);
+        }
+        for track in edited.all_tracks_mut::<AudioTrack>() {
+            remove_clips(track, &removed);
+        }
+        for (index, previous) in durations.into_iter().enumerate() {
+            let sequence = &edited.folded_sequences[index];
+            let duration = sequence.duration();
+            if previous != duration {
+                edited.update_sequence_duration(sequence.id, duration);
+            }
+        }
+        edited.copy_view_state_from(self);
+        Ok((edited, removed.len()))
+    }
+
     pub fn prune_folded_sequences(&mut self) {
         let mut pending: Vec<_> =
-            sequence_reference_items(&self.video_tracks, &self.audio_tracks).collect();
-        let (mut reachable_sequences, mut reachable_items) = (HashSet::new(), HashSet::new());
-        while let Some((item_id, reference)) = pending.pop() {
-            reachable_items.insert(item_id);
-            if !reachable_sequences.insert(reference.sequence_id) {
-                continue;
-            }
-            if let Some(sequence) = self.folded_sequence(reference.sequence_id) {
-                pending.extend(sequence_reference_items(
+            sequence_references(&self.video_tracks, &self.audio_tracks).collect();
+        let mut reachable = HashSet::new();
+        while let Some(reference) = pending.pop() {
+            if reachable.insert(reference.sequence_id)
+                && let Some(sequence) = self.folded_sequence(reference.sequence_id)
+            {
+                pending.extend(sequence_references(
                     &sequence.video_tracks,
                     &sequence.audio_tracks,
                 ));
             }
         }
-        self.folded_sequences
-            .retain(|s| reachable_sequences.contains(&s.id));
-        self.expanded_sequence_paths
-            .retain(|path| !path.is_empty() && path.iter().all(|id| reachable_items.contains(id)));
+        self.folded_sequences.retain(|s| reachable.contains(&s.id));
     }
 
     #[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
@@ -278,6 +383,12 @@ impl Project {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.sequence_view.is_some() {
+            if !self.caption_tracks.is_empty() || !self.comment_tracks.is_empty() {
+                return Err("Caption and comment tracks belong to the main sequence".into());
+            }
+            return self.main_snapshot().validate();
+        }
         self.validate_without_frame_alignment()?;
         validate_project_frame_alignment(self)
     }
@@ -1179,21 +1290,14 @@ pub(super) fn sequence_references<'a>(
     video_tracks: &'a [VisualTrack],
     audio_tracks: &'a [AudioTrack],
 ) -> impl Iterator<Item = SequenceReference> + 'a {
-    sequence_reference_items(video_tracks, audio_tracks).map(|(_, reference)| reference)
-}
-
-fn sequence_reference_items<'a>(
-    video_tracks: &'a [VisualTrack],
-    audio_tracks: &'a [AudioTrack],
-) -> impl Iterator<Item = (Uuid, SequenceReference)> + 'a {
     video_tracks
         .iter()
         .flat_map(|track| &track.items)
-        .filter_map(|item| VisualTrack::sequence_reference(item).map(|r| (item.id, r)))
+        .filter_map(VisualTrack::sequence_reference)
         .chain(
             audio_tracks
                 .iter()
                 .flat_map(|track| &track.items)
-                .filter_map(|item| AudioTrack::sequence_reference(item).map(|r| (item.id, r))),
+                .filter_map(AudioTrack::sequence_reference),
         )
 }

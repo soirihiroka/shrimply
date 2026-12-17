@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-在片段检查器的 **代码** 标签页中编辑[属性表达式](../../ebi/expressions.md)和 `.ebi` 文件时，Shrimply 可以显示 GitHub Copilot 行内建议。
+在片段检查器的 **源码** 标签页中编辑[属性表达式](../../ebi/expressions.md)和 `.ebi` 文件时，Shrimply 可以显示 GitHub Copilot 行内建议。选择 **预览** 查看动画，选择 **源码** 返回代码。
 
 ## 配置
 
@@ -18,6 +18,6 @@
 
 建议会显示在行尾：
 
-- **Tab** — 接受建议
-- **Esc** — 关闭建议
-- **Ctrl+Shift+Space** — 手动请求建议
+- <kbd>Tab</kbd>：接受建议
+- <kbd>Esc</kbd>：关闭建议
+- <kbd>Ctrl+Shift+Space</kbd>：手动请求建议

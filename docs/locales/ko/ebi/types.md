@@ -4,11 +4,10 @@
 
 복합 타입과 도메인 타입에 대한 자세한 API:
 
-- [컬렉션](types/collections.md) — `List<T, N>`, 슬라이싱, `Array<T>`, `Dict`, `Counter`, `ChainMap` 및 `OrderedDict`
-- [DataFrame과 SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` 및 타입이 지정된 `query<T>` SQL 쿼리
-- [색상](types/colors.md) — 색 공간, 혼합, 지각적 보정 및 변환
-- [곡선](types/curves.md) — 키프레임 곡선과 기하학적 경로
-- [텍스처](types/textures.md) — `Texture` 생성, 필터, 마스크 및 합성
+- [컬렉션](types/collections.md): `List<T, N>`, 슬라이싱, `Array<T>`, `Dict`, `Counter`, `ChainMap` 및 `OrderedDict`
+- [DataFrame과 SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` 및 타입이 지정된 `query<T>` SQL 쿼리
+- [곡선](types/curves.md): 키프레임 곡선과 기하학적 경로
+- [색상 및 그라디언트](graphics.md)와 [텍스처](graphics/textures.md): 색 공간, 그라디언트 및 2D 픽셀 버퍼
 
 ## 숫자, 단위 및 정확한 연산
 

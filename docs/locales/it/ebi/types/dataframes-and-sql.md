@@ -2,7 +2,7 @@
 
 Ebi consente di trasformare liste tipizzate di record tramite operazioni sulle colonne di
 `DataFrame` oppure tramite SQL incorporato con `query<T>`. Entrambi producono dati tipizzati pronti per
-i [Grafici](../elements/charts.md).
+i [Grafici e diagrammi](../charts.md).
 
 ## DataFrame
 
@@ -19,7 +19,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Modifica **Fotogrammi minimi** per regolare la soglia. Chiama `.to_list()` quando ti serve
+Chiama `.to_list()` quando ti serve
 riottenere le righe o una colonna come `List` tipizzata.
 
 ### Operazioni su righe e colonne
@@ -60,7 +60,7 @@ query<Caption>(
 )
 ```
 
-Modifica **Parole minime** per filtrare le righe dei risultati. Usa `{value}` all'interno della
+Usa `{value}` all'interno della
 stringa SQL per associare i parametri in modo sicuro, oppure `SqlIdent(name)` per delimitare un identificatore
 dinamico. `query<Caption>` verifica che le colonne restituite corrispondano a
 `Caption`. Usa `Option<T>` per le colonne che ammettono valori nulli e `ORDER BY` ogni volta che l'ordine

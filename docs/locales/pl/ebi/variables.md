@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Zmień docelowy poziom, aby zobaczyć, jak okrąg powiększa się, prostokąt obraca,
-a wskaźnik postępu aktualizuje jednocześnie.
 
 ## Wiązania i reaktywność
 
@@ -67,8 +65,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Zmień tytuł, kolor akcentu lub krycie powyżej, aby zobaczyć aktualizację
-rekordu. **Zresetuj** przywraca wartości domyślne.
 
 ### Ograniczone typy liczbowe i jednostki
 
@@ -91,11 +87,13 @@ Pominięte granice i przyrosty korzystają z ustawień typu bazowego.
   ścieżkami zagnieżdżonych pól, np. `style.fill`). Ustaw jawnie `key="..."`, aby
   zachować stabilność zapisanych nadpisań przy zmianie nazw zmiennych;
   zduplikowane klucze powodują błąd.
-- `reflect` wykonuje się raz na poziomie modułu. W deklaracji `sig` musi stanowić cały inicjalizator. Obliczenia umieść w osobnym sygnale.
+- `reflect` musi wykonać się dokładnie raz w zasięgu modułu, poza funkcjami pomocniczymi, pętlami i rozgałęzieniami. W deklaracji `sig` musi stanowić cały inicjalizator; obliczenia umieść w osobnym sygnale.
 
 ### Udostępnianie wartości między klipami
 
-Z `let` funkcja `reflect` tworzy edytowalną stałą. Z `sig` pozwala też podłączyć źródło. Dodaj `export` do deklaracji na poziomie modułu, aby udostępnić wartość.
+W Shrimply zapis `let gain = reflect(100)` udostępnia klipowi edytowalną stałą. Użyj `sig level = reflect(0.25)`, gdy wejście ma również przyjmować połączenie. Wartość domyślna stanowi wartość lokalną, dopóki jej nie nadpiszesz ani nie podłączysz źródła.
+
+Poprzedź instrukcję `let` lub `sig` najwyższego poziomu słowem `export`, aby udostępnić jej wartość innym klipom. Na przykład ta scena eksportuje zmieniającą się liczbę oraz edytowalny kolor.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -105,4 +103,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-W panelu **Signals** wybierz zgodne źródło z tej samej sekwencji. Lista pomija połączenia tworzące cykl. **Local** przywraca wartość lokalną.
+W inspektorze **Signals** klipu odbierającego wybierz zgodny eksport z menu **source** danego wejścia. Menu zawiera sceny oraz [wyrażenia właściwości](expressions.md) z tej samej sekwencji i wyklucza połączenia tworzące cykl. Shrimply próbkuje źródło w bieżącym czasie sekwencji, używając własnego zegara klipu źródłowego. Wybierz **Local**, aby rozłączyć i przywrócić wartość lokalną. Brakujący eksport jest oznaczany jako **Unavailable**, dopóki nie rozłączysz połączenia lub nie wybierzesz zamiennika.

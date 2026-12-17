@@ -6,11 +6,10 @@
 
 复合类型与领域类型的详细 API：
 
-- [集合](types/collections.md) — `List<T, N>`、切片、`Array<T>`、`Dict`、`Counter`、`ChainMap` 与 `OrderedDict`
-- [DataFrame 与 SQL](types/dataframes-and-sql.md) — `DataFrame`、`Series` 与带类型的 `query<T>` SQL 查询
-- [颜色](types/colors.md) — 色彩空间、混合、感知调整与转换
-- [曲线](types/curves.md) — 关键帧曲线与几何路径
-- [纹理](types/textures.md) — `Texture` 创建、滤镜、遮罩与合成
+- [集合](types/collections.md)：`List<T, N>`、切片、`Array<T>`、`Dict`、`Counter`、`ChainMap` 与 `OrderedDict`
+- [DataFrame 与 SQL](types/dataframes-and-sql.md)：`DataFrame`、`Series` 与带类型的 `query<T>` SQL 查询
+- [曲线](types/curves.md)：关键帧曲线与几何路径
+- [颜色与渐变](graphics.md)与[纹理](graphics/textures.md)：色彩空间、渐变与二维像素缓冲区
 
 ## 数值、单位与精确数学
 

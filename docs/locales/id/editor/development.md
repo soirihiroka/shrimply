@@ -1,6 +1,8 @@
 # Pengembangan Editor
 
-Membangun Shrimply dari sumber memerlukan setidaknya **70 GB** ruang disk kosong (**200 GB+ direkomendasikan**). Semua perintah Rust dijalankan melalui `Makefile` root.
+Membangun Shrimply dari sumber memerlukan setidaknya **70 GB** ruang disk kosong
+(**200 GB+ direkomendasikan**). Jalankan semua tugas build dan pemeriksaan Rust
+melalui `Makefile` root.
 
 ## Fedora
 
@@ -10,11 +12,13 @@ $ make deps-fedora
 $ make build
 ```
 
-`make dev` membangun dan meluncurkan Shrimply serta mencatat log ke `target/shrimply-dev.log`.
+`make dev` membangun dan meluncurkan Shrimply, mencatat log ke
+`target/shrimply-dev.log`.
 
 ## Nix
 
-Memerlukan Nix 2.27+ (x86_64 Linux) dan menggunakan [cache biner CUDA NixOS](https://wiki.nixos.org/wiki/CUDA#Setting_up_CUDA_Binary_Cache):
+Memerlukan Nix 2.27+ di Linux x86-64 dan menggunakan
+[cache biner CUDA NixOS](https://wiki.nixos.org/wiki/CUDA#Setting_up_CUDA_Binary_Cache):
 
 ```console
 $ git submodule update --init --recursive
@@ -22,25 +26,30 @@ $ nix build --accept-flake-config
 $ ./result/bin/shrimply
 ```
 
-Jalankan `nix develop --accept-flake-config` untuk shell pengembangan.
+Jalankan `nix develop --accept-flake-config` untuk shell pengembangan
+interaktif.
 
 ## Build web
 
-Memerlukan target `wasm32-unknown-unknown`, Clang, Emscripten, Bun, `uv`, dan CLI `wasm-bindgen` yang sesuai dengan `Cargo.lock`:
+Memerlukan target `wasm32-unknown-unknown`, Clang, Emscripten, Bun, `uv`, dan
+versi CLI `wasm-bindgen` yang disematkan di `Cargo.lock`:
 
 ```console
+$ git submodule update --init --recursive
 $ make dev-nori-web
 ```
 
-`make nori-web` membangun situs statis ke `target/nori-web/site` (layani melalui HTTPS atau loopback di Chromium dengan WebGPU dan File System Access diaktifkan). `make nori-web-check` memeriksa target peramban.
+`make nori-web` membangun situs statis ke `target/nori-web/site` (layani melalui
+HTTPS atau `localhost`; lihat [Web](web.md) untuk penyimpanan dan penggunaan
+peramban), dan `make nori-web-check` memeriksa target peramban.
 
-## Penimpaan alat
+## Penimpaan alat, pemeriksaan, dan Docker
 
-- **Slang**: diunduh saat proses build; atur `SLANG_LIBRARY_DIR` dan `SLANG_INCLUDE_DIR` untuk menggunakan salinan lokal.
-- **Alat SPIR-V**: atur `SPIRV_OPT` dan `SPIRV_VAL` jika berada di luar `PATH`.
-- **FFmpeg**: `make linux-ffmpeg` membangun FFmpeg yang disematkan dari `external/ffmpeg`.
-
-## Pemeriksaan dan Docker
+- **Slang:** Diunduh otomatis selama build; atur `SLANG_LIBRARY_DIR` dan
+  `SLANG_INCLUDE_DIR` untuk menggunakan instalasi lokal.
+- **Alat SPIR-V:** Atur `SPIRV_OPT` dan `SPIRV_VAL` jika berada di luar `PATH`.
+- **FFmpeg:** `make linux-ffmpeg` membangun checkout yang disematkan di bawah
+  `external/ffmpeg`.
 
 ```console
 $ make check
@@ -52,7 +61,11 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 
 ## Otomasi jendela dan penimpaan tema
 
-Jalankan build debug dengan `SHRIMPLY_NORI_INSPECT=1` (berikan jalur proyek untuk membuka jendela editor) dan kirimkan permintaan JSON berpemisah baris baru pada stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`, `press`, `type`, `screenshot`, `close`); respons tiba di stdout yang dicocokkan berdasarkan `id`.
+Luncurkan build debug dengan `SHRIMPLY_NORI_INSPECT=1` (berikan jalur proyek
+untuk membuka jendela editor) dan kirim perintah JSON berpemisah baris baru pada
+stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`, `press`,
+`type`, `screenshot`, `close`); respons tiba di stdout yang dicocokkan
+berdasarkan `id`:
 
 ```json
 {"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
@@ -62,13 +75,13 @@ Jalankan build debug dengan `SHRIMPLY_NORI_INSPECT=1` (berikan jalur proyek untu
 {"id":4,"method":"close"}
 ```
 
-Variabel lingkungan opsional menimpa tampilan yang tersimpan saat peluncuran:
-
-| Variabel | Contoh | Efek |
+| Variabel lingkungan | Contoh | Efek |
 | --- | --- | --- |
 | `SHRIMPLY_NORI_THEME` | `material-expressive` | Menimpa gaya jendela (`liquid-glass` di macOS, `material-expressive` di Android, `adwaita` di tempat lain). |
 | `SHRIMPLY_NORI_PRIMARY` | `#005fb8` | Menimpa warna aksen tema (dan seed Material Expressive). |
 
 ## Lisensi
 
-Shrimply dilisensikan di bawah GNU General Public License, versi 3 atau lebih baru. Untuk ketentuan GPU SDK nonfree, RAW kamera, dan FDK AAC, lihat [Lisensi](../licenses.md#nonfree-sdk-and-codec-terms); untuk penyiapan worker RAW kamera, lihat [Codec Nonfree](integrations/nonfree-codecs.md).
+Shrimply dilisensikan di bawah GNU General Public License, versi 3 atau lebih
+baru. Lihat [Lisensi](../licenses.md) untuk ketentuan GPU SDK nonfree, RAW
+kamera, FDK AAC, dan bobot model.

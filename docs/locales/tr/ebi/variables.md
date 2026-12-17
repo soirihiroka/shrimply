@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Dairenin yakınlaşmasını, dikdörtgenin dönmesini ve ilerleme göstergesinin
-birlikte güncellenmesini görmek için hedef seviyeyi değiştirin.
 
 ## Bağlamalar ve tepkisellik
 
@@ -66,8 +64,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Kaydın güncellendiğini görmek için yukarıdaki başlığı, vurgu rengini veya
-opaklığı değiştirin. **Sıfırla** varsayılanları geri yükler.
 
 ### Sınırlı sayısal ve birim türleri
 
@@ -89,11 +85,13 @@ Atlanan sınırlar ve artışlar temel türün ayarlarını kullanır.
   (ayrıca `style.fill` gibi iç içe alan yolları). Değişken yeniden
   adlandırmalarında kayıtlı geçersiz kılmaları kararlı tutmak için açık bir
   `key="..."` ayarlayın; yinelenen anahtarlar başarısız olur.
-- `reflect` modül düzeyinde bir kez çalışır. Bir `sig` bildiriminde sağ tarafın tamamını oluşturmalıdır. Hesaplamalar için ayrı bir sinyal kullanın.
+- `reflect`, yardımcı işlevlerin, döngülerin ve dallanmaların dışında, modül kapsamında bir kez yürütülmelidir. Bir `sig` bildiriminde başlatıcının tamamı olmalıdır; hesaplamaları ayrı bir sinyale koyun.
 
 ### Klipler arasında değer paylaşımı
 
-`let` ile `reflect` düzenlenebilir bir sabit oluşturur. `sig` ile bir kaynak da bağlayabilirsiniz. Değeri paylaşmak için üst düzey bildirimin başına `export` ekleyin.
+Shrimply'de `let gain = reflect(100)` klibe düzenlenebilir bir sabit verir. Girdinin bir bağlantıyı da kabul etmesi gerektiğinde `sig level = reflect(0.25)` kullanın. Varsayılan değer, siz onu geçersiz kılana veya bir kaynak bağlayana kadar yerel değeri sağlar.
+
+Değerini diğer kliplere sunmak için üst düzey bir `let` veya `sig` bildiriminin başına `export` ekleyin. Örneğin bu sahne, değişen bir sayı ve düzenlenebilir bir renk dışa aktarır.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -103,4 +101,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-**Signals** bölümünde aynı sekanstan uyumlu bir kaynak seçin. Döngü oluşturacak bağlantılar listelenmez. **Local** yerel değeri geri yükler.
+Alıcı klibin **Signals** denetçisinde, girdinin **source** menüsünden uyumlu bir dışa aktarım seçin. Menü, aynı sekans içindeki sahneleri ve [özellik ifadelerini](expressions.md) listeler ve döngü oluşturacak bağlantıları hariç tutar. Shrimply, kaynak klibin kendi saatini kullanarak geçerli sekans zamanında kaynağı örnekler. Bağlantıyı kesmek ve yerel değerinizi geri almak için **Local** seçeneğini seçin. Eksik bir dışa aktarım, bağlantıyı kesene veya yerine başka bir kaynak seçene kadar **Unavailable** olarak görünür.

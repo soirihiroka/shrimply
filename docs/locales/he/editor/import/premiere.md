@@ -1,6 +1,6 @@
 # Adobe Premiere Pro
 
-פתחו פרויקט של Premiere Pro (`.prproj`) או קובץ ייצוא Final Cut Pro 7 XML מדור קודם (`.xml`, שורש `xmeml`). עבור XML, בחרו רצף ב-Premiere Pro ובחרו **File → Export → Final Cut Pro XML** (ראו [מדריך ייצוא ה-XML של Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)). קבצי ייצוא `xmeml` מדור קודם מעורכים אחרים, כולל DaVinci Resolve, משתמשים באותו מייבא. ראו [ייבוא](../import.md#media-handling-on-import) למידע על טיפול בקבצי MKV ו-WebM.
+פתחו פרויקט של Premiere Pro (`.prproj`) או קובץ ייצוא Final Cut Pro 7 XML מדור קודם (`.xml`, שורש `xmeml`). עבור XML, בחרו רצף ב-Premiere Pro ובחרו **File → Export → Final Cut Pro XML** (ראו [מדריך ייצוא ה-XML של Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)). קבצי ייצוא `xmeml` מדור קודם מעורכים אחרים, כולל DaVinci Resolve, פועלים לפי אותם כללי המרה. ראו [ייבוא](../import.md#media-handling-on-import) למידע על טיפול בקבצי MKV ו-WebM.
 
 רק השורות המסומנות **נתמך** ו**בקירוב** להלן עוברות המרה; כל השאר מושמט.
 

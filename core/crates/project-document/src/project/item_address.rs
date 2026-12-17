@@ -46,10 +46,17 @@ pub(super) trait TimelineTrack: Default {
 pub(super) trait SequenceTrack: TimelineTrack {
     fn root_tracks(project: &Project) -> &[Self];
     fn root_tracks_mut(project: &mut Project) -> &mut Vec<Self>;
-    fn split_tracks_mut(project: &mut Project) -> (&mut Vec<Self>, &mut [FoldedSequence]);
+    fn split_tracks_mut(
+        project: &mut Project,
+    ) -> (
+        &mut Vec<Self>,
+        &mut [FoldedSequence],
+        Option<&mut FoldedSequence>,
+    );
     fn folded_tracks(sequence: &FoldedSequence) -> &[Self];
     fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self>;
     fn sequence_reference(item: &Self::Item) -> Option<SequenceReference>;
+    fn source_duration_mut(item: &mut Self::Item) -> &mut Time;
     fn host_time(item: &Self::Item) -> SequenceHostTime;
     fn clip_transition_info(item: &Self::Item) -> ClipTransitionInfo;
     fn clear_to_next(item: &mut Self::Item);
@@ -99,8 +106,18 @@ macro_rules! impl_sequence_track {
             fn root_tracks_mut(project: &mut Project) -> &mut Vec<Self> {
                 &mut project.$field
             }
-            fn split_tracks_mut(project: &mut Project) -> (&mut Vec<Self>, &mut [FoldedSequence]) {
-                (&mut project.$field, &mut project.folded_sequences)
+            fn split_tracks_mut(
+                project: &mut Project,
+            ) -> (
+                &mut Vec<Self>,
+                &mut [FoldedSequence],
+                Option<&mut FoldedSequence>,
+            ) {
+                (
+                    &mut project.$field,
+                    &mut project.folded_sequences,
+                    project.sequence_view.as_mut().map(|v| &mut v.main),
+                )
             }
             fn folded_tracks(sequence: &FoldedSequence) -> &[Self] {
                 &sequence.$field
@@ -110,6 +127,9 @@ macro_rules! impl_sequence_track {
             }
             fn sequence_reference(item: &Self::Item) -> Option<SequenceReference> {
                 ($seq_ref)(item)
+            }
+            fn source_duration_mut(item: &mut Self::Item) -> &mut Time {
+                &mut item.source_duration
             }
             fn host_time(item: &Self::Item) -> SequenceHostTime {
                 SequenceHostTime {

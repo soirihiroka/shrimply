@@ -1,8 +1,6 @@
 # Imagen y vídeo
 
-Usa `<Image>` para mostrar mapas de bits, archivos SVG o
-[texturas](../types/textures.md) procedimentales, y `<Video>` para superponer clips de vídeo en una
-escena. Ambos admiten recorte redondeado, modos `fit` y efectos `Effect` de GPU por capa.
+Usa `<Image>` para mostrar mapas de bits, archivos SVG, [texturas](../graphics/textures.md) procedimentales o [shaders de píxeles 2D](../graphics/shaders.md#2d-pixel-shaders), y `<Video>` para superponer clips de vídeo dentro de una escena. Ambos admiten recorte redondeado, modos `fit` y [efectos `Effect` de píxeles en GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) por capa.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -43,55 +41,43 @@ wait(300ms)
 
 ## Imagen
 
-Pasa una `Texture`, una ruta de imagen local o una URL HTTPS a `src`. `<Image>`
-admite todos los [formatos de mapa de bits decodificados por `Texture`](../types/textures.md#creating-and-loading-textures),
-así como rutas y URL de SVG.
+Pasa una `Texture`, `ShaderTexture(...)`, una ruta relativa al archivo `.ebi` o una URL HTTPS a `src`. `<Image>` acepta todos los [formatos de mapa de bits decodificados por `Texture`](../graphics/textures.md#creating-and-loading-textures), además de archivos y URLs SVG.
 
-- Establece una dimensión (`width` o `height`) para conservar la relación de aspecto, o establece ambas
-  con `fit="cover"` para un recorte centrado.
-- El redondeado (`radius`, `rounded-lg`, `rounded-full`) recorta la propia imagen,
-  incluidas las texturas y los SVG.
+- Establece `width` o `height` para conservar la relación de aspecto, o establece ambos con `fit="cover"` para un recorte centrado.
+- El redondeo de esquinas (`radius`, `rounded-lg`, `rounded-full`) recorta por igual texturas, mapas de bits y archivos SVG.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-Para procesar píxeles directamente antes de mostrarlos, carga o crea una
-[Texture](../types/textures.md), o renderiza texturas procedimentales con una
-[función de GPU](../functions.md#gpu-functions).
+### Animar parte de un SVG
+
+Apunta al `id` de un elemento o grupo SVG dibujable (sin `#`) usando `part="needle"` para renderizar solo ese subárbol y `exclude="needle"` para renderizar todo lo demás. Ambas capas conservan el viewBox del SVG, las transformaciones ancestrales, las máscaras y los recortes, y rotan alrededor del centro del marco de la imagen (como en este [SVG de dial](../../img/ebi-dial.svg)):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+Cada `<Image>` selecciona como máximo un `id` único en el árbol principal de dibujo (los ID dentro de `<defs>` o los ID ausentes o duplicados fallan en el momento de preparación).
 
 ## Vídeo
 
-Un clip de `<Video>` comienza a reproducirse cuando aparece su capa.
+Una capa `<Video>` comienza a reproducirse cuando se monta en la línea de tiempo:
 
-- `offset` selecciona la marca de tiempo inicial en el origen.
-- `rate` escala la velocidad de reproducción (`1` es velocidad normal, `0.5` es mitad de velocidad).
-- `loop=true` repite el clip; con la repetición desactivada, el último fotograma se mantiene durante el
-  resto de la capa.
-- `Video` renderiza únicamente fotogramas de vídeo: añade el audio por separado en Shrimply.
-- Usa una ruta relativa al archivo `.ebi` para clips locales. Los clips remotos en el
-  navegador requieren una URL HTTPS que admita desplazamiento temporal (seekable) con CORS habilitado y `Content-Range`
-  expuesto.
+- `offset` elige la marca de tiempo inicial en el medio de origen.
+- `rate` escala la velocidad de reproducción (`1` es velocidad normal, `0.5` es media velocidad).
+- `loop=true` repite de forma continua; cuando es `false`, se mantiene el último fotograma.
+- `<Video>` renderiza únicamente fotogramas visuales; coloca el audio de la banda sonora en una pista de audio en Shrimply.
+- Los clips remotos en el navegador requieren una URL HTTPS navegable (seekable) con CORS habilitado y `Content-Range` expuesto.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## Efectos de GPU
-
-`effects` ejecuta una lista de efectos de píxeles en GPU en orden después de renderizar una `Image`,
-`Video` o un `Box` respaldado por `Material`. Aplica los efectos de píxeles a toda una
-capa [`Scene3D`](scene-3d.md) para conservar el orden de profundidad.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-Entre los efectos disponibles se incluyen `Effect.color_correction` (`exposure` en pasos de exposición, `hue`
-como ángulo, y `gamma`/`saturation`/`value` con valor predeterminado `1`), `invert`,
-`posterize`, `duotone`, `threshold` y `channel_mixer`.

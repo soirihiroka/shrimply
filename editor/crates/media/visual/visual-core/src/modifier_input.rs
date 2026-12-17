@@ -96,7 +96,7 @@ pub fn render_input_project(
     let mut render_project = project.clone();
     render_project.format_version = 0;
     render_project.name.clear();
-    render_project.expanded_sequence_paths.clear();
+    render_project.sequence_view = None;
     render_project.cursor_position = None;
     render_project.timeline_zoom = None;
     render_project.preview_guides = Box::default();

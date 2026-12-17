@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Ändere den Zielwert, um zu sehen, wie der Kreis zoomt, das Rechteck sich dreht
-und die Fortschrittsanzeige sich gemeinsam aktualisieren.
 
 ## Bindungen und Reaktivität
 
@@ -68,8 +66,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Ändere oben Titel, Akzentfarbe oder Deckkraft, um die Aktualisierung des
-Datensatzes zu sehen. **Zurücksetzen** stellt die Standardwerte wieder her.
 
 ### Begrenzte Zahlen- und Einheitentypen
 
@@ -93,11 +89,13 @@ Einstellungen des Basistyps.
   Feldpfade wie `style.fill`). Setze einen expliziten `key="..."`, um
   gespeicherte Überschreibungen über Variablenumbenennungen hinweg stabil zu
   halten; doppelte Schlüssel schlagen fehl.
-- `reflect` wird einmal auf Modulebene ausgeführt. Bei `sig` muss es den gesamten Anfangswert liefern. Berechnungen gehören in ein eigenes Signal.
+- `reflect` muss einmalig auf Modulebene ausgeführt werden, außerhalb von Hilfsfunktionen, Schleifen und Verzweigungen. In einer `sig`-Deklaration muss es der gesamte Initialisierer sein; lege Berechnungen in ein eigenes Signal.
 
 ### Werte zwischen Clips teilen
 
-`let` mit `reflect` erzeugt eine einstellbare Konstante. Bei `sig` kannst du auch eine Quelle verbinden. Mit `export` gibst du einen Wert der obersten Ebene für andere Clips frei.
+In Shrimply gibt `let gain = reflect(100)` dem Clip eine bearbeitbare Konstante. Verwende `sig level = reflect(0.25)`, wenn die Eingabe zusätzlich eine Verbindung akzeptieren soll. Der Standardwert liefert den lokalen Wert, bis du ihn überschreibst oder eine Quelle verbindest.
+
+Stelle einem `let` oder `sig` auf oberster Ebene `export` voran, um seinen Wert anderen Clips anzubieten. Diese Szene exportiert zum Beispiel eine sich ändernde Zahl und eine bearbeitbare Farbe.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -107,4 +105,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-Wähle unter **Signals** eine passende Quelle aus derselben Sequenz. **Local** stellt den lokalen Wert wieder her. Die Liste schließt zyklische Verbindungen aus.
+Wähle im Inspektor **Signals** des empfangenden Clips einen kompatiblen Export aus dem Menü **source** der Eingabe aus. Das Menü listet Szenen und [Eigenschafts-Ausdrücke](expressions.md) derselben Sequenz auf und schließt Verbindungen aus, die einen Zyklus erzeugen würden. Shrimply tastet die Quelle zur aktuellen Sequenzzeit mithilfe der eigenen Uhr des Quell-Clips ab. Wähle **Local**, um die Verbindung zu trennen und deinen lokalen Wert wiederherzustellen. Ein fehlender Export erscheint als **Unavailable**, bis du die Verbindung trennst oder einen Ersatz auswählst.

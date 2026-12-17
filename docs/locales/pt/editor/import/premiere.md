@@ -5,7 +5,7 @@ Final Cut Pro 7 (`.xml`, raiz `xmeml`). Para XML, selecione uma sequência no
 Premiere Pro e escolha **Arquivo → Exportar → XML do Final Cut Pro** (consulte o
 [guia de exportação XML da Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)).
 Exportações `xmeml` legadas de outros editores, incluindo o DaVinci Resolve,
-usam o mesmo importador. Consulte [Importar](../import.md#media-handling-on-import)
+seguem as mesmas regras de conversão. Consulte [Importar](../import.md#media-handling-on-import)
 para saber como arquivos MKV e WebM são tratados.
 
 Apenas as linhas **Compatível** e **Aproximado** abaixo são convertidas; todo o

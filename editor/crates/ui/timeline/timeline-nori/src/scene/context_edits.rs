@@ -6,7 +6,7 @@ pub struct ClipboardPaste {
     clipboard: Option<Rc<TimelineClipboard>>,
     project: std::rc::Weak<RefCell<Project>>,
     placement: crate::import_queue::Placement,
-    scope: project::SequenceScopeId,
+    sequence: Option<uuid::Uuid>,
 }
 
 pub struct ClipSpeedAdjustment {
@@ -67,7 +67,6 @@ impl Scene {
                 return Err(missing_error.into());
             }
         }
-        edited.prune_folded_sequences();
         self.commit_context_edit(edited, "delete-selected-tracks", Some(Vec::new()))
     }
 
@@ -133,7 +132,6 @@ impl Scene {
     pub(super) fn delete_context_items(&mut self) -> Result<(), String> {
         let mut edited = self.project.borrow().clone();
         self.take_context_items(&mut edited, "Selected item was removed before cutting")?;
-        edited.prune_folded_sequences();
         self.commit_context_edit(edited, "cut-timeline-items", Some(Vec::new()))
     }
 
@@ -142,7 +140,7 @@ impl Scene {
             clipboard: self.clipboard.clone(),
             project: Rc::downgrade(&self.project),
             placement: self.external_placement(None),
-            scope: self.context.scope.clone(),
+            sequence: self.project.borrow().active_sequence(),
         }
     }
 
@@ -150,7 +148,9 @@ impl Scene {
         &self,
         paste: &ClipboardPaste,
     ) -> Result<crate::import_queue::Placement, String> {
-        if !paste.project.ptr_eq(&Rc::downgrade(&self.project)) {
+        if !paste.project.ptr_eq(&Rc::downgrade(&self.project))
+            || paste.sequence != self.project.borrow().active_sequence()
+        {
             return Err("The project changed while reading the clipboard".into());
         }
         Ok(paste.placement)
@@ -181,20 +181,11 @@ impl Scene {
             .as_ref()
             .ok_or("Timeline clipboard is empty")?;
         let mut edited = self.project.borrow().clone();
-        let selection = items::paste_items(&mut edited, clipboard, &paste.scope, placement.start);
+        let selection = items::paste_items(&mut edited, clipboard, placement.start);
         if selection.is_empty() {
-            return Err("Timeline clipboard could not be pasted into this scope".into());
+            return Err("Cannot paste these clips into this sequence".into());
         }
         self.commit_context_edit(edited, "paste-timeline-items", Some(selection))
-    }
-
-    pub fn delete_context_folded_track(&mut self) -> Result<(), String> {
-        let track = self
-            .context
-            .folded_track
-            .clone()
-            .ok_or("No nested track is selected")?;
-        self.remove_tracks_and_commit(&[track], "Nested track was removed while the menu was open")
     }
 
     pub(super) fn edit_context(&mut self, action: ContextMenuAction) -> Result<(), String> {
@@ -225,7 +216,7 @@ impl Scene {
                     "replace-item-properties"
                 }
             }
-            A::Group | A::Ungroup | A::UnlinkFolder => {
+            A::Group | A::Ungroup => {
                 let first = self
                     .context
                     .selected
@@ -242,44 +233,6 @@ impl Scene {
                     .ok_or("Selected items cannot be grouped or ungrouped")?,
                 );
                 "group-timeline-items"
-            }
-            A::FoldSequence => {
-                let keys = self
-                    .context
-                    .selected
-                    .iter()
-                    .map(|a| {
-                        selection_state::item_key(&edited, a)
-                            .ok_or("Only top-level items can be folded here")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let folded = items::fold_items(&mut edited, &keys)
-                    .ok_or("Selected items cannot be folded into a sequence")?;
-                selection = Some(
-                    folded
-                        .into_iter()
-                        .map(|k| {
-                            selection_state::item_address(&edited, k)
-                                .expect("new folded item has an address")
-                        })
-                        .collect(),
-                );
-                "fold-timeline-sequence"
-            }
-            A::MoveOutOfSequence => {
-                let address = self
-                    .context
-                    .item
-                    .as_ref()
-                    .ok_or("No nested item is selected")?;
-                let scope = SequenceTimeline::for_item(&edited, address)
-                    .ok_or("Selected item scope no longer exists")?;
-                selection = Some(vec![
-                    scope
-                        .move_item_out(&mut edited, address)
-                        .ok_or("Item cannot be moved out of this sequence")?,
-                ]);
-                "move-timeline-item-out-of-sequence"
             }
             A::EnableBeatDetection | A::DisableBeatDetection => {
                 let enabled = action == A::EnableBeatDetection;
@@ -313,33 +266,6 @@ impl Scene {
                     selection_state::track_address(&edited, TrackKey { kind, track_index })
                 });
                 edit::CREATE_TRACK_EDIT
-            }
-            A::AddFolderTrackTop | A::AddFolderTrackBottom => {
-                let folder = self
-                    .context
-                    .item
-                    .as_ref()
-                    .ok_or("No folded sequence is selected")?;
-                let kind = folder.kind();
-                let path: Vec<_> = folder
-                    .sequence_path()
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once(folder.item_id()))
-                    .collect();
-                let scope = edited
-                    .sequence_scope_for_path(kind, &path)
-                    .ok_or("Selected item is not an available folded sequence")?;
-                let placement = if action == A::AddFolderTrackTop {
-                    edit::TrackPlacement::Top
-                } else {
-                    edit::TrackPlacement::Bottom
-                };
-                edit::create_track_at(&mut edited, &scope, kind, true, placement)?;
-                if !edited.expanded_sequence_paths.contains(&path) {
-                    edited.expanded_sequence_paths.push(path);
-                }
-                "create-folded-sequence-track"
             }
             _ => return Err("Action requires a native editor handler".into()),
         };
@@ -409,7 +335,7 @@ impl Scene {
         let text = match crate::external_content::classify_external_text(text) {
             crate::external_content::ExternalText::ImageUrl(url) => {
                 let destination =
-                    crate::import_queue::destination(&self.project.borrow(), placement)?;
+                    crate::import_queue::destination(&self.project.borrow(), placement);
                 return self.external.imports.enqueue_image(
                     url,
                     destination,

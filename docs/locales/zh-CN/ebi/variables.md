@@ -25,7 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-更改目标级别，即可看到圆形缩放、矩形旋转以及进度条同步更新。
 
 ## 绑定与响应式
 
@@ -55,7 +54,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-更改上方的标题、强调色或不透明度，即可看到记录同步更新。点击**重置**可恢复默认值。
 
 ### 有界数值与单位类型
 
@@ -66,11 +64,13 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 ### 反射规则
 
 - 默认键名为 `relative/file.ebi::variable_name`（外加嵌套字段路径，如 `style.fill`）。设置显式的 `key="..."` 可确保在变量重命名后已保存的覆盖值仍然稳定；重复的键名会导致错误。
-- `reflect` 只能在模块顶层执行一次。在 `sig` 声明中，等号右侧只能写这个调用。请在另一个信号中进行计算。
+- `reflect` 必须在模块作用域内执行一次，不能位于辅助函数、循环或分支中。在 `sig` 声明中，它必须是整个初始化表达式；请将计算放在单独的信号中。
 
 ### 在剪辑之间共享值
 
-将 `reflect` 与 `let` 搭配使用可创建可编辑的常量。使用 `sig` 时还可以连接输入源。在顶层声明前加上 `export` 即可与其他剪辑共享该值。
+在 Shrimply 中，`let gain = reflect(100)` 会为片段提供一个可编辑的常量。如果输入还应支持连接外部来源，请使用 `sig level = reflect(0.25)`。在你覆盖它或连接来源之前，默认值会作为本地值使用。
+
+在顶层 `let` 或 `sig` 前加上 `export`，即可将其值提供给其他片段使用。例如，下面这个场景导出了一个变化的数值和一个可编辑的颜色。
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -80,4 +80,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-在 **Signals** 中选择同一序列内类型兼容的输入源。列表会排除形成循环的连接。选择 **Local** 可恢复本地值。
+在接收片段的 **Signals** 检查器中，从输入的 **source** 菜单中选择兼容的导出项。该菜单会列出同一序列中的场景和[属性表达式](expressions.md)，并排除会形成循环的连接。Shrimply 会使用源片段自身的时钟在当前序列时间对来源采样。选择 **Local** 可断开连接并恢复本地值。缺失的导出项会显示为 **Unavailable**，直到你断开连接或选择替代项。

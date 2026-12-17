@@ -1,8 +1,21 @@
 # Zed
 
-La extensión de Zed (`editor/crates/ebi/editors/zed`) se conecta directamente a
-`shrimply ebi lsp` mediante stdio. Para apuntar a un binario o proyecto personalizado, añade
-a `settings.json` de Zed:
+La extensión de Zed (`editor/crates/ebi/editors/zed`) se conecta a `shrimply ebi lsp` mediante stdio.
+
+## Instalación
+
+Compila e instala la extensión desde la raíz del repositorio:
+
+```console
+$ make -C editor/crates/ebi/editors/zed target
+$ make -C editor/crates/ebi/editors/zed install
+```
+
+Instala la [CLI de Shrimply](../../editor/cli.md) o coloca el ejecutable independiente `ebi-lsp` en `PATH`; consulta [Servidor de lenguaje](language-server.md).
+
+## Configuración
+
+Para apuntar a un ejecutable personalizado o fijar un contexto de proyecto `.shrimp`, añade lo siguiente al archivo `settings.json` de Zed:
 
 ```json
 {
@@ -22,11 +35,4 @@ a `settings.json` de Zed:
     }
   }
 }
-```
-
-Compila e instala localmente desde la raíz del repositorio:
-
-```console
-$ make -C editor/crates/ebi/editors/zed target
-$ make -C editor/crates/ebi/editors/zed install
 ```

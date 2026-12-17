@@ -4,8 +4,8 @@ Premiere Pro प्रोजेक्ट (`.prproj`) या लेगेसी F
 (`.xml`, `xmeml` रूट) खोलें। XML के लिए, Premiere Pro में एक सीक्वेंस चुनें और
 **File → Export → Final Cut Pro XML** चुनें (देखें
 [Adobe की XML निर्यात मार्गदर्शिका](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html))।
-DaVinci Resolve सहित अन्य एडिटर से लेगेसी `xmeml` निर्यात भी उसी आयातक का उपयोग
-करते हैं। MKV और WebM प्रबंधन के लिए
+DaVinci Resolve सहित अन्य एडिटर से लेगेसी `xmeml` निर्यात भी उन्हीं रूपांतरण
+नियमों का पालन करते हैं। MKV और WebM प्रबंधन के लिए
 [आयात](../import.md#media-handling-on-import) देखें।
 
 नीचे केवल **समर्थित** और **अनुमानित** पंक्तियाँ रूपांतरित की जाती हैं; बाकी सब

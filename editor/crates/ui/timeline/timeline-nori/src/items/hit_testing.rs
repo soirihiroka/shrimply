@@ -13,7 +13,6 @@ struct HitTarget {
     start: Time,
     end: Time,
     row: usize,
-    projected: bool,
 }
 
 fn in_track_area(view: TimelineViewState, x: f64, y: f64) -> bool {
@@ -49,15 +48,6 @@ fn hit_target_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -> 
         return None;
     }
     let row = track_row_at_y(y + view.scroll_y)?;
-    if let Some(hit) = crate::folded_sequence::hit_projected_item(project, view, x, y) {
-        return Some(HitTarget {
-            address: hit.key,
-            start: hit.start,
-            end: hit.end,
-            row,
-            projected: true,
-        });
-    }
     let item_key = hit_item_at(project, view, x, y)?;
     let address = crate::selection_state::item_address(project, item_key)?;
     let (start, end) = item_times(project, item_key)?;
@@ -66,7 +56,6 @@ fn hit_target_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -> 
         start,
         end,
         row,
-        projected: false,
     })
 }
 
@@ -92,9 +81,6 @@ pub(crate) fn timeline_cursor(
             .is_some_and(|hit| hit.action != TransitionHitAction::Body)
         {
             return Cursor::Crosshair;
-        }
-        if target.projected && projected_resize_edge(view, target.start, target.end, x).is_some() {
-            return Cursor::ResizeHorizontal;
         }
     }
     if crate::cues::hit(project, view, x, y).is_some()

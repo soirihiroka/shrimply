@@ -2,7 +2,8 @@
 
 Shrimply può mostrare i suggerimenti in linea di GitHub Copilot durante la
 modifica di [espressioni delle proprietà](../../ebi/expressions.md) e file
-`.ebi` nella scheda **Codice** dell'ispettore della clip.
+`.ebi` nella scheda **Sorgente** dell'ispettore della clip. Seleziona
+**Anteprima** per vedere l'animazione e **Sorgente** per tornare al codice.
 
 ## Configurazione
 
@@ -29,6 +30,6 @@ riferimento Ebi pertinente, oppure il codice sorgente del file Ebi attivo.
 
 I suggerimenti appaiono alla fine di una riga:
 
-- **Tab** — accetta il suggerimento
-- **Esc** — chiudi il suggerimento
-- **Ctrl+Maiusc+Spazio** — richiedi un suggerimento manualmente
+- <kbd>Tab</kbd>: accetta il suggerimento
+- <kbd>Esc</kbd>: chiudi il suggerimento
+- <kbd>Ctrl+Maiusc+Spazio</kbd>: richiedi un suggerimento manualmente

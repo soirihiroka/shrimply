@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Hãy thử thay đổi giá trị mục tiêu của `level` để xem hình tròn thu phóng, hình
-chữ nhật xoay và thanh tiến trình cập nhật đồng bộ với nhau.
 
 ## Khai báo biến và tính phản ứng
 
@@ -65,8 +63,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Hãy thay đổi tiêu đề, màu nhấn hoặc độ mờ đục ở trên để xem bản ghi cập nhật.
-Nhấn **Đặt lại** để khôi phục các giá trị mặc định.
 
 ### Kiểu số và kiểu đơn vị có giới hạn
 
@@ -87,11 +83,13 @@ thiểu. Các giới hạn và bước tăng bị lược bỏ sẽ dùng cài �
 - Khóa mặc định có dạng `relative/file.ebi::variable_name` (cộng thêm đường dẫn
   trường lồng nhau như `style.fill`). Đặt tường minh `key="..."` để giữ các giá
   trị ghi đè đã lưu ổn định ngay cả khi đổi tên biến; khóa trùng lặp sẽ gây lỗi.
-- `reflect` chạy một lần ở cấp mô-đun. Trong khai báo `sig`, vế phải chỉ được chứa lời gọi này. Hãy dùng tín hiệu riêng cho các phép tính.
+- `reflect` phải được thực thi đúng một lần ở phạm vi mô-đun, bên ngoài các hàm phụ trợ, vòng lặp và nhánh điều kiện. Trong khai báo `sig`, nó phải là toàn bộ biểu thức khởi tạo; hãy đặt các phép tính trong một tín hiệu riêng.
 
 ### Chia sẻ giá trị giữa các clip
 
-Với `let`, `reflect` tạo một hằng số có thể chỉnh sửa. Với `sig`, bạn còn có thể kết nối nguồn. Thêm `export` trước khai báo cấp mô-đun để chia sẻ giá trị.
+Trong Shrimply, `let gain = reflect(100)` cung cấp cho clip một hằng số có thể chỉnh sửa. Hãy dùng `sig level = reflect(0.25)` khi đầu vào cũng cần chấp nhận kết nối từ nguồn khác. Giá trị mặc định cung cấp giá trị cục bộ cho đến khi bạn ghi đè hoặc kết nối một nguồn.
+
+Thêm tiền tố `export` trước `let` hoặc `sig` ở cấp cao nhất để chia sẻ giá trị đó cho các clip khác. Ví dụ, cảnh này xuất ra một số thay đổi theo thời gian và một màu có thể chỉnh sửa.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -101,4 +99,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-Trong **Signals**, chọn nguồn tương thích từ cùng một chuỗi. Danh sách loại bỏ các kết nối gây vòng lặp. Chọn **Local** để khôi phục giá trị cục bộ.
+Trong bảng kiểm tra **Signals** của clip nhận, hãy chọn một giá trị xuất tương thích từ menu **source** của đầu vào. Menu liệt kê các cảnh và [biểu thức thuộc tính](expressions.md) trong cùng chuỗi và loại trừ các kết nối có thể tạo thành vòng lặp. Shrimply lấy mẫu nguồn tại thời điểm hiện tại của chuỗi theo đồng hồ riêng của clip nguồn. Chọn **Local** để ngắt kết nối và khôi phục giá trị cục bộ của bạn. Một giá trị xuất bị thiếu sẽ hiển thị là **Unavailable** cho đến khi bạn ngắt kết nối hoặc chọn nguồn thay thế.

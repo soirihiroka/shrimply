@@ -2,34 +2,31 @@
 
 ## Editor
 
-<span id="run-shrimply"></span>
-[Pasang Shrimply](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[Sunting, animasikan, dan ekspor di linimasa](editor/index.md),
-<span id="save-and-export"></span>[impor linimasa yang sudah ada](editor/import.md),
-atau konfigurasikan [integrasi eksternal dan alat CLI](editor/integrations.md).
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [Instalasi](editor/install.md): pasang dengan Flatpak di [Linux](editor/linux.md), Homebrew di [macOS](editor/macos.md), WinGet di [Windows](editor/windows.md), Obtainium di [Android](editor/android.md), atau jalankan versi [Web](editor/web.md) di [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Ruang Kerja](editor/index.md): pratinjau, Inspektor, Keranjang Media, scope yang menyesuaikan konteks, dan pemantauan level audio.
+- [Media](editor/media.md): format yang didukung, remuxing MKV/WebM, klip Krita, Ebi, 3D, dan takarir.
+- <span id="build-a-timeline"></span>[Linimasa](editor/timeline.md): trek, bilah alat, mode seret, penempelan ketukan, perekaman, dan prasetel pintasan.
+- [Transisi](editor/transitions.md): pegangan strip atas, sambungan potongan, potongan gerak tak tertaut, dan pratinjau Sumber A/B.
+- [Pengubah](editor/effects.md): tahap vektor dan raster, masking, baking Cache, keyframe, dan alat Lukis.
+- <span id="save-and-export"></span>[Ekspor](editor/export.md), [Impor](editor/import.md), [Integrasi](editor/integrations.md) (termasuk [AI Lokal](editor/integrations/local-ai.md) dan [Google AI](editor/integrations/google-ai.md)), serta [CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter**) adalah bahasa Shrimply untuk grafik gerak
-prosedural dan ekspresi properti. Mulai dari
-[Panduan Cepat](ebi/quickstart.md), pelajari [sintaks](ebi/syntax.md),
-[variabel](ebi/variables.md), [fungsi](ebi/functions.md), dan
-[tipe data](ebi/types.md), atau bangun adegan dengan [elemen](ebi/elements.md)
-dan [animasi](ebi/animation.md).
+Ebi (Expression-based Interpreter) adalah bahasa Shrimply untuk grafik gerak
+prosedural dan ekspresi properti.
 
-## Server Komputasi
+- [Panduan Cepat](ebi/quickstart.md) dan [Sintaks](ebi/syntax.md): [Variabel](ebi/variables.md), [Fungsi](ebi/functions.md), dan [Tipe Data](ebi/types.md).
+- [Tata Letak](ebi/layout.md): wadah flex, utilitas gaya, pengguliran, [Teks](ebi/layout/text.md), [Kode](ebi/code.md), dan [Matematika](ebi/layout/tex.md).
+- [Warna dan Gradien](ebi/graphics.md): pencampuran warna perseptual, gradien linier, [Material dan Efek](ebi/graphics/materials-and-effects.md), [Tekstur](ebi/graphics/textures.md), dan [Shader](ebi/graphics/shaders.md).
+- [Elemen](ebi/elements.md) dan [Bagan](ebi/charts.md): jalur, ikon, gambar, video, kamera 2D dan 3D, serta plot.
+- [Animasi](ebi/animation.md), [Ekspresi Properti](ebi/expressions.md), [Ebi CLI](ebi/cli.md), dan [Penyiapan Editor](ebi/editor-setup.md).
 
-[Pasang server komputasi](compute-server/install.md) dan pelajari
-[cara kerjanya](compute-server/index.md) untuk pemrosesan suara, OCR, segmentasi,
-pelacakan kamera, dan pembuatan video.
+## Server
 
-## Server Proyek
-
-[Pasang server proyek](project-server/install.md) dan pelajari
-[cara kerjanya](project-server/index.md) untuk proyek bersama, riwayat versi,
-sinkronisasi media, dan kolaborasi langsung.
+- [Server](servers/index.md): kapan perlu menjalankan server kolaborasi atau inferensi.
+- [Server Proyek](servers/project-server.md): proyek bersama, riwayat revisi, media tersinkronisasi, dan relai tangkapan langsung.
+- [Server Komputasi](servers/compute-server.md): pemrosesan suara, OCR, segmentasi SAM 2, pelacakan kamera 3D, dan pembuatan video.
 
 ## Proyek
 

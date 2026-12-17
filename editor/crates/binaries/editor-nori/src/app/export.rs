@@ -193,7 +193,7 @@ impl App {
         } else {
             None
         };
-        let project = editor.session.project.borrow().clone();
+        let project = editor.session.project.borrow().main_snapshot();
         let mut dialog = Dialog::new("Export", vec![]);
         dialog.export_page = Some(Box::new(Page {
             project,

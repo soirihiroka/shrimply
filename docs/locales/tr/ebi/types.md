@@ -7,11 +7,10 @@ değişmez birleşimleri yer alır.
 
 Bileşik ve alana özgü türler için ayrıntılı API'ler:
 
-- [Koleksiyonlar](types/collections.md) — `List<T, N>`, dilimleme, `Array<T>`, `Dict`, `Counter`, `ChainMap` ve `OrderedDict`
-- [DataFrame'ler ve SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` ve türlü `query<T>` SQL sorguları
-- [Renkler](types/colors.md) — renk uzayları, karıştırma, algısal ayarlamalar ve dönüşümler
-- [Eğriler](types/curves.md) — anahtar kareli eğriler ve geometrik yollar
-- [Dokular](types/textures.md) — `Texture` oluşturma, filtreler, maskeler ve birleştirme
+- [Koleksiyonlar](types/collections.md): `List<T, N>`, dilimleme, `Array<T>`, `Dict`, `Counter`, `ChainMap` ve `OrderedDict`
+- [DataFrame'ler ve SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` ve türlü `query<T>` SQL sorguları
+- [Eğriler](types/curves.md): anahtar kareli eğriler ve geometrik yollar
+- [Renkler ve Gradyanlar](graphics.md) ve [Dokular](graphics/textures.md): renk uzayları, gradyanlar ve 2B piksel arabellekleri
 
 ## Sayılar, birimler ve tam matematik
 

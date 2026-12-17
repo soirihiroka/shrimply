@@ -1,16 +1,12 @@
 # מקודדים לא-חופשיים
 
-גרסאות Linux, macOS ו-Windows יכולות לפתוח קליפים מקומיים של RED R3D (`.r3d`) ו-Blackmagic RAW (`.braw`) דרך תהליך עבודה (worker) מבודד למקודדים ומתאם יצרן תואם. העורך שומר על נתיב ה-FFmpeg הרגיל שלו ונבנה ללא ערכות ה-SDK של היצרנים.
+גרסאות שולחן העבודה ב-Linux, macOS ו-Windows יכולות לפענח חומרי גלם מקומיים של RED R3D (`.r3d`) ו-Blackmagic RAW (`.braw`) דרך תהליך עבודה (worker) מבודד מבלי לשלב ערכות SDK קנייניות של יצרנים בתוך קובץ ההרצה הראשי של העורך.
 
-## RED R3D ו-Blackmagic RAW
+## הגדרה לפי פורמט
 
 | פורמט | זמינות | הגדרה |
 | --- | --- | --- |
-| RED R3D (`.r3d`) | Linux x86-64 Flatpak, אפליקציית macOS ל-Apple Silicon, קובץ ZIP ל-Windows x86-64 | מגיע עם קובץ ההרצה של תהליך העבודה. פתחו את **הגדרות ← אינטגרציות ← מקודדים לא-חופשיים** כדי לעיין בהסכם משתמש הקצה ולהוריד את המתאם וספריות הריצה, ולאחר מכן הפעילו או כבו פענוח עבור קליפים חדשים. |
-| Blackmagic RAW (`.braw`) ובניות מותאמות אישית | בנייה מקוד מקור | בנו את תהליך העבודה ומתאמי היצרנים עם ערכות ה-SDK של היצרנים, ולאחר מכן הפנו את `SHRIMPLY_BRAW_WORKER` או `SHRIMPLY_RED_WORKER` אל קובץ ההרצה של תהליך העבודה. ראו [vendor/nonfree-codec/README.md](https://github.com/soirihiroka/shrimply/tree/main/vendor/nonfree-codec) לדגלי בנייה, גרסאות SDK ופרטי אריזה. |
-
-## העברת פריימים
-
-כל קליפ RAW פתוח רץ בתהליך עבודה משלו. פריימי CPU מפוענחים בפורמט RGB48 מועברים דרך זיכרון משותף באמצעות דגימות iceoryx2 מושאלות ללא העתקות נוספות. ב-Linux עם מתאם ה-CUDA האופציונלי ומנוע רינדור תואם של NVIDIA, קליפי RED יכולים לעבור חילוץ (decompress) ו-debayer ישירות על ה-GPU דרך CUDA IPC ולהיות מועברים אל Vulkan.
+| RED R3D (`.r3d`) | Linux x86-64 Flatpak, אפליקציית macOS ל-Apple Silicon, גרסת Windows x86-64 | פתחו את **הגדרות ← אינטגרציות ← מקודדים לא-חופשיים**, עיינו בהסכם הרישיון של היצרן, הורידו את המתאם וספריות הריצה, והפעילו את הפענוח עבור קליפים חדשים. |
+| Blackmagic RAW (`.braw`) ובניות מותאמות אישית | בנייה מקוד מקור | בנו את תהליך העבודה ומתאמי היצרנים מול ערכות ה-SDK של היצרנים, ולאחר מכן הפנו את `SHRIMPLY_BRAW_WORKER` או `SHRIMPLY_RED_WORKER` אל קובץ ההרצה של תהליך העבודה. ראו [vendor/nonfree-codec/README.md](https://github.com/soirihiroka/shrimply/tree/main/vendor/nonfree-codec) לגרסאות SDK ודגלי בנייה. |
 
 לתנאי הרישוי של ערכות ה-SDK וספריות הריצה של היצרנים, ראו [רישיונות](../../licenses.md#nonfree-sdk-and-codec-terms).

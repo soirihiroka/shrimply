@@ -565,6 +565,11 @@ register! { Graph {
     GRAPH_COPY ("graph-copy", "Copy keyframes"): ["Primary+C"] => Sync(|app, _| app.graph_command(Key::Copy));
     GRAPH_PASTE ("graph-paste", "Paste keyframes"): ["Primary+V"] => Sync(|app, _| app.graph_command(Key::Paste));
     GRAPH_DELETE ("graph-delete", "Delete keyframes"): ["Delete", "Backspace"] => Sync(|app, _| app.graph_command(Key::Delete));
+    GRAPH_TOGGLE_KEY ("graph-toggle-key", "Toggle keyframe"): [] once => Sync(|app, _| app.graph_command(Key::ToggleKey));
+    GRAPH_LINEAR ("graph-linear", "Linear interpolation"): [] once => Sync(|app, _| app.graph_command(Key::SetInterpolation(Interpolation::Linear)));
+    GRAPH_EASE_OUT ("graph-ease-out", "Ease out (Cubic In)"): [] once => Sync(|app, _| app.graph_command(Key::SetInterpolation(Interpolation::CubicIn)));
+    GRAPH_EASE_IN ("graph-ease-in", "Ease in (Cubic Out)"): [] once => Sync(|app, _| app.graph_command(Key::SetInterpolation(Interpolation::CubicOut)));
+    GRAPH_EASE_IN_OUT ("graph-ease-in-out", "Ease in and out (Cubic In Out)"): [] once => Sync(|app, _| app.graph_command(Key::SetInterpolation(Interpolation::CubicInOut)));
     GRAPH_START ("graph-start", "Go to clip start"): ["Home"] => Sync(|app, _| app.graph_command(Key::Start));
     GRAPH_END ("graph-end", "Go to clip end"): ["End"] => Sync(|app, _| app.graph_command(Key::End));
     GRAPH_ZOOM_IN ("graph-zoom-in", "Zoom in"): ["+", "="] => Sync(|app, _| app.graph_command(Key::ZoomIn));

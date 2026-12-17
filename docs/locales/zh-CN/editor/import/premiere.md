@@ -1,6 +1,6 @@
 # Adobe Premiere Pro
 
-打开 Premiere Pro 项目（`.prproj`）或旧版 Final Cut Pro 7 XML 导出文件（`.xml`，根元素为 `xmeml`）。如需导出 XML，请在 Premiere Pro 中选择一个序列，然后选择 **文件 → 导出 → Final Cut Pro XML**（参阅 [Adobe 的 XML 导出指南](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)）。包括 DaVinci Resolve 在内的其他编辑器导出的旧版 `xmeml` 文件也使用同一导入器。有关 MKV 和 WebM 的处理方式，请参阅[导入](../import.md#media-handling-on-import)。
+打开 Premiere Pro 项目（`.prproj`）或旧版 Final Cut Pro 7 XML 导出文件（`.xml`，根元素为 `xmeml`）。如需导出 XML，请在 Premiere Pro 中选择一个序列，然后选择 **文件 → 导出 → Final Cut Pro XML**（参阅 [Adobe 的 XML 导出指南](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)）。包括 DaVinci Resolve 在内的其他编辑器导出的旧版 `xmeml` 文件遵循相同的转换规则。有关 MKV 和 WebM 的处理方式，请参阅[导入](../import.md#media-handling-on-import)。
 
 只有下表中标为**支持**和**近似**的行会被转换；其余内容均会被忽略。
 

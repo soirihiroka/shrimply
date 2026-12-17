@@ -1,9 +1,21 @@
 # Blender
 
-Na komputerach stacjonarnych Shrimply używa lokalnie zainstalowanej kopii programu Blender do odczytywania i renderowania plików `.blend`. W systemie macOS domyślnym plikiem wykonywalnym jest `/Applications/Blender.app/Contents/MacOS/Blender`. Aby użyć innej instalacji lub skonfigurować program Blender na innych platformach, otwórz menu aplikacji i wybierz Ustawienia → Integracje. W sekcji **Blender** kliknij **Wybierz…** i wskaż plik wykonywalny programu Blender. Shrimply sprawdzi wybrany plik wykonywalny i zapamięta go dla przyszłych projektów.
+Na komputerach stacjonarnych Shrimply używa lokalnej instalacji programu Blender
+do inspekcji i renderowania plików `.blend` bezpośrednio na osi czasu. Źródła
+programu Blender wymagają zatwierdzenia przed inspekcją lub renderowaniem;
+zobacz [Zaufanie do źródeł](../integrations.md#source-trust).
 
-Blender odczytuje metadane pliku bezpośrednio, w tym ze skompresowanych plików `.blend`. Skonfigurowana instalacja programu Blender musi obsługiwać wersję danego pliku. Import zgłosi błąd, jeśli Blender nie będzie mógł otworzyć pliku.
+## Konfiguracja
 
-Po wskazaniu programu Blender zaimportuj plik `.blend` na ścieżkę wideo za pomocą opcji Dodaj → Importuj media… lub przeciągnij go na oś czasu. Zaznacz element, aby wybrać jego scenę, warstwę widoku, kamerę i ustawienia podglądu w inspektorze.
+W systemie macOS Shrimply domyślnie sprawdza ścieżkę
+`/Applications/Blender.app/Contents/MacOS/Blender`. Aby wskazać inną instalację
+(lub skonfigurować program Blender w systemach Linux i Windows), otwórz
+**Ustawienia → Integracje**, kliknij **Wybierz…** w sekcji Blender i wskaż plik
+wykonywalny programu Blender. Wybrana wersja programu Blender musi obsługiwać
+Twój plik `.blend` (w tym skompresowane pliki `.blend`).
 
-Źródła programu Blender wymagają zatwierdzenia przed sprawdzeniem metadanych lub renderowaniem. Zobacz [Zaufanie do źródeł](../integrations.md#source-trust), aby poznać ustawienia zaufania dla plików i folderów.
+## Używanie sceny na osi czasu
+
+Przeciągnij plik `.blend` na ścieżkę wideo lub wybierz **Dodaj → Importuj
+media…**. Zaznacz klip, aby wybrać jego scenę, warstwę widoku, kamerę i
+ustawienia podglądu w Inspektorze.

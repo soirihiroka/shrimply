@@ -152,13 +152,10 @@ use shrimply_playback_performance as playback_performance;
 use shrimply_timeline_edit::TrackGap;
 pub use shrimply_timeline_edit::TrackKey;
 pub mod beat_grid;
-pub mod dragging;
 pub mod draw_state;
 pub mod drawing;
-pub mod drop_area;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod external_content;
-pub mod folded_sequence;
 pub mod geometry;
 mod import_placement;
 pub mod items;

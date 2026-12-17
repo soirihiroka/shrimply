@@ -123,28 +123,14 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## Im Playground ausprobieren
-
-- Verwende das Steuerelement **Greeting**, um den Eröffnungstext zu ändern, oder bearbeite die Ersatzzeichenkette in `title.edit("Hello Ebi!", ...)`.
-- Schalte **Remote font** um, um Web-Schriftarten herunterzuladen und auf dem Titel durchzuschalten.
-- Ändere `seed`, um eine andere wiederholbare Zusammenstellung von Startrichtungen, Bögen und Drehungen zu erzeugen.
-- Passe den Alpha-Wert bei `Color("blue1").alpha(32%)` in `glass` an, um zu verändern, wie stark die blaue Linse die dahinter vorbeiziehenden Formen einfärbt.
-
-## Was diese Szene verwendet
-
-- **Reflektierte Eingaben und animierte Variablen:** `reflect(...)` stellt **Remote font** (mit einem expliziten `label`) und **Greeting** (automatisch nach dem Variablennamen `greeting` benannt) für den Playground und den Inspektor von Shrimply bereit, während `mut tonal_radius` den Eckenradius der orangefarbenen Form mitten im Flug steuert. Siehe [Variablen](variables.md).
-- **Deterministische Zufälligkeit:** `Random(seed)` erzeugt über verschiedene Renderings hinweg wiederholbare Positionen, Dauern und Rotationen. Siehe [Zufallswerte](types.md#random-values).
-- **Elemente und Oberflächenmaterialien:** `<Text>`- und `<Box>`-Elemente kombinieren die XML-Tag-Syntax mit `Material.glass`, `Material.hatches`, `Material.paper`, `Material.eggshell` und `Material.marble`. Siehe [Oberflächenmaterialien](elements/box.md#surface-materials).
-- **Kurven und Zeitleistenkomposition:** `toss(...)` erstellt eine `Curve` aus `Keyframe`-Elementen mit manuellen Tangenten und gibt eine wiederverwendbare `<Animation>`-Gruppe zurück, die über ein festes Zeitfenster parallel gestaffelt ist. Siehe [Kurven](types/curves.md) und [Animation](animation.md).
-
 ## Verwendung in Shrimply
 
 Speichere das Skript als `hello.ebi` und ziehe es auf eine Videospur. Durch das Speichern der Datei wird der Clip automatisch neu geladen, und reflektierte Eingaben erscheinen im Inspektor. Informationen zum Prüfen oder Rendern von Szenen über das Terminal findest du unter [Ebi-CLI](cli.md).
 
 ## Wie es weitergeht
 
-1. [Syntax](syntax.md) — Anweisungen, Bedingungen, `match`, Schleifen, Module und XML-Tag-Aufrufe.
-2. [Variablen](variables.md) — `let`, `mut`, `sig` und `reflect(...)`-Eingaben.
-3. [Funktionen](functions.md) — Fähigkeiten, partielle Anwendung, abgesicherte Klauseln und GPU-Funktionen.
-4. [Datentypen](types.md) — Einheiten, Sammlungen, DataFrames, SQL, Farben, Kurven und Texturen.
-5. [Elemente](elements.md) und [Animation](animation.md) — Layout, Medien, Diagramme, 3D-Szenen und Zeitleistenkomposition.
+1. [Syntax](syntax.md), [Variablen](variables.md), [Funktionen](functions.md) und [Datentypen](types.md): Sprachgrundlagen, reaktive Signale, Fähigkeiten, Sammlungen, DataFrames, SQL und Kurven.
+2. [Box und Layout](layout.md): Flex-Layout, Style-Utilities, Scrollen, [Text und Schriftarten](layout/text.md), [Code](code.md) und [Mathematik (TeX)](layout/tex.md).
+3. [Farben und Verläufe](graphics.md): wahrnehmungsbezogene Farbräume, lineare Verläufe, [Materialien und Effekte](graphics/materials-and-effects.md), [Texturen](graphics/textures.md) und [GPU-Shader](graphics/shaders.md).
+4. [Formen, Medien und Szenen](elements.md) und [Diagramme und Plots](charts.md): Vektorpfade, Icons, Bilder, Video, 2D-/3D-Kameras sowie wissenschaftliche und statistische Plots.
+5. [Animation](animation.md) und [Eigenschafts-Ausdrücke](expressions.md): zeitliches Layout, Sprecher-Cues, Form-Morphs und das Steuern von Shrimply-Clip-Eigenschaften.

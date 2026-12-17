@@ -14,6 +14,6 @@ Untuk membangun pemutar peramban WebAssembly ke `editor/crates/ebi/target/web`, 
 
 Ebi menyertakan katalog ikon dan fon matematika pihak ketiga di bawah lisensi sumber terbuka masing-masing:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Lisensi Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Lisensi Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) dan **fon matematika KaTeX** (SIL Open Font License 1.1) — lihat [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [Lisensi Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Lisensi Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) dan **fon matematika KaTeX** (SIL Open Font License 1.1): lihat [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

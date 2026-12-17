@@ -209,7 +209,7 @@ fn commit_validated(
     if is_remote() {
         project.validate_shared()?;
     }
-    let project = Arc::new(project.clone());
+    let project = Arc::new(project.main_snapshot());
     let coalesce = match coalesce_group {
         Some(group) => Some((COALESCE_GENERATION.get(), group)),
         None => {
@@ -250,7 +250,7 @@ fn queue_history_change(project: &mut Project, redo: bool, action: &str) -> bool
         return false;
     }
     queue_project(
-        Arc::new(project.clone()),
+        Arc::new(project.main_snapshot()),
         action,
         Some((COALESCE_GENERATION.get(), "history")),
     );

@@ -1,6 +1,6 @@
 # Hoạt ảnh
 
-Ebi sắp xếp các hoạt ảnh theo thời gian theo cách tương tự như [Box](elements/box.md) sắp xếp các phần tử trong không gian. Một `Animation` lập lịch cho các phần tử con của nó. Các thuộc tính `gap`, `padding` và `margin` của nó nhận thời lượng như `250ms`, trong khi các hình khối vẫn dùng điểm (pt) hoặc phần trăm cho vị trí của chúng.
+Ebi sắp xếp các hoạt ảnh theo thời gian theo cách tương tự như [Box](layout.md) sắp xếp các phần tử trong không gian. Một `Animation` lập lịch cho các phần tử con của nó. Các thuộc tính `gap`, `padding` và `margin` của nó nhận thời lượng như `250ms`, trong khi các hình khối vẫn dùng điểm (pt) hoặc phần trăm cho vị trí của chúng.
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-Hai hình vuông xanh dương và tím có các hành động di chuyển và xoay riêng biệt. Hình vuông xanh dương nhấp nhô và xoay cùng lúc. Hình vuông tím đi lên, dừng lại trong khoảng `gap` cộng với lề đầu của động tác xoay, xoay tại chỗ rồi hạ xuống. Hình vuông cam bắt đầu tại `750ms`, còn hình vuông xanh lá chạy bốn chu kỳ ngắn. Hãy thử đổi `gap` của hình vuông tím thành `0ms` hoặc đổi `offset` của hình vuông cam thành `1s`.
 
 ## Luồng và khoảng cách
 
@@ -64,11 +63,22 @@ Hai hình vuông xanh dương và tím có các hành động di chuyển và xo
 | `flow="parallel"` | Các phần tử con chạy song song theo mặc định. Mỗi phần tử có thời lượng riêng. Một nhóm tự động định kích thước sẽ lấy khoảng thời gian dài nhất của các phần tử trong luồng cộng với `padding` của chính nó. |
 | `flow="sequence"` | Các phần tử con phát lần lượt theo thứ tự. Các câu lệnh hoạt ảnh ở cấp cao nhất cũng phát theo thứ tự. |
 | `gap` | Chèn khoảng nghỉ giữa các phần tử con liền kề trong một chuỗi tuần tự. |
+| `stagger={150ms}` | Trong luồng song song, cộng thêm 150ms vào độ trễ bắt đầu của mỗi phần tử con kế tiếp. Các phần tử con định vị tuyệt đối giữ thời gian riêng và không tính vào độ trễ. |
 | `padding`, `padding_start`, `padding_end` | Dành sẵn khoảng thời gian ở đầu và cuối một nhóm. `padding` đặt cho cả hai phía, và các thuộc tính riêng theo phía có thể ghi đè nó. |
 | `margin`, `margin_start`, `margin_end` | Dành sẵn khoảng thời gian xung quanh một phần tử con trong luồng của nhóm cha. `margin` đặt cho cả hai phía. |
 | `wait(500ms)` | Thêm một khoảng dừng tường minh dưới dạng phần tử con hoặc câu lệnh ở cấp cao nhất. |
+| `wait_until("reveal", at=2s)` | Giữ cảnh hiện tại cho đến mốc hai giây tính từ đầu nguồn Ebi. |
 
-Lồng ghép hai loại luồng với nhau để xây dựng các chuỗi độc lập bên trong một nhóm song song. Trong ví dụ trên, hai bước di chuyển lên và xuống của hình vuông xanh dương tạo thành một chuỗi tuần tự trong khi chuyển động xoay chạy song song với nó.
+
+### Đồng bộ với lời thoại
+
+Gọi `wait_until` trực tiếp trong tập lệnh đầu vào, mỗi tên hằng duy nhất một lần. Một mốc (cue) phải nằm tại hoặc sau thời điểm hoạt ảnh trước kết thúc. Hành động tiếp theo bắt đầu tại mốc đó, nên việc sửa một khoảng dừng trước đó vẫn giữ các mốc sau ở đúng thời điểm đã chỉ định.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+Trong Shrimply, kéo một tên dọc theo cạnh dưới của clip Ebi để thay đổi thời điểm của nó cho clip đó. Điểm đánh dấu sẽ bám vào khung hình của dự án và nằm trong các khoảng dừng khả dụng. Thả ra để lưu thành một chỉnh sửa, hoặc hoàn tác để khôi phục thời điểm cũ. Tay nắm cắt clip được ưu tiên ở các mép. Nhãn xuất hiện trên lượt gốc ở cấp cao nhất. Bạn cũng có thể chỉnh thời điểm trong bảng kiểm tra, kể cả khi các nhãn nằm quá gần nhau để hiển thị. CLI chấp nhận ghi đè thời lượng như `--set cue.reveal='"3/2s"'`.
 
 ## Căn chỉnh hoạt ảnh trong thời lượng cố định
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | Mặc định. Cắt xén hành động của phần tử con trong khung thời gian của nhóm. Một chuyển động bị cắt sẽ giữ nguyên giá trị đạt được tại ranh giới. |
 | `overflow="visible"` | Cho phép phần tử con tiếp tục chạy vượt ra ngoài khung thời gian của nhóm, miễn vẫn nằm trong các giới hạn thời gian bao ngoài. |
 
-Hình vuông xanh dương tận dụng toàn bộ khung thời gian sau khi trừ đệm để đi lên và hạ xuống. Bước đi lên của hình vuông tím bắt đầu sớm `250ms` trong chuỗi của nó, còn bước hạ xuống vẫn giữ nguyên thời điểm bắt đầu ban đầu. Hình vuông cam đứng yên giữa chừng khi đang hạ xuống lúc nhóm của nó kết thúc. Hình vuông xanh lá hoàn tất trọn vẹn cùng chuyển động đó vì nhóm của nó cho phép tràn (`overflow="visible"`).
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ Gọi các phương thức này trên một phần tử hoặc một danh sách 
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Đặt vị trí tuyệt đối hoặc cộng thêm độ dịch chuyển. Dùng đơn vị chiều dài hoặc phần trăm. |
 | `rotate_to(angle)`, `scale_to(number)` | Xoay hoặc thu phóng. Một `Box` xoay quanh tâm hình chữ nhật bố cục đã được tính toán của nó. |
+| `transform_to(to)` | Biến đổi một hình thành hình đích trong khi giữ nguyên danh tính của đối tượng nhận. |
+| `transform_from_copy(from)` | Tạo hoạt ảnh cho đối tượng nhận từ bản sao của nguồn và giữ nguyên nguồn tại chỗ. |
 | `fill_to(color)` | Thay đổi màu tô. |
 | `fade_in()`, `fade_out()` | Tạo hoạt ảnh độ mờ đục. |
 | `create()`, `uncreate()` | Vẽ ra hoặc xóa đi đường nét vectơ. |
 | `write()`, `unwrite()` | Viết theo nét rồi tô màu, hoặc xóa bỏ đường nét. |
 | `grow_from_center()`, `shrink_to_center()` | Thu phóng một phần tử có kích thước cố định, căn giữa và không xoay. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Hiện dần hoặc kéo giãn theo chiều ngang từ một điểm gốc. |
-| `ripple()` | Phát [hiệu ứng gợn sóng khi nhấn](elements/box.md#ripple-effects) trên một `Box`. Thời lượng mặc định là `825ms`. |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | Phát sóng nhấn thoáng qua trên một `Box` (`[0, 0]` góc trên bên trái đến `[1, 1]` góc dưới bên phải; thời lượng mặc định `825ms`). |
 
 Dùng `animate(input, to=value, duration=1s)` để thay đổi một [biến khả biến](variables.md). Truyền `curve=` để tạo hoạt ảnh đi qua các [khung hình chính](types/curves.md).
+
+### Thẻ XML hoạt ảnh
+
+Mỗi phương thức hoạt ảnh phần tử cũng có một thẻ viết hoa chữ cái đầu tương ứng (như `<MoveTo>`, `<Shift>`, `<RotateTo>`, `<ScaleTo>`, `<FadeIn>`, `<FadeOut>`, `<FillTo>`, `<Create>`, `<Write>`, `<TransformTo>` và `<Ripple>`) kế thừa `target={element}` từ nhóm `<Animation target={...}>` bao ngoài (như ví dụ `duration="match_parent"` ở trên).
+
+### Biến hình khối
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+Truyền các danh sách có cùng kích thước để biến đổi nhiều hình cùng lúc. Việc ghép cặp tuân theo thứ tự danh sách. Với `match_shapes=true`, các hình học cục bộ giống hệt nhau được ghép cặp trước, bỏ qua vị trí, góc xoay, tỷ lệ và màu sắc; các hình còn lại được ghép theo thứ tự.
+
+Sử dụng các phần tử `Path` tĩnh hoặc các phần tử `Box` rỗng có kích thước cố định và tô màu đặc. Ghép nét mở với nét mở, nét khép kín với nét khép kín và hình có tô màu với hình có tô màu. Dùng cùng tọa độ cha, căn chỉnh, kiểu nét, viền, hiệu ứng, kéo giãn và hiển thị cho mỗi cặp. Với đường dẫn căn giữa, đặt cả hai căn chỉnh của Box thành `Align.Center`. Giữ phần đệm, cắt xén và vật liệu trên một Box bao ngoài. Phép biến hình điều khiển đồng thời hình dạng, vị trí, góc xoay, tỷ lệ, màu tô và độ mờ.
 
 ## Kiểm tra trực quan
 

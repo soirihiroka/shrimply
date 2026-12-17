@@ -1,26 +1,48 @@
 # צורות ואייקונים
 
-השתמשו ב-`Path` כדי לצייר קווים, קשתות, מעגלים וצורות סגורות. כל מקטע מתחיל בנקודת הסיום של המקטע הקודם. קו מציין את נקודת הסיום שלו באמצעות `to`. קשת מציינת את ה-`center` וה-`sweep` שלה. המרחק מהנקודה הנוכחית למרכז קובע את הרדיוס. זוויות חיוביות נעות עם כיוון השעון, זוויות שליליות נגד כיוון השעון, ו-360 מעלות יוצרות מעגל שלם.
+## נתיבים וקטוריים
+
+השתמשו ב-`Path` כדי לצייר קווים שבורים, קשתות מעגליות וצורות וקטוריות סגורות. כל מקטע מתחיל במקום שבו המקטע הקודם הסתיים: `{to = [x, y]}` מצייר קו ישר, ו-`{center = [cx, cy], sweep = angle}` סוחף קשת סביב `center` (זוויות חיוביות נעות עם כיוון השעון; `360deg` מצייר מעגל שלם).
 
 ```ebi-demo-open
-Path(start = [-52pt, -24pt], segments = [
-    {to = [0pt, -24pt]},
-    {center = [0pt, 0pt], sweep = 90deg},
-    {to = [24pt, 32pt]},
-], width = 6pt, cap = "round", fill = Color("blue2"))
+mut head = 0.25
 
-Path(position = [95pt, 0pt], start = [24pt, 0pt],
-    segments = [{center = [0pt, 0pt], sweep = 360deg}],
-    closed = true, fill = Color("purple3"))
+Path(start=[-110pt, -24pt], segments=[
+    {to=[-58pt, -24pt]},
+    {center=[-58pt, 0pt], sweep=90deg},
+    {to=[-34pt, 32pt]},
+], width=6pt, cap="round", fill=Color("blue2"))
+
+Path(position=[18pt, 0pt], start=[26pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, fill=Color("purple3"))
+
+Path(position=[102pt, 0pt], start=[28pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, width=5pt, cap="round", progress=head, span=0.35, fill=Color("orange3"))
+
+animate(head, to=1, duration=1.8s, ease="linear")
 ```
 
-נתיב פתוח משתמש כברירת מחדל בקו מתאר בעובי 1pt. הגדירו `width` כדי לשנות זאת. נתיב סגור מחבר את הנקודה הראשונה והאחרונה שלו וממלא את השטח התחום, אלא אם הוגדר עובי לקו המתאר. `cap` מקבל `"butt"` (ברירת מחדל), `"round"` או `"square"`. `join` מקבל `"round"` (ברירת מחדל), `"bevel"` או `"miter"`.
+- נתיבים פתוחים מקבלים כברירת מחדל קו מתאר בעובי `1pt` (`width=1pt`). נתיבים סגורים (`closed=true`) מחברים את הנקודה האחרונה חזרה ל-`start` וממלאים את פנים הצורה, אלא אם מגדירים במפורש עובי קו `width`.
+- `cap` מקבל `"butt"` (ברירת מחדל), `"round"` או `"square"`; `join` מקבל `"round"` (ברירת מחדל), `"bevel"` או `"miter"`.
+- בכל `Path` בעל קו מתאר, `progress` (`0..1`, ברירת מחדל `1`) ממקם את הקצה המוביל כשבר מאורך הנתיב ו-`span` (`0..1`, ברירת מחדל `1`) מגביל את השובל הגלוי מאחוריו.
+- עצבו נתיבים באמצעות [צבעים או מעברי צבע ליניאריים](../graphics.md) והנפישו אותם בעזרת [שיטות אנימציה](../animation.md#animation-methods) כגון `create()`, `write()` ו-`transform_to(...)`. לעיוות רשתות קואורדינטות וקווים שבורים באמצעות פונקציית מיפוי דו-ממדית, ראו [רשתות ונתיבים ניתנים לעיוות](../charts/functions-and-data.md#deformable-grids-and-paths).
 
-השתמשו ב-[צבעים ומעברי צבע](../types/colors.md) עבור המילוי וב-[שיטות אנימציה](../animation.md#animation-methods) כדי להזיז או לחשוף נתיבים. השתמשו ב-`Box` לאלמנטים מלבניים שזקוקים גם לפריסה או לפינות מעוגלות.
+## שובלי תנועה
+
+`TracedPath(marker, window=850ms)` מצייר שובל הניתן לדילוג בזמן העוקב אחר פרק הזמן האחרון `window` של `marker.position` (ברירת מחדל `1s`). הוסיפו את `marker` אחרי השובל כדי לצייר אותו מעליו:
+
+```ebi-scene
+../scenes/traced_path.ebi
+```
+
+- מרכזו את הסמן (`x_align={Align.Center}`, `y_align={Align.Center}`), השתמשו בקואורדינטות בנקודות עבור `position`, ומקמו את שני האלמנטים ברמה העליונה או בתוך `Box` אחד בגודל קבוע עם `absolute` על הסמן (שמרו את שניהם מחוץ לרשימות `sig` חיות).
+- הגדילו את `samples` (ברירת מחדל `64`) עבור פניות חדות יותר, ועצבו את הקו באמצעות `width`, `fill`, `opacity`, `cap` ו-`join`.
 
 ## אייקונים
 
-השתמשו ב-`Icon` כדי לצייר מתוך ערכת אייקונים מובנית. השתמשו ב-`fill` או במאפייני עזר של מעברי צבע כדי לצבוע את האיור, כולל קווי המתאר שלו. אייקונים הם נתיבים וקטוריים והם משנים קנה מידה יחד עם הסצנה.
+השתמשו ב-`Icon` כדי לרנדר גרפיקה וקטורית ניתנת לשינוי גודל מתוך קטלוגי האייקונים המובנים של Ebi, צבועה באמצעות `fill` או [כלי עזר למעברי צבע](../graphics.md#linear-gradients):
 
 ```ebi-demo-open
 <Box w-240 h-100 rounded-xl bg-dark4 flex-row items-center justify-center gap-20
@@ -32,12 +54,10 @@ Path(position = [95pt, 0pt], start = [24pt, 0pt],
 </Box>
 ```
 
-| `set` | ערכת איורים | `variant` |
+| `set` | קטלוג | `variant` |
 | --- | --- | --- |
-| `adw` (ברירת מחדל) | Adwaita ו-GNOME Icon Development Kit | `symbolic` |
-| `fluent` | Microsoft Fluent UI System Icons | `regular` (ברירת מחדל), `filled`, `light` |
-| `material` | Google Material Symbols | `outlined` (ברירת מחדל), `rounded`, `sharp`, `outlined-filled`, `rounded-filled`, `sharp-filled` |
+| `"adw"` (ברירת מחדל) | Adwaita ו-GNOME Icon Development Kit | `"symbolic"` (סיומת `-symbolic` אופציונלית ב-`name`) |
+| `"fluent"` | Microsoft Fluent UI System Icons | `"regular"` (ברירת מחדל), `"filled"`, `"light"` |
+| `"material"` | Google Material Symbols | `"outlined"` (ברירת מחדל), `"rounded"`, `"sharp"`, `"outlined-filled"`, `"rounded-filled"`, `"sharp-filled"` |
 
-שמות Adwaita מקבלים את הסיומת האופציונלית `-symbolic`. Fluent ו-Material משתמשים בשמות כגון `mail`, `arrow_left` ו-`calendar_month`. הזמינות משתנה בהתאם לאייקון ולווריאנט. ה-API תומך באיורים מבוססי נתיבים, ומדווח על שגיאה עבור אייקונים הדורשים תמונות מוטבעות או אפקטי SVG.
-
-אייקון מקבל כברירת מחדל את גודל המקור שלו. הגדירו `width` או `height` כדי לשנות את גודלו באופן פרופורציונלי. אם שניהם מוגדרים, האיור ממורכז בתוך המסגרת ושומר על יחס הגובה-רוחב שלו. אייקונים מקבלים את מאפייני הפריסה והאנימציה הרגילים של אלמנטים, כולל אטימות, סיבוב וקנה מידה. ניתן גם לקרוא ל-`Icon("search", set = "material", width = 24pt, fill = Color("blue2"))`.
+הגדירו ממד אחד (`width` או `height`) לשינוי גודל פרופורציונלי, או את שניהם כדי למרכז את האייקון בתוך התיבה תוך שמירה על יחס הגובה-רוחב. ניתן גם לקרוא ל-`Icon("search", set="material", width=24pt, fill=Color("blue2"))`.

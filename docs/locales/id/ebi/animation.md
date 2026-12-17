@@ -1,6 +1,6 @@
 # Animasi
 
-Ebi menata animasi dalam waktu sebagaimana [Box](elements/box.md) menata elemen dalam ruang. `Animation` menjadwalkan elemen turunannya. Atribut `gap`, `padding`, dan `margin` miliknya menerima durasi seperti `250ms`, sedangkan bentuk-bentuknya tetap menggunakan poin atau persentase untuk posisinya.
+Ebi menata animasi dalam waktu sebagaimana [Box](layout.md) menata elemen dalam ruang. `Animation` menjadwalkan elemen turunannya. Atribut `gap`, `padding`, dan `margin` miliknya menerima durasi seperti `250ms`, sedangkan bentuk-bentuknya tetap menggunakan poin atau persentase untuk posisinya.
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-Persegi biru dan ungu memiliki aksi gerakan dan rotasi terpisah. Persegi biru bergerak naik turun dan berputar secara bersamaan. Persegi ungu naik, berhenti sejenak selama durasi jeda ditambah margin awal putaran, berputar di tempat, lalu turun kembali. Persegi oranye dimulai pada `750ms`, dan persegi hijau menjalankan empat siklus singkat. Cobalah mengubah `gap` persegi ungu menjadi `0ms` atau `offset` persegi oranye menjadi `1s`.
 
 ## Alur dan spasi
 
@@ -64,11 +63,22 @@ Persegi biru dan ungu memiliki aksi gerakan dan rotasi terpisah. Persegi biru be
 | `flow="parallel"` | Elemen turunan berjalan bersamaan secara default. Masing-masing memiliki durasinya sendiri. Grup berukuran otomatis mengambil rentang dalam alur terpanjang ditambah padding-nya sendiri. |
 | `flow="sequence"` | Elemen turunan diputar secara berurutan. Pernyataan animasi tingkat atas juga diputar secara berurutan. |
 | `gap` | Menyisipkan waktu di antara elemen turunan yang berdekatan dalam suatu urutan. |
+| `stagger={150ms}` | Dalam alur paralel, menambahkan 150ms ke penundaan mulai setiap anak berikutnya. Anak absolut mempertahankan waktunya sendiri dan tidak dihitung dalam penundaan. |
 | `padding`, `padding_start`, `padding_end` | Mencadangkan waktu di awal dan akhir grup. `padding` mengatur kedua sisi, dan atribut khusus sisi dapat menimpanya. |
 | `margin`, `margin_start`, `margin_end` | Mencadangkan waktu di sekitar elemen turunan dalam alur induknya. `margin` mengatur kedua sisi. |
 | `wait(500ms)` | Menambahkan jeda eksplisit sebagai elemen turunan atau pernyataan tingkat atas. |
+| `wait_until("reveal", at=2s)` | Menahan adegan saat ini hingga dua detik dari awal sumber Ebi. |
 
-Sarangkan kedua alur untuk membangun urutan independen di dalam satu grup paralel. Pada demo, gerakan naik dan turun persegi biru membentuk satu urutan sementara rotasinya berjalan beriringan.
+
+### Sinkronkan dengan narasi
+
+Gunakan `wait_until` langsung di skrip utama, sekali per nama literal yang unik. Sebuah penanda (cue) harus berada pada atau setelah animasi sebelumnya berakhir. Aksi berikutnya dimulai pada penanda tersebut, sehingga menyunting jeda sebelumnya tetap mempertahankan penanda berikutnya pada waktu yang ditentukan.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+Di Shrimply, seret sebuah nama di sepanjang bagian bawah klip Ebi untuk mengubah waktunya pada klip tersebut. Penanda akan menempel ke bingkai proyek dan tetap berada di dalam jeda yang tersedia. Lepaskan untuk menyimpan satu suntingan, atau urungkan untuk mengembalikan waktu lamanya. Pegangan pemangkasan klip diprioritaskan di bagian tepi. Label muncul pada lintasan asli di tingkat atas. Anda juga dapat menyunting waktunya di inspektor, termasuk saat label terlalu berdekatan untuk ditampilkan. CLI menerima penimpaan durasi seperti `--set cue.reveal='"3/2s"'`.
 
 ## Meratakan kerja dalam durasi tetap
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | Default. Memotong aksi elemen turunan ke jendela grup. Gerakan yang terpotong menahan nilai yang dicapainya pada batas tersebut. |
 | `overflow="visible"` | Membiarkan elemen turunan terus berjalan melampaui jendela grup, dalam batas waktu penutup mana pun. |
 
-Persegi biru menggunakan seluruh jendela ber-padding untuk naik dan turun. Gerakan naik persegi ungu dimulai `250ms` lebih awal dalam urutannya, dan gerakan kembalinya mempertahankan waktu mulai aslinya. Persegi oranye membeku di tengah jalan saat turun ketika grupnya berakhir. Persegi hijau menyelesaikan gerakan yang sama karena grupnya mengizinkan overflow.
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ Panggil metode-metode ini pada sebuah elemen atau daftar elemen. Sebuah aksi men
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Mengatur posisi atau menambahkan offset. Gunakan satuan panjang atau persentase. |
 | `rotate_to(angle)`, `scale_to(number)` | Memutar atau menskalakan. `Box` berputar mengelilingi titik tengah persegi panjang tata letaknya yang telah diselesaikan. |
+| `transform_to(to)` | Mengubah bentuk suatu elemen menjadi bentuk target sambil mempertahankan identitas penerimanya. |
+| `transform_from_copy(from)` | Menganimasikan penerima dari salinan sumber, sambil membiarkan sumber tetap di tempatnya. |
 | `fill_to(color)` | Mengubah warna isi. |
 | `fade_in()`, `fade_out()` | Menganimasikan opasitas. |
 | `create()`, `uncreate()` | Menggambar atau menghapus garis luar vektor. |
 | `write()`, `unwrite()` | Menelusuri dan mengisi atau menghapus garis luar. |
 | `grow_from_center()`, `shrink_to_center()` | Menskalakan elemen berukuran tetap, terpusat, dan tidak berputar. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Menyingkap atau menskalakan secara horizontal dari suatu titik asal. |
-| `ripple()` | Memutar [efek riak tekan](elements/box.md#ripple-effects) pada Box. Durasi default-nya adalah `825ms`. |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | Memutar gelombang tekan sesaat melintasi `Box` (`[0, 0]` kiri-atas hingga `[1, 1]` kanan-bawah; durasi bawaan `825ms`). |
 
 Gunakan `animate(input, to=value, duration=1s)` untuk mengubah [variabel yang dapat diubah](variables.md). Teruskan `curve=` untuk menganimasikan melalui [bingkai kunci](types/curves.md).
+
+### Tag animasi XML
+
+Setiap metode animasi elemen juga memiliki tag berhuruf kapital yang sesuai (seperti `<MoveTo>`, `<Shift>`, `<RotateTo>`, `<ScaleTo>`, `<FadeIn>`, `<FadeOut>`, `<FillTo>`, `<Create>`, `<Write>`, `<TransformTo>`, dan `<Ripple>`) yang mewarisi `target={element}` dari grup `<Animation target={...}>` pembungkusnya (seperti pada contoh `duration="match_parent"` di atas).
+
+### Mengubah bentuk
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+Teruskan daftar berukuran sama untuk mengubah beberapa bentuk secara bersamaan. Pemasangan mengikuti urutan daftar. Dengan `match_shapes=true`, geometri lokal yang identik dipasangkan terlebih dahulu tanpa memperhatikan posisi, rotasi, skala, dan warna. Bentuk yang tersisa dipasangkan secara berurutan.
+
+Gunakan elemen `Path` statis atau elemen `Box` kosong dengan panjang tetap dan isi warna solid. Pasangkan garis terbuka dengan garis terbuka, garis tertutup dengan garis tertutup, dan bentuk terisi dengan bentuk terisi. Gunakan koordinat induk, perataan, gaya garis, batas, efek, peregangan, dan penyingkapan yang sama untuk setiap pasangan. Untuk jalur terpusat, atur kedua perataan Box ke `Align.Center`. Simpan padding, clipping, dan material pada Box penampung. Transformasi mengendalikan bentuk, posisi, rotasi, skala, warna isi, dan opasitas secara bersamaan.
 
 ## Pemeriksaan visual
 

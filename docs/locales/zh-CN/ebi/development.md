@@ -14,6 +14,6 @@ $ make ebi-check
 
 Ebi 按各自对应的开源许可证内置了第三方图标库和数学字体：
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Fluent UI System Icons 许可证](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Material Symbols 许可证](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) 与 **KaTeX 数学字体** (SIL Open Font License 1.1) — 详见 [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT)：[Fluent UI System Icons 许可证](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0)：[Material Symbols 许可证](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) 与 **KaTeX 数学字体** (SIL Open Font License 1.1)：详见 [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

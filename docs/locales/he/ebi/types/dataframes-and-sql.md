@@ -2,7 +2,7 @@
 
 Ebi מאפשר לכם להתמיר רשימות מוקלדות של רשומות באמצעות פעולות עמודה של
 `DataFrame` או באמצעות SQL מוטמע דרך `query<T>`. שתי הדרכים מפיקות נתונים
-מוקלדים המוכנים לשימוש ב[תרשימים](../elements/charts.md).
+מוקלדים המוכנים לשימוש ב[תרשימים וגרפים](../charts.md).
 
 ## DataFrames
 
@@ -19,7 +19,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-שנו את **Minimum Frames** כדי להתאים את סף הסינון. קראו ל-`.to_list()` כאשר
+קראו ל-`.to_list()` כאשר
 אתם זקוקים לשורות או לעמודה בחזרה כ-`List` מוקלדת.
 
 ### פעולות על שורות ועמודות
@@ -60,7 +60,7 @@ query<Caption>(
 )
 ```
 
-שנו את **Minimum Words** כדי לסנן את שורות התוצאה. השתמשו ב-`{value}` בתוך
+השתמשו ב-`{value}` בתוך
 מחרוזת ה-SQL כדי לקשור פרמטרים בבטחה, או ב-`SqlIdent(name)` כדי לצטט מזהה
 דינמי. `query<Caption>` מאמת שהעמודות המוחזרות תואמות ל-`Caption`. השתמשו ב-
 `Option<T>` עבור עמודות הניתנות לערך ריק (nullable) וב-`ORDER BY` בכל פעם

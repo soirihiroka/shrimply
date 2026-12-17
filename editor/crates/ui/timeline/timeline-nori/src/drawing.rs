@@ -4,7 +4,6 @@ use nori_theme::Theme;
 use nori_ui::{ScrollView, scroll_effect::Edge};
 
 pub(crate) mod decoration;
-mod folded;
 mod items;
 mod previews;
 pub mod ruler;
@@ -27,7 +26,6 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub beats: &'a BeatMap,
     pub tools: ToolState,
     pub selected_items: &'a [ItemKey],
-    pub selected_nested_items: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
     pub selected_gap: Option<TrackGap>,
     pub theme: &'a nori_ui::ResolvedTheme,
@@ -104,7 +102,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         };
         let drags = input.drags;
         let dragged_group = drags.active_group(view.drag_moved);
-        let folded_drag = drags.active_folded(view.drag_moved);
         // Expand only the track paint pass. Interaction, labels and drag overlays
         // retain the original timeline origin and scroll range.
         draw_tracks(
@@ -116,9 +113,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             },
             TrackDrawInput {
                 selected_items: input.selected_items,
-                selected_nested_items: input.selected_nested_items,
-                move_preview: &drags.move_preview,
-                folded_drag,
                 selected_tracks: input.selected_tracks,
                 dragged_group,
                 resize_drag: drags.resize_drag.as_ref(),
@@ -145,25 +139,11 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             draw_virtual_track_ghosts(&draw, content_height);
         }
         let dragged_group = drags.dragged_group.as_ref().filter(|_| view.drag_moved);
-        let folded_move = drags
-            .folded_drag
-            .as_ref()
-            .filter(|d| view.drag_moved && d.kind == folded_sequence::FoldedDragKind::Move);
-        if dragged_group.is_some() || folded_move.is_some() {
-            drags.move_preview.update_pointer(input.drag_pointer);
-        }
         if let Some(group) = dragged_group {
+            drags.move_preview.update_pointer(input.drag_pointer);
             draw_dragged_group(
                 &draw,
                 group,
-                &mut drags.move_preview,
-                input.tools.snap_radius_px.is_some(),
-            );
-        }
-        if let Some(drag) = folded_move {
-            draw_dragged_folded_items(
-                &draw,
-                drag,
                 &mut drags.move_preview,
                 input.tools.snap_radius_px.is_some(),
             );
@@ -439,7 +419,7 @@ pub(crate) fn draw_collaborators(
             name_bounds.min.x = icon.max.x;
         }
         let name = if in_sequence {
-            format!("{} · {}", peer.name, shrimply_i18n::text("Folded Sequence")).into()
+            format!("{} · {}", peer.name, shrimply_i18n::text("Sequence")).into()
         } else {
             std::borrow::Cow::Borrowed(peer.name.as_str())
         };

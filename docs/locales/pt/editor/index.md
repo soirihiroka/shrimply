@@ -1,162 +1,64 @@
-# Edição
+# Área de trabalho
 
-Crie um projeto, defina o tamanho da tela e a taxa de quadros e adicione mídias
-à linha do tempo.
+Crie um projeto, defina as dimensões da tela e a taxa de quadros e trabalhe em
+quatro painéis: o Inspetor à esquerda, a Pré-visualização no centro, os
+Osciloscópios (Scopes) à direita e a Linha do tempo na parte inferior.
 
-## Área de trabalho
+![Área de trabalho do Shrimply com o menu da Linha do tempo à esquerda da régua de tempo e o Monitor de áudio à direita](../img/editor-workspace-scopes.svg)
 
-A **pré-visualização** mostra a edição. A **linha do tempo** organiza os clipes.
-Selecione um clipe para alterar suas configurações no **inspetor**.
+## Controles do cabeçalho
 
-## Faixas
+- Alterne o Inspetor à esquerda (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>), a Linha do
+  tempo inferior (<kbd>Ctrl+2</kbd> / <kbd>⌘2</kbd>) e o painel Scopes à direita
+  pelos três botões de painel na barra de cabeçalho.
+- Clique no nome do projeto para renomeá-lo, no ícone de controles deslizantes
+  para Configurações do projeto (Configurações, Informações e Histórico), em
+  **Exportar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) para renderizar ou no ícone
+  de menu para **Configurações** do aplicativo (<kbd>Ctrl+,</kbd> /
+  <kbd>⌘,</kbd>) e **Atalhos** (<kbd>Ctrl+?</kbd> / <kbd>⌘?</kbd>).
 
-| Faixa | Conteúdo |
-| --- | --- |
-| Vídeo | Gravações, imagens, texto e elementos visuais gerados. Faixas superiores são desenhadas sobre as inferiores. |
-| Áudio | Sons, gravações e fala gerada. |
-| Legendas | Legendas sincronizadas que você pode renderizar ou [exportar separadamente](#captions-and-plain-text). |
-| Comentários | Notas na linha do tempo excluídas da pré-visualização e da exportação. |
+## Inspetor, Bandeja de mídia e Origem
 
-## Edição na linha do tempo
+O painel esquerdo altera suas abas de acordo com a seleção atual:
 
-- Arraste um clipe para movê-lo. Arraste uma borda para apará-lo.
-- Pressione <kbd>S</kbd> para dividir no indicador de reprodução ou <kbd>Q</kbd> para aparar em cascata.
-- Use **Agrupar** para mover clipes relacionados juntos ou **Recolher sequência**
-  para aninhá-los na linha do tempo.
-
-## Mídia e formatos compatíveis
-
-Mova o indicador de reprodução para o tempo inicial desejado, selecione a faixa
-de destino e clique em <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/value-increase-symbolic.svg" alt="Adicionar"> **Adicionar**
-nos controles dessa faixa para escolher
-<img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/document-open-symbolic.svg" alt="Importar"> **Importar mídia…**
-ou **Importar legendas…**, ou arraste arquivos diretamente para a linha do
-tempo. Se várias faixas desse tipo estiverem selecionadas, o arquivo será
-inserido em todas elas.
-
-Arquivos de vídeo e áudio só podem ser importados para faixas de vídeo ou áudio.
-Arquivos WebVTT só podem ser importados para faixas de legendas. As importações
-de MKV e WebM solicitam confirmação antes de remuxar sem perdas para MP4 no
-diretório do arquivo de origem. Um arquivo MP4 existente nunca é sobrescrito. A
-linha do tempo usa o novo MP4 e, após uma importação bem-sucedida, uma caixa de
-diálogo oferece manter ou excluir o original (manter é o padrão; cancelar ou
-falhar nunca o exclui).
-
-### Formatos compatíveis
-
-| Tipo | Formatos |
-| --- | --- |
-| Contêineres de vídeo da linha do tempo | MP4 e MOV |
-| Entradas de vídeo que exigem remuxação | MKV e WebM. O Shrimply copia os fluxos compactados para um MP4 e insere esse arquivo. A importação falha para codecs incompatíveis, anexos ou dados suplementares de pacote, como transparência VP9 em WebM. |
-| Codecs de vídeo | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 e outros codecs compatíveis com o decodificador de hardware FFmpeg do backend de GPU ativo |
-| Camera RAW (complemento opcional) | Blackmagic RAW (`.braw`) e RED (`.r3d`) via [Codecs não livres](integrations/nonfree-codecs.md) |
-| Imagens e documentos | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG e PDF |
-| Áudio | AAC, AIFF, ALAC, FLAC, M4A, MP3, Ogg, Opus e WAV |
-| Legendas | WebVTT |
-| Imagens em camadas | PSD e Krita |
-| Conteúdo 3D | OBJ, GLB e PLY |
-| Cenas externas e procedurais | [Blender](integrations/blender.md), [Manim](integrations/manim.md) e [Ebi](#ebi-clips) |
-
-A reprodução e a decodificação de vídeo exigem uma GPU compatível. Consulte os
-[requisitos de plataforma](install.md). Para converter linhas do tempo
-existentes de outros editores, consulte [Importar](import.md).
-
-### Clipes do Ebi
-
-Arraste um arquivo `.ebi` para uma faixa de vídeo (a extensão antiga `.sanim`
-também é aceita). Salvar o script, um módulo importado ou um arquivo de dados
-atualiza o clipe. Estenda o clipe se a animação ficar mais longa. Valores
-expostos com [`reflect(...)`](../ebi/variables.md#reflected-inputs) aparecem no
-inspetor.
-
-Na CLI, use `shrimply ebi get --help` e `shrimply ebi set --help` para
-inspecionar ou alterar parâmetros refletidos.
-
-### Criar e gravar mídia
-
-- **Criar mídia:** Use **Adicionar** em um ponto vazio de uma faixa. Novos
-  itens terminam antes do próximo clipe. A síntese de fala e a geração de vídeo
-  exigem um [servidor de computação](../compute-server/install.md).
-- **Gravação de tela:** Em uma faixa de vídeo, abre o seletor de captura do
-  sistema e para antes do próximo clipe nessa faixa.
-- **Microfone:** Em uma faixa de áudio, grava a partir da entrada padrão.
-
-A reprodução avança durante a gravação, e o clipe gravado começa na posição
-original do indicador de reprodução.
-
-## Modificadores, quadros-chave e transições
-
-Os modificadores são executados de cima para baixo. Selecione um clipe para ver
-os modificadores disponíveis no inspetor. Use **Colar modificadores** para
-reutilizar uma pilha copiada em outro clipe.
-
-- **Quadros-chave e animação:** Adicione um quadro-chave no indicador de
-  reprodução e use o gráfico de quadros-chave para ajustar o tempo e a
-  suavização. Use [expressões de propriedade](../ebi/expressions.md) para
-  animação procedural.
-- **Reprodução:** Use **Opções → Reprodução → Taxa de quadros** para limitar a
-  frequência com que um clipe visual e suas propriedades com quadros-chave são
-  atualizados. Escolha **Nativa** para a cadência habitual da origem. O limite se
-  aplica na pré-visualização e na exportação, e o gráfico de quadros-chave mantém
-  seu tempo na linha do tempo. O painel Reprodução também oferece velocidade e
-  repetição quando compatíveis.
-- **Modificadores de vídeo:** Modificadores vetoriais atuam em caminhos e
-  modificadores raster atuam em pixels. Um modificador que converte entre os
-  dois altera quais modificadores podem vir em seguida.
-- **Transições:** Arraste para dentro a partir do canto **superior esquerdo** ou
-  **superior direito** de um clipe de vídeo ou áudio para adicionar um fade de
-  entrada ou saída, e arraste a alça interna para redimensioná-lo. Para adicionar
-  uma transição entre clipes, clique no **topo do corte** onde dois clipes se
-  tocam na mesma faixa (remova primeiro fades de borda separados), arraste
-  qualquer alça externa para redimensionar ou clique nela para editar as
-  configurações no inspetor.
-
-## Exportar
-
-<span id="export-types"></span>
-
-### Vídeo e animação
-
-| Codec de vídeo | Tipos de arquivo | Codificadores de hardware | Transparência |
-| --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), VA-API (AMD e Intel no Linux), VideoToolbox (macOS), MediaCodec (Android) | Não |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows) | Não |
-| VP8 | MKV, WebM, AVI | Somente CPU | MKV e WebM |
-| VP9 | MP4, MKV, WebM, AVI | Somente CPU | MKV e WebM |
-| ProRes | MOV, MKV, AVI | Somente CPU | Perfis 4444 e 4444 XQ |
-| PNG | MOV, MKV, AVI | Somente CPU | Sim |
-| QuickTime Animation | MOV | Somente CPU | Sim |
-| FFV1 | MP4, MOV, MKV, AVI | Somente CPU | Sim |
-| PNG animado | APNG | Somente CPU | Sim |
-| GIF | GIF | Somente CPU | Alfa de fundo abaixo de 128 |
-
-A disponibilidade dos codificadores depende da sua compilação e do dispositivo.
-H.264, H.265 e AV1 também possuem codificadores por software. O Android pode usar
-codificadores MediaCodec por software para H.264 e H.265 quando o dispositivo os
-disponibiliza.
-
-### Áudio
-
-| Codec de áudio | Arquivos de áudio independentes | Contêineres de vídeo |
+| Seleção | Abas exibidas | Finalidade |
 | --- | --- | --- |
-| Shrimply AAC, AAC (FFmpeg) | Nenhum | MP4, MOV, MKV, AVI |
-| AudioToolbox AAC (macOS) | Nenhum | MP4, MOV, MKV |
-| Opus | Opus, Ogg | MP4, MKV, WebM |
-| PCM (16 bits) | WAV | MP4, MOV, MKV, AVI |
-| FLAC | FLAC, Ogg | MKV, AVI |
-| MP3 | MP3 | MKV, AVI |
-| Vorbis | Ogg | MKV, WebM |
+| Nada selecionado | Bandeja de mídia | Pesquise arquivos do projeto, clique em **+** (Importar arquivo… ou Novo arquivo Ebi), arraste recursos para as faixas e gerencie a sincronização com o [Servidor de projetos](../servers/project-server.md). |
+| Clipe de vídeo ou áudio | Efeito, Origem | Ajuste reprodução, transformações e [modificadores](effects.md) em Efeito, ou percorra a mídia de origem sem cortes no seu próprio relógio em Origem sem mover o indicador de reprodução da linha do tempo. Clique em Informações (ⓘ) para detalhes dos fluxos. |
+| [Clipe do Ebi](media.md#ebi-clips) | Efeito, Origem (Origem / Pré-visualização) | Efeito mostra entradas de [`reflect(...)`](../ebi/variables.md#reflected-inputs) e conexões de Signals; Origem alterna entre o editor de código Ebi integrado e uma pré-visualização isolada da cena. |
+| [Clipe de legenda](media.md#captions) | Texto, Efeito, Origem | Edite o texto e a direção da escrita em Texto, ou ative substituições de Layout e Aparência em Efeito. |
+| [Transição](transitions.md) | Efeito, Origem | Escolha o tipo de transição e a curva em Efeito, ou reproduza uma demonstração A/B em Origem. |
+| Faixa ou Comentário | Faixa / Inspecionar, ou Comentário | Ative ou desative faixas, defina o idioma da faixa de legendas ou edite notas na linha do tempo. |
 
-### Legendas e texto simples
+## Barra de ferramentas de pré-visualização
 
-| Formato ou opção | Saída |
-| --- | --- |
-| **YTT** | Estilização, posicionamento, ruby e intervalos sincronizados do YouTube. |
-| **ASS** | Estilização, posicionamento, rotação e revelações sincronizadas. Texto vertical torna-se horizontal. |
-| **WebVTT** | Ênfase, ruby, temporização dentro da legenda, CSS compatível e posicionamento. Texto rotacionado torna-se horizontal. |
-| **SRT** | Texto e ênfase. Ruby torna-se `base (annotation)`. |
-| **TXT** | Texto da legenda com quebras de linha e linhas em branco entre legendas. |
-| **Faixas** | Mescla as faixas ativadas ou exporta um arquivo por faixa como `name-track-N.extension`. Legendas em branco são ignoradas. |
+Ao longo da borda esquerda da tela de Pré-visualização:
 
-<span id="command-line-rendering"></span>
-Para renderização via terminal sem interface gráfica, consulte a [CLI](cli.md#render-a-project).
+- Clique no número de FPS ao vivo para abrir o inspetor de desempenho (tempos de
+  quadro, Limpar e Copiar JSON).
+- Alterne as guias de área segura e alinhamento (role para ampliar a tela,
+  arraste com o botão do meio para mover, clique com o botão do meio para
+  ajustar).
+- Quando um [Servidor de inferência](../servers/compute-server.md) fornece OCR,
+  pause a reprodução e clique em Seleção de texto para destacar e copiar texto
+  diretamente do quadro de vídeo renderizado.
+- Selecionar um [clipe de pintura](effects.md#paint-clips-and-tools) adiciona as
+  ferramentas de desenho vetorial e papel cebola (onion-skin) à mesma barra.
+
+## Scopes e Monitor de áudio
+
+Scopes é o painel de análise à direita, separado do Inspetor. Focar um clipe
+muda o Scopes automaticamente para a visualização padrão daquele tipo de clipe,
+e o menu superior permite escolher outro modo a qualquer momento:
+
+| Clipe em foco | Modo padrão | Modos disponíveis no menu suspenso |
+| --- | --- | --- |
+| Clipe de vídeo ou sem seleção | Forma de onda | Forma de onda e RGB Parade (escopos de cor em GPU ao vivo do quadro composto). |
+| Clipe de áudio | Espectrograma | Espectrograma, Espectro de frequência, Forma de onda estéreo (Esquerda e Direita), Forma de onda e RGB Parade. |
+| Clipe do Ebi | Árvore de elementos Ebi | Árvore de elementos ao vivo na parte superior e propriedades calculadas de estilo/layout abaixo, com um botão seletor de elementos na tela (além de Forma de onda e RGB Parade). |
+
+### Medidor de nível de áudio ao vivo
+
+Clique com o botão direito no cabeçalho à esquerda da régua de tempo para abrir o
+menu da Linha do tempo. Ative **Mostrar monitor de áudio** para ver os níveis de
+pico estéreo em dB na borda direita da linha do tempo.

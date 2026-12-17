@@ -2,25 +2,31 @@
 
 ## Éditeur
 
-<span id="run-shrimply"></span>
-[Installer Shrimply](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[Monter, animer et exporter sur la timeline](editor/index.md),
-<span id="save-and-export"></span>[importer des timelines existantes](editor/import.md),
-ou configurer les [intégrations externes et outils en ligne de commande](editor/integrations.md).
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [Installation](editor/install.md) : installez avec Flatpak sur [Linux](editor/linux.md), Homebrew sur [macOS](editor/macos.md), WinGet sur [Windows](editor/windows.md), Obtainium sur [Android](editor/android.md), ou lancez la version [Web](editor/web.md) sur [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Espace de travail](editor/index.md) : aperçu, Inspecteur, Chutier, scopes contextuels et contrôle des niveaux audio.
+- [Médias](editor/media.md) : formats pris en charge, remuxage MKV/WebM, clips Krita, Ebi et 3D, et sous-titres.
+- <span id="build-a-timeline"></span>[Timeline](editor/timeline.md) : pistes, barre d’outils, modes de glisser-déposer, magnétisme sur le rythme, enregistrement et préréglages de raccourcis.
+- [Transitions](editor/transitions.md) : poignées supérieures, jonctions de coupe, coupes de mouvement dissociées et aperçus Source A/B.
+- [Modificateurs](editor/effects.md) : étapes vectorielles et matricielles, masquage, précalcul du cache, images clés et outils de peinture.
+- <span id="save-and-export"></span>[Exportation](editor/export.md), [Importation](editor/import.md), [Intégrations](editor/integrations.md) (dont [IA locale](editor/integrations/local-ai.md) et [Google AI](editor/integrations/google-ai.md)) et [CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter**) est le langage de Shrimply pour le motion design procédural et les expressions de propriétés. Commencez par le [guide de démarrage rapide](ebi/quickstart.md), découvrez la [syntaxe](ebi/syntax.md), les [variables](ebi/variables.md), les [fonctions](ebi/functions.md) et les [types de données](ebi/types.md), ou construisez des scènes avec les [éléments](ebi/elements.md) et l’[animation](ebi/animation.md).
+Ebi (Expression-based Interpreter) est le langage de Shrimply pour le motion
+design procédural et les expressions de propriétés.
 
-## Serveur de calcul
+- [Démarrage rapide](ebi/quickstart.md) et [Syntaxe](ebi/syntax.md) : [Variables](ebi/variables.md), [Fonctions](ebi/functions.md) et [Types de données](ebi/types.md).
+- [Mise en page](ebi/layout.md) : conteneurs flexibles, utilitaires de style, défilement, [Texte](ebi/layout/text.md), [Code](ebi/code.md) et [Mathématiques](ebi/layout/tex.md).
+- [Couleurs et dégradés](ebi/graphics.md) : mélange perceptuel des couleurs, dégradés linéaires, [Matériaux et effets](ebi/graphics/materials-and-effects.md), [Textures](ebi/graphics/textures.md) et [Shaders](ebi/graphics/shaders.md).
+- [Éléments](ebi/elements.md) et [Graphiques](ebi/charts.md) : tracés, icônes, images, vidéo, caméras 2D et 3D, et courbes.
+- [Animation](ebi/animation.md), [Expressions de propriétés](ebi/expressions.md), [CLI Ebi](ebi/cli.md) et [Configuration de l’éditeur](ebi/editor-setup.md).
 
-[Installez le serveur de calcul](compute-server/install.md) et découvrez [son fonctionnement](compute-server/index.md) pour la reconnaissance vocale, l’OCR, la segmentation, le suivi de caméra et la génération vidéo.
+## Serveurs
 
-## Serveur de projets
-
-[Installez le serveur de projets](project-server/install.md) et découvrez [son fonctionnement](project-server/index.md) pour les projets partagés, l’historique des versions, la synchronisation des médias et la collaboration en direct.
+- [Serveurs](servers/index.md) : quand déployer un serveur de collaboration ou d’inférence.
+- [Serveur de projets](servers/project-server.md) : projets partagés, historique des révisions, médias synchronisés et relais de capture en direct.
+- [Serveur de calcul](servers/compute-server.md) : reconnaissance vocale, OCR, segmentation SAM 2, suivi de caméra 3D et génération vidéo.
 
 ## Projet
 

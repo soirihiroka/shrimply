@@ -1,8 +1,21 @@
 # Zed
 
-Rozszerzenie dla Zed (`editor/crates/ebi/editors/zed`) łączy się bezpośrednio z
-`shrimply ebi lsp` przez stdio. Aby wskazać niestandardowy plik binarny lub projekt, dodaj
-do pliku `settings.json` edytora Zed:
+Rozszerzenie dla Zed (`editor/crates/ebi/editors/zed`) łączy się z `shrimply ebi lsp` przez stdio.
+
+## Instalacja
+
+Zbuduj i zainstaluj rozszerzenie z katalogu głównego repozytorium:
+
+```console
+$ make -C editor/crates/ebi/editors/zed target
+$ make -C editor/crates/ebi/editors/zed install
+```
+
+Zainstaluj [Shrimply CLI](../../editor/cli.md) lub umieść samodzielny plik `ebi-lsp` w `PATH`; zobacz [Serwer językowy](language-server.md).
+
+## Konfiguracja
+
+Aby wskazać własny plik wykonywalny lub przypiąć kontekst projektu `.shrimp`, dodaj do pliku `settings.json` w Zed:
 
 ```json
 {
@@ -22,11 +35,4 @@ do pliku `settings.json` edytora Zed:
     }
   }
 }
-```
-
-Zbuduj i zainstaluj lokalnie z katalogu głównego repozytorium:
-
-```console
-$ make -C editor/crates/ebi/editors/zed target
-$ make -C editor/crates/ebi/editors/zed install
 ```

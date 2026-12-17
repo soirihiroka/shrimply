@@ -1,16 +1,14 @@
 # Elementy
 
-Elementy są wizualnymi blokami budowlanymi sceny Ebi (`Element`). Możesz
-tworzyć ich instancje za pomocą [składni znaczników XML](syntax.md#xml-tag-syntax) lub zwykłych
-wywołań funkcji, komponować je wewnątrz `Box`, wiązać atrybuty ze
-[zmiennymi i sygnałami](variables.md) oraz planować ruch za pomocą
-[animacji](animation.md).
+Elementy wizualne można wywoływać jako funkcje lub [znaczniki XML](syntax.md#xml-tag-syntax),
+wiązać z [sygnałami](variables.md) oraz planować za pomocą [animacji](animation.md).
 
-- [Box i układ](elements/box.md) — kontenery flex, określanie rozmiarów, wyrównanie, materiały powierzchni i przewijanie
-- [Tekst](elements/text.md) — stylowany tekst, reguły zawijania, czcionki i grubości
-- [Kształty i ikony](elements/shapes.md) — `Path` oraz wbudowane zestawy wektorowe `Icon`
-- [Obraz i wideo](elements/media.md) — `<Image>`, `<Video>` i efekty GPU (`Effect`) dla poszczególnych warstw
-- [Kod](code.md) — bloki kodu z podświetlaniem składni, różnicami (diff), zaznaczeniami i zwijaniem zakresów
-- [Tex](elements/tex.md) — skład matematyczny RaTeX/KaTeX i animacja fragmentów
-- [Wykresy](elements/charts.md) — osie 2D/3D, krzywe, wykresy punktowe, rozkłady oraz pola przepływu i wektorowe
-- [Scene3D](elements/scene-3d.md) — bryły 3D, siatki, transformacje i kamery
+- [Kształty i ikony](elements/shapes.md): linie i łuki `Path`, częściowe ślady obrysu, ślady ruchu `TracedPath` oraz wbudowane katalogi `Icon`.
+- [Obraz i wideo](elements/media.md): bitmapy, SVG i tekstury `<Image>`, selektywne warstwy SVG `part`/`exclude` oraz klipy `<Video>`.
+- [Sceny 2D i 3D](elements/scenes.md): `Scene2D` / `Camera2D` oraz `Scene3D` / `Camera3D`, bryły i siatki 3D, a także rzutowanie etykiet do przestrzeni ekranu.
+
+Powiązane przewodniki:
+
+- [Box i układ](layout.md): kontenery flex, klasy narzędziowe stylów, przewijanie, dowiązania, [Tekst i czcionki](layout/text.md), [Kod](code.md) oraz [Matematyka (TeX)](layout/tex.md).
+- [Kolory i gradienty](graphics.md): przestrzenie barw, gradienty, [Materiały i efekty](graphics/materials-and-effects.md), [Tekstury](graphics/textures.md) oraz [Shadery GPU](graphics/shaders.md).
+- [Wykresy i diagramy](charts.md): osie 2D i 3D, wykresy funkcji, rozkłady, mapy ciepła oraz pola wektorowe i linii prądu.

@@ -2,16 +2,27 @@
 
 ## Gereksinimler
 
-* **İşletim Sistemi**: macOS 15 veya üzeri.
-* **Donanım**: Apple Silicon Mac.
-* **Paket yöneticisi**: [Homebrew](https://brew.sh).
+- **İşletim Sistemi:** macOS 15 veya üzeri.
+- **Donanım:** Apple Silicon Mac.
+- **Paket yöneticisi:** [Homebrew](https://brew.sh).
 
-## Kurulum
+## Homebrew ile kurulum
+
+Shrimply cask'ini kurun:
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-Shrimply, macOS'ta varsayılan olarak Liquid Glass kullanır; pencere stillerini **Ayarlar → Görünüm** bölümünden değiştirin.
+En son derlemeye güncellemek için:
 
-Shrimply geçici (ad-hoc) olarak imzalanmıştır. Cask, kurulum ve yükseltme sırasında karantina özniteliğini otomatik olarak kaldırır.
+```console
+$ brew upgrade --cask soirihiroka/tap/shrimply
+```
+
+## Platform notları
+
+- Cask, kurulum ve yükseltme sırasında macOS karantina özniteliklerini otomatik
+  olarak kaldırır (Shrimply geçici/ad-hoc olarak imzalanmıştır).
+- Shrimply, macOS'ta varsayılan olarak Liquid Glass pencere stilini kullanır;
+  stilleri **Ayarlar → Görünüm** bölümünden değiştirin.

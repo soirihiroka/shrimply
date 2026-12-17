@@ -94,7 +94,7 @@ timecode(frame_index(t, fps), fps, drop_frame=true)
 discards the fractional part of a number.
 
 `random()` returns a deterministic sample in `[-1, 1)`. `shake()` produces
-smooth noise at the current time—pass a dimensionless phase to control its rate
+smooth noise at the current time. Pass a dimensionless phase to control its rate
 and distinct seeds for independent axes:
 
 ```ebi

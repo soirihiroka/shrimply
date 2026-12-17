@@ -1,8 +1,6 @@
 # Hình ảnh và Video
 
-Dùng `<Image>` để hiển thị ảnh bitmap, SVG hoặc
-[Kết cấu](../types/textures.md) tạo bằng thuật toán, và dùng `<Video>` để xếp lớp các đoạn video trong một
-cảnh. Cả hai đều hỗ trợ cắt bo góc, các chế độ `fit` và các `Effect` GPU theo từng lớp.
+Dùng `<Image>` để hiển thị ảnh bitmap, SVG, [Texture](../graphics/textures.md) thủ tục hoặc [shader pixel 2D](../graphics/shaders.md#2d-pixel-shaders), và `<Video>` để xếp lớp các đoạn video trong cảnh. Cả hai đều hỗ trợ cắt bo góc, các chế độ `fit` và [hiệu ứng pixel GPU `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) theo từng lớp.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -39,59 +37,47 @@ animate(outro, to=1.0, duration=650ms, ease="smootherstep")
 wait(300ms)
 ```
 
-[Đoạn phim hoa từ MDN](https://github.com/mdn/shared-assets/tree/main/videos) và [đoạn phim ong nghệ của Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
+[Đoạn phim bông hoa từ MDN](https://github.com/mdn/shared-assets/tree/main/videos) và [đoạn phim ong nghệ của Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
 
 ## Hình ảnh
 
-Truyền một `Texture`, đường dẫn ảnh cục bộ hoặc URL HTTPS vào `src`. `<Image>`
-hỗ trợ tất cả [các định dạng bitmap được `Texture` giải mã](../types/textures.md#creating-and-loading-textures)
-cũng như đường dẫn và URL SVG.
+Truyền một `Texture`, `ShaderTexture(...)`, đường dẫn tương đối so với tệp `.ebi`, hoặc một URL HTTPS vào `src`. `<Image>` chấp nhận mọi [định dạng bitmap được `Texture` giải mã](../graphics/textures.md#creating-and-loading-textures) cùng với tệp và URL SVG.
 
-- Đặt một chiều (`width` hoặc `height`) để giữ nguyên tỷ lệ khung hình, hoặc đặt cả hai
-  kèm `fit="cover"` để cắt cúp căn giữa.
-- Bo góc (`radius`, `rounded-lg`, `rounded-full`) sẽ cắt trực tiếp lên chính hình ảnh,
-  bao gồm cả kết cấu và SVG.
+- Đặt `width` hoặc `height` để giữ nguyên tỷ lệ khung hình, hoặc đặt cả hai kèm `fit="cover"` để cắt căn giữa.
+- Bo góc (`radius`, `rounded-lg`, `rounded-full`) cắt đều cho cả texture, ảnh bitmap và SVG.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-Để xử lý pixel trực tiếp trước khi hiển thị, hãy tải hoặc tạo một
-[Texture](../types/textures.md), hoặc kết xuất kết cấu thủ tục bằng một
-[hàm GPU](../functions.md#gpu-functions).
+### Tạo hoạt ảnh cho một phần của SVG
+
+Nhắm tới `id` của một phần tử hoặc nhóm SVG có thể vẽ (không có `#`) bằng `part="needle"` để chỉ kết xuất cây con đó và `exclude="needle"` để kết xuất toàn bộ phần còn lại. Cả hai lớp đều giữ nguyên viewBox, các phép biến đổi cha, mặt nạ và vùng cắt của SVG, đồng thời xoay quanh tâm khung ảnh (như trong [tệp SVG mặt đồng hồ này](../../img/ebi-dial.svg)):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+Mỗi `<Image>` chọn tối đa một `id` duy nhất trong cây vẽ chính (các ID bên trong `<defs>` hoặc ID bị thiếu/trùng lặp sẽ báo lỗi ở giai đoạn chuẩn bị).
 
 ## Video
 
-Một đoạn `<Video>` bắt đầu phát ngay khi lớp của nó xuất hiện.
+Một lớp `<Video>` bắt đầu phát khi được gắn lên dòng thời gian:
 
-- `offset` chọn mốc thời gian bắt đầu trong tệp nguồn.
+- `offset` chọn mốc thời gian bắt đầu trong tệp phương tiện nguồn.
 - `rate` điều chỉnh tốc độ phát (`1` là tốc độ bình thường, `0.5` là một nửa tốc độ).
-- `loop=true` phát lặp lại đoạn phim; khi tắt lặp lại, khung hình cuối cùng sẽ được giữ nguyên
-  trong phần thời lượng còn lại của lớp.
-- `Video` chỉ kết xuất khung hình video — hãy thêm âm thanh riêng trong Shrimply.
-- Dùng đường dẫn tương đối so với tệp `.ebi` cho các đoạn phim cục bộ. Đoạn phim từ xa trên
-  trình duyệt yêu cầu URL HTTPS hỗ trợ tua (seekable) có bật CORS và công khai tiêu đề
-  `Content-Range`.
+- `loop=true` lặp lại liên tục; khi đặt `false`, khung hình cuối cùng sẽ được giữ nguyên.
+- `<Video>` chỉ kết xuất khung hình hình ảnh; hãy đặt âm thanh nhạc nền trên một rãnh âm thanh trong Shrimply.
+- Các đoạn phim từ xa trên trình duyệt yêu cầu URL HTTPS hỗ trợ tua (seekable) có bật CORS và công khai tiêu đề `Content-Range`.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## Hiệu ứng GPU
-
-`effects` chạy một danh sách các hiệu ứng pixel GPU theo đúng thứ tự sau khi kết xuất `Image`,
-`Video` hoặc `Box` dùng `Material`. Hãy áp dụng hiệu ứng pixel cho toàn bộ lớp
-[`Scene3D`](scene-3d.md) để bảo toàn thứ tự chiều sâu.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-Các hiệu ứng có sẵn bao gồm `Effect.color_correction` (`exposure` tính theo stop, `hue`
-là một góc, `gamma`/`saturation`/`value` mặc định bằng `1`), `invert`,
-`posterize`, `duotone`, `threshold` và `channel_mixer`.

@@ -2,7 +2,7 @@
 
 Ebi lets you transform typed lists of records with either `DataFrame` column
 operations or embedded SQL via `query<T>`. Both produce typed data ready for
-[Charts](../elements/charts.md).
+[Charts and Plots](../charts.md).
 
 ## DataFrames
 
@@ -19,7 +19,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Change **Minimum Frames** to adjust the cutoff. Call `.to_list()` when you need
+Call `.to_list()` when you need
 rows or a column back as a typed `List`.
 
 ### Row and column operations
@@ -60,7 +60,7 @@ query<Caption>(
 )
 ```
 
-Change **Minimum Words** to filter the result rows. Use `{value}` inside the
+Use `{value}` inside the
 SQL string to bind parameters safely, or `SqlIdent(name)` to quote a dynamic
 identifier. `query<Caption>` validates that the returned columns match
 `Caption`. Use `Option<T>` for nullable columns and `ORDER BY` whenever row

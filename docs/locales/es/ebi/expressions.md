@@ -31,9 +31,9 @@ Usa `condition ? yes : no` para elegir un valor; solo se ejecuta la rama selecci
 t < 1 ? 0 : 100
 ```
 
-Las expresiones de propiedades admiten operaciones matemáticas, listas, funciones con tipo y variables locales. La construcción de escenas, la programación de animaciones, la lectura de recursos y las importaciones están disponibles al escribir [escenas de Ebi](elements.md).
+Las expresiones de propiedades admiten matemáticas, listas, funciones tipadas, variables locales y [valores compartidos](variables.md#sharing-values-between-clips). La construcción de escenas, la programación de animaciones, la lectura de recursos y las importaciones requieren una [escena de Ebi](elements.md).
 
-Usa esta expresión en **Position**. En **[Signals](variables.md#sharing-values-between-clips)**, elige `wave` en **Level source** y ajusta la distancia con **Gain**. Otros clips pueden usar `offset`.
+Por ejemplo, coloca esta expresión en **Position**. En **Signals**, ajusta **Gain** a la distancia deseada y elige una exportación numérica como `wave` para **Level source**. Con los valores predeterminados locales, el clip se mueve 25 píxeles hacia la derecha. Otras expresiones y escenas pueden usar `offset` como fuente.
 
 ```ebi
 sig level = reflect(0.25)
@@ -41,6 +41,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+Para compartir una propiedad numérica con fotogramas clave sin modificarla, escribe `export sig amount = value` en la primera línea y `value` en la última línea.
 
 ## Valores de las propiedades
 

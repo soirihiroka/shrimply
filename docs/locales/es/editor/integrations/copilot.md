@@ -2,7 +2,8 @@
 
 Shrimply puede mostrar sugerencias en línea de GitHub Copilot al editar
 [expresiones de propiedades](../../ebi/expressions.md) y archivos `.ebi` en la
-pestaña **Código** del inspector de clips.
+pestaña **Fuente** del inspector de clips. Selecciona **Vista previa** para ver
+la animación y **Fuente** para volver al código.
 
 ## Configuración
 
@@ -29,6 +30,6 @@ fuente del archivo Ebi activo.
 
 Las sugerencias aparecen al final de una línea:
 
-- **Tab** — aceptar sugerencia
-- **Esc** — descartar sugerencia
-- **Ctrl+Mayús+Espacio** — solicitar una sugerencia manualmente
+- <kbd>Tab</kbd>: aceptar sugerencia
+- <kbd>Esc</kbd>: descartar sugerencia
+- <kbd>Ctrl+Mayús+Espacio</kbd>: solicitar una sugerencia manualmente

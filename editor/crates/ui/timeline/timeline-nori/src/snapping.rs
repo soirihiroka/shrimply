@@ -1,6 +1,5 @@
 use hashbrown::HashSet;
 
-use crate::folded_sequence::FoldedDragKind;
 use crate::items::{
     ItemEdge, item_natural_end_edges_at_address, item_natural_resize_candidates_at_address,
     item_natural_snap_targets_for_item,
@@ -53,7 +52,6 @@ impl TLSnappable for TimelineSnappable<'_> {
 }
 
 pub struct Request<'a> {
-    pub folded_drag: Option<&'a crate::folded_sequence::FoldedDrag>,
     pub dragged_group: Option<&'a crate::items::DraggedGroup>,
     pub resize_drag: Option<&'a crate::items::ResizeDrag>,
     pub beats: Option<(
@@ -76,7 +74,6 @@ struct DragCacheKey {
 pub struct Cache {
     revision: Option<u64>,
     source_revision: u64,
-    expanded_paths: Vec<Vec<uuid::Uuid>>,
     ignored: HashSet<uuid::Uuid>,
     beats_key: Option<(u64, u64, u64)>,
     beats: Vec<Time>,
@@ -106,9 +103,7 @@ pub fn update(
     }
 
     let mut drag_changed = false;
-    let has_drag = request.folded_drag.is_some()
-        || request.dragged_group.is_some()
-        || request.resize_drag.is_some();
+    let has_drag = request.dragged_group.is_some() || request.resize_drag.is_some();
     if !has_drag {
         let idle = cache
             .drag_key
@@ -139,20 +134,7 @@ pub fn update(
                 .collect()
         };
         let (mode, origin, is_move, is_end, items): (u8, Time, bool, bool, Vec<_>) =
-            if let Some(drag) = request.folded_drag {
-                let (mode, is_move, is_end) = match drag.kind {
-                    FoldedDragKind::Move => (1, true, false),
-                    FoldedDragKind::ResizeStart => (2, false, false),
-                    FoldedDragKind::ResizeEnd => (3, false, true),
-                };
-                let origin = if is_end { drag.end } else { drag.start };
-                let items = drag
-                    .items
-                    .iter()
-                    .map(|i| (i.key.clone(), i.start, i.end))
-                    .collect();
-                (mode, origin, is_move, is_end, items)
-            } else if let Some(group) = request.dragged_group {
+            if let Some(group) = request.dragged_group {
                 (
                     4,
                     group.grabbed_start,
@@ -234,16 +216,12 @@ pub fn update(
     let mut rebuilt = false;
     if cache.revision != Some(revision)
         || cache.source_revision != source_revision
-        || cache.expanded_paths != project.expanded_sequence_paths
         || ignored_changed
         || beats_changed
     {
         rebuilt = true;
         cache.revision = Some(revision);
         cache.source_revision = source_revision;
-        cache
-            .expanded_paths
-            .clone_from(&project.expanded_sequence_paths);
         cache.ignored.clear();
         if let Some(key) = &cache.drag_key {
             cache.ignored.extend(key.items.iter().copied());

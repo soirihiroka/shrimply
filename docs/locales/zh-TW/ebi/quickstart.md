@@ -123,28 +123,14 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## 在 Playground 中試試看
-
-- 使用 **Greeting** 控制項變更開場文字，或編輯 `title.edit("Hello Ebi!", ...)` 中的取代字串。
-- 切換 **Remote font** 以下載並輪替標題所使用的網頁字型。
-- 變更 `seed` 以產生一組不同但可重現的發射方向、弧線與旋轉。
-- 調整 `glass` 中 `Color("blue1").alpha(32%)` 的不透明度，以改變藍色透鏡對後方經過形狀的著色強度。
-
-## 這個場景使用的功能
-
-- **反射輸入與動畫變數：** `reflect(...)` 會將 **Remote font**（帶有明確的 `label`）與 **Greeting**（從變數名稱 `greeting` 自動加上標籤）公開給 Playground 與 Shrimply 的檢查器，而 `mut tonal_radius` 則在飛行途中驅動橘色形狀的圓角半徑。請參閱[變數](variables.md)。
-- **決定性隨機性：** `Random(seed)` 會在多次算繪之間產生可重現的位置、持續時間與旋轉角度。請參閱[隨機值](types.md#random-values)。
-- **元素與表面材質：** `<Text>` 與 `<Box>` 元素將 XML 標籤語法與 `Material.glass`、`Material.hatches`、`Material.paper`、`Material.eggshell` 及 `Material.marble` 結合使用。請參閱[表面材質](elements/box.md#surface-materials)。
-- **曲線與時間軸組合：** `toss(...)` 會建立由 `Keyframe` 組成的手動切線 `Curve`，並回傳一個在固定時間區間內以平行錯開方式執行的可重用 `<Animation>` 群組。請參閱[曲線](types/curves.md)與[動畫](animation.md)。
-
 ## 在 Shrimply 中使用
 
 將指令碼儲存為 `hello.ebi` 並拖曳到影片軌道上。儲存檔案會自動重新載入片段，且反射輸入會出現在檢查器中。若要從終端機檢查或算繪場景，請參閱 [Ebi CLI](cli.md)。
 
 ## 接下來看什麼
 
-1. [語法](syntax.md) — 陳述式、條件式、`match`、迴圈、模組與 XML 標籤呼叫。
-2. [變數](variables.md) — `let`、`mut`、`sig` 與 `reflect(...)` 輸入。
-3. [函式](functions.md) — 能力、部分套用、守衛子句與 GPU 函式。
-4. [資料型別](types.md) — 單位、集合、DataFrame、SQL、顏色、曲線與紋理。
-5. [元素](elements.md)與[動畫](animation.md) — 版面配置、媒體、圖表、3D 場景與時間軸組合。
+1. [語法](syntax.md)、[變數](variables.md)、[函式](functions.md)與[資料型別](types.md)：語言基礎、響應式訊號、能力標註、集合、DataFrame、SQL 與曲線。
+2. [Box 與版面配置](layout.md)：彈性版面配置、樣式工具屬性、捲動、[文字與字型](layout/text.md)、[程式碼](code.md)與[數學公式（TeX）](layout/tex.md)。
+3. [顏色與漸層](graphics.md)：感知色彩空間、線性漸層、[材質與效果](graphics/materials-and-effects.md)、[紋理](graphics/textures.md)與[GPU 著色器](graphics/shaders.md)。
+4. [形狀、媒體與場景](elements.md)與[圖表與繪圖](charts.md)：向量路徑、圖示、圖片、影片、2D/3D 攝影機以及科學/統計繪圖。
+5. [動畫](animation.md)與[屬性運算式](expressions.md)：時間版面配置、旁白提示點、形狀變形以及驅動 Shrimply 片段屬性。

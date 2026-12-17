@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Change the first key's interpolation to `"hold"`. The dot stays at its first position until the next key. `"linear"` moves at a steady rate, while `"bezier"` eases through the keys.
 
 ## Keyframed values
 
@@ -47,9 +46,7 @@ duration defaults to its last timestamp; an explicit duration retimes it.
 | `tangents` | `"auto_clamped"` (default), `"auto"`, `"manual"` | Automatic handles with/without overshoot limiting, or manual handles. |
 | `handle_in` / `handle_out` | Optional `{time: Duration, value: T}` | Offsets from this key; incoming time is nonpositive, outgoing nonnegative. |
 
-Reflect the key List to edit it in Shrimply. Curves allow 2–4096 keys, up to
-256 channels and 65,536 key/channel components; finite duration is at most two
-hours. Handles must stay ordered within each segment.
+Reflect the key `List` to edit keyframes in Shrimply. Tangent handles must stay ordered within each segment.
 
 ## Geometric paths
 

@@ -58,8 +58,10 @@ pub fn create_track_at(
         TrackPlacement::Top => kind == ItemKind::Audio,
         TrackPlacement::Bottom => kind != ItemKind::Audio,
     };
-    if matches!(kind, ItemKind::Caption | ItemKind::Comment) && !scope.is_root() {
-        return Err("caption and comment tracks can only be created in the root scope".to_string());
+    if matches!(kind, ItemKind::Caption | ItemKind::Comment)
+        && (!scope.is_root() || project.active_sequence().is_some())
+    {
+        return Err("Caption and comment tracks belong to the main sequence".to_string());
     }
     let sequence_id = project
         .sequence_id_for_scope(scope)
@@ -206,7 +208,6 @@ pub fn delete_track(project: &mut Project, address: &TrackAddress) -> Result<(),
     if !project.remove_track(address) {
         return Err("track was not found".to_string());
     }
-    project.prune_folded_sequences();
     project.normalize_clip_transitions();
     Ok(())
 }

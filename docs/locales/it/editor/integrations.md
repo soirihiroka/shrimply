@@ -1,28 +1,30 @@
 # Integrazioni
 
-Shrimply si integra con applicazioni esterne, codec e strumenti per sviluppatori
-configurati in **Impostazioni → Integrazioni**:
+Configura applicazioni esterne, backend IA, decoder RAW per fotocamere e
+completamenti di codice in **Impostazioni → Integrazioni** (per installare
+`shrimply` ed `ebi` nel tuo `PATH`, consulta la [CLI](cli.md)):
 
-- **[Blender](integrations/blender.md)** — renderizza scene `.blend` direttamente nella sequenza.
-- **[Manim](integrations/manim.md)** — esegue scene Python ManimGL ed espone i parametri nell'ispettore.
-- **[Codec non liberi](integrations/nonfree-codecs.md)** — decodifica clip Blackmagic RAW (`.braw`) e RED (`.r3d`).
-- **[GitHub Copilot](integrations/copilot.md)** — suggerimenti in linea per espressioni delle proprietà e file Ebi autonomi nella scheda Codice.
-- **[CLI](cli.md)** — installa i comandi `shrimply` ed `ebi` nel tuo `PATH`.
+- [Blender](integrations/blender.md): renderizza scene `.blend` direttamente sulle tracce video e scegli scene, livelli di vista e videocamere nell'Ispettore.
+- [Manim](integrations/manim.md): esegue scene Python ManimGL sulla sequenza ed espone i parametri come controlli nell'Ispettore.
+- [Codec non liberi](integrations/nonfree-codecs.md): decodifica clip RED R3D (`.r3d`) e Blackmagic RAW (`.braw`) su desktop.
+- [IA locale](integrations/local-ai.md): trascrizione e sintesi vocale, conversione della voce, generazione video e audio, segmentazione SAM 2, tracciamento camera 3D e OCR in anteprima tramite un [server di inferenza](../servers/compute-server.md) self-hosted.
+- [Google AI](integrations/google-ai.md): generazione video e audio nel cloud utilizzando una chiave API di Google AI.
+- [GitHub Copilot](integrations/copilot.md): completamenti in linea per [espressioni delle proprietà](../ebi/expressions.md) e file `.ebi` nell'editor Sorgente.
 
 ## Attendibilità delle sorgenti
 
-I file Blender e Manim possono eseguire codice arbitrario con il tuo account utente.
-Shrimply chiede conferma prima di ispezionare o renderizzare un file che non hai approvato.
-Le scelte sono **Cancella**, **Considera attendibili N file** e **Considera attendibili N cartelle**.
+I file Blender e Manim eseguono codice con il tuo account utente, quindi
+Shrimply richiede l'approvazione prima di ispezionare o renderizzare un percorso
+non attendibile:
 
-- **Considera attendibili N file** copre le modifiche successive a quei percorsi esatti.
-- **Considera attendibili N cartelle** copre tutto ciò che si trova in quelle cartelle, inclusi i nuovi file.
+- **Considera attendibili N file** approva quei percorsi di file esatti anche per le modifiche future.
+- **Considera attendibili N cartelle** approva tutto ciò che si trova in quelle cartelle, inclusi i file creati successivamente.
 
-Le approvazioni sono memorizzate in **Impostazioni → Sorgenti attendibili**, non nel file
-di progetto. Lo spostamento di un file fuori da un percorso attendibile attiva nuovamente la richiesta.
+Le approvazioni sono memorizzate in **Impostazioni → Attendibilità** (Sorgenti
+attendibili), non nei file di progetto `.shrimp`; spostare un file fuori da un
+percorso attendibile mostra di nuovo la richiesta. L'attendibilità si applica a
+tutto ciò che quel file importa o esegue. Non è una sandbox, quindi approva solo
+file che controlli o di cui ti fidi.
 
-L'attendibilità si estende a qualsiasi elemento importato o eseguito da quel file: non si tratta di una sandbox.
-Approva solo file che controlli o i cui autori consideri attendibili.
-
-Le scene [Ebi](../ebi/quickstart.md) (`.ebi`) vengono eseguite all'interno del compilatore delimitato
-di Ebi e non eseguono programmi esterni arbitrari.
+Le scene [Ebi](../ebi/quickstart.md) (`.ebi`) vengono eseguite all'interno
+dell'interprete delimitato di Ebi senza eseguire programmi esterni.

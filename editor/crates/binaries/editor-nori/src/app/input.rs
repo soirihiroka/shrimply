@@ -796,6 +796,22 @@ impl App {
             let mut skip_controls = false;
             if press {
                 let hit = self.ui.controls.hit(position);
+                if let Some(Action::MediaFile(index)) = hit
+                    && let Screen::Editor(editor) = &self.screen
+                    && let Some(id) = editor
+                        .document
+                        .media_bin()
+                        .and_then(|(_, files)| files.get(index))
+                        .and_then(|file| file.target_id)
+                    && self
+                        .click_settings()
+                        .click_count(&mut self.ui.last_press, position, 2)
+                        == 2
+                {
+                    let result = self.command(super::Command::OpenSequence(id), None, event_loop);
+                    self.report_err(result);
+                    return;
+                }
                 if matches!(hit, Some(Action::Tool(_))) {
                     self.pane_focus = Some(Pane::Timeline);
                 }

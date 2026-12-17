@@ -1,6 +1,5 @@
 use super::*;
-use crate::import_queue::{Placement, timeline_drop_row};
-use crate::rows::TrackLayout;
+use crate::import_queue::Placement;
 #[cfg(target_arch = "wasm32")]
 use shrimply_editing_api::bin_drag::BinFiles;
 
@@ -58,21 +57,7 @@ impl Scene {
             return None;
         };
         let project = self.project.borrow();
-        let row = if project.expanded_sequence_paths.is_empty() {
-            crate::math::track_row_at_y(y).filter(|&i| i < crate::rows::root_count(&project))
-        } else {
-            let fresh;
-            let layout = if let Some(layout) = &self.track_layout
-                && self.revision == player_state::snapshot(&self.player).revision
-                && self.expanded_paths == project.expanded_sequence_paths
-            {
-                layout
-            } else {
-                fresh = TrackLayout::build(&project, &[]);
-                &fresh
-            };
-            timeline_drop_row(layout, y).ok()?.map(|(index, _)| index)
-        };
+        let row = crate::math::track_row_at_y(y).filter(|&i| i < crate::rows::root_count(&project));
         placement.target = row.map_or(NewItemTarget::Automatic, |row| {
             NewItemTarget::AtY(crate::math::row_y(row))
         });

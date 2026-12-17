@@ -1,26 +1,48 @@
 # Formen und Icons
 
-Verwende `Path`, um Linien, Bögen, Kreise und geschlossene Formen zu zeichnen. Jedes Segment beginnt am vorherigen Endpunkt. Eine Linie benennt ihren Endpunkt mit `to`. Ein Bogen benennt `center` und `sweep`. Der Abstand vom aktuellen Punkt zum Mittelpunkt bestimmt den Radius. Positive Winkel verlaufen im Uhrzeigersinn, negative Winkel gegen den Uhrzeigersinn, und 360 Grad ergeben einen Vollkreis.
+## Vektorpfade
+
+Verwende `Path`, um Polylinien, Kreisbögen und geschlossene Vektorformen zu zeichnen. Jedes Segment beginnt dort, wo das vorherige Segment endete: `{to = [x, y]}` zeichnet eine gerade Linie, und `{center = [cx, cy], sweep = angle}` zieht einen Bogen um `center` (positive Winkel verlaufen im Uhrzeigersinn; `360deg` zeichnet einen Vollkreis).
 
 ```ebi-demo-open
-Path(start = [-52pt, -24pt], segments = [
-    {to = [0pt, -24pt]},
-    {center = [0pt, 0pt], sweep = 90deg},
-    {to = [24pt, 32pt]},
-], width = 6pt, cap = "round", fill = Color("blue2"))
+mut head = 0.25
 
-Path(position = [95pt, 0pt], start = [24pt, 0pt],
-    segments = [{center = [0pt, 0pt], sweep = 360deg}],
-    closed = true, fill = Color("purple3"))
+Path(start=[-110pt, -24pt], segments=[
+    {to=[-58pt, -24pt]},
+    {center=[-58pt, 0pt], sweep=90deg},
+    {to=[-34pt, 32pt]},
+], width=6pt, cap="round", fill=Color("blue2"))
+
+Path(position=[18pt, 0pt], start=[26pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, fill=Color("purple3"))
+
+Path(position=[102pt, 0pt], start=[28pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, width=5pt, cap="round", progress=head, span=0.35, fill=Color("orange3"))
+
+animate(head, to=1, duration=1.8s, ease="linear")
 ```
 
-Ein offener Pfad verwendet standardmäßig eine Konturstärke von 1pt. Setze `width`, um sie zu ändern. Ein geschlossener Pfad verbindet seinen ersten und letzten Punkt und füllt die umschlossene Fläche, sofern du keine Konturstärke angibst. `cap` akzeptiert `"butt"` (Standard), `"round"` oder `"square"`. `join` akzeptiert `"round"` (Standard), `"bevel"` oder `"miter"`.
+- Offene Pfade verwenden standardmäßig eine `1pt`-Kontur (`width=1pt`). Geschlossene Pfade (`closed=true`) verbinden den letzten Punkt wieder mit `start` und füllen ihr Inneres, sofern keine explizite Konturstärke `width` gesetzt wird.
+- `cap` akzeptiert `"butt"` (Standard), `"round"` oder `"square"`; `join` akzeptiert `"round"` (Standard), `"bevel"` oder `"miter"`.
+- Bei jedem konturierten `Path` positioniert `progress` (`0..1`, Standard `1`) die vordere Spitze als Anteil der Pfadlänge, und `span` (`0..1`, Standard `1`) begrenzt die sichtbare Spur dahinter.
+- Gestalte Pfade mit [Farben oder linearen Verläufen](../graphics.md) und animiere sie mit [Animationsmethoden](../animation.md#animation-methods) wie `create()`, `write()` und `transform_to(...)`. Um Koordinatengitter und Polylinien mit einer 2D-Abbildungsfunktion zu verzerren, siehe [Verformbare Gitter und Pfade](../charts/functions-and-data.md#deformable-grids-and-paths).
 
-Verwende [Farben und Verläufe](../types/colors.md) für die Füllung und [Animationsmethoden](../animation.md#animation-methods), um Pfade zu bewegen oder einzublenden. Verwende `Box` für rechteckige Elemente, die ebenfalls Layout-Optionen oder abgerundete Ecken benötigen.
+## Bewegungsspuren
+
+`TracedPath(marker, window=850ms)` zeichnet eine direkt ansteuerbare Spur, die dem letzten Zeitraum `window` von `marker.position` folgt (Standard `1s`). Binde `marker` nach der Spur ein, damit er darüber gezeichnet wird:
+
+```ebi-scene
+../scenes/traced_path.ebi
+```
+
+- Zentriere den Marker (`x_align={Align.Center}`, `y_align={Align.Center}`), verwende Punktkoordinaten für `position` und platziere beide Elemente auf oberster Ebene oder gemeinsam in einer `Box` fester Größe mit `absolute` auf dem Marker (halte beide außerhalb reaktiver `sig`-Listen).
+- Erhöhe `samples` (Standard `64`) für engere Kurven und gestalte die Kontur mit `width`, `fill`, `opacity`, `cap` und `join`.
 
 ## Icons
 
-Verwende `Icon`, um aus einem mitgelieferten Icon-Set zu zeichnen. Verwende `fill` oder Verlaufsfunktionen, um die Grafik einschließlich ihrer Konturen einzufärben. Icons sind Vektorpfade und skalieren mit der Szene.
+Verwende `Icon`, um skalierbare Vektorgrafiken aus Ebis mitgelieferten Icon-Katalogen darzustellen, eingefärbt mit `fill` oder [Verlaufs-Utilities](../graphics.md#linear-gradients):
 
 ```ebi-demo-open
 <Box w-240 h-100 rounded-xl bg-dark4 flex-row items-center justify-center gap-20
@@ -32,12 +54,10 @@ Verwende `Icon`, um aus einem mitgelieferten Icon-Set zu zeichnen. Verwende `fil
 </Box>
 ```
 
-| `set` | Grafiksammlung | `variant` |
+| `set` | Katalog | `variant` |
 | --- | --- | --- |
-| `adw` (Standard) | Adwaita und das GNOME Icon Development Kit | `symbolic` |
-| `fluent` | Microsoft Fluent UI System Icons | `regular` (Standard), `filled`, `light` |
-| `material` | Google Material Symbols | `outlined` (Standard), `rounded`, `sharp`, `outlined-filled`, `rounded-filled`, `sharp-filled` |
+| `"adw"` (Standard) | Adwaita und GNOME Icon Development Kit | `"symbolic"` (optionales Suffix `-symbolic` bei `name`) |
+| `"fluent"` | Microsoft Fluent UI System Icons | `"regular"` (Standard), `"filled"`, `"light"` |
+| `"material"` | Google Material Symbols | `"outlined"` (Standard), `"rounded"`, `"sharp"`, `"outlined-filled"`, `"rounded-filled"`, `"sharp-filled"` |
 
-Adwaita-Namen akzeptieren das optionale Suffix `-symbolic`. Fluent und Material verwenden Namen wie `mail`, `arrow_left` und `calendar_month`. Die Verfügbarkeit variiert je nach Icon und Variante. Die API unterstützt pfadbasierte Grafiken und meldet einen Fehler bei Icons, die eingebettete Bilder oder SVG-Effekte erfordern.
-
-Ein Icon verwendet standardmäßig seine Quellgröße. Setze `width` oder `height`, um es proportional zu skalieren. Wenn beides gesetzt ist, wird die Grafik innerhalb des Rahmens zentriert und behält ihr Seitenverhältnis bei. Icons akzeptieren die üblichen Layout- und Animationseigenschaften für Elemente, einschließlich Deckkraft, Rotation und Skalierung. Du kannst auch `Icon("search", set = "material", width = 24pt, fill = Color("blue2"))` aufrufen.
+Setze eine Dimension (`width` oder `height`), um proportional zu skalieren, oder beide, um das Icon unter Beibehaltung des Seitenverhältnisses in diesem Rahmen zu zentrieren. Du kannst auch `Icon("search", set="material", width=24pt, fill=Color("blue2"))` aufrufen.

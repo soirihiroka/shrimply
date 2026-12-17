@@ -1,8 +1,6 @@
 # इमेज और वीडियो
 
-बिटमैप, SVG, या प्रोसीजरल [टेक्सचर](../types/textures.md) प्रदर्शित करने के लिए `<Image>`
-का उपयोग करें, और किसी सीन में वीडियो क्लिप की लेयरिंग करने के लिए `<Video>` का उपयोग करें।
-दोनों गोलाकार क्लिपिंग, `fit` मोड और प्रति-लेयर GPU `Effect` को सपोर्ट करते हैं।
+बिटमैप, SVG, प्रोसीजरल [टेक्सचर](../graphics/textures.md), या [2D पिक्सेल शेडर](../graphics/shaders.md#2d-pixel-shaders) प्रदर्शित करने के लिए `<Image>` का उपयोग करें, और किसी सीन के भीतर वीडियो क्लिप की परतें लगाने के लिए `<Video>` का उपयोग करें। दोनों गोलाकार क्लिपिंग, `fit` मोड और प्रति-लेयर [GPU पिक्सेल `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) का समर्थन करते हैं।
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -39,59 +37,47 @@ animate(outro, to=1.0, duration=650ms, ease="smootherstep")
 wait(300ms)
 ```
 
-[MDN से फूलों की क्लिप](https://github.com/mdn/shared-assets/tree/main/videos) और [Роман Рябенко द्वारा भँवरे की क्लिप, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm)।
+[MDN से फ़्लावर क्लिप](https://github.com/mdn/shared-assets/tree/main/videos) और [Роман Рябенко द्वारा बम्बलबी क्लिप, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm)।
 
 ## इमेज
 
-`src` में एक `Texture`, स्थानीय इमेज पाथ, या HTTPS URL पास करें। `<Image>` उन सभी
-[बिटमैप फ़ॉर्मैट को सपोर्ट करता है जिन्हें `Texture` डिकोड करता है](../types/textures.md#creating-and-loading-textures),
-साथ ही SVG पाथ और URL को भी सपोर्ट करता है।
+`src` में `Texture`, `ShaderTexture(...)`, `.ebi` फ़ाइल के सापेक्ष पथ, या HTTPS URL पास करें। `<Image>` SVG फ़ाइलों और URL के साथ-साथ [`Texture` द्वारा डीकोड किए जाने वाले सभी बिटमैप फ़ॉर्मेट](../graphics/textures.md#creating-and-loading-textures) स्वीकार करता है।
 
-- आस्पेक्ट रेशियो बनाए रखने के लिए एक आयाम (`width` या `height`) सेट करें, या केंद्रित क्रॉप
-  के लिए दोनों आयामों के साथ `fit="cover"` सेट करें।
-- राउंडिंग (`radius`, `rounded-lg`, `rounded-full`) स्वयं इमेज को क्लिप करती है, जिसमें
-  टेक्सचर और SVG भी शामिल हैं।
+- आस्पेक्ट रेशियो बनाए रखने के लिए `width` या `height` में से कोई एक सेट करें, या केंद्रित क्रॉप के लिए `fit="cover"` के साथ दोनों सेट करें।
+- कोनों की गोलाई (`radius`, `rounded-lg`, `rounded-full`) टेक्सचर, बिटमैप और SVG सभी को समान रूप से क्लिप करती है।
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-प्रदर्शित करने से पहले पिक्सेल को सीधे प्रोसेस करने के लिए, कोई [Texture](../types/textures.md)
-लोड या क्रिएट करें, या किसी [GPU फ़ंक्शन](../functions.md#gpu-functions) से प्रोसीजरल
-टेक्सचर रेंडर करें।
+### SVG के एक हिस्से को एनिमेट करें
+
+केवल उसी सबट्री को रेंडर करने के लिए `part="needle"` और बाक़ी सब कुछ रेंडर करने के लिए `exclude="needle"` का उपयोग करके किसी ड्रॉ करने योग्य SVG एलिमेंट या ग्रुप `id` (`#` के बिना) को लक्षित करें। दोनों लेयर SVG के viewBox, पैरेंट ट्रांसफ़ॉर्म, मास्क और क्लिप को सुरक्षित रखती हैं और इमेज फ़्रेम के केंद्र के चारों ओर घूमती हैं (जैसा कि इस [डायल SVG](../../img/ebi-dial.svg) में है):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+प्रत्येक `<Image>` मुख्य ड्रॉइंग ट्री में अधिकतम एक अद्वितीय `id` चुनता है (`<defs>` के भीतर के ID या अनुपस्थित/डुप्लिकेट ID तैयारी के समय विफल हो जाते हैं)।
 
 ## वीडियो
 
-`<Video>` क्लिप तब चलना शुरू होती है जब उसकी लेयर दिखाई देती है।
+`<Video>` लेयर टाइमलाइन पर माउंट होते ही चलना शुरू हो जाती है:
 
-- `offset` सोर्स में शुरुआती टाइमस्टैम्प चुनता है।
+- `offset` स्रोत मीडिया में प्रारंभिक टाइमस्टैम्प चुनता है।
 - `rate` प्लेबैक गति को स्केल करता है (`1` सामान्य गति है, `0.5` आधी गति है)।
-- `loop=true` क्लिप को दोहराता है; लूपिंग बंद होने पर, शेष लेयर के दौरान अंतिम फ़्रेम रुका
-  रहता है।
-- `Video` केवल वीडियो फ़्रेम रेंडर करता है—Shrimply में ऑडियो अलग से जोड़ें।
-- स्थानीय क्लिप्स के लिए `.ebi` फ़ाइल के सापेक्ष पाथ का उपयोग करें। ब्राउज़र में रिमोट
-  क्लिप्स के लिए एक सीकेबल HTTPS URL आवश्यक है जिसमें CORS सक्षम हो और `Content-Range`
-  उपलब्ध कराया गया हो।
+- `loop=true` लगातार दोहराता है; `false` होने पर अंतिम फ़्रेम रुका रहता है।
+- `<Video>` केवल विज़ुअल फ़्रेम रेंडर करता है; साउंडट्रैक ऑडियो को Shrimply में एक ऑडियो ट्रैक पर रखें।
+- ब्राउज़र में रिमोट क्लिप के लिए CORS सक्षम और `Content-Range` एक्सपोज़्ड के साथ एक सीकेबल HTTPS URL आवश्यक है।
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## GPU इफेक्ट्स
-
-`effects` किसी `Image`, `Video`, या `Material`-आधारित `Box` के रेंडर होने के बाद क्रम से
-GPU पिक्सेल इफेक्ट्स की एक सूची चलाता है। डेप्थ ऑर्डरिंग बनाए रखने के लिए पिक्सेल इफेक्ट्स को
-पूरी [`Scene3D`](scene-3d.md) लेयर पर लागू करें।
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-उपलब्ध इफेक्ट्स में `Effect.color_correction` (स्टॉप्स में `exposure`, कोण के रूप में
-`hue`, और डिफ़ॉल्ट रूप से `1` मान वाले `gamma`/`saturation`/`value`), `invert`,
-`posterize`, `duotone`, `threshold`, और `channel_mixer` शामिल हैं।

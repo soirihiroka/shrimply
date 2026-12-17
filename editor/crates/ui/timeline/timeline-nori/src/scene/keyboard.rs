@@ -13,6 +13,8 @@ pub enum TimelineCommand {
     Duplicate,
     SelectAll,
     Deselect,
+    SelectForward,
+    ToggleEnabled,
     PreviousEdit,
     NextEdit,
     ClipStart,
@@ -40,7 +42,27 @@ impl Scene {
         &mut self,
         action: TimelineCommand,
     ) -> Result<Option<ContextMenuRequest>, String> {
-        self.pointer_cancelled();
+        let keep_seek = self.view.drag_mode == DragMode::Seek
+            && !matches!(
+                action,
+                TimelineCommand::RippleCut
+                    | TimelineCommand::RippleTrim
+                    | TimelineCommand::RippleTrimEnd
+                    | TimelineCommand::PreviousEdit
+                    | TimelineCommand::NextEdit
+                    | TimelineCommand::ClipStart
+                    | TimelineCommand::ClipEnd
+                    | TimelineCommand::Context(
+                        ContextMenuAction::OpenSequence | ContextMenuAction::FoldSequence
+                    )
+            );
+        if keep_seek {
+            if let Some(time) = self.pending.seek.take() {
+                player_state::seek_time(&self.player, time);
+            }
+        } else {
+            self.pointer_cancelled();
+        }
         let action = if action == TimelineCommand::ToggleTool {
             TimelineCommand::Tool(match self.preferences.tools.get().cursor {
                 CursorTool::Pointer => TimelineTool::Cut,
@@ -95,18 +117,40 @@ impl Scene {
             }
             TimelineCommand::Context(command) => {
                 self.context.track = self.context.tracks.first().cloned();
-                return self.dispatch_context_action(command);
+                let request = self.dispatch_context_action(command)?;
+                if matches!(
+                    request,
+                    Some(
+                        ContextMenuRequest::CreateSequence
+                            | ContextMenuRequest::AdjustClipSpeed
+                            | ContextMenuRequest::DeleteTracks { .. }
+                    )
+                ) {
+                    self.pointer_cancelled();
+                }
+                return Ok(request);
             }
             TimelineCommand::Duplicate => {
                 self.duplicate_selection()?;
                 return Ok(None);
             }
-            TimelineCommand::SelectAll | TimelineCommand::Deselect => {
+            TimelineCommand::SelectAll
+            | TimelineCommand::Deselect
+            | TimelineCommand::SelectForward => {
                 let project = self.project.borrow();
-                let selected = if action == TimelineCommand::SelectAll {
-                    scope.items(&project)
-                } else {
-                    Vec::new()
+                let selected = match action {
+                    TimelineCommand::SelectAll => scope.items(&project),
+                    TimelineCommand::Deselect => Vec::new(),
+                    TimelineCommand::SelectForward => scope
+                        .items(&project)
+                        .into_iter()
+                        .filter(|a| {
+                            project
+                                .timeline_item_times(a)
+                                .is_some_and(|(start, _)| start >= position)
+                        })
+                        .collect(),
+                    _ => unreachable!(),
                 };
                 let focus = selected.first().cloned();
                 selection_state::set_selected_gap(&self.selection, None);
@@ -220,6 +264,7 @@ impl Scene {
                         .map(|t| t.items().count())
                         .sum();
                     if clip_count > 0 {
+                        self.pointer_cancelled();
                         return Ok(Some(ContextMenuRequest::DeleteTracks { clip_count }));
                     }
                     let tracks = self.context.tracks.clone();
@@ -227,8 +272,50 @@ impl Scene {
                     selection_state::set_selected_gap(&self.selection, None);
                     return Ok(None);
                 }
-                edited.prune_folded_sequences();
                 ("delete-timeline-selection", Vec::<ItemAddress>::new())
+            }
+            TimelineCommand::ToggleEnabled => {
+                use shrimply_property_model::timeline_value::{TimelineBase, TimelineBool};
+                let mut toggleable = Vec::new();
+                let mut any_disabled = false;
+                for address in &self.context.selected {
+                    match edited.item(address) {
+                        Some(project::ItemRef::Audio(item)) => {
+                            any_disabled |= !item.enabled;
+                            toggleable.push(address.clone());
+                        }
+                        Some(project::ItemRef::Video(item))
+                            if !item
+                                .visibility
+                                .expression
+                                .as_ref()
+                                .is_some_and(|e| e.enabled) =>
+                        {
+                            if let TimelineBase::Const(visible) = item.visibility.base {
+                                any_disabled |= !visible.get();
+                                toggleable.push(address.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if toggleable.is_empty() {
+                    return Ok(None);
+                }
+                let enable = any_disabled;
+                for address in &toggleable {
+                    match edited.item_mut(address) {
+                        Some(project::ItemMut::Audio(item)) => item.enabled = enable,
+                        Some(project::ItemMut::Video(item)) => {
+                            item.visibility.base = TimelineBase::Const(TimelineBool::from(enable));
+                        }
+                        _ => {}
+                    }
+                }
+                (
+                    "toggle-timeline-items-enabled",
+                    self.context.selected.clone(),
+                )
             }
             _ => unreachable!("non-editing commands handled above"),
         };
@@ -242,12 +329,7 @@ impl Scene {
 
     pub fn track_deletion(&self) -> TrackDeletion {
         TrackDeletion {
-            tracks: self
-                .context
-                .folded_track
-                .clone()
-                .map(|t| vec![t])
-                .unwrap_or_else(|| self.context.tracks.clone()),
+            tracks: self.context.tracks.clone(),
         }
     }
 
@@ -267,7 +349,7 @@ impl Scene {
         let project = self.project.borrow();
         let minimum = min_seconds_per_pixel(frame_step_seconds(&project));
         if matches!(action, TimelineCommand::Zoom | TimelineCommand::Fit) {
-            let duration = folded_sequence::expanded_timeline_end(&project)
+            let duration = timeline_end(&project)
                 .max(player.duration)
                 .max(Time::from_seconds(1));
             crate::math::zoom_timeline(

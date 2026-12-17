@@ -1,16 +1,14 @@
 # Phần tử
 
-Phần tử là các thành phần trực quan cơ bản tạo nên một cảnh Ebi (`Element`). Bạn
-có thể khởi tạo chúng bằng [cú pháp thẻ XML](syntax.md#xml-tag-syntax) hoặc lời
-gọi hàm thông thường, kết hợp chúng bên trong `Box`, ràng buộc thuộc tính với
-[biến và tín hiệu](variables.md), và lập lịch chuyển động bằng
-[Animation](animation.md).
+Các phần tử trực quan có thể được gọi như hàm hoặc [thẻ XML](syntax.md#xml-tag-syntax),
+ràng buộc với [tín hiệu](variables.md) và lập lịch bằng [Hoạt ảnh](animation.md).
 
-- [Box và Bố cục](elements/box.md) — vùng chứa flex, định kích thước, căn chỉnh, vật liệu bề mặt và cuộn
-- [Văn bản](elements/text.md) — văn bản có kiểu dáng, quy tắc xuống dòng, phông chữ và độ đậm
-- [Hình khối và Biểu tượng](elements/shapes.md) — `Path` và các bộ `Icon` vector tích hợp sẵn
-- [Hình ảnh và Video](elements/media.md) — `<Image>`, `<Video>` và các `Effect` GPU theo từng lớp
-- [Mã nguồn](code.md) — khối mã tô sáng cú pháp kèm so sánh thay đổi (diff), vùng chọn và thu gọn phạm vi
-- [Tex](elements/tex.md) — sắp chữ toán học RaTeX/KaTeX và hoạt ảnh theo từng phân đoạn
-- [Biểu đồ](elements/charts.md) — hệ trục 2D/3D, đường cong, biểu đồ phân tán, phân phối và trường dòng chảy/vector
-- [Scene3D](elements/scene-3d.md) — khối đặc 3D, lưới 3D, phép biến đổi và máy quay
+- [Hình khối và Biểu tượng](elements/shapes.md): đường thẳng và cung tròn `Path`, vệt nét vẽ từng phần, vệt chuyển động `TracedPath` và các danh mục `Icon` tích hợp sẵn.
+- [Hình ảnh và Video](elements/media.md): ảnh bitmap, SVG và texture `<Image>`, các lớp SVG chọn lọc `part`/`exclude` và đoạn `<Video>`.
+- [Cảnh 2D và 3D](elements/scenes.md): `Scene2D` / `Camera2D` và `Scene3D` / `Camera3D`, khối đặc và lưới 3D, cùng phép chiếu nhãn sang không gian màn hình.
+
+Hướng dẫn liên quan:
+
+- [Box và Bố cục](layout.md): vùng chứa flex, tiện ích kiểu dáng, cuộn, phần gắn kết, [Văn bản và Phông chữ](layout/text.md), [Mã nguồn](code.md) và [Toán học (TeX)](layout/tex.md).
+- [Màu sắc và Chuyển sắc](graphics.md): không gian màu, chuyển sắc, [Vật liệu và Hiệu ứng](graphics/materials-and-effects.md), [Texture](graphics/textures.md) và [GPU Shader](graphics/shaders.md).
+- [Biểu đồ và Đồ thị](charts.md): hệ trục 2D và 3D, đồ thị hàm số, phân phối, bản đồ nhiệt và trường vector hoặc đường dòng.

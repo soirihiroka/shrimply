@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-목표 레벨을 변경하여 원의 확대/축소, 사각형의 회전, 진행률 미터가 함께
-업데이트되는 모습을 확인해 보세요.
 
 ## 바인딩 및 반응성
 
@@ -61,8 +59,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-위에서 제목, 강조 색상 또는 불투명도를 변경하여 레코드가 업데이트되는 모습을 확인하세요.
-**초기화**를 누르면 기본값으로 복원됩니다.
 
 ### 범위 제한 숫자 및 단위 타입
 
@@ -81,11 +77,13 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 
 - 기본 키는 `relative/file.ebi::variable_name`(및 `style.fill`과 같은 중첩 필드 경로)입니다.
   변수 이름이 바뀌어도 저장된 재정의 값이 유지되도록 하려면 명시적인 `key="..."`를 설정하세요. 중복 키는 실패합니다.
-- `reflect`는 모듈 최상위에서 한 번만 실행합니다. `sig` 선언의 오른쪽에는 이 호출만 두고 계산은 별도의 신호에서 처리합니다.
+- `reflect`는 헬퍼 함수, 반복문, 분기 밖의 모듈 범위에서 한 번만 실행되어야 합니다. `sig` 선언에서는 전체 초기화 식이어야 하며, 계산은 별도의 시그널에 작성하세요.
 
 ### 클립 간 값 공유
 
-`let`에 `reflect`를 사용하면 편집 가능한 상수가 생깁니다. `sig`를 사용하면 소스도 연결할 수 있습니다. 최상위 선언 앞에 `export`를 붙이면 다른 클립과 값을 공유할 수 있습니다.
+Shrimply에서 `let gain = reflect(100)`은 클립에 편집 가능한 상수를 제공합니다. 입력이 외부 연결도 받을 수 있어야 한다면 `sig level = reflect(0.25)`를 사용하세요. 값을 재정의하거나 소스를 연결하기 전까지는 기본값이 로컬 값으로 사용됩니다.
+
+최상위 `let` 또는 `sig` 앞에 `export`를 붙이면 다른 클립에 그 값을 공개할 수 있습니다. 예를 들어, 다음 씬은 변화하는 숫자와 편집 가능한 색상을 내보냅니다.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -95,4 +93,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-**Signals**에서 같은 시퀀스의 호환되는 소스를 선택합니다. 순환하는 연결은 목록에 표시되지 않습니다. **Local**을 선택하면 로컬 값으로 돌아갑니다.
+받는 클립의 **Signals** 인스펙터에서 입력의 **source** 메뉴를 열어 호환되는 내보내기를 선택하세요. 이 메뉴에는 같은 시퀀스의 씬과 [속성 표현식](expressions.md)이 표시되며 순환 참조를 만드는 연결은 제외됩니다. Shrimply는 소스 클립 자체의 시계를 사용해 현재 시퀀스 시점에서 소스를 샘플링합니다. 연결을 끊고 로컬 값을 복원하려면 **Local**을 선택하세요. 누락된 내보내기는 연결을 끊거나 대체 대상을 선택할 때까지 **Unavailable**로 표시됩니다.

@@ -8,7 +8,7 @@ pub(crate) use crate::selection::select_item_in_context;
 use crate::track_controls::select_track;
 use actions::*;
 use nori::input::PointerDrag;
-use scrolling::handle_scroll;
+use scrolling::{handle_scroll, is_zoom_scroll};
 
 pub fn content_y(view: TimelineViewState, y: f64) -> f64 {
     y.max(RULER_HEIGHT) + view.scroll_y
@@ -141,7 +141,7 @@ pub(super) fn on_scroll(
     let Some((viewport, frame_step_seconds)) = active_viewport(runtime) else {
         return;
     };
-    if unit == ScrollUnit::Line && !input.modifiers.primary() {
+    if unit == ScrollUnit::Line && !is_zoom_scroll(input, unit) {
         let point = input.sample.position;
         let (horizontal, vertical) = runtime.scrollbars_for(viewport);
         if vertical.is_some_and(|bar| {
@@ -173,7 +173,7 @@ pub(super) fn on_scroll(
     }
     runtime.cancel_scrollbars();
     if runtime.scroll.elastic() {
-        if !(input.modifiers.primary() && unit == ScrollUnit::Line) && !runtime.pointer.any_down() {
+        if !is_zoom_scroll(input, unit) && !runtime.pointer.any_down() {
             runtime
                 .scroll
                 .pan(&mut runtime.view, viewport, delta, source);
@@ -234,7 +234,7 @@ pub(super) fn on_press(runtime: &mut Scene) {
             begin_pointer_action(drag, &project, runtime, viewport);
             if matches!(
                 runtime.view.drag_mode,
-                DragMode::Item | DragMode::ResizeItem
+                DragMode::Item | DragMode::ResizeItem | DragMode::Seek
             ) {
                 runtime.update_snapping(&project, playhead);
             }

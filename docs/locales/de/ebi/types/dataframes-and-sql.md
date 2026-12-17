@@ -3,7 +3,7 @@
 Mit Ebi kannst du typisierte Listen von Records entweder mit
 `DataFrame`-Spaltenoperationen oder mit eingebettetem SQL über `query<T>`
 transformieren. Beide liefern typisierte Daten, die direkt für
-[Diagramme](../elements/charts.md) bereitstehen.
+[Diagramme und Plots](../charts.md) bereitstehen.
 
 ## DataFrames
 
@@ -20,7 +20,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Ändere **Minimale Frames**, um den Schwellenwert anzupassen. Rufe
+Rufe
 `.to_list()` auf, wenn du Zeilen oder eine Spalte wieder als typisierte `List`
 benötigst.
 
@@ -63,7 +63,7 @@ query<Caption>(
 )
 ```
 
-Ändere **Minimale Wörter**, um die Ergebniszeilen zu filtern. Verwende `{value}`
+Verwende `{value}`
 innerhalb des SQL-Strings, um Parameter sicher zu binden, oder `SqlIdent(name)`,
 um einen dynamischen Bezeichner zu quoten. `query<Caption>` prüft, ob die
 zurückgegebenen Spalten zu `Caption` passen. Verwende `Option<T>` für

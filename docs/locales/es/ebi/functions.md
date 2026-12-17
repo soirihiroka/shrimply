@@ -75,7 +75,7 @@ let values = [1, 2, 3].map(operations.shift)
 values
 ```
 
-Los argumentos vinculados normales se muestrean cuando se crea la función parcial, mientras que los parámetros `sig` vinculados permanecen en vivo. Las funciones parciales pueden pasarse como argumentos, devolverse, almacenarse en registros o listas, o pasarse a [funciones de GPU](#gpu-functions).
+Los argumentos vinculados normales se muestrean cuando se crea la función parcial, mientras que los parámetros `sig` vinculados permanecen en vivo. Las funciones parciales pueden pasarse como argumentos, devolverse, almacenarse en registros o listas, o pasarse a [Shaders de GPU](graphics/shaders.md).
 
 ## Cláusulas de función con guardas
 
@@ -105,81 +105,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 Escribe comentarios de documentación separados encima de las cláusulas de sobrecarga para describir cada cláusula.
-
-## Funciones de GPU
-
-Una función de Ebi que recibe `ctx: ShaderContext` y devuelve un `Color` puede ejecutarse en la GPU por téxel mediante `ShaderTexture` o `Material.shader`. Usa la [aplicación parcial](#partial-application) para vincular uniformes y parámetros `sig` en vivo por nombre:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` y subconjunto compatible
-
-- `ctx.u`, `ctx.v` y `ctx.uv` proporcionan coordenadas normalizadas desde la esquina superior izquierda.
-- `ctx.resolution` devuelve el tamaño de la textura en píxeles, `ctx.aspect` es el ancho dividido por el alto y `ctx.dpi` indica los PPP del visor.
-- Los argumentos vinculados mantienen la comprobación de tipos; los parámetros `sig` vinculados se muestrean en cada fotograma y actualizan la textura de GPU automáticamente.
-- Omite `size` en `ShaderTexture` para coincidir con las dimensiones en píxeles del fotograma de `Image`, o pasa `size` para una [textura](types/textures.md) de resolución fija.
-- Tipos de entrada vinculados compatibles: `Number` sin unidades, `Bool`, `Color` y listas numéricas de tamaño fijo.
-- Construcciones de cuerpo compatibles: aritmética, comparaciones, `let`, `if`, `return`, indexación de listas con constantes, `Rgb`, `Color` literal, lecturas de canales RGB, funciones matemáticas compatibles y llamadas directas a funciones auxiliares puras. La evaluación en GPU usa flotantes de 32 bits; devuelve canales de color finitos y normalizados.
-
-### Matemáticas en CPU y GPU
-
-El código normal de Ebi y los shaders de textura, material, vértices y fragmentos comparten operaciones escalares y vectoriales. Las operaciones escalares incluyen `fract`, `lerp`, `smoothstep`, `clamp` y trigonometría. Las operaciones vectoriales incluyen `dot`, `norm`, `normalize` y `cross`. Usa listas de longitud fija de dos a cuatro números para vectores de shader y de tres números para `cross`. Normalizar un vector cero devuelve cero.
-
-Ambas funciones de ruido de gradiente toman un `List<Number, 2>` de dos elementos y devuelven `[value, dx, dy]`, donde `dx` y `dy` son las derivadas parciales analíticas respecto a las coordenadas de entrada. Úsalas en código normal de Ebi y en shaders de vértices y fragmentos de malla.
-
-| Función | Retícula e interpolación |
-| --- | --- |
-| `perlin_noise([x, y])` | Ruido Perlin mejorado con interpolación quíntica en una retícula cuadrada. |
-| `simplex_noise([x, y])` | Ruido de gradiente Simplex con atenuación radial en una retícula triangular. |
-
-### Exportar WGSL
-
-`shader_wgsl(shader = ripple_shader)` devuelve el código fuente de cómputo WGSL generado sin ejecutar una pasada de GPU. Un host WebGPU vincula una textura de almacenamiento RGBA8 en el grupo 0, enlace 0, y realiza el despacho en grupos de trabajo de 8×8. El enlace 1 es un búfer empaquetado de solo lectura de flotantes de 32 bits que comienza con los PPP seguidos de los argumentos vinculados en los desplazamientos indicados en el código fuente generado (`Bool` usa 0/1; `Color` usa canales sRGBA rectos).

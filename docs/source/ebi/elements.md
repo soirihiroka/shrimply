@@ -1,16 +1,14 @@
 # Elements
 
-Elements are the visual building blocks of an Ebi scene (`Element`). You can
-instantiate them with [XML tag syntax](syntax.md#xml-tag-syntax) or regular
-function calls, compose them inside a `Box`, bind attributes to
-[variables and signals](variables.md), and schedule motion with
-[Animation](animation.md).
+Visual elements can be called as functions or [XML tags](syntax.md#xml-tag-syntax),
+bound to [signals](variables.md), and scheduled with [Animation](animation.md).
 
-- [Box and Layout](elements/box.md) — flex containers, sizing, alignment, surface materials, and scrolling
-- [Text](elements/text.md) — styled text, wrapping rules, fonts, and weights
-- [Shapes and Icons](elements/shapes.md) — `Path` and bundled vector `Icon` sets
-- [Image and Video](elements/media.md) — `<Image>`, `<Video>`, and per-layer GPU `Effect`s
-- [Code](code.md) — syntax-highlighted source blocks with diffs, selections, and scope folding
-- [Tex](elements/tex.md) — RaTeX/KaTeX math typesetting and fragment animation
-- [Charts](elements/charts.md) — 2D/3D axes, curves, scatter plots, distributions, and flow/vector fields
-- [Scene3D](elements/scene-3d.md) — 3D solids, meshes, transforms, and cameras
+- [Shapes and Icons](elements/shapes.md): `Path` lines and arcs, partial stroke trails, `TracedPath` motion trails, and bundled `Icon` catalogs.
+- [Image and Video](elements/media.md): `<Image>` bitmaps, SVGs, and textures, selective SVG `part`/`exclude` layers, and `<Video>` clips.
+- [2D and 3D Scenes](elements/scenes.md): `Scene2D` / `Camera2D` and `Scene3D` / `Camera3D`, 3D solids and meshes, and screen-space label projection.
+
+Related guides:
+
+- [Box and Layout](layout.md): flex containers, style utilities, scrolling, attachments, [Text and Fonts](layout/text.md), [Code](code.md), and [Math (TeX)](layout/tex.md).
+- [Colors and Gradients](graphics.md): color spaces, gradients, [Materials and Effects](graphics/materials-and-effects.md), [Textures](graphics/textures.md), and [GPU Shaders](graphics/shaders.md).
+- [Charts and Plots](charts.md): 2D and 3D axes, function plots, distributions, heatmaps, and vector or streamline fields.

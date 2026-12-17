@@ -5,7 +5,7 @@ dışa aktarımını (`.xml`, `xmeml` kökü) açın. XML için Premiere Pro'da 
 seçin ve **Dosya → Dışa Aktar → Final Cut Pro XML** yolunu izleyin (bkz.
 [Adobe'nin XML dışa aktarma kılavuzu](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)).
 DaVinci Resolve dahil diğer düzenleyicilerden alınan eski `xmeml` dışa
-aktarımları da aynı içe aktarıcıyı kullanır. MKV ve WebM işleme hakkında bilgi
+aktarımları da aynı dönüştürme kurallarını izler. MKV ve WebM işleme hakkında bilgi
 için [İçe Aktar](../import.md#media-handling-on-import) bölümüne bakın.
 
 Aşağıdaki tablodan yalnızca **Destekleniyor** ve **Yaklaşık** satırları

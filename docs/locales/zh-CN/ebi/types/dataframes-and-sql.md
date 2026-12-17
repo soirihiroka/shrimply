@@ -1,6 +1,6 @@
 # DataFrame 与 SQL
 
-Ebi 允许你使用 `DataFrame` 列操作或通过 `query<T>` 嵌入 SQL 来转换带类型的记录列表。两者都会生成可直接用于[图表](../elements/charts.md)的带类型数据。
+Ebi 允许你使用 `DataFrame` 列操作或通过 `query<T>` 嵌入 SQL 来转换带类型的记录列表。两者都会生成可直接用于[图表与绘图](../charts.md)的带类型数据。
 
 ## DataFrame
 
@@ -17,7 +17,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-更改**最小帧数**以调整阈值。当你需要将行或某列作为带类型的 `List` 取回时，请调用 `.to_list()`。
+当你需要将行或某列作为带类型的 `List` 取回时，请调用 `.to_list()`。
 
 ### 行与列操作
 
@@ -55,4 +55,4 @@ query<Caption>(
 )
 ```
 
-更改**最小词数**以过滤结果行。在 SQL 字符串中使用 `{value}` 安全地绑定参数，或使用 `SqlIdent(name)` 引用动态标识符。`query<Caption>` 会验证返回的列是否与 `Caption` 匹配。对于可空列请使用 `Option<T>`，并在行顺序重要时使用 `ORDER BY`。
+在 SQL 字符串中使用 `{value}` 安全地绑定参数，或使用 `SqlIdent(name)` 引用动态标识符。`query<Caption>` 会验证返回的列是否与 `Caption` 匹配。对于可空列请使用 `Option<T>`，并在行顺序重要时使用 `ORDER BY`。

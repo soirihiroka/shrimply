@@ -11,6 +11,7 @@ type Page = {
   id: string;
   title: string;
   html?: string;
+  fallback?: boolean;
   searchIndex?: string;
   headings: Heading[];
   pages: ReadonlyMap<string, { title: string }>;
@@ -358,7 +359,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
             <span class="bento-playhead"></span>
           </div>
         </div>`,
-      links: [{ href: docs("project-server/index.html"), label: t.sections.projectServer }],
+      links: [{ href: docs("servers/project-server.html"), label: t.sections.projectServer }],
     },
     {
       id: "raw",
@@ -420,7 +421,9 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
         { icon: cliIcon, name: t.landing.aiCli },
       ]),
       links: [
-        { href: docs("compute-server/index.html"), label: t.sections.computeServer },
+        { href: docs("editor/integrations/local-ai.html"), label: t.landing.localAi },
+        { href: docs("editor/integrations/google-ai.html"), label: "Google AI" },
+        { href: docs("servers/compute-server.html"), label: t.sections.computeServer },
         { href: docs("editor/integrations/copilot.html"), label: "GitHub Copilot" },
       ],
     },
@@ -513,7 +516,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
   });
 }
 
-function Layout({ locale, id, title, html, headings, pages, searchIndex, previous, next }: Page) {
+function Layout({ locale, id, title, html, fallback, headings, pages, searchIndex, previous, next }: Page) {
   const t = messages[locale];
   const home = id === "index";
   const search = id === "search";
@@ -523,12 +526,13 @@ function Layout({ locale, id, title, html, headings, pages, searchIndex, previou
   const docsUrl = (path: string) => posix.relative(posix.dirname(id), path);
   const pageUrl = (page: string) => attr(docsUrl(page + ".html"));
   const localeUrl = (code: LocaleCode) => posix.relative(pageDir, localePrefix(code) + id + ".html");
-  const editUrl = locale === defaultLocale
+  const editUrl = locale === defaultLocale || fallback
     ? `${repository}/edit/main/docs/source/${encodeURI(id)}.md`
     : `${repository}/edit/main/docs/locales/${locale}/${encodeURI(id)}.md`;
   const pageTitle = (page: string) => escape(page === "index" ? t.home : pages.get(page)!.title);
   const link = (page: string) => {
-    const label = page.endsWith("/install") ? escape(t.installation)
+    const label = page === "servers/index" ? escape(t.landing.overview)
+      : page.endsWith("/install") ? escape(t.installation)
       : page.endsWith("/development") ? escape(t.development)
       : pageTitle(page);
     return template`<a href="${pageUrl(page)}"${id === page ? ' aria-current="page"' : ""}>${label}</a>`;

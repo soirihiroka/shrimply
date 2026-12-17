@@ -10,8 +10,8 @@ use crate::view::TransitionDrag;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Icon(pub &'static str);
 
-const ITEM_ICON_SIZE: f32 = 16.0;
-const ITEM_ICON_PADDING: f32 = 6.0;
+pub(super) const ITEM_ICON_SIZE: f32 = 16.0;
+pub(super) const ITEM_ICON_PADDING: f32 = 6.0;
 
 pub fn draw_framed_rect(painter: &Painter, bounds: Rect, radius: f32, fill: Color, stroke: Stroke) {
     painter.rect_filled(bounds, radius, fill);

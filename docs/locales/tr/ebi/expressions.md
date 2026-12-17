@@ -31,9 +31,9 @@ Bir değer seçmek için `condition ? yes : no` kullanın; yalnızca seçilen da
 t < 1 ? 0 : 100
 ```
 
-Özellik ifadeleri matematiği, listeleri, tür belirtilmiş işlevleri ve yerel değişkenleri destekler. [Ebi sahneleri](elements.md) yazarken sahne oluşturma, animasyon zamanlama, kaynak okuma ve içe aktarma kullanılabilir.
+Özellik ifadeleri matematiği, listeleri, tür belirtilmiş işlevleri, yerel değişkenleri ve [paylaşılan değerleri](variables.md#sharing-values-between-clips) destekler. Sahne oluşturma, animasyon zamanlama, kaynak okuma ve içe aktarma işlemleri bir [Ebi sahnesi](elements.md) gerektirir.
 
-Bu ifadeyi **Position** için kullanın. **[Signals](variables.md#sharing-values-between-clips)** bölümünde **Level source** olarak `wave` seçin ve **Gain** ile mesafeyi ayarlayın. Diğer klipler `offset` değerini kullanabilir.
+Örneğin bu ifadeyi **Position** üzerine koyun. **Signals** altında **Gain** değerini istediğiniz mesafeye ayarlayın ve **Level source** için `wave` gibi sayısal bir dışa aktarım seçin. Yerel varsayılanlarla klip 25 piksel sağa hareket eder. Diğer ifadeler ve sahneler `offset` değerini kaynak olarak kullanabilir.
 
 ```ebi
 sig level = reflect(0.25)
@@ -41,6 +41,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+Anahtar kareli bir sayısal özelliği değiştirmeden paylaşmak için ilk satıra `export sig amount = value`, son satıra ise `value` yazın.
 
 ## Özellik değerleri
 

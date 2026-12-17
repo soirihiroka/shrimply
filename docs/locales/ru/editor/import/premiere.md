@@ -4,8 +4,8 @@
 (`.xml`, корневой элемент `xmeml`). Для экспорта в XML выберите последовательность в Premiere Pro и нажмите
 **Файл → Экспорт → Final Cut Pro XML** (см.
 [руководство Adobe по экспорту в XML](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)).
-Устаревшие файлы `xmeml`, экспортированные из других редакторов, включая DaVinci Resolve, используют тот же
-импортер. Подробности об обработке MKV и WebM см. в разделе [Импорт](../import.md#media-handling-on-import).
+Для устаревших файлов `xmeml`, экспортированных из других редакторов, включая DaVinci Resolve, действуют те же
+правила преобразования. Подробности об обработке MKV и WebM см. в разделе [Импорт](../import.md#media-handling-on-import).
 
 Конвертируются только строки со статусом **Поддерживается** и **Приблизительно** ниже; всё
 остальное пропускается.

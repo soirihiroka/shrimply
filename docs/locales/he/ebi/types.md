@@ -7,11 +7,10 @@
 
 ממשקי API מפורטים עבור טיפוסים מורכבים וטיפוסי תחום:
 
-- [אוספים](types/collections.md) — `List<T, N>`, חיתוך (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` ו-`OrderedDict`
-- [DataFrames ו-SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` ושאילתות SQL מוקלדות מסוג `query<T>`
-- [צבעים](types/colors.md) — מרחבי צבע, ערבוב, התאמות תפיסתיות והמרות
-- [עקומות](types/curves.md) — עקומות מבוססות פריימי מפתח ומסלולים גאומטריים
-- [טקסטורות](types/textures.md) — יצירת `Texture`, מסננים, מסכות והרכבה
+- [אוספים](types/collections.md): `List<T, N>`, חיתוך (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` ו-`OrderedDict`
+- [DataFrames ו-SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` ושאילתות SQL מוקלדות מסוג `query<T>`
+- [עקומות](types/curves.md): עקומות מבוססות פריימי מפתח ומסלולים גאומטריים
+- [צבעים ומעברי צבע](graphics.md) ו[טקסטורות](graphics/textures.md): מרחבי צבע, מעברי צבע ומאגרי פיקסלים דו-ממדיים
 
 ## מספרים, יחידות ומתמטיקה מדויקת
 

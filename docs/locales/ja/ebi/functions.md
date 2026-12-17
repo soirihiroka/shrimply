@@ -75,7 +75,7 @@ let values = [1, 2, 3].map(operations.shift)
 values
 ```
 
-通常の束縛引数は部分関数の作成時にサンプリングされますが、束縛された `sig` 引数はライブのまま維持されます。部分関数は引数として渡したり、返したり、レコードやリストに格納したり、[GPU 関数](#gpu-functions) に渡したりできます。
+通常の束縛引数は部分関数の作成時にサンプリングされますが、束縛された `sig` 引数はライブのまま維持されます。部分関数は引数として渡したり、返したり、レコードやリストに格納したり、[GPU シェーダー](graphics/shaders.md) に渡したりできます。
 
 ## ガード付き関数節
 
@@ -105,81 +105,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 オーバーロードされた節ごとに説明を記述する場合は、それぞれの節の直上に個別のドキュメントコメントを書きます。
-
-## GPU 関数
-
-`ctx: ShaderContext` を受け取り `Color` を返す Ebi 関数は、`ShaderTexture` または `Material.shader` を通じて GPU 上でテクセル単位で実行できます。ユニフォーム変数やライブ `sig` 引数を名前で束縛するには、[部分適用](#partial-application) を使用します。
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` とサポートされるサブセット
-
-- `ctx.u`、`ctx.v`、`ctx.uv` は、左上を基準とした正規化座標を返します。
-- `ctx.resolution` はテクスチャのピクセルサイズ、`ctx.aspect` は幅を高さで割った値、`ctx.dpi` はビューポートの DPI を返します。
-- 束縛された引数は型チェックされたままになり、束縛された `sig` 引数はフレームごとにサンプリングされて GPU テクスチャを自動的に更新します。
-- `ShaderTexture` で `size` を省略すると `Image` フレームのピクセル寸法に一致し、`size` を渡すと固定解像度の [Texture](types/textures.md) になります。
-- サポートされる束縛入力型：単位なしの `Number`、`Bool`、`Color`、および固定長数値リスト。
-- サポートされる本体構文：算術演算、比較、`let`、`if`、`return`、定数リストのインデックス参照、`Rgb`、リテラル `Color`、RGB チャンネル読み取り、サポート対象の数学関数、および純粋なヘルパーへの直接呼び出し。GPU 評価では 32 ビット浮動小数点数が使用されるため、正規化された有限の色チャンネル値を返してください。
-
-### CPU と GPU での数学演算
-
-通常の Ebi コードと、テクスチャ、マテリアル、頂点、フラグメントの各シェーダーでは、スカラー演算およびベクトル演算を共有できます。スカラー演算には `fract`、`lerp`、`smoothstep`、`clamp`、および三角関数が含まれます。ベクトル演算には `dot`、`norm`、`normalize`、`cross` が含まれます。シェーダーベクトルには 2〜4 個の数値からなる固定長リストを使用し、`cross` には 3 個の数値を使用します。ゼロベクトルを正規化するとゼロが返ります。
-
-どちらの勾配ノイズ関数も 2 要素の `List<Number, 2>` を受け取り、`[value, dx, dy]` を返します。ここで `dx` と `dy` は入力座標に対する解析的偏導関数です。これらは通常の Ebi コードと、メッシュの頂点・フラグメントシェーダーの両方で使用できます。
-
-| 関数 | 格子と補間 |
-| --- | --- |
-| `perlin_noise([x, y])` | 正方格子上で 5 次補間を用いる改良版パーリンノイズ。 |
-| `simplex_noise([x, y])` | 三角格子上で放射状減衰を用いるシンプレックス勾配ノイズ。 |
-
-### WGSL の書き出し
-
-`shader_wgsl(shader = ripple_shader)` は、GPU パスを実行せずに生成された WGSL コンピュートソースを返します。WebGPU ホストはグループ 0 バインディング 0 に RGBA8 ストレージテクスチャをバインドし、8×8 ワークグループでディスパッチします。バインディング 1 は読み取り専用のパックされた 32 ビット浮動小数点数バッファで、先頭に DPI が配置され、その後に生成ソースで指定されたオフセットで束縛引数が続きます（`Bool` は 0/1、`Color` はストレート sRGBA チャンネルを使用します）。

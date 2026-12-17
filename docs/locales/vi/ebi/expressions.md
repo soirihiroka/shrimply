@@ -33,9 +33,9 @@ thi:
 t < 1 ? 0 : 100
 ```
 
-Biểu thức thuộc tính hỗ trợ toán học, danh sách, hàm có kiểu và biến cục bộ. Các tính năng như dựng cảnh, lập lịch hoạt ảnh, đọc tài nguyên và `import` chỉ khả dụng khi viết [cảnh Ebi](elements.md).
+Biểu thức thuộc tính hỗ trợ toán học, danh sách, hàm có kiểu, biến cục bộ và [giá trị chia sẻ](variables.md#sharing-values-between-clips). Việc dựng cảnh, lập lịch hoạt ảnh, đọc tài nguyên và nhập mô-đun đòi hỏi một [cảnh Ebi](elements.md).
 
-Áp dụng biểu thức này cho **Position**. Trong **[Signals](variables.md#sharing-values-between-clips)**, chọn `wave` cho **Level source** và chỉnh khoảng cách bằng **Gain**. Các clip khác có thể dùng `offset`.
+Ví dụ, hãy đặt biểu thức này vào **Position**. Trong **Signals**, đặt **Gain** thành khoảng cách mong muốn và chọn một giá trị xuất dạng số như `wave` cho **Level source**. Với các giá trị mặc định cục bộ, clip dịch chuyển 25 pixel sang phải. Các biểu thức và cảnh khác có thể dùng `offset` làm nguồn.
 
 ```ebi
 sig level = reflect(0.25)
@@ -43,6 +43,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+Để chia sẻ một thuộc tính số có keyframe mà không làm thay đổi nó, hãy đặt `export sig amount = value` ở dòng đầu tiên và `value` ở dòng cuối cùng.
 
 ## Giá trị thuộc tính
 

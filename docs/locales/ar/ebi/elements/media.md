@@ -1,6 +1,6 @@
 # الصورة والفيديو
 
-استخدم `<Image>` لعرض الصور النقطية أو ملفات SVG أو [الكساءات الإجرائية](../types/textures.md)، واستخدم `<Video>` لإضافة مقاطع الفيديو كطبقات في المشهد. يدعم كلاهما القص بزوايا دائرية، وأنماط `fit`، وتأثيرات GPU (`Effect`) لكل طبقة.
+استخدم `<Image>` لعرض الصور النقطية أو ملفات SVG أو [الكساءات الإجرائية](../graphics/textures.md) أو [مظلّلات البكسل ثنائية الأبعاد](../graphics/shaders.md#2d-pixel-shaders)، واستخدم `<Video>` لإضافة مقاطع الفيديو كطبقات داخل المشهد. يدعم كلاهما القص بزوايا دائرية، وأنماط `fit`، و[تأثيرات `Effect` للبكسل عبر GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) لكل طبقة.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -41,42 +41,43 @@ wait(300ms)
 
 ## الصورة
 
-مرّر كائن `Texture` أو مسار صورة محليًا أو عنوان HTTPS إلى `src`. يدعم `<Image>` جميع [تنسيقات الصور النقطية التي يفك ترميزها `Texture`](../types/textures.md#creating-and-loading-textures) بالإضافة إلى مسارات وعناوين SVG.
+مرّر كائن `Texture` أو `ShaderTexture(...)` أو مسارًا نسبيًا لملف `.ebi` أو عنوان HTTPS إلى `src`. يقبل `<Image>` جميع [تنسيقات الصور النقطية التي يفك ترميزها `Texture`](../graphics/textures.md#creating-and-loading-textures) بالإضافة إلى ملفات وعناوين SVG.
 
-- حدّد بُعدًا واحدًا (`width` أو `height`) للحفاظ على نسبة العرض إلى الارتفاع، أو حدّد البُعدين معًا مع `fit="cover"` للاقتصاص المتمركز.
-- تقصّ خصائص الاستدارة (`radius` و`rounded-lg` و`rounded-full`) الصورة نفسها، بما في ذلك الكساءات وملفات SVG.
+- حدّد `width` أو `height` للحفاظ على نسبة العرض إلى الارتفاع، أو حدّد البُعدين معًا مع `fit="cover"` للاقتصاص المتمركز.
+- تقصّ استدارة الزوايا (`radius` و`rounded-lg` و`rounded-full`) الكساءات والصور النقطية وملفات SVG على حدٍّ سواء.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-لمعالجة وحدات البكسل مباشرة قبل العرض، حمّل أو أنشئ كائن [Texture](../types/textures.md)، أو صيّر كساءات إجرائية باستخدام [دالة GPU](../functions.md#gpu-functions).
+### تحريك جزء من ملف SVG
+
+استهدف معرّف `id` لعنصر أو مجموعة SVG قابلة للرسم (من دون `#`) باستخدام `part="needle"` لتصيير تلك الشجرة الفرعية وحدها، و`exclude="needle"` لتصيير كل ما عداها. تحافظ الطبقتان على `viewBox` الخاص بملف SVG وتحويلات العناصر السلف والأقنعة والقصّ، وتدوران حول مركز إطار الصورة (كما في [ملف SVG للقرص هذا](../../img/ebi-dial.svg)):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+يختار كل `<Image>` معرّف `id` فريدًا واحدًا على الأكثر ضمن شجرة الرسم الرئيسية (المعرّفات داخل `<defs>` أو المعرّفات المفقودة أو المكررة تفشل في وقت التحضير).
 
 ## الفيديو
 
-يبدأ تشغيل مقطع `<Video>` عند ظهور طبقته.
+تبدأ طبقة `<Video>` بالتشغيل عند إدراجها على الخط الزمني:
 
-- يحدّد `offset` الطابع الزمني للبداية في المصدر.
+- يحدّد `offset` الطابع الزمني للبداية في الوسائط المصدرية.
 - يضبط `rate` سرعة التشغيل (`1` للسرعة العادية، و`0.5` لنصف السرعة).
-- يكرّر `loop=true` المقطع؛ وعند إيقاف التكرار، يثبت الإطار الأخير لبقية مدة الطبقة.
-- يصيّر `Video` إطارات الفيديو فقط؛ أضف الصوت بشكل منفصل في Shrimply.
-- استخدم مسارًا نسبيًا لملف `.ebi` للمقاطع المحلية. وتتطلب المقاطع البعيدة في المتصفح عنوان HTTPS قابلًا للبحث مع تفعيل CORS وإتاحة ترويسة `Content-Range`.
+- يكرّر `loop=true` التشغيل باستمرار؛ وعندما تكون القيمة `false` يثبت الإطار الأخير.
+- يصيّر `<Video>` الإطارات المرئية فقط؛ ضع الصوت المصاحب في مسار صوتي ضمن Shrimply.
+- تتطلب المقاطع البعيدة في المتصفح عنوان HTTPS قابلًا للبحث مع تفعيل CORS وإتاحة ترويسة `Content-Range`.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## تأثيرات GPU
-
-يشغّل `effects` قائمة من تأثيرات بكسل GPU بالترتيب بعد تصيير `Image` أو `Video` أو `Box` مدعوم بـ `Material`. طبّق تأثيرات البكسل على طبقة [`Scene3D`](scene-3d.md) بأكملها للحفاظ على ترتيب العمق.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-تشمل التأثيرات المتاحة `Effect.color_correction` (`exposure` بوحدات stops، و`hue` كزاوية، و`gamma`/`saturation`/`value` بقيمة افتراضية `1`)، و`invert`، و`posterize`، و`duotone`، و`threshold`، و`channel_mixer`.

@@ -14,6 +14,6 @@ $ make ebi-check
 
 يضمّن Ebi فهارس أيقونات وخطوطًا رياضية من أطراف ثالثة بموجب تراخيصها مفتوحة المصدر المعنية:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [ترخيص Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [ترخيص Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) و**خطوط KaTeX الرياضية** (SIL Open Font License 1.1) — راجع [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [ترخيص Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [ترخيص Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) و**خطوط KaTeX الرياضية** (SIL Open Font License 1.1): راجع [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

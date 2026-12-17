@@ -106,6 +106,10 @@ pub fn from_file(path: impl AsRef<Path>) -> Result<ImportResult, ImportError> {
             .ok_or_else(|| invalid("referenced Kdenlive sequence does not exist"))?;
         let (video_tracks, audio_tracks) = converter.convert_sequence(tractor)?;
         folded_sequences.push(FoldedSequence {
+            name: tractor
+                .property("kdenlive:clipname")
+                .unwrap_or_default()
+                .into(),
             id,
             video_tracks,
             audio_tracks,

@@ -1237,6 +1237,7 @@ fn audio_snapshot(project: &Project) -> Project {
             .folded_sequences
             .iter()
             .map(|s| project::FoldedSequence {
+                name: s.name.clone(),
                 id: s.id,
                 audio_tracks: s.audio_tracks.clone(),
                 video_tracks: Vec::new(),

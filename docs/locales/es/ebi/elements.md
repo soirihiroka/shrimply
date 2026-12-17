@@ -1,16 +1,14 @@
 # Elementos
 
-Los elementos son los bloques de construcción visuales de una escena de Ebi (`Element`). Puedes
-instanciarlos con la [sintaxis de etiquetas XML](syntax.md#xml-tag-syntax) o con llamadas
-a funciones habituales, componerlos dentro de un `Box`, vincular atributos a
-[variables y señales](variables.md) y programar el movimiento con
-[Animación](animation.md).
+Los elementos visuales pueden llamarse como funciones o como [etiquetas XML](syntax.md#xml-tag-syntax),
+vincularse a [señales](variables.md) y programarse con [Animación](animation.md).
 
-- [Box y disposición](elements/box.md) — contenedores flex, dimensionamiento, alineación, materiales de superficie y desplazamiento
-- [Texto](elements/text.md) — texto con estilo, reglas de ajuste de línea, fuentes y grosores
-- [Formas e iconos](elements/shapes.md) — `Path` y conjuntos vectoriales de `Icon` incluidos
-- [Imagen y vídeo](elements/media.md) — `<Image>`, `<Video>` y efectos (`Effect`) GPU por capa
-- [Código](code.md) — bloques de código fuente con resaltado de sintaxis, diffs, selecciones y plegado de ámbitos
-- [Tex](elements/tex.md) — composición tipográfica matemática con RaTeX/KaTeX y animación de fragmentos
-- [Gráficos](elements/charts.md) — ejes 2D/3D, curvas, gráficos de dispersión, distribuciones y campos vectoriales y de flujo
-- [Scene3D](elements/scene-3d.md) — sólidos 3D, mallas, transformaciones y cámaras
+- [Formas e iconos](elements/shapes.md): líneas y arcos de `Path`, estelas de trazo parciales, estelas de movimiento con `TracedPath` y catálogos de `Icon` incluidos.
+- [Imagen y vídeo](elements/media.md): mapas de bits, SVG y texturas con `<Image>`, capas SVG selectivas con `part`/`exclude` y clips de `<Video>`.
+- [Escenas 2D y 3D](elements/scenes.md): `Scene2D` / `Camera2D` y `Scene3D` / `Camera3D`, sólidos y mallas 3D, y proyección de etiquetas en espacio de pantalla.
+
+Guías relacionadas:
+
+- [Caja y disposición](layout.md): contenedores flex, utilidades de estilo, desplazamiento, vínculos, [Texto y fuentes](layout/text.md), [Código](code.md) y [Matemáticas (TeX)](layout/tex.md).
+- [Colores y degradados](graphics.md): espacios de color, degradados, [Materiales y efectos](graphics/materials-and-effects.md), [Texturas](graphics/textures.md) y [Shaders de GPU](graphics/shaders.md).
+- [Gráficos y trazados](charts.md): ejes 2D y 3D, gráficos de funciones, distribuciones, mapas de calor y campos vectoriales o de líneas de corriente.

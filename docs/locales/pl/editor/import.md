@@ -1,37 +1,34 @@
 # Import
 
-W wersji desktopowej wybierz **Otwórz projekt** i wskaż plik projektu lub osi
-czasu, a następnie wybierz miejsce zapisania przekonwertowanego projektu
-`.shrimp`. Przed dalszą pracą sprawdź ostrzeżenia importu i porównaj
-przekonwertowany montaż z oryginałem.
+W wersji desktopowej wybierz **Otwórz projekt**, wskaż plik projektu lub osi
+czasu z innego edytora wideo, a następnie wybierz miejsce zapisania
+przekonwertowanego projektu `.shrimp`. Przed dalszą pracą przejrzyj ostrzeżenia
+konwersji i porównaj oś czasu z oryginalnym montażem.
 
-## Obsługiwane formaty projektów
+## Obsługiwane formaty projektów i osi czasu
 
-| Edytor lub format | Pliki |
+| Edytor lub format | Akceptowane pliki |
 | --- | --- |
-| [Kdenlive](import/kdenlive.md) | `.kdenlive` |
-| [OpenTimelineIO](import/otio.md) | `.otio` |
 | [Adobe Premiere Pro](import/premiere.md) | `.prproj`, Final Cut Pro 7 XML (`.xml`) |
 | [Final Cut Pro](import/final-cut-pro.md) | `.fcpxml`, `.fcpxmld` (`Info.fcpxml`), Final Cut Pro 7 XML (`.xml`) |
 | [DaVinci Resolve](import/davinci-resolve.md) | `.drp`, `.drt`, `.otio`, `.fcpxml`, `.xml` |
-| Sony / MAGIX VEGAS Pro | `.veg` |
+| [VEGAS Pro](import/vegas.md) | `.veg` |
+| [Kdenlive](import/kdenlive.md) | `.kdenlive` |
+| [OpenTimelineIO](import/otio.md) | `.otio` |
 
-Jeśli okno wyboru plików wyświetla pakiet `.fcpxmld` jako folder, otwórz
+Jeśli okno wyboru plików otwiera pakiet `.fcpxmld` jako folder, wybierz
 znajdujący się w nim plik `Info.fcpxml`.
 
 ## Obsługa mediów podczas importu
 
-Upewnij się, że powiązane media są dostępne pod ścieżkami wskazanymi w
-źródłowej osi czasu. Zapisanie zaimportowanego projektu powoduje zapisanie
-przemuksowanych multimediów MKV i WebM w formacie MP4 obok nowego pliku
-`.shrimp`. Klipy korzystające z tego samego źródła współdzielą jeden plik MP4.
-Przed importem połącz ponownie brakujące pliki MKV lub WebM. Pozostałe brakujące
-pliki zachowują swoje powiązania, aby można je było ponownie połączyć w
-Shrimply.
+Utrzymuj powiązane media pod ścieżkami zapisanymi w źródłowej osi czasu (lub
+w tych samych folderach względnych podczas przenoszenia projektu między
+komputerami). Zapisanie przekonwertowanego projektu bezstratnie przemuksuje
+powiązane źródła MKV i WebM do formatu MP4 obok nowego pliku `.shrimp`,
+współdzieląc jeden plik MP4 między klipami odwołującymi się do tego samego
+źródła. Przed konwersją połącz ponownie brakujące pliki MKV lub WebM w
+oryginalnym edytorze; pozostałe pliki offline zachowują swoje zapisane ścieżki,
+dzięki czemu możesz ponownie połączyć je w Shrimply.
 
 Aby wyrenderować zaimportowaną oś czasu z poziomu terminala, najpierw otwórz ją
-i zapisz jako `.shrimp` w edytorze. Zobacz [CLI](cli.md#render-a-project).
-
-## VEGAS Pro
-
-Otwórz oryginalny plik `.veg`, zachowując względne ścieżki do multimediów. Shrimply importuje ścieżki, cięcia, punkty wejścia i wyjścia oraz grupy. Znaczniki stają się komentarzami. Sprawdź prędkość i zanikanie. Przed importem wyrenderuj w VEGAS tytuły, wygenerowane multimedia, zagnieżdżone projekty i efekty, które chcesz zachować.
+i zapisz jako `.shrimp` w edytorze; zobacz [CLI](cli.md#render-a-project).

@@ -2,7 +2,8 @@
 
 O Shrimply pode exibir sugestões em linha do GitHub Copilot ao editar
 [expressões de propriedades](../../ebi/expressions.md) e arquivos `.ebi` na aba
-**Código** do inspetor de clipe.
+**Código-fonte** do inspetor de clipe. Selecione **Pré-visualização** para ver a
+animação e **Código-fonte** para voltar ao código.
 
 ## Configuração
 
@@ -29,6 +30,6 @@ ativo, com o GitHub Copilot.
 
 As sugestões aparecem no final de uma linha:
 
-- **Tab** — aceitar sugestão
-- **Esc** — descartar sugestão
-- **Ctrl+Shift+Space** — solicitar uma sugestão manualmente
+- <kbd>Tab</kbd>: aceitar sugestão
+- <kbd>Esc</kbd>: descartar sugestão
+- <kbd>Ctrl+Shift+Space</kbd>: solicitar uma sugestão manualmente

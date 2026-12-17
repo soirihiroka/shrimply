@@ -95,7 +95,11 @@ pub fn expand_grouped_item_addresses(
     expanded
 }
 
-pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<Vec<ItemKey>> {
+pub fn fold_items(
+    project: &mut Project,
+    selected_items: &[ItemKey],
+    name: &str,
+) -> Option<Vec<ItemKey>> {
     let mut keys: Vec<_> = selected_items
         .iter()
         .copied()
@@ -106,7 +110,7 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         .collect();
     keys.sort_by_key(item_key_sort_key);
     keys.dedup();
-    if keys.len() < 2 || keys.len() != selected_items.len() {
+    if keys.is_empty() || keys.len() != selected_items.len() {
         return None;
     }
     let origin = keys
@@ -122,15 +126,6 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         return None;
     }
 
-    let sequence_id = Uuid::new_v4();
-    let reference = SequenceReference {
-        sequence_id,
-        instance_id: Uuid::new_v4(),
-    };
-    let group_id = (keys.iter().any(|k| k.kind == TrackKind::Video)
-        && keys.iter().any(|k| k.kind == TrackKind::Audio))
-    .then(|| next_group_id(project));
-
     let mut items_by_track = HashMap::<_, HashSet<_>>::new();
     for key in &keys {
         items_by_track
@@ -143,15 +138,16 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
     let sequence_audio_tracks =
         extract_folded_tracks(&mut project.audio_tracks, &items_by_track, origin);
 
-    let has_video = !sequence_video_tracks.is_empty();
-    let has_audio = !sequence_audio_tracks.is_empty();
     let video_needs_enabled = sequence_video_tracks.iter().any(|t| t.enabled);
     let audio_needs_enabled = sequence_audio_tracks.iter().any(|t| t.enabled);
-    project.folded_sequences.push(FoldedSequence {
-        id: sequence_id,
+    let sequence = FoldedSequence {
+        id: Uuid::new_v4(),
+        name: name.into(),
         video_tracks: sequence_video_tracks,
         audio_tracks: sequence_audio_tracks,
-    });
+    };
+    let (video, audio) = sequence_clips(project, &sequence, origin, end);
+    project.folded_sequences.push(sequence);
 
     let source_tracks = |kind| {
         let mut indices: Vec<_> = items_by_track
@@ -162,19 +158,7 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         indices
     };
     let mut selection = Vec::new();
-    if has_video {
-        let item = VideoItem {
-            start: origin,
-            end,
-            source_duration: duration,
-            repeat_strategy: RepeatStrategy::Empty,
-            transform: Transform::fill(project.canvas_size),
-            source_width: project.canvas_size.width,
-            source_height: project.canvas_size.height,
-            group_id,
-            content: VideoItemContent::FoldedSequence(reference),
-            ..VideoItem::default()
-        };
+    if let Some(item) = video {
         selection.push(insert_folded_proxy(
             &mut project.video_tracks,
             &source_tracks(TrackKind::Video),
@@ -185,13 +169,7 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
             },
         ));
     }
-    if has_audio {
-        let item = AudioItem::builder(origin, end)
-            .source_duration(duration)
-            .repeat_strategy(RepeatStrategy::Empty)
-            .group_id(group_id)
-            .source(AudioSource::FoldedSequence(reference))
-            .build();
+    if let Some(item) = audio {
         selection.push(insert_folded_proxy(
             &mut project.audio_tracks,
             &source_tracks(TrackKind::Audio),
@@ -204,6 +182,44 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         ));
     }
     Some(selection)
+}
+
+pub(crate) fn sequence_clips(
+    project: &Project,
+    sequence: &FoldedSequence,
+    origin: Time,
+    end: Time,
+) -> (Option<VideoItem>, Option<AudioItem>) {
+    let reference = SequenceReference {
+        sequence_id: sequence.id,
+        instance_id: Uuid::new_v4(),
+    };
+    let duration = end.saturating_sub(origin);
+    let video = !sequence.video_tracks.is_empty();
+    let audio = !sequence.audio_tracks.is_empty();
+    let group_id = (video && audio).then(|| next_group_id(project));
+    (
+        video.then(|| VideoItem {
+            start: origin,
+            end,
+            source_duration: duration,
+            repeat_strategy: RepeatStrategy::Empty,
+            transform: Transform::fill(project.canvas_size),
+            source_width: project.canvas_size.width,
+            source_height: project.canvas_size.height,
+            group_id,
+            content: VideoItemContent::FoldedSequence(reference),
+            ..VideoItem::default()
+        }),
+        audio.then(|| {
+            AudioItem::builder(origin, end)
+                .source_duration(duration)
+                .repeat_strategy(RepeatStrategy::Empty)
+                .group_id(group_id)
+                .source(AudioSource::FoldedSequence(reference))
+                .build()
+        }),
+    )
 }
 
 fn extract_folded_tracks<T: TimelineTrack + Clone>(
@@ -332,4 +348,52 @@ pub fn split_item_addresses(
         }
     }
     (left, right)
+}
+
+pub(crate) fn sequence_id(project: &Project, address: &ItemAddress) -> Option<Uuid> {
+    match project.item(address)? {
+        ItemRef::Video(item) => VisualTrack::folded_reference(item),
+        ItemRef::Audio(item) => AudioTrack::folded_reference(item),
+        _ => None,
+    }
+    .map(|reference| reference.sequence_id)
+}
+
+pub(crate) fn sequence_target(
+    project: &Project,
+    address: &ItemAddress,
+    position: Time,
+) -> Option<(Uuid, Option<Time>)> {
+    let id = sequence_id(project, address)?;
+    let item = project.item(address)?;
+    let (start, end) = item.times();
+    let duration = project.folded_sequence(id)?.duration();
+    let cursor = (position >= start && position <= end)
+        .then(|| {
+            let (source, time_offset, speed) = match item {
+                ItemRef::Video(item) => (
+                    crate::project::video_source_time_with_duration(item, position, duration),
+                    item.time_offset,
+                    item.playback_speed,
+                ),
+                ItemRef::Audio(item) => (
+                    crate::project::audio_source_time_with_duration(item, position, duration),
+                    item.time_offset,
+                    item.playback_speed,
+                ),
+                _ => return None,
+            };
+            source.or_else(|| {
+                (position == end && !crate::project::playback_speed_is_zero(speed)).then(|| {
+                    time_offset
+                        .saturating_add(crate::project::scaled_time_delta(
+                            end.signed_sub(start),
+                            speed,
+                        ))
+                        .clamp(Time::ZERO, duration)
+                })
+            })
+        })
+        .flatten();
+    Some((id, cursor))
 }

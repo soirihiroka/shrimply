@@ -2,25 +2,30 @@
 
 ## Editor
 
-<span id="run-shrimply"></span>
-[Shrimply installieren](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[Auf der Zeitleiste bearbeiten, animieren und exportieren](editor/index.md),
-<span id="save-and-export"></span>[bestehende Zeitleisten importieren](editor/import.md)
-oder [externe Integrationen und CLI-Werkzeuge](editor/integrations.md) einrichten.
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [Installation](editor/install.md): Installation mit Flatpak unter [Linux](editor/linux.md), Homebrew unter [macOS](editor/macos.md), WinGet unter [Windows](editor/windows.md), Obtainium unter [Android](editor/android.md) oder direkt im [Web](editor/web.md) unter [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Arbeitsbereich](editor/index.md): Vorschau, Inspektor, Medienbibliothek, kontextabhängige Scopes und Audiopegelüberwachung.
+- [Medien](editor/media.md): unterstützte Formate, MKV/WebM-Remuxing, Krita-, Ebi- und 3D-Clips sowie Untertitel.
+- <span id="build-a-timeline"></span>[Zeitleiste](editor/timeline.md): Spuren, Werkzeugleiste, Ziehmodi, Takteinrastung, Aufnahme und Tastenkürzel-Voreinstellungen.
+- [Übergänge](editor/transitions.md): obere Streifen-Anfasser, Schnittstellen, unverknüpfte Bewegungsschnitte und Quelle-A/B-Vorschauen.
+- [Modifikatoren](editor/effects.md): Vektor- und Rasterstufen, Maskierung, Cache-Baking, Keyframes und Malwerkzeuge.
+- <span id="save-and-export"></span>[Exportieren](editor/export.md), [Importieren](editor/import.md), [Integrationen](editor/integrations.md) (einschließlich [Lokale KI](editor/integrations/local-ai.md) und [Google AI](editor/integrations/google-ai.md)) und [CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter**) ist Shrimplys Sprache für prozedurale Motion Graphics und Eigenschaftsausdrücke. Beginne mit dem [Schnellstart](ebi/quickstart.md), lerne die [Syntax](ebi/syntax.md), [Variablen](ebi/variables.md), [Funktionen](ebi/functions.md) und [Datentypen](ebi/types.md) kennen oder erstelle Szenen mit [Elementen](ebi/elements.md) und [Animation](ebi/animation.md).
+Ebi (Expression-based Interpreter) ist Shrimplys Sprache für prozedurale Motion Graphics und Eigenschaftsausdrücke.
 
-## Compute-Server
+- [Schnellstart](ebi/quickstart.md) und [Syntax](ebi/syntax.md): [Variablen](ebi/variables.md), [Funktionen](ebi/functions.md) und [Datentypen](ebi/types.md).
+- [Layout](ebi/layout.md): Flex-Container, Stil-Hilfsmittel, Scrollen, [Text](ebi/layout/text.md), [Code](ebi/code.md) und [Mathematik](ebi/layout/tex.md).
+- [Farben und Verläufe](ebi/graphics.md): perzeptuelle Farbmischung, lineare Verläufe, [Materialien und Effekte](ebi/graphics/materials-and-effects.md), [Texturen](ebi/graphics/textures.md) und [Shader](ebi/graphics/shaders.md).
+- [Elemente](ebi/elements.md) und [Diagramme](ebi/charts.md): Pfade, Symbole, Bilder, Video, 2D- und 3D-Kameras sowie Plots.
+- [Animation](ebi/animation.md), [Eigenschaftsausdrücke](ebi/expressions.md), [Ebi-CLI](ebi/cli.md) und [Editor-Einrichtung](ebi/editor-setup.md).
 
-[Compute-Server installieren](compute-server/install.md) und erfahren, [wie er funktioniert](compute-server/index.md) – für Sprache, OCR, Segmentierung, Kameratracking und Videogenerierung.
+## Server
 
-## Projektserver
-
-[Projektserver installieren](project-server/install.md) und erfahren, [wie er funktioniert](project-server/index.md) – für gemeinsame Projekte, Versionsverlauf, Mediensynchronisierung und Live-Zusammenarbeit.
+- [Server](servers/index.md): wann sich ein Kollaborations- oder Inferenzserver lohnt.
+- [Projektserver](servers/project-server.md): gemeinsame Projekte, Versionsverlauf, synchronisierte Medien und Live-Capture-Relay.
+- [Compute-Server](servers/compute-server.md): Sprache, OCR, SAM-2-Segmentierung, 3D-Kameratracking und Videogenerierung.
 
 ## Projekt
 

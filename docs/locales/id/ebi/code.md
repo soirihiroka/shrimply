@@ -58,56 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-Pratinjau mengikuti urutan penyuntingan Vim. `v` memulai seleksi per karakter,
-`l` memperluasnya, `:%s` mengganti kecocokan regex, serta `zc` dan `zo` menutup dan membuka
-lipatan `summarize`. Ubah `replacement` atau coba `effect = "morph"` pada kode sumber.
 
-Beri sumber sebaris atribut `lang` dan teruskan sebagai `code={source}` atau sebagai isi XML
-literal. Gunakan `src="file.py"` untuk memuat berkas secara relatif terhadap sumber adegan.
-Dimensi tetap memungkinkan Anda [menggulir](elements/box.md#scrolling) atau [membungkus baris panjang](elements/text.md).
+Teruskan kode sebaris sebagai isi XML literal atau `code={source}` dengan `lang="..."`, atau muat berkas relatif terhadap adegan menggunakan `src="file.py"`. Dimensi tetap memungkinkan Anda [menggulir](layout.md#overflow-and-scrolling) atau [membungkus baris panjang](layout/text.md#wrapping-and-whitespace); lihat [Teks dan Fon](layout/text.md#text-editing-and-cursors) untuk opsi `TextCursor`.
 
-`Code` secara bawaan menggunakan fon monospace. `Text` secara bawaan menggunakan fon sans-serif.
-
-Keduanya menerima daftar kursor. Baris dan kolom dimulai dari 1. Kursor `"bar"`
-menandai titik penyisipan. Kursor `"block"` secara bawaan mencakup karakter berikutnya.
-Atur `color`, `width`, atau `radius` untuk menyesuaikan kedua bentuk tersebut.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+Bahasa bawaan: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL, dan teks biasa.
 
 ## Patch dan penyuntingan
 
-`CodeStyle`, `CodeTheme`, dan `CodeSpan` menamai rekaman yang dikembalikan oleh
-konstruktor bernama sama. `Text.edit` dan `Code.edit` secara bawaan berdurasi `0s`.
-Pelipatan dan pembukaan lipatan secara bawaan berdurasi `100ms`. Metode berwaktu lainnya secara bawaan berdurasi `300ms`.
-Atur `ease` untuk mengubah ritme
-penyuntingan berwaktu. Nilai bawaannya adalah `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-Gunakan `edit(text, font=...)` pada `Text` atau `Code` untuk mengganti
-kontennya di linimasa. Gunakan `edit(font=...)` untuk mengubah fon dan mempertahankan
-teks saat ini. Untuk teks yang digerakkan oleh sinyal, ikat fon ke sinyal untuk mengubahnya
-seiring waktu. `Code` menyorot penggantinya dalam bahasanya saat ini.
-Gunakan `selection.edit(code=...)` untuk mengganti rentang sumber, atau teruskan
-string unified diff ke `code.patch(patch=...)`. Kedua metode tersebut menerima
-berkas pengganti atau patch melalui `src=...` sebagai pengganti konten sebaris.
-Tentukan `file` saat diff berisi perubahan untuk beberapa berkas.
-
-* `type` mempertahankan awalan bersama dari bagian yang berubah, menghapus mundur ke perbedaan pertama, lalu mengetikkan penggantinya.
-* `morph` memindahkan teks yang bertahan dan memudarkan karakter yang masuk atau keluar.
-
-`EditAnimation` adalah `"type" | "morph"`. Metode berwaktu menerima `Easing` seperti `"linear"` atau `"smooth"`.
+- Ganti seluruh blok (`code.edit`), rentang terpilih (`selection.edit`), atau terapkan diff terpadu (`code.patch`, meneruskan `src="..."` untuk membaca dari disk dan `file="..."` untuk diff multi-berkas).
+- `"type"` menghapus mundur hingga perbedaan pertama lalu mengetik penggantinya; `"morph"` memindahkan token yang tetap ada dan memudarkan silang teks yang ditambah atau dihapus.
+- `edit` memiliki durasi bawaan `0s`; `patch` memiliki durasi bawaan `300ms` dengan `ease="spring"`.
 
 ## Memilih rentang
 
@@ -120,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` memerlukan pemilih dan satu kecocokan unik. `ranges` mengembalikan semua kecocokan,
-yang mungkin kosong; `occurrence` hanya tersedia pada `range`.
+`range` memerlukan kecocokan unik (`occurrence` menghilangkan ambiguitas); `ranges` mengembalikan semua kecocokan. Baris, kolom, karakter, dan kemunculan berbasis 1 (`end_line` bersifat inklusif). Kueri ulang rentang setelah menerapkan `patch`.
 
-| Pemilih | Arti |
+| Pemilih | Kecocokan |
 | --- | --- |
-| `name="WorkQueue.push"` | Nama deklarasi berkualifikasi; nama polos yang unik juga dapat digunakan. |
-| `level=2` | Kedalaman sintaks. |
-| `line=24, end_line=28` | Interval baris sumber. |
-| `line=24, column=8, length=5` | Teks di dalam baris sumber. |
-| `character=120, length=8` | Teks pada offset karakter global. |
-| `regex="return [0-9]+", occurrence=2` | Kecocokan regex; gunakan string mentah untuk kurung kurawal regex. |
-| `within=code.range(name="WorkQueue")` | Membatasi pemilih lain ke interval ini. |
-
-Baris, kolom, karakter, dan kemunculan dimulai dari 1. Pemilih `end_line`
-menyertakan baris tersebut; titik akhir `CodeRange` yang dikembalikan bersifat eksklusif.
-Rentang terikat termasuk dalam satu tampilan/revisi. Lakukan kueri lagi setelah patch; rantai
-sebaris diselesaikan saat animasinya ditempatkan.
+| `name="WorkQueue.push"` | Deklarasi berdasarkan nama berkualifikasi atau nama pendek unik. |
+| `level=2` | Kedalaman pohon sintaksis. |
+| `line=24, end_line=28` | Interval baris inklusif. |
+| `line=24, column=8, length=5` | Rentang di dalam sebuah baris. |
+| `character=120, length=8` | Offset karakter global dan panjangnya. |
+| `regex=r"return [0-9]+", occurrence=2` | Kecocokan ekspresi reguler. |
+| `within=code.range(name="WorkQueue")` | Membatasi pemilih lain pada rentang luar. |
 
 ## Melipat dan menata gaya
 
@@ -164,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-Pelipatan dan pembukaan lipatan pertama menggunakan `"collapse"` dan `"expand"` secara bawaan. Tinggi tampak
-isi berubah saat baris di bawahnya bergerak. Pasangan kedua menggunakan `"fade"`
-untuk melakukan crossfade tata letak. Coba `alternate = "morph"` untuk memindahkan teks yang bertahan dan
-memudarkan bagian yang berubah.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-Pelipatan memengaruhi satu cakupan secara independen. Seleksi baris atau regex memilih
-cakupan terdalam yang melingkupinya. Opsi animasi yang sama bekerja dengan
-`code.fold(range=selection)` dan `code.unfold(range=selection)`.
-
-`CodeStyle` menerima fill, background, opacity, bold, italic, underline, dan
-strike; `CodeTheme` menerapkan aturan tangkapan bernama, dan `CodeSpan` menimpa
-rentang sumber eksplisit. Span yang lebih akhir menang. `code.select()` menghapus seleksi;
-`code.style(spans=[])` menghapus penimpaan span.
-
-Atur `selection` pada `CodeTheme` untuk mengontrol warna sorotan dan alpha,
-serta `selection_radius` untuk mengontrol radius sudutnya. Gunakan
-`code.style(theme=..., duration=...)` untuk menganimasikan salah satu perubahan saat suatu rentang
-dipilih. Atur `inactive_opacity=1` untuk menjaga kode di sekitarnya pada opasitas penuh.
-
-Nomor baris dan indikator cakupan secara bawaan disembunyikan. Animasikan keduanya dengan
-`code.style(line_numbers=true, scope_indicators=true)`. Chevron cakupan berputar
-mengikuti pelipatan. Properti yang dimiliki sinyal harus diubah melalui inputnya,
-bukan melalui penulis gaya/patch kedua.
-
-Bahasa bawaan: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
-Bash, TOML, YAML, SQL, dan teks biasa. Kode tidak valid yang ditampilkan tetap terlihat
-dengan diagnostik sintaks.
+- `fold` dan `unfold` memiliki durasi bawaan `100ms` (menargetkan cakupan terdalam yang memuat `selection`).
+- `CodeStyle` mengatur `fill`, `background`, `opacity`, `bold`, `italic`, `underline`, dan `strike`; `CodeTheme` mengonfigurasi aturan tangkapan, warna `selection`, `selection_radius`, dan `inactive_opacity`; `CodeSpan` menimpa rentang eksplisit.
+- `code.select()` menghapus sorotan; `code.style(spans=[])` menghapus timpaan span.

@@ -1,8 +1,8 @@
 # GitHub Copilot
 
 Shrimply có thể hiển thị gợi ý nội tuyến từ GitHub Copilot khi chỉnh sửa
-[biểu thức thuộc tính](../../ebi/expressions.md) và tệp `.ebi` trong tab **Mã**
-của bảng thuộc tính clip.
+[biểu thức thuộc tính](../../ebi/expressions.md) và tệp `.ebi` trong tab **Mã nguồn**
+của bảng thuộc tính clip. Chọn **Xem trước** để xem hoạt ảnh và **Mã nguồn** để quay lại mã.
 
 ## Thiết lập
 
@@ -29,6 +29,6 @@ gợi ý mà vẫn giữ trạng thái đăng nhập. Khi bật, Shrimply sẽ c
 
 Gợi ý xuất hiện ở cuối dòng:
 
-- **Tab** — chấp nhận gợi ý
-- **Esc** — đóng gợi ý
-- **Ctrl+Shift+Space** — yêu cầu gợi ý thủ công
+- <kbd>Tab</kbd>: chấp nhận gợi ý
+- <kbd>Esc</kbd>: đóng gợi ý
+- <kbd>Ctrl+Shift+Space</kbd>: yêu cầu gợi ý thủ công

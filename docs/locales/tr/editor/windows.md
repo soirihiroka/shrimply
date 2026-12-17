@@ -1,30 +1,33 @@
 # Windows
 
-Windows şu anda topluluk tarafından desteklenmektedir.
+Windows derlemeleri topluluk tarafından desteklenmektedir.
 
 ## Gereksinimler
 
-* **İşletim Sistemi**: Windows 10 veya üzeri (x86_64).
-* **GPU**: güncel NVIDIA sürücülerine sahip uyumlu bir NVIDIA GPU (Turing'den Blackwell'e; GTX 900+ çalışabilir).
+- **İşletim Sistemi:** Windows 10 veya üzeri (x86-64).
+- **GPU:** Güncel NVIDIA sürücülerine sahip NVIDIA GPU (Turing'den Blackwell'e; GTX 900+ çalışabilir).
+- **Paket yöneticisi:** [WinGet](https://aka.ms/getwinget) (Windows Uygulama Yükleyicisi ile birlikte gelir).
 
-## Kurulum
+## WinGet ile kurulum
 
-### WinGet
-
-Bunu [WinGet](https://aka.ms/getwinget) yüklü PowerShell'de çalıştırın.
+Shrimply WinGet kaynağını kaydetmek ve Shrimply Dev'i kurmak için kurulum
+betiğini PowerShell'de çalıştırın:
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-İlk kullanımda, yönetici istemini aynı Windows hesabıyla onaylayın. [Kurulum betiği](https://shrimply.pages.dev/install.ps1), bu bilgisayarda güvenmeden ve Shrimply kaynağını kaydetmeden önce katalog sertifikasının SHA-256 değerini denetler. Ardından WinGet, hesabınız için Shrimply Dev'i yükler. `shrimply` komutunu çalıştırmak için yeni bir terminal açın.
+İlk kurulumda yönetici istemini aynı Windows hesabıyla onaylayın, ardından
+`shrimply` komutunu kullanmak için yeni bir terminal açın.
 
-Shrimply Dev'i güncellemek için şunu çalıştırın
+En son derlemeye güncellemek için:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
-### Taşınabilir ZIP
+### Taşınabilir arşiv
 
-[GitHub Sürümleri](https://github.com/soirihiroka/shrimply/releases) sayfasından Windows ZIP dosyasını indirin, çıkarın ve `shrimply.exe` dosyasını çalıştırın.
+Alternatif olarak, [GitHub Releases](https://github.com/soirihiroka/shrimply/releases)
+sayfasından Windows `.zip` arşivini indirin, çıkarın ve `shrimply.exe` dosyasını
+çalıştırın.

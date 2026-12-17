@@ -46,6 +46,8 @@ mod ownership;
 mod paint;
 #[cfg(feature = "preview")]
 mod preview;
+mod sequence_view;
+pub use sequence_view::SequenceView;
 mod session;
 mod text_files;
 mod timing;
@@ -147,6 +149,7 @@ pub const AUDIO_TRACK_GAIN_MAX_DB: f32 = 36.0;
 
 default_struct! {
     #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[serde(remote = "Self")]
     pub struct Project {
         pub format_version: u32 = PROJECT_FORMAT_VERSION,
         pub name: String = "Untitled Project".to_string(),
@@ -181,7 +184,8 @@ default_struct! {
         pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
         #[serde(skip)]
         pub project_http_assets: Option<shrimply_asset::ProjectHttpAssets>,
-        pub expanded_sequence_paths: Vec<Vec<Uuid>>,
+        #[serde(skip)]
+        pub sequence_view: Option<Box<SequenceView>>,
         pub cursor_position: Option<Time>,
         pub timeline_zoom: Option<Time>,
         pub preview_guides: Box<PreviewGuides>,
@@ -198,6 +202,8 @@ pub struct PreviewGuides {
 default_struct! {
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct FoldedSequence {
+        #[serde(skip_serializing_if = "str::is_empty")]
+        pub name: Box<str>,
         pub id: Uuid = Uuid::new_v4(),
         pub video_tracks: Vec<VisualTrack>,
         pub audio_tracks: Vec<AudioTrack>,

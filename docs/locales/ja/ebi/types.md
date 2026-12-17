@@ -4,11 +4,10 @@
 
 複合型およびドメイン型の詳細な API：
 
-- [コレクション](types/collections.md) — `List<T, N>`、スライス、`Array<T>`、`Dict`、`Counter`、`ChainMap`、`OrderedDict`
-- [DataFrame と SQL](types/dataframes-and-sql.md) — `DataFrame`、`Series`、および型付きの `query<T>` SQL クエリ
-- [色](types/colors.md) — 色空間、混色、知覚的な調整、および変換
-- [カーブ](types/curves.md) — キーフレーム付きカーブと幾何パス
-- [テクスチャ](types/textures.md) — `Texture` の作成、フィルター、マスク、および合成
+- [コレクション](types/collections.md)：`List<T, N>`、スライス、`Array<T>`、`Dict`、`Counter`、`ChainMap`、`OrderedDict`
+- [DataFrame と SQL](types/dataframes-and-sql.md)：`DataFrame`、`Series`、および型付きの `query<T>` SQL クエリ
+- [カーブ](types/curves.md)：キーフレーム付きカーブと幾何パス
+- [色とグラデーション](graphics.md)と[テクスチャ](graphics/textures.md)：色空間、グラデーション、および 2D ピクセルバッファ
 
 ## 数値、単位、および厳密な演算
 

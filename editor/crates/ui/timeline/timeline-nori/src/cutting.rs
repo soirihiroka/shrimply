@@ -44,12 +44,7 @@ pub fn preview(
     request: PreviewRequest<'_>,
 ) -> Option<TimelineCut> {
     let (x, y) = (request.position.x, request.position.y);
-    let hit = crate::folded_sequence::hit_projected_item(project, request.view, x, y)
-        .map(|hit| hit.key)
-        .or_else(|| {
-            hit_item_at(project, request.view, x, y)
-                .and_then(|key| selection_state::item_address(project, key))
-        })?;
+    let hit = selection_state::item_address(project, hit_item_at(project, request.view, x, y)?)?;
     if request.active && previous.is_some_and(|preview| !preview.keys.contains(&hit)) {
         return None;
     }

@@ -1,26 +1,48 @@
 # 形狀與圖示
 
-使用 `Path` 可繪製線段、弧線、圓形與封閉形狀。每個區段皆從前一個端點開始。線段以 `to` 指定其終點；弧線則指定 `center` 與 `sweep`，由目前點位到圓心的距離決定半徑。正角度為順時針掃掠，負角度為逆時針掃掠，360 度則構成完整圓形。
+## 向量路徑
+
+使用 `Path` 可繪製折線、圓弧與封閉向量形狀。每個線段都從前一個線段的終點開始：`{to = [x, y]}` 繪製直線，`{center = [cx, cy], sweep = angle}` 則以 `center` 為圓心掃過一段圓弧（正角度為順時針方向；`360deg` 會繪製完整圓形）。
 
 ```ebi-demo-open
-Path(start = [-52pt, -24pt], segments = [
-    {to = [0pt, -24pt]},
-    {center = [0pt, 0pt], sweep = 90deg},
-    {to = [24pt, 32pt]},
-], width = 6pt, cap = "round", fill = Color("blue2"))
+mut head = 0.25
 
-Path(position = [95pt, 0pt], start = [24pt, 0pt],
-    segments = [{center = [0pt, 0pt], sweep = 360deg}],
-    closed = true, fill = Color("purple3"))
+Path(start=[-110pt, -24pt], segments=[
+    {to=[-58pt, -24pt]},
+    {center=[-58pt, 0pt], sweep=90deg},
+    {to=[-34pt, 32pt]},
+], width=6pt, cap="round", fill=Color("blue2"))
+
+Path(position=[18pt, 0pt], start=[26pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, fill=Color("purple3"))
+
+Path(position=[102pt, 0pt], start=[28pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, width=5pt, cap="round", progress=head, span=0.35, fill=Color("orange3"))
+
+animate(head, to=1, duration=1.8s, ease="linear")
 ```
 
-開放路徑預設使用 1pt 筆畫，設定 `width` 可變更其粗細。封閉路徑會連接起點與終點並填滿內部區域，除非你設定了筆畫寬度。`cap` 接受 `"butt"`（預設）、`"round"` 或 `"square"`；`join` 接受 `"round"`（預設）、`"bevel"` 或 `"miter"`。
+- 開放路徑預設使用 `1pt` 筆畫（`width=1pt`）。封閉路徑（`closed=true`）會將終點連回 `start` 並填滿內部，除非明確指定筆畫寬度 `width`。
+- `cap` 接受 `"butt"`（預設）、`"round"` 或 `"square"`；`join` 接受 `"round"`（預設）、`"bevel"` 或 `"miter"`。
+- 在任何帶筆畫的 `Path` 上，`progress`（`0..1`，預設 `1`）會依路徑長度比例定位前端端點，而 `span`（`0..1`，預設 `1`）會限制其後方可見軌跡的長度。
+- 可使用[顏色或線性漸層](../graphics.md)為路徑設定樣式，並搭配 `create()`、`write()` 與 `transform_to(...)` 等[動畫方法](../animation.md#animation-methods)進行動畫處理。若要透過二維映射函式扭曲座標網格與折線，請參閱[可變形網格與路徑](../charts/functions-and-data.md#deformable-grids-and-paths)。
 
-使用[顏色與漸層](../types/colors.md)進行填色，並使用[動畫方法](../animation.md#animation-methods)移動或顯示路徑。若矩形元素還需要版面配置或圓角，請使用 `Box`。
+## 運動軌跡
+
+`TracedPath(marker, window=850ms)` 會繪製一條可任意跳轉檢視的軌跡，追蹤 `marker.position` 最近 `window` 時間內的移動（預設 `1s`）。請在軌跡之後掛載 `marker`，以將其繪製在最上方：
+
+```ebi-scene
+../scenes/traced_path.ebi
+```
+
+- 將標記置中對齊（`x_align={Align.Center}`、`y_align={Align.Center}`），為 `position` 使用點座標，並將兩個元件都放在頂層，或置於同一個固定大小的 `Box` 中並為標記加上 `absolute`（請讓兩者都保持在即時 `sig` 清單之外）。
+- 提高 `samples`（預設 `64`）可呈現更緊密的彎道，並使用 `width`、`fill`、`opacity`、`cap` 與 `join` 設定筆畫樣式。
 
 ## 圖示
 
-使用 `Icon` 可從內建圖示集繪製圖示。使用 `fill` 或漸層工具程式可為圖稿（包含其筆畫）著色。圖示為向量路徑，會隨場景一同縮放。
+使用 `Icon` 可算繪 Ebi 內建圖示目錄中的可縮放向量圖稿，並以 `fill` 或[漸層工具](../graphics.md#linear-gradients)著色：
 
 ```ebi-demo-open
 <Box w-240 h-100 rounded-xl bg-dark4 flex-row items-center justify-center gap-20
@@ -32,12 +54,10 @@ Path(position = [95pt, 0pt], start = [24pt, 0pt],
 </Box>
 ```
 
-| `set` | 圖稿來源 | `variant` |
+| `set` | 目錄 | `variant` |
 | --- | --- | --- |
-| `adw`（預設） | Adwaita 與 GNOME Icon Development Kit | `symbolic` |
-| `fluent` | Microsoft Fluent UI System Icons | `regular`（預設）、`filled`、`light` |
-| `material` | Google Material Symbols | `outlined`（預設）、`rounded`、`sharp`、`outlined-filled`、`rounded-filled`、`sharp-filled` |
+| `"adw"`（預設） | Adwaita 與 GNOME Icon Development Kit | `"symbolic"`（`name` 的 `-symbolic` 後綴可省略） |
+| `"fluent"` | Microsoft Fluent UI System Icons | `"regular"`（預設）、`"filled"`、`"light"` |
+| `"material"` | Google Material Symbols | `"outlined"`（預設）、`"rounded"`、`"sharp"`、`"outlined-filled"`、`"rounded-filled"`、`"sharp-filled"` |
 
-Adwaita 名稱接受選用的 `-symbolic` 後綴。Fluent 與 Material 則使用如 `mail`、`arrow_left` 與 `calendar_month` 等名稱。實際可用性依圖示與變體而異。此 API 支援基於路徑的圖稿，若圖示需要內嵌圖片或 SVG 特效，則會回報錯誤。
-
-圖示預設採用其來源尺寸。設定 `width` 或 `height` 可依比例調整大小；若同時設定兩者，圖稿會於框架內置中並維持長寬比。圖示支援常見的元素版面配置與動畫屬性，包含不透明度、旋轉與縮放。你也可以呼叫 `Icon("search", set = "material", width = 24pt, fill = Color("blue2"))`。
+僅設定單一尺寸（`width` 或 `height`）即可依比例縮放，若同時設定兩者，則會在維持長寬比的情況下將圖示置中於該方框內。您也可以呼叫 `Icon("search", set="material", width=24pt, fill=Color("blue2"))`。

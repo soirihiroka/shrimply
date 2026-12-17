@@ -2,25 +2,30 @@
 
 ## エディター
 
-<span id="run-shrimply"></span>
-[Shrimply をインストール](editor/install.md)します。
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[タイムラインでの編集・アニメーション・書き出し](editor/index.md)を行ったり、
-<span id="save-and-export"></span>[既存のタイムラインを読み込んだり](editor/import.md)、
-[外部連携や CLI ツール](editor/integrations.md)を設定したりできます。
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [インストール](editor/install.md)：[Linux](editor/linux.md) は Flatpak、[macOS](editor/macos.md) は Homebrew、[Windows](editor/windows.md) は WinGet、[Android](editor/android.md) は Obtainium でインストールするか、[shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) で [Web](editor/web.md) ビルドを起動できます。
+- [ワークスペース](editor/index.md)：プレビュー、インスペクター、メディアビン、コンテキストに応じて切り替わるスコープ、オーディオレベル監視。
+- [メディア](editor/media.md)：対応フォーマット、MKV/WebM リマックス、Krita・Ebi・3D クリップ、字幕。
+- <span id="build-a-timeline"></span>[タイムライン](editor/timeline.md)：トラック、ツールレール、ドラッグモード、ビートスナップ、録音、ショートカットプリセット。
+- [トランジション](editor/transitions.md)：トップストリップハンドル、カットシーム、リンク解除されたモーションカット、ソース A/B プレビュー。
+- [モディファイヤー](editor/effects.md)：ベクターおよびラスターステージ、マスキング、キャッシュベイク、キーフレーム、ペイントツール。
+- <span id="save-and-export"></span>[書き出し](editor/export.md)、[読み込み](editor/import.md)、[連携機能](editor/integrations.md)（[ローカル AI](editor/integrations/local-ai.md)および [Google AI](editor/integrations/google-ai.md)を含む）、[CLI](editor/cli.md)。
 
 ## Ebi
 
-Ebi（**Expression-based Interpreter**）は、プロシージャルなモーショングラフィックスやプロパティ式のための Shrimply の言語です。[クイックスタート](ebi/quickstart.md)から始め、[構文](ebi/syntax.md)、[変数](ebi/variables.md)、[関数](ebi/functions.md)、[データ型](ebi/types.md)を学んだり、[要素](ebi/elements.md)や[アニメーション](ebi/animation.md)を使ってシーンを構築したりできます。
+Ebi（Expression-based Interpreter）は、プロシージャルなモーショングラフィックスやプロパティ式のための Shrimply の言語です。
 
-## コンピュートサーバー
+- [クイックスタート](ebi/quickstart.md)と[構文](ebi/syntax.md)：[変数](ebi/variables.md)、[関数](ebi/functions.md)、[データ型](ebi/types.md)。
+- [レイアウト](ebi/layout.md)：フレックスコンテナー、スタイルユーティリティ、スクロール、[テキスト](ebi/layout/text.md)、[コード](ebi/code.md)、[数式](ebi/layout/tex.md)。
+- [カラーとグラデーション](ebi/graphics.md)：知覚的な色混合、線形グラデーション、[マテリアルとエフェクト](ebi/graphics/materials-and-effects.md)、[テクスチャ](ebi/graphics/textures.md)、[シェーダー](ebi/graphics/shaders.md)。
+- [要素](ebi/elements.md)と[チャート](ebi/charts.md)：パス、アイコン、画像、ビデオ、2D・3D カメラ、プロット。
+- [アニメーション](ebi/animation.md)、[プロパティ式](ebi/expressions.md)、[Ebi CLI](ebi/cli.md)、[エディターのセットアップ](ebi/editor-setup.md)。
 
-音声処理、OCR、セグメンテーション、カメラトラッキング、ビデオ生成のために、[コンピュートサーバーをインストール](compute-server/install.md)し、[その仕組み](compute-server/index.md)を確認してください。
+## サーバー
 
-## プロジェクトサーバー
-
-共有プロジェクト、バージョン履歴、メディア同期、リアルタイムコラボレーションのために、[プロジェクトサーバーをインストール](project-server/install.md)し、[その仕組み](project-server/index.md)を確認してください。
+- [サーバー](servers/index.md)：コラボレーションサーバーや推論サーバーを実行する場面。
+- [プロジェクトサーバー](servers/project-server.md)：共有プロジェクト、リビジョン履歴、同期メディア、ライブキャプチャリレー。
+- [コンピュートサーバー](servers/compute-server.md)：音声処理、OCR、SAM 2 セグメンテーション、3D カメラトラッキング、ビデオ生成。
 
 ## プロジェクト
 

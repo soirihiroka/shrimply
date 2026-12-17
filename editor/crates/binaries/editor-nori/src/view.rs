@@ -617,13 +617,15 @@ pub fn draw(
     );
     ui.finish(content_bounds);
     if let Some(drag) = app.ui.drag.active()
-        && let Source::File { path, icon } = &drag.source
-        && let Some(files) = &drag.payload
+        && let Source::File { path, icon, .. } = &drag.source
     {
         let font = FontId::body();
         let height = font.line_height();
         let mut width = font.width(path).ceil().min(16. * height);
-        let extra = files.paths().count() - 1;
+        let extra = drag
+            .payload
+            .as_ref()
+            .map_or(0, |files| files.paths().count() - 1);
         let detail = if extra > 0 {
             let count = format!("+{extra}");
             width += FILE_GAP + FontId::supporting().width(&count).ceil();

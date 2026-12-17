@@ -1,31 +1,30 @@
 # Entegrasyonlar
 
-Shrimply; **Ayarlar → Entegrasyonlar** altında yapılandırılan harici
-uygulamalar, kodekler ve geliştirici araçlarıyla entegre olur:
+Harici uygulamaları, yapay zeka arka uçlarını, kamera RAW kod çözücülerini ve
+kod tamamlamalarını **Ayarlar → Entegrasyonlar** altında yapılandırın (`shrimply`
+ve `ebi` komutlarını `PATH` yolunuza yüklemek için bkz. [CLI](cli.md)):
 
-- **[Blender](integrations/blender.md)** — `.blend` sahnelerini doğrudan zaman çizelgesinde işleyin.
-- **[Manim](integrations/manim.md)** — ManimGL Python sahnelerini çalıştırın ve parametreleri denetçide dışa açın.
-- **[Özgür Olmayan Kodekler](integrations/nonfree-codecs.md)** — Blackmagic RAW (`.braw`) ve RED (`.r3d`) kliplerinin kodunu çözün.
-- **[GitHub Copilot](integrations/copilot.md)** — Kod sekmesinde özellik ifadeleri ve bağımsız Ebi dosyaları için satır içi öneriler alın.
-- **[CLI](cli.md)** — `shrimply` ve `ebi` komutlarını `PATH` yolunuza yükleyin.
+- [Blender](integrations/blender.md): `.blend` sahnelerini doğrudan video izlerinde işleyin ve denetçide sahneleri, görünüm katmanlarını ve kameraları seçin.
+- [Manim](integrations/manim.md): zaman çizelgesinde ManimGL Python sahnelerini çalıştırın ve parametreleri denetçi kontrolleri olarak dışa açın.
+- [Özgür Olmayan Kodekler](integrations/nonfree-codecs.md): masaüstünde RED R3D (`.r3d`) ve Blackmagic RAW (`.braw`) kliplerinin kodunu çözün.
+- [Yerel Yapay Zeka](integrations/local-ai.md): kendi barındırdığınız bir [Çıkarım Sunucusu](../servers/compute-server.md) üzerinden konuşma deşifresi ve sentezi, ses dönüştürme, video ve ses oluşturma, SAM 2 bölütleme, 3B kamera takibi ve önizleme OCR özellikleri.
+- [Google AI](integrations/google-ai.md): bir Google AI API anahtarı kullanarak bulut tabanlı video ve ses oluşturma.
+- [GitHub Copilot](integrations/copilot.md): Kaynak düzenleyicisinde [özellik ifadeleri](../ebi/expressions.md) ve `.ebi` dosyaları için satır içi tamamlamalar.
 
 ## Kaynak güveni
 
-Blender ve Manim dosyaları kullanıcı hesabınızla rastgele kod çalıştırabilir.
-Shrimply, onaylamadığınız bir dosyayı incelemeden veya işlemeden önce size
-sorar. Seçenekler şunlardır: **İptal**, **N dosyaya güven** ve
-**N klasöre güven**.
+Blender ve Manim dosyaları kullanıcı hesabınız altında kod çalıştırır; bu
+nedenle Shrimply güvenilmeyen bir yolu incelemeden veya işlemeden önce onay
+ister:
 
-- **N dosyaya güven**, tam olarak o yollarda yapılacak sonraki düzenlemeleri kapsar.
-- **N klasöre güven**, yeni dosyalar da dahil olmak üzere o klasörlerin altındaki her şeyi kapsar.
+- **N dosyaya güven**, gelecekteki düzenlemelerde tam olarak bu dosya yollarını onaylar.
+- **N klasöre güven**, yeni oluşturulan dosyalar da dahil olmak üzere bu klasörlerin altındaki her şeyi onaylar.
 
-Onaylar proje dosyasında değil **Ayarlar → Güvenilen Kaynaklar** bölümünde
-saklanır. Bir dosyayı güvenilen bir yolun dışına taşımak istemi yeniden
-tetikler.
+Onaylar `.shrimp` proje dosyalarının içinde değil **Ayarlar → Güven** (Güvenilen
+Kaynaklar) bölümünde saklanır; bir dosyayı güvenilen bir yolun dışına taşımak
+yeniden onay istemine neden olur. Güven, söz konusu dosyanın içe aktardığı veya
+çalıştırdığı her şey için geçerlidir. Bu bir korumalı alan değildir; yalnızca
+denetlediğiniz veya güvendiğiniz dosyaları onaylayın.
 
-Güven, söz konusu dosyanın içe aktardığı veya çalıştırdığı her şeyi kapsar—bu
-bir korumalı alan değildir. Yalnızca denetlediğiniz veya yazarlarına
-güvendiğiniz dosyaları onaylayın.
-
-[Ebi](../ebi/quickstart.md) (`.ebi`) sahneleri, Ebi'nin sınırlandırılmış
-derleyicisi içinde çalışır ve rastgele harici programlar çalıştırmaz.
+[Ebi](../ebi/quickstart.md) (`.ebi`) sahneleri harici programlar çalıştırmadan
+Ebi'nin sınırlandırılmış yorumlayıcısı içinde çalışır.

@@ -173,11 +173,7 @@ impl Scene {
             layout.entries.len() - layout.virtual_tracks.len()
         } else {
             let project = self.project.borrow();
-            if project.expanded_sequence_paths.is_empty() {
-                rows::root_count(&project)
-            } else {
-                rows::TrackLayout::build(&project, &[]).entries.len()
-            }
+            rows::root_count(&project)
         };
         self.viewport_for(player, rows + self.virtual_tracks().len())
     }

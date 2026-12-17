@@ -1,8 +1,10 @@
 # Image and Video
 
-Use `<Image>` to display bitmaps, SVGs, or procedural
-[Textures](../types/textures.md), and `<Video>` to layer video clips in a
-scene. Both support rounded clipping, `fit` modes, and per-layer GPU `Effect`s.
+Use `<Image>` to display bitmaps, SVGs, procedural
+[Textures](../graphics/textures.md), or [2D pixel shaders](../graphics/shaders.md#2d-pixel-shaders),
+and `<Video>` to layer video clips inside a scene. Both support rounded
+clipping, `fit` modes, and per-layer
+[GPU pixel `Effect`s](../graphics/materials-and-effects.md#gpu-pixel-effects).
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -39,30 +41,32 @@ animate(outro, to=1.0, duration=650ms, ease="smootherstep")
 wait(300ms)
 ```
 
-[Flower clip from MDN](https://github.com/mdn/shared-assets/tree/main/videos) and [bumblebee clip by Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
+[Flower clip from MDN](https://github.com/mdn/shared-assets/tree/main/videos) and
+[bumblebee clip by Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
 
 ## Image
 
-Pass a `Texture`, a local image path, or an HTTPS URL to `src`. `<Image>`
-supports all [bitmap formats decoded by `Texture`](../types/textures.md#creating-and-loading-textures)
-as well as SVG paths and URLs.
+Pass a `Texture`, `ShaderTexture(...)`, a path relative to the `.ebi` file, or
+an HTTPS URL to `src`. `<Image>` accepts all
+[bitmap formats decoded by `Texture`](../graphics/textures.md#creating-and-loading-textures)
+plus SVG files and URLs.
 
-- Set one dimension (`width` or `height`) to preserve aspect ratio, or set both
-  with `fit="cover"` for a centered crop.
-- Rounding (`radius`, `rounded-lg`, `rounded-full`) clips the image itself,
-  including textures and SVGs.
+- Set either `width` or `height` to preserve aspect ratio, or set both with
+  `fit="cover"` for a centered crop.
+- Corner rounding (`radius`, `rounded-lg`, `rounded-full`) clips textures,
+  bitmaps, and SVGs alike.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-**Animate part of an SVG**
+### Animate part of an SVG
 
-Use a drawable SVG element or group ID without the leading `#`. Set
-`part="needle"` to draw just that branch, or `exclude="needle"` to draw
-the rest. Both keep the original SVG frame, ancestor transforms, masks and
-clips. Rotation uses the center of the image frame. In this [dial](../../img/ebi-dial.svg),
-the needle pivots at that center.
+Target a drawable SVG element or group `id` (without `#`) using `part="needle"`
+to render only that subtree and `exclude="needle"` to render everything else.
+Both layers preserve the SVG's viewBox, ancestor transforms, masks, and clips,
+and rotate around the image frame's center (as in this
+[dial SVG](../../img/ebi-dial.svg)):
 
 ```ebi-demo
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
@@ -74,47 +78,23 @@ hand.rotate_to(35deg, duration=1s)
 wait(500ms)
 ```
 
-For a local file, use `Image(src="dial.svg", part="needle")`. Choose one
-fixed ID per image. Missing or ambiguous IDs fail during preparation.
-Use named groups for artwork with multiple paths. IDs inside definitions
-or embedded SVG files are outside the main drawing tree.
-
-To process pixels directly before display, load or create a
-[Texture](../types/textures.md), or render procedural textures with a
-[GPU function](../functions.md#gpu-functions).
+Each `<Image>` selects at most one unique `id` in the main drawing tree (IDs
+inside `<defs>` or missing/duplicate IDs fail at preparation time).
 
 ## Video
 
-A `<Video>` clip starts playing when its layer appears.
+A `<Video>` layer starts playing when it mounts on the timeline:
 
-- `offset` selects the starting timestamp in the source.
+- `offset` chooses the starting timestamp in the source media.
 - `rate` scales playback speed (`1` is normal speed, `0.5` is half speed).
-- `loop=true` repeats the clip; with looping off, the last frame holds for the
-  rest of the layer.
-- `Video` renders video frames only—add audio separately in Shrimply.
-- Use a path relative to the `.ebi` file for local clips. Remote clips in the
-  browser require a seekable HTTPS URL with CORS enabled and `Content-Range`
-  exposed.
+- `loop=true` repeats continuously; when `false`, the final frame holds.
+- `<Video>` renders visual frames only; place soundtrack audio on an audio track
+  in Shrimply.
+- Remote clips in the browser require a seekable HTTPS URL with CORS enabled and
+  `Content-Range` exposed.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## GPU effects
-
-`effects` runs a list of GPU pixel effects in order after rendering an `Image`,
-`Video`, or `Material`-backed `Box`. Apply pixel effects to a whole
-[`Scene3D`](scene-3d.md) layer to preserve depth ordering.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-Available effects include `Effect.color_correction` (`exposure` in stops, `hue`
-as an angle, `gamma`/`saturation`/`value` defaulting to `1`), `invert`,
-`posterize`, `duotone`, `threshold`, and `channel_mixer`.

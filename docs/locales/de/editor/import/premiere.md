@@ -1,6 +1,6 @@
 # Adobe Premiere Pro
 
-Öffne ein Premiere Pro-Projekt (`.prproj`) oder einen älteren Final Cut Pro 7-XML-Export (`.xml`, `xmeml`-Wurzelelement). Wähle für XML eine Sequenz in Premiere Pro aus und gehe zu **Datei → Exportieren → Final Cut Pro XML** (siehe [Adobes Anleitung zum XML-Export](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)). Ältere `xmeml`-Exporte aus anderen Editoren, einschließlich DaVinci Resolve, verwenden denselben Importer. Informationen zum Umgang mit MKV und WebM findest du unter [Importieren](../import.md#media-handling-on-import).
+Öffne ein Premiere Pro-Projekt (`.prproj`) oder einen älteren Final Cut Pro 7-XML-Export (`.xml`, `xmeml`-Wurzelelement). Wähle für XML eine Sequenz in Premiere Pro aus und gehe zu **Datei → Exportieren → Final Cut Pro XML** (siehe [Adobes Anleitung zum XML-Export](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)). Ältere `xmeml`-Exporte aus anderen Editoren, einschließlich DaVinci Resolve, folgen denselben Konvertierungsregeln. Informationen zum Umgang mit MKV und WebM findest du unter [Importieren](../import.md#media-handling-on-import).
 
 Nur die unten als **Unterstützt** und **Annähernd** markierten Zeilen werden konvertiert; alles andere wird ausgelassen.
 

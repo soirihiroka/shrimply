@@ -1,6 +1,6 @@
 # 動畫
 
-Ebi 在時間上配置動畫的方式，就像 [Box](elements/box.md) 在空間中配置元素一樣。`Animation` 會排程其子項目。它的 `gap`、`padding` 和 `margin` 接受如 `250ms` 的時間長度，而形狀的位置仍使用點數或百分比。
+Ebi 在時間上配置動畫的方式，就像 [Box](layout.md) 在空間中配置元素一樣。`Animation` 會排程其子項目。它的 `gap`、`padding` 和 `margin` 接受如 `250ms` 的時間長度，而形狀的位置仍使用點數或百分比。
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-藍色與紫色正方形各自擁有獨立的移動與旋轉動作。藍色正方形會同時上下起伏並旋轉。紫色正方形會先上升、暫停一段由間距（gap）加上旋轉前邊界（margin）組成的時間、原地旋轉，然後再降下來。橘色正方形會在 `750ms` 時開始，而綠色正方形則會執行四個短週期。試著將紫色正方形的 `gap` 改為 `0ms`，或將橘色正方形的 `offset` 改為 `1s`。
 
 ## 流程與間距
 
@@ -64,11 +63,22 @@ let green = square(33%, Color("green3"))
 | `flow="parallel"` | 預設情況下子項目會同時執行，各自擁有自己的時間長度。自動計算尺寸的群組會採用最長的流程內（in-flow）跨度加上其自身內距。 |
 | `flow="sequence"` | 子項目依序播放。頂層的動畫陳述式也會依序播放。 |
 | `gap` | 在序列中相鄰的子項目之間插入時間。 |
+| `stagger={150ms}` | 在平行流中，為每個後續子項目的開始延遲增加 150ms。絕對定位的子項目保有自身時序，不計入此延遲。 |
 | `padding`、`padding_start`、`padding_end` | 在群組的開頭和結尾保留時間。`padding` 會同時設定兩側，而特定側的屬性可將其覆寫。 |
 | `margin`、`margin_start`、`margin_end` | 在父項目的流程中為子項目周圍保留時間。`margin` 會同時設定兩側。 |
 | `wait(500ms)` | 作為子項目或頂層陳述式新增明確的暫停。 |
+| `wait_until("reveal", at=2s)` | 維持目前場景，直到距離 Ebi 原始檔開始滿兩秒。 |
 
-將這兩種流程巢狀組合，即可在一個平行群組內建立獨立的序列。在範例中，藍色正方形的上升與下降動作構成一個序列，而它的旋轉則與之同時進行。
+
+### 與旁白同步
+
+在入口指令碼中直接使用 `wait_until`，每個唯一的字面值名稱僅使用一次。提示點（cue）必須位於前一段動畫結束時或之後。下一個動作會於提示點開始，因此修改較早的停頓時，後續提示點仍維持在指定時間。
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+在 Shrimply 中，沿著 Ebi 片段底部拖曳名稱即可更改該片段中提示點的時間。標記會貼齊專案影格並保持在可用停頓範圍內。放開即可儲存為單次編輯，或復原以恢復原時間。片段邊緣處會優先回應修剪控制點。標籤會顯示於頂層的原始播放歷程中。您也可以在檢視器中編輯時間，包括標籤彼此過近而無法顯示時。CLI 接受如 `--set cue.reveal='"3/2s"'` 的時間長度覆寫。
 
 ## 在固定時間長度內對齊工作
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | 預設值。將子項目動作裁剪至群組的時間視窗內。被裁剪的移動會停留在邊界處所達到的數值。 |
 | `overflow="visible"` | 允許子項目超出群組的時間視窗繼續執行，但仍受外層任何時間限制的約束。 |
 
-藍色正方形會花費整個含內距的視窗時間來上升與下降。紫色正方形的上升在其序列中提前 `250ms` 開始，而返回動作則保留原始的開始時間。橘色正方形在其群組結束時會凍結在下降到一半的位置。綠色正方形則能完成相同的移動，因為其群組允許溢位（overflow）。
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ fn round_trip(item: Element, clipping: "hidden" | "visible"): Animation {
 | --- | --- |
 | `move_to([x, y])`、`shift([dx, dy])` | 設定位置或加上偏移量。可使用長度單位或百分比。 |
 | `rotate_to(angle)`、`scale_to(number)` | 旋轉或縮放。`Box` 會以其解析後的版面矩形中心為軸心進行旋轉。 |
+| `transform_to(to)` | 在保留接收者身分的同時，將形狀變形為目標形狀。 |
+| `transform_from_copy(from)` | 從來源的複本動畫過渡至接收者，同時讓來源留在原地。 |
 | `fill_to(color)` | 變更填色。 |
 | `fade_in()`、`fade_out()` | 為不透明度製作動畫。 |
 | `create()`、`uncreate()` | 繪製或擦除向量外框。 |
 | `write()`、`unwrite()` | 描繪並填滿，或擦除外框。 |
 | `grow_from_center()`、`shrink_to_center()` | 縮放固定尺寸、置中且未旋轉的元素。 |
 | `expand_x(origin=50%)`、`stretch_x_to(number, origin=50%)` | 從原點水平展開顯示或縮放。 |
-| `ripple()` | 在 Box 上播放[按壓波紋](elements/box.md#ripple-effects)。預設時間長度為 `825ms`。 |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | 在 `Box` 上播放瞬態按壓波紋（`[0, 0]` 為左上角至 `[1, 1]` 為右下角；預設時間長度 `825ms`）。 |
 
 使用 `animate(input, to=value, duration=1s)` 來變更[可變變數](variables.md)。傳入 `curve=` 即可透過[關鍵影格](types/curves.md)製作動畫。
+
+### XML 動畫標籤
+
+每個元素動畫方法也都有對應的大寫開頭標籤（例如 `<MoveTo>`、`<Shift>`、`<RotateTo>`、`<ScaleTo>`、`<FadeIn>`、`<FadeOut>`、`<FillTo>`、`<Create>`、`<Write>`、`<TransformTo>` 與 `<Ripple>`），會從外層 `<Animation target={...}>` 群組繼承 `target={element}`（如上方 `duration="match_parent"` 範例所示）。
+
+### 變形形狀
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+傳入長度相同的清單即可同時變形多個形狀。配對依照清單順序進行。設定 `match_shapes=true` 時，會忽略位置、旋轉、縮放與顏色，優先配對局部幾何相同的形狀，其餘形狀再依序配對。
+
+請使用靜態 `Path` 元素，或具有固定長度與純色填滿的空 `Box` 元素。將開放筆畫與開放筆畫配對、封閉筆畫與封閉筆畫配對、填滿形狀與填滿形狀配對。每一對皆須使用相同的父座標、對齊方式、筆畫樣式、邊框、效果、延展與顯示設定。對於置中路徑，請將兩個 Box 對齊都設為 `Align.Center`。請將內距、裁切與材質留在外層容器 Box 上。變形會同時控制形狀、位置、旋轉、縮放、填滿與不透明度。
 
 ## 視覺檢查
 

@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-Shrimply는 클립 인스펙터의 **코드** 탭에서 [속성 표현식](../../ebi/expressions.md)과 `.ebi` 파일을 편집할 때 GitHub Copilot 인라인 제안을 표시할 수 있습니다.
+Shrimply는 클립 인스펙터의 **소스** 탭에서 [속성 표현식](../../ebi/expressions.md)과 `.ebi` 파일을 편집할 때 GitHub Copilot 인라인 제안을 표시할 수 있습니다. 애니메이션을 보려면 **미리보기**를, 코드로 돌아가려면 **소스**를 선택하세요.
 
 ## 설정
 
@@ -18,6 +18,6 @@ Shrimply는 이후 실행 시 저장된 로그인 정보를 자동으로 복원�
 
 제안은 줄 끝에 나타납니다:
 
-- **Tab** — 제안 수락
-- **Esc** — 제안 무시
-- **Ctrl+Shift+Space** — 수동으로 제안 요청
+- <kbd>Tab</kbd>: 제안 수락
+- <kbd>Esc</kbd>: 제안 무시
+- <kbd>Ctrl+Shift+Space</kbd>: 수동으로 제안 요청

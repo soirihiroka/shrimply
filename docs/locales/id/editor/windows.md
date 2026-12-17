@@ -1,36 +1,33 @@
 # Windows
 
-Windows saat ini didukung oleh komunitas.
+Build Windows didukung oleh komunitas.
 
 ## Persyaratan
 
-* **OS**: Windows 10 atau yang lebih baru (x86_64).
-* **GPU**: GPU NVIDIA yang kompatibel (Turing hingga Blackwell; GTX 900+ mungkin
-  berfungsi) dengan driver NVIDIA terbaru.
+- **OS:** Windows 10 atau yang lebih baru (x86-64).
+- **GPU:** GPU NVIDIA (Turing hingga Blackwell; GTX 900+ mungkin berfungsi) dengan driver NVIDIA terbaru.
+- **Pengelola paket:** [WinGet](https://aka.ms/getwinget) (disertakan bersama Windows App Installer).
 
-## Pemasangan
+## Pasang dengan WinGet
 
-### WinGet
-
-Jalankan perintah ini di PowerShell dengan [WinGet](https://aka.ms/getwinget) terpasang.
+Jalankan skrip penyiapan di PowerShell untuk mendaftarkan sumber WinGet Shrimply
+dan memasang Shrimply Dev:
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-Pada penggunaan pertama, setujui permintaan administrator dengan akun Windows yang sama.
-[Skrip penyiapan](https://shrimply.pages.dev/install.ps1)
-memeriksa SHA-256 sertifikat katalog sebelum memercayainya di komputer ini
-dan mendaftarkan sumber Shrimply. WinGet kemudian memasang Shrimply Dev untuk
-akun Anda. Buka terminal baru untuk menjalankan `shrimply`.
+Setujui permintaan administrator pada pemasangan pertama dengan akun Windows yang
+sama, lalu buka terminal baru untuk menggunakan `shrimply`.
 
-Untuk memperbarui Shrimply Dev, jalankan
+Untuk memperbarui ke build terbaru:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
-### ZIP Portabel
+### Arsip portabel
 
-Unduh ZIP Windows dari [GitHub Releases](https://github.com/soirihiroka/shrimply/releases),
-ekstrak berkasnya, lalu jalankan `shrimply.exe`.
+Sebagai alternatif, unduh arsip `.zip` Windows dari
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), ekstrak,
+lalu jalankan `shrimply.exe`.

@@ -302,7 +302,8 @@ impl MediaBinSelection {
             return BinFiles::new([path]);
         }
         BinFiles::new(files.iter().filter_map(|file| {
-            (file.draggable && self.contains(&file.path)).then_some(file.path.as_str())
+            (file.target_id.is_none() && file.draggable && self.contains(&file.path))
+                .then_some(file.path.as_str())
         }))
     }
 }

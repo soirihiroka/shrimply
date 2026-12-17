@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) fn is_zoom_scroll(input: PointerInput, unit: ScrollUnit) -> bool {
+    (input.modifiers.primary() || input.modifiers.alt) && unit == ScrollUnit::Line
+}
+
 pub(super) fn handle_scroll(
     view: &mut TimelineViewState,
     input: PointerInput,
@@ -14,7 +18,7 @@ pub(super) fn handle_scroll(
     let min_spp = min_seconds_per_pixel(frame_step_seconds);
     viewport.clamp(view, min_spp);
     let tx = view.timeline_x();
-    if input.modifiers.primary() && unit == ScrollUnit::Line {
+    if is_zoom_scroll(input, unit) {
         let pointer_x = f64::from(input.sample.position.x);
         if pointer_x < tx {
             return None;

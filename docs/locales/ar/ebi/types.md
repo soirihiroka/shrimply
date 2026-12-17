@@ -4,11 +4,10 @@
 
 واجهات برمجة التطبيقات التفصيلية للأنواع المركبة وأنواع النطاق:
 
-- [المجموعات](types/collections.md) — `List<T, N>` والتقطيع و`Array<T>` و`Dict` و`Counter` و`ChainMap` و`OrderedDict`
-- [إطارات البيانات وSQL](types/dataframes-and-sql.md) — `DataFrame` و`Series` واستعلامات SQL من النوع `query<T>`
-- [الألوان](types/colors.md) — فضاءات الألوان والمزج والتعديلات الإدراكية والتحويلات
-- [المنحنيات](types/curves.md) — المنحنيات ذات الإطارات المفتاحية والمسارات الهندسية
-- [الخامات](types/textures.md) — إنشاء `Texture` والمرشحات والأقنعة والتركيب
+- [المجموعات](types/collections.md): `List<T, N>` والتقطيع و`Array<T>` و`Dict` و`Counter` و`ChainMap` و`OrderedDict`
+- [إطارات البيانات وSQL](types/dataframes-and-sql.md): `DataFrame` و`Series` واستعلامات SQL من النوع `query<T>`
+- [المنحنيات](types/curves.md): المنحنيات ذات الإطارات المفتاحية والمسارات الهندسية
+- [الألوان والتدرّجات](graphics.md) و[الخامات](graphics/textures.md): فضاءات الألوان والتدرّجات ومخازن البكسل ثنائية الأبعاد
 
 ## الأرقام والوحدات والرياضيات الدقيقة
 

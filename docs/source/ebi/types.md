@@ -7,22 +7,21 @@ unions.
 
 Detailed APIs for compound and domain types:
 
-- [Collections](types/collections.md) — `List<T, N>`, slicing, `Array<T>`, `Dict`, `Counter`, `ChainMap`, and `OrderedDict`
-- [DataFrames and SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series`, and typed `query<T>` SQL queries
-- [Colors](types/colors.md) — color spaces, mixing, perceptual adjustments, and conversions
-- [Curves](types/curves.md) — keyframed curves and geometric paths
-- [Textures](types/textures.md) — `Texture` creation, filters, masks, and compositing
+- [Collections](types/collections.md): `List<T, N>`, slicing, `Array<T>`, `Dict`, `Counter`, `ChainMap`, and `OrderedDict`
+- [DataFrames and SQL](types/dataframes-and-sql.md): `DataFrame`, `Series`, and typed `query<T>` SQL queries
+- [Curves](types/curves.md): keyframed curves and geometric paths
+- [Colors and Gradients](graphics.md) and [Textures](graphics/textures.md): color spaces, gradients, and 2D pixel buffers
 
 ## Numbers, units, and exact math
 
-- **Exact arithmetic:** numbers and time use checked rational arithmetic so
+- Numbers and time use checked rational arithmetic so
   timelines never accumulate floating-point drift. `Fraction(num, den)` exposes
   `.numerator` and `.denominator`.
-- **Durations:** `0.5s`, `250ms`, `7m`, `4m1s`, `1s250ms` (compound units in
+- Durations: `0.5s`, `250ms`, `7m`, `4m1s`, `1s250ms` (compound units in
   decreasing `m`, `s`, `ms` order).
-- **Layout and angles:** `pt`, `px` (`96px == 72pt`), `%`, `deg`. Mismatched
+- Layout and angles: `pt`, `px` (`96px == 72pt`), `%`, `deg`. Mismatched
   units fail explicitly.
-- **Vectors and matrices:** numeric `List`s support pointwise arithmetic,
+- Numeric `List`s support pointwise arithmetic,
   `dot`, `norm`, `cross`, and `concat(a, b)`. Row-major nested lists
   (`List<List<Number, 3>, 2>`) support matrix `*`, `transpose`, and `inverse`
   (up to 64×64).
@@ -46,16 +45,16 @@ invalid string fails with a conversion error.
 
 Explicit constructors and parsers:
 
-- `float(value)` — parses decimal or duration strings and converts durations to
+- `float(value)`: parses decimal or duration strings and converts durations to
   seconds.
-- `int(value)` — parses integer or duration strings, truncates numbers toward
+- `int(value)`: parses integer or duration strings, truncates numbers toward
   zero, and converts booleans to `0` or `1`.
-- `bool(value)` — converts zero/nonzero numbers and `"false"`/`"true"` strings.
-- `Duration(value)` — converts seconds or parses unit-bearing strings such as
+- `bool(value)`: converts zero/nonzero numbers and `"false"`/`"true"` strings.
+- `Duration(value)`: converts seconds or parses unit-bearing strings such as
   `"1s500ms"`.
-- `try_int`, `try_float`, `try_bool`, `try_duration` — return `Option<T>` when
+- `try_int`, `try_float`, `try_bool`, `try_duration`: return `Option<T>` when
   parsing may fail.
-- `str(value, format=...)` — formats any value as text.
+- `str(value, format=...)`: formats any value as text.
 
 ## Strings and formatting
 
@@ -95,10 +94,10 @@ type Sample = RunInfo & Measurements
 type Coordinates = Sample - RunInfo
 ```
 
-- **Enums** support payloads and exhaustive [`match`](syntax.md#match-statements).
-- **`Option<T>`** represents an optional value (`Some` / `None`). Use
+- Enums support payloads and exhaustive [`match`](syntax.md#match-statements).
+- `Option<T>` represents an optional value (`Some` / `None`). Use
   `option.unwrap(default)` to extract a value or fall back to a default.
-- **String literal unions** define closed sets of choices and can be named with
+- String literal unions define closed sets of choices and can be named with
   `type`:
 
 ```ebi-demo

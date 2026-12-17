@@ -4,11 +4,10 @@
 
 Подробные API для составных и предметно-ориентированных типов:
 
-- [Коллекции](types/collections.md) — `List<T, N>`, срезы, `Array<T>`, `Dict`, `Counter`, `ChainMap` и `OrderedDict`
-- [DataFrame и SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` и типизированные SQL-запросы `query<T>`
-- [Цвета](types/colors.md) — цветовые пространства, смешивание, перцептивные корректировки и преобразования
-- [Кривые](types/curves.md) — кривые с ключевыми кадрами и геометрические контуры
-- [Текстуры](types/textures.md) — создание `Texture`, фильтры, маски и композитинг
+- [Коллекции](types/collections.md): `List<T, N>`, срезы, `Array<T>`, `Dict`, `Counter`, `ChainMap` и `OrderedDict`
+- [DataFrame и SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` и типизированные SQL-запросы `query<T>`
+- [Кривые](types/curves.md): кривые с ключевыми кадрами и геометрические контуры
+- [Цвета и градиенты](graphics.md) и [Текстуры](graphics/textures.md): цветовые пространства, градиенты и 2D-буферы пикселей
 
 ## Числа, единицы измерения и точная математика
 

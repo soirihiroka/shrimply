@@ -1,9 +1,21 @@
 # Blender
 
-Masaüstünde Shrimply, `.blend` dosyalarını okumak ve işlemek (render) için yerel olarak yüklü bir Blender kopyası kullanır. macOS'ta varsayılan yürütülebilir dosya `/Applications/Blender.app/Contents/MacOS/Blender` konumundadır. Başka bir kurulum kullanmak veya diğer platformlarda Blender'ı yapılandırmak için uygulama menüsünü açın ve Ayarlar → Entegrasyonlar'ı seçin. **Blender** altında **Seç…** düğmesine tıklayın ve Blender yürütülebilir dosyasını seçin. Shrimply seçilen yürütülebilir dosyayı denetler ve gelecekteki projeler için hatırlar.
+Masaüstünde Shrimply, `.blend` dosyalarını doğrudan zaman çizelgesinde incelemek
+ve işlemek (render) için yerel bir Blender kurulumu kullanır. Blender kaynakları
+inceleme veya işlemeden önce onay gerektirir; bkz.
+[Kaynak güveni](../integrations.md#source-trust).
 
-Blender, sıkıştırılmış `.blend` dosyaları dahil olmak üzere dosya meta verilerini doğrudan okur. Yapılandırılan Blender kurulumunun dosyanın sürümünü desteklemesi gerekir. Blender dosyayı açamazsa içe aktarma bir hata bildirir.
+## Kurulum
 
-Blender'ı seçtikten sonra, Ekle → Medya İçe Aktar… ile bir `.blend` dosyasını video parçasına aktarın veya dosyayı zaman çizelgesine sürükleyin. Denetçide sahnesini, görünüm katmanını, kamerasını ve önizleme ayarlarını seçmek için öğeyi seçin.
+macOS'ta Shrimply varsayılan olarak
+`/Applications/Blender.app/Contents/MacOS/Blender` konumunu kontrol eder. Başka
+bir kurulum seçmek (veya Linux ve Windows'ta Blender'ı kurmak) için
+**Ayarlar → Entegrasyonlar** bölümünü açın, Blender altında **Seç…** düğmesine
+tıklayın ve Blender yürütülebilir dosyasını seçin. Seçilen Blender sürümü
+`.blend` dosyanızı (sıkıştırılmış `.blend` dosyaları dahil) desteklemelidir.
 
-Blender kaynakları, meta veri incelemesinden veya işlemeden önce onay gerektirir. Dosya ve klasör güven ayarları için [Kaynak güveni](../integrations.md#source-trust) bölümüne bakın.
+## Zaman çizelgesinde sahne kullanma
+
+Bir `.blend` dosyasını video izine sürükleyin veya **Ekle → Medya İçe Aktar…**
+seçeneğini seçin. Denetçide sahnesini, görünüm katmanını, kamerasını ve önizleme
+ayarlarını belirlemek için klibi seçin.

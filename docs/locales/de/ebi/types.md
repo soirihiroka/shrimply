@@ -4,11 +4,10 @@ Zu den integrierten Typen gehören `Number`, `Bool`, `String`, `Color`, numerisc
 
 Detaillierte APIs für zusammengesetzte und domänenspezifische Typen:
 
-- [Sammlungen](types/collections.md) – `List<T, N>`, Slicing, `Array<T>`, `Dict`, `Counter`, `ChainMap` und `OrderedDict`
-- [DataFrames und SQL](types/dataframes-and-sql.md) – `DataFrame`, `Series` und typisierte `query<T>`-SQL-Abfragen
-- [Farben](types/colors.md) – Farbräume, Mischen, wahrnehmungsbezogene Anpassungen und Konvertierungen
-- [Kurven](types/curves.md) – Keyframe-Kurven und geometrische Pfade
-- [Texturen](types/textures.md) – Erstellung von `Texture`, Filter, Masken und Compositing
+- [Sammlungen](types/collections.md): `List<T, N>`, Slicing, `Array<T>`, `Dict`, `Counter`, `ChainMap` und `OrderedDict`
+- [DataFrames und SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` und typisierte `query<T>`-SQL-Abfragen
+- [Kurven](types/curves.md): Keyframe-Kurven und geometrische Pfade
+- [Farben und Verläufe](graphics.md) und [Texturen](graphics/textures.md): Farbräume, Verläufe und 2D-Pixelpuffer
 
 ## Zahlen, Einheiten und exakte Mathematik
 

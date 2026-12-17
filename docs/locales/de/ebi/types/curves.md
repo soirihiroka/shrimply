@@ -15,10 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Ändere die Interpolation des ersten Keyframes auf `"hold"`. Der Punkt bleibt
-bis zum nächsten Keyframe an seiner ersten Position. `"linear"` bewegt sich mit
-gleichmäßiger Geschwindigkeit, während `"bezier"` weich durch die Keyframes
-interpoliert.
 
 ## Keyframe-Werte
 
@@ -53,10 +49,7 @@ Einheiten und Listenlängen haben.
 | `tangents` | `"auto_clamped"` (Standard), `"auto"`, `"manual"` | Automatische Tangenten mit/ohne Überschwingungsbegrenzung oder manuelle Tangenten. |
 | `handle_in` / `handle_out` | Optional `{time: Duration, value: T}` | Versätze relativ zu diesem Keyframe; eingehende Zeit ist nichtpositiv, ausgehende nichtnegativ. |
 
-Reflektiere die Keyframe-Liste, um sie in Shrimply zu bearbeiten. Kurven
-erlauben 2–4096 Keyframes, bis zu 256 Kanäle und 65.536 Keyframe-/Kanalkomponenten;
-die endliche Dauer beträgt höchstens zwei Stunden. Tangenten müssen innerhalb
-jedes Segments geordnet bleiben.
+Reflektiere die Keyframe-`List`, um Keyframes in Shrimply zu bearbeiten. Tangenten müssen innerhalb jedes Segments geordnet bleiben.
 
 ## Geometrische Pfade
 

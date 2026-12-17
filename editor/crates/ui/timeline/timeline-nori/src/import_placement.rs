@@ -77,20 +77,24 @@ pub fn preview(
     }
 }
 
-fn insert_imported<T: items::TimelineItem>(
-    items_vec: &mut Vec<T>,
-    item: T,
-    start: Time,
-    end: Time,
-    overwrite: bool,
-) -> usize {
-    if overwrite {
-        items::overwrite_items(items_vec, start, end);
+fn insert_imported<T: items::TimelineTrack>(
+    tracks: &mut [T],
+    track_index: usize,
+    item: T::Item,
+    preview: &ImportPreview,
+) -> ItemKey {
+    let items = tracks[track_index].items_mut();
+    if preview.collision_mode == items::DragCollisionMode::Overwrite {
+        items::overwrite_items(items, preview.start, preview.end);
     }
-    items::insert_sorted(items_vec, item)
+    ItemKey {
+        kind: T::KIND,
+        track_index,
+        item_index: items::insert_sorted(items, item),
+    }
 }
 
-pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -> ImportResult {
+fn prepare_tracks(project: &mut Project, preview: &ImportPreview) {
     for &(kind, index) in &preview.virtual_tracks {
         match kind {
             TrackKind::Video if index <= project.video_tracks.len() => {
@@ -102,8 +106,44 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
             _ => {}
         }
     }
+}
 
-    let overwrite = preview.collision_mode == items::DragCollisionMode::Overwrite;
+pub(crate) fn place_sequence(
+    project: &mut Project,
+    sequence_id: uuid::Uuid,
+    preview: &ImportPreview,
+) -> Vec<ItemKey> {
+    let (video, audio) = items::sequence_clips(
+        project,
+        project
+            .folded_sequence(sequence_id)
+            .expect("validated sequence"),
+        preview.start,
+        preview.end,
+    );
+    prepare_tracks(project, preview);
+    let mut selection = Vec::new();
+    if let Some(item) = video {
+        selection.push(insert_imported(
+            &mut project.video_tracks,
+            preview.video_base,
+            item,
+            preview,
+        ));
+    }
+    if let Some(item) = audio {
+        selection.push(insert_imported(
+            &mut project.audio_tracks,
+            preview.audio_base,
+            item,
+            preview,
+        ));
+    }
+    selection
+}
+
+pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -> ImportResult {
+    prepare_tracks(project, preview);
     let mut selection = Vec::with_capacity(preview.video_streams + preview.audio_streams);
     let group_id = Some(items::next_group_id(project));
     let repeat_strategy = repeat_strategy_for_import(info);
@@ -147,21 +187,12 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
             file: info.source.clone(),
             ..VideoItem::default()
         };
-        let Some(track) = project.video_tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_index = insert_imported(
-            &mut track.items,
-            item,
-            preview.start,
-            preview.end,
-            overwrite,
-        );
-        selection.push(ItemKey {
-            kind: TrackKind::Video,
+        selection.push(insert_imported(
+            &mut project.video_tracks,
             track_index,
-            item_index,
-        });
+            item,
+            preview,
+        ));
     }
 
     for stream_index in 0..preview.audio_streams {
@@ -174,21 +205,12 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
             .track_id(stream_index as u32)
             .file(info.source.clone())
             .build();
-        let Some(track) = project.audio_tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_index = insert_imported(
-            &mut track.items,
-            item,
-            preview.start,
-            preview.end,
-            overwrite,
-        );
-        selection.push(ItemKey {
-            kind: TrackKind::Audio,
+        selection.push(insert_imported(
+            &mut project.audio_tracks,
             track_index,
-            item_index,
-        });
+            item,
+            preview,
+        ));
     }
 
     ImportResult {

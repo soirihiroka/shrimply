@@ -44,6 +44,8 @@ pub enum FrameGraphKey {
     Copy,
     Paste,
     TogglePlayback,
+    ToggleKey,
+    SetInterpolation(Interpolation),
 }
 
 #[derive(Clone)]
@@ -70,6 +72,10 @@ pub enum FrameGraphAction {
         interpolation: Interpolation,
         point: Vec2,
         touch: bool,
+    },
+    InterpolationChanged {
+        owners: Vec<Uuid>,
+        interpolation: Interpolation,
     },
     TextInterpolationRequested {
         owner_id: Uuid,
@@ -688,6 +694,13 @@ impl FrameGraphState {
             }
             FrameGraphKey::Paste => vec![FrameGraphAction::PasteRequested(self.playhead)],
             FrameGraphKey::TogglePlayback => vec![FrameGraphAction::TogglePlayback],
+            FrameGraphKey::ToggleKey => {
+                let current = key_neighbors(&self.graph, self.playhead).1;
+                self.toggle_key(current)
+            }
+            FrameGraphKey::SetInterpolation(interpolation) => {
+                self.apply_interpolation(interpolation)
+            }
         };
         FrameGraphInputResult::handled(actions, false)
     }
@@ -747,6 +760,52 @@ impl FrameGraphState {
                 *interp = interpolation;
             }
         });
+    }
+
+    fn apply_interpolation(&mut self, interpolation: Interpolation) -> Vec<FrameGraphAction> {
+        let mut owners = Vec::new();
+        if !self.selected_keys.is_empty() {
+            self.graph.for_each_segment(|owner_id, _, start, _, _| {
+                if self.selected_keys.iter().any(|&t| start.approx_eq(t))
+                    && !owners.contains(&owner_id)
+                {
+                    owners.push(owner_id);
+                }
+            });
+            if owners.is_empty() {
+                self.graph.for_each_segment(|owner_id, _, _, end, _| {
+                    if self.selected_keys.iter().any(|&t| end.approx_eq(t))
+                        && !owners.contains(&owner_id)
+                    {
+                        owners.push(owner_id);
+                    }
+                });
+            }
+        } else {
+            let playhead = self.playhead;
+            self.graph.for_each_segment(|owner_id, _, start, end, _| {
+                if owners.is_empty() && playhead >= start && playhead < end {
+                    owners.push(owner_id);
+                }
+            });
+            if owners.is_empty() {
+                self.graph.for_each_segment(|owner_id, _, start, end, _| {
+                    if owners.is_empty() && playhead >= start && playhead <= end {
+                        owners.push(owner_id);
+                    }
+                });
+            }
+        }
+        if owners.is_empty() {
+            return Vec::new();
+        }
+        for &owner_id in &owners {
+            self.set_interpolation(owner_id, interpolation);
+        }
+        vec![FrameGraphAction::InterpolationChanged {
+            owners,
+            interpolation,
+        }]
     }
 
     pub fn is_animating(&self) -> bool {

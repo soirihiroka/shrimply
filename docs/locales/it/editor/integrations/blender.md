@@ -1,23 +1,21 @@
 # Blender
 
-Su desktop, Shrimply utilizza una copia di Blender installata localmente per
-leggere ed eseguire il rendering dei file `.blend`. Su macOS, l'eseguibile
-predefinito è `/Applications/Blender.app/Contents/MacOS/Blender`. Per usare
-un'altra installazione o configurare Blender su altre piattaforme, apri il menu
-dell'applicazione e scegli Impostazioni → Integrazioni. Sotto **Blender**, fai
-clic su **Scegli…** e seleziona l'eseguibile di Blender. Shrimply verifica
-l'eseguibile selezionato e lo memorizza per i progetti futuri.
+Su desktop, Shrimply utilizza un'installazione locale di Blender per ispezionare
+ed eseguire il rendering dei file `.blend` direttamente sulla sequenza. Le
+sorgenti Blender richiedono l'approvazione prima dell'ispezione o del rendering;
+consulta [Attendibilità delle sorgenti](../integrations.md#source-trust).
 
-Blender legge direttamente i metadati del file, inclusi i file `.blend`
-compressi. L'installazione di Blender configurata deve supportare la versione
-del file. L'importazione segnala un errore se Blender non riesce ad aprire il
-file.
+## Configurazione
 
-Dopo aver selezionato Blender, importa un file `.blend` su una traccia video
-tramite Aggiungi → Importa media…, oppure trascinalo sulla sequenza. Seleziona
-l'elemento per sceglierne scena, livello di vista, videocamera e impostazioni
-di anteprima nell'ispettore.
+Su macOS, Shrimply controlla `/Applications/Blender.app/Contents/MacOS/Blender`
+per impostazione predefinita. Per scegliere un'altra installazione (o
+configurare Blender su Linux e Windows), apri **Impostazioni → Integrazioni**,
+fai clic su **Scegli…** sotto Blender e seleziona l'eseguibile di Blender. La
+versione di Blender selezionata deve supportare il tuo file `.blend` (inclusi i
+file `.blend` compressi).
 
-Le sorgenti Blender richiedono l'approvazione prima dell'ispezione dei metadati
-o del rendering. Consulta [Attendibilità delle sorgenti](../integrations.md#source-trust)
-per le impostazioni di attendibilità di file e cartelle.
+## Usare una scena sulla sequenza
+
+Trascina un file `.blend` su una traccia video oppure scegli **Aggiungi →
+Importa media…**. Seleziona la clip per sceglierne scena, livello di vista,
+videocamera e impostazioni di anteprima nell'Ispettore.

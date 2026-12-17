@@ -7,11 +7,10 @@ enumeraciones y uniones de literales.
 
 API detalladas para tipos compuestos y de dominio:
 
-- [Colecciones](types/collections.md) — `List<T, N>`, segmentación (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` y `OrderedDict`
-- [DataFrames y SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` y consultas SQL tipadas `query<T>`
-- [Colores](types/colors.md) — espacios de color, mezcla, ajustes perceptuales y conversiones
-- [Curvas](types/curves.md) — curvas con fotogramas clave y trazados geométricos
-- [Texturas](types/textures.md) — creación de `Texture`, filtros, máscaras y composición
+- [Colecciones](types/collections.md): `List<T, N>`, segmentación (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` y `OrderedDict`
+- [DataFrames y SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` y consultas SQL tipadas `query<T>`
+- [Curvas](types/curves.md): curvas con fotogramas clave y trazados geométricos
+- [Colores y degradados](graphics.md) y [Texturas](graphics/textures.md): espacios de color, degradados y búferes de píxeles 2D
 
 ## Números, unidades y matemática exacta
 

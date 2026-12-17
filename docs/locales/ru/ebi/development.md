@@ -14,6 +14,6 @@ $ make ebi-check
 
 В Ebi включены сторонние каталоги иконок и математические шрифты под соответствующими открытыми лицензиями:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [лицензия Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [лицензия Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) и **математические шрифты KaTeX** (SIL Open Font License 1.1) — см. [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [лицензия Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [лицензия Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) и **математические шрифты KaTeX** (SIL Open Font License 1.1): см. [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

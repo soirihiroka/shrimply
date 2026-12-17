@@ -31,9 +31,9 @@ Użyj `condition ? yes : no`, aby wybrać wartość; wykonywana jest tylko wybra
 t < 1 ? 0 : 100
 ```
 
-Wyrażenia właściwości obsługują matematykę, listy, typowane funkcje oraz zmienne lokalne. Tworzenie scen, planowanie animacji, odczyt zasobów oraz importy są dostępne podczas pisania [scen Ebi](elements.md).
+Wyrażenia właściwości obsługują matematykę, listy, typowane funkcje, zmienne lokalne oraz [udostępniane wartości](variables.md#sharing-values-between-clips). Tworzenie scen, planowanie animacji, odczyt zasobów i importy wymagają [sceny Ebi](elements.md).
 
-Użyj tego wyrażenia dla **Position**. W panelu **[Signals](variables.md#sharing-values-between-clips)** ustaw **Level source** na `wave` i dostosuj odległość za pomocą **Gain**. Inne klipy mogą korzystać z `offset`.
+Na przykład umieść to wyrażenie we właściwości **Position**. W sekcji **Signals** ustaw **Gain** na żądaną odległość i wybierz eksport liczbowy, taki jak `wave`, dla **Level source**. Przy lokalnych wartościach domyślnych klip przesuwa się o 25 pikseli w prawo. Inne wyrażenia i sceny mogą używać `offset` jako źródła.
 
 ```ebi
 sig level = reflect(0.25)
@@ -41,6 +41,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+Aby udostępnić liczbową właściwość z klatkami kluczowymi bez jej modyfikowania, wpisz `export sig amount = value` w pierwszej linii oraz `value` w ostatniej linii.
 
 ## Wartości właściwości
 

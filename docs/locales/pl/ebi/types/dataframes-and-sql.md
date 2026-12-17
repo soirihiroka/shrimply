@@ -2,7 +2,7 @@
 
 Ebi pozwala przekształcać typowane listy rekordów za pomocą operacji kolumnowych
 na `DataFrame` lub osadzonego języka SQL poprzez `query<T>`. Oba podejścia
-wytwarzają typowane dane gotowe do użycia w [Wykresach](../elements/charts.md).
+wytwarzają typowane dane gotowe do użycia w [Wykresach i diagramach](../charts.md).
 
 ## Obiekty DataFrame
 
@@ -19,7 +19,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Zmień wartość **Minimalna liczba klatek**, aby dostosować próg odcięcia. Wywołaj
+Wywołaj
 `.to_list()`, gdy potrzebujesz z powrotem wierszy lub kolumny jako typowanej
 listy `List`.
 
@@ -61,7 +61,6 @@ query<Caption>(
 )
 ```
 
-Zmień wartość **Minimalna liczba słów**, aby przefiltrować wiersze wynikowe.
 Użyj `{value}` wewnątrz napisu SQL do bezpiecznego wiązania parametrów lub
 `SqlIdent(name)` do cytowania dynamicznego identyfikatora. `query<Caption>`
 sprawdza, czy zwracane kolumny pasują do `Caption`. Użyj `Option<T>` dla kolumn

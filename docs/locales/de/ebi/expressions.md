@@ -34,9 +34,9 @@ Zweig wird ausgeführt:
 t < 1 ? 0 : 100
 ```
 
-Eigenschafts-Ausdrücke unterstützen Mathematik, Listen, typisierte Funktionen und lokale Variablen. Szenenaufbau, Animationsplanung, Ressourcenzugriffe und Importe stehen beim Schreiben von [Ebi-Szenen](elements.md) zur Verfügung.
+Eigenschafts-Ausdrücke unterstützen Mathematik, Listen, typisierte Funktionen, lokale Variablen und [geteilte Werte](variables.md#sharing-values-between-clips). Szenenaufbau, Animationsplanung, Ressourcenzugriffe und Importe erfordern eine [Ebi-Szene](elements.md).
 
-Verwende diesen Ausdruck für **Position**. Wähle unter **[Signals](variables.md#sharing-values-between-clips)** für **Level source** den Wert `wave`. **Gain** bestimmt die Entfernung. Andere Clips können `offset` verwenden.
+Lege diesen Ausdruck zum Beispiel auf **Position**. Stelle unter **Signals** **Gain** auf die gewünschte Entfernung ein und wähle einen numerischen Export wie `wave` für **Level source**. Mit den lokalen Standardwerten bewegt sich der Clip um 25 Pixel nach rechts. Andere Ausdrücke und Szenen können `offset` als Quelle verwenden.
 
 ```ebi
 sig level = reflect(0.25)
@@ -44,6 +44,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+Um eine per Keyframe animierte numerische Eigenschaft zu teilen, ohne sie zu verändern, schreibe `export sig amount = value` in die erste Zeile und `value` in die letzte Zeile.
 
 ## Eigenschaftswerte
 

@@ -1,16 +1,14 @@
 # Elementos
 
-Elementos são os blocos de construção visuais de uma cena Ebi (`Element`). Você pode
-instanciá-los com a [sintaxe de tags XML](syntax.md#xml-tag-syntax) ou com chamadas de
-função normais, compô-los dentro de um `Box`, vincular atributos a
-[variáveis e sinais](variables.md) e agendar movimentos com
-[Animação](animation.md).
+Elementos visuais podem ser chamados como funções ou [tags XML](syntax.md#xml-tag-syntax),
+vinculados a [sinais](variables.md) e agendados com [Animação](animation.md).
 
-- [Box e Layout](elements/box.md) — contêineres flex, dimensionamento, alinhamento, materiais de superfície e rolagem
-- [Texto](elements/text.md) — texto estilizado, regras de quebra de linha, fontes e pesos
-- [Formas e Ícones](elements/shapes.md) — conjuntos vetoriais incluídos de `Path` e `Icon`
-- [Imagem e Vídeo](elements/media.md) — `<Image>`, `<Video>` e `Effect`s de GPU por camada
-- [Código](code.md) — blocos de código-fonte com realce de sintaxe, diffs, seleções e dobra de escopo
-- [Tex](elements/tex.md) — composição matemática com RaTeX/KaTeX e animação de fragmentos
-- [Gráficos](elements/charts.md) — eixos 2D/3D, curvas, gráficos de dispersão, distribuições e campos vetoriais/de fluxo
-- [Scene3D](elements/scene-3d.md) — sólidos 3D, malhas, transformações e câmeras
+- [Formas e ícones](elements/shapes.md): linhas e arcos `Path`, trilhas parciais de traço, trilhas de movimento `TracedPath` e catálogos `Icon` integrados.
+- [Imagem e Vídeo](elements/media.md): bitmaps, SVGs e texturas `<Image>`, camadas SVG seletivas `part`/`exclude` e clipes `<Video>`.
+- [Cenas 2D e 3D](elements/scenes.md): `Scene2D` / `Camera2D` e `Scene3D` / `Camera3D`, sólidos e malhas 3D e projeção de rótulos no espaço de tela.
+
+Guias relacionados:
+
+- [Box e layout](layout.md): contêineres flex, utilitários de estilo, rolagem, vínculos, [Texto e fontes](layout/text.md), [Código](code.md) e [Matemática (TeX)](layout/tex.md).
+- [Cores e gradientes](graphics.md): espaços de cor, gradientes, [Materiais e efeitos](graphics/materials-and-effects.md), [Texturas](graphics/textures.md) e [Shaders de GPU](graphics/shaders.md).
+- [Gráficos e plots](charts.md): eixos 2D e 3D, gráficos de funções, distribuições, mapas de calor e campos vetoriais ou de linhas de corrente.

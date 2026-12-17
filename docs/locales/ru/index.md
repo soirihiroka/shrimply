@@ -2,34 +2,31 @@
 
 ## Редактор
 
-<span id="run-shrimply"></span>
-[Установите Shrimply](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[Редактируйте, анимируйте и экспортируйте на таймлайне](editor/index.md),
-<span id="save-and-export"></span>[импортируйте существующие таймлайны](editor/import.md)
-или настройте [внешние интеграции и инструменты CLI](editor/integrations.md).
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [Установка](editor/install.md): установите через Flatpak в [Linux](editor/linux.md), Homebrew в [macOS](editor/macos.md), WinGet в [Windows](editor/windows.md), Obtainium на [Android](editor/android.md) или запустите [веб-версию](editor/web.md) на [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Рабочая область](editor/index.md): предпросмотр, Инспектор, Библиотека медиа, контекстные видеоскопы и мониторинг уровней звука.
+- [Медиа](editor/media.md): поддерживаемые форматы, ремуксинг MKV/WebM, клипы Krita, Ebi и 3D, а также субтитры.
+- <span id="build-a-timeline"></span>[Таймлайн](editor/timeline.md): дорожки, панель инструментов, режимы перетаскивания, привязка к ритму, запись и наборы горячих клавиш.
+- [Переходы](editor/transitions.md): верхние маркеры, стыки склеек, отвязанные склейки движения и предпросмотр источников A/B.
+- [Модификаторы](editor/effects.md): векторные и растровые этапы, маскирование, запекание кэша, ключевые кадры и инструменты рисования.
+- <span id="save-and-export"></span>[Экспорт](editor/export.md), [Импорт](editor/import.md), [Интеграции](editor/integrations.md) (включая [Локальный ИИ](editor/integrations/local-ai.md) и [Google AI](editor/integrations/google-ai.md)) и [CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter** — интерпретатор на основе выражений) — это язык Shrimply для процедурной
-анимационной графики и выражений свойств. Начните с
-[быстрого старта](ebi/quickstart.md), изучите [синтаксис](ebi/syntax.md),
-[переменные](ebi/variables.md), [функции](ebi/functions.md) и
-[типы данных](ebi/types.md) или создавайте сцены с помощью [элементов](ebi/elements.md)
-и [анимации](ebi/animation.md).
+Ebi (Expression-based Interpreter) — это язык Shrimply для процедурной
+анимационной графики и выражений свойств.
 
-## Сервер вычислений
+- [Быстрый старт](ebi/quickstart.md) и [Синтаксис](ebi/syntax.md): [Переменные](ebi/variables.md), [Функции](ebi/functions.md) и [Типы данных](ebi/types.md).
+- [Компоновка](ebi/layout.md): flex-контейнеры, утилиты стилей, прокрутка, [Текст](ebi/layout/text.md), [Код](ebi/code.md) и [Математика](ebi/layout/tex.md).
+- [Цвета и градиенты](ebi/graphics.md): перцептивное смешивание цветов, линейные градиенты, [Материалы и эффекты](ebi/graphics/materials-and-effects.md), [Текстуры](ebi/graphics/textures.md) и [Шейдеры](ebi/graphics/shaders.md).
+- [Элементы](ebi/elements.md) и [Графики](ebi/charts.md): контуры, значки, изображения, видео, 2D- и 3D-камеры и диаграммы.
+- [Анимация](ebi/animation.md), [Выражения свойств](ebi/expressions.md), [Ebi CLI](ebi/cli.md) и [Настройка редактора](ebi/editor-setup.md).
 
-[Установите сервер вычислений](compute-server/install.md) и узнайте,
-[как он работает](compute-server/index.md) для распознавания речи, OCR, сегментации,
-трекинга камеры и генерации видео.
+## Серверы
 
-## Сервер проектов
-
-[Установите сервер проектов](project-server/install.md) и узнайте,
-[как он работает](project-server/index.md) для совместных проектов, истории версий,
-синхронизации медиафайлов и совместной работы в реальном времени.
+- [Серверы](servers/index.md): когда стоит запускать сервер совместной работы или сервер вычислений.
+- [Сервер проектов](servers/project-server.md): совместные проекты, история ревизий, синхронизация медиа и ретрансляция захвата в реальном времени.
+- [Сервер вычислений](servers/compute-server.md): распознавание речи, OCR, сегментация SAM 2, 3D-трекинг камеры и генерация видео.
 
 ## Проект
 

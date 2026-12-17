@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-Shrimply, klip denetçisinin **Kod** sekmesinde [özellik ifadelerini](../../ebi/expressions.md) ve `.ebi` dosyalarını düzenlerken GitHub Copilot satır içi önerilerini gösterebilir.
+Shrimply, klip denetçisinin **Kaynak** sekmesinde [özellik ifadelerini](../../ebi/expressions.md) ve `.ebi` dosyalarını düzenlerken GitHub Copilot satır içi önerilerini gösterebilir. Animasyonu görmek için **Önizleme**'yi, koda dönmek için **Kaynak**'ı seçin.
 
 ## Kurulum
 
@@ -18,6 +18,6 @@ Oturumunuz açık kalırken önerileri açmak veya kapatmak için **GitHub Copil
 
 Öneriler satırın sonunda görünür:
 
-- **Tab** — öneriyi kabul et
-- **Esc** — öneriyi kapat
-- **Ctrl+Shift+Space** — elle öneri iste
+- <kbd>Tab</kbd>: öneriyi kabul et
+- <kbd>Esc</kbd>: öneriyi kapat
+- <kbd>Ctrl+Shift+Space</kbd>: elle öneri iste

@@ -58,51 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-Önizleme, bir Vim düzenleme dizisini izler. `v` karakter bazlı bir seçim başlatır,
-`l` seçimi genişletir, `:%s` regex eşleşmesini değiştirir ve `zc` ile `zo`,
-`summarize` katlamasını kapatıp açar. Kaynakta `replacement` değerini değiştirin veya `effect = "morph"` seçeneğini deneyin.
 
-Satır içi kaynağa bir `lang` verin ve bunu `code={source}` olarak ya da doğrudan bir XML
-gövdesi olarak geçirin. Sahne kaynağına göre göreceli bir dosyayı yüklemek için `src="file.py"` kullanın.
-Sabit boyutlar, [kaydırma yapmanıza](elements/box.md#scrolling) veya [uzun satırları sarmanıza](elements/text.md) olanak tanır.
+Satır içi kodu doğrudan XML gövdesi olarak ya da `lang="..."` ile `code={source}` biçiminde geçirin veya `src="file.py"` ile sahneye göreli bir dosya yükleyin. Sabit boyutlar [kaydırma](layout.md#overflow-and-scrolling) veya [uzun satırları sarma](layout/text.md#wrapping-and-whitespace) olanağı sağlar; `TextCursor` seçenekleri için [Metin ve Yazı Tipleri](layout/text.md#text-editing-and-cursors) sayfasına bakın.
 
-`Code` varsayılan olarak eş aralıklı (monospace) yazı tipini kullanır. `Text` varsayılan olarak sans-serif yazı tipini kullanır.
-
-Her ikisi de bir imleç listesi kabul eder. Satırlar ve sütunlar 1'den başlar. `"bar"` imleci
-bir ekleme noktasını işaretler. `"block"` imleci varsayılan olarak sonraki karakteri
-kaplar. Her iki şekli de özelleştirmek için `color`, `width` veya `radius` değerlerini ayarlayın.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+Yerleşik diller: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL ve düz metin.
 
 ## Yama ve düzenleme
 
-`CodeStyle`, `CodeTheme` ve `CodeSpan`, kendi adlarını taşıyan yapıcılar tarafından
-döndürülen kayıtları adlandırır. `Text.edit` ve `Code.edit` varsayılan olarak `0s` süresini alır.
-Katlama ve açma varsayılan olarak `100ms` sürer. Diğer zamanlanmış yöntemler varsayılan olarak `300ms` sürer.
-Zamanlanmış bir düzenlemenin temposunu değiştirmek için `ease` değerini ayarlayın.
-Varsayılan değeri `"spring"` şeklindedir.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-Zaman çizelgesi üzerinde bir `Text` veya `Code` içeriğini değiştirmek için `edit(text, font=...)` kullanın.
-Mevcut metni koruyup yazı tipini değiştirmek için `edit(font=...)` kullanın. Bir sinyal tarafından yönlendirilen metinlerde, yazı tipini zaman içinde değiştirmek için yazı tipini bir sinyale bağlayın. Bir `Code`, değiştirilen içeriği mevcut dilinde vurgular. Bir kaynak aralığını değiştirmek için `selection.edit(code=...)` kullanın veya `code.patch(patch=...)` yöntemine bir unified diff dizesi geçirin. Her iki yöntem de satır içi içerik yerine `src=...` aracılığıyla bir değiştirme veya yama dosyası kabul eder.
-Diff birden fazla dosya için değişiklik içeriyorsa `file` parametresini belirtin.
-
-* `type`, değiştirilen dizinin ortak ön ekini korur, ilk farka kadar geri siler ve ardından yeni metni yazar.
-* `morph`, korunan metni taşır ve giren veya çıkan karakterleri soldurur.
-
-`EditAnimation`, `"type" | "morph"` değerlerinden biridir. Zamanlanmış yöntemler `"linear"` veya `"smooth"` gibi bir `Easing` alır.
+- Tüm bloğu (`code.edit`), seçili bir aralığı (`selection.edit`) değiştirin veya birleşik bir diff uygulayın (`code.patch`; diskten okumak için `src="..."` ve çok dosyalı diff'ler için `file="..."` geçirin).
+- `"type"` ilk farka kadar geri silip yenisini yazar; `"morph"` kalan belirteçleri kaydırır ve eklenen ya da kaldırılan metni çapraz geçişle değiştirir.
+- `edit` varsayılan olarak `0s`, `patch` ise `ease="spring"` ile `300ms` sürer.
 
 ## Bir aralık seçme
 
@@ -115,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` bir seçici ve benzersiz bir eşleşme gerektirir. `ranges` tüm eşleşmeleri döndürür
-(boş olabilir); `occurrence` yalnızca `range` üzerinde kullanılabilir.
+`range` benzersiz bir eşleşme gerektirir (`occurrence` belirsizliği giderir); `ranges` tüm eşleşmeleri döndürür. Satırlar, sütunlar, karakterler ve eşleşme sıraları 1 tabanlıdır (`end_line` dahildir). Bir `patch` uyguladıktan sonra aralıkları yeniden sorgulayın.
 
-| Seçici | Anlamı |
+| Seçici | Eşleşmeler |
 | --- | --- |
-| `name="WorkQueue.push"` | Nitelikli bildirim adı; benzersiz bir yalın ad da çalışır. |
-| `level=2` | Sözdizimi derinliği. |
-| `line=24, end_line=28` | Kaynak satır aralığı. |
-| `line=24, column=8, length=5` | Bir kaynak satırı içindeki metin. |
-| `character=120, length=8` | Genel karakter konumundaki metin. |
-| `regex="return [0-9]+", occurrence=2` | Bir regex eşleşmesi; regex süslü parantezleri için ham (raw) dizeler kullanın. |
-| `within=code.range(name="WorkQueue")` | Başka bir seçiciyi bu aralıkla sınırlar. |
-
-Satırlar, sütunlar, karakterler ve eşleşme sıraları 1'den başlar. `end_line` seçicisi
-ilgili satırı da içerir; döndürülen `CodeRange` bitiş noktaları hariç tutulur (exclusive).
-Bağlı aralıklar tek bir görünüme/revizyona aittir. Bir yamadan sonra yeniden sorgulayın; satır içi
-zincirler, animasyonları yerleştirildiğinde çözümlenir.
+| `name="WorkQueue.push"` | Nitelikli veya benzersiz yalın ada göre bildirim. |
+| `level=2` | Sözdizimi ağacı derinliği. |
+| `line=24, end_line=28` | Kapsayıcı satır aralığı. |
+| `line=24, column=8, length=5` | Bir satır içindeki bölüm. |
+| `character=120, length=8` | Genel karakter konumu ve uzunluğu. |
+| `regex=r"return [0-9]+", occurrence=2` | Düzenli ifade eşleşmesi. |
+| `within=code.range(name="WorkQueue")` | Başka bir seçiciyi dış bir aralıkla sınırlar. |
 
 ## Katlama ve biçimlendirme
 
@@ -159,8 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-İlk katlama ve açma varsayılan olarak `"collapse"` ve `"expand"` kullanır. Aşağıdaki satırlar hareket ettikçe gövdenin görünür yüksekliği değişir. İkinci çift, düzenler arasında çapraz geçiş yapmak için `"fade"` kullanır. Korunan metni taşımak ve değişen parçaları soldurmak için `alternate = "morph"` seçeneğini deneyin.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -172,12 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-Katlamalar her kapsamı bağımsız olarak etkiler. Bir satır veya regex seçimi, onu çevreleyen en içteki kapsamı seçer. Aynı animasyon seçenekleri `code.fold(range=selection)` ve `code.unfold(range=selection)` ile de çalışır.
-
-`CodeStyle` dolgu, arka plan, opaklık, kalın, italik, altı çizili ve üstü çizili özelliklerini kabul eder; `CodeTheme` adlandırılmış yakalama kurallarını uygular ve `CodeSpan` belirtilen kaynak aralıklarını geçersiz kılar. Sonraki aralıklar önceliklidir. `code.select()` seçimi temizler; `code.style(spans=[])` aralık geçersiz kılmalarını temizler.
-
-Vurgu rengini ve alfa değerini kontrol etmek için `CodeTheme` üzerinde `selection` değerini, köşe yarıçapını kontrol etmek için `selection_radius` değerini ayarlayın. Bir aralık seçiliyken her iki değişikliği de canlandırmak için `code.style(theme=..., duration=...)` kullanın. Çevredeki kodu tam opaklıkta tutmak için `inactive_opacity=1` ayarlayın.
-
-Satır numaraları ve kapsam göstergeleri varsayılan olarak gizlidir. Bunları `code.style(line_numbers=true, scope_indicators=true)` ile canlandırın. Kapsam okları katlamayla birlikte döner. Bir sinyale ait özellik, ikinci bir stil/yama yazıcısı yerine kendi girdisi aracılığıyla değiştirilmelidir.
-
-Dahili diller: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL ve düz metin. Görüntülenen geçersiz kod, sözdizimi tanılamalarıyla birlikte görünür kalır.
+- `fold` ve `unfold` varsayılan olarak `100ms` sürer (`selection` aralığını içeren en içteki kapsamı hedefler).
+- `CodeStyle`; `fill`, `background`, `opacity`, `bold`, `italic`, `underline` ve `strike` özelliklerini ayarlar; `CodeTheme` yakalama kurallarını, `selection` rengini, `selection_radius` ve `inactive_opacity` değerlerini yapılandırır; `CodeSpan` açık aralıkları geçersiz kılar.
+- `code.select()` vurguları temizler; `code.style(spans=[])` span geçersiz kılmalarını temizler.

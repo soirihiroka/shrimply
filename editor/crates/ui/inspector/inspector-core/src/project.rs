@@ -41,7 +41,22 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         .chain(project.text_files.iter().map(|(p, _)| p))
         .collect();
     paths.sort_unstable();
-    let empty = paths.is_empty();
+    let empty = paths.is_empty() && project.folded_sequences.is_empty();
+    for sequence in &project.folded_sequences {
+        let name = project.sequence_name(sequence.id).expect("bin sequence");
+        let mut control = InspectorControl::new(
+            ControlKind::ReadOnly,
+            format!("sequence:{}", sequence.id),
+            name,
+        )
+        .value("Sequence")
+        .read_only();
+        control.target_id = Some(sequence.id);
+        control.prefix_icon = "layers-symbolic".into();
+        control.draggable =
+            sequence.duration() > project::Time::ZERO && project.can_place_sequence(sequence.id);
+        controls.push(control);
+    }
     for path in paths {
         let asset = project.asset_files.get(path);
         let kind = file_kind(asset.map_or(Path::new(path), project::Asset::path));

@@ -1,12 +1,11 @@
-use crate::items::{ALL_TRACK_KINDS, MediaTrack, TimelineItem, TimelineTrack, dispatch_track_kind};
-use crate::project::{AudioTrack, Project, TrackAddress, TrackKey, TrackKind, VisualTrack};
+use crate::items::{ALL_TRACK_KINDS, TimelineTrack, dispatch_track_kind};
+use crate::project::{Project, TrackAddress, TrackKey, TrackKind};
 use crate::renderer::Color;
-use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackRow {
     pub address: TrackAddress,
-    pub root_key: Option<TrackKey>,
+    pub key: TrackKey,
 }
 
 #[derive(Clone, Copy)]
@@ -20,7 +19,7 @@ pub(crate) enum LayoutRow {
     Virtual(TrackKey),
 }
 
-/// Shared row positions for root, expanded and provisional tracks.
+/// Shared row positions for real and provisional tracks.
 pub(crate) struct TrackLayout {
     pub entries: Vec<LayoutRow>,
     pub virtual_tracks: Box<[(TrackKind, usize)]>,
@@ -31,8 +30,6 @@ impl TrackLayout {
     pub fn build(project: &Project, virtual_tracks: &[(TrackKind, usize)]) -> Self {
         let mut entries = Vec::with_capacity(root_count(project) + virtual_tracks.len());
         let mut root_rows = ALL_TRACK_KINDS.map(|k| vec![0; track_count(project, k)]);
-        let mut stack = Vec::new();
-        let mut path = Vec::new();
         for kind in ALL_TRACK_KINDS {
             let count = track_count(project, kind);
             let virtuals = filtered_track_indices(virtual_tracks, kind);
@@ -48,7 +45,7 @@ impl TrackLayout {
                 }
                 let real_idx = final_idx - virtuals.partition_point(|&v| v < final_idx);
                 root_rows[kind_order(kind)][real_idx] = entries.len();
-                push_root_track(project, kind, real_idx, &mut entries, &mut path, &mut stack);
+                push_root_track(project, kind, real_idx, &mut entries);
             }
         }
         Self {
@@ -105,38 +102,6 @@ fn prior_root_rows(project: &Project, kind: TrackKind) -> usize {
         .sum()
 }
 
-fn visit_nested<T: MediaTrack>(
-    project: &Project,
-    items: &[T::Item],
-    path: &mut Vec<Uuid>,
-    stack: &mut Vec<Uuid>,
-    entries: &mut Vec<LayoutRow>,
-) {
-    for host in items {
-        let Some(reference) = T::folded_reference(host) else {
-            continue;
-        };
-        path.push(host.id());
-        if project.expanded_sequence_paths.iter().any(|p| p == path)
-            && !stack.contains(&reference.sequence_id)
-            && let Some(sequence) = project.folded_sequence(reference.sequence_id)
-        {
-            stack.push(reference.sequence_id);
-            let tracks = T::folded_tracks(sequence);
-            for step in 0..tracks.len() {
-                let track = &tracks[visual_index(T::KIND, tracks.len(), step)];
-                entries.push(LayoutRow::Real(TrackRow {
-                    address: T::make_track_address(path.clone(), track.id()),
-                    root_key: None,
-                }));
-                visit_nested::<T>(project, track.items(), path, stack, entries);
-            }
-            stack.pop();
-        }
-        path.pop();
-    }
-}
-
 pub(crate) fn root_count(project: &Project) -> usize {
     ALL_TRACK_KINDS
         .into_iter()
@@ -149,36 +114,14 @@ fn push_root_track(
     kind: TrackKind,
     track_index: usize,
     entries: &mut Vec<LayoutRow>,
-    path: &mut Vec<Uuid>,
-    stack: &mut Vec<Uuid>,
 ) {
     let address = dispatch_track_kind!(kind, |T| {
         T::root_track_address(T::tracks(project)[track_index].id())
     });
     entries.push(LayoutRow::Real(TrackRow {
         address,
-        root_key: Some(TrackKey { kind, track_index }),
+        key: TrackKey { kind, track_index },
     }));
-    if project.expanded_sequence_paths.is_empty() {
-        return;
-    }
-    match kind {
-        TrackKind::Video => visit_nested::<VisualTrack>(
-            project,
-            &project.video_tracks[track_index].items,
-            path,
-            stack,
-            entries,
-        ),
-        TrackKind::Audio => visit_nested::<AudioTrack>(
-            project,
-            &project.audio_tracks[track_index].items,
-            path,
-            stack,
-            entries,
-        ),
-        TrackKind::Comment | TrackKind::Caption => {}
-    }
 }
 
 pub fn rows(project: &Project) -> Vec<TrackRow> {
@@ -239,19 +182,15 @@ pub(crate) fn track_index_in_path(project: &Project, track: &TrackAddress) -> Op
 
 pub fn track_at_y(project: &Project, y: f64) -> Option<(TrackKind, usize, usize)> {
     let row = crate::math::track_row_at_y(y)?;
-    if project.expanded_sequence_paths.is_empty() {
-        let mut cursor = 0;
-        for kind in ALL_TRACK_KINDS {
-            let count = track_count(project, kind);
-            if row < cursor + count {
-                return Some((kind, visual_index(kind, count, row - cursor), row));
-            }
-            cursor += count;
+    let mut cursor = 0;
+    for kind in ALL_TRACK_KINDS {
+        let count = track_count(project, kind);
+        if row < cursor + count {
+            return Some((kind, visual_index(kind, count, row - cursor), row));
         }
-        return None;
+        cursor += count;
     }
-    let key = rows(project).get(row)?.root_key?;
-    Some((key.kind, key.track_index, row))
+    None
 }
 
 pub fn target_track_at_y(
@@ -262,36 +201,11 @@ pub fn target_track_at_y(
     let row = crate::math::track_row_at_y(y)?;
     let count = track_count(project, kind);
     let ascending = indices_increase_downward(kind);
-    let (start_row, end_row) = if project.expanded_sequence_paths.is_empty() {
-        let start = prior_root_rows(project, kind);
-        let end = start + count;
-        if (start..end).contains(&row) {
-            return Some((visual_index(kind, count, row - start), None));
-        }
-        (start, end)
-    } else {
-        let layout = TrackLayout::build(project, &[]);
-        if let Some(LayoutRow::Real(entry)) = layout.entries.get(row)
-            && let Some(key) = entry.root_key
-            && key.kind == kind
-        {
-            return Some((key.track_index, None));
-        }
-        let (mut first, mut last, mut before) = (None, None, 0usize);
-        for (i, entry) in layout.entries.iter().enumerate() {
-            if let LayoutRow::Real(r) = entry {
-                let k = r.address.kind();
-                if k == kind {
-                    first.get_or_insert(i);
-                    last = Some(i + 1);
-                } else if kind_order(k) < kind_order(kind) {
-                    before += 1;
-                }
-            }
-        }
-        let start = first.unwrap_or(before);
-        (start, last.unwrap_or(start))
-    };
+    let start_row = prior_root_rows(project, kind);
+    let end_row = start_row + count;
+    if (start_row..end_row).contains(&row) {
+        return Some((visual_index(kind, count, row - start_row), None));
+    }
     if row.checked_add(1) == Some(start_row) {
         let index = if ascending { 0 } else { count };
         Some((index, Some(index)))
@@ -325,23 +239,14 @@ pub(crate) fn drag_track_row(
 }
 
 pub fn row_for_track(project: &Project, kind: TrackKind, track_index: usize) -> Option<usize> {
-    if project.expanded_sequence_paths.is_empty() {
-        let count = track_count(project, kind);
-        return (track_index < count)
-            .then(|| prior_root_rows(project, kind) + visual_index(kind, count, track_index));
-    }
-    TrackLayout::build(project, &[]).row_for_track(kind, track_index)
+    let count = track_count(project, kind);
+    (track_index < count)
+        .then(|| prior_root_rows(project, kind) + visual_index(kind, count, track_index))
 }
 
 pub fn row_for_address(project: &Project, address: &TrackAddress) -> Option<usize> {
-    if project.expanded_sequence_paths.is_empty() && address.is_root() {
-        return row_for_track(
-            project,
-            address.kind(),
-            track_index_in_path(project, address)?,
-        );
-    }
-    TrackLayout::build(project, &[]).row_for_address(address)
+    let key = crate::selection_state::track_key(project, address)?;
+    row_for_track(project, key.kind, key.track_index)
 }
 
 pub(crate) fn filtered_track_indices(

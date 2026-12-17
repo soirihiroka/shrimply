@@ -2,16 +2,27 @@
 
 ## Requisitos
 
-* **SO**: macOS 15 o posterior.
-* **Hardware**: Mac con Apple Silicon.
-* **Gestor de paquetes**: [Homebrew](https://brew.sh).
+- **SO:** macOS 15 o posterior.
+- **Hardware:** Mac con Apple Silicon.
+- **Gestor de paquetes:** [Homebrew](https://brew.sh).
 
-## Instalación
+## Instalar con Homebrew
+
+Instala el cask de Shrimply:
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-Shrimply usa Liquid Glass de forma predeterminada en macOS; cambia los estilos de ventana en **Configuración → Apariencia**.
+Para actualizar a la última compilación:
 
-Shrimply cuenta con firma ad-hoc. El cask elimina su atributo de cuarentena automáticamente al instalar y actualizar.
+```console
+$ brew upgrade --cask soirihiroka/tap/shrimply
+```
+
+## Notas de la plataforma
+
+- El cask elimina automáticamente los atributos de cuarentena de macOS al
+  instalar y actualizar (Shrimply cuenta con firma ad-hoc).
+- Shrimply utiliza el estilo de ventana Liquid Glass de forma predeterminada en
+  macOS; cambia los estilos en **Configuración → Apariencia**.

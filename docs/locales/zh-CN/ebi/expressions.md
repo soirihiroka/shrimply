@@ -27,9 +27,9 @@ value * 3
 t < 1 ? 0 : 100
 ```
 
-属性表达式支持数学运算、列表、类型化函数和局部变量。编写 [Ebi 场景](elements.md) 时，还可以使用场景构建、动画调度、资源读取和导入。
+属性表达式支持数学运算、列表、带类型的函数、局部变量以及[共享值](variables.md#sharing-values-between-clips)。构建场景、调度动画、读取资源和导入模块需要使用 [Ebi 场景](elements.md)。
 
-将此表达式应用于 **Position**。在 **[Signals](variables.md#sharing-values-between-clips)** 中将 **Level source** 设为 `wave`，用 **Gain** 调整移动距离。其他剪辑可以使用 `offset`。
+例如，将此表达式添加到 **Position**。在 **Signals** 中，将 **Gain** 设为所需距离，并为 **Level source** 选择诸如 `wave` 这样的数值导出项。使用本地默认值时，片段会向右移动 25 像素。其他表达式和场景可以将 `offset` 用作来源。
 
 ```ebi
 sig level = reflect(0.25)
@@ -37,6 +37,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+如果要在不修改带关键帧的数值属性的前提下将其共享出去，请在第一行写 `export sig amount = value`，在最后一行写 `value`。
 
 ## 属性值
 

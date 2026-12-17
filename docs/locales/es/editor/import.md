@@ -1,37 +1,35 @@
 # Importar
 
-En escritorio, selecciona **Abrir proyecto** y elige un archivo de proyecto o
-línea de tiempo; luego elige dónde guardar el proyecto `.shrimp` convertido.
-Revisa las advertencias de importación y compara la edición convertida con la
-original antes de continuar.
+En escritorio, selecciona **Abrir proyecto**, elige un archivo de proyecto o
+línea de tiempo de otro editor de vídeo y selecciona dónde guardar el proyecto
+`.shrimp` convertido. Revisa las advertencias de conversión y comprueba la línea
+de tiempo frente a la edición original antes de continuar.
 
-## Formatos de proyecto compatibles
+## Formatos de proyecto y línea de tiempo compatibles
 
-| Editor o formato | Archivos |
+| Editor o formato | Archivos aceptados |
 | --- | --- |
-| [Kdenlive](import/kdenlive.md) | `.kdenlive` |
-| [OpenTimelineIO](import/otio.md) | `.otio` |
 | [Adobe Premiere Pro](import/premiere.md) | `.prproj`, Final Cut Pro 7 XML (`.xml`) |
 | [Final Cut Pro](import/final-cut-pro.md) | `.fcpxml`, `.fcpxmld` (`Info.fcpxml`), Final Cut Pro 7 XML (`.xml`) |
 | [DaVinci Resolve](import/davinci-resolve.md) | `.drp`, `.drt`, `.otio`, `.fcpxml`, `.xml` |
-| Sony / MAGIX VEGAS Pro | `.veg` |
+| [VEGAS Pro](import/vegas.md) | `.veg` |
+| [Kdenlive](import/kdenlive.md) | `.kdenlive` |
+| [OpenTimelineIO](import/otio.md) | `.otio` |
 
-Si el selector de archivos muestra un paquete `.fcpxmld` como una carpeta, abre
-`Info.fcpxml` dentro de él.
+Si tu selector de archivos abre un paquete `.fcpxmld` como una carpeta,
+selecciona `Info.fcpxml` dentro de él.
 
 ## Gestión de medios al importar
 
-Mantén disponibles los medios referenciados en las rutas de la línea de tiempo de
-origen. Al guardar el proyecto importado, los medios MKV y WebM remultiplexados
-se escriben como MP4 junto al nuevo archivo `.shrimp`. Los clips que comparten un
-origen comparten un mismo MP4. Vuelve a vincular los archivos MKV o WebM faltantes
-antes de importar. Los demás archivos faltantes permanecen vinculados para
-volver a vincularlos en Shrimply.
+Mantén los medios referenciados en las rutas registradas en la línea de tiempo
+de origen (o en las mismas carpetas relativas al mover un proyecto entre
+equipos). Al guardar el proyecto convertido, las fuentes MKV y WebM
+referenciadas se remultiplexan sin pérdida a MP4 junto al nuevo archivo
+`.shrimp`, compartiendo un mismo MP4 entre los clips que referencian la misma
+fuente. Vuelve a vincular los archivos MKV o WebM faltantes en el editor
+original antes de convertir; el resto de archivos sin conexión conservan sus
+rutas guardadas para que puedas volver a vincularlos en Shrimply.
 
 Para renderizar una línea de tiempo importada desde el terminal, ábrela y
-guárdala primero como `.shrimp` en el editor. Consulta la
+guárdala primero como `.shrimp` en el editor; consulta la
 [CLI](cli.md#render-a-project).
-
-## VEGAS Pro
-
-Abre el archivo `.veg` original y conserva las rutas relativas de los medios. Shrimply importa pistas, cortes, recortes y grupos. Los marcadores se convierten en comentarios. Revisa la velocidad y los fundidos. Antes de importar, renderiza los títulos, generadores, proyectos anidados y efectos que quieras conservar.

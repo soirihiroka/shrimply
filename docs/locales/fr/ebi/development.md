@@ -14,6 +14,6 @@ Pour compiler le lecteur navigateur WebAssembly dans `editor/crates/ebi/target/w
 
 Ebi inclut des catalogues d’icônes et des polices mathématiques tiers sous leurs licences open source respectives :
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Licence Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Licence Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) et les **polices mathématiques KaTeX** (SIL Open Font License 1.1) — voir [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT) : [Licence Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0) : [Licence Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) et les **polices mathématiques KaTeX** (SIL Open Font License 1.1) : voir [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

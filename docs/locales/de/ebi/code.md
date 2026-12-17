@@ -58,56 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-Die Vorschau folgt einer Vim-Bearbeitungssequenz. `v` startet eine zeichenweise Auswahl,
-`l` erweitert sie, `:%s` ersetzt den Regex-Treffer, und `zc` sowie `zo` schließen und öffnen die
-`summarize`-Faltung. Ändere `replacement` oder probiere `effect = "morph"` im Quelltext aus.
 
-Gib Inline-Quelltext ein `lang` mit und übergib ihn als `code={source}` oder als literalen XML-Rumpf.
-Verwende `src="file.py"`, um eine Datei relativ zum Szenen-Quelltext zu laden.
-Feste Abmessungen ermöglichen es dir zu [scrollen](elements/box.md#scrolling) oder [lange Zeilen umzubrechen](elements/text.md).
+Übergib Inline-Code als wörtlichen XML-Rumpf oder über `code={source}` mit `lang="..."`, oder lade eine Datei relativ zur Szene mit `src="file.py"`. Feste Abmessungen ermöglichen das [Scrollen](layout.md#overflow-and-scrolling) oder das [Umbrechen langer Zeilen](layout/text.md#wrapping-and-whitespace); siehe [Text und Schriftarten](layout/text.md#text-editing-and-cursors) für `TextCursor`-Optionen.
 
-Ein `Code`-Element verwendet standardmäßig eine Festbreitenschrift. `Text` verwendet standardmäßig eine serifenlose Schrift.
-
-Beide akzeptieren eine Liste von Cursorn. Zeilen und Spalten beginnen bei 1. Ein `"bar"`-Cursor
-markiert eine Einfügemarke. Ein `"block"`-Cursor deckt standardmäßig das nächste Zeichen ab.
-Lege `color`, `width` oder `radius` fest, um beide Formen anzupassen.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+Mitgelieferte Sprachen: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL und Klartext.
 
 ## Patchen und Bearbeiten
 
-`CodeStyle`, `CodeTheme` und `CodeSpan` benennen die Datensätze, die von den gleichnamigen
-Konstruktoren zurückgegeben werden. `Text.edit` und `Code.edit` dauern standardmäßig `0s`.
-Ein- und Ausklappen dauern standardmäßig `100ms`. Andere zeitgesteuerte Methoden dauern standardmäßig `300ms`.
-Lege `ease` fest, um den zeitlichen Verlauf einer zeitgesteuerten Bearbeitung zu ändern.
-Der Standardwert ist `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-Verwende `edit(text, font=...)` auf einem `Text` oder `Code`, um dessen Inhalt
-auf der Zeitleiste zu ersetzen. Verwende `edit(font=...)`, um die Schriftart zu ändern und den
-aktuellen Text beizubehalten. Bei Text, der durch ein Signal gesteuert wird, binde die Schriftart an ein Signal,
-um sie über die Zeit zu ändern. Ein `Code` hebt die Ersetzung in seiner aktuellen Sprache hervor.
-Verwende `selection.edit(code=...)`, um einen Quelltextbereich zu ersetzen, oder übergib einen
-Unified-Diff-String an `code.patch(patch=...)`. Beide Methoden akzeptieren eine Ersetzungs- oder Patch-Datei
-über `src=...` anstelle von Inline-Inhalten.
-Gib `file` an, wenn der Diff Änderungen für mehrere Dateien enthält.
-
-* `type` behält das gemeinsame Präfix eines geänderten Abschnitts bei, löscht rückwärts bis zum ersten Unterschied und tippt dann die Ersetzung ein.
-* `morph` verschiebt erhalten gebliebenen Text und blendet Zeichen, die hinzukommen oder wegfallen, ein bzw. aus.
-
-`EditAnimation` ist `"type" | "morph"`. Zeitgesteuerte Methoden akzeptieren ein `Easing` wie `"linear"` oder `"smooth"`.
+- Ersetze den gesamten Block (`code.edit`), einen ausgewählten Bereich (`selection.edit`) oder wende einen Unified Diff an (`code.patch`, mit `src="..."` zum Lesen von der Festplatte und `file="..."` für Diffs mit mehreren Dateien).
+- `"type"` löscht rückwärts bis zum ersten Unterschied und tippt den Ersatz ein; `"morph"` verschiebt bestehende Tokens und blendet hinzugefügten oder entfernten Text über.
+- `edit` dauert standardmäßig `0s`; `patch` dauert standardmäßig `300ms` mit `ease="spring"`.
 
 ## Bereich auswählen
 
@@ -120,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` benötigt einen Selektor und einen eindeutigen Treffer. `ranges` gibt alle Treffer zurück,
-gegebenenfalls auch eine leere Menge; `occurrence` ist nur bei `range` verfügbar.
+`range` erfordert einen eindeutigen Treffer (`occurrence` löst Mehrdeutigkeiten auf); `ranges` gibt alle Treffer zurück. Zeilen, Spalten, Zeichen und Vorkommen sind 1-basiert (`end_line` ist inklusive). Frage Bereiche nach dem Anwenden eines `patch` erneut ab.
 
-| Selektor | Bedeutung |
+| Selektor | Treffer |
 | --- | --- |
-| `name="WorkQueue.push"` | Qualifizierter Deklarationsname; ein eindeutiger einfacher Name funktioniert ebenfalls. |
-| `level=2` | Syntaxtiefe. |
-| `line=24, end_line=28` | Quelltext-Zeilenintervall. |
-| `line=24, column=8, length=5` | Text innerhalb einer Quelltextzeile. |
-| `character=120, length=8` | Text an einem globalen Zeichen-Offset. |
-| `regex="return [0-9]+", occurrence=2` | Ein Regex-Treffer; verwende Raw-Strings für Regex-Klammern. |
-| `within=code.range(name="WorkQueue")` | Schränkt einen anderen Selektor auf dieses Intervall ein. |
-
-Zeilen, Spalten, Zeichen und Vorkommen beginnen bei 1. Der Selektor `end_line`
-schließt diese Zeile ein; zurückgegebene `CodeRange`-Endpunkte sind exklusiv.
-Gebundene Bereiche gehören zu einer Ansicht bzw. Revision. Frage nach einem Patch erneut ab;
-Inline-Ketten werden aufgelöst, wenn ihre Animation platziert wird.
+| `name="WorkQueue.push"` | Deklaration nach qualifiziertem oder eindeutigem einfachem Namen. |
+| `level=2` | Tiefe im Syntaxbaum. |
+| `line=24, end_line=28` | Inklusives Zeilenintervall. |
+| `line=24, column=8, length=5` | Abschnitt innerhalb einer Zeile. |
+| `character=120, length=8` | Globaler Zeichenversatz und Länge. |
+| `regex=r"return [0-9]+", occurrence=2` | Regulärer Ausdruckstreffer. |
+| `within=code.range(name="WorkQueue")` | Schränkt einen anderen Selektor auf einen äußeren Bereich ein. |
 
 ## Einklappen und Stil
 
@@ -164,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-Das erste Ein- und Ausklappen verwendet standardmäßig `"collapse"` und `"expand"`. Die sichtbare Höhe
-des Rumpfs ändert sich, während sich die Zeilen darunter bewegen. Das zweite Paar verwendet `"fade"`,
-um die Layouts überzublenden. Probiere `alternate = "morph"` aus, um erhalten gebliebenen Text zu verschieben
-und geänderte Teile ein- bzw. auszublenden.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-Faltungen wirken sich unabhängig auf jeweils einen Gültigkeitsbereich aus. Eine Zeilen- oder Regex-Auswahl wählt
-den innersten umschließenden Gültigkeitsbereich. Dieselben Animationsoptionen funktionieren mit
-`code.fold(range=selection)` und `code.unfold(range=selection)`.
-
-`CodeStyle` akzeptiert Füllung, Hintergrund, Deckkraft, Fett, Kursiv, Unterstrichen und Durchgestrichen;
-`CodeTheme` wendet benannte Capture-Regeln an, und `CodeSpan` überschreibt
-explizite Quelltextbereiche. Spätere Spans haben Vorrang. `code.select()` hebt die Auswahl auf;
-`code.style(spans=[])` entfernt Span-Überschreibungen.
-
-Lege `selection` in `CodeTheme` fest, um die Hervorhebungsfarbe und den Alpha-Wert zu steuern,
-und `selection_radius`, um den Eckenradius festzulegen. Verwende
-`code.style(theme=..., duration=...)`, um eine der beiden Änderungen zu animieren, während ein Bereich
-ausgewählt ist. Lege `inactive_opacity=1` fest, um den umgebenden Code bei voller Deckkraft zu belassen.
-
-Zeilennummern und Gültigkeitsbereichs-Indikatoren sind standardmäßig ausgeblendet. Animiere sie mit
-`code.style(line_numbers=true, scope_indicators=true)`. Bereichspfeile (Chevrons) drehen sich
-beim Einklappen mit. Eine signalgesteuerte Eigenschaft muss über ihre Eingabe geändert werden,
-statt über einen zweiten Stil- oder Patch-Schreiber.
-
-Mitgelieferte Sprachen: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
-Bash, TOML, YAML, SQL und Klartext. Ungültig dargestellter Code bleibt mit
-Syntaxdiagnosen sichtbar.
+- `fold` und `unfold` dauern standardmäßig `100ms` (und zielen auf den innersten Gültigkeitsbereich, der `selection` enthält).
+- `CodeStyle` setzt `fill`, `background`, `opacity`, `bold`, `italic`, `underline` und `strike`; `CodeTheme` konfiguriert Capture-Regeln, `selection`-Farbe, `selection_radius` und `inactive_opacity`; `CodeSpan` überschreibt explizite Bereiche.
+- `code.select()` hebt Hervorhebungen auf; `code.style(spans=[])` löscht Span-Überschreibungen.

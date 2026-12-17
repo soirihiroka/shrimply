@@ -1,12 +1,14 @@
 # Öğeler
 
-Öğeler, bir Ebi sahnesinin görsel yapı taşlarıdır (`Element`). Bunları [XML etiket sözdizimi](syntax.md#xml-tag-syntax) veya normal işlev çağrılarıyla örnekleyebilir, bir `Box` içinde birleştirebilir, öznitelikleri [değişkenlere ve sinyallere](variables.md) bağlayabilir ve [Animasyon](animation.md) ile hareket zamanlayabilirsiniz.
+Görsel öğeler işlev veya [XML etiketleri](syntax.md#xml-tag-syntax) olarak çağrılabilir,
+[sinyallere](variables.md) bağlanabilir ve [Animasyon](animation.md) ile zamanlanabilir.
 
-- [Box ve Düzen](elements/box.md) — esnek (flex) kapsayıcılar, boyutlandırma, hizalama, yüzey materyalleri ve kaydırma
-- [Metin](elements/text.md) — biçimlendirilmiş metin, satır sarma kuralları, yazı tipleri ve ağırlıklar
-- [Şekiller ve Simgeler](elements/shapes.md) — `Path` ve dahili vektör `Icon` kümeleri
-- [Görsel ve Video](elements/media.md) — `<Image>`, `<Video>` ve katman başına GPU `Effect` öğeleri
-- [Kod](code.md) — diff'ler, seçimler ve kapsam katlaması içeren sözdizimi vurgulu kaynak blokları
-- [Tex](elements/tex.md) — RaTeX/KaTeX matematik dizgisi ve parça animasyonu
-- [Grafikler](elements/charts.md) — 2B/3B eksenler, eğriler, dağılım grafikleri, dağılımlar ve akış/vektör alanları
-- [Scene3D](elements/scene-3d.md) — 3B katılar, ağlar, dönüşümler ve kameralar
+- [Şekiller ve Simgeler](elements/shapes.md): `Path` çizgileri ve yayları, kısmi kontur izleri, `TracedPath` hareket izleri ve yerleşik `Icon` katalogları.
+- [Görüntü ve Video](elements/media.md): `<Image>` bit eşlemleri, SVG'ler ve dokular, seçici SVG `part`/`exclude` katmanları ve `<Video>` klipleri.
+- [2B ve 3B Sahneler](elements/scenes.md): `Scene2D` / `Camera2D` ve `Scene3D` / `Camera3D`, 3B katılar ve ağlar ile ekran uzayı etiket projeksiyonu.
+
+İlgili kılavuzlar:
+
+- [Box ve Yerleşim](layout.md): flex kapsayıcıları, stil yardımcı sınıfları, kaydırma, eklentiler, [Metin ve Yazı Tipleri](layout/text.md), [Kod](code.md) ve [Matematik (TeX)](layout/tex.md).
+- [Renkler ve Gradyanlar](graphics.md): renk uzayları, gradyanlar, [Materyaller ve Efektler](graphics/materials-and-effects.md), [Dokular](graphics/textures.md) ve [GPU Gölgelendiricileri](graphics/shaders.md).
+- [Grafikler ve Çizimler](charts.md): 2B ve 3B eksenler, fonksiyon grafikleri, dağılımlar, ısı haritaları ve vektör veya akım çizgisi alanları.

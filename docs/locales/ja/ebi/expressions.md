@@ -27,9 +27,9 @@ value * 3
 t < 1 ? 0 : 100
 ```
 
-プロパティエクスプレッションでは、数値演算、リスト、型付き関数、ローカル変数がサポートされています。シーンの構築、アニメーションのスケジューリング、リソースの読み込み、インポートは、[Ebi シーン](elements.md) を記述する際に利用できます。
+プロパティエクスプレッションでは、数値演算、リスト、型付き関数、ローカル変数、および[共有値](variables.md#sharing-values-between-clips)がサポートされています。シーンの構築、アニメーションのスケジューリング、リソースの読み込み、インポートには [Ebi シーン](elements.md)が必要です。
 
-この式を **Position** に設定します。**[Signals](variables.md#sharing-values-between-clips)** の **Level source** で `wave` を選び、**Gain** で移動距離を調整します。ほかのクリップから `offset` を利用できます。
+たとえば、この式を **Position** に設定します。**Signals** で **Gain** に目的の移動距離を設定し、**Level source** に `wave` などの数値エクスポートを選択します。ローカルのデフォルト値ではクリップが右に 25 ピクセル移動します。他のエクスプレッションやシーンでは `offset` をソースとして利用できます。
 
 ```ebi
 sig level = reflect(0.25)
@@ -37,6 +37,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+キーフレーム設定された数値プロパティを変更せずに共有するには、1 行目に `export sig amount = value`、最終行に `value` と記述します。
 
 ## プロパティ値
 

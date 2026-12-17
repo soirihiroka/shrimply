@@ -27,6 +27,7 @@ pub use keyboard::{TimelineCommand, TrackDeletion};
 mod placement;
 pub mod pointer;
 mod scrolling;
+mod sequences;
 mod track_import;
 pub use track_import::TrackAddOutcome;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,7 +45,6 @@ pub(super) struct TouchButtonState {
 pub(crate) struct ActiveDrags {
     pub cue: Option<cues::Drag>,
     pub dragged_group: Option<DraggedGroup>,
-    pub folded_drag: Option<folded_sequence::FoldedDrag>,
     pub move_preview: drawing::MovePreview,
     pub resize_drag: Option<ResizeDrag>,
     pub transition: crate::transitions::Gesture,
@@ -54,12 +54,6 @@ pub(crate) struct ActiveDrags {
 impl ActiveDrags {
     pub(crate) fn active_group(&self, drag_moved: bool) -> Option<&DraggedGroup> {
         self.dragged_group.as_ref().filter(|_| drag_moved)
-    }
-
-    pub(crate) fn active_folded(&self, drag_moved: bool) -> Option<&folded_sequence::FoldedDrag> {
-        self.folded_drag
-            .as_ref()
-            .filter(|d| drag_moved || d.kind != folded_sequence::FoldedDragKind::Move)
     }
 }
 
@@ -113,7 +107,7 @@ pub(super) struct TouchState {
 pub struct Requests {
     pub context_menu: Option<(Vec2, bool)>,
     track_toggle: Option<TrackKey>,
-    sequence_toggle: Option<Vec<uuid::Uuid>>,
+    open_sequence: Option<(uuid::Uuid, Option<Time>)>,
     pub track_add: Option<TrackAddMenuRequest>,
     pub audio_record: Option<TrackRecordingRequest>,
     pub video_record: Option<TrackRecordingRequest>,
@@ -245,8 +239,8 @@ pub struct Scene {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     revision: u64,
+    active_sequence: Option<uuid::Uuid>,
     timeline_end: Time,
-    expanded_paths: Vec<Vec<uuid::Uuid>>,
 }
 
 #[derive(Default)]
@@ -372,7 +366,7 @@ impl Scene {
             preferences.snapshot.select(|p| p.preview_video_recording),
             |enabled| shrimply_video_recording::live_preview::set_enabled(*enabled),
         );
-        let (view, initial_center, timeline_end, expanded_paths) = {
+        let (view, initial_center, timeline_end) = {
             let p = project.borrow();
             let mut view = TimelineViewState {
                 track_index_width: crate::math::track_index_width(&p),
@@ -380,12 +374,7 @@ impl Scene {
             };
             view.restore_zoom(p.timeline_zoom);
             let center = view.initialized.then_some(p.cursor_position).flatten();
-            (
-                view,
-                center,
-                folded_sequence::expanded_timeline_end(&p),
-                p.expanded_sequence_paths.clone(),
-            )
+            (view, center, timeline_end(&p))
         };
         let revision = player_state::snapshot(&player).revision;
         let performance =
@@ -445,8 +434,8 @@ impl Scene {
             pending_errors: Default::default(),
             wake: None,
             revision,
+            active_sequence: None,
             timeline_end,
-            expanded_paths,
         }
     }
 
@@ -481,6 +470,10 @@ impl Scene {
         self.wake = Some(wake);
     }
 
+    pub fn track_label_width(&self) -> f32 {
+        self.view.label_width() as f32
+    }
+
     pub fn tracks_changed(&mut self) -> bool {
         self.tracks_pending() || (self.media_refresh.overlay.get() && self.follow_playhead())
     }
@@ -513,16 +506,24 @@ impl Scene {
 
     fn update_snapping(&mut self, project: &Project, playhead: Time) {
         let tools = self.preferences.tools.get();
-        let distance = tools
-            .snap_radius_px
-            .map(|radius| crate::math::snap_distance(self.view, f64::from(radius)));
+        let invert_snap = self.view.drag_mode == DragMode::Seek && self.pointer.modifiers.shift;
+        let snap_radius = match (tools.snap_radius_px, invert_snap) {
+            (Some(_), true) => None,
+            (None, true) => Some(
+                self.preferences
+                    .snapshot
+                    .with(|p| p.timeline_snap_radius_px),
+            ),
+            (radius, false) => radius,
+        };
+        let distance =
+            snap_radius.map(|radius| crate::math::snap_distance(self.view, f64::from(radius)));
         crate::snapping::update(
             project,
             self.revision,
             &mut self.snapping_cache,
             &mut self.snap_repository,
             crate::snapping::Request {
-                folded_drag: self.drags.folded_drag.as_ref(),
                 dragged_group: self.drags.dragged_group.as_ref(),
                 resize_drag: self.drags.resize_drag.as_ref(),
                 beats: (tools.beat_grid && distance.is_some()).then_some((
@@ -608,4 +609,15 @@ impl Drop for Scene {
             }
         }
     }
+}
+
+fn timeline_end(project: &Project) -> Time {
+    project
+        .comment_tracks
+        .iter()
+        .flat_map(|t| &t.items)
+        .map(|i| i.end)
+        .max()
+        .unwrap_or_default()
+        .max(project.duration())
 }

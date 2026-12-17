@@ -14,6 +14,6 @@ Um den WebAssembly-Browser-Player in `editor/crates/ebi/target/web` zu bauen, in
 
 Ebi bündelt Icon-Kataloge und Mathematik-Schriftarten von Drittanbietern unter ihren jeweiligen Open-Source-Lizenzen:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Lizenz der Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Lizenz der Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) und **KaTeX math fonts** (SIL Open Font License 1.1) — siehe [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [Lizenz der Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Lizenz der Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) und **KaTeX math fonts** (SIL Open Font License 1.1): siehe [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

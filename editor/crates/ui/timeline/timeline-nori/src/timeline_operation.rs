@@ -27,14 +27,6 @@ impl SequenceTimeline {
         project.item_scope(address).map(Self::new)
     }
 
-    pub fn for_track(project: &Project, address: &TrackAddress) -> Option<Self> {
-        project.track_scope(address).map(Self::new)
-    }
-
-    pub fn scope(&self) -> &SequenceScopeId {
-        &self.scope
-    }
-
     pub fn contains_track(&self, project: &Project, address: &TrackAddress) -> bool {
         project
             .track_scope(address)
@@ -347,48 +339,6 @@ impl SequenceTimeline {
             TrackMut::Audio(t) => roll_cut!(t.items, fit_audio_transitions, |_| {}),
             _ => false,
         }
-    }
-
-    pub fn allows_track_drop(
-        &self,
-        project: &Project,
-        source: &ItemAddress,
-        target: &TrackAddress,
-    ) -> bool {
-        self.contains_item(project, source)
-            && source.kind() == target.kind()
-            && project.track(target).is_some()
-            && project.can_move_item_to_sequence_path(source, target.sequence_path())
-    }
-
-    pub fn allows_new_track_drop(
-        &self,
-        project: &Project,
-        source: &ItemAddress,
-        path: &[uuid::Uuid],
-    ) -> bool {
-        self.contains_item(project, source)
-            && project
-                .sequence_scope_for_path(source.kind(), path)
-                .is_some()
-            && !path.contains(&source.item_id())
-            && project.can_move_item_to_sequence_path(source, path)
-    }
-
-    pub fn move_item_out(
-        &self,
-        project: &mut Project,
-        address: &ItemAddress,
-    ) -> Option<ItemAddress> {
-        if !self.contains_item(project, address) {
-            return None;
-        }
-        let parent_scope = self.scope.parent()?;
-        let parent_path = project.sequence_path_for_scope(address.kind(), &parent_scope)?;
-        let (tl_start, tl_end) = project.timeline_item_times(address)?;
-        let (start, end) =
-            crate::items::sequence_range(project, address.kind(), &parent_path, tl_start, tl_end)?;
-        project.move_item_to_new_top_track(address, &parent_path, start, end)
     }
 }
 

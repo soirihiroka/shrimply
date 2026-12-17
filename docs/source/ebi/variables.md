@@ -25,8 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Change the target level to see the circle zoom, the rectangle turn, and the
-progress meter update together.
 
 ## Bindings and reactivity
 
@@ -62,14 +60,12 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Change the title, accent color, or opacity above to see the record update.
-**Reset** restores the defaults.
 
 ### Bounded numeric and unit types
 
 `Percent<0%, 100%, 5%>` declares an inclusive minimum, inclusive maximum, and
 inspector control step in that order. All three arguments use the base type's
-unit—for example, `Number<0.25, 3, 0.05>` for playback speed or
+unit, such as `Number<0.25, 3, 0.05>` for playback speed or
 `Duration<0s, 2s, 50ms>` for a delay. An explicit value such as `53%` is still
 valid inside the bounds, and Ebi checks bounds on both defaults and overrides.
 

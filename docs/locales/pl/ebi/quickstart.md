@@ -123,28 +123,14 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## Wypróbuj w playgroundzie
-
-- Użyj kontrolki **Greeting**, aby zmienić tekst powitalny, lub edytuj łańcuch zastępujący w `title.edit("Hello Ebi!", ...)`.
-- Przełącz **Remote font**, aby pobrać i przełączać czcionki internetowe dla tytułu.
-- Zmień `seed`, aby wygenerować inny powtarzalny zestaw kierunków wyrzutu, łuków i obrotów.
-- Dostosuj wartość kanału alfa w `Color("blue1").alpha(32%)` w `glass`, aby zmienić intensywność zabarwienia kształtów przechodzących za niebieską soczewką.
-
-## Co wykorzystuje ta scena
-
-- **Eksponowane parametry wejściowe i zmienne animowane:** `reflect(...)` udostępnia kontrolki **Remote font** (z jawnym argumentem `label`) oraz **Greeting** (nazwaną automatycznie na podstawie nazwy zmiennej `greeting`) w playgroundzie i inspektorze Shrimply, podczas gdy `mut tonal_radius` steruje promieniem zaokrąglenia narożników pomarańczowego kształtu w trakcie lotu. Zobacz [Zmienne](variables.md).
-- **Deterministyczna losowość:** `Random(seed)` generuje powtarzalne pozycje, czasy trwania i obroty pomiędzy kolejnymi renderami. Zobacz [Wartości losowe](types.md#random-values).
-- **Elementy i materiały powierzchniowe:** elementy `<Text>` i `<Box>` łączą składnię znaczników XML z materiałami `Material.glass`, `Material.hatches`, `Material.paper`, `Material.eggshell` oraz `Material.marble`. Zobacz [Materiały powierzchniowe](elements/box.md#surface-materials).
-- **Krzywe i kompozycja osi czasu:** `toss(...)` buduje krzywą `Curve` złożoną z obiektów `Keyframe` z ręcznie ustawionymi stycznymi i zwraca wielokrotnego użytku grupę `<Animation>` rozłożoną równolegle z przesunięciem czasowym w stałym oknie. Zobacz [Krzywe](types/curves.md) i [Animacja](animation.md).
-
 ## Użycie w Shrimply
 
 Zapisz skrypt jako `hello.ebi` i przeciągnij go na ścieżkę wideo. Zapisanie pliku automatycznie przeładowuje klip, a eksponowane parametry wejściowe pojawiają się w inspektorze. Aby sprawdzać lub renderować sceny z terminala, zobacz [Ebi CLI](cli.md).
 
 ## Co dalej
 
-1. [Składnia](syntax.md) — instrukcje, wyrażenia warunkowe, `match`, pętle, moduły i wywołania za pomocą znaczników XML.
-2. [Zmienne](variables.md) — `let`, `mut`, `sig` oraz parametry wejściowe `reflect(...)`.
-3. [Funkcje](functions.md) — uprawnienia, częściowa aplikacja, klauzule ze strażnikami i funkcje GPU.
-4. [Typy danych](types.md) — jednostki, kolekcje, DataFrame, SQL, kolory, krzywe i tekstury.
-5. [Elementy](elements.md) i [Animacja](animation.md) — układ, media, wykresy, sceny 3D i kompozycja osi czasu.
+1. [Składnia](syntax.md), [Zmienne](variables.md), [Funkcje](functions.md) i [Typy danych](types.md): podstawy języka, sygnały reaktywne, uprawnienia, kolekcje, DataFrame, SQL i krzywe.
+2. [Box i układ](layout.md): układ flex, narzędzia stylów, przewijanie, [Tekst i czcionki](layout/text.md), [Kod](code.md) oraz [Matematyka (TeX)](layout/tex.md).
+3. [Kolory i gradienty](graphics.md): percepcyjne przestrzenie barw, gradienty liniowe, [Materiały i efekty](graphics/materials-and-effects.md), [Tekstury](graphics/textures.md) i [Shadery GPU](graphics/shaders.md).
+4. [Kształty, media i sceny](elements.md) oraz [Wykresy i diagramy](charts.md): ścieżki wektorowe, ikony, obrazy, wideo, kamery 2D/3D oraz wykresy naukowe i statystyczne.
+5. [Animacja](animation.md) i [Wyrażenia właściwości](expressions.md): układ w czasie, znaczniki narracji, przekształcanie kształtów oraz sterowanie właściwościami klipów w Shrimply.

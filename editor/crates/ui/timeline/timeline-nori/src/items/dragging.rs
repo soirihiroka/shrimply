@@ -41,7 +41,6 @@ pub fn dragged_group_for_hit(
         blocked_indicators: Vec::new(),
         overwrite_indicators: Vec::new(),
         items,
-        cross_scope_preview_row: None,
         hover_track: None,
     })
 }
@@ -74,7 +73,6 @@ pub fn update_dragged_group(
     group.target_start = target.max(group.grabbed_start.signed_sub(earliest_start));
     group.blocked_indicators.clear();
     group.overwrite_indicators.clear();
-    group.cross_scope_preview_row = None;
 
     let hover_track = (y >= RULER_HEIGHT)
         .then(|| crate::math::track_row_at_y(content_y))

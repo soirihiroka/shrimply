@@ -19,6 +19,6 @@ Clang, Bun và phiên bản `wasm-bindgen` được ghim trong `Cargo.lock`, sau
 Ebi đóng gói sẵn các bộ biểu tượng và phông chữ toán học của bên thứ ba theo
 giấy phép mã nguồn mở tương ứng của chúng:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Giấy phép Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Giấy phép Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) và **phông chữ toán học KaTeX** (SIL Open Font License 1.1) — xem [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [Giấy phép Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Giấy phép Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) và **phông chữ toán học KaTeX** (SIL Open Font License 1.1): xem [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

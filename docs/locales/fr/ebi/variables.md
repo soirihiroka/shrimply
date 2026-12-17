@@ -25,7 +25,6 @@ animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Modifiez le niveau cible pour voir le cercle zoomer, le rectangle pivoter et la barre de progression se mettre à jour simultanément.
 
 ## Liaisons et réactivité
 
@@ -55,7 +54,6 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Modifiez le titre, la couleur d’accentuation ou l’opacité ci-dessus pour voir l’enregistrement se mettre à jour. **Réinitialiser** restaure les valeurs par défaut.
 
 ### Types numériques et d’unités bornés
 
@@ -66,11 +64,13 @@ Nommez n’importe lequel des arguments pour les définir indépendamment. Par e
 ### Règles de réflexion
 
 - Les clés par défaut sont de la forme `relative/file.ebi::variable_name` (suivies des chemins de champs imbriqués tels que `style.fill`). Définissez explicitement `key="..."` pour conserver la stabilité des surcharges enregistrées en cas de renommage de variable ; les clés en double échouent.
-- `reflect` s’exécute une seule fois au niveau du module. Dans une déclaration `sig`, il doit constituer tout l’initialiseur. Réservez un autre signal aux calculs.
+- `reflect` doit s’exécuter une seule fois dans la portée du module, en dehors des fonctions auxiliaires, des boucles et des branches. Dans une déclaration `sig`, il doit constituer l’intégralité de l’initialiseur ; placez les calculs dans un signal distinct.
 
 ### Partager des valeurs entre clips
 
-Avec `let`, `reflect` crée une constante modifiable. Avec `sig`, il permet aussi de connecter une source. Ajoutez `export` à une déclaration de premier niveau pour partager sa valeur.
+Dans Shrimply, `let gain = reflect(100)` donne au clip une constante modifiable. Utilisez `sig level = reflect(0.25)` lorsque l’entrée doit aussi accepter une connexion. La valeur par défaut fournit la valeur locale jusqu’à ce que vous la remplaciez ou connectiez une source.
+
+Préfixez un `let` ou un `sig` de premier niveau avec `export` pour proposer sa valeur aux autres clips. Par exemple, cette scène exporte un nombre évolutif et une couleur modifiable.
 
 ```ebi
 export let accent = reflect(Color("red"))
@@ -80,4 +80,4 @@ export sig wave = progress * 0.5
 animate(progress, to=1, duration=2s)
 ```
 
-Dans **Signals**, choisissez une source compatible de la même séquence. La liste exclut les connexions qui créeraient un cycle. **Local** rétablit la valeur locale.
+Dans l’inspecteur **Signals** du clip récepteur, sélectionnez une exportation compatible dans le menu **source** de l’entrée. Le menu répertorie les scènes et les [expressions de propriété](expressions.md) de la même séquence et exclut les connexions qui créeraient un cycle. Shrimply échantillonne la source au temps actuel de la séquence en utilisant l’horloge propre du clip source. Choisissez **Local** pour déconnecter et retrouver votre valeur locale. Une exportation manquante apparaît comme **Unavailable** jusqu’à ce que vous déconnectiez ou choisissiez un remplacement.

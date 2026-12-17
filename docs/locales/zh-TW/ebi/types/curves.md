@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-將第一個關鍵影格的內插方式變更為 `"hold"`。圓點會停留在其第一個位置，直到下一個關鍵影格為止。`"linear"` 會以穩定速率移動，而 `"bezier"` 則會平滑緩動經過各個關鍵影格。
 
 ## 關鍵影格數值
 
@@ -43,7 +42,7 @@ curve.duration(): Duration
 | `tangents` | `"auto_clamped"`（預設）、`"auto"`、`"manual"` | 附帶或不附帶過衝限制的自動控制柄，或手動控制柄。 |
 | `handle_in` / `handle_out` | 選用 `{time: Duration, value: T}` | 相對於此關鍵影格的偏移量；進入時間為非正數，離開時間為非負數。 |
 
-反射（Reflect）關鍵影格列表即可在 Shrimply 中編輯它。曲線允許 2–4096 個關鍵影格、最多 256 個通道以及 65,536 個關鍵影格/通道分量；有限持續時間最長為兩小時。在每個區段內，控制柄必須保持順序正確。
+反射關鍵影格 `List` 即可在 Shrimply 中編輯關鍵影格。在每個區段內，切線控制柄必須保持順序正確。
 
 ## 幾何路徑
 

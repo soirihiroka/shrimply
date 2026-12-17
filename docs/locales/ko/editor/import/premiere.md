@@ -1,6 +1,6 @@
 # Adobe Premiere Pro
 
-Premiere Pro 프로젝트(`.prproj`) 또는 레거시 Final Cut Pro 7 XML 내보내기 파일(`.xml`, `xmeml` 루트)을 엽니다. XML의 경우 Premiere Pro에서 시퀀스를 선택하고 **파일 → 내보내기 → Final Cut Pro XML**을 선택하세요([Adobe XML 내보내기 가이드](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html) 참고). DaVinci Resolve를 포함한 다른 편집기의 레거시 `xmeml` 내보내기 파일도 동일한 가져오기 도구를 사용합니다. MKV 및 WebM 처리는 [가져오기](../import.md#media-handling-on-import)를 참고하세요.
+Premiere Pro 프로젝트(`.prproj`) 또는 레거시 Final Cut Pro 7 XML 내보내기 파일(`.xml`, `xmeml` 루트)을 엽니다. XML의 경우 Premiere Pro에서 시퀀스를 선택하고 **파일 → 내보내기 → Final Cut Pro XML**을 선택하세요([Adobe XML 내보내기 가이드](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html) 참고). DaVinci Resolve를 포함한 다른 편집기의 레거시 `xmeml` 내보내기 파일에도 동일한 변환 규칙이 적용됩니다. MKV 및 WebM 처리는 [가져오기](../import.md#media-handling-on-import)를 참고하세요.
 
 아래 표에서 **지원됨** 및 **근사 변환** 행에 해당하는 항목만 변환되며, 나머지는 모두 생략됩니다.
 

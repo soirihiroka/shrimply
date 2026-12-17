@@ -2,16 +2,27 @@
 
 ## Persyaratan
 
-* **OS**: macOS 15 atau yang lebih baru.
-* **Perangkat keras**: Mac Apple Silicon.
-* **Pengelola paket**: [Homebrew](https://brew.sh).
+- **OS:** macOS 15 atau yang lebih baru.
+- **Perangkat keras:** Mac Apple Silicon.
+- **Pengelola paket:** [Homebrew](https://brew.sh).
 
-## Pemasangan
+## Pasang dengan Homebrew
+
+Pasang cask Shrimply:
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-Shrimply secara bawaan menggunakan Liquid Glass di macOS; ubah gaya jendela di **Pengaturan → Tampilan**.
+Untuk memperbarui ke build terbaru:
 
-Shrimply ditandatangani secara ad-hoc. Cask secara otomatis menghapus atribut karantinanya saat pemasangan dan pembaruan.
+```console
+$ brew upgrade --cask soirihiroka/tap/shrimply
+```
+
+## Catatan platform
+
+- Cask secara otomatis menghapus atribut karantina macOS saat pemasangan dan
+  pembaruan (Shrimply ditandatangani secara ad-hoc).
+- Shrimply secara bawaan menggunakan gaya jendela Liquid Glass di macOS; ubah
+  gaya di **Pengaturan → Tampilan**.

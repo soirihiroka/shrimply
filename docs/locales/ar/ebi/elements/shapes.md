@@ -1,26 +1,48 @@
 # الأشكال والأيقونات
 
-استخدم `Path` لرسم الخطوط والأقواس والدوائر والأشكال المغلقة. يبدأ كل مقطع من نقطة النهاية السابقة. يحدّد الخط نقطة نهايته باستخدام `to`، بينما يحدّد القوس مركزه وزاوية مسحه باستخدام `center` و`sweep`. وتحدّد المسافة من النقطة الحالية إلى المركز نصف القطر. تمسح الزوايا الموجبة في اتجاه عقارب الساعة، والزوايا السالبة عكس اتجاه عقارب الساعة، وتشكّل 360 درجة دائرة كاملة.
+## المسارات المتجهية
+
+استخدم `Path` لرسم الخطوط المتعددة والأقواس الدائرية والأشكال المتجهية المغلقة. يبدأ كل مقطع من حيث انتهى المقطع السابق: يرسم `{to = [x, y]}` خطًا مستقيمًا، ويمسح `{center = [cx, cy], sweep = angle}` قوسًا حول `center` (تمسح الزوايا الموجبة في اتجاه عقارب الساعة؛ وترسم `360deg` دائرة كاملة).
 
 ```ebi-demo-open
-Path(start = [-52pt, -24pt], segments = [
-    {to = [0pt, -24pt]},
-    {center = [0pt, 0pt], sweep = 90deg},
-    {to = [24pt, 32pt]},
-], width = 6pt, cap = "round", fill = Color("blue2"))
+mut head = 0.25
 
-Path(position = [95pt, 0pt], start = [24pt, 0pt],
-    segments = [{center = [0pt, 0pt], sweep = 360deg}],
-    closed = true, fill = Color("purple3"))
+Path(start=[-110pt, -24pt], segments=[
+    {to=[-58pt, -24pt]},
+    {center=[-58pt, 0pt], sweep=90deg},
+    {to=[-34pt, 32pt]},
+], width=6pt, cap="round", fill=Color("blue2"))
+
+Path(position=[18pt, 0pt], start=[26pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, fill=Color("purple3"))
+
+Path(position=[102pt, 0pt], start=[28pt, 0pt],
+    segments=[{center=[0pt, 0pt], sweep=360deg}],
+    closed=true, width=5pt, cap="round", progress=head, span=0.35, fill=Color("orange3"))
+
+animate(head, to=1, duration=1.8s, ease="linear")
 ```
 
-يستخدم المسار المفتوح حدًّا بسمك 1pt افتراضيًا؛ عيّن `width` لتغييره. أما المسار المغلق فيصل بين نقطتيه الأولى والأخيرة ويملأ المساحة المحصورة ما لم تحدّد سمكًا للحد. تقبل الخاصية `cap` القيم `"butt"` (افتراضيًا) أو `"round"` أو `"square"`. وتقبل الخاصية `join` القيم `"round"` (افتراضيًا) أو `"bevel"` أو `"miter"`.
+- تعتمد المسارات المفتوحة افتراضيًا على حدّ بسُمك `1pt` (`width=1pt`). تصل المسارات المغلقة (`closed=true`) النقطة الأخيرة مجددًا بنقطة `start` وتملأ داخلها ما لم تحدّد سُمك `width` صريحًا للحدّ.
+- يقبل `cap` القيم `"butt"` (افتراضي) أو `"round"` أو `"square"`؛ ويقبل `join` القيم `"round"` (افتراضي) أو `"bevel"` أو `"miter"`.
+- في أي `Path` مرسوم بحدّ، يحدّد `progress` (`0..1`، الافتراضي `1`) موضع الطرف الأمامي كنسبة من طول المسار، ويحدّد `span` (`0..1`، الافتراضي `1`) طول الأثر المرئي خلفه.
+- نسّق المسارات باستخدام [الألوان أو التدرجات الخطية](../graphics.md) وحرّكها عبر [توابع التحريك](../animation.md#animation-methods) مثل `create()` و`write()` و`transform_to(...)`. لتشويه شبكات الإحداثيات والخطوط المتعددة بواسطة دالة تحويل ثنائية الأبعاد، راجع [الشبكات والمسارات القابلة للتشويه](../charts/functions-and-data.md#deformable-grids-and-paths).
 
-استخدم [الألوان والتدرجات](../types/colors.md) للتعبئة و[أساليب التحريك](../animation.md#animation-methods) لتحريك المسارات أو إظهارها تدريجيًا. واستخدم `Box` للعناصر المستطيلة التي تحتاج أيضًا إلى تخطيط أو زوايا دائرية.
+## مسارات الحركة
+
+يرسم `TracedPath(marker, window=850ms)` أثرًا قابلًا للبحث يتبع آخر مدة `window` من `marker.position` (الافتراضي `1s`). أدرج `marker` بعد الأثر لرسمه في الأعلى:
+
+```ebi-scene
+../scenes/traced_path.ebi
+```
+
+- وسّط العلامة (`x_align={Align.Center}`، `y_align={Align.Center}`)، واستخدم إحداثيات النقاط لخاصية `position`، وضع كلا العنصرين في المستوى الأعلى أو داخل `Box` واحد ثابت الحجم مع إضافة `absolute` إلى العلامة (وأبقِ كليهما خارج قوائم `sig` الحية).
+- زِد قيمة `samples` (الافتراضي `64`) للحصول على انحناءات أكثر دقة، ونسّق الحدّ باستخدام `width` و`fill` و`opacity` و`cap` و`join`.
 
 ## الأيقونات
 
-استخدم `Icon` للرسم من مجموعة أيقونات مدمجة. استخدم `fill` أو أدوات التدرج لتلوين الرسم، بما في ذلك خطوطه. الأيقونات عبارة عن مسارات متجهة وتتغيّر أبعادها مع المشهد.
+استخدم `Icon` لتصيير رسومات متجهية قابلة للتحجيم من فهارس الأيقونات المضمّنة في Ebi، ملوّنة عبر `fill` أو [أدوات التدرج](../graphics.md#linear-gradients):
 
 ```ebi-demo-open
 <Box w-240 h-100 rounded-xl bg-dark4 flex-row items-center justify-center gap-20
@@ -32,12 +54,10 @@ Path(position = [95pt, 0pt], start = [24pt, 0pt],
 </Box>
 ```
 
-| `set` | الرسوميات | `variant` |
+| `set` | الفهرس | `variant` |
 | --- | --- | --- |
-| `adw` (افتراضي) | Adwaita وحزمة GNOME Icon Development Kit | `symbolic` |
-| `fluent` | Microsoft Fluent UI System Icons | `regular` (افتراضي)، `filled`، `light` |
-| `material` | Google Material Symbols | `outlined` (افتراضي)، `rounded`، `sharp`، `outlined-filled`، `rounded-filled`، `sharp-filled` |
+| `"adw"` (افتراضي) | Adwaita وGNOME Icon Development Kit | `"symbolic"` (لاحقة `-symbolic` اختيارية في `name`) |
+| `"fluent"` | Microsoft Fluent UI System Icons | `"regular"` (افتراضي)، `"filled"`، `"light"` |
+| `"material"` | Google Material Symbols | `"outlined"` (افتراضي)، `"rounded"`، `"sharp"`، `"outlined-filled"`، `"rounded-filled"`، `"sharp-filled"` |
 
-تقبل أسماء Adwaita اللاحقة الاختيارية `-symbolic`. وتستخدم Fluent وMaterial أسماء مثل `mail` و`arrow_left` و`calendar_month`. يختلف التوافر حسب الأيقونة والنوع. تدعم واجهة برمجة التطبيقات الرسوميات المبنية على المسارات، وتُبلغ عن خطأ للأيقونات التي تتطلب صورًا مضمّنة أو تأثيرات SVG.
-
-تأخذ الأيقونة حجمها المصدري افتراضيًا. عيّن `width` أو `height` لتغيير حجمها تناسبيًا. وإذا عُيّن كلاهما، يتمركز الرسم داخل الإطار مع الحفاظ على نسبة العرض إلى الارتفاع. تقبل الأيقونات خصائص التخطيط والتحريك المعتادة للعناصر، بما في ذلك العتامة والدوران والمقياس. ويمكنك أيضًا استدعاء `Icon("search", set = "material", width = 24pt, fill = Color("blue2"))`.
+حدّد بُعدًا واحدًا (`width` أو `height`) للتحجيم التناسبي، أو حدّد البُعدين معًا لتوسيط الأيقونة داخل ذلك الصندوق مع الحفاظ على نسبة العرض إلى الارتفاع. يمكنك أيضًا استدعاء `Icon("search", set="material", width=24pt, fill=Color("blue2"))`.

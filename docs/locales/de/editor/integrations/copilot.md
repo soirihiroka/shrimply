@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-Shrimply kann beim Bearbeiten von [Eigenschaftsausdrücken](../../ebi/expressions.md) und `.ebi`-Dateien im Tab **Code** des Clip-Inspektors Inline-Vorschläge von GitHub Copilot anzeigen.
+Shrimply kann beim Bearbeiten von [Eigenschaftsausdrücken](../../ebi/expressions.md) und `.ebi`-Dateien im Tab **Quelle** des Clip-Inspektors Inline-Vorschläge von GitHub Copilot anzeigen. Wähle **Vorschau**, um die Animation anzusehen, und **Quelle**, um zum Code zurückzukehren.
 
 ## Einrichtung
 
@@ -18,6 +18,6 @@ Verwende den Schalter **Inline-Vorschläge** unter **GitHub Copilot**, um Vorsch
 
 Vorschläge erscheinen am Ende einer Zeile:
 
-- **Tab** — Vorschlag übernehmen
-- **Esc** — Vorschlag verwerfen
-- **Strg+Umschalt+Leertaste** — Vorschlag manuell anfordern
+- <kbd>Tab</kbd>: Vorschlag übernehmen
+- <kbd>Esc</kbd>: Vorschlag verwerfen
+- <kbd>Strg+Umschalt+Leertaste</kbd>: Vorschlag manuell anfordern

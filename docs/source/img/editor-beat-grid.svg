@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="832" height="264" viewBox="0 0 832 264" role="img" aria-labelledby="title desc" font-family="Adwaita Sans, Inter, Arial, sans-serif" text-anchor="middle" color="#99c1f1">
+  <title id="title">Snapping cuts to bars</title>
+  <desc id="desc">Dashed lines mark beats. Every fourth beat has a solid line and a dot on the waveform. The video cuts line up with these bars.</desc>
+  <style>
+    svg { color-scheme: light dark; }
+    .markers { color: light-dark(#167040, #8ff0a4); }
+    .tracks { filter: drop-shadow(0 4px 6px rgb(0 0 6 / 18%)); }
+  </style>
+  <defs>
+    <g id="video-camera" fill="currentColor"><path fill="none" stroke="currentColor" stroke-opacity="1" stroke-width="2" d="M 4.58 7.6 L 2.18 5.86 C 1.96 5.69, 1.66 5.67, 1.41 5.8 C 1.16 5.92, 1 6.18, 1 6.46 L 1 10.54 C 1 10.82, 1.16 11.07, 1.4 11.2 C 1.65 11.32, 1.95 11.29, 2.17 11.13 L 4.59 9.33 C 4.87 9.13, 5.03 8.81, 5.03 8.46 C 5.02 8.12, 4.86 7.8, 4.58 7.6 Z M 7.01 4 L 12.99 4 C 14.07 4, 15 4.93, 15 6.01 L 15 10.99 C 15 12.07, 14.07 13, 12.99 13 L 7.01 13 C 5.93 13, 5 12.07, 5 10.99 L 5 6.01 C 5 4.93, 5.93 4, 7.01 4 Z"/></g>
+    <path id="pulse" fill="#8ff0a4" d="M0 0L1-12 1.8-26 3-27 4-24 6-22 7-22 9-20 11-18 12-16 14-17 15-15 18-14 21-13 24-11 27-10 29-10 32-8 36-8 38-7 41-6 44-6 47-5 51-5 52-7 53-4 58-4 64-3 69-3 72-2 80-2V0Z"/>
+    <g id="guides" stroke="currentColor">
+      <path d="M0 68V104" stroke-width="2"/>
+      <path d="M64 68V104M128 68V104M192 68V104" stroke-width="1.4" stroke-dasharray="4 4"/>
+    </g>
+    <g id="bar">
+      <rect width="256" height="35" fill="#113d75"/>
+      <rect x="2" y="2" width="252" height="32" fill="#1a5fb4"/>
+      <use xlink:href="#video-camera" x="6" y="10"/>
+      <use xlink:href="#pulse" transform="translate(1 69) scale(.7875 1)"/>
+      <use xlink:href="#pulse" transform="translate(65 69) scale(.7875 .69)"/>
+      <use xlink:href="#pulse" transform="translate(129 69) scale(.7875 .81)"/>
+      <use xlink:href="#pulse" transform="translate(193 69) scale(.7875 .66)"/>
+      <path d="M0 0V71" stroke="#8ff0a4" stroke-width="2" stroke-opacity=".82"/>
+      <circle cy="40" r="4" fill="#8ff0a4"/>
+      <path d="M64 0V71M128 0V71M192 0V71" stroke="#8ff0a4" stroke-width="1.4" stroke-opacity=".6" stroke-dasharray="4 4"/>
+    </g>
+  </defs>
+  <g class="tracks">
+    <rect x="32" y="140" width="768" height="35" fill="#164b36"/>
+    <rect x="34" y="142" width="764" height="31" fill="#237551"/>
+    <use xlink:href="#bar" x="32" y="104"/>
+    <use xlink:href="#bar" x="288" y="104"/>
+    <use xlink:href="#bar" x="544" y="104"/>
+  </g>
+  <g class="markers" fill="currentColor" font-size="22" font-weight="650">
+    <use xlink:href="#guides" x="32"/>
+    <use xlink:href="#guides" x="288"/>
+    <use xlink:href="#guides" x="544"/>
+    <path d="M288 50V68M544 175V210" stroke="currentColor" stroke-width="2"/>
+    <path d="M480 52V68" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4"/>
+    <text x="288" y="40">Bar</text>
+    <text x="480" y="40">Beat</text>
+  </g>
+  <text x="544" y="238" font-size="20" font-weight="600" fill="CanvasText">Cut snapped to bar</text>
+</svg>

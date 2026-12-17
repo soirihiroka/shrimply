@@ -1,8 +1,6 @@
 # Görüntü ve Video
 
-Bit eşlemleri, SVG'leri veya prosedürel
-[Dokuları](../types/textures.md) görüntülemek için `<Image>`, bir sahnede video kliplerini katmanlamak için `<Video>`
-kullanın. Her ikisi de yuvarlatılmış kırpmayı, `fit` modlarını ve katman başına GPU `Effect` efektlerini destekler.
+Bit eşlemleri, SVG'leri, prosedürel [Dokuları](../graphics/textures.md) veya [2B piksel gölgelendiricilerini](../graphics/shaders.md#2d-pixel-shaders) görüntülemek için `<Image>`, bir sahne içinde video kliplerini katmanlamak içinse `<Video>` kullanın. Her ikisi de yuvarlatılmış kırpma, `fit` modları ve katman başına [GPU piksel `Effect`leri](../graphics/materials-and-effects.md#gpu-pixel-effects) destekler.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -43,55 +41,43 @@ wait(300ms)
 
 ## Görüntü
 
-`src` özelliğine bir `Texture`, yerel bir görüntü yolu veya bir HTTPS URL'si geçirin. `<Image>`,
-[`Texture` tarafından kodu çözülen tüm bit eşlem biçimlerini](../types/textures.md#creating-and-loading-textures)
-ve ayrıca SVG yollarını ve URL'lerini destekler.
+`src` özniteliğine bir `Texture`, `ShaderTexture(...)`, `.ebi` dosyasına göreli bir yol veya bir HTTPS URL'si verin. `<Image>`, SVG dosyalarının ve URL'lerinin yanı sıra [`Texture` tarafından kodu çözülen tüm bit eşlem formatlarını](../graphics/textures.md#creating-and-loading-textures) kabul eder.
 
-- En-boy oranını korumak için tek bir boyut (`width` veya `height`) ayarlayın ya da
-  ortalanmış kırpma için her ikisini birden `fit="cover"` ile ayarlayın.
-- Yuvarlatma (`radius`, `rounded-lg`, `rounded-full`), dokular ve SVG'ler dahil olmak üzere
-  görüntünün kendisini kırpar.
+- En-boy oranını korumak için `width` veya `height` değerlerinden birini, ortalanmış kırpma içinse `fit="cover"` ile her ikisini birden ayarlayın.
+- Köşe yuvarlatma (`radius`, `rounded-lg`, `rounded-full`) dokuları, bit eşlemleri ve SVG'leri aynı şekilde kırpar.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-Görüntülemeden önce pikselleri doğrudan işlemek için bir
-[Doku](../types/textures.md) yükleyin veya oluşturun ya da bir
-[GPU fonksiyonu](../functions.md#gpu-functions) ile prosedürel dokular işleyin.
+### Bir SVG'nin bir bölümünü canlandırma
+
+Yalnızca o alt ağacı oluşturmak için `part="needle"`, geri kalan her şeyi oluşturmak içinse `exclude="needle"` kullanarak çizilebilir bir SVG öğesinin veya grubunun `id` değerini (`#` olmadan) hedefleyin. Her iki katman da SVG'nin viewBox'ını, üst dönüşümlerini, maskelerini ve kırpmalarını korur ve görüntü çerçevesinin merkezi etrafında döner (bu [kadran SVG'sinde](../../img/ebi-dial.svg) olduğu gibi):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+Her `<Image>`, ana çizim ağacında en fazla bir benzersiz `id` seçer (`<defs>` içindeki kimlikler ya da eksik/yinelenen kimlikler hazırlık aşamasında hata verir).
 
 ## Video
 
-Bir `<Video>` klibi, katmanı göründüğünde oynatılmaya başlar.
+Bir `<Video>` katmanı zaman çizelgesine yerleştirildiğinde oynatmaya başlar:
 
-- `offset`, kaynaktaki başlangıç zaman damgasını seçer.
+- `offset`, kaynak medyadaki başlangıç zaman damgasını seçer.
 - `rate`, oynatma hızını ölçekler (`1` normal hızdır, `0.5` yarı hızdır).
-- `loop=true` klibi yineler; döngü kapalıyken katmanın geri kalanı boyunca
-  son kare sabit kalır.
-- `Video` yalnızca video karelerini işler; sesi Shrimply içinde ayrı olarak ekleyin.
-- Yerel klipler için `.ebi` dosyasına göreli bir yol kullanın. Tarayıcıdaki uzak
-  klipler, CORS etkinleştirilmiş ve `Content-Range` başlığı dışa açılmış,
-  aranabilir bir HTTPS URL'si gerektirir.
+- `loop=true` sürekli olarak tekrarlar; `false` olduğunda son kare sabit kalır.
+- `<Video>` yalnızca görsel kareleri oluşturur; ses parçasını Shrimply içinde bir ses izine yerleştirin.
+- Tarayıcıdaki uzak klipler, CORS etkinleştirilmiş ve `Content-Range` başlığı dışa açık, ileri/geri sarılabilir (seekable) bir HTTPS URL'si gerektirir.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## GPU efektleri
-
-`effects`, bir `Image`, `Video` veya `Material` destekli `Box` işlendikten sonra
-bir GPU piksel efektleri listesini sırayla çalıştırır. Derinlik sıralamasını korumak için
-piksel efektlerini tüm [`Scene3D`](scene-3d.md) katmanına uygulayın.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-Kullanılabilir efektler arasında `Effect.color_correction` (durak cinsinden `exposure`,
-açı olarak `hue`, varsayılanı `1` olan `gamma`/`saturation`/`value`), `invert`,
-`posterize`, `duotone`, `threshold` ve `channel_mixer` bulunur.

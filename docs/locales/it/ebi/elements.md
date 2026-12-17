@@ -1,16 +1,14 @@
 # Elementi
 
-Gli elementi sono i blocchi visivi di base di una scena Ebi (`Element`). Puoi
-istanziarli con la [sintassi a tag XML](syntax.md#xml-tag-syntax) o con normali
-chiamate a funzione, comporli all'interno di un `Box`, associarne gli attributi a
-[variabili e segnali](variables.md) e programmare il movimento con
-[Animazione](animation.md).
+Gli elementi visivi possono essere invocati come funzioni o [tag XML](syntax.md#xml-tag-syntax),
+associati a [segnali](variables.md) e programmati con [Animazione](animation.md).
 
-- [Box e layout](elements/box.md) — contenitori flex, dimensionamento, allineamento, materiali di superficie e scorrimento
-- [Testo](elements/text.md) — testo stilizzato, regole di ritorno a capo, font e spessori
-- [Forme e icone](elements/shapes.md) — `Path` e set di `Icon` vettoriali inclusi
-- [Immagini e video](elements/media.md) — `<Image>`, `<Video>` e `Effect` GPU per livello
-- [Codice](code.md) — blocchi di codice sorgente con evidenziazione della sintassi, diff, selezioni e compressione degli ambiti
-- [Tex](elements/tex.md) — composizione matematica RaTeX/KaTeX e animazione dei frammenti
-- [Grafici](elements/charts.md) — assi 2D/3D, curve, grafici a dispersione, distribuzioni e campi di flusso/vettoriali
-- [Scene3D](elements/scene-3d.md) — solidi 3D, mesh, trasformazioni e videocamere
+- [Forme e icone](elements/shapes.md): linee e archi `Path`, scie di tratto parziali, scie di movimento `TracedPath` e cataloghi `Icon` inclusi.
+- [Immagini e video](elements/media.md): bitmap, SVG e texture `<Image>`, livelli SVG selettivi `part`/`exclude` e clip `<Video>`.
+- [Scene 2D e 3D](elements/scenes.md): `Scene2D` / `Camera2D` e `Scene3D` / `Camera3D`, solidi e mesh 3D e proiezione delle etichette nello spazio schermo.
+
+Guide correlate:
+
+- [Box e layout](layout.md): contenitori flex, utilità di stile, scorrimento, collegamenti, [Testo e font](layout/text.md), [Codice](code.md) e [Matematica (TeX)](layout/tex.md).
+- [Colori e gradienti](graphics.md): spazi colore, gradienti, [Materiali ed effetti](graphics/materials-and-effects.md), [Texture](graphics/textures.md) e [Shader GPU](graphics/shaders.md).
+- [Grafici e diagrammi](charts.md): assi 2D e 3D, grafici di funzioni, distribuzioni, mappe di calore e campi vettoriali o di linee di flusso.

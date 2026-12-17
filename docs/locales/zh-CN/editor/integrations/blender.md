@@ -1,9 +1,11 @@
 # Blender
 
-在桌面端，Shrimply 使用本地安装的 Blender 来读取和渲染 `.blend` 文件。在 macOS 上，默认可执行文件为 `/Applications/Blender.app/Contents/MacOS/Blender`。如需使用其他安装路径，或在其它平台上配置 Blender，请打开应用菜单并选择 设置 → 集成。在 **Blender** 下点击 **选择…** 并选择 Blender 可执行文件。Shrimply 会检查所选可执行文件，并为后续项目记住该设置。
+在桌面端，Shrimply 使用本地安装的 Blender 直接在时间轴上检查和渲染 `.blend` 文件。Blender 来源在检查或渲染前需要获得批准；请参阅[来源信任](../integrations.md#source-trust)。
 
-Blender 会直接读取文件元数据，包括压缩的 `.blend` 文件。所配置的 Blender 安装版本必须支持该文件的版本。如果 Blender 无法打开该文件，导入时会报错。
+## 配置
 
-选择 Blender 后，可通过 添加 → 导入媒体… 将 `.blend` 文件导入到视频轨道，或直接将其拖放到时间轴上。选中该片段即可在检查器中选择其场景、视图层、摄像机和预览设置。
+在 macOS 上，Shrimply 默认检查 `/Applications/Blender.app/Contents/MacOS/Blender`。如需选择其他安装路径（或在 Linux 和 Windows 上配置 Blender），请打开 **设置 → 集成**，点击 Blender 下的 **选择…**，然后选择 Blender 可执行文件。所选的 Blender 版本必须支持你的 `.blend` 文件（包括压缩的 `.blend` 文件）。
 
-Blender 来源在检查元数据或渲染之前需要获得批准。有关文件和文件夹信任设置，请参阅[来源信任](../integrations.md#source-trust)。
+## 在时间轴上使用场景
+
+将 `.blend` 文件拖放到视频轨道上，或选择 **添加 → 导入媒体…**。选中片段即可在检查器中选择其场景、视图层、摄像机和预览设置。

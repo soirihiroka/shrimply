@@ -1,9 +1,6 @@
 # תמונה ווידאו
 
-השתמשו ב-`<Image>` כדי להציג מפות סיביות (bitmaps), קובצי SVG או
-[טקסטורות](../types/textures.md) פרוצדורליות, וב-`<Video>` כדי לשלב קטעי
-וידאו בסצנה. שניהם תומכים בחיתוך פינות מעוגלות, מצבי `fit` ואפקטי GPU
-(`Effect`) לכל שכבה.
+השתמשו ב-`<Image>` כדי להציג תמונות מפת סיביות, קובצי SVG, [טקסטורות](../graphics/textures.md) פרוצדורליות או [שיידרים דו-ממדיים לפיקסלים](../graphics/shaders.md#2d-pixel-shaders), וב-`<Video>` כדי לשלב קטעי וידאו כשכבות בתוך סצנה. שניהם תומכים בחיתוך פינות מעוגל, במצבי `fit` וב[אפקטי פיקסלים של GPU (`Effect`)](../graphics/materials-and-effects.md#gpu-pixel-effects) לכל שכבה.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -40,59 +37,47 @@ animate(outro, to=1.0, duration=650ms, ease="smootherstep")
 wait(300ms)
 ```
 
-[קטע הפרחים מתוך MDN](https://github.com/mdn/shared-assets/tree/main/videos) ו-[קטע דבורת הבומבוס מאת Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
+[קטע פרח מ-MDN](https://github.com/mdn/shared-assets/tree/main/videos) ו[קטע דבורת בומבוס מאת Роман Рябенко, CC0](https://commons.wikimedia.org/wiki/File:Bumblebee_on_flowers.webm).
 
 ## תמונה
 
-העבירו `Texture`, נתיב לתמונה מקומית או כתובת HTTPS אל `src`. `<Image>`
-תומך בכל [פורמטי מפת הסיביות המפוענחים על ידי `Texture`](../types/textures.md#creating-and-loading-textures)
-וכן בנתיבי ובכתובות SVG.
+העבירו אל `src` אובייקט `Texture`, קריאת `ShaderTexture(...)`, נתיב יחסי לקובץ ה-`.ebi` או כתובת HTTPS. הרכיב `<Image>` מקבל את כל [פורמטי מפת הסיביות ש-`Texture` מפענח](../graphics/textures.md#creating-and-loading-textures) וכן קובצי וכתובות SVG.
 
-- הגדירו ממד אחד (`width` או `height`) כדי לשמור על יחס הגובה-רוחב, או הגדירו
-  את שניהם עם `fit="cover"` לחיתוך ממורכז.
-- עיגול פינות (`radius`, `rounded-lg`, `rounded-full`) חותך את התמונה עצמה,
-  כולל טקסטורות וקובצי SVG.
+- הגדירו את `width` או את `height` כדי לשמור על יחס הגובה-רוחב, או הגדירו את שניהם עם `fit="cover"` לחיתוך ממורכז.
+- עיגול פינות (`radius`, `rounded-lg`, `rounded-full`) חותך טקסטורות, תמונות מפת סיביות וקובצי SVG כאחד.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-כדי לעבד פיקסלים ישירות לפני התצוגה, טענו או צרו
-[טקסטורה](../types/textures.md), או רנדרו טקסטורות פרוצדורליות באמצעות
-[פונקציית GPU](../functions.md#gpu-functions).
+### הנפשת חלק מ-SVG
+
+מקדו מזהה `id` של אלמנט או קבוצת SVG הניתנים לציור (ללא `#`) באמצעות `part="needle"` כדי לרנדר רק תת-עץ זה, ובאמצעות `exclude="needle"` כדי לרנדר את כל השאר. שתי השכבות שומרות על ה-viewBox של ה-SVG, על טרנספורמציות האב, על מסכות ועל חיתוכים, ומסתובבות סביב מרכז מסגרת התמונה (כמו ב[קובץ ה-SVG של החוגה הזה](../../img/ebi-dial.svg)):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+כל `<Image>` בוחר לכל היותר `id` ייחודי אחד בעץ הציור הראשי (מזהים בתוך `<defs>` או מזהים חסרים/כפולים נכשלים בשלב ההכנה).
 
 ## וידאו
 
-קטע `<Video>` מתחיל להתנגן כאשר השכבה שלו מופיעה.
+שכבת `<Video>` מתחילה להתנגן כשהיא עולה על ציר הזמן:
 
-- `offset` בוחר את נקודת הזמן ההתחלתית במקור.
+- `offset` בוחר את חותמת הזמן ההתחלתית במדיית המקור.
 - `rate` משנה את מהירות הניגון (`1` היא מהירות רגילה, `0.5` היא חצי מהירות).
-- `loop=true` חוזר על הקטע בלולאה; כאשר הלולאה כבויה, הפריים האחרון נשאר מוצג
-  למשך שאר זמן השכבה.
-- `Video` מרנדר פריימי וידאו בלבד — הוסיפו שמע בנפרד ב-Shrimply.
-- השתמשו בנתיב יחסי לקובץ ה-`.ebi` עבור קטעים מקומיים. קטעים מרוחקים בדפדפן
-  דורשים כתובת HTTPS התומכת בדילוג (seekable) עם CORS מופעל וכותר
-  `Content-Range` חשוף.
+- `loop=true` חוזר בלופ ברציפות; כאשר הערך `false`, הפריים האחרון נשמר קפוא.
+- `<Video>` מרנדר פריימים חזותיים בלבד; מקמו את פסקול השמע ברצועת אודיו ב-Shrimply.
+- קטעים מרוחקים בדפדפן דורשים כתובת HTTPS הניתנת לדילוג (seekable) עם CORS מאופשר וחשיפה של `Content-Range`.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## אפקטי GPU
-
-`effects` מריץ רשימת אפקטי פיקסלים ב-GPU לפי הסדר לאחר רינדור של `Image`,
-`Video` או `Box` מבוססת `Material`. החילו אפקטי פיקסלים על שכבת
-[`Scene3D`](scene-3d.md) שלמה כדי לשמור על סדר העומק.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-האפקטים הזמינים כוללים את `Effect.color_correction` (`exposure` ב-stops,
-`hue` כזווית, ו-`gamma`/`saturation`/`value` שברירת המחדל שלהם היא `1`),
-`invert`, `posterize`, `duotone`, `threshold` ו-`channel_mixer`.

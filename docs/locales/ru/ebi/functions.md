@@ -75,7 +75,7 @@ let values = [1, 2, 3].map(operations.shift)
 values
 ```
 
-Обычные связанные аргументы считываются при создании частичной функции, тогда как связанные параметры `sig` остаются живыми. Частичные функции можно передавать как аргументы, возвращать, сохранять в записях или списках либо передавать в [функции GPU](#gpu-functions).
+Обычные связанные аргументы считываются при создании частичной функции, тогда как связанные параметры `sig` остаются живыми. Частичные функции можно передавать как аргументы, возвращать, сохранять в записях или списках либо передавать в [GPU-шейдеры](graphics/shaders.md).
 
 ## Охраняемые ветви функций
 
@@ -105,81 +105,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 Пишите отдельные документирующие комментарии над ветвями перегрузки, чтобы описать каждую из них.
-
-## Функции GPU
-
-Функция Ebi, принимающая `ctx: ShaderContext` и возвращающая `Color`, может выполняться на GPU для каждого текселя через `ShaderTexture` или `Material.shader`. Используйте [частичное применение](#partial-application), чтобы привязать uniform-переменные и живые параметры `sig` по имени:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` и поддерживаемое подмножество
-
-- `ctx.u`, `ctx.v` и `ctx.uv` возвращают нормализованные координаты от левого верхнего угла.
-- `ctx.resolution` возвращает размер текстуры в пикселях, `ctx.aspect` — отношение ширины к высоте, а `ctx.dpi` — DPI области просмотра.
-- Связанные аргументы остаются статически типизированными; связанные параметры `sig` считываются на каждом кадре и автоматически обновляют текстуру на GPU.
-- Пропустите `size` в `ShaderTexture`, чтобы соответствовать пиксельным размерам кадра `Image`, или передайте `size` для [текстуры](types/textures.md) с фиксированным разрешением.
-- Поддерживаемые типы связанных входных данных: безразмерный `Number`, `Bool`, `Color` и числовые списки фиксированного размера.
-- Поддерживаемые конструкции тела функции: арифметика, сравнения, `let`, `if`, `return`, индексирование константных списков, `Rgb`, литералы `Color`, чтение RGB-каналов, поддерживаемые математические функции и прямые вызовы чистых вспомогательных функций. Вычисления на GPU используют 32-битные числа с плавающей запятой; возвращайте нормализованные конечные цветовые каналы.
-
-### Математика на CPU и GPU
-
-Обычный код Ebi, а также текстурные, материальные, вершинные и фрагментные шейдеры используют общие скалярные и векторные операции. К скалярным операциям относятся `fract`, `lerp`, `smoothstep`, `clamp` и тригонометрические функции. К векторным операциям относятся `dot`, `norm`, `normalize` и `cross`. Для векторов в шейдерах используйте списки фиксированной длины от двух до четырёх чисел, а для `cross` — из трёх чисел. Нормализация нулевого вектора возвращает ноль.
-
-Обе функции градиентного шума принимают двухэлементный `List<Number, 2>` и возвращают `[value, dx, dy]`, где `dx` и `dy` — аналитические частные производные по входным координатам. Их можно использовать как в обычном коде Ebi, так и в вершинных и фрагментных шейдерах сеток.
-
-| Функция | Решётка и интерполяция |
-| --- | --- |
-| `perlin_noise([x, y])` | Улучшенный шум Перлина с квинтической интерполяцией на квадратной решётке. |
-| `simplex_noise([x, y])` | Симплексный градиентный шум с радиальным затуханием на треугольной решётке. |
-
-### Экспорт WGSL
-
-Вызов `shader_wgsl(shader = ripple_shader)` возвращает сгенерированный исходный код вычислительного шейдера WGSL без запуска прохода на GPU. Хост WebGPU привязывает текстуру хранения RGBA8 к группе 0, привязке 0 и запускает рабочие группы размером 8×8. Привязка 1 — это доступный только для чтения упакованный буфер 32-битных чисел с плавающей запятой, начинающийся с DPI, за которым следуют связанные аргументы по смещениям, указанным в сгенерированном коде (`Bool` использует 0/1; `Color` использует прямые каналы sRGBA).

@@ -7,11 +7,10 @@ uniões literais.
 
 APIs detalhadas para tipos compostos e de domínio:
 
-- [Coleções](types/collections.md) — `List<T, N>`, fatiamento (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` e `OrderedDict`
-- [DataFrames e SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` e consultas SQL tipadas com `query<T>`
-- [Cores](types/colors.md) — espaços de cores, mistura, ajustes perceptuais e conversões
-- [Curvas](types/curves.md) — curvas com quadros-chave e caminhos geométricos
-- [Texturas](types/textures.md) — criação de `Texture`, filtros, máscaras e composição
+- [Coleções](types/collections.md): `List<T, N>`, fatiamento (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` e `OrderedDict`
+- [DataFrames e SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` e consultas SQL tipadas com `query<T>`
+- [Curvas](types/curves.md): curvas com quadros-chave e caminhos geométricos
+- [Cores e gradientes](graphics.md) e [Texturas](graphics/textures.md): espaços de cor, gradientes e buffers de pixels 2D
 
 ## Números, unidades e matemática exata
 

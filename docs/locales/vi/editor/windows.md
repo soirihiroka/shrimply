@@ -1,36 +1,33 @@
 # Windows
 
-Windows hiện được cộng đồng hỗ trợ.
+Các bản dựng cho Windows được cộng đồng hỗ trợ.
 
 ## Yêu cầu
 
-* **Hệ điều hành**: Windows 10 trở lên (x86_64).
-* **GPU**: GPU NVIDIA tương thích (từ kiến trúc Turing đến Blackwell; GTX 900 trở lên có thể
-  hoạt động) với trình điều khiển NVIDIA mới nhất.
+- **Hệ điều hành:** Windows 10 trở lên (x86-64).
+- **GPU:** GPU NVIDIA (từ Turing đến Blackwell; GTX 900+ có thể hoạt động) với trình điều khiển NVIDIA mới nhất.
+- **Trình quản lý gói:** [WinGet](https://aka.ms/getwinget) (đi kèm với Windows App Installer).
 
-## Cài đặt
+## Cài đặt bằng WinGet
 
-### WinGet
-
-Chạy lệnh sau trong PowerShell khi đã cài đặt [WinGet](https://aka.ms/getwinget).
+Chạy tập lệnh thiết lập trong PowerShell để đăng ký nguồn WinGet của Shrimply và
+cài đặt Shrimply Dev:
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-Trong lần sử dụng đầu tiên, hãy chấp thuận lời nhắc quyền quản trị viên bằng cùng tài khoản Windows.
-[Tập lệnh thiết lập](https://shrimply.pages.dev/install.ps1)
-sẽ kiểm tra mã SHA-256 của chứng chỉ danh mục trước khi tin cậy nó trên máy tính này
-và đăng ký nguồn Shrimply. Sau đó WinGet sẽ cài đặt Shrimply Dev cho
-tài khoản của bạn. Mở một cửa sổ dòng lệnh mới để chạy `shrimply`.
+Chấp thuận lời nhắc quyền quản trị viên ở lần cài đặt đầu tiên bằng cùng tài
+khoản Windows, sau đó mở một cửa sổ dòng lệnh mới để sử dụng `shrimply`.
 
-Để cập nhật Shrimply Dev, hãy chạy
+Để cập nhật lên bản dựng mới nhất:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
-### Bản ZIP di động
+### Tệp lưu trữ di động
 
-Tải xuống tệp ZIP cho Windows từ [GitHub Releases](https://github.com/soirihiroka/shrimply/releases),
-giải nén và chạy `shrimply.exe`.
+Ngoài ra, bạn có thể tải xuống tệp lưu trữ `.zip` cho Windows từ
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), giải nén
+và chạy `shrimply.exe`.

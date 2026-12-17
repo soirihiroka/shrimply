@@ -1,6 +1,6 @@
 # Adobe Premiere Pro
 
-افتح مشروع Premiere Pro (`‎.prproj`) أو ملف تصدير قديم بتنسيق Final Cut Pro 7 XML (`‎.xml`، بجذر `xmeml`). لإنشاء ملف XML، حدد تسلسلًا في Premiere Pro واختر **ملف → تصدير → Final Cut Pro XML** (راجع [دليل تصدير XML من Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)). تستخدم ملفات التصدير القديمة بتنسيق `xmeml` من برامج التحرير الأخرى، بما في ذلك DaVinci Resolve، أداة الاستيراد نفسها. راجع [الاستيراد](../import.md#media-handling-on-import) للتعرف على كيفية التعامل مع ملفات MKV وWebM.
+افتح مشروع Premiere Pro (`‎.prproj`) أو ملف تصدير قديم بتنسيق Final Cut Pro 7 XML (`‎.xml`، بجذر `xmeml`). لإنشاء ملف XML، حدد تسلسلًا في Premiere Pro واختر **ملف → تصدير → Final Cut Pro XML** (راجع [دليل تصدير XML من Adobe](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)). تتبع ملفات التصدير القديمة بتنسيق `xmeml` من برامج التحرير الأخرى، بما في ذلك DaVinci Resolve، قواعد التحويل نفسها. راجع [الاستيراد](../import.md#media-handling-on-import) للتعرف على كيفية التعامل مع ملفات MKV وWebM.
 
 لا يُحوَّل إلا الصفوف الموسومة بـ **مدعوم** و**تقريبي** أدناه؛ ويُستثنى كل ما عدا ذلك.
 

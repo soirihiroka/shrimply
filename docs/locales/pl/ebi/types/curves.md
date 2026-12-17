@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Zmień interpolację pierwszego klucza na `"hold"`. Kropka pozostaje w swojej pierwszej pozycji aż do następnego klucza. `"linear"` porusza się ze stałą prędkością, natomiast `"bezier"` płynnie łagodzi przejście przez klucze.
 
 ## Wartości z klatkami kluczowymi
 
@@ -48,10 +47,7 @@ trwania zmienia jej rozkład czasowy. Nie można łączyć `ease` z `curve`.
 | `tangents` | `"auto_clamped"` (domyślnie), `"auto"`, `"manual"` | Automatyczne uchwyty z ograniczeniem lub bez ograniczenia przeregulowania, albo uchwyty ręczne. |
 | `handle_in` / `handle_out` | Opcjonalnie `{time: Duration, value: T}` | Przesunięcia względem tego klucza; czas wejściowy jest niedodatni, a wyjściowy nieujemny. |
 
-Ujawnij listę `List` kluczy, aby edytować ją w Shrimply. Krzywe dopuszczają
-2–4096 kluczy, do 256 kanałów oraz 65 536 składowych klucz/kanał; skończony
-czas trwania wynosi maksymalnie dwie godziny. Uchwyty muszą zachować kolejność
-w obrębie każdego segmentu.
+Ujawnij listę `List` kluczy, aby edytować klatki kluczowe w Shrimply. Uchwyty stycznych muszą zachować kolejność w obrębie każdego segmentu.
 
 ## Ścieżki geometryczne
 

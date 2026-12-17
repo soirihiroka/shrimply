@@ -1,8 +1,9 @@
 # GitHub Copilot
 
 Shrimply dapat menampilkan saran sebaris GitHub Copilot saat menyunting
-[ekspresi properti](../../ebi/expressions.md) dan berkas `.ebi` di tab **Kode**
-pada inspektor klip.
+[ekspresi properti](../../ebi/expressions.md) dan berkas `.ebi` di tab **Sumber**
+pada inspektor klip. Pilih **Pratinjau** untuk melihat animasi dan **Sumber**
+untuk kembali ke kode.
 
 ## Penyiapan
 
@@ -29,6 +30,6 @@ yang aktif, ke GitHub Copilot.
 
 Saran muncul di akhir baris:
 
-- **Tab** — terima saran
-- **Esc** — abaikan saran
-- **Ctrl+Shift+Space** — minta saran secara manual
+- <kbd>Tab</kbd>: terima saran
+- <kbd>Esc</kbd>: abaikan saran
+- <kbd>Ctrl+Shift+Space</kbd>: minta saran secara manual

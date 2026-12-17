@@ -1,16 +1,14 @@
 # Elemente
 
-Elemente sind die visuellen Bausteine einer Ebi-Szene (`Element`). Du kannst
-sie mit [XML-Tag-Syntax](syntax.md#xml-tag-syntax) oder regulären
-Funktionsaufrufen instanziieren, sie innerhalb einer `Box` zusammensetzen, Attribute an
-[Variablen und Signale](variables.md) binden und Bewegungen mit
-[Animation](animation.md) planen.
+Visuelle Elemente können als Funktionen oder [XML-Tags](syntax.md#xml-tag-syntax)
+aufgerufen, an [Signale](variables.md) gebunden und mit [Animation](animation.md) geplant werden.
 
-- [Box und Layout](elements/box.md) — Flex-Container, Größenanpassung, Ausrichtung, Oberflächenmaterialien und Scrollen
-- [Text](elements/text.md) — gestalteter Text, Umbruchregeln, Schriftarten und Schriftschnitte
-- [Formen und Symbole](elements/shapes.md) — `Path` und mitgelieferte Vektor-`Icon`-Sets
-- [Bild und Video](elements/media.md) — `<Image>`, `<Video>` und ebenenbasierte GPU-`Effect`-Filter
-- [Code](code.md) — syntaxhervorgehobene Quelltextblöcke mit Diffs, Auswahlen und Bereichsfaltung
-- [Tex](elements/tex.md) — mathematischer Schriftsatz mit RaTeX/KaTeX und Fragment-Animation
-- [Diagramme](elements/charts.md) — 2D/3D-Achsen, Kurven, Streudiagramme, Verteilungen und Strömungs-/Vektorfelder
-- [Scene3D](elements/scene-3d.md) — 3D-Körper, Meshes, Transformationen und Kameras
+- [Formen und Icons](elements/shapes.md): `Path`-Linien und -Bögen, partielle Konturspuren, `TracedPath`-Bewegungsspuren und mitgelieferte `Icon`-Kataloge.
+- [Bild und Video](elements/media.md): `<Image>`-Bitmaps, SVGs und Texturen, selektive SVG-`part`/`exclude`-Ebenen sowie `<Video>`-Clips.
+- [2D- und 3D-Szenen](elements/scenes.md): `Scene2D` / `Camera2D` und `Scene3D` / `Camera3D`, 3D-Körper und Meshes sowie Bildschirmraum-Projektion für Beschriftungen.
+
+Verwandte Leitfäden:
+
+- [Box und Layout](layout.md): Flex-Container, Stil-Utilities, Scrollen, Verknüpfungen, [Text und Schriftarten](layout/text.md), [Code](code.md) und [Mathematik (TeX)](layout/tex.md).
+- [Farben und Verläufe](graphics.md): Farbräume, Verläufe, [Materialien und Effekte](graphics/materials-and-effects.md), [Texturen](graphics/textures.md) und [GPU-Shader](graphics/shaders.md).
+- [Diagramme und Plots](charts.md): 2D- und 3D-Achsen, Funktionsplots, Verteilungen, Heatmaps sowie Vektor- oder Stromlinienfelder.

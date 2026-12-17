@@ -1,31 +1,30 @@
 # Integraciones
 
-Shrimply se integra con aplicaciones externas, códecs y herramientas de
-desarrollo configuradas en **Ajustes → Integraciones**:
+Configura aplicaciones externas, backends de IA, decodificadores RAW de cámara
+y autocompletado de código en **Ajustes → Integraciones** (para instalar
+`shrimply` y `ebi` en tu `PATH`, consulta la [CLI](cli.md)):
 
-- **[Blender](integrations/blender.md)** — renderiza escenas `.blend` directamente en la línea de tiempo.
-- **[Manim](integrations/manim.md)** — ejecuta escenas de Python de ManimGL y expone parámetros en el inspector.
-- **[Códecs no libres](integrations/nonfree-codecs.md)** — decodifica clips de Blackmagic RAW (`.braw`) y RED (`.r3d`).
-- **[GitHub Copilot](integrations/copilot.md)** — sugerencias en línea para expresiones de propiedad y archivos Ebi independientes en la pestaña Código.
-- **[CLI](cli.md)** — instala los comandos `shrimply` y `ebi` en tu `PATH`.
+- [Blender](integrations/blender.md): renderiza escenas `.blend` directamente en pistas de vídeo y elige escenas, capas de visualización y cámaras en el Inspector.
+- [Manim](integrations/manim.md): ejecuta escenas de Python de ManimGL en la línea de tiempo y expone parámetros como controles del Inspector.
+- [Códecs no libres](integrations/nonfree-codecs.md): decodifica clips de RED R3D (`.r3d`) y Blackmagic RAW (`.braw`) en escritorio.
+- [IA local](integrations/local-ai.md): transcripción y síntesis de voz, conversión de voz, generación de vídeo y audio, segmentación con SAM 2, seguimiento de cámara 3D y OCR en la vista previa mediante un [servidor de inferencia](../servers/compute-server.md) autohospedado.
+- [Google AI](integrations/google-ai.md): generación de vídeo y audio en la nube usando una clave de API de Google AI.
+- [GitHub Copilot](integrations/copilot.md): autocompletado en línea para [expresiones de propiedades](../ebi/expressions.md) y archivos `.ebi` en el editor de Fuente.
 
 ## Confianza de origen
 
-Los archivos de Blender y Manim pueden ejecutar código arbitrario con tu cuenta
-de usuario. Shrimply pregunta antes de inspeccionar o renderizar un archivo que
-no hayas aprobado. Las opciones son **Cancelar**, **Confiar en N archivos** y
-**Confiar en N carpetas**.
+Los archivos de Blender y Manim ejecutan código con tu cuenta de usuario, por
+lo que Shrimply solicita aprobación antes de inspeccionar o renderizar una ruta
+no confiable:
 
-- **Confiar en N archivos** cubre ediciones posteriores en esas rutas exactas.
-- **Confiar en N carpetas** cubre todo lo que se encuentre dentro de esas carpetas, incluidos los archivos nuevos.
+- **Confiar en N archivos** aprueba esas rutas de archivo exactas en futuras ediciones.
+- **Confiar en N carpetas** aprueba todo lo que se encuentre dentro de esas carpetas, incluidos los archivos nuevos.
 
-Las aprobaciones se guardan en **Ajustes → Fuentes de confianza**, no en el
-archivo del proyecto. Mover un archivo fuera de una ruta de confianza vuelve a
-activar el aviso.
-
-La confianza se extiende a cualquier cosa que ese archivo importe o ejecute; no
-es un entorno aislado. Aprueba únicamente archivos que controles o cuyos
-autores sean de tu confianza.
+Las aprobaciones se guardan en **Ajustes → Confianza** (Fuentes de confianza),
+no dentro de los archivos de proyecto `.shrimp`; mover un archivo fuera de una
+ruta de confianza vuelve a mostrar el aviso. La confianza se aplica a cualquier
+cosa que ese archivo importe o ejecute. No es un entorno aislado, así que
+aprueba únicamente archivos que controles o en los que confíes.
 
 Las escenas de [Ebi](../ebi/quickstart.md) (`.ebi`) se ejecutan dentro del
-compilador acotado de Ebi y no ejecutan programas externos arbitrarios.
+intérprete acotado de Ebi sin ejecutar programas externos.

@@ -16,6 +16,7 @@ pub(crate) enum Destination {
 pub(crate) enum Source {
     File {
         path: Box<str>,
+        sequence: Option<uuid::Uuid>,
         icon: Box<str>,
     },
     Mask {
@@ -43,7 +44,8 @@ impl App {
                     return false;
                 };
                 Source::File {
-                    path: file.path.as_str().into(),
+                    path: file.label.as_str().into(),
+                    sequence: file.target_id,
                     icon: file.prefix_icon.as_str().into(),
                 }
             }
@@ -94,10 +96,14 @@ impl App {
             return false;
         };
         let Some(_) = self.ui.drag.start(point, |source| match source {
-            Source::File { path, .. } => editor
+            Source::File {
+                path,
+                sequence: None,
+                ..
+            } => editor
                 .files
                 .drag_payload(path, editor.document.media_bin()?.1),
-            Source::Mask { .. } => None,
+            _ => None,
         }) else {
             if release {
                 self.ui.drag.cancel();
@@ -133,6 +139,22 @@ impl App {
                 DropTarget {
                     bounds,
                     operation: Operation::Copy,
+                    accept: Accept::SourceOnly(&|editor: &mut Editor, source, local| {
+                        let Source::File {
+                            sequence: Some(id), ..
+                        } = source
+                        else {
+                            return None;
+                        };
+                        editor
+                            .timeline
+                            .preview_sequence(*id, local)
+                            .then_some(Destination::Tracks)
+                    }),
+                },
+                DropTarget {
+                    bounds,
+                    operation: Operation::Copy,
                     accept: Accept::Payload(&|editor: &mut Editor, files, local| {
                         editor
                             .timeline
@@ -146,6 +168,13 @@ impl App {
             let result =
                 if let Some(transfer) = self.ui.drag.release(point, editor.as_mut(), targets) {
                     match (transfer.hit.id, transfer.drag.source, transfer.drag.payload) {
+                        (
+                            Destination::Tracks,
+                            Source::File {
+                                sequence: Some(id), ..
+                            },
+                            _,
+                        ) => editor.timeline.drop_sequence(id, transfer.hit.point),
                         (Destination::Tracks, Source::File { .. }, Some(files)) => {
                             editor.timeline.drop_bin_files(files, transfer.hit.point)
                         }

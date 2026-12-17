@@ -4,8 +4,8 @@ Open a Premiere Pro project (`.prproj`) or a legacy Final Cut Pro 7 XML export
 (`.xml`, `xmeml` root). For XML, select a sequence in Premiere Pro and choose
 **File → Export → Final Cut Pro XML** (see
 [Adobe's XML export guide](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)).
-Legacy `xmeml` exports from other editors, including DaVinci Resolve, use the
-same importer. See [Import](../import.md#media-handling-on-import) for MKV and
+Legacy `xmeml` exports from other editors, including DaVinci Resolve, follow
+the same conversion rules. See [Import](../import.md#media-handling-on-import) for MKV and
 WebM handling.
 
 Only the **Supported** and **Approximate** rows below are converted; everything

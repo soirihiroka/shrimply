@@ -123,28 +123,14 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## 在演练场中试用
-
-- 使用 **Greeting** 控件更改开场文本，或修改 `title.edit("Hello Ebi!", ...)` 中的替换字符串。
-- 切换 **Remote font** 以下载并在标题上循环切换网页字体。
-- 更改 `seed` 以生成另一组可复现的发射方向、抛物线轨迹和旋转角度。
-- 调整 `glass` 中 `Color("blue1").alpha(32%)` 的透明度，以改变蓝色透镜对后方经过形状的着色强度。
-
-## 本场景使用的特性
-
-- **反射输入与动画变量：** `reflect(...)` 会将 **Remote font**（带有显式 `label`）和 **Greeting**（根据变量名 `greeting` 自动生成标签）暴露给演练场和 Shrimply 检查器，而 `mut tonal_radius` 则在飞行途中动态驱动橙色形状的圆角半径。请参阅[变量](variables.md)。
-- **确定性随机：** `Random(seed)` 能在多次渲染之间生成可复现的位置、时长和旋转角度。请参阅[随机值](types.md#random-values)。
-- **元素与表面材质：** `<Text>` 和 `<Box>` 元素将 XML 标签语法与 `Material.glass`、`Material.hatches`、`Material.paper`、`Material.eggshell` 和 `Material.marble` 结合在一起。请参阅[表面材质](elements/box.md#surface-materials)。
-- **曲线与时间轴编排：** `toss(...)` 会构建一条由多个 `Keyframe` 组成的手动切线 `Curve`，并返回一个可在固定时间窗口内并行错峰复用的 `<Animation>` 组。请参阅[曲线](types/curves.md)和[动画](animation.md)。
-
 ## 在 Shrimply 中使用
 
 将脚本保存为 `hello.ebi`，然后将其拖到视频轨道上。保存文件时会自动重新加载该片段，反射输入也会显示在检查器中。如需从终端检查或渲染场景，请参阅 [Ebi CLI](cli.md)。
 
 ## 延伸阅读
 
-1. [语法](syntax.md) — 语句、条件分支、`match`、循环、模块与 XML 标签调用。
-2. [变量](variables.md) — `let`、`mut`、`sig` 与 `reflect(...)` 输入。
-3. [函数](functions.md) — 能力、部分应用、带守卫的子句与 GPU 函数。
-4. [数据类型](types.md) — 单位、集合、DataFrame、SQL、颜色、曲线与纹理。
-5. [元素](elements.md)与[动画](animation.md) — 布局、媒体、图表、3D 场景与时间轴编排。
+1. [语法](syntax.md)、[变量](variables.md)、[函数](functions.md)与[数据类型](types.md)：语言基础、响应式信号、能力标注、集合、DataFrame、SQL 与曲线。
+2. [Box 与布局](layout.md)：弹性布局、样式工具属性、滚动、[文本与字体](layout/text.md)、[代码](code.md)与[数学公式（TeX）](layout/tex.md)。
+3. [颜色与渐变](graphics.md)：感知色彩空间、线性渐变、[材质与特效](graphics/materials-and-effects.md)、[纹理](graphics/textures.md)与[GPU 着色器](graphics/shaders.md)。
+4. [图形、媒体与场景](elements.md)与[图表与绘图](charts.md)：矢量路径、图标、图片、视频、2D/3D 相机以及科学/统计绘图。
+5. [动画](animation.md)与[属性表达式](expressions.md)：时间布局、旁白提示点、图形变形以及驱动 Shrimply 片段属性。

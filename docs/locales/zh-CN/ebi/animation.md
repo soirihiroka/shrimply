@@ -1,6 +1,6 @@
 # 动画
 
-Ebi 在时间维度上布局动画，方式类似于 [Box](elements/box.md) 在空间维度上布局元素。`Animation` 会调度其子元素。它的 `gap`、`padding` 和 `margin` 接受诸如 `250ms` 之类的时长，而形状的位置仍然使用点或百分比。
+Ebi 在时间维度上布局动画，方式类似于 [Box](layout.md) 在空间维度上布局元素。`Animation` 会调度其子元素。它的 `gap`、`padding` 和 `margin` 接受诸如 `250ms` 之类的时长，而形状的位置仍然使用点或百分比。
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-蓝色和紫色正方形具有独立的移动和旋转动作。蓝色正方形在上下浮动的同时旋转。紫色正方形先上升，停顿一段相当于间距加上旋转前置外边距的时间，原地旋转，然后再落回原位。橙色正方形从 `750ms` 开始，绿色正方形运行四个短周期。可以尝试将紫色正方形的 `gap` 改为 `0ms`，或将橙色正方形的 `offset` 改为 `1s`。
 
 ## 流与间距
 
@@ -64,11 +63,22 @@ let green = square(33%, Color("green3"))
 | `flow="parallel"` | 默认情况下，子元素同时运行，各自拥有独立的时长。自动计算尺寸的组取流内最长跨度加上自身的内边距。 |
 | `flow="sequence"` | 子元素按顺序播放。顶层动画语句同样按顺序播放。 |
 | `gap` | 在序列中相邻的子元素之间插入间隔时间。 |
+| `stagger={150ms}` | 在并行流中，为每个后续子项的起始延迟增加 150ms。绝对定位的子项保持各自的时间安排，不计入该延迟。 |
 | `padding`、`padding_start`、`padding_end` | 在组的开头和结尾预留时间。`padding` 同时设置两端，而指定单侧的属性可以覆盖它。 |
 | `margin`、`margin_start`、`margin_end` | 在父级流中为子元素周围预留时间。`margin` 同时设置两端。 |
 | `wait(500ms)` | 作为子元素或顶层语句添加显式停顿。 |
+| `wait_until("reveal", at=2s)` | 保持当前场景，直到距离 Ebi 源文件开始满两秒。 |
 
-将这两种流嵌套使用，即可在一个并行组内构建独立序列。在示例中，蓝色正方形的上升与下降动作构成一个序列，而其旋转动作则与该序列并行运行。
+
+### 与旁白同步
+
+在入口脚本中直接使用 `wait_until`，每个唯一的字面量名称只使用一次。提示点（cue）必须位于前一个动画结束之时或之后。下一个动作会从提示点开始，因此调整前面的停顿不会改变后续提示点的指定时间。
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+在 Shrimply 中，沿 Ebi 片段底部拖动名称即可更改该片段中对应提示点的时间。标记会自动吸附到项目帧并保持在可用停顿范围内。松开即可保存为一次编辑，或撤销以恢复原时间。片段边缘处优先响应裁剪手柄。标签会显示在顶层的原始播放路径上。你也可以在检查器中编辑时间，包括标签距离过近无法显示的情况。CLI 支持类似 `--set cue.reveal='"3/2s"'` 的时长覆盖参数。
 
 ## 在固定时长内对齐动作
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | 默认值。将子动作裁剪到组的时间窗口内。被裁剪的移动动作会保持在边界处达到的值。 |
 | `overflow="visible"` | 允许子元素在任何外层时间限制范围内，继续运行并超出组的时间窗口。 |
 
-蓝色正方形占用整个带内边距的窗口完成上升和下降。紫色正方形的上升在其序列中提前了 `250ms` 开始，而其返回动作仍保留原定的开始时间。橙色正方形在所属组结束时会在下落半途定格。绿色正方形则能完整完成相同的移动，因为其所属组允许溢出。
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ fn round_trip(item: Element, clipping: "hidden" | "visible"): Animation {
 | --- | --- |
 | `move_to([x, y])`、`shift([dx, dy])` | 设置位置或添加偏移量。可使用长度值或百分比。 |
 | `rotate_to(angle)`、`scale_to(number)` | 旋转或缩放。`Box` 会绕其解析后布局矩形的中心旋转。 |
+| `transform_to(to)` | 在保留接收者身份的前提下将图形变形为目标图形。 |
+| `transform_from_copy(from)` | 从源图形的副本出发动画过渡到接收者，同时保留源图形在原地。 |
 | `fill_to(color)` | 更改填充颜色。 |
 | `fade_in()`、`fade_out()` | 对不透明度进行动画处理。 |
 | `create()`、`uncreate()` | 绘制或擦除矢量轮廓。 |
 | `write()`、`unwrite()` | 描边并填充，或擦除轮廓。 |
 | `grow_from_center()`、`shrink_to_center()` | 缩放固定尺寸、居中且未旋转的元素。 |
 | `expand_x(origin=50%)`、`stretch_x_to(number, origin=50%)` | 从指定原点水平显现或水平缩放。 |
-| `ripple()` | 在 Box 上播放[按压波纹](elements/box.md#ripple-effects)效果。默认时长为 `825ms`。 |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | 在 `Box` 上播放瞬态按压波纹（`[0, 0]` 为左上角，`[1, 1]` 为右下角；默认时长 `825ms`）。 |
 
 使用 `animate(input, to=value, duration=1s)` 更改[可变变量](variables.md)。传入 `curve=` 可通过[关键帧](types/curves.md)进行动画插值。
+
+### XML 动画标签
+
+每个元素动画方法也对应一个首字母大写的标签（例如 `<MoveTo>`、`<Shift>`、`<RotateTo>`、`<ScaleTo>`、`<FadeIn>`、`<FadeOut>`、`<FillTo>`、`<Create>`、`<Write>`、`<TransformTo>` 和 `<Ripple>`），它会从外层的 `<Animation target={...}>` 分组继承 `target={element}`（如上方 `duration="match_parent"` 示例所示）。
+
+### 图形变形
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+传入长度相同的列表即可同时变形多个图形。配对默认按列表顺序进行。设置 `match_shapes=true` 时，会忽略位置、旋转、缩放和颜色，优先配对局部几何相同的图形，其余图形再按顺序配对。
+
+请使用静态 `Path` 元素，或具有固定长度与纯色填充的空 `Box` 元素。请将开放描边与开放描边配对、闭合描边与闭合描边配对、填充图形与填充图形配对。每一对图形应具有相同的父坐标系、对齐方式、描边样式、边框、特效、拉伸与显示设置。对于居中路径，请将两个 Box 的对齐方式都设为 `Align.Center`。请将内边距、裁剪和材质留在外层容器 Box 上。变形会同时控制形状、位置、旋转、缩放、填充与不透明度。
 
 ## 视觉检查
 

@@ -1,3 +1,12 @@
-# 에디터 설치
+# 편집기 설치
 
-[Linux](linux.md) · [macOS](macos.md) · [Windows](windows.md) · [Android](android.md)
+자동 업데이트를 받으려면 플랫폼의 패키지 관리자로 Shrimply를 설치하거나,
+브라우저에서 바로 [웹 편집기](https://shrimply.pages.dev/editor/)를 여세요:
+
+| 플랫폼 | 설치 또는 열기 | 요구 사항 | GPU 및 비디오 백엔드 |
+| --- | --- | --- | --- |
+| [Linux](linux.md) | Flatpak | x86-64 Linux, PipeWire 또는 PulseAudio | Vulkan 1.3 (NVIDIA에서는 NVDEC/NVENC, AMD 및 Intel에서는 VA-API) |
+| [macOS](macos.md) | Homebrew | macOS 15 이상, Apple Silicon | Metal 및 VideoToolbox |
+| [Windows](windows.md) | WinGet | Windows 10 이상 (x86-64), NVIDIA GPU | Vulkan 및 NVDEC/NVENC |
+| [Android](android.md) | Obtainium | Android 13 이상, 64비트 ARM (`arm64-v8a`) | Vulkan 1.1 및 MediaCodec |
+| [웹](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | WebGPU 및 WebCodecs 지원 브라우저 | WebGPU 및 WebCodecs |

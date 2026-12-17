@@ -24,7 +24,6 @@ pub fn revision(project: &Project) -> Result<String, String> {
     if let Some(map) = value.as_object_mut() {
         map.insert("cursor_position".into(), Value::Null);
         map.insert("timeline_zoom".into(), Value::Null);
-        map.insert("expanded_sequence_paths".into(), Value::Array(Vec::new()));
     }
     Ok(text_digest(&serde_json::to_string(&value).map_err(text)?))
 }

@@ -1,8 +1,21 @@
 # Zed
 
-تتصل إضافة Zed (`editor/crates/ebi/editors/zed`) مباشرةً بـ
-`shrimply ebi lsp` عبر stdio. للإشارة إلى ملف ثنائي أو مشروع مخصّص، أضف
-ما يلي إلى ملف `settings.json` الخاص بـ Zed:
+تتصل إضافة Zed (`editor/crates/ebi/editors/zed`) بـ `shrimply ebi lsp` عبر stdio.
+
+## الإعداد
+
+ابنِ الإضافة وثبّتها من جذر المستودع:
+
+```console
+$ make -C editor/crates/ebi/editors/zed target
+$ make -C editor/crates/ebi/editors/zed install
+```
+
+ثبّت [Shrimply CLI](../../editor/cli.md) أو ضع الملف المستقل `ebi-lsp` ضمن `PATH`؛ راجع [خادم اللغة](language-server.md).
+
+## التكوين
+
+للإشارة إلى ملف تنفيذي مخصّص أو تثبيت سياق مشروع `.shrimp`، أضف ما يلي إلى ملف `settings.json` الخاص بـ Zed:
 
 ```json
 {
@@ -22,11 +35,4 @@
     }
   }
 }
-```
-
-ابنِ الإضافة وثبّتها محليًا من جذر المستودع:
-
-```console
-$ make -C editor/crates/ebi/editors/zed target
-$ make -C editor/crates/ebi/editors/zed install
 ```

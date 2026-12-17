@@ -123,28 +123,14 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## プレイグラウンドで試す
-
-- **Greeting** コントロールを使って冒頭のテキストを変更するか、`title.edit("Hello Ebi!", ...)` 内の置換文字列を編集してみてください。
-- **Remote font** を切り替えて、Web フォントをダウンロードしタイトルに順番に適用してみてください。
-- `seed` を変更して、再現可能な別の発射方向・軌道・回転の組み合わせを生成してみてください。
-- `glass` の `Color("blue1").alpha(32%)` のアルファ値を調整して、青いレンズが後ろを通過する図形をどの程度強く色づけるかを変えてみてください。
-
-## このシーンで使われている機能
-
-- **リフレクト入力とアニメーション変数：** `reflect(...)` により **Remote font**（明示的な `label` 付き）と **Greeting**（変数名 `greeting` から自動的にラベル付け）がプレイグラウンドと Shrimply のインスペクターに公開され、`mut tonal_radius` が移動中のオレンジ色の図形の角丸半径を駆動します。[変数](variables.md) を参照してください。
-- **決定論的ランダム性：** `Random(seed)` により、レンダリング間で再現可能な位置・長さ・回転が生成されます。[ランダム値](types.md#random-values) を参照してください。
-- **要素と表面マテリアル：** `<Text>` 要素と `<Box>` 要素が XML タグ構文と `Material.glass`、`Material.hatches`、`Material.paper`、`Material.eggshell`、`Material.marble` を組み合わせています。[表面マテリアル](elements/box.md#surface-materials) を参照してください。
-- **カーブとタイムライン構成：** `toss(...)` は手動タンジェントを持つ `Keyframe` の `Curve` を構築し、固定ウィンドウ内で並列に時差配置された再利用可能な `<Animation>` グループを返します。[カーブ](types/curves.md) と [アニメーション](animation.md) を参照してください。
-
 ## Shrimply で使う
 
 スクリプトを `hello.ebi` として保存し、ビデオトラックにドラッグしてください。ファイルを保存するとクリップが自動的に再読み込みされ、リフレクトされた入力がインスペクターに表示されます。ターミナルからシーンをチェックまたはレンダリングするには、[Ebi CLI](cli.md) を参照してください。
 
 ## 次のステップ
 
-1. [構文](syntax.md) — 文、条件分岐、`match`、ループ、モジュール、XML タグ呼び出し。
-2. [変数](variables.md) — `let`、`mut`、`sig`、`reflect(...)` 入力。
-3. [関数](functions.md) — ケーパビリティ、部分適用、ガード付き節、GPU 関数。
-4. [データ型](types.md) — 単位、コレクション、DataFrame、SQL、色、カーブ、テクスチャ。
-5. [要素](elements.md) と [アニメーション](animation.md) — レイアウト、メディア、チャート、3D シーン、タイムライン構成。
+1. [構文](syntax.md)、[変数](variables.md)、[関数](functions.md)、[データ型](types.md)：言語の基本、リアクティブシグナル、ケーパビリティ、コレクション、DataFrame、SQL、カーブ。
+2. [Box とレイアウト](layout.md)：フレックスレイアウト、スタイルユーティリティ、スクロール、[テキストとフォント](layout/text.md)、[コード](code.md)、[数式（TeX）](layout/tex.md)。
+3. [色とグラデーション](graphics.md)：知覚的な色空間、線形グラデーション、[マテリアルとエフェクト](graphics/materials-and-effects.md)、[テクスチャ](graphics/textures.md)、[GPU シェーダー](graphics/shaders.md)。
+4. [図形、メディア、シーン](elements.md)と[チャートとプロット](charts.md)：ベクターパス、アイコン、画像、動画、2D/3D カメラ、科学・統計プロット。
+5. [アニメーション](animation.md)と[プロパティエクスプレッション](expressions.md)：時間軸のレイアウト、ナレーションキュー、シェイプモーフィング、Shrimply クリップのプロパティ制御。

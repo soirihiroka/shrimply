@@ -4,11 +4,10 @@ Les types intégrés incluent `Number`, `Bool`, `String`, `Color`, les unités n
 
 API détaillées pour les types composés et spécialisés :
 
-- [Collections](types/collections.md) — `List<T, N>`, découpage (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` et `OrderedDict`
-- [DataFrames et SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` et requêtes SQL typées `query<T>`
-- [Couleurs](types/colors.md) — espaces colorimétriques, mélange, ajustements perceptuels et conversions
-- [Courbes](types/curves.md) — courbes à images clés et tracés géométriques
-- [Textures](types/textures.md) — création de `Texture`, filtres, masques et composition
+- [Collections](types/collections.md) : `List<T, N>`, découpage (slicing), `Array<T>`, `Dict`, `Counter`, `ChainMap` et `OrderedDict`
+- [DataFrames et SQL](types/dataframes-and-sql.md) : `DataFrame`, `Series` et requêtes SQL typées `query<T>`
+- [Courbes](types/curves.md) : courbes à images clés et tracés géométriques
+- [Couleurs et dégradés](graphics.md) et [Textures](graphics/textures.md) : espaces colorimétriques, dégradés et tampons de pixels 2D
 
 ## Nombres, unités et arithmétique exacte
 

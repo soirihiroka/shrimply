@@ -1,6 +1,6 @@
 # 이미지와 비디오
 
-비트맵, SVG 또는 절차적 [텍스처](../types/textures.md)를 표시하려면 `<Image>`를 사용하고, 장면에 비디오 클립을 레이어로 배치하려면 `<Video>`를 사용하세요. 둘 다 둥근 모서리 클리핑, `fit` 모드, 레이어별 GPU `Effect`를 지원합니다.
+`<Image>`를 사용하여 비트맵, SVG, 절차적 [텍스처](../graphics/textures.md) 또는 [2D 픽셀 셰이더](../graphics/shaders.md#2d-pixel-shaders)를 표시하고, `<Video>`를 사용하여 씬 안에 비디오 클립을 레이어로 배치할 수 있습니다. 두 요소 모두 둥근 모서리 클리핑, `fit` 모드, 레이어별 [GPU 픽셀 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)를 지원합니다.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -41,42 +41,43 @@ wait(300ms)
 
 ## 이미지
 
-`src`에 `Texture`, 로컬 이미지 경로 또는 HTTPS URL을 전달하세요. `<Image>`는 [`Texture`가 디코딩하는 모든 비트맵 형식](../types/textures.md#creating-and-loading-textures)과 SVG 경로 및 URL을 지원합니다.
+`src`에 `Texture`, `ShaderTexture(...)`, `.ebi` 파일 기준 상대 경로 또는 HTTPS URL을 전달하세요. `<Image>`는 [`Texture`가 디코딩하는 모든 비트맵 형식](../graphics/textures.md#creating-and-loading-textures)과 SVG 파일 및 URL을 지원합니다.
 
-- 가로세로 비율을 유지하려면 한쪽 크기(`width` 또는 `height`)만 지정하고, 가운데 기준으로 잘라내려면 두 크기를 모두 지정한 뒤 `fit="cover"`를 설정하세요.
-- 모서리 둥글기(`radius`, `rounded-lg`, `rounded-full`)는 텍스처와 SVG를 포함해 이미지 자체를 클리핑합니다.
+- `width` 또는 `height` 중 하나를 설정하면 가로세로 비율이 유지되며, 둘 다 설정하고 `fit="cover"`를 사용하면 가운데 기준으로 잘라냅니다.
+- 모서리 둥글기(`radius`, `rounded-lg`, `rounded-full`)는 텍스처, 비트맵, SVG 모두에 동일하게 클리핑을 적용합니다.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
 ```
 
-표시하기 전에 픽셀을 직접 처리하려면 [Texture](../types/textures.md)를 불러오거나 생성하고, 절차적 텍스처를 렌더링하려면 [GPU 함수](../functions.md#gpu-functions)를 사용하세요.
+### SVG의 일부 애니메이션하기
+
+그릴 수 있는 SVG 요소나 그룹의 `id`(`#` 제외)를 대상으로 `part="needle"`을 지정하면 해당 하위 트리만 렌더링하고, `exclude="needle"`을 지정하면 그 외 모든 부분을 렌더링합니다. 두 레이어 모두 SVG의 viewBox, 상위 변환, 마스크, 클립을 유지하며 이미지 프레임의 중심을 기준으로 회전합니다(이 [다이얼 SVG](../../img/ebi-dial.svg) 참고):
+
+```ebi-demo
+let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
+let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
+    x_align={Align.Center} y_align={Align.Center}/>
+<Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
+hand.rotate_to(35deg, duration=1s)
+wait(500ms)
+```
+
+각 `<Image>`는 주 그리기 트리에서 고유한 `id`를 최대 하나만 선택할 수 있습니다(`<defs>` 내부의 ID나 없거나 중복된 ID는 준비 단계에서 실패합니다).
 
 ## 비디오
 
-`<Video>` 클립은 해당 레이어가 나타날 때 재생을 시작합니다.
+`<Video>` 레이어는 타임라인에 마운트되면 재생을 시작합니다.
 
-- `offset`은 원본 영상에서 재생을 시작할 타임스탬프를 지정합니다.
-- `rate`는 재생 속도의 배율입니다(`1`은 기본 속도, `0.5`는 0.5배속).
-- `loop=true`는 클립을 반복 재생합니다. 반복이 꺼져 있으면 레이어의 남은 시간 동안 마지막 프레임이 유지됩니다.
-- `Video`는 비디오 프레임만 렌더링하므로 오디오는 Shrimply에서 별도로 추가하세요.
-- 로컬 클립에는 `.ebi` 파일 기준 상대 경로를 사용하세요. 브라우저에서 원격 클립을 사용하려면 탐색(seek)이 가능하고 CORS가 활성화되어 있으며 `Content-Range` 헤더가 노출된 HTTPS URL이 필요합니다.
+- `offset`은 원본 미디어에서 시작할 타임스탬프를 선택합니다.
+- `rate`는 재생 속도를 조절합니다(`1`은 정상 속도, `0.5`는 절반 속도).
+- `loop=true`는 계속 반복 재생하며, `false`이면 마지막 프레임이 유지됩니다.
+- `<Video>`는 시각적 프레임만 렌더링합니다. 사운드트랙 오디오는 Shrimply의 오디오 트랙에 배치하세요.
+- 브라우저에서 원격 클립을 사용하려면 CORS가 활성화되고 `Content-Range`가 노출된 탐색 가능한(seekable) HTTPS URL이 필요합니다.
 
 ```ebi
 <Video src="clips/water.mp4" width={60%} height={50%} fit="cover" rounded-lg
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
-
-## GPU 효과
-
-`effects`는 `Image`, `Video` 또는 `Material` 기반 `Box`를 렌더링한 뒤 GPU 픽셀 효과 목록을 순서대로 실행합니다. 깊이 순서를 유지하려면 픽셀 효과를 [`Scene3D`](scene-3d.md) 레이어 전체에 적용하세요.
-
-```ebi
-mut exposure = 0
-<Image src={texture} width={60%}
-    effects={[Effect.color_correction(exposure=exposure, saturation=0.8), Effect.posterize(levels=12)]}/>
-animate(exposure, to=1, duration=1.4s, ease="smootherstep")
-```
-
-사용 가능한 효과에는 `Effect.color_correction`(스톱 단위의 `exposure`, 각도 단위의 `hue`, 기본값이 `1`인 `gamma`/`saturation`/`value`), `invert`, `posterize`, `duotone`, `threshold`, `channel_mixer`가 있습니다.

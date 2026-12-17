@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Altere a interpolação do primeiro quadro-chave para `"hold"`. O ponto permanece em sua primeira posição até o próximo quadro-chave. `"linear"` move-se em uma taxa constante, enquanto `"bezier"` suaviza o movimento através dos quadros-chave.
 
 ## Valores com quadros-chave
 
@@ -48,9 +47,7 @@ a duração padrão é seu último carimbo de tempo; uma duração explícita a 
 | `tangents` | `"auto_clamped"` (padrão), `"auto"`, `"manual"` | Alças automáticas com/sem limitação de ultrapassagem, ou alças manuais. |
 | `handle_in` / `handle_out` | `{time: Duration, value: T}` opcional | Deslocamentos a partir deste quadro-chave; o tempo de entrada é não positivo e o de saída é não negativo. |
 
-Reflita a List de quadros-chave para editá-la no Shrimply. Curvas permitem de 2 a 4096
-quadros-chave, até 256 canais e 65.536 componentes de quadro-chave/canal; a duração finita
-é de no máximo duas horas. As alças devem permanecer ordenadas dentro de cada segmento.
+Reflita a `List` de quadros-chave para editar quadros-chave no Shrimply. As alças tangentes devem permanecer ordenadas dentro de cada segmento.
 
 ## Caminhos geométricos
 

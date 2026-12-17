@@ -1,3 +1,11 @@
 # تثبيت المحرر
 
-[Linux](linux.md) · [macOS](macos.md) · [Windows](windows.md) · [Android](android.md)
+ثبّت Shrimply عبر مدير حزم منصتك للحصول على التحديثات التلقائية، أو افتح [محرر الويب](https://shrimply.pages.dev/editor/) مباشرةً في متصفحك:
+
+| المنصة | التثبيت أو الفتح | المتطلبات | واجهة وحدة معالجة الرسوميات والفيديو |
+| --- | --- | --- | --- |
+| [Linux](linux.md) | Flatpak | نظام Linux بمعمارية x86-64، وPipeWire أو PulseAudio | Vulkan 1.3 (NVDEC/NVENC على NVIDIA، وVA-API على AMD وIntel) |
+| [macOS](macos.md) | Homebrew | macOS 15 أو أحدث، Apple Silicon | Metal وVideoToolbox |
+| [Windows](windows.md) | WinGet | Windows 10 أو أحدث (x86-64)، وحدة معالجة رسوميات NVIDIA | Vulkan وNVDEC/NVENC |
+| [Android](android.md) | Obtainium | Android 13 أو أحدث، ARM بمعمارية 64 بت (`arm64-v8a`) | Vulkan 1.1 وMediaCodec |
+| [الويب](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | متصفح يدعم WebGPU وWebCodecs | WebGPU وWebCodecs |

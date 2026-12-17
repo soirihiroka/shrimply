@@ -123,36 +123,6 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## Thử nghiệm trong playground
-
-- Sử dụng điều khiển **Greeting** để thay đổi văn bản mở đầu, hoặc chỉnh sửa
-  chuỗi thay thế trong `title.edit("Hello Ebi!", ...)`.
-- Bật/tắt **Remote font** để tải xuống và luân chuyển qua các phông chữ web
-  trên tiêu đề.
-- Thay đổi `seed` để tạo ra một bộ hướng phóng, đường cung và độ xoay mới có
-  thể lặp lại được.
-- Điều chỉnh giá trị alpha trên `Color("blue1").alpha(32%)` trong `glass` để
-  thay đổi mức độ thấu kính xanh dương nhuộm màu các hình khối đi qua phía sau nó.
-
-## Những gì cảnh này sử dụng
-
-- **Đầu vào phản chiếu và biến có hoạt ảnh:** `reflect(...)` hiển thị
-  **Remote font** (với `label` tường minh) và **Greeting** (được gắn nhãn tự
-  động từ tên biến `greeting`) trong playground và trình kiểm tra của Shrimply,
-  trong khi `mut tonal_radius` điều khiển bán kính bo góc của hình khối màu cam
-  ngay giữa quỹ đạo bay. Xem [Biến](variables.md).
-- **Tính ngẫu nhiên tất định:** `Random(seed)` tạo ra vị trí, thời lượng và góc
-  xoay có thể lặp lại giống hệt nhau giữa các lần kết xuất. Xem
-  [Giá trị ngẫu nhiên](types.md#random-values).
-- **Phần tử và vật liệu bề mặt:** Các phần tử `<Text>` và `<Box>` kết hợp cú
-  pháp thẻ XML với `Material.glass`, `Material.hatches`, `Material.paper`,
-  `Material.eggshell` và `Material.marble`. Xem
-  [Vật liệu bề mặt](elements/box.md#surface-materials).
-- **Đường cong và bố cục dòng thời gian:** `toss(...)` xây dựng một `Curve`
-  gồm các `Keyframe` với tiếp tuyến thủ công và trả về một nhóm `<Animation>` có
-  thể tái sử dụng, chạy song song có độ trễ nối tiếp trong một khung thời gian cố
-  định. Xem [Đường cong](types/curves.md) và [Hoạt ảnh](animation.md).
-
 ## Sử dụng trong Shrimply
 
 Lưu kịch bản dưới tên `hello.ebi` và kéo thả vào một rãnh video. Khi bạn lưu tệp,
@@ -161,8 +131,8 @@ tra. Để kiểm tra hoặc kết xuất cảnh từ dòng lệnh, hãy xem [Eb
 
 ## Bước tiếp theo
 
-1. [Cú pháp](syntax.md) — câu lệnh, câu lệnh điều kiện, `match`, vòng lặp, mô-đun và lời gọi bằng thẻ XML.
-2. [Biến](variables.md) — `let`, `mut`, `sig` và đầu vào `reflect(...)`.
-3. [Hàm](functions.md) — quyền hạn, áp dụng từng phần, mệnh đề có điều kiện bảo vệ và hàm GPU.
-4. [Kiểu dữ liệu](types.md) — đơn vị, tập hợp, DataFrames, SQL, màu sắc, đường cong và kết cấu.
-5. [Phần tử](elements.md) và [Hoạt ảnh](animation.md) — bố cục, đa phương tiện, biểu đồ, cảnh 3D và sắp xếp dòng thời gian.
+1. [Cú pháp](syntax.md), [Biến](variables.md), [Hàm](functions.md) và [Kiểu dữ liệu](types.md): nền tảng ngôn ngữ, tín hiệu phản ứng, năng lực, tập hợp, DataFrame, SQL và đường cong.
+2. [Box và Bố cục](layout.md): bố cục flex, tiện ích định kiểu, cuộn, [Văn bản và Phông chữ](layout/text.md), [Mã nguồn](code.md) và [Toán học (TeX)](layout/tex.md).
+3. [Màu sắc và chuyển sắc](graphics.md): không gian màu cảm nhận, chuyển sắc tuyến tính, [Vật liệu và Hiệu ứng](graphics/materials-and-effects.md), [Texture](graphics/textures.md) và [Shader GPU](graphics/shaders.md).
+4. [Hình khối, Phương tiện và Cảnh](elements.md) và [Biểu đồ và đồ thị](charts.md): đường dẫn vector, biểu tượng, hình ảnh, video, camera 2D/3D và biểu đồ khoa học/thống kê.
+5. [Hoạt ảnh](animation.md) và [Biểu thức thuộc tính](expressions.md): bố cục theo thời gian, mốc lời thoại, biến hình và điều khiển thuộc tính clip trong Shrimply.

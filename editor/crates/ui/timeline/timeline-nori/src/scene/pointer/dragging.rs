@@ -1,20 +1,8 @@
 use super::*;
-use crate::drop_area;
 
 pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DVec2) {
     let view = runtime.presented_view();
-    if let Some(drag) = runtime.drags.folded_drag.as_mut() {
-        crate::dragging::update_nested(
-            drag,
-            project,
-            crate::dragging::DragRequest {
-                view,
-                position,
-                collision_mode: runtime.preferences.tools.get().drag_collision,
-                snap_repository: &runtime.snap_repository,
-            },
-        );
-    } else if let Some(group) = runtime.drags.dragged_group.as_mut() {
+    if let Some(group) = runtime.drags.dragged_group.as_mut() {
         update_dragged_group(
             group,
             project,
@@ -23,74 +11,13 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
             position.y,
             &runtime.snap_repository,
         );
-        drop_area::update_root_preview(
-            drop_area::DragDropContext {
-                project,
-                view,
-                position,
-                collision_mode: runtime.preferences.tools.get().drag_collision,
-            },
-            group,
-        );
     } else if let Some(resize) = runtime.drags.resize_drag.as_mut() {
         update_resize_drag(resize, project, view, position.x, &runtime.snap_repository);
     }
 }
 
-pub(super) fn finish(runtime: &mut Scene, position: panko::DVec2) -> bool {
-    finish_nested(runtime, position) || finish_root(runtime, position) || finish_resize(runtime)
-}
-
-fn commit_drag(
-    runtime: &Scene,
-    mut project: std::cell::RefMut<'_, Project>,
-    label: &str,
-    change: ProjectChange,
-    select: impl FnOnce(&Project),
-) {
-    project.normalize_clip_transitions();
-    crate::project::commit_edit(&project, label);
-    drop(project);
-    select(&runtime.project.borrow());
-    player_state::refresh_project(&runtime.player, change);
-}
-
-fn finish_nested(runtime: &mut Scene, position: panko::DVec2) -> bool {
-    let Some(mut drag) = runtime.drags.folded_drag.take() else {
-        return false;
-    };
-    if !runtime.view.drag_moved {
-        return true;
-    }
-    let kind = drag.key.kind();
-    let mut project = runtime.project.borrow_mut();
-    let Some(outcome) = crate::dragging::finish_nested(
-        &mut drag,
-        &mut project,
-        crate::dragging::DragRequest {
-            view: runtime.presented_view(),
-            position,
-            collision_mode: runtime.preferences.tools.get().drag_collision,
-            snap_repository: &runtime.snap_repository,
-        },
-    ) else {
-        return true;
-    };
-    let change = project_change_for_kinds(Some(project.duration()), [kind], true, false);
-    let focused = outcome
-        .selected
-        .iter()
-        .find(|a| a.item_id() == drag.key.item_id())
-        .cloned();
-    commit_drag(runtime, project, outcome.commit_name, change, |p| {
-        selection_state::set_selected_item_addresses(
-            &runtime.selection,
-            p,
-            outcome.selected,
-            focused,
-        );
-    });
-    true
+pub(super) fn finish(runtime: &mut Scene) -> bool {
+    finish_root(runtime) || finish_resize(runtime)
 }
 
 fn commit_root_drag(
@@ -112,12 +39,20 @@ fn commit_root_drag(
         false,
         false,
     );
-    commit_drag(runtime, project, label, change, |p| {
-        set_selection(p, &runtime.selection, selection, focused, expand_groups);
-    });
+    project.normalize_clip_transitions();
+    crate::project::commit_edit(&project, label);
+    drop(project);
+    set_selection(
+        &runtime.project.borrow(),
+        &runtime.selection,
+        selection,
+        focused,
+        expand_groups,
+    );
+    player_state::refresh_project(&runtime.player, change);
 }
 
-fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
+fn finish_root(runtime: &mut Scene) -> bool {
     let Some(group) = runtime.drags.dragged_group.take() else {
         return false;
     };
@@ -133,40 +68,7 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
         }
         return true;
     }
-    let mut project = runtime.project.borrow_mut();
-    if let Some(item_drop) = drop_area::root_item_drop(
-        drop_area::DragDropContext {
-            project: &project,
-            view: runtime.presented_view(),
-            position,
-            collision_mode: runtime.preferences.tools.get().drag_collision,
-        },
-        &group,
-    ) {
-        if let Some(moved) = item_drop.apply(&mut project) {
-            let change = project_change_for_kinds(
-                Some(project.duration()),
-                [group.grabbed.kind],
-                true,
-                false,
-            );
-            commit_drag(
-                runtime,
-                project,
-                "move-timeline-item-between-tracks",
-                change,
-                |p| {
-                    selection_state::set_selected_item_addresses(
-                        &runtime.selection,
-                        p,
-                        vec![moved.clone()],
-                        Some(moved),
-                    );
-                },
-            );
-        }
-        return true;
-    }
+    let project = runtime.project.borrow_mut();
     if group.valid_drop {
         commit_root_drag(
             runtime,

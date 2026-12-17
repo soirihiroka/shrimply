@@ -2,20 +2,39 @@
 
 ## Gereksinimler
 
-* x86_64 Linux (Fedora 44 veya eşdeğeri).
-* **GPU**: Vulkan 1.3 sürücüsü. Donanım video kod çözme/kodlama NVIDIA'da NVDEC/NVENC, AMD (Mesa RADV/RadeonSI) ve Intel'de VA-API kullanır.
-* **Ses**: **PipeWire** veya **PulseAudio** (yalnızca ALSA desteklenmez).
+- **İşletim Sistemi:** x86-64 Linux (Fedora 44 veya eşdeğeri).
+- **GPU:** NVIDIA'da NVDEC/NVENC veya AMD (Mesa RADV/RadeonSI) ve Intel'de VA-API kullanan Vulkan 1.3 sürücüsü.
+- **Ses:** PipeWire veya PulseAudio (yalnızca ALSA desteklenmez).
+- **Paket yöneticisi:** [Flatpak](https://flatpak.org).
 
-## Kurulum
+## Flatpak ile kurulum
+
+Kullanıcı hesabınız için Shrimply Dev'i kurun:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
-Elle kurulan Flatpak paketleri (`shrimply-x86_64.flatpak`) [GitHub Sürümleri](https://github.com/soirihiroka/shrimply/releases) sayfasında da mevcuttur.
+En son derlemeye güncellemek için:
+
+```console
+$ flatpak update dev.shrimply.Shrimply
+```
+
+### Elle kurulum paketi
+
+Bağımsız `shrimply-x86_64.flatpak` paketleri
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases) sayfasında
+da mevcuttur.
 
 ## GPU seçimi
 
-Otomatik seçim önce NVDEC'i, ardından VA-API'yi, sonra da yazılım video kod çözmeyi dener. Belirli bir Vulkan bağdaştırıcısı seçmek için **Ayarlar → Performans → Hızlandırma Aygıtı** seçeneğini ayarlayıp yeniden başlatın veya `SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128` değerini ayarlayın. Donanım video arka ucu gerektirmek için `SHRIMPLY_GPU=nvdec` veya `SHRIMPLY_GPU=vaapi` değerini ayarlayın.
+Shrimply otomatik olarak önce NVDEC'i, ardından VA-API'yi, sonra da yazılım
+video kod çözmeyi dener. Belirli bir Vulkan bağdaştırıcısı seçmek için
+**Ayarlar → Performans → Hızlandırma Aygıtı** seçeneğini değiştirip yeniden
+başlatın veya `SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128` değerini ayarlayın.
+Donanım kod çözmeyi zorunlu kılmak için `SHRIMPLY_GPU=nvdec` veya
+`SHRIMPLY_GPU=vaapi` değerini ayarlayın.
 
-Intel Xe ve daha yeni GPU'larda 3B ışın izleme gürültü giderme için Open Image Denoise için Intel'in Level Zero GPU sürücüsünü yükleyin.
+Intel Xe ve daha yeni GPU'larda 3B ışın izleme gürültü giderme için Open Image
+Denoise adına Intel'in Level Zero GPU sürücüsünü yükleyin.

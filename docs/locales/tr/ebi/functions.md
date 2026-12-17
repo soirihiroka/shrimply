@@ -98,7 +98,7 @@ values
 Normal bağlı argümanlar kısmi fonksiyon oluşturulduğunda örneklenirken, bağlı `sig`
 parametreleri canlı kalır. Kısmi fonksiyonlar argüman olarak geçirilebilir,
 döndürülebilir, kayıtlarda veya listelerde saklanabilir ya da
-[GPU fonksiyonlarına](#gpu-functions) geçirilebilir.
+[GPU Gölgelendiricilerine](graphics/shaders.md) geçirilebilir.
 
 ## Korumalı fonksiyon tümceleri
 
@@ -135,105 +135,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 Her tümceyi açıklamak için aşırı yükleme tümcelerinin üstüne ayrı belge yorumları yazın.
-
-## GPU fonksiyonları
-
-`ctx: ShaderContext` alan ve bir `Color` döndüren bir Ebi fonksiyonu, `ShaderTexture`
-veya `Material.shader` aracılığıyla GPU üzerinde texel başına çalışabilir. Uniform'ları
-ve canlı `sig` parametrelerini ada göre bağlamak için
-[kısmi uygulama](#partial-application) kullanın:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` ve desteklenen alt küme
-
-- `ctx.u`, `ctx.v` ve `ctx.uv` sol üstten normalleştirilmiş koordinatları verir.
-- `ctx.resolution` piksel cinsinden doku boyutunu verir, `ctx.aspect` genişliğin
-  yüksekliğe bölümüdür ve `ctx.dpi` görünüm alanı DPI değerini verir.
-- Bağlı argümanlar tür denetimli kalır; bağlı `sig` parametreleri her karede
-  örneklenir ve GPU dokusunu otomatik olarak günceller.
-- `Image` karesinin piksel boyutlarıyla eşleştirmek için `ShaderTexture` üzerinde
-  `size` parametresini atlayın veya sabit çözünürlüklü bir [Doku](types/textures.md)
-  için `size` geçirin.
-- Desteklenen bağlı giriş türleri: birimsiz `Number`, `Bool`, `Color` ve sabit
-  boyutlu sayısal listeler.
-- Desteklenen gövde yapıları: aritmetik, karşılaştırmalar, `let`, `if`, `return`,
-  sabit liste indeksleme, `Rgb`, değişmez `Color`, RGB kanal okumaları, desteklenen
-  matematik fonksiyonları ve saf yardımcılara doğrudan çağrılar. GPU değerlendirmesi
-  32 bit kayan noktalı sayılar kullanır; normalleştirilmiş sonlu renk kanalları döndürün.
-
-### CPU ve GPU üzerinde matematik
-
-Normal Ebi kodu ile doku, materyal, köşe ve parça gölgelendiricileri skaler ve vektör
-işlemlerini paylaşır. Skaler işlemler `fract`, `lerp`, `smoothstep`, `clamp` ve
-trigonometriyi içerir. Vektör işlemler `dot`, `norm`, `normalize` ve `cross`
-işlemlerini içerir. Gölgelendirici vektörleri için iki ila dört sayılık, `cross` için
-üç sayılık sabit uzunluklu listeler kullanın. Sıfır vektörünü normalleştirmek sıfır
-döndürür.
-
-Her iki gradyan gürültü fonksiyonu da iki öğeli bir `List<Number, 2>` alır ve
-`[value, dx, dy]` döndürür; burada `dx` ve `dy` giriş koordinatlarına göre analitik
-kısmi türevlerdir. Bunları normal Ebi kodunda ve örgü (mesh) köşe ve parça
-gölgelendiricilerinde kullanın.
-
-| Fonksiyon | Kafes ve enterpolasyon |
-| --- | --- |
-| `perlin_noise([x, y])` | Kare kafes üzerinde beşinci derece enterpolasyonlu geliştirilmiş Perlin gürültüsü. |
-| `simplex_noise([x, y])` | Üçgen kafes üzerinde radyal düşüşlü simpleks gradyan gürültüsü. |
-
-### WGSL dışa aktarma
-
-`shader_wgsl(shader = ripple_shader)` bir GPU geçişi çalıştırmadan üretilen WGSL
-hesaplama kaynağını döndürür. Bir WebGPU konağı grup 0 bağlama 0'a bir RGBA8 depolama
-dokusu bağlar ve 8×8 çalışma grupları halinde dağıtır. Bağlama 1, DPI ile başlayan
-ve ardından üretilen kaynakta adlandırılan ofsetlerde bağlı argümanları içeren salt
-okunur paketlenmiş 32 bit kayan noktalı bir arabellektir (`Bool` 0/1 kullanır; `Color`
-düz sRGBA kanallarını kullanır).

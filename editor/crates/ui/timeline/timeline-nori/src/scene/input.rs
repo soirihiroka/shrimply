@@ -401,22 +401,37 @@ impl Scene {
 
     fn sync_revision(&mut self) {
         let revision = player_state::snapshot(&self.player).revision;
-        if self.revision != revision
-            || self.expanded_paths != self.project.borrow().expanded_sequence_paths
-        {
+        if self.revision != revision {
             let project = self.project.borrow();
+            let sequence_changed = self.active_sequence != project.active_sequence();
+            if sequence_changed {
+                self.active_sequence = project.active_sequence();
+                self.view = TimelineViewState {
+                    track_controls_progress: self.view.track_controls_progress,
+                    ..Default::default()
+                };
+                self.view.restore_zoom(project.timeline_zoom);
+                self.initial_center = self
+                    .view
+                    .initialized
+                    .then_some(project.cursor_position)
+                    .flatten();
+                self.scroll = Default::default();
+                self.context = Default::default();
+                self.last_playhead_position = None;
+                self.import_preview = None;
+            }
             self.track_layout = None;
             self.media_refresh.redraw.set(true);
             self.view.track_index_width = crate::math::track_index_width(&project);
-            self.timeline_end = folded_sequence::expanded_timeline_end(&project);
-            self.expanded_paths
-                .clone_from(&project.expanded_sequence_paths);
-        }
-        if self.revision != revision {
+            self.timeline_end = timeline_end(&project);
+            drop(project);
             self.revision = revision;
-            self.cancel_contacts();
-            self.touch.snapshot = None;
-            self.pointer_cancelled();
+            if sequence_changed || self.view.drag_mode != DragMode::Seek {
+                self.cancel_contacts();
+                self.touch.snapshot = None;
+                self.pointer_cancelled();
+            }
         }
     }
 
@@ -517,9 +532,10 @@ impl Scene {
                 player_state::refresh_project(&self.player, change);
             }
         }
-        if let Some(path) = self.pending.sequence_toggle.take() {
-            folded_sequence::toggle_sequence(&self.project, &self.selection, path);
-            self.media_refresh.redraw.set(true);
+        if let Some((id, cursor)) = self.pending.open_sequence.take()
+            && let Err(error) = self.navigate_sequence_at(Some(id), cursor)
+        {
+            self.pending_errors.push_back(error);
         }
         std::mem::take(&mut self.pending)
     }

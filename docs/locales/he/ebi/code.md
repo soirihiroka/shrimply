@@ -58,56 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-התצוגה המקדימה עוקבת אחר רצף עריכה של Vim. `v` מתחיל בחירה לפי תווים,
-`l` מרחיב אותה, `:%s` מחליף את התאמת הביטוי הרגולרי, ו־`zc` ו־`zo` סוגרים
-ופותחים את הקיפול של `summarize`. שנו את `replacement` או נסו `effect = "morph"` בקוד המקור.
 
-העניקו לקוד מוטמע מאפיין `lang` והעבירו אותו באמצעות `code={source}` או כגוף
-XML מילולי. השתמשו ב־`src="file.py"` כדי לטעון קובץ באופן יחסי לקובץ הסצנה.
-ממדים קבועים מאפשרים לכם [לגלול](elements/box.md#scrolling) או [לגלוש שורות ארוכות](elements/text.md).
+העבירו קוד מוטמע כגוף XML מילולי או באמצעות `code={source}` עם `lang="..."`, או טענו קובץ יחסי לסצנה עם `src="file.py"`. ממדים קבועים מאפשרים [לגלול](layout.md#overflow-and-scrolling) או [לגלוש שורות ארוכות](layout/text.md#wrapping-and-whitespace); ראו [טקסט וגופנים](layout/text.md#text-editing-and-cursors) לאפשרויות `TextCursor`.
 
-ברירת המחדל של `Code` היא גופן ברוחב קבוע (monospace). ברירת המחדל של `Text` היא sans-serif.
-
-שניהם מקבלים רשימה של סמנים (`cursors`). מספור השורות והעמודות מתחיל מ־1.
-סמן `"bar"` מסמן נקודת הכנסה. סמן `"block"` מכסה כברירת מחדל את התו הבא.
-הגדירו `color`, `width` או `radius` כדי להתאים אישית כל אחת מהצורות.
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+שפות מובנות: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL וטקסט רגיל.
 
 ## טלאי ועריכה
 
-`CodeStyle`, `CodeTheme` ו־`CodeSpan` מציינים את הרשומות המוחזרות מהבנאים
-שלהם בעלי אותו השם. ברירת המחדל למשך של `Text.edit` ו־`Code.edit` היא `0s`.
-ברירת המחדל לקיפול ופתיחה היא `100ms`. מתודות מתוזמנות אחרות משתמשות בברירת
-מחדל של `300ms`. הגדירו `ease` כדי לשנות את קצב התאוצה של עריכה מתוזמנת.
-ברירת המחדל היא `"spring"`.
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-השתמשו ב־`edit(text, font=...)` על `Text` או `Code` כדי להחליף את התוכן שלהם
-על ציר הזמן. השתמשו ב־`edit(font=...)` כדי לשנות את הגופן ולשמור על הטקסט
-הנוכחי. עבור טקסט המונע על־ידי אות, קשרו את הגופן לאות כדי לשנות אותו לאורך
-זמן. `Code` מדגיש את תחביר הטקסט המוחלף בשפה הנוכחית שלו. השתמשו
-ב־`selection.edit(code=...)` כדי להחליף טווח בקוד המקור, או העבירו מחרוזת
-diff מאוחד אל `code.patch(patch=...)`. כל אחת מהמתודות מקבלת קובץ החלפה או
-טלאי באמצעות `src=...` במקום תוכן מוטמע. ציינו `file` כאשר ה־diff מכיל שינויים
-עבור מספר קבצים.
-
-* `type` שומר על הקידומת המשותפת של מקטע שהשתנה, מוחק לאחור עד ההבדל הראשון, ואז מקליד את ההחלפה.
-* `morph` מזיז טקסט שנשאר ומעמעם תווים שנכנסים או יוצאים.
-
-`EditAnimation` הוא `"type" | "morph"`. מתודות מתוזמנות מקבלות `Easing` כגון `"linear"` או `"smooth"`.
+- החליפו את הבלוק כולו (`code.edit`), טווח נבחר (`selection.edit`), או החילו diff אחיד (`code.patch`, עם `src="..."` לקריאה מהדיסק ו־`file="..."` עבור קובצי diff מרובי קבצים).
+- `"type"` מוחק אחורה עד להבדל הראשון ומקליד את התחליף; `"morph"` מזיז אסימונים שנשארו ומעמעם בהצלבה טקסט שנוסף או הוסר.
+- משך ברירת המחדל של `edit` הוא `0s`; משך ברירת המחדל של `patch` הוא `300ms` עם `ease="spring"`.
 
 ## בחירת טווח
 
@@ -120,23 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` דורשת בורר (selector) והתאמה יחידה. `ranges` מחזירה את כל ההתאמות,
-ויכולה להיות ריקה; `occurrence` זמין רק ב־`range`.
+`range` דורש התאמה יחידה (`occurrence` מסיר עמימות); `ranges` מחזיר את כל ההתאמות. שורות, עמודות, תווים והופעות מתחילים מ־1 (`end_line` כולל). בצעו שאילתה חוזרת על טווחים לאחר החלת `patch`.
 
-| בורר | משמעות |
+| בורר | התאמות |
 | --- | --- |
-| `name="WorkQueue.push"` | שם הצהרה מסויג; גם שם חשוף יחיד עובד. |
-| `level=2` | עומק תחבירי. |
-| `line=24, end_line=28` | טווח שורות בקוד המקור. |
-| `line=24, column=8, length=5` | טקסט בתוך שורת מקור. |
-| `character=120, length=8` | טקסט בהיסט תווים גלובלי. |
-| `regex="return [0-9]+", occurrence=2` | התאמת ביטוי רגולרי; השתמשו במחרוזות גולמיות (`r"..."`) עבור סוגריים מסולסלים בביטוי רגולרי. |
-| `within=code.range(name="WorkQueue")` | הגבלת בורר אחר לתוך טווח זה. |
-
-מספור השורות, העמודות, התווים והמופעים מתחיל מ־1. הבורר `end_line` כולל את
-השורה המצוינת; נקודות הסיום של `CodeRange` שמוחזר אינן כוללות (exclusive).
-טווחים קשורים שייכים לתצוגה ולגרסה אחת. בצעו שאילתה מחדש לאחר טלאי; שרשראות
-מוטמעות נפתרות בעת מיקום האנימציה שלהן.
+| `name="WorkQueue.push"` | הצהרה לפי שם מלא או שם פשוט ייחודי. |
+| `level=2` | עומק בעץ התחביר. |
+| `line=24, end_line=28` | טווח שורות כולל. |
+| `line=24, column=8, length=5` | מקטע בתוך שורה. |
+| `character=120, length=8` | היסט תווים גלובלי ואורך. |
+| `regex=r"return [0-9]+", occurrence=2` | התאמת ביטוי רגולרי. |
+| `within=code.range(name="WorkQueue")` | מגביל בורר אחר לטווח חיצוני. |
 
 ## קיפול ועיצוב
 
@@ -164,11 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-הקיפול והפתיחה הראשונים משתמשים ב־`"collapse"` ו־`"expand"` כברירת מחדל.
-הגובה הנראה של הגוף משתנה תוך כדי תזוזת השורות שמתחתיו. הזוג השני משתמש
-ב־`"fade"` כדי לבצע מעבר עמעום צולב בין הפריסות. נסו `alternate = "morph"`
-כדי להזיז טקסט שנשאר ולעמעם את החלקים שהשתנו.
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -180,25 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-קיפולים משפיעים על תחום אחד באופן בלתי תלוי. בחירה לפי שורה או ביטוי רגולרי
-בוחרת את התחום המכיל הפנימי ביותר שלה. אותן אפשרויות אנימציה פועלות גם עם
-`code.fold(range=selection)` ו־`code.unfold(range=selection)`.
-
-`CodeStyle` מקבל fill, background, opacity, bold, italic, underline ו־strike;
-`CodeTheme` מחיל כללי לכידה בעלי שם, ו־`CodeSpan` דורס טווחי מקור מפורשים.
-טווחי span מאוחרים יותר גוברים. `code.select()` מנקה את הבחירה;
-`code.style(spans=[])` מנקה דריסות span.
-
-הגדירו `selection` ב־`CodeTheme` כדי לשלוט בצבע ההדגשה ובאלפא שלה, ואת
-`selection_radius` כדי לשלוט ברדיוס הפינות שלה. השתמשו
-ב־`code.style(theme=..., duration=...)` כדי להנפיש כל אחד מהשינויים בזמן
-שטווח נבחר. הגדירו `inactive_opacity=1` כדי להשאיר את הקוד שמסביב באטימות מלאה.
-
-מספרי שורות ומחווני תחום מוסתרים כברירת מחדל. הנפישו אותם באמצעות
-`code.style(line_numbers=true, scope_indicators=true)`. חצי התחום מסתובבים יחד
-עם הקיפול. מאפיין בבעלות אות חייב להשתנות דרך הקלט שלו, ולא דרך כותב סגנון
-או טלאי שני.
-
-שפות מובנות: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON,
-Bash, TOML, YAML, SQL וטקסט רגיל. קוד שגוי המוצג בתצוגה נשאר גלוי יחד עם
-אבחון תחבירי.
+- משך ברירת המחדל של `fold` ו־`unfold` הוא `100ms` (מתמקד בתחום הפנימי ביותר המכיל את `selection`).
+- `CodeStyle` מגדיר `fill`, `background`, `opacity`, `bold`, `italic`, `underline` ו־`strike`; `CodeTheme` מגדיר כללי לכידה, צבע `selection`, `selection_radius` ו־`inactive_opacity`; `CodeSpan` עוקף טווחים מפורשים.
+- `code.select()` מנקה הדגשות; `code.style(spans=[])` מנקה עקיפות מקטעים.

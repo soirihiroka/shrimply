@@ -124,35 +124,6 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-## Try it in the playground
-
-- Use the **Greeting** control to change the opening text, or edit the
-  replacement string in `title.edit("Hello Ebi!", ...)`.
-- Toggle **Remote font** to download and cycle through web fonts on the
-  title.
-- Change `seed` to generate a different repeatable set of launch directions,
-  arcs, and spins.
-- Adjust the alpha on `Color("blue1").alpha(32%)` in `glass` to change how
-  strongly the blue lens tints the shapes passing behind it.
-
-## What this scene uses
-
-- **Reflected inputs and animated variables:** `reflect(...)` exposes
-  **Remote font** (with an explicit `label`) and **Greeting** (labeled
-  automatically from the variable name `greeting`) to the playground and
-  Shrimply's inspector, while `mut tonal_radius` drives the orange shape's
-  corner radius mid-flight. See [Variables](variables.md).
-- **Deterministic randomness:** `Random(seed)` produces repeatable positions,
-  durations, and rotations across renders. See [Random values](types.md#random-values).
-- **Elements and surface materials:** `<Text>` and `<Box>` elements combine
-  XML tag syntax with `Material.glass`, `Material.hatches`, `Material.paper`,
-  `Material.eggshell`, and `Material.marble`. See
-  [Surface materials](elements/box.md#surface-materials).
-- **Curves and timeline composition:** `toss(...)` builds a manual-tangent
-  `Curve` of `Keyframe`s and returns a reusable `<Animation>` group staggered
-  in parallel over a fixed window. See [Curves](types/curves.md) and
-  [Animation](animation.md).
-
 ## Use in Shrimply
 
 Save the script as `hello.ebi` and drag it onto a video track. Saving the file
@@ -161,8 +132,8 @@ To check or render scenes from the terminal, see the [Ebi CLI](cli.md).
 
 ## Where to go next
 
-1. [Syntax](syntax.md) — statements, conditionals, `match`, loops, modules, and XML tag calls.
-2. [Variables](variables.md) — `let`, `mut`, `sig`, and `reflect(...)` inputs.
-3. [Functions](functions.md) — capabilities, partial application, guarded clauses, and GPU functions.
-4. [Data Types](types.md) — units, collections, DataFrames, SQL, colors, curves, and textures.
-5. [Elements](elements.md) and [Animation](animation.md) — layout, media, charts, 3D scenes, and timeline composition.
+1. [Syntax](syntax.md), [Variables](variables.md), [Functions](functions.md), and [Data Types](types.md): language fundamentals, reactive signals, capabilities, collections, DataFrames, SQL, and curves.
+2. [Box and Layout](layout.md): flex layout, style utilities, scrolling, [Text and Fonts](layout/text.md), [Code](code.md), and [Math (TeX)](layout/tex.md).
+3. [Colors and Gradients](graphics.md): perceptual color spaces, linear gradients, [Materials and Effects](graphics/materials-and-effects.md), [Textures](graphics/textures.md), and [GPU Shaders](graphics/shaders.md).
+4. [Shapes, Media, and Scenes](elements.md) and [Charts and Plots](charts.md): vector paths, icons, images, video, 2D/3D cameras, and scientific/statistical plots.
+5. [Animation](animation.md) and [Property Expressions](expressions.md): temporal layout, narration cues, shape morphs, and driving Shrimply clip properties.

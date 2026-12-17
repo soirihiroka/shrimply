@@ -97,7 +97,7 @@ values
 Argumen terikat biasa diambil sampelnya saat fungsi parsial dibuat,
 sedangkan parameter `sig` yang diikat tetap langsung. Fungsi parsial dapat diteruskan sebagai
 argumen, dikembalikan, disimpan dalam rekaman atau daftar, atau diteruskan ke
-[fungsi GPU](#gpu-functions).
+[Shader GPU](graphics/shaders.md).
 
 ## Klausa fungsi berpenjaga
 
@@ -133,104 +133,3 @@ fn inset(position: Length): Length { return position + 8pt }
 ```
 
 Tulis komentar dokumen terpisah di atas klausa overload untuk mendeskripsikan masing-masing klausa.
-
-## Fungsi GPU
-
-Fungsi Ebi yang menerima `ctx: ShaderContext` dan mengembalikan `Color` dapat dijalankan
-di GPU per teksel melalui `ShaderTexture` atau `Material.shader`. Gunakan
-[aplikasi parsial](#partial-application) untuk mengikat uniform dan parameter `sig`
-langsung berdasarkan nama:
-
-```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
-    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
-    let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
-    let glow = wave * wave / (1 + 1.15 * distance * distance)
-    return Rgb(
-        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
-        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
-        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
-    )
-}
-
-fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let x = ctx.aspect * (2 * ctx.u - 1)
-    let y = 2 * ctx.v - 1
-    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
-    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
-    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
-    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
-    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
-    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
-    let rim = 1 - abs(seam)
-    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
-    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
-    let chroma = 0.5 * glow * (1 - highlight)
-    return Rgb(
-        highlight + chroma * (1 + cos(hue)),
-        highlight + chroma * (1 + cos(hue - TAU / 3)),
-        highlight + chroma * (1 + cos(hue + TAU / 3)),
-    )
-}
-
-mut progress = 0
-sig phase = TAU * progress
-let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
-let plasma_shader = plasma(phase = phase)
-
-<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
-    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
-    </Box>
-    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
-    </Box>
-</Box>
-animate(progress, to = 1, duration = 6s, ease = "linear")
-```
-
-### `ShaderContext` dan subset yang didukung
-
-- `ctx.u`, `ctx.v`, dan `ctx.uv` memberikan koordinat ternormalisasi dari kiri atas.
-- `ctx.resolution` memberikan ukuran tekstur dalam piksel, `ctx.aspect` adalah lebar
-  dibagi tinggi, dan `ctx.dpi` memberikan DPI viewport.
-- Argumen yang diikat tetap diperiksa tipenya; parameter `sig` yang diikat diambil sampelnya setiap
-  frame dan memperbarui tekstur GPU secara otomatis.
-- Abaikan `size` pada `ShaderTexture` agar cocok dengan dimensi piksel frame `Image`,
-  atau berikan `size` untuk [Tekstur](types/textures.md) beresolusi tetap.
-- Tipe input terikat yang didukung: `Number` tanpa satuan, `Bool`, `Color`, dan
-  daftar numerik berukuran tetap.
-- Konstruk isi yang didukung: aritmetika, perbandingan, `let`, `if`, `return`,
-  pengindeksan daftar konstan, `Rgb`, literal `Color`, pembacaan kanal RGB, fungsi
-  matematika yang didukung, dan pemanggilan langsung ke pembantu murni. Evaluasi GPU menggunakan float
-  32-bit; kembalikan kanal warna terbatas yang ternormalisasi.
-
-### Matematika di CPU dan GPU
-
-Kode Ebi biasa dan shader tekstur, material, verteks, serta fragmen berbagi
-operasi skalar dan vektor. Operasi skalar meliputi `fract`, `lerp`,
-`smoothstep`, `clamp`, dan trigonometri. Operasi vektor meliputi `dot`,
-`norm`, `normalize`, dan `cross`. Gunakan daftar berpanjang tetap dua hingga empat
-angka untuk vektor shader dan tiga angka untuk `cross`. Menormalisasi vektor nol
-mengembalikan nol.
-
-Kedua fungsi noise gradien menerima `List<Number, 2>` berelemen dua dan mengembalikan
-`[value, dx, dy]`, dengan `dx` dan `dy` adalah turunan parsial analitik
-terhadap koordinat input. Gunakan keduanya dalam kode Ebi biasa serta dalam shader
-verteks dan fragmen mesh.
-
-| Fungsi | Kisi dan interpolasi |
-| --- | --- |
-| `perlin_noise([x, y])` | Noise Perlin yang disempurnakan dengan interpolasi kuintik pada kisi persegi. |
-| `simplex_noise([x, y])` | Noise gradien simplex dengan peluruhan radial pada kisi segitiga. |
-
-### Ekspor WGSL
-
-`shader_wgsl(shader = ripple_shader)` mengembalikan sumber komputasi WGSL yang dihasilkan
-tanpa menjalankan pass GPU. Host WebGPU mengikat tekstur penyimpanan RGBA8 pada
-grup 0 pengikatan 0 dan melakukan dispatch dalam grup kerja 8×8. Pengikatan 1 adalah
-buffer float 32-bit terkemas baca-saja yang dimulai dengan DPI diikuti oleh argumen yang diikat pada
-offset yang disebutkan dalam sumber yang dihasilkan (`Bool` menggunakan 0/1; `Color` menggunakan
-kanal sRGBA lurus).

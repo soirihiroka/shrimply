@@ -58,39 +58,24 @@ view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
-यह प्रीव्यू एक Vim संपादन क्रम का अनुसरण करता है। `v` कैरेक्टर-आधारित चयन शुरू करता है, `l` इसे बढ़ाता है, `:%s` रेगेक्स मिलान को प्रतिस्थापित करता है, और `zc` तथा `zo` `summarize` फ़ोल्ड को बंद और खोलते हैं। स्रोत में `replacement` बदलें या `effect = "morph"` आज़माएँ।
 
-इनलाइन स्रोत को एक `lang` दें और इसे `code={source}` के रूप में या लिटरल XML बॉडी के रूप में पास करें। सीन स्रोत के सापेक्ष किसी फ़ाइल को लोड करने के लिए `src="file.py"` का उपयोग करें। निश्चित आयाम आपको [स्क्रॉल करने](elements/box.md#scrolling) या [लंबी पंक्तियों को रैप करने](elements/text.md) की सुविधा देते हैं।
+इनलाइन कोड को लिटरल XML बॉडी या `lang="..."` के साथ `code={source}` के रूप में पास करें, अथवा `src="file.py"` से सीन के सापेक्ष कोई फ़ाइल लोड करें। निश्चित आयाम आपको [स्क्रॉल करने](layout.md#overflow-and-scrolling) या [लंबी पंक्तियों को रैप करने](layout/text.md#wrapping-and-whitespace) की सुविधा देते हैं; `TextCursor` विकल्पों के लिए [टेक्स्ट और फ़ॉन्ट](layout/text.md#text-editing-and-cursors) देखें।
 
-`Code` डिफ़ॉल्ट रूप से मोनोस्पेस फ़ॉन्ट उपयोग करता है। `Text` डिफ़ॉल्ट रूप से सैंस-सेरिफ़ उपयोग करता है।
-
-दोनों कर्सर की सूची स्वीकार करते हैं। पंक्तियाँ और कॉलम 1 से शुरू होते हैं। `"bar"` कर्सर सम्मिलन बिंदु (insertion point) को चिह्नित करता है। `"block"` कर्सर डिफ़ॉल्ट रूप से अगले अक्षर को ढकता है। किसी भी आकार को कस्टमाइज़ करने के लिए `color`, `width`, या `radius` सेट करें।
-
-```ebi
-<Text cursors={[
-    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
-    TextCursor(1, 6, width=2pt, radius=1pt),
-]}>Ready</Text>
-```
+शामिल भाषाएँ: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL और सादा टेक्स्ट।
 
 ## पैच और संपादन
 
-`CodeStyle`, `CodeTheme` और `CodeSpan` उन्हीं नामों वाले कंस्ट्रक्टर द्वारा लौटाए गए रिकॉर्ड के नाम हैं। `Text.edit` और `Code.edit` की डिफ़ॉल्ट अवधि `0s` है। फ़ोल्ड और अनफ़ोल्ड करने की डिफ़ॉल्ट अवधि `100ms` है। अन्य समयबद्ध मेथड की डिफ़ॉल्ट अवधि `300ms` है। किसी समयबद्ध संपादन की गति बदलने के लिए `ease` सेट करें। इसका डिफ़ॉल्ट मान `"spring"` है।
-
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+code.edit(text?: String, font?: Font, animation: "morph" | "type" = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: "morph" | "type" = "morph",
            file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+selection.edit(code?: String, src?: String, animation: "morph" | "type" = "morph",
                file?: String): Animation
 ```
 
-टाइमलाइन पर किसी `Text` या `Code` की सामग्री को बदलने के लिए `edit(text, font=...)` का उपयोग करें। वर्तमान टेक्स्ट को बनाए रखते हुए फ़ॉन्ट बदलने के लिए `edit(font=...)` का उपयोग करें। सिग्नल द्वारा संचालित टेक्स्ट के लिए, समय के साथ फ़ॉन्ट बदलने हेतु फ़ॉन्ट को एक सिग्नल से बाइंड करें। `Code` प्रतिस्थापन को अपनी वर्तमान भाषा में हाइलाइट करता है। किसी स्रोत रेंज को बदलने के लिए `selection.edit(code=...)` का उपयोग करें, या `code.patch(patch=...)` को एक यूनिफ़ाइड डिफ़ स्ट्रिंग पास करें। दोनों में से कोई भी मेथड इनलाइन सामग्री के स्थान पर `src=...` के माध्यम से प्रतिस्थापन या पैच फ़ाइल स्वीकार करता है। जब डिफ़ में कई फ़ाइलों के बदलाव हों, तो `file` निर्दिष्ट करें।
-
-* `type` बदली गई श्रृंखला के साझा उपसर्ग (shared prefix) को बनाए रखता है, पहले अंतर तक बैकस्पेस करता है, और फिर प्रतिस्थापन टाइप करता है।
-* `morph` शेष रहने वाले टेक्स्ट को स्थानांतरित करता है और प्रवेश करने या हटने वाले अक्षरों को फ़ेड करता है।
-
-`EditAnimation`, `"type" | "morph"` है। समयबद्ध मेथड `"linear"` या `"smooth"` जैसा एक `Easing` लेते हैं।
+- पूरा ब्लॉक (`code.edit`) या चयनित रेंज (`selection.edit`) बदलें, अथवा यूनिफ़ाइड डिफ़ लागू करें (`code.patch`, डिस्क से पढ़ने के लिए `src="..."` और बहु-फ़ाइल डिफ़ के लिए `file="..."` पास करें)।
+- `"type"` पहले अंतर तक बैकस्पेस करता है और नया टेक्स्ट टाइप करता है; `"morph"` बचे हुए टोकन को स्थानांतरित करता है और जोड़े या हटाए गए टेक्स्ट को क्रॉसफ़ेड करता है।
+- `edit` की डिफ़ॉल्ट अवधि `0s` है; `patch` की डिफ़ॉल्ट अवधि `ease="spring"` के साथ `300ms` है।
 
 ## रेंज चुनें
 
@@ -103,19 +88,17 @@ code.ranges(name?: String, level?: Number, line?: Number, end_line?: Number,
             regex?: String, within?: CodeRange): List<CodeRange>
 ```
 
-`range` को एक सिलेक्टर और एक अद्वितीय मिलान (unique match) की आवश्यकता होती है। `ranges` सभी मिलान लौटाता है, जो खाली भी हो सकते हैं; `occurrence` केवल `range` पर उपलब्ध है।
+`range` के लिए एक अद्वितीय मिलान आवश्यक है (`occurrence` अस्पष्टता दूर करता है); `ranges` सभी मिलान लौटाता है। पंक्तियाँ, कॉलम, कैरेक्टर और आवृत्तियाँ 1 से शुरू होती हैं (`end_line` सम्मिलित है)। `patch` लागू करने के बाद रेंज फिर से क्वेरी करें।
 
-| सिलेक्टर | अर्थ |
+| सिलेक्टर | मिलान |
 | --- | --- |
-| `name="WorkQueue.push"` | क्वालिफ़ाइड घोषणा नाम; एक अद्वितीय सरल नाम भी काम करता है। |
-| `level=2` | सिंटैक्स गहराई (depth)। |
-| `line=24, end_line=28` | स्रोत पंक्ति अंतराल। |
-| `line=24, column=8, length=5` | किसी स्रोत पंक्ति के भीतर का टेक्स्ट। |
-| `character=120, length=8` | ग्लोबल कैरेक्टर ऑफ़सेट पर स्थित टेक्स्ट। |
-| `regex="return [0-9]+", occurrence=2` | एक रेगेक्स मिलान; रेगेक्स मँझले कोष्ठकों के लिए रॉ स्ट्रिंग का उपयोग करें। |
-| `within=code.range(name="WorkQueue")` | किसी अन्य सिलेक्टर को इस अंतराल तक सीमित करें। |
-
-पंक्तियाँ, कॉलम, अक्षर और घटनाएँ (occurrences) 1 से शुरू होते हैं। `end_line` सिलेक्टर उस पंक्ति को शामिल करता है; लौटाए गए `CodeRange` के अंतिम बिंदु अपवर्जी (exclusive) होते हैं। बाउंड रेंज एक ही व्यू/संस्करण से संबंधित होती हैं। पैच के बाद फिर से क्वेरी करें; इनलाइन चेन अपने एनिमेशन के रखे जाने पर रिज़ॉल्व होती हैं।
+| `name="WorkQueue.push"` | योग्य नाम या अद्वितीय सरल नाम से घोषणा। |
+| `level=2` | सिंटैक्स ट्री की गहराई। |
+| `line=24, end_line=28` | सम्मिलित पंक्ति अंतराल। |
+| `line=24, column=8, length=5` | एक पंक्ति के भीतर का खंड। |
+| `character=120, length=8` | ग्लोबल कैरेक्टर ऑफ़सेट और लंबाई। |
+| `regex=r"return [0-9]+", occurrence=2` | रेगुलर एक्सप्रेशन मिलान। |
+| `within=code.range(name="WorkQueue")` | किसी अन्य सिलेक्टर को बाहरी रेंज तक सीमित करता है। |
 
 ## फ़ोल्ड और स्टाइल
 
@@ -143,8 +126,6 @@ scope.unfold(animation=alternate, duration=300ms, ease="linear")
 wait(500ms)
 ```
 
-पहला फ़ोल्ड और अनफ़ोल्ड डिफ़ॉल्ट रूप से `"collapse"` और `"expand"` का उपयोग करता है। जैसे-जैसे नीचे की पंक्तियाँ खिसकती हैं, बॉडी की दृश्य ऊँचाई बदलती है। दूसरी जोड़ी लेआउट को क्रॉसफ़ेड करने के लिए `"fade"` का उपयोग करती है। शेष रहने वाले टेक्स्ट को खिसकाने और बदले हुए हिस्सों को फ़ेड करने के लिए `alternate = "morph"` आज़माएँ।
-
 ```ebi-signature
 selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
 selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
@@ -156,12 +137,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-फ़ोल्ड एक स्कोप को स्वतंत्र रूप से प्रभावित करते हैं। पंक्ति या रेगेक्स चयन अपने सबसे भीतरी समाहित स्कोप को चुनता है। यही एनिमेशन विकल्प `code.fold(range=selection)` और `code.unfold(range=selection)` के साथ भी काम करते हैं।
-
-`CodeStyle` fill, background, opacity, bold, italic, underline और strike स्वीकार करता है; `CodeTheme` नामित कैप्चर नियम लागू करता है, और `CodeSpan` स्पष्ट स्रोत रेंज को ओवरराइड करता है। बाद वाले स्पैन प्रभावी होते हैं। `code.select()` चयन को साफ़ करता है; `code.style(spans=[])` स्पैन ओवरराइड को साफ़ करता है।
-
-हाइलाइट रंग और अल्फ़ा को नियंत्रित करने के लिए `CodeTheme` पर `selection` सेट करें, और इसके कोने की त्रिज्या नियंत्रित करने के लिए `selection_radius` सेट करें। जब कोई रेंज चयनित हो, तो इनमें से किसी भी बदलाव को एनिमेट करने के लिए `code.style(theme=..., duration=...)` का उपयोग करें। आसपास के कोड को पूर्ण ओपैसिटी पर रखने के लिए `inactive_opacity=1` सेट करें।
-
-पंक्ति संख्याएँ और स्कोप संकेतक डिफ़ॉल्ट रूप से छिपे होते हैं। इन्हें `code.style(line_numbers=true, scope_indicators=true)` से एनिमेट करें। स्कोप शेवरॉन फ़ोल्ड करने के साथ घूमते हैं। सिग्नल के स्वामित्व वाली प्रॉपर्टी को दूसरे स्टाइल/पैच राइटर के बजाय उसके इनपुट के माध्यम से बदला जाना चाहिए।
-
-बंडल्ड भाषाएँ: Ebi, Python, Rust, JavaScript, TypeScript, TSX, C/C++, JSON, Bash, TOML, YAML, SQL और सादा टेक्स्ट। अमान्य प्रदर्शित कोड सिंटैक्स डायग्नोस्टिक्स के साथ दृश्यमान रहता है।
+- `fold` और `unfold` की डिफ़ॉल्ट अवधि `100ms` है (`selection` को समाहित करने वाले सबसे भीतरी स्कोप को लक्षित करते हैं)।
+- `CodeStyle` में `fill`, `background`, `opacity`, `bold`, `italic`, `underline` और `strike` सेट होते हैं; `CodeTheme` कैप्चर नियम, `selection` रंग, `selection_radius` और `inactive_opacity` कॉन्फ़िगर करता है; `CodeSpan` स्पष्ट रेंज को ओवरराइड करता है।
+- `code.select()` हाइलाइट हटाता है; `code.style(spans=[])` स्पैन ओवरराइड हटाता है।

@@ -1,6 +1,6 @@
 # Animasyon
 
-Ebi, animasyonları zaman içinde bir [Box](elements/box.md) öğesinin elemanları uzayda yerleştirdiği gibi düzenler. Bir `Animation`, alt öğelerini zamanlar. `gap`, `padding` ve `margin` özellikleri `250ms` gibi süreler alırken, şekiller konumları için yine nokta veya yüzde değerleri kullanır.
+Ebi, animasyonları zaman içinde bir [Box](layout.md) öğesinin elemanları uzayda yerleştirdiği gibi düzenler. Bir `Animation`, alt öğelerini zamanlar. `gap`, `padding` ve `margin` özellikleri `250ms` gibi süreler alırken, şekiller konumları için yine nokta veya yüzde değerleri kullanır.
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-Mavi ve mor karelerin ayrı hareket ve döndürme eylemleri vardır. Mavi kare aynı anda hem aşağı yukarı hareket eder hem de döner. Mor kare yükselir, boşluk artı dönüşün başlangıç kenar boşluğu kadar duraklar, olduğu yerde döner, ardından tekrar aşağı iner. Turuncu kare `750ms` anında başlar ve yeşil kare dört kısa döngü çalıştırır. Mor karenin `gap` değerini `0ms` veya turuncu karenin `offset` değerini `1s` olarak değiştirmeyi deneyin.
 
 ## Akış ve boşluklandırma
 
@@ -64,11 +63,22 @@ Mavi ve mor karelerin ayrı hareket ve döndürme eylemleri vardır. Mavi kare a
 | `flow="parallel"` | Varsayılan olarak alt öğeler birlikte çalışır. Her birinin kendi süresi vardır. Otomatik boyutlandırılan bir grup, akış içindeki en uzun aralığı ve kendi iç boşluğunu alır. |
 | `flow="sequence"` | Alt öğeler sırayla oynatılır. Üst düzey animasyon deyimleri de sırayla oynatılır. |
 | `gap` | Bir dizideki bitişik alt öğeler arasına süre ekler. |
+| `stagger={150ms}` | Paralel akışta, her ardışık alt öğenin başlangıç gecikmesine 150ms ekler. Mutlak konumlu alt öğeler kendi zamanlamasını korur ve gecikmeye dahil edilmez. |
 | `padding`, `padding_start`, `padding_end` | Bir grubun başında ve sonunda süre ayırır. `padding` her iki tarafı da ayarlar ve tarafa özel nitelikler bunu geçersiz kılabilir. |
 | `margin`, `margin_start`, `margin_end` | Bir alt öğenin üst öğe akışındaki etrafında süre ayırır. `margin` her iki tarafı da ayarlar. |
 | `wait(500ms)` | Alt öğe veya üst düzey deyim olarak açık bir duraklama ekler. |
+| `wait_until("reveal", at=2s)` | Geçerli sahneyi Ebi kaynağının başlangıcından itibaren iki saniye dolana kadar bekletir. |
 
-Tek bir paralel grup içinde bağımsız diziler oluşturmak için iki akışı iç içe yerleştirin. Demoda mavi karenin yukarı ve aşağı hareketleri bir dizi oluştururken döndürmesi bununla eş zamanlı çalışır.
+
+### Anlatımla senkronize etme
+
+`wait_until` işlevini doğrudan giriş betiğinde, her benzersiz değişmez ad için bir kez kullanın. Bir işaret (cue), önceki animasyonun bitişinde veya sonrasında gelmelidir. Sonraki eylem işarette başlar; böylece daha önceki bir duraklamayı düzenlemek sonraki işaretleri belirlenen zamanlarında bırakır.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+Shrimply'de, ilgili klip için zamanını değiştirmek üzere bir adı Ebi klibinin alt kenarı boyunca sürükleyin. İşaretçi bir proje karesine oturur ve kullanılabilir duraklamalar içinde kalır. Tek bir düzenleme olarak kaydetmek için bırakın veya eski zamanını geri yüklemek için geri alın. Kenarlarda klip kırpma tutamaçları önceliklidir. Etiketler üst düzeydeki özgün geçişte görünür. Etiketler gösterilemeyecek kadar birbirine yakın olduğunda bile zamanı denetçide düzenleyebilirsiniz. CLI, `--set cue.reveal='"3/2s"'` gibi bir süre geçersiz kılmasını kabul eder.
 
 ## Sabit bir sürede çalışmayı hizalama
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | Varsayılan değerdir. Alt öğe eylemlerini grubun penceresine göre kırpar. Kırpılan bir hareket, sınırda ulaştığı değeri korur. |
 | `overflow="visible"` | Alt öğelerin, çevreleyen zaman sınırları içinde kalmak koşuluyla grubun penceresinin ötesinde çalışmaya devam etmesine izin verir. |
 
-Mavi kare yukarı çıkıp inmek için iç boşluklu pencerenin tamamını kullanır. Mor karenin yükselişi dizisinde `250ms` erken başlar ve dönüşü özgün başlangıcını korur. Turuncu kare grubu sona erdiğinde yarı yolda donar. Yeşil kare ise grubu taşmaya izin verdiği için aynı hareketi tamamlar.
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ Bu yöntemleri bir öğe veya öğe listesi üzerinde çağırın. Bir eylem ba�
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Bir konum ayarlar veya kaydırma ekler. Uzunluk veya yüzde değerleri kullanın. |
 | `rotate_to(angle)`, `scale_to(number)` | Döndürür veya ölçekler. Bir `Box`, çözümlenmiş yerleşim dikdörtgeninin merkezi etrafında döner. |
+| `transform_to(to)` | Alıcının kimliğini koruyarak bir şekli hedef şekle dönüştürür. |
+| `transform_from_copy(from)` | Kaynağı yerinde bırakarak alıcıyı kaynağın bir kopyasından canlandırır. |
 | `fill_to(color)` | Dolguyu değiştirir. |
 | `fade_in()`, `fade_out()` | Opaklığı canlandırır. |
 | `create()`, `uncreate()` | Vektör dış çizgisini çizer veya siler. |
 | `write()`, `unwrite()` | Bir dış çizgiyi izleyip doldurur veya siler. |
 | `grow_from_center()`, `shrink_to_center()` | Sabit boyutlu, ortalanmış, döndürülmemiş bir öğeyi ölçekler. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Bir başlangıç noktasından yatay olarak ortaya çıkarır veya ölçekler. |
-| `ripple()` | Bir Box üzerinde [basma dalgası](elements/box.md#ripple-effects) oynatır. Varsayılan süre `825ms` değeridir. |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | Bir `Box` boyunca geçici bir basma dalgası oynatır (`[0, 0]` sol üstten `[1, 1]` sağ alta; varsayılan süre `825ms`). |
 
 Bir [değiştirilebilir değişkeni](variables.md) değiştirmek için `animate(input, to=value, duration=1s)` kullanın. [Anahtar kareler](types/curves.md) boyunca canlandırma yapmak için `curve=` geçirin.
+
+### XML animasyon etiketleri
+
+Her öğe animasyon yönteminin ayrıca büyük harfle başlayan karşılık gelen bir etiketi vardır (`<MoveTo>`, `<Shift>`, `<RotateTo>`, `<ScaleTo>`, `<FadeIn>`, `<FadeOut>`, `<FillTo>`, `<Create>`, `<Write>`, `<TransformTo>` ve `<Ripple>` gibi); bu etiket, kendisini saran `<Animation target={...}>` grubundan `target={element}` özniteliğini devralır (yukarıdaki `duration="match_parent"` örneğinde olduğu gibi).
+
+### Şekilleri dönüştürme
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+Birden fazla şekli birlikte dönüştürmek için eşit uzunlukta listeler geçirin. Eşleştirme liste sırasını izler. `match_shapes=true` ile konum, döndürme, ölçek ve renk göz ardı edilerek özdeş yerel geometriler önce eşleştirilir; kalan şekiller sırayla eşleştirilir.
+
+Sabit uzunluklara ve düz dolgulara sahip statik `Path` öğeleri veya boş `Box` öğeleri kullanın. Açık konturları açık konturlarla, kapalı konturları kapalı konturlarla ve dolgulu şekilleri dolgulu şekillerle eşleştirin. Her çift için aynı üst koordinatları, hizalamayı, kontur stilini, kenarlığı, efektleri, esnetmeyi ve ortaya çıkarmayı kullanın. Ortalanmış bir yol için her iki Box hizalamasını da `Align.Center` yapın. İç boşluk, kırpma ve materyalleri kapsayıcı bir Box üzerinde bırakın. Dönüşüm; şekil, konum, döndürme, ölçek, dolgu ve opaklığı birlikte denetler.
 
 ## Görsel denetimler
 

@@ -62,7 +62,7 @@ pub(crate) fn audio_title(item: &shrimply_project_document::project::AudioItem) 
     }
     match &item.source {
         AudioSource::Media => "Audio",
-        AudioSource::FoldedSequence(_) => "Folded Sequence",
+        AudioSource::FoldedSequence(_) => "Sequence",
         AudioSource::Tts(_) => "Text to Speech",
         AudioSource::Generator(_) => "Audio Generator",
         AudioSource::Live(_) => "Live Audio",

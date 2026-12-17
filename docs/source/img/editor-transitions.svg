@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="320" viewBox="0 0 1000 320" role="img" aria-labelledby="title desc" font-family="Adwaita Sans, Inter, Arial, sans-serif" text-anchor="middle" color="#99c1f1">
+  <title id="title">Adding transitions</title>
+  <desc id="desc">Drag inward from the top left for an intro or the top right for an outro. Click the top of the cut between two clips for a cut transition.</desc>
+  <style>
+    svg { color-scheme: light dark; }
+    .accent { color: light-dark(#1a5fb4, #99c1f1); }
+    #clips { filter: drop-shadow(0 2px 3px rgb(0 0 6 / 18%)); }
+  </style>
+  <defs>
+    <g id="image" fill="currentColor"><path fill="none" stroke="currentColor" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" d="M 7 6 C 7 6.55, 6.55 7, 6 7 C 5.45 7, 5 6.55, 5 6 C 5 5.45, 5.45 5, 6 5 C 6.55 5, 7 5.45, 7 6 Z M 4 11 L 5.25 9.75 C 5.67 9.33, 6.34 9.32, 6.78 9.71 C 6.99 9.89, 7.25 9.97, 7.51 9.94 C 7.78 9.91, 8.02 9.77, 8.18 9.56 L 8.82 8.81 C 8.99 8.6, 9.25 8.48, 9.52 8.46 C 9.79 8.45, 10.06 8.56, 10.25 8.75 L 12 10.5"/><path fill="none" stroke="currentColor" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dashoffset="3.2" d="M 4 1 L 12 1 C 13.66 1, 15 2.34, 15 4 L 15 12 C 15 13.66, 13.66 15, 12 15 L 4 15 C 2.34 15, 1 13.66, 1 12 L 1 4 C 1 2.34, 2.34 1, 4 1 Z"/></g>
+    <g id="video-camera" fill="currentColor"><path fill="none" stroke="currentColor" stroke-opacity="1" stroke-width="2" d="M 4.58 7.6 L 2.18 5.86 C 1.96 5.69, 1.66 5.67, 1.41 5.8 C 1.16 5.92, 1 6.18, 1 6.46 L 1 10.54 C 1 10.82, 1.16 11.07, 1.4 11.2 C 1.65 11.32, 1.95 11.29, 2.17 11.13 L 4.59 9.33 C 4.87 9.13, 5.03 8.81, 5.03 8.46 C 5.02 8.12, 4.86 7.8, 4.58 7.6 Z M 7.01 4 L 12.99 4 C 14.07 4, 15 4.93, 15 6.01 L 15 10.99 C 15 12.07, 14.07 13, 12.99 13 L 7.01 13 C 5.93 13, 5 12.07, 5 10.99 L 5 6.01 C 5 4.93, 5.93 4, 7.01 4 Z"/></g>
+    <g id="video">
+      <rect width="103" height="35" fill="#113d75"/>
+      <rect x="2" y="2" width="99" height="32" fill="#1a5fb4"/>
+      <use xlink:href="#video-camera" x="6" y="10"/>
+    </g>
+    <g id="clips">
+      <rect width="206" height="35" fill="#113d75"/>
+      <rect x="2" y="2" width="202" height="32" fill="#1a5fb4"/>
+      <use xlink:href="#image" x="6" y="10"/>
+      <use xlink:href="#video" x="250"/>
+      <use xlink:href="#video" x="353"/>
+    </g>
+    <path id="cross" d="M-10 0H10M0-10V10"/>
+    <g id="crosshair" stroke-linecap="butt">
+      <use xlink:href="#cross" stroke="#0c111b" stroke-width="5"/>
+      <use xlink:href="#cross" stroke="white" stroke-width="2.5"/>
+    </g>
+    <g id="drag">
+      <use xlink:href="#crosshair"/>
+      <path d="M20 0H114m-8-7 8 7-8 7" fill="none" stroke="white" stroke-width="2.5"/>
+    </g>
+    <rect id="handle" width="6" height="6" rx="1" fill="currentColor"/>
+  </defs>
+  <path d="M500 24V296" stroke="CanvasText" stroke-opacity=".18"/>
+  <g font-size="24" font-weight="650" fill="CanvasText">
+    <text x="250" y="43">Drag a top corner inward</text>
+    <text x="750" y="43">Click where the clips meet</text>
+  </g>
+  <use xlink:href="#clips" transform="translate(44 68) scale(2)"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <use xlink:href="#drag" x="48" y="79"/>
+    <use xlink:href="#drag" transform="translate(452 79) scale(-1 1)"/>
+    <use xlink:href="#crosshair" x="750" y="79"/>
+    <path class="accent" d="M250 154v20m-8-8 8 8 8-8M750 154v20m-8-8 8 8 8-8" fill="none" stroke="currentColor" stroke-width="2.5"/>
+  </g>
+  <g transform="translate(44 190) scale(2)">
+    <use xlink:href="#clips"/>
+    <path d="M0 0H62L0 35ZM144 0H206V35Z" fill="#3976c3" stroke="currentColor"/>
+    <use xlink:href="#image" x="6" y="10"/>
+    <rect width="206" height="35" fill="none" stroke="currentColor"/>
+    <use xlink:href="#handle" x="59"/>
+    <use xlink:href="#handle" x="141"/>
+    <rect x="305" width="96" height="35" fill="#407dc6" stroke="currentColor"/>
+    <path d="M353 0V35" stroke="currentColor"/>
+    <use xlink:href="#video-camera" x="359" y="10"/>
+    <use xlink:href="#handle" x="302"/>
+    <use xlink:href="#handle" x="398"/>
+  </g>
+  <g class="accent" font-size="22" font-weight="600" fill="currentColor">
+    <text x="106" y="296">Intro</text>
+    <text x="394" y="296">Outro</text>
+    <text x="750" y="296">Cut transition</text>
+  </g>
+</svg>

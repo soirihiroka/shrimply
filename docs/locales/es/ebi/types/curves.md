@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Cambia la interpolación de la primera clave a `"hold"`. El punto permanece en su primera posición hasta la siguiente clave. `"linear"` se mueve a un ritmo constante, mientras que `"bezier"` suaviza el movimiento a través de las claves.
 
 ## Valores con fotogramas clave
 
@@ -47,9 +46,7 @@ la duración toma por defecto su última marca de tiempo; una duración explíci
 | `tangents` | `"auto_clamped"` (predeterminado), `"auto"`, `"manual"` | Manejadores automáticos con o sin limitación de sobreimpulso, o manejadores manuales. |
 | `handle_in` / `handle_out` | `{time: Duration, value: T}` opcional | Desplazamientos respecto a esta clave; el tiempo de entrada no es positivo y el de salida no es negativo. |
 
-Refleja la List de claves para editarla en Shrimply. Las curvas permiten entre 2 y 4096 claves, hasta
-256 canales y 65 536 componentes clave/canal; la duración finita es de como máximo dos
-horas. Los manejadores deben permanecer ordenados dentro de cada segmento.
+Refleja la `List` de claves para editar fotogramas clave en Shrimply. Los manejadores de tangentes deben permanecer ordenados dentro de cada segmento.
 
 ## Trazados geométricos
 

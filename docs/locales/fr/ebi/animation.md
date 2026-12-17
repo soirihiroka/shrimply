@@ -1,6 +1,6 @@
 # Animation
 
-Ebi dispose les animations dans le temps comme une [Box](elements/box.md) dispose les éléments dans l’espace. Un élément `Animation` planifie ses enfants. Ses attributs `gap`, `padding` et `margin` prennent des durées telles que `250ms`, tandis que les formes continuent d’utiliser des points ou des pourcentages pour leurs positions.
+Ebi dispose les animations dans le temps comme une [Box](layout.md) dispose les éléments dans l’espace. Un élément `Animation` planifie ses enfants. Ses attributs `gap`, `padding` et `margin` prennent des durées telles que `250ms`, tandis que les formes continuent d’utiliser des points ou des pourcentages pour leurs positions.
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-Les carrés bleu et violet ont des actions de déplacement et de rotation distinctes. Le carré bleu oscille de haut en bas et tourne en même temps. Le carré violet monte, fait une pause correspondant à la durée de `gap` plus la marge initiale de la rotation, tourne sur place, puis redescend. Le carré orange démarre à `750ms`, et le carré vert exécute quatre cycles courts. Essayez de changer `gap` du carré violet à `0ms` ou `offset` du carré orange à `1s`.
 
 ## Flux et espacement
 
@@ -64,11 +63,22 @@ Les carrés bleu et violet ont des actions de déplacement et de rotation distin
 | `flow="parallel"` | Les enfants s’exécutent ensemble par défaut. Chacun a sa propre durée. Un groupe dimensionné automatiquement prend la durée la plus longue parmi ses enfants dans le flux, plus son propre padding. |
 | `flow="sequence"` | Les enfants s’exécutent dans l’ordre. Les instructions d’animation de premier niveau s’exécutent également dans l’ordre. |
 | `gap` | Insère un délai entre des enfants adjacents dans une séquence. |
+| `stagger={150ms}` | En flux parallèle, ajoute 150ms au délai de départ de chaque enfant successif. Les enfants absolus conservent leur propre minutage et ne comptent pas dans le délai. |
 | `padding`, `padding_start`, `padding_end` | Réservent du temps au début et à la fin d’un groupe. `padding` définit les deux côtés, et les attributs spécifiques à chaque côté peuvent le surcharger. |
 | `margin`, `margin_start`, `margin_end` | Réservent du temps autour d’un enfant dans le flux de son parent. `margin` définit les deux côtés. |
 | `wait(500ms)` | Ajoute une pause explicite en tant qu’enfant ou instruction de premier niveau. |
+| `wait_until("reveal", at=2s)` | Maintient la scène courante jusqu’à deux secondes depuis le début de la source Ebi. |
 
-Imbriquez les deux flux pour construire des séquences indépendantes à l’intérieur d’un même groupe parallèle. Dans la démo, les mouvements vers le haut et vers le bas du carré bleu forment une séquence tandis que sa rotation s’exécute en parallèle.
+
+### Synchroniser avec la narration
+
+Utilisez `wait_until` directement dans le script d’entrée, une seule fois par nom littéral unique. Un repère doit arriver au moment ou après la fin de l’animation précédente. L’action suivante démarre au repère, de sorte que modifier une pause antérieure laisse les repères ultérieurs aux instants prévus.
+
+```ebi-scene
+scenes/cues.ebi
+```
+
+Dans Shrimply, faites glisser un nom le long du bas du clip Ebi pour modifier son instant pour ce clip. Le marqueur s’aimante sur une image du projet et reste dans les pauses disponibles. Relâchez pour enregistrer une modification, ou annulez pour rétablir l’ancien instant. Les poignées de rognage du clip ont la priorité sur les bords. Les étiquettes apparaissent lors du passage d’origine au niveau supérieur. Vous pouvez aussi modifier l’instant dans l’inspecteur, y compris lorsque les étiquettes sont trop rapprochées pour s’afficher. La CLI accepte une surcharge de durée telle que `--set cue.reveal='"3/2s"'`.
 
 ## Aligner les actions dans une durée fixe
 
@@ -116,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | Valeur par défaut. Tronque les actions des enfants à la fenêtre du groupe. Un mouvement tronqué conserve la valeur atteinte à la limite. |
 | `overflow="visible"` | Permet aux enfants de continuer à s’exécuter au-delà de la fenêtre du groupe, dans la limite de toute contrainte temporelle englobante. |
 
-Le carré bleu utilise toute la fenêtre avec padding pour monter et descendre. La montée du carré violet commence `250ms` plus tôt dans sa séquence, et son retour conserve son début d’origine. Le carré orange se fige à mi-descente lorsque son groupe se termine. Le carré vert achève le même déplacement car son groupe autorise le débordement.
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -179,15 +188,32 @@ Appelez ces méthodes sur un élément ou une liste d’éléments. Une action a
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Définit une position ou ajoute un décalage. Utilisez des longueurs ou des pourcentages. |
 | `rotate_to(angle)`, `scale_to(number)` | Effectue une rotation ou une mise à l’échelle. Une `Box` tourne autour du centre de son rectangle de mise en page résolu. |
+| `transform_to(to)` | Métamorphose une forme en une forme cible tout en conservant l’identité du récepteur. |
+| `transform_from_copy(from)` | Anime le récepteur à partir d’une copie de la source, en laissant la source en place. |
 | `fill_to(color)` | Modifie le remplissage. |
 | `fade_in()`, `fade_out()` | Anime l’opacité. |
 | `create()`, `uncreate()` | Dessine ou efface un contour vectoriel. |
 | `write()`, `unwrite()` | Trace et remplit ou efface un contour. |
 | `grow_from_center()`, `shrink_to_center()` | Met à l’échelle un élément de taille fixe, centré et sans rotation. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Révèle ou met à l’échelle horizontalement à partir d’une origine. |
-| `ripple()` | Joue une [ondulation d’appui](elements/box.md#ripple-effects) sur une Box. La durée par défaut est `825ms`. |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | Joue une onde de pression transitoire sur une `Box` (`[0, 0]` en haut à gauche jusqu’à `[1, 1]` en bas à droite ; durée par défaut `825ms`). |
 
 Utilisez `animate(input, to=value, duration=1s)` pour modifier une [variable mutable](variables.md). Passez `curve=` pour animer à travers des [images clés](types/curves.md).
+
+### Balises XML d’animation
+
+Chaque méthode d’animation d’élément dispose aussi d’une balise équivalente avec majuscule initiale (telle que `<MoveTo>`, `<Shift>`, `<RotateTo>`, `<ScaleTo>`, `<FadeIn>`, `<FadeOut>`, `<FillTo>`, `<Create>`, `<Write>`, `<TransformTo>` et `<Ripple>`) qui hérite de `target={element}` depuis un groupe `<Animation target={...}>` englobant (comme dans l’exemple `duration="match_parent"` ci-dessus).
+
+### Transformer des formes
+
+```ebi-scene
+scenes/transform.ebi
+```
+
+
+Passez des listes de même taille pour transformer plusieurs formes ensemble. L’appariement suit l’ordre des listes. Avec `match_shapes=true`, les géométries locales identiques sont appariées en premier, en ignorant position, rotation, échelle et couleur. Les formes restantes sont appariées dans l’ordre.
+
+Utilisez des éléments `Path` statiques ou des éléments `Box` vides avec des longueurs fixes et des remplissages unis. Appariez les contours ouverts entre eux, les contours fermés entre eux et les formes remplies entre elles. Utilisez les mêmes coordonnées parentes, alignement, style de contour, bordure, effets, étirement et révélation pour chaque paire. Pour un tracé centré, définissez les deux alignements de la Box sur `Align.Center`. Laissez le remplissage interne, le découpage et les matériaux sur une Box conteneur. La transformation pilote ensemble la forme, la position, la rotation, l’échelle, le remplissage et l’opacité.
 
 ## Vérifications visuelles
 

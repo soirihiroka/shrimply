@@ -90,6 +90,11 @@ impl Importer<'_> {
     ) -> Result<FoldedSequence, String> {
         self.warn_annotations(node, false);
         let mut result = FoldedSequence {
+            name: node
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .into(),
             id: Uuid::new_v4(),
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),

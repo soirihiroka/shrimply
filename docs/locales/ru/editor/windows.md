@@ -1,36 +1,33 @@
 # Windows
 
-Windows в настоящее время поддерживается сообществом.
+Сборки для Windows поддерживаются сообществом.
 
 ## Требования
 
-* **ОС**: Windows 10 или новее (x86_64).
-* **GPU**: совместимый GPU NVIDIA (от Turing до Blackwell; серия GTX 900+ также может
-  работать) с актуальными драйверами NVIDIA.
+- **ОС:** Windows 10 или новее (x86-64).
+- **GPU:** GPU NVIDIA (от Turing до Blackwell; серия GTX 900+ также может работать) с актуальными драйверами NVIDIA.
+- **Менеджер пакетов:** [WinGet](https://aka.ms/getwinget) (входит в состав Установщика приложений Windows).
 
-## Установка
+## Установка через WinGet
 
-### WinGet
-
-Выполните следующую команду в PowerShell с установленным [WinGet](https://aka.ms/getwinget).
+Выполните скрипт настройки в PowerShell, чтобы зарегистрировать источник WinGet
+для Shrimply и установить Shrimply Dev:
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-При первом использовании подтвердите запрос прав администратора с той же учётной записью Windows.
-[Скрипт установки](https://shrimply.pages.dev/install.ps1)
-проверяет SHA-256 сертификата каталога перед тем, как добавить его в доверенные на этом компьютере
-и зарегистрировать источник Shrimply. Затем WinGet устанавливает Shrimply Dev для
-вашей учётной записи. Откройте новый терминал, чтобы запустить `shrimply`.
+Подтвердите запрос прав администратора при первой установке с той же учётной
+записью Windows, затем откройте новый терминал для использования `shrimply`.
 
-Чтобы обновить Shrimply Dev, выполните
+Чтобы обновиться до последней сборки:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
-### Портативный ZIP-архив
+### Портативный архив
 
-Загрузите ZIP-архив для Windows со страницы [GitHub Releases](https://github.com/soirihiroka/shrimply/releases),
-распакуйте его и запустите `shrimply.exe`.
+В качестве альтернативы загрузите `.zip`-архив для Windows со страницы
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), распакуйте
+его и запустите `shrimply.exe`.

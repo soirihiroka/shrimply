@@ -31,9 +31,9 @@ Gunakan `condition ? yes : no` untuk memilih nilai; hanya cabang yang terpilih y
 t < 1 ? 0 : 100
 ```
 
-Ekspresi properti mendukung matematika, daftar, fungsi bertipe, dan variabel lokal. Konstruksi adegan, penjadwalan animasi, pembacaan sumber daya dan impor tersedia saat menulis [adegan Ebi](elements.md).
+Ekspresi properti mendukung matematika, daftar, fungsi bertipe, variabel lokal, dan [nilai bersama](variables.md#sharing-values-between-clips). Konstruksi adegan, penjadwalan animasi, pembacaan sumber daya, dan impor memerlukan [adegan Ebi](elements.md).
 
-Gunakan ekspresi ini untuk **Position**. Di **[Signals](variables.md#sharing-values-between-clips)**, pilih `wave` sebagai **Level source** dan atur jarak dengan **Gain**. Klip lain dapat menggunakan `offset`.
+Misalnya, letakkan ekspresi ini pada **Position**. Di **Signals**, atur **Gain** ke jarak yang diinginkan dan pilih ekspor numerik seperti `wave` untuk **Level source**. Dengan nilai bawaan lokal, klip bergeser 25 piksel ke kanan. Ekspresi dan adegan lain dapat menggunakan `offset` sebagai sumber.
 
 ```ebi
 sig level = reflect(0.25)
@@ -41,6 +41,8 @@ let gain = reflect(100)
 export sig offset = level * gain
 value + [offset, 0]
 ```
+
+Untuk berbagi properti numerik ber-keyframe tanpa mengubahnya, tulis `export sig amount = value` pada baris pertama dan `value` pada baris terakhir.
 
 ## Nilai properti
 

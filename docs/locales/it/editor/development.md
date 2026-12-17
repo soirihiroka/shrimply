@@ -1,6 +1,8 @@
 # Sviluppo dell'editor
 
-La compilazione di Shrimply dai sorgenti richiede almeno **70 GB** di spazio libero su disco (**oltre 200 GB consigliati**). Tutti i comandi Rust vengono eseguiti tramite il `Makefile` principale.
+La compilazione di Shrimply dai sorgenti richiede almeno **70 GB** di spazio
+libero su disco (**oltre 200 GB consigliati**). Esegui tutte le attività di
+compilazione e verifica Rust tramite il `Makefile` principale.
 
 ## Fedora
 
@@ -10,11 +12,13 @@ $ make deps-fedora
 $ make build
 ```
 
-`make dev` compila e avvia Shrimply registrando i log in `target/shrimply-dev.log`.
+`make dev` compila e avvia Shrimply, registrando i log in
+`target/shrimply-dev.log`.
 
 ## Nix
 
-Richiede Nix 2.27+ (Linux x86_64) e utilizza la [cache binaria CUDA di NixOS](https://wiki.nixos.org/wiki/CUDA#Setting_up_CUDA_Binary_Cache):
+Richiede Nix 2.27+ su Linux x86-64 e utilizza la
+[cache binaria CUDA di NixOS](https://wiki.nixos.org/wiki/CUDA#Setting_up_CUDA_Binary_Cache):
 
 ```console
 $ git submodule update --init --recursive
@@ -22,25 +26,31 @@ $ nix build --accept-flake-config
 $ ./result/bin/shrimply
 ```
 
-Esegui `nix develop --accept-flake-config` per avviare una shell di sviluppo.
+Esegui `nix develop --accept-flake-config` per avviare una shell di sviluppo
+interattiva.
 
 ## Build web
 
-Richiede il target `wasm32-unknown-unknown`, Clang, Emscripten, Bun, `uv` e una CLI `wasm-bindgen` corrispondente a `Cargo.lock`:
+Richiede il target `wasm32-unknown-unknown`, Clang, Emscripten, Bun, `uv` e la
+versione della CLI `wasm-bindgen` fissata in `Cargo.lock`:
 
 ```console
+$ git submodule update --init --recursive
 $ make dev-nori-web
 ```
 
-`make nori-web` compila il sito statico in `target/nori-web/site` (servilo tramite HTTPS o loopback in Chromium con WebGPU e File System Access abilitati). `make nori-web-check` verifica il target del browser.
+`make nori-web` compila il sito statico in `target/nori-web/site` (servilo
+tramite HTTPS o `localhost`; consulta [Web](web.md) per archiviazione e uso nel
+browser) e `make nori-web-check` verifica il target del browser.
 
-## Sovrascritture degli strumenti
+## Sovrascritture degli strumenti, verifiche e Docker
 
-- **Slang**: scaricato durante la compilazione; imposta `SLANG_LIBRARY_DIR` e `SLANG_INCLUDE_DIR` per usare una copia locale.
-- **Strumenti SPIR-V**: imposta `SPIRV_OPT` e `SPIRV_VAL` se non si trovano nel `PATH`.
-- **FFmpeg**: `make linux-ffmpeg` compila la versione fissata di FFmpeg da `external/ffmpeg`.
-
-## Verifiche e Docker
+- **Slang:** Scaricato automaticamente durante la compilazione; imposta
+  `SLANG_LIBRARY_DIR` e `SLANG_INCLUDE_DIR` per usare un'installazione locale.
+- **Strumenti SPIR-V:** Imposta `SPIRV_OPT` e `SPIRV_VAL` quando si trovano
+  fuori da `PATH`.
+- **FFmpeg:** `make linux-ffmpeg` compila la revisione fissata in
+  `external/ffmpeg`.
 
 ```console
 $ make check
@@ -52,7 +62,11 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 
 ## Automazione della finestra e sovrascritture del tema
 
-Esegui una build di debug con `SHRIMPLY_NORI_INSPECT=1` (passa il percorso di un progetto per aprire una finestra dell'editor) e invia richieste JSON delimitate da newline su stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`, `press`, `type`, `screenshot`, `close`); le risposte arrivano su stdout abbinate tramite `id`.
+Avvia una build di debug con `SHRIMPLY_NORI_INSPECT=1` (passa un percorso di
+progetto per aprire una finestra dell'editor) e invia comandi JSON delimitati da
+newline su stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`,
+`press`, `type`, `screenshot`, `close`); le risposte arrivano su stdout abbinate
+tramite `id`:
 
 ```json
 {"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
@@ -62,13 +76,13 @@ Esegui una build di debug con `SHRIMPLY_NORI_INSPECT=1` (passa il percorso di un
 {"id":4,"method":"close"}
 ```
 
-Variabili d'ambiente opzionali sovrascrivono l'aspetto salvato all'avvio:
-
-| Variabile | Esempio | Effetto |
+| Variabile d'ambiente | Esempio | Effetto |
 | --- | --- | --- |
 | `SHRIMPLY_NORI_THEME` | `material-expressive` | Sovrascrive lo stile della finestra (`liquid-glass` su macOS, `material-expressive` su Android, `adwaita` altrove). |
 | `SHRIMPLY_NORI_PRIMARY` | `#005fb8` | Sovrascrive il colore principale del tema (e il seed di Material Expressive). |
 
 ## Licenze
 
-Shrimply è distribuito sotto la GNU General Public License, versione 3 o successive. Per i termini relativi agli SDK GPU non liberi, al formato RAW delle fotocamere e a FDK AAC, consulta [Licenze](../licenses.md#nonfree-sdk-and-codec-terms); per la configurazione del worker RAW delle fotocamere, consulta [Codec non liberi](integrations/nonfree-codecs.md).
+Shrimply è distribuito sotto la GNU General Public License, versione 3 o
+successive. Consulta [Licenze](../licenses.md) per i termini relativi agli SDK
+GPU non liberi, al formato RAW delle fotocamere, a FDK AAC e ai pesi dei modelli.

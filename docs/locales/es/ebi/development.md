@@ -14,6 +14,6 @@ Para compilar el reproductor WebAssembly para navegador en `editor/crates/ebi/ta
 
 Ebi incluye catálogos de iconos de terceros y fuentes matemáticas bajo sus respectivas licencias de código abierto:
 
-- **Microsoft Fluent UI System Icons** (MIT) — [Licencia de Fluent UI System Icons](../_ebi/Fluent-LICENSE)
-- **Google Material Symbols** (Apache 2.0) — [Licencia de Material Symbols](../_ebi/Material-LICENSE)
-- **RaTeX** (MIT) y **fuentes matemáticas KaTeX** (SIL Open Font License 1.1) — consulta [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)
+- **Microsoft Fluent UI System Icons** (MIT): [Licencia de Fluent UI System Icons](../_ebi/Fluent-LICENSE)
+- **Google Material Symbols** (Apache 2.0): [Licencia de Material Symbols](../_ebi/Material-LICENSE)
+- **RaTeX** (MIT) y **fuentes matemáticas KaTeX** (SIL Open Font License 1.1): consulta [THIRDPARTY.md](https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md)

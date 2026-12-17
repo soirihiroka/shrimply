@@ -1,6 +1,6 @@
 # Animation
 
-Ebi lays out animations in time the way a [Box](elements/box.md) lays out elements in space. An `Animation` schedules its children. Its `gap`, `padding`, and `margin` take durations such as `250ms`, while the shapes still use points or percentages for their positions.
+Ebi lays out animations in time the way a [Box](layout.md) lays out elements in space. An `Animation` schedules its children. Its `gap`, `padding`, and `margin` take durations such as `250ms`, while the shapes still use points or percentages for their positions.
 
 ```ebi-demo-open
 fn caption(x: Percent, title: String): Element {
@@ -55,7 +55,6 @@ let green = square(33%, Color("green3"))
 </Animation>
 ```
 
-The blue and purple squares have separate movement and rotation actions. The blue square bobs and rotates at the same time. The purple square rises, pauses for the gap plus the turn’s leading margin, turns in place, then comes back down. The orange square starts at `750ms`, and the green square runs four short cycles. Try changing the purple square’s `gap` to `0ms` or the orange square’s `offset` to `1s`.
 
 ## Flow and spacing
 
@@ -70,9 +69,8 @@ The blue and purple squares have separate movement and rotation actions. The blu
 | `wait(500ms)` | Adds an explicit pause as a child or top-level statement. |
 | `wait_until("reveal", at=2s)` | Holds the current scene until two seconds from the start of the Ebi source. |
 
-Nest the two flows to build independent sequences inside one parallel group. In the demo, the blue square’s upward and downward moves form one sequence while its rotation runs alongside it.
 
-**Sync with narration**
+### Sync with narration
 
 Use `wait_until` directly in the entry script, once per unique literal name. A cue must come at or after the preceding animation ends. The next action starts at the cue, so editing an earlier pause leaves later cues at their specified times.
 
@@ -128,7 +126,6 @@ fn compare(x: Percent, mode: Alignment): Animation {
 | `overflow="hidden"` | The default. Clips child actions to the group’s window. A clipped move holds the value it reached at the boundary. |
 | `overflow="visible"` | Lets children keep running beyond the group’s window, within any enclosing time limits. |
 
-The blue square takes the full padded window to go up and down. The purple square’s rise starts `250ms` early in its sequence, and its return keeps its original start. The orange square freezes halfway down when its group ends. The green square completes the same move because its group allows overflow.
 
 ```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
@@ -199,20 +196,24 @@ Call these methods on an element or a list of elements. An action shows its targ
 | `write()`, `unwrite()` | Trace and fill or erase an outline. |
 | `grow_from_center()`, `shrink_to_center()` | Scale a fixed-size, centered, unrotated element. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Reveal or scale horizontally from an origin. |
-| `ripple()` | Play a [press ripple](elements/box.md#ripple-effects) on a Box. The default duration is `825ms`. |
+| `ripple(origin=[0.5, 0.5], tint=..., grain=1)` | Play a transient press wave across a `Box` (`[0, 0]` top-left to `[1, 1]` bottom-right; default duration `825ms`). |
 
-Use `animate(input, to=value, duration=1s)` to change a [mutable variable](variables.md). Pass `curve=` to animate through [keyframes](types/curves.md).
+Use `animate(input, to=value, duration=1s)` to change a [mutable variable](variables.md), or pass `curve=` to animate through [keyframes](types/curves.md).
 
-**Transform shapes**
+### XML animation tags
+
+Every element animation method also has a matching capitalized tag (such as
+`<MoveTo>`, `<Shift>`, `<RotateTo>`, `<ScaleTo>`, `<FadeIn>`, `<FadeOut>`,
+`<FillTo>`, `<Create>`, `<Write>`, `<TransformTo>`, and `<Ripple>`) that inherits
+`target={element}` from an enclosing `<Animation target={...}>` group (as in the
+`duration="match_parent"` example above).
+
+### Transform shapes
 
 ```ebi-scene
 scenes/transform.ebi
 ```
 
-The blue tile becomes an orange disk. The disk is a template, so the visible
-element is still `tile`. Then `peak` starts at the tile's current shape and
-position and becomes a green triangle. Finally, the disk and triangle swap places
-while keeping their shapes.
 
 Pass equally sized lists to transform several shapes together. Pairing follows
 list order. With `match_shapes=true`, identical local geometry pairs first,

@@ -30,7 +30,7 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Manim(_) => "manim-symbolic",
         VideoItemContent::Ebi(_) => "code-symbolic",
         VideoItemContent::Blender(_) => "blender-symbolic",
-        VideoItemContent::FoldedSequence(_) => "folder-symbolic",
+        VideoItemContent::FoldedSequence(_) => "layers-symbolic",
     })
 }
 
@@ -76,68 +76,74 @@ pub fn draw_video_item(
     icon: Icon,
     y: f64,
     selected: bool,
+    enabled: bool,
 ) -> (f64, f64) {
     let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
     let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
-    draw_timed_item_box(draw, marker, bounds, Color::BLUE5, selected, Color::BLUE1);
-    draw_item_icon(draw.painter, bounds, icon, Color::BLUE1);
+    let (fill, accent) = if enabled {
+        (Color::BLUE5, Color::BLUE1)
+    } else {
+        (
+            Color::BLUE5.alpha_multiply(0.4),
+            Color::BLUE1.alpha_multiply(0.5),
+        )
+    };
+    draw_timed_item_box(draw, marker, bounds, fill, selected, accent);
+    draw_item_icon(draw.painter, bounds, icon, accent);
     (clip_x, clip_width)
 }
 
-pub fn draw_video_overlays(
+fn draw_sequence_name(
     draw: &TimelineDraw<'_>,
-    item: &VideoItem,
-    range: (Time, Time),
-    (clip_x, clip_width): (f64, f64),
-    events: Option<&Events>,
+    id: uuid::Uuid,
+    span: (f64, f64),
     y: f64,
-    recording: bool,
+    color: Color,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
-    draw_live_playback_lock(
-        draw.painter,
-        item,
-        rect(clip_x, y, clip_width, TRACK_HEIGHT),
-    );
-    if recording && item.is_live() {
-        draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
+    if let Some(name) = draw.project.sequence_name(id) {
+        let mut bounds = rect(span.0, y, span.1, TRACK_HEIGHT);
+        bounds.min.x += ITEM_ICON_SIZE + ITEM_ICON_PADDING;
+        draw_label(draw.painter, bounds, &name, color);
     }
-    draw_source_events(draw, item, range, events, y);
 }
 
-/// Shared video clip renderer for both root and expanded folded-sequence tracks.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_video_clip_full(
+pub fn draw_video_clip(
     draw: &TimelineDraw<'_>,
     item: &VideoItem,
-    source_for_events: Option<&VideoItem>,
     address: &ItemAddress,
-    icon: Icon,
     y: f64,
     selected: bool,
-    transitions: (Option<Time>, Option<Time>),
     focused_transition: Option<&(ItemAddress, TransitionSide)>,
     transition_drag: Option<&TransitionDrag>,
 ) {
-    let events =
-        source_for_events.and_then(|src| source_events::for_item(src, draw.project.canvas_size));
+    let events = source_events::for_item(item, draw.project.canvas_size);
     let source_dur = events
         .as_deref()
         .map_or(item.source_duration, |e| e.source_duration());
-    let span = draw_video_item(draw, video_marker(item, source_dur), icon, y, selected);
-    draw_video_overlays(
+    let enabled = crate::items::video_item_enabled(item);
+    let span = draw_video_item(
         draw,
-        item,
-        (item.start, item.end),
-        span,
-        events.as_deref(),
+        video_marker(item, source_dur),
+        video_item_icon(&item.content),
         y,
-        true,
+        selected,
+        enabled,
     );
-    // Only root clips participate in cue hit testing.
-    if address.is_root()
-        && let Some(events) = events
-    {
+    #[cfg(not(target_arch = "wasm32"))]
+    draw_live_playback_lock(draw.painter, item, rect(span.0, y, span.1, TRACK_HEIGHT));
+    if item.is_live() {
+        draw_recording_progress(draw.painter, item.id, span.0, y, span.1);
+    }
+    if let VideoItemContent::FoldedSequence(reference) = item.content {
+        let color = if enabled {
+            Color::BLUE1
+        } else {
+            Color::BLUE1.alpha_multiply(0.5)
+        };
+        draw_sequence_name(draw, reference.sequence_id, span, y, color);
+    }
+    if let Some(events) = events {
+        draw_source_events(draw, item, &events, y);
         crate::cues::draw(draw, item.id, item.into(), &events.index.cues, y);
     }
     if !matches!(
@@ -148,7 +154,10 @@ pub fn draw_video_clip_full(
             draw,
             address,
             (item.start, item.end),
-            transitions,
+            (
+                item.transitions.intro.as_ref().map(|v| v.duration),
+                item.transitions.outro.as_ref().map(|v| v.duration),
+            ),
             focused_transition,
             transition_drag,
             y,
@@ -242,16 +251,8 @@ pub fn preview_video_marker(
     }
 }
 
-pub fn draw_source_events(
-    draw: &TimelineDraw<'_>,
-    item: &VideoItem,
-    (start, end): (Time, Time),
-    events: Option<&Events>,
-    y: f64,
-) {
-    let Some(events) = events else {
-        return;
-    };
+fn draw_source_events(draw: &TimelineDraw<'_>, item: &VideoItem, events: &Events, y: f64) {
+    let (start, end) = (item.start, item.end);
     let (from, to) = crate::math::visible_item_times(draw.view, draw.timeline_width);
     let mut cursor = from.max(start);
     let visible_end = to.min(end);
@@ -261,9 +262,7 @@ pub fn draw_source_events(
     if pixel <= Time::ZERO {
         return;
     }
-    let mut timing = crate::project::GeneratedEventTiming::from(item);
-    timing.start = start;
-    timing.end = end;
+    let timing = crate::project::GeneratedEventTiming::from(item);
     let top = (y + 2.0) as f32;
     let bottom = (y + TRACK_HEIGHT - 2.0) as f32;
     let segments = std::iter::from_fn(|| {
@@ -302,9 +301,8 @@ pub fn draw_audio_clip(
     y: f64,
     selected: bool,
     detailed: bool,
-    folder_icon: Option<Icon>,
 ) {
-    let skip_waveform = folder_icon.is_some()
+    let skip_waveform = matches!(&item.source, AudioSource::FoldedSequence(_))
         || ((matches!(&item.source, AudioSource::Tts(_)) || item.audio_generation.is_some())
             && item.file.as_os_str().is_empty());
     let (waveform, fill_color, accent) = if skip_waveform {
@@ -332,6 +330,11 @@ pub fn draw_audio_clip(
         };
         (wave, fill.alpha_multiply(0.55), border)
     };
+    let (fill_color, accent) = if item.enabled {
+        (fill_color, accent)
+    } else {
+        (fill_color.alpha_multiply(0.4), accent.alpha_multiply(0.5))
+    };
     let (clip_x, clip_width) = draw_audio_body(
         draw,
         item,
@@ -345,23 +348,28 @@ pub fn draw_audio_clip(
         selected,
         detailed,
     );
+    if let AudioSource::FoldedSequence(reference) = item.source {
+        draw_sequence_name(draw, reference.sequence_id, (clip_x, clip_width), y, accent);
+    }
     if !skip_waveform && detailed {
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
-    if let Some(icon) = folder_icon.or(if item.audio_generation.is_some() {
+    let icon = if item.audio_generation.is_some() {
         Some(Icon("magic-wand-symbolic"))
     } else {
         match &item.source {
+            AudioSource::FoldedSequence(_) => Some(Icon("layers-symbolic")),
             AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
             AudioSource::Generator(_) => Some(Icon("sound-symbolic")),
             _ => None,
         }
-    }) {
+    };
+    if let Some(icon) = icon {
         draw_item_icon(
             draw.painter,
             rect(clip_x, y, clip_width, TRACK_HEIGHT),
             icon,
-            Color::GREEN1,
+            accent,
         );
     }
 }
@@ -372,8 +380,6 @@ pub fn draw_audio_preview(
     range: (Time, Time),
     mode: PreviewTimeMode,
     y: f64,
-    selected: bool,
-    folder_icon: Option<Icon>,
 ) {
     let (time_offset, waveform_start) = match mode {
         PreviewTimeMode::Move => (item.time_offset, range.0),
@@ -393,9 +399,8 @@ pub fn draw_audio_preview(
         time_offset,
         waveform_start,
         y,
-        selected,
+        false,
         true,
-        folder_icon,
     );
     draw_waveform_columns(draw, y, Color::GREEN1);
 }

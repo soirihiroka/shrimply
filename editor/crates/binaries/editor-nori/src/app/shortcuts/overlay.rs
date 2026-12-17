@@ -19,6 +19,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("VEGAS Pro", include_str!("../../../shortcuts/vegas.toml")),
     ("CapCut", include_str!("../../../shortcuts/capcut.toml")),
     ("Windows", include_str!("../../../shortcuts/windows.toml")),
+    ("Bog", include_str!("../../../shortcuts/bog.toml")),
 ];
 
 #[derive(Deserialize, Serialize)]

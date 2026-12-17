@@ -6,11 +6,10 @@ Các kiểu tích hợp sẵn bao gồm `Number`, `Bool`, `String`, `Color`, cá
 
 API chi tiết cho các kiểu phức hợp và kiểu chuyên biệt:
 
-- [Tập hợp](types/collections.md) — `List<T, N>`, cắt lát, `Array<T>`, `Dict`, `Counter`, `ChainMap` và `OrderedDict`
-- [DataFrame và SQL](types/dataframes-and-sql.md) — `DataFrame`, `Series` và truy vấn SQL định kiểu `query<T>`
-- [Màu sắc](types/colors.md) — không gian màu, pha trộn, điều chỉnh theo cảm nhận thị giác và chuyển đổi
-- [Đường cong](types/curves.md) — đường cong theo keyframe và đường dẫn hình học
-- [Texture](types/textures.md) — khởi tạo `Texture`, bộ lọc, mặt nạ và ghép lớp
+- [Tập hợp](types/collections.md): `List<T, N>`, cắt lát, `Array<T>`, `Dict`, `Counter`, `ChainMap` và `OrderedDict`
+- [DataFrame và SQL](types/dataframes-and-sql.md): `DataFrame`, `Series` và truy vấn SQL định kiểu `query<T>`
+- [Đường cong](types/curves.md): đường cong theo keyframe và đường dẫn hình học
+- [Màu sắc và chuyển sắc](graphics.md) và [Texture](graphics/textures.md): không gian màu, chuyển sắc và bộ đệm điểm ảnh 2D
 
 ## Số, đơn vị và toán học chính xác
 

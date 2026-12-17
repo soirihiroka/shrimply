@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-Shrimply może wyświetlać sugestie w linii usługi GitHub Copilot podczas edycji [wyrażeń właściwości](../../ebi/expressions.md) i plików `.ebi` na karcie **Kod** w inspektorze klipu.
+Shrimply może wyświetlać sugestie w linii usługi GitHub Copilot podczas edycji [wyrażeń właściwości](../../ebi/expressions.md) i plików `.ebi` na karcie **Źródło** w inspektorze klipu. Wybierz **Podgląd**, aby zobaczyć animację, i **Źródło**, aby wrócić do kodu.
 
 ## Konfiguracja
 
@@ -27,6 +27,6 @@ dokumentacji Ebi albo kod źródłowy aktywnego pliku Ebi.
 
 Sugestie pojawiają się na końcu wiersza:
 
-- **Tab** — zaakceptuj sugestię
-- **Esc** — odrzuć sugestię
-- **Ctrl+Shift+Space** — poproś o sugestię ręcznie
+- <kbd>Tab</kbd>: zaakceptuj sugestię
+- <kbd>Esc</kbd>: odrzuć sugestię
+- <kbd>Ctrl+Shift+Space</kbd>: poproś o sugestię ręcznie

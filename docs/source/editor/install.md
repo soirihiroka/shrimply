@@ -1,3 +1,12 @@
 # Editor Installation
 
-[Linux](linux.md) · [macOS](macos.md) · [Windows](windows.md) · [Android](android.md)
+Install Shrimply with your platform's package manager for automatic updates, or
+open the [web editor](https://shrimply.pages.dev/editor/) directly in your browser:
+
+| Platform | Install or open | Requirements | GPU and video backend |
+| --- | --- | --- | --- |
+| [Linux](linux.md) | Flatpak | x86-64 Linux, PipeWire or PulseAudio | Vulkan 1.3 (NVDEC/NVENC on NVIDIA, VA-API on AMD and Intel) |
+| [macOS](macos.md) | Homebrew | macOS 15 or later, Apple Silicon | Metal and VideoToolbox |
+| [Windows](windows.md) | WinGet | Windows 10 or later (x86-64), NVIDIA GPU | Vulkan and NVDEC/NVENC |
+| [Android](android.md) | Obtainium | Android 13 or later, 64-bit ARM (`arm64-v8a`) | Vulkan 1.1 and MediaCodec |
+| [Web](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | WebGPU and WebCodecs browser | WebGPU and WebCodecs |

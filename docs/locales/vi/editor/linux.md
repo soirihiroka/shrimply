@@ -2,20 +2,37 @@
 
 ## Yêu cầu
 
-* Linux x86_64 (Fedora 44 hoặc tương đương).
-* **GPU**: Trình điều khiển Vulkan 1.3. Giải mã/mã hóa video phần cứng sử dụng NVDEC/NVENC trên NVIDIA và VA-API trên AMD (Mesa RADV/RadeonSI) cùng Intel.
-* **Âm thanh**: **PipeWire** hoặc **PulseAudio** (không hỗ trợ chỉ dùng ALSA).
+- **Hệ điều hành:** Linux x86-64 (Fedora 44 hoặc tương đương).
+- **GPU:** Trình điều khiển Vulkan 1.3, sử dụng NVDEC/NVENC trên NVIDIA hoặc VA-API trên AMD (Mesa RADV/RadeonSI) và Intel.
+- **Âm thanh:** PipeWire hoặc PulseAudio (không hỗ trợ chỉ dùng ALSA).
+- **Trình quản lý gói:** [Flatpak](https://flatpak.org).
 
-## Cài đặt
+## Cài đặt bằng Flatpak
+
+Cài đặt Shrimply Dev cho tài khoản người dùng của bạn:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
-Các gói Flatpak thủ công (`shrimply-x86_64.flatpak`) cũng có sẵn trên [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+Để cập nhật lên bản dựng mới nhất:
+
+```console
+$ flatpak update dev.shrimply.Shrimply
+```
+
+### Gói cài đặt thủ công
+
+Các gói độc lập `shrimply-x86_64.flatpak` cũng có sẵn trên
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## Chọn GPU
 
-Chế độ tự động chọn sẽ thử NVDEC trước, sau đó đến VA-API rồi giải mã video bằng phần mềm. Để chọn một bộ điều hợp Vulkan cụ thể, thiết lập **Cài đặt → Hiệu năng → Thiết bị tăng tốc** rồi khởi động lại, hoặc đặt `SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128`. Để yêu cầu bắt buộc một backend video phần cứng, đặt `SHRIMPLY_GPU=nvdec` hoặc `SHRIMPLY_GPU=vaapi`.
+Shrimply tự động thử NVDEC trước, sau đó đến VA-API rồi giải mã video bằng phần
+mềm. Để chọn một bộ điều hợp Vulkan cụ thể, hãy thay đổi
+**Cài đặt → Hiệu năng → Thiết bị tăng tốc** rồi khởi động lại, hoặc đặt
+`SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128`. Đặt `SHRIMPLY_GPU=nvdec` hoặc
+`SHRIMPLY_GPU=vaapi` để bắt buộc giải mã phần cứng.
 
-Để khử nhiễu dò tia 3D trên GPU Intel Xe trở lên, hãy cài đặt trình điều khiển GPU Intel Level Zero cho Open Image Denoise.
+Để khử nhiễu dò tia 3D trên GPU Intel Xe trở lên, hãy cài đặt trình điều khiển
+GPU Intel Level Zero cho Open Image Denoise.

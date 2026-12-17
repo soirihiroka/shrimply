@@ -2,16 +2,27 @@
 
 ## דרישות
 
-* **מערכת הפעלה**: macOS 15 ומעלה.
-* **חומרה**: Mac עם מעבד Apple Silicon.
-* **מנהל חבילות**: [Homebrew](https://brew.sh).
+- **מערכת הפעלה:** macOS 15 ומעלה.
+- **חומרה:** Mac עם מעבד Apple Silicon.
+- **מנהל חבילות:** [Homebrew](https://brew.sh).
 
-## התקנה
+## התקנה באמצעות Homebrew
+
+התקינו את חבילת ה-cask של Shrimply:
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-Shrimply משתמש כברירת מחדל ב-Liquid Glass ב-macOS; ניתן לשנות את סגנון החלונות ב-**הגדרות ← מראה**.
+לעדכון לגרסת הבנייה האחרונה:
 
-Shrimply חתום בחתימה אד-הוק (ad-hoc). חבילת ה-cask מסירה אוטומטית את מאפיין ההסגר (quarantine) בהתקנה ובשדרוג.
+```console
+$ brew upgrade --cask soirihiroka/tap/shrimply
+```
+
+## הערות פלטפורמה
+
+- חבילת ה-cask מסירה אוטומטית את מאפייני ההסגר (quarantine) של macOS בהתקנה
+  ובשדרוג (Shrimply חתום בחתימה אד-הוק).
+- Shrimply משתמש כברירת מחדל בסגנון החלון Liquid Glass ב-macOS; שנו סגנונות
+  ב-**הגדרות ← מראה**.

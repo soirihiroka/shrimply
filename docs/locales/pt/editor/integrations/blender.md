@@ -1,20 +1,21 @@
 # Blender
 
-No desktop, o Shrimply usa uma cópia instalada localmente do Blender para ler e
-renderizar arquivos `.blend`. No macOS, o executável padrão é
-`/Applications/Blender.app/Contents/MacOS/Blender`. Para usar outra instalação
-ou configurar o Blender em outras plataformas, abra o menu do aplicativo e escolha
-Configurações → Integrações. Em **Blender**, clique em **Escolher…** e selecione o executável do Blender. O Shrimply verifica o
-executável selecionado e o memoriza para projetos futuros.
+No desktop, o Shrimply usa uma instalação local do Blender para inspecionar e
+renderizar arquivos `.blend` diretamente na linha do tempo. Fontes do Blender
+exigem aprovação antes da inspeção ou renderização; consulte
+[Confiança na origem](../integrations.md#source-trust).
 
-O Blender lê os metadados do arquivo diretamente, incluindo arquivos `.blend` compactados.
-A instalação do Blender configurada deve oferecer suporte à versão do arquivo. A importação
-relata um erro se o Blender não conseguir abrir o arquivo.
+## Configuração
 
-Após selecionar o Blender, importe um arquivo `.blend` em uma faixa de vídeo com
-Adicionar → Importar mídia… ou arraste-o para a linha do tempo. Selecione o
-item para escolher sua cena, camada de visualização, câmera e configurações de pré-visualização no
-inspetor.
+No macOS, o Shrimply verifica `/Applications/Blender.app/Contents/MacOS/Blender`
+por padrão. Para escolher outra instalação (ou configurar o Blender no Linux e
+no Windows), abra **Configurações → Integrações**, clique em **Escolher…** em
+Blender e selecione o executável do Blender. A versão do Blender selecionada
+deve oferecer suporte ao seu arquivo `.blend` (incluindo arquivos `.blend`
+compactados).
 
-Fontes do Blender exigem aprovação antes da inspeção de metadados ou renderização.
-Consulte [Confiança da fonte](../integrations.md#source-trust) para as configurações de confiança de arquivos e pastas.
+## Como usar uma cena na linha do tempo
+
+Arraste um arquivo `.blend` para uma faixa de vídeo ou escolha **Adicionar →
+Importar mídia…**. Selecione o clipe para escolher sua cena, camada de
+visualização, câmera e configurações de pré-visualização no Inspetor.

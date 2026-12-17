@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-Shrimply peut afficher les suggestions en ligne de GitHub Copilot lors de l’édition des [expressions de propriétés](../../ebi/expressions.md) et des fichiers `.ebi` dans l’onglet **Code** de l’inspecteur de clip.
+Shrimply peut afficher les suggestions en ligne de GitHub Copilot lors de l’édition des [expressions de propriétés](../../ebi/expressions.md) et des fichiers `.ebi` dans l’onglet **Source** de l’inspecteur de clip. Sélectionnez **Aperçu** pour voir l’animation et **Source** pour revenir au code.
 
 ## Configuration
 
@@ -19,6 +19,6 @@ Utilisez le bouton à bascule **Suggestions en ligne** sous **GitHub Copilot** p
 
 Les suggestions s’affichent en fin de ligne :
 
-- **Tab** — accepter la suggestion
-- **Échap** — ignorer la suggestion
-- **Ctrl+Maj+Espace** — demander une suggestion manuellement
+- <kbd>Tab</kbd> : accepter la suggestion
+- <kbd>Échap</kbd> : ignorer la suggestion
+- <kbd>Ctrl+Maj+Espace</kbd> : demander une suggestion manuellement

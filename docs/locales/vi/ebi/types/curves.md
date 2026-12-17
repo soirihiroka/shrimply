@@ -15,7 +15,6 @@ marker
 animate(position_x, curve=route)
 ```
 
-Hãy đổi kiểu nội suy của keyframe đầu tiên sang `"hold"`. Chấm tròn sẽ đứng yên ở vị trí ban đầu cho tới keyframe tiếp theo. `"linear"` di chuyển với tốc độ đều, còn `"bezier"` chuyển động mượt qua các keyframe.
 
 ## Giá trị theo keyframe
 
@@ -47,9 +46,7 @@ Không thể kết hợp `ease` với `curve`.
 | `tangents` | `"auto_clamped"` (mặc định), `"auto"`, `"manual"` | Tay nắm tự động có/không giới hạn vượt ngưỡng, hoặc tay nắm thủ công. |
 | `handle_in` / `handle_out` | Tùy chọn `{time: Duration, value: T}` | Độ lệch tính từ keyframe này; thời gian vào không dương, thời gian ra không âm. |
 
-Hãy reflect danh sách keyframe để chỉnh sửa trực tiếp trong Shrimply. Đường cong cho phép từ 2–4096 keyframe, tối đa
-256 kênh và 65.536 thành phần keyframe/kênh; thời lượng hữu hạn tối đa là hai
-giờ. Các tay nắm phải giữ đúng thứ tự trong từng đoạn.
+Hãy reflect danh sách `List` của các khóa để chỉnh sửa keyframe trong Shrimply. Các tay nắm tiếp tuyến phải giữ đúng thứ tự trong từng đoạn.
 
 ## Đường dẫn hình học
 

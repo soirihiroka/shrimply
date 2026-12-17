@@ -52,8 +52,8 @@ priority("urgent")
 
 ## XML tag syntax
 
-An XML tag calls any function—built-in [elements](elements.md) or user-defined
-[functions](functions.md)—with named arguments. The function can return any
+An XML tag calls any built-in [element](elements.md) or user-defined
+[function](functions.md) with named arguments. The function can return any
 type.
 
 ```ebi-demo
@@ -70,7 +70,7 @@ fn badge(numeric: Number, mode: "short" | "long", label: String, active: Bool): 
   a unit such as `width-24pt`.
 * A string-literal union choice can use `mode-short`. For an unrestricted
   `String`, write `label="Take"`.
-* Style utilities map to the same parameter names—for example, `w-24` supplies
+* Style utilities map to the same parameter names. For example, `w-24` supplies
   a `width` argument in points.
 
 Nested content between tags is passed as the `children` list. Plain text in an

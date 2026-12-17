@@ -2,26 +2,32 @@
 
 ## Düzenleyici
 
-<span id="run-shrimply"></span>
-[Shrimply'yi yükleyin](editor/install.md).
-
-<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
-[Zaman çizelgesinde düzenleyin, canlandırın ve dışa aktarın](editor/index.md),
-<span id="save-and-export"></span>[mevcut zaman çizelgelerini içe aktarın](editor/import.md)
-veya [harici entegrasyonları ve CLI araçlarını](editor/integrations.md) yapılandırın.
+<span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
+- [Kurulum](editor/install.md): [Linux](editor/linux.md) üzerinde Flatpak, [macOS](editor/macos.md) üzerinde Homebrew, [Windows](editor/windows.md) üzerinde WinGet, [Android](editor/android.md) üzerinde Obtainium ile kurun veya [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) adresinden [Web](editor/web.md) sürümünü başlatın.
+- [Çalışma Alanı](editor/index.md): önizleme, Denetçi, Medya Havuzu, bağlama duyarlı skoplar ve ses düzeyi izleme.
+- [Medya](editor/media.md): desteklenen biçimler, MKV/WebM yeniden çoklama, Krita, Ebi, 3B klipler ve altyazılar.
+- <span id="build-a-timeline"></span>[Zaman Çizelgesi](editor/timeline.md): izler, araç çubuğu, sürükleme modları, ritme yaslama, kayıt ve kısayol ön ayarları.
+- [Geçişler](editor/transitions.md): üst şerit tutamaçları, kesim yerleri, bağlantısız hareket kesimleri ve Kaynak A/B önizlemeleri.
+- [Değiştiriciler](editor/effects.md): vektör ve raster aşamaları, maskeleme, Önbellek pişirme, anahtar kareler ve Boyama araçları.
+- <span id="save-and-export"></span>[Dışa Aktar](editor/export.md), [İçe Aktar](editor/import.md), [Entegrasyonlar](editor/integrations.md) ([Yerel Yapay Zeka](editor/integrations/local-ai.md) ve [Google AI](editor/integrations/google-ai.md) dahil) ve [CLI](editor/cli.md).
 
 ## Ebi
 
-Ebi (**Expression-based Interpreter**), Shrimply'nin prosedürel hareketli grafikler ve özellik ifadeleri için kullandığı dildir. [Hızlı Başlangıç](ebi/quickstart.md) ile başlayın; [sözdizimi](ebi/syntax.md), [değişkenler](ebi/variables.md), [işlevler](ebi/functions.md) ve [veri türlerini](ebi/types.md) öğrenin veya [öğeler](ebi/elements.md) ve [canlandırma](ebi/animation.md) ile sahneler oluşturun.
+Ebi (Expression-based Interpreter), Shrimply'nin prosedürel hareketli grafikler
+ve özellik ifadeleri için kullandığı dildir.
 
-## Hesaplama Sunucusu
+- [Hızlı Başlangıç](ebi/quickstart.md) ve [Sözdizimi](ebi/syntax.md): [Değişkenler](ebi/variables.md), [İşlevler](ebi/functions.md) ve [Veri Türleri](ebi/types.md).
+- [Yerleşim](ebi/layout.md): esnek kapsayıcılar, stil yardımcıları, kaydırma, [Metin](ebi/layout/text.md), [Kod](ebi/code.md) ve [Matematik](ebi/layout/tex.md).
+- [Renkler ve Gradyanlar](ebi/graphics.md): algısal renk karıştırma, doğrusal gradyanlar, [Materyaller ve Efektler](ebi/graphics/materials-and-effects.md), [Dokular](ebi/graphics/textures.md) ve [Gölgelendiriciler](ebi/graphics/shaders.md).
+- [Öğeler](ebi/elements.md) ve [Grafikler](ebi/charts.md): yollar, simgeler, görseller, video, 2B ve 3B kameralar ve çizimler.
+- [Canlandırma](ebi/animation.md), [Özellik İfadeleri](ebi/expressions.md), [Ebi CLI](ebi/cli.md) ve [Düzenleyici Kurulumu](ebi/editor-setup.md).
 
-[Hesaplama sunucusunu yükleyin](compute-server/install.md) ve konuşma, OCR, bölütleme, kamera takibi ve video üretimi için [nasıl çalıştığını](compute-server/index.md) görün.
+## Sunucular
 
-## Proje Sunucusu
-
-[Proje sunucusunu yükleyin](project-server/install.md) ve paylaşılan projeler, sürüm geçmişi, medya eşitleme ve canlı iş birliği için [nasıl çalıştığını](project-server/index.md) görün.
+- [Sunucular](servers/index.md): bir iş birliği veya çıkarım sunucusunun ne zaman çalıştırılacağı.
+- [Proje Sunucusu](servers/project-server.md): paylaşılan projeler, revizyon geçmişi, eşitlenmiş medya ve canlı yakalama aktarımı.
+- [Hesaplama Sunucusu](servers/compute-server.md): konuşma, OCR, SAM 2 bölütleme, 3B kamera takibi ve video üretimi.
 
 ## Proje
 
-[Katkıda Bulunma](contributing.md) · [Lisanslar](licenses.md)
+[Katkıda bulun](contributing.md) · [Lisanslar](licenses.md)

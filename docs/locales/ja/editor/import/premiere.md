@@ -1,6 +1,6 @@
 # Adobe Premiere Pro
 
-Premiere Pro プロジェクト（`.prproj`）またはレガシーの Final Cut Pro 7 XML 書き出し（`.xml`、`xmeml` ルート）を開きます。XML の場合は、Premiere Pro でシーケンスを選択し、**ファイル → 書き出し → Final Cut Pro XML** を選択してください（[Adobe の XML 書き出しガイド](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)を参照）。DaVinci Resolve など他のエディターからのレガシー `xmeml` 書き出しでも、同じインポーターが使用されます。MKV および WebM の扱いについては、[読み込み](../import.md#media-handling-on-import)を参照してください。
+Premiere Pro プロジェクト（`.prproj`）またはレガシーの Final Cut Pro 7 XML 書き出し（`.xml`、`xmeml` ルート）を開きます。XML の場合は、Premiere Pro でシーケンスを選択し、**ファイル → 書き出し → Final Cut Pro XML** を選択してください（[Adobe の XML 書き出しガイド](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html)を参照）。DaVinci Resolve など他のエディターからのレガシー `xmeml` 書き出しにも、同じ変換ルールが適用されます。MKV および WebM の扱いについては、[読み込み](../import.md#media-handling-on-import)を参照してください。
 
 以下の表の**対応**および**近似対応**の行のみが変換され、それ以外はすべて省略されます。
 

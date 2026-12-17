@@ -1,6 +1,6 @@
 # DataFrame'ler ve SQL
 
-Ebi, tür belirtilmiş kayıt listelerini `DataFrame` sütun işlemleriyle veya `query<T>` aracılığıyla gömülü SQL ile dönüştürmenize olanak tanır. Her ikisi de [Grafikler](../elements/charts.md) için hazır, tür belirtilmiş veriler üretir.
+Ebi, tür belirtilmiş kayıt listelerini `DataFrame` sütun işlemleriyle veya `query<T>` aracılığıyla gömülü SQL ile dönüştürmenize olanak tanır. Her ikisi de [Grafikler ve Çizimler](../charts.md) için hazır, tür belirtilmiş veriler üretir.
 
 ## DataFrame'ler
 
@@ -17,7 +17,7 @@ let minimum_frames = reflect(48)
 frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Kesme eşiğini ayarlamak için **Minimum Kare** değerini değiştirin. Satırlara veya bir sütuna tür belirtilmiş bir `List` olarak tekrar ihtiyaç duyduğunuzda `.to_list()` çağrısı yapın.
+Satırlara veya bir sütuna tür belirtilmiş bir `List` olarak tekrar ihtiyaç duyduğunuzda `.to_list()` çağrısı yapın.
 
 ### Satır ve sütun işlemleri
 
@@ -55,4 +55,4 @@ query<Caption>(
 )
 ```
 
-Sonuç satırlarını filtrelemek için **Minimum Kelime** değerini değiştirin. Parametreleri güvenli bir şekilde bağlamak için SQL dizesinin içinde `{value}` kullanın veya dinamik bir tanımlayıcıyı tırnak içine almak için `SqlIdent(name)` kullanın. `query<Caption>`, döndürülen sütunların `Caption` ile eşleştiğini doğrular. Boş bırakılabilir sütunlar için `Option<T>` ve satır sırasının önemli olduğu her yerde `ORDER BY` kullanın.
+Parametreleri güvenli bir şekilde bağlamak için SQL dizesinin içinde `{value}` kullanın veya dinamik bir tanımlayıcıyı tırnak içine almak için `SqlIdent(name)` kullanın. `query<Caption>`, döndürülen sütunların `Caption` ile eşleştiğini doğrular. Boş bırakılabilir sütunlar için `Option<T>` ve satır sırasının önemli olduğu her yerde `ORDER BY` kullanın.
