@@ -826,10 +826,10 @@ impl crate::InspectorController {
                 .map(|t| t.snapped(step))
                 .ok_or("Playhead is outside this sequence")?;
             let (start, end, offset, speed) = match project.item(address) {
-                Some(ItemRef::Video(item)) => {
+                Some(shrimply_project_document::project::ItemRef::Video(item)) => {
                     (item.start, item.end, item.time_offset, item.playback_speed)
                 }
-                Some(ItemRef::Audio(item)) => {
+                Some(shrimply_project_document::project::ItemRef::Audio(item)) => {
                     (item.start, item.end, item.time_offset, item.playback_speed)
                 }
                 _ => return Err("Clip markers require a video or audio clip".into()),
