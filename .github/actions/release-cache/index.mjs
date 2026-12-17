@@ -418,7 +418,15 @@ async function main() {
   const reportRestore = (hit) => {
     appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${hit}\ncache-primary-key=${key}\n`);
   };
-  if (env.GITHUB_EVENT_NAME?.startsWith('pull_request')) {
+  const isPullRequest = env.GITHUB_EVENT_NAME?.startsWith('pull_request');
+  let allowPrRestore = false;
+  if (isPullRequest && !saving && env.GITHUB_REPOSITORY && env.GITHUB_EVENT_PATH) {
+    try {
+      const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+      allowPrRestore = event.pull_request?.head?.repo?.full_name === env.GITHUB_REPOSITORY;
+    } catch {}
+  }
+  if (isPullRequest && !allowPrRestore) {
     if (!saving) reportRestore(false);
     appendFileSync(env.GITHUB_STATE, 'cachePhase=skip\n');
     return;
@@ -441,7 +449,7 @@ async function main() {
   }
   if (!saving) reportRestore(hit);
   if (!phase) {
-    const saveAfterBuild = !saving && !hit && !unavailable && mode === 'cache';
+    const saveAfterBuild = !saving && !hit && !unavailable && mode === 'cache' && !isPullRequest;
     const state = saveAfterBuild
       ? `cacheInputs=${JSON.stringify(Object.fromEntries(cacheInputs.map((name) => [name, input(name)])))}\n`
       : '';

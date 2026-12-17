@@ -42,7 +42,13 @@ if [[ -n "${FLATPAK_PRESERVE_URL:-}" ]]; then
     ostree --repo="$FLATPAK_REPO_DIR" remote add --gpg-import="${public_key}" live "${FLATPAK_PRESERVE_URL}"
     live_refs="$(ostree --repo="$FLATPAK_REPO_DIR" remote refs live)"
     if grep -Fxq "live:${other_ref}" <<< "${live_refs}"; then
-      ostree --repo="$FLATPAK_REPO_DIR" pull --mirror live "${other_ref}"
+      for attempt in 1 2 3 4 5; do
+        if ostree --repo="$FLATPAK_REPO_DIR" pull --mirror --max-outstanding-fetcher-requests=2 --network-retries=10 live "${other_ref}"; then
+          break
+        fi
+        test "$attempt" -lt 5
+        sleep $((attempt * 5))
+      done
       preserved_app_id="${other_app_id}"
       preserved_commit="$(ostree --repo="$FLATPAK_REPO_DIR" rev-parse "${other_ref}")"
     else
