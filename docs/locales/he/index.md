@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[ציר זמן](editor/timeline.md): רצועות, סרגל כלים, מצבי גרירה, הצמדה לקצב, הקלטה וקבוצות קיצורי דרך.
 - [מעברים](editor/transitions.md): ידיות סרגל עליון, תפרי חיתוך, חיתוכי תנועה לא מקושרים ותצוגות מקדימות של מקור A/B.
 - [משנים (Modifiers)](editor/effects.md): שלבי וקטור ורסטר, מיסוך, אפיית מטמון (Cache baking), פריימי מפתח וכלי ציור.
-- <span id="save-and-export"></span>[ייצוא](editor/export.md), [ייבוא](editor/import.md), [אינטגרציות](editor/integrations.md) (כולל [בינה מלאכותית מקומית](editor/integrations/local-ai.md) ו-[Google AI](editor/integrations/google-ai.md)) ו-[CLI](editor/cli.md).
+- <span id="save-and-export"></span>[ייצוא](editor/export.md), [ייבוא](editor/import.md), [אינטגרציות](editor/integrations.md) (כולל [AI מקומי](editor/integrations/local-ai.md) ו-[Google AI](editor/integrations/google-ai.md)) ו-[CLI](editor/cli.md).
 
 ## Ebi
 

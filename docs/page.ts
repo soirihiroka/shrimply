@@ -11,7 +11,6 @@ type Page = {
   id: string;
   title: string;
   html?: string;
-  fallback?: boolean;
   searchIndex?: string;
   headings: Heading[];
   pages: ReadonlyMap<string, { title: string }>;
@@ -238,7 +237,6 @@ function formatInlineTemplate(pattern: string, replacements: Record<string, Retu
 }
 
 type Installation = { flatpak: string; homebrew: string; powershell: string; obtainium: string };
-
 
 type BentoCardProps = {
   id: string;
@@ -516,7 +514,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
   });
 }
 
-function Layout({ locale, id, title, html, fallback, headings, pages, searchIndex, previous, next }: Page) {
+function Layout({ locale, id, title, html, headings, pages, searchIndex, previous, next }: Page) {
   const t = messages[locale];
   const home = id === "index";
   const search = id === "search";
@@ -526,7 +524,7 @@ function Layout({ locale, id, title, html, fallback, headings, pages, searchInde
   const docsUrl = (path: string) => posix.relative(posix.dirname(id), path);
   const pageUrl = (page: string) => attr(docsUrl(page + ".html"));
   const localeUrl = (code: LocaleCode) => posix.relative(pageDir, localePrefix(code) + id + ".html");
-  const editUrl = locale === defaultLocale || fallback
+  const editUrl = locale === defaultLocale
     ? `${repository}/edit/main/docs/source/${encodeURI(id)}.md`
     : `${repository}/edit/main/docs/locales/${locale}/${encodeURI(id)}.md`;
   const pageTitle = (page: string) => escape(page === "index" ? t.home : pages.get(page)!.title);

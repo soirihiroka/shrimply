@@ -12,7 +12,7 @@ export type Locale = {
   dir: "ltr" | "rtl";
 };
 
-export type SectionKey = "editor" | "ebi" | "servers" | "computeServer" | "projectServer" | "project";
+export type SectionKey = (typeof requiredSectionKeys)[number];
 
 export type UiMessages = {
   docsTitle: string;
