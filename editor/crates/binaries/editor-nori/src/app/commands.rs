@@ -266,6 +266,20 @@ impl App {
                         Vec::new()
                     };
                 let mut choices: Vec<Choice> = choices;
+                #[cfg(not(target_arch = "wasm32"))]
+                if editor
+                    .session
+                    .project
+                    .borrow()
+                    .asset_files
+                    .get(&path)
+                    .is_some_and(|asset| !asset.is_available())
+                {
+                    choices.push(Choice::new(
+                        Project::MissingMedia.label(),
+                        Command::Project(Project::MissingMedia),
+                    ));
+                }
                 choices.push(Choice::new(
                     "Remove from Media Bin…",
                     Command::RemoveBin(BinItem::File(path.as_str().into()), None),
@@ -690,6 +704,11 @@ impl App {
             .is_some_and(|session| !session.valid || session.sampling());
         match command {
             Command::CreateProject => self.submit_creation(),
+            #[cfg(target_arch = "wasm32")]
+            Command::Relink(path) if category == Some(settings::Page::MissingMedia) => {
+                self.open_path(PathAction::Relink(path));
+                Ok(())
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Command::RecoverMedia(action) => self.recover_media(action, event_loop),
             Command::Caption(edit) => self.edit_caption(edit),
@@ -1156,7 +1175,6 @@ impl App {
             Project::NewProject => self.activate_checked(Action::NewProject, event_loop)?,
             #[cfg(target_arch = "wasm32")]
             Project::OpenProject => self.open_path(PathAction::Open),
-            #[cfg(not(target_arch = "wasm32"))]
             Project::MissingMedia => self.show_missing_media(true),
             Project::Save => self.run_pending(Self::save_project)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),

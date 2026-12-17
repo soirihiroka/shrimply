@@ -1466,6 +1466,15 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.show_missing_media(false);
     }
+    fn show_missing_media(&mut self, requested: bool) {
+        let mut dialog = Dialog::new("Missing Media", vec![]);
+        if self.populate_missing_media(&mut dialog) {
+            self.ui.dialog = Some(dialog);
+        } else if requested {
+            self.ui.dialog = Some(Dialog::new("No missing media", vec![]));
+        }
+    }
+
     fn report(&mut self, error: impl Into<String>) {
         let error = error.into();
         tracing::error!(%error, "Nori editor");

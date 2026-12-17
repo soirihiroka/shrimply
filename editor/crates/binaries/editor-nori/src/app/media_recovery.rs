@@ -8,7 +8,11 @@ use super::{
 use shrimply_media_import::{self as media, FileKind, VisualMediaKind};
 use shrimply_project_document::project::{self, Asset, Project, Time};
 use shrimply_resource_pipeline::CancelToken;
-use std::{cell::OnceCell, collections::HashMap, ffi::OsString};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -26,6 +30,18 @@ struct Missing {
     ambiguous: bool,
 }
 
+impl Missing {
+    fn filename(&self) -> Option<&OsStr> {
+        // Windows separators can survive a project move to another OS.
+        let name = self.original.file_name()?;
+        Some(
+            name.to_str()
+                .and_then(|s| s.rsplit_once('\\'))
+                .map_or(name, |(_, tail)| OsStr::new(tail)),
+        )
+    }
+}
+
 pub(super) struct Recovery {
     files: Box<[Missing]>,
     search: Option<nori_signals::Task<(Box<[Missing]>, usize)>>,
@@ -37,6 +53,13 @@ impl Drop for Recovery {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
+}
+
+fn timed_media(kind: FileKind) -> bool {
+    matches!(
+        kind,
+        FileKind::Audio | FileKind::Visual(VisualMediaKind::Video | VisualMediaKind::Gif)
+    )
 }
 
 struct Candidate {
@@ -52,10 +75,11 @@ fn search(
 ) -> (Box<[Missing]>, usize) {
     let mut names = HashMap::<OsString, Vec<Candidate>>::new();
     for file in &files {
-        if let Some(name) = file.original.file_name() {
+        if let Some(name) = file.filename() {
             names.entry(name.to_ascii_lowercase()).or_default();
         }
     }
+    let linked: HashSet<_> = project.asset_files.values().map(Asset::path).collect();
     let mut others = Vec::new();
     let mut skipped = 0;
     for entry in walkdir::WalkDir::new(folder) {
@@ -67,9 +91,16 @@ fn search(
             continue;
         };
         if entry.file_type().is_file() {
-            let candidates = names
-                .get_mut(&entry.file_name().to_ascii_lowercase())
-                .unwrap_or(&mut others);
+            let candidates =
+                if let Some(paths) = names.get_mut(&entry.file_name().to_ascii_lowercase()) {
+                    paths
+                } else if !linked.contains(entry.path())
+                    && media::file_kind(entry.path()).is_some_and(timed_media)
+                {
+                    &mut others
+                } else {
+                    continue;
+                };
             candidates.push(Candidate {
                 path: entry.into_path(),
                 metadata: OnceCell::new(),
@@ -91,7 +122,7 @@ fn search(
         if file.replacement.is_some() {
             continue;
         }
-        let Some(name) = file.original.file_name() else {
+        let Some(name) = file.filename() else {
             continue;
         };
         let paths = &names[&name.to_ascii_lowercase()];
@@ -140,17 +171,16 @@ fn distinguish<'a>(
     let size = video.filter(|clip| clip.source_width > 0 && clip.source_height > 0);
     // Never run generators while searching. Stills have no source duration.
     let kind = media::file_kind(&file.original)?;
-    let timed = match kind {
-        FileKind::Audio | FileKind::Visual(VisualMediaKind::Video | VisualMediaKind::Gif) => true,
-        FileKind::Visual(VisualMediaKind::Image) if same_name => false,
-        _ => return None,
-    };
+    let timed = timed_media(kind);
+    if !timed && !(same_name && kind == FileKind::Visual(VisualMediaKind::Image)) {
+        return None;
+    }
     let duration = duration.filter(|d| timed && *d > Time::ZERO);
     if duration.is_none() && (size.is_none() || !same_name) {
         return None;
     }
 
-    let mut best = (false, false);
+    let mut best = (false, false, false);
     let mut result = None;
     let step = project.frame_step();
     for candidate in candidates {
@@ -179,7 +209,7 @@ fn distinguish<'a>(
                 .get(clip.track_id as usize)
                 .is_some_and(|s| (s.x, s.y) == (clip.source_width, clip.source_height))
         });
-        let rank = (time_match, size_match);
+        let rank = (duration == Some(*length), time_match, size_match);
         if rank > best {
             best = rank;
             result = Some(&candidate.path);
@@ -263,8 +293,7 @@ impl Dialog {
                     let mut subtitle = file.original.display().to_string();
                     if let Some(path) = &file.replacement {
                         let hint = if file
-                            .original
-                            .file_name()
+                            .filename()
                             .zip(path.file_name())
                             .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
                         {
@@ -299,9 +328,9 @@ impl Dialog {
 }
 
 impl App {
-    pub(super) fn show_missing_media(&mut self, requested: bool) {
+    pub(super) fn populate_missing_media(&self, dialog: &mut Dialog) -> bool {
         let Screen::Editor(editor) = &self.screen else {
-            return;
+            return false;
         };
         let files: Box<[_]> = editor
             .session
@@ -318,12 +347,8 @@ impl App {
             })
             .collect();
         if files.is_empty() {
-            if requested {
-                self.ui.dialog = Some(Dialog::new("No missing media", vec![]));
-            }
-            return;
+            return false;
         }
-        let mut dialog = Dialog::new("Missing Media", vec![]);
         dialog.recovery = Some(Box::new(Recovery {
             files,
             search: None,
@@ -331,7 +356,7 @@ impl App {
             notice: "Search a folder and its subfolders or locate files individually.".into(),
         }));
         dialog.mount_recovery();
-        self.ui.dialog = Some(dialog);
+        true
     }
 
     pub(super) fn recover_media(
@@ -349,9 +374,8 @@ impl App {
             }
             Action::Locate(index) => {
                 let (picker, mode) = if let Some(index) = index {
-                    let original = &recovery.files[index].original;
                     let mut picker = nori_sys::FileDialog::new().set_title("Locate Missing File");
-                    if let Some(name) = original.file_name() {
+                    if let Some(name) = recovery.files[index].filename() {
                         picker = picker.set_file_name(name.to_string_lossy());
                     }
                     (picker, nori_sys::Selection::Open)

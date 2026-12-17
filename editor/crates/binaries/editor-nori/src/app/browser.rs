@@ -276,9 +276,9 @@ impl App {
         );
     }
 
-    fn refresh_offline_media(&mut self) {
+    fn refresh_offline_media(&mut self) -> Vec<String> {
         let Screen::Editor(editor) = &self.screen else {
-            return;
+            return Vec::new();
         };
         let doc = editor.session.project.borrow();
         let missing: Vec<_> = doc
@@ -294,7 +294,7 @@ impl App {
                         .files
                         .contains_key(asset.path())
             })
-            .map(|(name, _)| name.as_str())
+            .map(|(name, _)| name.clone())
             .collect();
         if !missing.is_empty() {
             self.status = format!(
@@ -304,6 +304,34 @@ impl App {
         } else if self.status.starts_with("Offline media: ") {
             self.status.clear();
         }
+        missing
+    }
+
+    pub(super) fn populate_missing_media(&mut self, dialog: &mut Dialog) -> bool {
+        use settings::{
+            Page, Panel,
+            model::{Group, Row},
+        };
+
+        let missing = self.refresh_offline_media();
+        if missing.is_empty() {
+            return false;
+        }
+        let rows = missing
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let choice = Choice::new("Locate…", Command::Relink(name.clone()))
+                    .selector(format!("locate.{index}"))
+                    .push_to(&mut dialog.choices);
+                Row::combo(name, "", choice)
+            })
+            .collect();
+        dialog.panel = Some(Panel {
+            groups: vec![Group::rows(rows)],
+            ..Panel::standalone(Page::MissingMedia)
+        });
+        true
     }
 
     fn open_file(
@@ -372,7 +400,7 @@ impl App {
                 app.browser.current = Some(handle);
                 app.browser.key = key;
                 app.load_recent();
-                app.refresh_offline_media();
+                app.show_missing_media(false);
                 Ok(())
             },
         );
@@ -1141,6 +1169,7 @@ impl App {
         } else {
             None
         };
+        let relinking = relink.is_some();
         self.file_task(
             async move {
                 let mut entries = Vec::new();
@@ -1400,7 +1429,12 @@ impl App {
                             }
                             _ => return Err("This setting needs a native file path".into()),
                         };
-                        (bin.map(|c| (c, "Import media")), false)
+                        let label = if relinking {
+                            "Relink media"
+                        } else {
+                            "Import media"
+                        };
+                        (bin.map(|c| (c, label)), false)
                     };
                 let refresh = commit.is_some();
                 if let Some((candidate, label)) = commit {
@@ -1413,14 +1447,27 @@ impl App {
                         &editor.session.player_state,
                         player_state::ProjectChange {
                             video: true,
-                            audio: refresh_media,
+                            audio: refresh_media || relinking,
+                            audio_beats: relinking,
+                            audio_waveforms: relinking,
+                            asset_contents: relinking,
                             inspector: true,
                             ..Default::default()
                         },
                     );
                 }
                 editor.reload_document();
-                if !refresh_media {
+                if relinking
+                    && app
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .and_then(|dialog| dialog.panel.as_ref())
+                        .is_some_and(|panel| panel.category == settings::Page::MissingMedia)
+                {
+                    app.ui.dialog = None;
+                    app.show_missing_media(false);
+                } else if !refresh_media {
                     app.refresh_offline_media();
                 }
                 if let Some(reason) = notice {
